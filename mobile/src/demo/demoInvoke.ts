@@ -30,7 +30,6 @@ import type {
   HubOfferPreview,
   HubProbe,
   HubRow,
-  LaunchOffer,
   PairingOutcome,
   ScmWriteAction,
   ServerListing,
@@ -40,10 +39,10 @@ import type {
   SourceControlOutcome,
   SourceControlReview,
   SshHostAdded,
-  StartAgentOutcome,
 } from "../ipc";
 import type { HubAgentSettingKind } from "@/lib/hub/agentSettingWire";
 import type { RemoteSession } from "../sessions";
+import type { NewAnswer } from "../newAgent";
 import type { SessionAccountChoice, SessionAccountOutcome } from "../sessionAccountWire";
 import {
   BRANCHES,
@@ -54,7 +53,6 @@ import {
   type DemoSession,
   FOLDERS,
   FOLDER_ROOT,
-  LAUNCH_OFFER,
   MACBOOK_HUB_ID,
   REVIEW,
   REVIEWERS,
@@ -127,7 +125,6 @@ const folders: Record<string, { name: string; path: string }[]> = Object.fromEnt
   Object.entries(FOLDERS).map(([path, entries]) => [path, entries.map((entry) => ({ ...entry }))]),
 );
 const terminals = createDemoTerminals();
-let startedAgents = 0;
 let commitsMade = 0;
 
 function hubState(id: string): HubState {
@@ -289,60 +286,6 @@ function write(sessionId: string, action: ScmWriteAction): SourceControlOutcome 
   return outcome(sessionId, "changes");
 }
 
-function providerFor(kindId: string): string {
-  if (kindId === "claude") return "claude-code";
-  return kindId;
-}
-
-function startAgent(hubId: string, input: Args): StartAgentOutcome {
-  const state = hubState(hubId);
-  const targetId = str(input, "targetId");
-  const kindId = str(input, "kindId");
-  const folderPath = typeof input.folderPath === "string" ? input.folderPath : undefined;
-  const target = LAUNCH_OFFER.targets.find((candidate) => candidate.id === targetId);
-  const kind = LAUNCH_OFFER.kinds.find((candidate) => candidate.id === kindId);
-  if (!kind) return { started: false, agent_id: null, session_id: null, detail: "모르는 종류입니다", code: "unknown_kind" };
-  if (!kind.installed) {
-    return {
-      started: false,
-      agent_id: null,
-      session_id: null,
-      detail: `이 컴퓨터에 설치되어 있지 않습니다: ${kind.label}`,
-      code: "provider_not_installed",
-    };
-  }
-  const segments = folderPath ? folderPath.split("/").filter(Boolean) : [];
-  const folder = folderPath ? segments[segments.length - 1] ?? "폴더" : target?.folder_label ?? "폴더";
-  startedAgents += 1;
-  const id = `s-new-${startedAgents}`;
-  const useWorktree = input.useWorktree === true;
-  const branch = typeof input.branch === "string" && input.branch.trim() ? input.branch.trim() : undefined;
-  const session: DemoSession = {
-    id,
-    name: `${kind.label} · ${folder}`,
-    desktop: target?.space_label ?? "Main",
-    project: folder,
-    branch: useWorktree ? branch ?? `agent/${kindId}-${startedAgents}` : "main",
-    provider: providerFor(kindId),
-    kind: "agent",
-    lifecycle: "starting",
-    display: "connecting",
-    detail: "시작하는 중",
-    agoMinutes: 0,
-    cwd: folderPath ?? `${FOLDER_ROOT}/Dev/${folder}`,
-    git: { ahead: 0, behind: 0 },
-  };
-  state.sessions = [session, ...state.sessions];
-  setTimeout(() => {
-    state.sessions = state.sessions.map((candidate) =>
-      candidate.id === id
-        ? { ...candidate, lifecycle: "running", display: "working", detail: "관련 파일을 읽는 중" }
-        : candidate,
-    );
-  }, 1_800);
-  return { started: true, agent_id: `agent-${startedAgents}`, session_id: id, detail: null, code: null };
-}
-
 function browse(path: string | null): FolderBrowserOutcome {
   const target = path ?? FOLDER_ROOT;
   if (target !== FOLDER_ROOT && !target.startsWith(`${FOLDER_ROOT}/`)) {
@@ -404,6 +347,19 @@ function remoteSession(session: unknown): RemoteSession {
 }
 
 // ── Commands ───────────────────────────────────────────────────────────────
+
+/** The demo computers do not advertise the New capability. */
+function newUnavailable(args: Args): NewAnswer<never> {
+  hubState(str(args, "id"));
+  return {
+    hub_agent_spawn_version: 1,
+    error: {
+      code: "backend_expectation_mismatch",
+      message: "Update the backend to start a new agent from this note.",
+      disposition: "terminal",
+    },
+  };
+}
 
 const handlers: Record<string, Handler> = {
   list_servers: () => listing(),
@@ -516,19 +472,17 @@ const handlers: Record<string, Handler> = {
     hubState(str(args, "id"));
     return outcome(str(args, "sessionId"), typeof args.want === "string" ? args.want : null);
   },
-  hub_launch_offer: (args): LaunchOffer => {
-    hubState(str(args, "id"));
-    return { ...LAUNCH_OFFER, targets: LAUNCH_OFFER.targets.map((target) => ({ ...target })) };
-  },
   hub_browse_folder: (args) => {
     hubState(str(args, "id"));
     return browse(typeof args.path === "string" ? args.path : null);
   },
+  hub_agent_spawn_offer: newUnavailable,
+  hub_agent_spawn_start: newUnavailable,
+  hub_agent_spawn_status: newUnavailable,
   hub_create_folder: (args) => {
     hubState(str(args, "id"));
     return createFolder(str(args, "parent"), str(args, "name"));
   },
-  hub_start_agent: (args) => startAgent(str(args, "id"), record(args, "input")),
   ssh_git_status: (args) => outcome(str(args, "sessionId"), typeof args.want === "string" ? args.want : null),
   hub_file_diff: (args) => {
     hubState(str(args, "id"));
@@ -822,10 +776,8 @@ const LATENCY_MS: Record<string, number> = {
   hub_create_pull_request: 1_100,
   hub_set_reviewers: 500,
   hub_commit_detail: 260,
-  hub_launch_offer: 300,
   hub_browse_folder: 220,
   hub_create_folder: 300,
-  hub_start_agent: 1_200,
   hub_session_accounts: 300,
   hub_switch_session_account: 1_000,
   hub_set_agent_setting: 300,

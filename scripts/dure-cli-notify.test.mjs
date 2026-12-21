@@ -174,7 +174,7 @@ describe("dure notify", () => {
     unlinkSync(join(root, ".dure/server.json"));
     const help = await run(["--help"]);
     expect(help.code).toBe(0);
-    expect(help.stdout).toContain("dure notify [--file PATH]... [--json] [--] <message...>");
+    expect(help.stdout).toContain("dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--json] [--] <message...>");
     const result = await run(["--json", "Hi"]);
     expect(result.code).toBe(1);
     expect(JSON.parse(result.stderr).error).toMatchObject({ code: "client_unavailable" });
@@ -475,6 +475,34 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(words.output.stdout).toBe("Kept for the person and delivered from Builder: desktop shown, phone queued.\n");
   });
 
+  it("names the Work summary time, including when an app handles the desktop part", async () => {
+    const atMs = Date.parse("2026-12-21T13:10:00Z");
+    const result = {
+      status: "kept", kept, agent: builder, alerted: false,
+      desktop: notSent("computer_limit"), phone: notSent("computer_limit"),
+      computerLimit: { limit: "day", most: 100, againInMs: 39_000_000 },
+      summary: { count: 2, atMs, pending: true },
+    };
+    const waiting = withBackend({ answer: () => ({ result }), app: APP });
+    expect(await waiting.run(["hi"])).toBe(0);
+    expect(waiting.appRequests).toEqual([]);
+    expect(waiting.output.stdout).toBe(
+      "Kept for the person from Builder. Alert bundled in the Work summary scheduled for 13:10:00 UTC.\n");
+
+    const summary = { count: 2, atMs, pending: false };
+    const noApp = { ...result, summary, desktop: notSent("no_app"), phone: notSent("no_phone"),
+      shown: "2 new messages in Work" };
+    const alone = withBackend({ answer: () => ({ result: noApp }) });
+    expect(await alone.run(["hi"])).toBe(0);
+    expect(alone.output.stdout).toContain("Work summary at 13:10:00 UTC. Desktop not sent (no_app), phone not sent (no_phone).");
+    const shown = withBackend({ answer: () => ({ result: noApp }), app: APP });
+    expect(await shown.run(["--json", "hi"])).toBe(0);
+    expect(shown.appRequests[0].body.message).toBe(noApp.shown);
+    expect(JSON.parse(shown.output.stdout)).toMatchObject({
+      status: "delivered", alerted: true, summary, computerLimit: result.computerLimit,
+    });
+  });
+
   it("says when nothing was kept, and why", async () => {
     const spent = { status: "rate_limited", retryAfterMs: 4_000, kept: null, notKept: "rate_limited", agent: builder,
       desktop: notSent("rate_limited"), phone: notSent("rate_limited") };
@@ -704,12 +732,147 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
   });
 });
 
+describe("dure notify asks the person (#2843)", () => {
+  const builder = { id: "agent-1", name: "Builder" };
+  const agent = { DURE_AGENT_ID: "agent-1" };
+  const notSent = (reason) => ({ status: "not_sent", reason });
+  const asked = { schemaVersion: 1, status: "delivered", alerted: true, notice: "cnv-1:9",
+    kept: { organizationId: "org-1", conversation: "cnv-1", seq: 9 }, agent: builder,
+    desktop: { status: "shown" }, phone: { status: "queued" } };
+  const options = (labels) => labels.map((label, at) => ({ id: String(at + 1), label }));
+
+  it("asks with choices or fields beside the words, and names the question's message", async () => {
+    const choice = withBackend({ answer: () => ({ result: asked }), app: APP });
+    expect(await choice.run(["--option", "Start fresh", "--option", "Keep going", "Which way?"], agent)).toBe(0);
+    expect(choice.backendRequests[0].body).toEqual({
+      schemaVersion: 1, text: "Which way?", sender: { agentId: "agent-1" },
+      ask: { response: { kind: "select", options: options(["Start fresh", "Keep going"]),
+        minSelections: 1, maxSelections: 1 } },
+    });
+    expect(choice.appRequests).toEqual([]);
+    expect(choice.output.stdout).toBe("Kept for the person and delivered from Builder: desktop shown, phone queued.\n"
+      + "The question is message 9; dure notify --withdraw 9 withdraws it.\n");
+
+    const many = withBackend({ answer: () => ({ result: asked }) });
+    await many.run(["--many", "--option", "a", "--option", "b", "--option", "c", "Which ones?"], agent);
+    expect(many.backendRequests[0].body.ask.response).toMatchObject({ minSelections: 1, maxSelections: 3 });
+
+    const fields = withBackend({ answer: () => ({ result: asked }) });
+    expect(await fields.run(["--field", "Day=Monday", "--field", "Time", "--field", " Room =", "--field", "Note=a=b",
+      "--json", "When?"], agent)).toBe(0);
+    expect(fields.backendRequests[0].body.ask).toEqual({ response: { kind: "fields", fields: [
+      { id: "1", label: "Day", value: "Monday" }, { id: "2", label: "Time" }, { id: "3", label: "Room" },
+      { id: "4", label: "Note", value: "a=b" }] } });
+    expect(JSON.parse(fields.output.stdout)).toEqual({ ok: true, ...asked });
+  });
+
+  it("says why the host did not take a question, and shows nothing", async () => {
+    const refusal = (why) => ({ result: { schemaVersion: 1, status: "not_delivered", notice: "n.7", kept: null,
+      notKept: "refused", refusal: { refused: "invalid_ask", why }, agent: builder,
+      desktop: notSent("not_kept"), phone: notSent("not_kept") } });
+    for (const [why, says] of [
+      ["not_2_to_6_options", "A question has 2 to 6 choices: give --option 2 to 6 times."],
+      ["asks_for_secret", "A field is not for a password, a key or a token: leave secrets out of messages."],
+      ["too_many_open", "20 of your questions wait for the person. "
+        + "Withdraw one that needs no answer any more first: dure notify --withdraw SEQ."],
+      ["a_newer_reason", "Dure did not take the question (a_newer_reason)."],
+    ]) {
+      const refused = withBackend({ answer: () => refusal(why), app: APP });
+      expect(await refused.run(["--option", "Only", "Which?"], agent)).toBe(1);
+      expect(refused.output.stdout).toBe(`Not asked: ${says} Nothing was shown.\n`);
+      expect(refused.appRequests).toEqual([]);
+    }
+  });
+
+  it("asks only as an agent, through this host's backend, and never as words alone", async () => {
+    for (const [args, says] of [
+      [["--option", "a", "--field", "b", "Which?"], "Ask with --option or with --field, not both."],
+      [["--many", "Which?"], "--many goes with --option."],
+    ]) {
+      const wrong = withBackend({ answer: () => ({ result: asked }) });
+      expect(await wrong.run(args, agent)).toBe(2);
+      expect(wrong.output.stderr).toBe(`${says}\n`);
+      expect(wrong.backendRequests).toEqual([]);
+    }
+    const command = withBackend({ answer: () => ({ result: asked }) });
+    expect(await command.run(["--option", "a", "--option", "b", "Which?"])).toBe(2);
+    expect(command.output.stderr).toContain("Only an agent asks the person");
+    expect(command.backendRequests).toEqual([]);
+
+    // No backend that takes notices, or one from before questions: the app
+    // would show the words without the choices, so nothing is shown.
+    const none = withBackend({ capabilities: [], app: APP });
+    expect(await none.run(["--option", "a", "--option", "b", "Which?"], agent)).toBe(1);
+    expect(none.output.stderr).toContain("A question goes only through this host's Dure backend");
+    expect(none.appRequests).toEqual([]);
+    const before = withBackend({ answer: refusedBy("phone_hub_notice_invalid"), app: APP });
+    expect(await before.run(["--option", "a", "--option", "b", "Which?"], agent)).toBe(2);
+    expect(before.output.stderr).toContain("it takes one only from an agent it runs, "
+      + "and one from before Dure took questions takes none");
+    expect(before.output.stderr).toContain("update Dure on this host, or ask in words, without --option and --field. "
+      + "Nothing was shown.");
+    // The refused request was the only one: nothing went to the app or again to the backend.
+    expect(before.backendRequests.map((request) => request.operation)).toEqual(["phone_hub.notify"]);
+    expect(before.appRequests).toEqual([]);
+  });
+
+  it("withdraws a question of the agent's own in its conversation with the person", async () => {
+    const conversations = { schemaVersion: 1, answer: { answer: "recent", with: { items: [
+      { conversation: "cnv-2", kind: "channel", with: [], unread: 0, lastReadSeq: 0 },
+      { conversation: "cnv-1", kind: "dm", with: [{ principal: "prn-mina", kind: "person" }], unread: 0, lastReadSeq: 0 },
+    ] } } };
+    const answers = (command) => (request) => ({
+      result: request.operation === "team.personal_query" ? conversations : command,
+    });
+    const capabilities = ["phone_hub.v1", "team.v1"];
+    const done = withBackend({ capabilities, answer: answers({ schemaVersion: 1, reply: { reply: "done" } }) });
+    expect(await done.run(["--withdraw", "9"], agent)).toBe(0);
+    expect(done.backendRequests).toEqual([
+      { operation: "team.personal_query", requiredCapabilities: ["team.v1"], body: { schemaVersion: 1,
+        query: { read: "recent", kinds: ["dm"], limit: 50 }, agent: { agentId: "agent-1" } } },
+      { operation: "team.personal_command", requiredCapabilities: ["team.v1"], body: { schemaVersion: 1,
+        command: { do: "set_ask", conversation: "cnv-1", seq: 9, to: { state: "withdrawn" } }, agent: { agentId: "agent-1" } } },
+    ]);
+    expect(done.output.stdout).toBe("Withdrew the question of message 9: the person no longer sees it waiting.\n");
+
+    // The conversation with the person on a later page of direct messages.
+    const later = { schemaVersion: 1, answer: { answer: "recent", with: { items: [
+      { conversation: "cnv-3", kind: "dm", with: [{ principal: "prn-agent", kind: "agent", agentId: "agent-2" }],
+        unread: 0, lastReadSeq: 0 }], next: { at: 5, conversation: "cnv-3" } } } };
+    const queries = [];
+    const paged = withBackend({ capabilities, answer: (request) => {
+      if (request.operation !== "team.personal_query") return { result: { schemaVersion: 1, reply: { reply: "done" } } };
+      queries.push(request.body.query);
+      return { result: queries.length === 1 ? later : conversations };
+    } });
+    expect(await paged.run(["--withdraw", "9"], agent)).toBe(0);
+    expect(queries).toEqual([{ read: "recent", kinds: ["dm"], limit: 50 },
+      { read: "recent", kinds: ["dm"], limit: 50, after: { at: 5, conversation: "cnv-3" } }]);
+    expect(paged.backendRequests.at(-1).body.command.conversation).toBe("cnv-1");
+
+    const settled = withBackend({ capabilities,
+      answer: answers({ schemaVersion: 1, refused: { refused: "invalid_ask", why: "settled" } }) });
+    expect(await settled.run(["--withdraw", "9"], agent)).toBe(1);
+    expect(settled.output.stderr).toBe("The question of message 9 is answered already.\n");
+
+    for (const args of [["--withdraw", "nine"], ["--withdraw", "0"], ["--withdraw", "9", "and", "words"]]) {
+      const wrong = withBackend({ capabilities, answer: answers({}) });
+      expect(await wrong.run(args, agent)).toBe(2);
+      expect(wrong.backendRequests).toEqual([]);
+    }
+    const command = withBackend({ capabilities, answer: answers({}) });
+    expect(await command.run(["--withdraw", "9"])).toBe(2);
+    const older = withBackend({ answer: answers({}) });
+    expect(await older.run(["--withdraw", "9"], agent)).toBe(1);
+    expect(older.output.stderr).toContain("Questions are kept only by this host's Dure backend");
+  });
+});
 
 describe("notify message option placement", () => {
-  it.each(["--json", "--file", "--help", "-h"])("refuses trailing %s before sending anything", async (flag) => {
+  it.each(["--json", "--file", "--help", "-h", "--option", "--field", "--many"])("refuses trailing %s before sending anything", async (flag) => {
     const { run, requests } = await fixture();
-    for (const separator of [[], ["--"]]) {
-      const result = await run([...separator, "수정 완료", flag]);
+    for (const message of [["--", "수정 완료"], ["수정 완료", "--"]]) {
+      const result = await run([...message, flag]);
       expect(result.code).toBe(2);
       expect(result.stderr).toBe(`${flag} came after the message; put options before the message or before --\n`);
     }
@@ -718,8 +881,9 @@ describe("notify message option placement", () => {
 
   it.each([
     [["--json", "use --json here"], "use --json here"],
+    [["use --json here", "--json"], "use --json here"],
     [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
-  ])("keeps message text with leading options: %j", async (args, message) => {
+  ])("keeps message text with options before or after it: %j", async (args, message) => {
     const { run, requests } = await fixture();
     expect((await run(args)).code).toBe(0);
     expect(requests[0].body.message).toBe(message);

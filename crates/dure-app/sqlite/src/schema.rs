@@ -1,6 +1,7 @@
 mod backups;
 mod migration;
 pub(crate) use backups::is_recoverable_backup;
+pub use backups::{StoreBackupsSummary, migration_backups_summary};
 use backups::{UpgradeBackup, backup_path_to_text, prune_backups};
 use migration::migrate_schema;
 
@@ -840,6 +841,10 @@ CREATE TABLE IF NOT EXISTS agent_checkpoint_binding_authorities (
 )
 "#;
 
+// Nothing reads or writes agent_checkpoints or agent_checkpoint_receipts since
+// #3019. They stay because a backend from before #3019 (store 89 or older)
+// still reads them, and Stable may run one; a store step drops them once
+// Stable's oldest reader is past 89.
 const CREATE_AGENT_CHECKPOINTS: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_checkpoints (
     agent_id TEXT PRIMARY KEY REFERENCES agents(agent_id) ON DELETE CASCADE,
@@ -2128,6 +2133,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_AGENT_INTERACTION_SESSIONS,
     CREATE_AGENT_PROVIDER_STREAMS,
     CREATE_AGENT_TIMELINE_ROWS,
+    crate::agent_timeline::ADD_BODY_TYPE,
+    crate::agent_timeline::ADD_LIFECYCLE_STATE,
+    crate::agent_timeline::CREATE_LIFECYCLE_INDEX,
+    crate::agent_timeline::CREATE_LIFECYCLE_SEQUENCE_INDEX,
     CREATE_AGENT_TIMELINE_LIVE_TEXT,
     CREATE_AGENT_TIMELINE_SOURCE_RECEIPTS,
     CREATE_AGENT_PROVIDER_GAPS,
@@ -2319,6 +2328,44 @@ pub(crate) async fn preflight_database(path: &Path) -> Result<(), DomainStoreErr
         });
     }
     Ok(())
+}
+
+const UPGRADE_PROBE_BUSY_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Returns `true` when `path` is an existing store database whose committed
+/// schema version is older than [`CURRENT_STORE_SCHEMA_VERSION`].
+///
+/// Opens the database read-only with a short busy timeout so callers can probe
+/// safely while a migration transaction or `VACUUM INTO` backup is running.
+pub(crate) async fn database_needs_schema_upgrade(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() == 0 {
+        return false;
+    }
+
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .create_if_missing(false)
+        .busy_timeout(UPGRADE_PROBE_BUSY_TIMEOUT);
+    let Ok(mut connection) = SqliteConnection::connect_with(&options).await else {
+        return false;
+    };
+
+    let needs_upgrade = match table_exists(&mut connection, "store_metadata").await {
+        Ok(true) => match read_metadata(&mut connection).await {
+            Ok(metadata) => {
+                (1..CURRENT_STORE_SCHEMA_VERSION).contains(&metadata.schema_info.schema_version)
+                    && metadata.schema_info.validate_for_current_host().is_ok()
+            }
+            Err(_) => false,
+        },
+        _ => false,
+    };
+    let _ = connection.close().await;
+    needs_upgrade
 }
 
 async fn inspect_existing_database(path: &Path) -> Result<Option<Metadata>, DomainStoreErrorV1> {
@@ -3820,6 +3867,36 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     89,
                     &statements,
                     "migrate_v88_to_v89",
+                )
+                .await?;
+            }
+            89 => {
+                // Lifecycle lookups use derived, indexed metadata instead of
+                // parsing every message body in a conversation (#1245).
+                let mut statements = Vec::new();
+                for (column, statement) in [
+                    ("body_type", crate::agent_timeline::ADD_BODY_TYPE),
+                    (
+                        "lifecycle_state",
+                        crate::agent_timeline::ADD_LIFECYCLE_STATE,
+                    ),
+                ] {
+                    if !table_column_exists(pool, "agent_timeline_rows", column).await? {
+                        statements.push(statement);
+                    }
+                }
+                statements.extend([
+                    crate::agent_timeline::CREATE_LIFECYCLE_INDEX,
+                    crate::agent_timeline::CREATE_LIFECYCLE_SEQUENCE_INDEX,
+                ]);
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    89,
+                    90,
+                    &statements,
+                    "migrate_v89_to_v90",
                 )
                 .await?;
             }

@@ -69,10 +69,15 @@ const unlistedAgentListingDependencies = {
 		run: DureStructuredAgentRunResultV1,
 		project: Project,
 		parent: AgentRunParentRefV1 | undefined,
+		startedAtMs: number | undefined,
 	) =>
 		presentStructuredRunInBackground(
 			run,
-			{ projectPath: project.path, ...(parent ? { parent } : {}) },
+			{
+				projectPath: project.path,
+				...(parent ? { parent } : {}),
+				...(startedAtMs === undefined ? {} : { startedAtMs }),
+			},
 			{
 				...structuredRunPresentationDependencies,
 				ensureProject: async () => project,
@@ -199,6 +204,7 @@ export async function listUnlistedAgent(
 			},
 			project,
 			parent,
+			typeof launch.startedAtMs === "number" ? launch.startedAtMs : undefined,
 		);
 		return true;
 	}

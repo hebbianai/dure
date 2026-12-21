@@ -125,6 +125,17 @@ pub trait AgentGoalStore: Send + Sync {
         request: &'a AgentGoalTurnRequestV1,
     ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
 
+    /// Applies the stop rule of [`Self::prepare_agent_goal_turn`] alone, for
+    /// a goal whose conversation has no provider to start its next turn: when
+    /// the conversation stopped the active goal at `expected_revision`, the
+    /// goal is settled as that preparation would settle it and returned.
+    fn settle_stopped_agent_goal<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+        expected_revision: u64,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Option<AgentGoalRecordV1>>;
+
     fn fail_agent_goal<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,

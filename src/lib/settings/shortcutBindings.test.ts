@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   chordFromEvent,
+  formatShortcutLabels,
   isBindableChord,
   isShortcutCaptureActive,
   setShortcutCaptureActive,
@@ -16,6 +17,7 @@ import {
   type KeyChord,
 } from "@/lib/settings/shortcutBindings";
 import type { Shortcut } from "@/lib/settings/settingsShortcuts";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 const mocks = vi.hoisted(() => ({
   buildDisplayCatalog: vi.fn(),
@@ -81,18 +83,36 @@ describe("chordFromLabels", () => {
 
 describe("chordToLabels", () => {
   it("⌘ ⇧ ⌥ 순서로 키캡을 만든다", () => {
-    expect(chordToLabels(chord({ mod: true, shift: true, alt: true, key: "t" })))
+    expect(chordToLabels(chord({ mod: true, shift: true, alt: true, key: "t" }), "macos"))
       .toEqual(["⌘", "⇧", "⌥", "T"]);
   });
 
   it("기호 키는 기호로 되돌린다", () => {
-    expect(chordToLabels(chord({ mod: true, key: "backspace" }))).toEqual(["⌘", "⌫"]);
+    expect(chordToLabels(chord({ mod: true, key: "backspace" }), "macos")).toEqual(["⌘", "⌫"]);
   });
 
   it("라벨→조합→라벨 왕복이 안정적이다", () => {
     for (const labels of [["⌘", "P"], ["⌘", "⇧", "T"], ["⌥", "⌫"], ["⌘", "←"]]) {
-      expect(chordToLabels(chordFromLabels(labels) as KeyChord)).toEqual(labels);
+      expect(chordToLabels(chordFromLabels(labels) as KeyChord, "macos")).toEqual(labels);
     }
+  });
+
+  it("renders Ctrl, Shift and Alt on Linux and Windows instead of macOS glyphs", () => {
+    for (const platform of ["linux", "windows"] as const) {
+      expect(
+        chordToLabels(chord({ mod: true, shift: true, alt: true, key: "t" }), platform),
+      ).toEqual(["Ctrl", "Shift", "Alt", "T"]);
+      expect(chordToLabels(chord({ mod: true, key: "n" }), platform)).toEqual([
+        "Ctrl",
+        "N",
+      ]);
+      expect(
+        chordFromLabels(chordToLabels(chord({ mod: true, shift: true, alt: true, key: "t" }), platform)),
+      ).toEqual(chord({ mod: true, shift: true, alt: true, key: "t" }));
+    }
+    expect(formatShortcutLabels(["⌘", "⇧", "K"], "macos")).toBe("⌘⇧K");
+    expect(formatShortcutLabels(["⌘", "⇧", "K"], "linux")).toBe("Ctrl+Shift+K");
+    expect(formatShortcutLabels(["⌘", "⇧", "K"], "windows")).toBe("Ctrl+Shift+K");
   });
 });
 
@@ -191,26 +211,26 @@ describe("캡처 잠금 (리뷰 지적: ⌘W 지정하려다 pane이 닫힘)", (
 
 describe("resolveShortcuts", () => {
   it("재지정이 없으면 카탈로그 기본값 그대로다", () => {
-    const resolved = resolveShortcuts({}, CATALOG);
+    const resolved = resolveShortcuts({}, CATALOG, "macos");
     expect(resolved.every((s) => !s.modified)).toBe(true);
     expect(resolved.every((s) => !s.unassigned)).toBe(true);
     expect(resolved.find((s) => s.id === "search")?.keys).toEqual([["⌘", "P"]]);
   });
 
   it("재지정하면 modified가 되고 키캡이 새 조합으로 바뀐다", () => {
-    const resolved = resolveShortcuts({ search: chord({ mod: true, key: "k" }) }, CATALOG);
+    const resolved = resolveShortcuts({ search: chord({ mod: true, key: "k" }) }, CATALOG, "macos");
     const search = resolved.find((s) => s.id === "search");
     expect(search?.modified).toBe(true);
     expect(search?.keys).toEqual([["⌘", "K"]]);
   });
 
   it("기본값과 같은 값으로 재지정하면 modified가 아니다", () => {
-    const resolved = resolveShortcuts({ search: chord({ mod: true, key: "p" }) }, CATALOG);
+    const resolved = resolveShortcuts({ search: chord({ mod: true, key: "p" }) }, CATALOG, "macos");
     expect(resolved.find((s) => s.id === "search")?.modified).toBe(false);
   });
 
   it("null 재지정은 할당 없음이 되고 키캡이 사라진다", () => {
-    const resolved = resolveShortcuts({ close: null }, CATALOG);
+    const resolved = resolveShortcuts({ close: null }, CATALOG, "macos");
     const close = resolved.find((s) => s.id === "close");
     expect(close?.unassigned).toBe(true);
     expect(close?.modified).toBe(true);
@@ -220,19 +240,48 @@ describe("resolveShortcuts", () => {
   it("할당을 해제해도 rebindable은 유지된다 — 되돌릴 버튼이 사라지면 안 된다", () => {
     // 리뷰 지적: UI가 isRebindable(resolved)를 보면 keys가 비어 false가 되어
     // 키캡·해제·기본값 버튼이 전부 사라지고 영구 dead-end가 됐다.
-    const resolved = resolveShortcuts({ close: null }, CATALOG);
+    const resolved = resolveShortcuts({ close: null }, CATALOG, "macos");
     expect(resolved.find((s) => s.id === "close")?.rebindable).toBe(true);
   });
 
   it("범위 표기 항목은 rebindable이 false다", () => {
-    expect(resolveShortcuts({}, CATALOG).find((s) => s.id === "range")?.rebindable).toBe(false);
+    expect(resolveShortcuts({}, CATALOG, "macos").find((s) => s.id === "range")?.rebindable).toBe(false);
   });
 
   it("범위 표기 항목은 재지정을 무시하고 기본 표시를 지킨다", () => {
-    const resolved = resolveShortcuts({ range: chord({ mod: true, key: "z" }) }, CATALOG);
+    const resolved = resolveShortcuts({ range: chord({ mod: true, key: "z" }) }, CATALOG, "macos");
     const range = resolved.find((s) => s.id === "range");
     expect(range?.modified).toBe(false);
     expect(range?.keys).toEqual([["⌘", "1"], ["…"], ["⌘", "9"]]);
+  });
+
+  it("formats single chords and ranges for the current desktop platform", () => {
+    setDesktopPlatform("linux");
+    const linux = resolveShortcuts({}, CATALOG);
+    expect(linux.find((s) => s.id === "search")?.keys).toEqual([["Ctrl", "P"]]);
+    expect(linux.find((s) => s.id === "range")?.keys).toEqual([
+      ["Ctrl", "1"],
+      ["…"],
+      ["Ctrl", "9"],
+    ]);
+
+    setDesktopPlatform("windows");
+    const windows = resolveShortcuts({}, CATALOG);
+    expect(windows.find((s) => s.id === "search")?.keys).toEqual([["Ctrl", "P"]]);
+    expect(windows.find((s) => s.id === "range")?.keys).toEqual([
+      ["Ctrl", "1"],
+      ["…"],
+      ["Ctrl", "9"],
+    ]);
+
+    setDesktopPlatform("macos");
+    const macos = resolveShortcuts({}, CATALOG);
+    expect(macos.find((s) => s.id === "search")?.keys).toEqual([["⌘", "P"]]);
+    expect(macos.find((s) => s.id === "range")?.keys).toEqual([
+      ["⌘", "1"],
+      ["…"],
+      ["⌘", "9"],
+    ]);
   });
 });
 
@@ -337,7 +386,13 @@ describe("filterShortcuts", () => {
 
   it("검색어는 명령 이름과 키 표기 양쪽을 본다", () => {
     expect(filterShortcuts(resolved, "all", "검색").map((s) => s.id)).toEqual(["search"]);
-    expect(filterShortcuts(resolved, "all", "⌘").length).toBeGreaterThan(0);
+    expect(filterShortcuts(resolved, "all", "Ctrl").length).toBeGreaterThan(0);
+    const macResolved = resolveShortcuts(
+      { close: chord({ mod: true, key: "p" }), "term-copy": null },
+      CATALOG,
+      "macos",
+    );
+    expect(filterShortcuts(macResolved, "all", "⌘").length).toBeGreaterThan(0);
   });
 
   it("번역된 이름으로도 찾을 수 있다", () => {

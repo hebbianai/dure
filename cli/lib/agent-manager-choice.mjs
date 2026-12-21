@@ -283,8 +283,9 @@ export async function collectAgentManager({ agentId, backend, resolveAppBackend,
   return { managerLink, manager: manager?.agentId ? named(manager) : manager };
 }
 
-/** The line `dure runs show` prints for collectAgentManager's facts, if any. */
-export function formatAgentManager({ managerLink, manager, managerLinkError }) {
+/** The line `dure runs show` prints for collectAgentManager's facts, if any,
+ * naming a shell's Session as `show` gives the lines beside it (#2924). */
+export function formatAgentManager({ managerLink, manager, managerLinkError }, show) {
   if (managerLinkError) return [`Manager: not read now (${managerLinkError.remoteCode ?? managerLinkError.code})`];
   if (!managerLink) return [];
   const { managerChoice } = managerLink;
@@ -292,6 +293,6 @@ export function formatAgentManager({ managerLink, manager, managerLinkError }) {
     return [`Manager: ${manager.selector ?? manager.agentId}, ` +
       (managerChoice?.agentId ? "where a person put it" : "the parent its Run recorded")];
   }
-  if (manager) return [`Manager: the shell in Session ${manager.sessionId} --workspace ${manager.workspaceId}`];
+  if (manager) return [`Manager: the shell in Session ${show(manager.sessionId)} --workspace ${show(manager.workspaceId)}`];
   return [managerChoice?.topLevel ? "Manager: none; a person put it at the top level" : "Manager: none"];
 }

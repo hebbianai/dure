@@ -22,6 +22,12 @@ const REASONS: ReadonlySet<string> = new Set<TurnFailureReason>([
 	"runtime_replaced",
 ]);
 
+/** Whether the account's own limit stopped the turn, as the backend's
+ * `account_recovery_cause` reads it. */
+export function stoppedAtLimit(reason: TurnFailureReason | undefined): boolean {
+	return reason === "usage_limit" || reason === "rate_limit";
+}
+
 export function parseTurnFailureReason(
 	detail: string | null | undefined,
 ): TurnFailureReason | undefined {

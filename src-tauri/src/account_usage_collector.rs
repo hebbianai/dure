@@ -1042,9 +1042,9 @@ fn persist_cache<T: Serialize>(path: &Path, cache: &T) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::{
+    use crate::usage::{CodexRateLimitUsage, CodexUsageReading};
+    use dure_provider_profile::usage_check::{
         ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
-        CodexRateLimitUsage, CodexUsageReading,
     };
 
     #[tokio::test]

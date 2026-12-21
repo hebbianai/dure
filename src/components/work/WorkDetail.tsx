@@ -48,6 +48,7 @@ import { WorkAlsoManagedBy, WorkBreadcrumb } from "@/components/work/WorkBreadcr
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { WorkManagedList } from "@/components/work/WorkManagedList";
 import { useAgentLaunchPaneId } from "@/components/work/useAgentLaunchPaneId";
+import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
 	useWorkShell,
 	workShellRowFacts,
@@ -162,7 +163,9 @@ function signsInOnItsHost(agent: Agent): boolean {
 	);
 }
 
-/** The account control the agent's pane offers, shown while the agent is
+/** Until 0.4.0: only the old Work screen uses this card-level account switch;
+ * `WorkSideAbout` owns the account picker in the new Work screen (#2651).
+ * The account control the agent's pane offers, shown while the agent is
  * signed out: a switch moves its conversation to a signed-in account, the
  * other way out besides signing in again in its terminal. It stays mounted,
  * and whenever the pane's toolbar must show it (`mustShow`: a pending switch,
@@ -322,7 +325,9 @@ function WorkAgentDetail({
 	);
 }
 
-/** An agent's card at the top of its detail. The card names the agent, so
+/** Until 0.4.0: only the old Work screen uses this card and its inline
+ * rename; `WorkSideAbout` owns renaming in the new Work screen (#2651).
+ * An agent's card at the top of its detail. The card names the agent, so
  * its name renames it in place (AgentNameEdit), and so does the card's
  * menu's Rename…. */
 function WorkAgentCard({
@@ -393,7 +398,10 @@ interface WorkDetailAction {
 	readonly run: () => void;
 }
 
-/** A detail's controls at its card's trailing edge: its own first, then its
+/** Until 0.4.0: only the old Work screen uses these head card actions
+ * (account, Show in Space, Update, rename); `WorkSideAbout` owns them in the
+ * new Work screen (#2651).
+ * A detail's controls at its card's trailing edge: its own first, then its
  * account control when it shows (`WorkAccountSwitch`), then its column's,
  * ending with the one that closes it. Icons with tooltips and accessible
  * names, so the header spends no line on them. */
@@ -465,6 +473,19 @@ function WorkColumnActions({
 }) {
 	const pinned = useWorkViewStore((state) => state.pinned);
 	const close = useCloseWorkColumn();
+	// The new Work screen (#2651) opens and closes its own conversations: an
+	// agent's work in one of them has that close alone, none where nothing
+	// else is open, and no pin.
+	const ownClose = useWorkColumnClose();
+	if (ownClose !== undefined) {
+		return ownClose ? (
+			<span data-slot="work-column-actions" className={cn("flex items-center", className)}>
+				<IconButton title={t("common.close")} onClick={ownClose}>
+					<X />
+				</IconButton>
+			</span>
+		) : null;
+	}
 	return (
 		<span
 			data-slot="work-column-actions"

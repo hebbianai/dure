@@ -699,18 +699,18 @@ async fn previous_schema_is_backed_up_migrated_and_projected() {
                 .is_some_and(|name| name.to_string_lossy().ends_with(".bak"))
         })
         .collect::<Vec<_>>();
-    // One copy for the whole upgrade, taken before its first step.
+    // One copy for the whole upgrade, taken before its first non-additive step (3 -> 4).
     assert_eq!(backups.len(), 1);
     assert!(is_recoverable_backup(&backups[0]));
 
-    let v1_backup = &backups[0];
+    let upgrade_backup = &backups[0];
     assert!(
-        v1_backup
+        upgrade_backup
             .to_string_lossy()
-            .contains(&format!("schema-1-to-{CURRENT_STORE_SCHEMA_VERSION}."))
+            .contains(&format!("schema-3-to-{CURRENT_STORE_SCHEMA_VERSION}."))
     );
     let options = SqliteConnectOptions::new()
-        .filename(v1_backup)
+        .filename(upgrade_backup)
         .read_only(true);
     let mut backup = SqliteConnection::connect_with(&options).await.unwrap();
     assert_eq!(
@@ -719,7 +719,7 @@ async fn previous_schema_is_backed_up_migrated_and_projected() {
             .unwrap()
             .schema_info
             .schema_version,
-        1
+        3
     );
 }
 

@@ -15,8 +15,7 @@ import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, sel
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
-import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
-import { appAdoptsBackgroundRuns, formatRunPresentation } from "./run-presentation.mjs";
+import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } from "./run-presentation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { shortId } from "./short-id.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
@@ -403,12 +402,13 @@ export async function collectAgentRun({
 export const agentRunExitCode = agentSpawnQueryExitCode;
 
 /** A Run's report as `dure run` prints it: its receipt, what to do about a
- * login that stopped it, then where its pane opened (`presentation`) and a
- * failed `registration` in the app's Agent list, when there is one. */
+ * login or first-run question that stopped it, then where its pane opened
+ * (`presentation`) and a failed `registration` in the app's Agent list, when
+ * there is one. */
 export function formatAgentRun(report, { presentation, registration } = {}) {
   return [
     formatRunReceipt(report),
-    runLoginGuidance(report),
+    runReceiptGuidance(report, presentation),
     presentation && formatRunPresentation(presentation),
     registration?.state === "failed" && `registration\tfailed (${registration.error.code}); inspect with ` +
       dureCommandLine(["runs", "show", shortId(report.receipt.plan.agentId)]),

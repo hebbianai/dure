@@ -5,8 +5,11 @@ import {
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentPlacement, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { claudeCloudSession } from "./contracts/claude-cloud.mjs";
 import { record } from "./contracts/wire-validation.mjs";
-import { formatRunCandidates, resolveRunAgent } from "./run-agent-selection.mjs";
+import { resolveRunAgent } from "./run-agent-selection.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
+import { idFits, shortIds } from "./short-id.mjs";
 
 export const TRANSCRIPT_HELP = `dure transcript — copy-ready canonical conversation transcript
 
@@ -16,7 +19,8 @@ Usage:
 Options:
   -n N              Show the last N messages (default 20)
   --all             Show the complete conversation history
-  --workspace ID    Select an agent by workspace ID when multiple agents share the same name
+  --workspace ID    Select an agent by workspace ID, or its first 6 or more characters,
+                    when multiple agents share the same name
   --backend ID      Use a specific backend profile
   --json            Output structured JSON instead of formatted text
 
@@ -60,39 +64,50 @@ function inspectBinding(result, agentId, expectedInteractionSessionId) {
   return binding;
 }
 
-function listedAgentLine(agent) {
+/** One listed Agent of a refusal, by the beginnings of its Agent and
+ * workspace IDs that tell it from the others, which transcript takes (#2924). */
+function listedAgentLine(agent, show) {
   const workspace = agent.runtimeBinding?.workspaceId;
-  return `  ${agent.project}/${agentDisplayName(agent)} (${agent.id}${workspace ? ` workspace=${workspace}` : ""})`;
+  return `  ${agent.project}/${agentDisplayName(agent)} (${show(agent.id)}${workspace ? ` workspace=${show(workspace)}` : ""})`;
+}
+
+/** listedAgentLine for each of `agents`, whole where `short` is false, as
+ * with --json, which keeps whole IDs in the refusal it prints as text. */
+function listedAgentLines(agents, short) {
+  const show = short ? shortIds(agents.flatMap((agent) => [agent.id, agent.runtimeBinding?.workspaceId ?? []])) : (id) => id;
+  return agents.map((agent) => listedAgentLine(agent, show)).join("\n");
 }
 
 /** The Agent a transcript query names in the app's Agent list, if any, or why
  * the list cannot tell. With `backendId` (--backend), only an Agent the list
- * places on that backend profile is a candidate. */
-export function listedTranscriptAgent(registry, query, { workspaceId, backendId } = {}) {
+ * places on that backend profile is a candidate. A refusal names Agents and
+ * workspaces by their beginnings, or whole unless `short`. */
+export function listedTranscriptAgent(registry, query, { workspaceId, backendId, short = true } = {}) {
   const named = matchingAgents(registry, query).filter(
     (agent) => backendId === undefined || agentPlacement(agent) === backendId,
   );
+  // A workspace typed by its beginning that fits several of theirs selects none.
   const matches = workspaceId === undefined
     ? named
-    : named.filter((agent) => agent.runtimeBinding?.workspaceId === workspaceId);
+    : named.filter((agent) => idFits(agent.runtimeBinding?.workspaceId, workspaceId));
   if (matches.length === 0 && named.length > 0) {
     return {
       error: `No agent '${query}' found in workspace '${workspaceId}'.\n` +
         `Found ${named.length} agent(s) with that name in other workspaces:\n` +
-        named.map(listedAgentLine).join("\n"),
+        listedAgentLines(named, short),
     };
   }
   if (matches.length > 1) {
     return {
       error: `'${query}' matches multiple Agents; use project/name, an Agent ID, or --workspace ID:\n` +
-        matches.map(listedAgentLine).join("\n"),
+        listedAgentLines(matches, short),
     };
   }
   return { agent: matches[0] };
 }
 
 /** The Agent a selector names on the backend, by the same rules as dure runs. */
-async function selectedAgentId({ selector, registry, workspaceId, backend, requestBackend }) {
+async function selectedAgentId({ selector, registry, workspaceId, backend, requestBackend, short }) {
   const resolved = await resolveRunAgent({
     selector,
     registry,
@@ -105,7 +120,8 @@ async function selectedAgentId({ selector, registry, workspaceId, backend, reque
   if (resolved.error) {
     const { code, message, candidates } = resolved.error;
     throw Object.assign(
-      new Error([message ?? code, ...formatRunCandidates(candidates)].join("\n")),
+      // Transcript refuses in text alone, by beginnings, or whole with --json.
+      new Error([message ?? code, ...formatRunCandidates(candidates, { short, besides: [selector] })].join("\n")),
       { code },
     );
   }
@@ -114,12 +130,14 @@ async function selectedAgentId({ selector, registry, workspaceId, backend, reque
 
 /** The transcript of the Agent `agentId` names exactly, or else of the one
  * `selector` names on the backend. `registry` is the app's Agent list, as
- * loadSessionClientProjection reads it. */
+ * loadSessionClientProjection reads it. A refusal names each candidate by
+ * the beginning of its ID, or whole unless `short`. */
 export async function collectBackendAgentTranscript({
   agentId,
   selector,
   registry,
   workspaceId,
+  short = true,
   backend,
   deadlineMs,
   entryLimit,
@@ -154,6 +172,7 @@ export async function collectBackendAgentTranscript({
       workspaceId,
       backend: { ...backend, transportOptions },
       requestBackend,
+      short,
     }));
   const inspected = await requestBackend(
     profile,
@@ -170,7 +189,8 @@ export async function collectBackendAgentTranscript({
     expectedInteractionSessionId,
   );
 
-  return collectAgentTranscript({
+  let cloud;
+  const transcript = await collectAgentTranscript({
     agentId: binding.agentId,
     providerId: binding.providerId,
     interactionSessionId: binding.interactionSessionId,
@@ -188,11 +208,19 @@ export async function collectBackendAgentTranscript({
       if (!record(response.result) || !("read" in response.result)) {
         invalid("The Agent transcript read response is invalid.");
       }
+      if (request.direction === "tail" && response.result.read?.type === "page") {
+        cloud = claudeCloudSession(response.result.place, response.result.read.page);
+      }
       return response.result.read;
     },
   });
+  return cloud ? { ...transcript, cloud } : transcript;
 }
 
 export function formatBackendAgentTranscript(transcript, { json = false } = {}) {
-  return formatAgentTranscript(transcript, { json });
+  const { cloud } = transcript;
+  const text = formatAgentTranscript(transcript, { json });
+  if (json || !cloud) return text;
+  const status = cloud.status === "working" ? "Working in Claude’s cloud" : cloud.result ?? "Sent";
+  return `${status} · [Open in Claude](${cloud.url})\n${cloud.stop}\n\n${text}`;
 }

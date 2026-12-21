@@ -2,7 +2,7 @@
 //! holding their projects runs short of space ([`crate::storage_pressure`]).
 //!
 //! Every few minutes the loop reads the free space of each volume holding a
-//! registered project; it measures no folder. While an episode is open, the
+//! registered project. It scans folders only before sending a warning. The
 //! lead of each Run in those projects whose child Agent is still live (the
 //! Agent or Session that started it, from the backend's one map of Run links)
 //! receives one Message through the inbox child results use
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dure_git_checkout::GitCheckoutVolume;
+use dure_git_checkout::{GitCheckoutVolume, git_repository_identity, list_checkouts};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::time::MissedTickBehavior;
@@ -29,7 +29,8 @@ use crate::child_result_delivery::ChildParent;
 use crate::project_catalog::ProjectProjection;
 use crate::run_links::{ChildRuntime, LinkedParent, RunLink, child_ended, child_runtime};
 use crate::storage_pressure::{
-    PressureChange, PressureEpisode, Reading, SAMPLE_INTERVAL, VolumePressure, warning_message,
+    PressureChange, PressureEpisode, Reading, ReclaimableBuildOutputHint, SAMPLE_INTERVAL,
+    VolumePressure, warning_message_with_candidates,
 };
 use crate::{BackendDispatchError, ControlPlaneError, ServiceState, now_ms, projects_catalog};
 
@@ -202,14 +203,18 @@ async fn child_runs(state: &ServiceState, run: &RunLink) -> bool {
     }
     let terminal = match &runtime {
         ChildRuntime::Terminal(selection, authority) => {
-            match inspect_terminal(state, selection, authority).await {
-                Ok(inspection) => inspection,
-                Err(_) => return true,
+            if state.host_absences.archives(authority) {
+                None
+            } else {
+                match inspect_terminal(state, selection, authority).await {
+                    Ok(inspection) => inspection,
+                    Err(_) => return true,
+                }
             }
         }
         _ => None,
     };
-    let ended = child_ended(&runtime, terminal.as_ref());
+    let ended = child_ended(&runtime, terminal.as_ref(), &state.host_absences);
     state
         .run_links
         .record_end(&run.operation_id, ended.then_some(identity));
@@ -236,6 +241,78 @@ async fn live_leads(
     leads
 }
 
+const MAX_WARNING_SCAN: Duration = Duration::from_secs(5);
+const MAX_WARNING_CANDIDATES: usize = 3;
+
+/// Bounded scan for the largest reclaimable `CACHEDIR.TAG` build outputs on
+/// this volume, called only when a lead is about to be warned (#2685).
+async fn largest_reclaimable_build_outputs(
+    state: &ServiceState,
+    projects: &[ProjectProjection],
+    volume_id: &str,
+) -> Vec<ReclaimableBuildOutputHint> {
+    let volume_id = volume_id.to_owned();
+    let Ok(catalog) = projects_catalog(state).await else {
+        return Vec::new();
+    };
+    let protected: Vec<PathBuf> = catalog
+        .projects()
+        .map(|project| project.root().to_path_buf())
+        .collect();
+    let targets: Vec<(String, PathBuf)> = projects
+        .iter()
+        .filter_map(|project| {
+            let root = catalog.project(&project.id)?.root().to_path_buf();
+            Some((project.id.clone(), root))
+        })
+        .collect();
+    tokio::task::spawn_blocking(move || {
+        let deadline = Instant::now() + MAX_WARNING_SCAN;
+        let mut seen_repos = BTreeSet::new();
+        let mut found = Vec::new();
+        for (project_id, root) in targets {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if let Ok(identity) = git_repository_identity(&root)
+                && !seen_repos.insert(identity)
+            {
+                continue;
+            }
+            let Ok(listing) = list_checkouts(&root, &protected) else {
+                continue;
+            };
+            let measured = listing.measure(|| Instant::now() >= deadline);
+            for checkout in measured.checkouts {
+                for candidate in checkout.reclaimable_build_outputs {
+                    let path = Path::new(&candidate.checkout_path).join(&candidate.relative_path);
+                    if !dure_git_checkout::checkout_volume(&path)
+                        .is_some_and(|volume| volume.id == volume_id)
+                    {
+                        continue;
+                    }
+                    let path = path.to_string_lossy().into_owned();
+                    found.push(ReclaimableBuildOutputHint {
+                        project_id: project_id.clone(),
+                        path,
+                        size_bytes: candidate.size_bytes,
+                    });
+                }
+            }
+        }
+        found.sort_by(|left, right| {
+            right
+                .size_bytes
+                .cmp(&left.size_bytes)
+                .then_with(|| left.path.cmp(&right.path))
+        });
+        found.truncate(MAX_WARNING_CANDIDATES);
+        found
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// Tells each lead of a live Run in `projects` once in the open episode.
 /// Returns whether anyone new was settled.
 async fn warn_leads(
@@ -246,6 +323,14 @@ async fn warn_leads(
     at: Instant,
 ) -> bool {
     let leads = live_leads(state, projects).await;
+    let has_unsettled = warnings
+        .volumes
+        .get(&volume.id)
+        .is_some_and(|warning| leads.keys().any(|key| !warning.settled.contains(key)));
+    if !has_unsettled {
+        return false;
+    }
+    let candidates = largest_reclaimable_build_outputs(state, projects, &volume.id).await;
     let Some(warning) = warnings.volumes.get_mut(&volume.id) else {
         return false;
     };
@@ -256,10 +341,11 @@ async fn warn_leads(
         .iter()
         .map(|project| project.display_name.clone())
         .collect();
-    let (title, markdown) = warning_message(
+    let (title, markdown) = warning_message_with_candidates(
         volume,
         warning.pressure.fast_fall_per_hour(at, volume),
         &names,
+        &candidates,
     );
     let mut settled_any = false;
     for (key, lead) in leads {
@@ -279,7 +365,7 @@ async fn warn_leads(
                         markdown: markdown.clone(),
                         from: None,
                         hearing: Hearing::NextStep,
-                        chat_notice: false,
+                        chat_notice: None,
                     },
                 )
                 .await

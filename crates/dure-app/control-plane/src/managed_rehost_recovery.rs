@@ -27,7 +27,9 @@
 //! resumed at all, or when resuming it is refused because another session
 //! writes it. One whose replacement already reached the managed create ledger
 //! is resumed as before, because that replacement holds the conversation
-//! until it finishes.
+//! until it finishes. A session that a completed rehost created counts its
+//! predecessors as itself: an Agent still bound to one of them holds the
+//! conversation through it until that rehost is published.
 //!
 //! One it finished is published to the Agent whose binding still names its
 //! source, as `dure hmux rehost publish` would (#2958). Without that, the
@@ -36,25 +38,39 @@
 //! one whose conversation went on: it was resumed only to release its
 //! replacement, and publishing it would bind the conversation in an older
 //! session than the one running it.
+//!
+//! A rehost that completed while nobody published it, because its client or
+//! this backend ended first, is published the same way once it has been
+//! complete for a while: to the one Agent whose binding still names its
+//! source, at the session Hmux resolves its source to now. It is left alone
+//! when its conversation went on, or when another Agent holds that session.
+//! A final answer settles it for this backend's lifetime, so one that is
+//! refused is not refused again every few minutes. One that Hmux or the store
+//! could not answer for is tried at the next few sweeps.
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dure_app::{AgentSpawnParentV1, OperationIdV1, ProviderIdV1};
+use dure_app::{AgentIdV1, AgentSpawnParentV1, OperationIdV1, ProviderIdV1};
 use dure_app_sqlite::SqliteDomainStore;
 use futures_util::future::BoxFuture;
 use hmux_client::recovery_journal::{
-    ManagedRehostExpiry, ManagedRehostExpiryCause, PendingManagedRehostOperation,
-    expire_pending_managed_rehost, pending_managed_rehost_operations,
+    CompletedManagedRehostOperation, ManagedRehostEdge, ManagedRehostExpiry,
+    ManagedRehostExpiryCause, ManagedRehostResolutionLookup, PendingManagedRehostOperation,
+    expire_pending_managed_rehost, managed_rehost_edges, managed_rehost_operations,
+    resolve_managed_rehost_current,
 };
 use hmux_client::{ManagedSessionRehoster, refused_for_conversation_writer};
-use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE;
+use hmux_runtime_contract::{
+    MANAGED_CONVERSATION_WRITER_CONFLICT_CODE, ProviderConversationIdentitySeed,
+};
 
-use crate::agent_runtime_native_rehost::request::publish_completed;
+use crate::agent_runtime_native_rehost::request::{publish_completed, publish_successor_of};
 use crate::agent_runtime_session_lookup::session_owners;
-use crate::{HmuxToolchainIdentity, ServiceState};
+use crate::{BackendFailureDispositionV1, HmuxToolchainIdentity, ServiceState};
 
 #[cfg(test)]
 mod tests;
@@ -73,6 +89,7 @@ const RESCAN_INTERVAL: Duration = if cfg!(test) {
 /// Runs for the service lifetime: one sweep at startup and after every wake
 /// or rescan interval, only while this process is the mutation authority.
 pub(crate) async fn run(state: Arc<ServiceState>) {
+    let mut completed = CompletedRehosts::default();
     loop {
         state.wait_for_mutation_authority().await;
         let resumer: Arc<dyn PendingRehostResumer> =
@@ -82,6 +99,7 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
             resumer,
             state.store.as_ref(),
             state.as_ref(),
+            &mut completed,
             MINIMUM_PENDING_AGE,
         )
         .await
@@ -113,38 +131,67 @@ pub(crate) struct ResumeFailure {
     pub(crate) message: String,
 }
 
-/// What this backend recorded of a pending operation's conversation.
-/// Production reads the store; tests script the answer.
+/// What the store is asked about a journaled rehost, pending or completed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RehostSource<'a> {
+    pub(crate) session_id: &'a str,
+    pub(crate) workspace_id: &'a str,
+    pub(crate) conversation: Option<&'a ProviderConversationIdentitySeed>,
+    /// The sessions its source was rehosted from, nearest first.
+    pub(crate) predecessors: &'a [AgentSpawnParentV1],
+}
+
+impl<'a> From<&'a PendingManagedRehostOperation> for RehostSource<'a> {
+    fn from(operation: &'a PendingManagedRehostOperation) -> Self {
+        Self {
+            session_id: &operation.source_session_id,
+            workspace_id: &operation.source_workspace_id,
+            conversation: operation.conversation.as_ref(),
+            predecessors: &[],
+        }
+    }
+}
+
+impl<'a> From<&'a CompletedManagedRehostOperation> for RehostSource<'a> {
+    fn from(operation: &'a CompletedManagedRehostOperation) -> Self {
+        Self {
+            session_id: &operation.source_session_id,
+            workspace_id: &operation.source_workspace_id,
+            conversation: operation.conversation.as_ref(),
+            predecessors: &[],
+        }
+    }
+}
+
+/// What this backend recorded of a rehost's conversation. Production reads
+/// the store; tests script the answer.
 pub(crate) trait ConversationRecords: Send + Sync {
     /// Whether the conversation went on in another session after the
-    /// operation's source held it. An operation that names no conversation,
-    /// or one the store doesn't know, did not.
-    fn went_on<'a>(
-        &'a self,
-        operation: &'a PendingManagedRehostOperation,
-    ) -> BoxFuture<'a, Result<bool, String>>;
+    /// rehost's source held it. A rehost that names no conversation, or one
+    /// the store doesn't know, did not.
+    fn went_on<'a>(&'a self, rehost: RehostSource<'a>) -> BoxFuture<'a, Result<bool, String>>;
 }
 
 impl ConversationRecords for SqliteDomainStore {
-    fn went_on<'a>(
-        &'a self,
-        operation: &'a PendingManagedRehostOperation,
-    ) -> BoxFuture<'a, Result<bool, String>> {
+    fn went_on<'a>(&'a self, rehost: RehostSource<'a>) -> BoxFuture<'a, Result<bool, String>> {
         Box::pin(async move {
-            let Some(conversation) = &operation.conversation else {
+            let Some(conversation) = rehost.conversation else {
                 return Ok(false);
             };
             let Ok(provider_id) = ProviderIdV1::new(conversation.provider_id()) else {
                 return Ok(false);
             };
             let source = AgentSpawnParentV1 {
-                session_id: operation.source_session_id.clone(),
-                workspace_id: operation.source_workspace_id.clone(),
+                session_id: rehost.session_id.to_owned(),
+                workspace_id: rehost.workspace_id.to_owned(),
             };
+            let lineage: Vec<_> = std::iter::once(source)
+                .chain(rehost.predecessors.iter().cloned())
+                .collect();
             self.conversation_went_on_elsewhere(
                 &provider_id,
                 conversation.conversation_id(),
-                &source,
+                &lineage,
             )
             .await
             .map_err(|error| error.to_string())
@@ -152,23 +199,98 @@ impl ConversationRecords for SqliteDomainStore {
     }
 }
 
-/// What became of publishing a finished operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// What became of publishing a finished operation. An `Err` is an answer
+/// Hmux or the store could not give, and may change by itself.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Publication {
     /// The Agent bound to its source now runs in its replacement.
     Published,
     /// No Agent's binding names its source: nobody is moved.
     NoAgent,
+    /// A later rehost of its source is still pending; ask again once that
+    /// one is done.
+    Later,
+    /// It is not published, for this reason, and asking again would give
+    /// the same answer.
+    Declined(String),
 }
 
-/// Publishes an operation this sweep finished to the Agent its source
-/// belongs to. Production asks this backend; tests script the answer.
+/// What the sweep remembers of completed rehosts for this backend's
+/// lifetime.
+#[derive(Debug, Default)]
+pub(crate) struct CompletedRehosts {
+    /// Published, nobody's, or declined: not offered again.
+    settled: HashSet<String>,
+    /// The attempts that got no answer, of those not settled yet.
+    unanswered: HashMap<String, u32>,
+}
+
+/// How many sweeps in a row may get no answer for a completed rehost before
+/// the sweep stops asking.
+const UNANSWERED_ATTEMPTS: u32 = 3;
+
+impl CompletedRehosts {
+    fn settle(&mut self, operation_id: &str) {
+        self.unanswered.remove(operation_id);
+        self.settled.insert(operation_id.to_owned());
+    }
+
+    /// Counts one attempt that got no answer; true once it was the last.
+    fn unanswered(&mut self, operation_id: &str) -> bool {
+        let attempts = self.unanswered.entry(operation_id.to_owned()).or_default();
+        *attempts += 1;
+        let last = *attempts >= UNANSWERED_ATTEMPTS;
+        if last {
+            self.settle(operation_id);
+        }
+        last
+    }
+}
+
+/// Publishes a rehost to the Agent its source belongs to. Production asks
+/// this backend; tests script the answer.
 pub(crate) trait RehostPublisher: Send + Sync {
+    /// One this sweep ran to its receipt.
     fn publish<'a>(
         &'a self,
         operation: &'a PendingManagedRehostOperation,
     ) -> BoxFuture<'a, Result<Publication, String>>;
+
+    /// One that completed while nobody published it: the session Hmux
+    /// resolves its source to now goes to the Agent still bound to that
+    /// source, unless its conversation went on or another Agent holds that
+    /// session. A refusal of the publication itself is `Declined` when it is
+    /// final.
+    fn publish_successor<'a>(
+        &'a self,
+        operation: &'a CompletedManagedRehostOperation,
+    ) -> BoxFuture<'a, Result<Publication, String>>;
 }
+
+/// Whose current binding names a rehost's source.
+enum SourceOwner {
+    Nobody,
+    One(AgentIdV1),
+    /// More than one Agent: none of them to publish to.
+    Several,
+}
+
+async fn source_owner(
+    state: &ServiceState,
+    session_id: &str,
+    workspace_id: &str,
+) -> Result<SourceOwner, String> {
+    let owners = session_owners(state, session_id, Some(workspace_id), 2)
+        .await
+        .ok_or("the store could not say which Agent is bound to its source")?;
+    Ok(match <[_; 1]>::try_from(owners) {
+        Ok([owner]) => SourceOwner::One(owner.binding.agent_id),
+        Err(owners) if owners.is_empty() => SourceOwner::Nobody,
+        Err(_) => SourceOwner::Several,
+    })
+}
+
+const SEVERAL_OWNERS: &str = "more than one Agent is bound to its source";
 
 impl RehostPublisher for ServiceState {
     fn publish<'a>(
@@ -178,13 +300,10 @@ impl RehostPublisher for ServiceState {
         Box::pin(async move {
             let (session, workspace) =
                 (&operation.source_session_id, &operation.source_workspace_id);
-            let owners = session_owners(self, session, Some(workspace), 2)
-                .await
-                .ok_or("the store could not say which Agent is bound to its source")?;
-            let agent_id = match <[_; 1]>::try_from(owners) {
-                Ok([owner]) => owner.binding.agent_id,
-                Err(owners) if owners.is_empty() => return Ok(Publication::NoAgent),
-                Err(_) => return Err("more than one Agent is bound to its source".into()),
+            let agent_id = match source_owner(self, session, workspace).await? {
+                SourceOwner::Nobody => return Ok(Publication::NoAgent),
+                SourceOwner::One(agent_id) => agent_id,
+                SourceOwner::Several => return Err(SEVERAL_OWNERS.into()),
             };
             let operation_id = OperationIdV1::new(operation.operation_id.as_str())
                 .map_err(|error| error.to_string())?;
@@ -203,6 +322,83 @@ impl RehostPublisher for ServiceState {
             .await
             .map(|_| Publication::Published)
             .map_err(|error| format!("{}: {}", error.code, error.message))
+        })
+    }
+
+    fn publish_successor<'a>(
+        &'a self,
+        operation: &'a CompletedManagedRehostOperation,
+    ) -> BoxFuture<'a, Result<Publication, String>> {
+        Box::pin(async move {
+            let (session, workspace) =
+                (&operation.source_session_id, &operation.source_workspace_id);
+            // Its client, or an earlier sweep, published it already: the
+            // Agent's binding moved on.
+            let agent_id = match source_owner(self, session, workspace).await? {
+                SourceOwner::Nobody => return Ok(Publication::NoAgent),
+                SourceOwner::One(agent_id) => agent_id,
+                SourceOwner::Several => return Ok(Publication::Declined(SEVERAL_OWNERS.into())),
+            };
+            // These checks run before the publication takes the Agent's lock.
+            // A refusal is said only of an Agent still bound to the source: one
+            // published meanwhile would count its own new binding against it.
+            let decline = async |reason: &str| -> Result<Publication, String> {
+                Ok(match source_owner(self, session, workspace).await? {
+                    SourceOwner::One(owner) if owner == agent_id => {
+                        Publication::Declined(reason.to_owned())
+                    }
+                    _ => Publication::NoAgent,
+                })
+            };
+            if self.store.went_on(RehostSource::from(operation)).await? {
+                return decline("its conversation went on in another session").await;
+            }
+            let lookup = {
+                let root = self.hmux_identity.discovery_root.clone();
+                let (session, workspace) = (session.clone(), workspace.clone());
+                tokio::task::spawn_blocking(move || {
+                    resolve_managed_rehost_current(&root, &workspace, &session)
+                })
+                .await
+                .map_err(|error| error.to_string())??
+            };
+            let resolution = match lookup {
+                ManagedRehostResolutionLookup::NotFound => return Ok(Publication::NoAgent),
+                ManagedRehostResolutionLookup::RetryRequired { .. } => {
+                    return Ok(Publication::Later);
+                }
+                ManagedRehostResolutionLookup::Resolved(resolution) => resolution,
+            };
+            let current = resolution.current_generation();
+            let holders =
+                session_owners(self, current.session_id(), Some(current.workspace_id()), 2)
+                    .await
+                    .ok_or("the store could not say which Agent holds the session it runs in")?;
+            if holders
+                .iter()
+                .any(|holder| holder.binding.agent_id != agent_id)
+            {
+                return decline("another Agent holds the session it runs in").await;
+            }
+            let provider_id =
+                ProviderIdV1::new(resolution.provider_id()).map_err(|error| error.to_string())?;
+            publish_successor_of(self, &agent_id, &provider_id, session, workspace)
+                .await
+                .map(|published| {
+                    if published {
+                        Publication::Published
+                    } else {
+                        Publication::NoAgent
+                    }
+                })
+                .or_else(|error| {
+                    let reason = format!("{}: {}", error.code, error.message);
+                    if error.disposition == BackendFailureDispositionV1::Terminal {
+                        Ok(Publication::Declined(reason))
+                    } else {
+                        Err(reason)
+                    }
+                })
         })
     }
 }
@@ -287,10 +483,13 @@ fn disposition(outcome: &Result<(), ResumeFailure>) -> Disposition {
 pub(crate) struct SweepReport {
     /// Operations whose receipt now exists.
     pub(crate) resumed: usize,
-    /// Of those, the ones published to the Agent bound to their source.
+    /// Rehosts published to the Agent bound to their source: ones this sweep
+    /// ran, and completed ones nobody had published.
     pub(crate) published: usize,
-    /// Of those, the ones whose publication failed. The record is completed,
-    /// so no later sweep tries again; `dure hmux rehost publish` can.
+    /// Rehosts left unpublished, each with its reason logged. A completed one
+    /// declined for good, or one nobody answered for at a few sweeps in a row,
+    /// is tried again only by the next backend; `dure hmux rehost publish` can
+    /// at any time.
     pub(crate) unpublished: usize,
     /// Reserved records removed because resumption refused and nothing
     /// destructive had happened.
@@ -306,24 +505,37 @@ pub(crate) struct SweepReport {
 
 impl SweepReport {
     fn changed(&self) -> bool {
-        self.resumed > 0 || self.expired > 0 || self.ended > 0
+        self.resumed > 0 || self.published > 0 || self.expired > 0 || self.ended > 0
     }
 
-    /// Counts what became of publishing one finished operation.
-    fn note_publication(
-        &mut self,
-        operation: &PendingManagedRehostOperation,
-        published: Result<Publication, String>,
-    ) {
-        let id = &operation.operation_id;
+    /// Counts what became of publishing one rehost this sweep ran.
+    fn note_publication(&mut self, id: &str, published: Result<Publication, String>) {
         match published {
             Ok(Publication::Published) => self.published += 1,
-            Ok(Publication::NoAgent) => eprintln!(
+            Ok(Publication::NoAgent | Publication::Later) => eprintln!(
                 "dure-control-plane: no Agent is bound to the source of managed rehost {id}; nothing was published"
             ),
-            Err(error) => {
+            Ok(Publication::Declined(error)) | Err(error) => {
                 self.unpublished += 1;
                 eprintln!("dure-control-plane: could not publish managed rehost {id}: {error}");
+            }
+        }
+    }
+
+    /// Counts what became of publishing one completed rehost. One that was
+    /// published already, or that nobody is bound to, is said nothing of.
+    fn note_successor(&mut self, id: &str, published: Result<Publication, String>) {
+        match published {
+            Ok(Publication::Published) => {
+                self.published += 1;
+                eprintln!("dure-control-plane: published completed managed rehost {id}");
+            }
+            Ok(Publication::NoAgent | Publication::Later) => {}
+            Ok(Publication::Declined(error)) | Err(error) => {
+                self.unpublished += 1;
+                eprintln!(
+                    "dure-control-plane: left completed managed rehost {id} unpublished: {error}"
+                );
             }
         }
     }
@@ -380,12 +592,14 @@ impl fmt::Display for SweepReport {
 /// several providers at once on a machine that is still coming back. An
 /// operation whose conversation `records` say went on ends without running,
 /// unless its replacement already reached the managed create ledger. One it
-/// runs to its receipt goes to `publisher`.
+/// runs to its receipt goes to `publisher`, and so does a completed one
+/// `minimum_age` after its completion, unless `completed` settled it already.
 pub(crate) async fn sweep(
     discovery_root: PathBuf,
     resumer: Arc<dyn PendingRehostResumer>,
     records: &dyn ConversationRecords,
     publisher: &dyn RehostPublisher,
+    completed: &mut CompletedRehosts,
     minimum_age: Duration,
 ) -> Result<SweepReport, String> {
     let now_unix_ms: u64 = SystemTime::now()
@@ -394,19 +608,52 @@ pub(crate) async fn sweep(
         .as_millis()
         .try_into()
         .map_err(|_| "clock is out of range".to_string())?;
-    let pending = {
+    let operations = {
         let root = discovery_root.clone();
-        tokio::task::spawn_blocking(move || pending_managed_rehost_operations(&root))
+        tokio::task::spawn_blocking(move || managed_rehost_operations(&root))
             .await
             .map_err(|error| error.to_string())??
     };
     let mut report = SweepReport::default();
-    for operation in pending {
+    // Read only when an operation is old enough to ask about: it is a cold
+    // scan of every edge this machine's rehosts ever made.
+    let edges = if operations
+        .pending
+        .iter()
+        .any(|operation| operation.age(now_unix_ms) >= minimum_age)
+    {
+        let root = discovery_root.clone();
+        tokio::task::spawn_blocking(move || managed_rehost_edges(&root))
+            .await
+            .map_err(|error| error.to_string())?
+    } else {
+        Ok(Vec::new())
+    };
+    // Without the edges every source counts only itself, as before they were
+    // read: a predecessor's binding then reads as another session's, which
+    // can end an operation that would have run, but never runs one whose
+    // conversation went on.
+    let created_by = match edges.as_deref() {
+        Ok(edges) => replacements(edges),
+        Err(error) => {
+            eprintln!(
+                "dure-control-plane: could not read which sessions managed rehosts came from: {error}"
+            );
+            HashMap::new()
+        }
+    };
+    for operation in operations.pending {
         if operation.age(now_unix_ms) < minimum_age {
             report.deferred += 1;
             continue;
         }
-        let went_on = records.went_on(&operation).await;
+        let predecessors = predecessors(&created_by, &operation);
+        let went_on = records
+            .went_on(RehostSource {
+                predecessors: &predecessors,
+                ..RehostSource::from(&operation)
+            })
+            .await;
         match went_on {
             Ok(false) => {}
             Ok(true) => {
@@ -447,9 +694,10 @@ pub(crate) async fn sweep(
                         "dure-control-plane: left managed rehost {} unpublished: its conversation went on in another session",
                         operation.operation_id
                     );
+                    completed.settle(&operation.operation_id);
                 } else if outcome.is_ok() {
                     let published = publisher.publish(&operation).await;
-                    report.note_publication(&operation, published);
+                    report.note_publication(&operation.operation_id, published);
                 }
             }
             Disposition::Retry => report.retained += 1,
@@ -465,7 +713,71 @@ pub(crate) async fn sweep(
             }
         }
     }
+    for operation in operations.completed {
+        let id = &operation.operation_id;
+        // Its client publishes it right after its receipt.
+        if completed.settled.contains(id) || operation.age(now_unix_ms) < minimum_age {
+            continue;
+        }
+        match publisher.publish_successor(&operation).await {
+            Ok(Publication::Later) => {}
+            // Asked again at the next sweep, and said only once it gives up.
+            Err(error) => {
+                if completed.unanswered(id) {
+                    report.note_successor(id, Err(error));
+                }
+            }
+            published => {
+                completed.settle(id);
+                report.note_successor(id, published);
+            }
+        }
+    }
     Ok(report)
+}
+
+/// The source of the completed rehost that created each session.
+fn replacements(edges: &[ManagedRehostEdge]) -> HashMap<(&str, &str), AgentSpawnParentV1> {
+    edges
+        .iter()
+        .map(|edge| {
+            let target = (
+                edge.target_session_id.as_str(),
+                edge.target_workspace_id.as_str(),
+            );
+            let source = AgentSpawnParentV1 {
+                session_id: edge.source_session_id.clone(),
+                workspace_id: edge.source_workspace_id.clone(),
+            };
+            (target, source)
+        })
+        .collect()
+}
+
+/// The sessions a pending operation's source was rehosted from, nearest
+/// first. Each edge is one step, so the walk ends within as many steps, also
+/// on a cycle.
+fn predecessors(
+    created_by: &HashMap<(&str, &str), AgentSpawnParentV1>,
+    operation: &PendingManagedRehostOperation,
+) -> Vec<AgentSpawnParentV1> {
+    let mut lineage: Vec<AgentSpawnParentV1> = Vec::new();
+    let (mut session, mut workspace) = (
+        operation.source_session_id.as_str(),
+        operation.source_workspace_id.as_str(),
+    );
+    while lineage.len() < created_by.len()
+        && let Some(source) = created_by.get(&(session, workspace))
+    {
+        let returns = source.session_id == operation.source_session_id
+            && source.workspace_id == operation.source_workspace_id;
+        if returns || lineage.contains(source) {
+            break;
+        }
+        lineage.push(source.clone());
+        (session, workspace) = (source.session_id.as_str(), source.workspace_id.as_str());
+    }
+    lineage
 }
 
 const WENT_ON: ManagedRehostExpiryCause = ManagedRehostExpiryCause::ConversationWentOn;

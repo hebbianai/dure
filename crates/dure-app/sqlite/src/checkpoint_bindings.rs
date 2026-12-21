@@ -1,10 +1,9 @@
 use dure_app::{
-    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
-    AgentCheckpointObservationV1, AgentCheckpointRecordV1, AgentIdV1, DomainStoreErrorV1,
-    RuntimeKindIdV1, SessionBindingRecordV1, WorkflowSessionGenerationV1,
+    AgentCheckpointBindingAuthorityV1, AgentIdV1, DomainStoreErrorV1, RuntimeKindIdV1,
+    SessionBindingRecordV1, WorkflowSessionGenerationV1,
 };
 use sqlx::sqlite::SqliteRow;
-use sqlx::{AssertSqlSafe, QueryBuilder, Row, Sqlite, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, SqlitePool};
 
 use crate::error::{corrupt_identifier, corrupt_row, identity_conflict, map_sqlx, storage};
 use crate::records::session_binding_on;
@@ -355,29 +354,6 @@ pub(crate) async fn replace_exact_on(
     Ok(())
 }
 
-pub(crate) async fn observations(
-    pool: &SqlitePool,
-    agent_ids: &[AgentIdV1],
-) -> Result<Vec<AgentCheckpointObservationV1>, DomainStoreErrorV1> {
-    if agent_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut query = QueryBuilder::<Sqlite>::new(authority_select("WHERE sb.agent_id IN ("));
-    {
-        let mut separated = query.separated(", ");
-        for agent_id in agent_ids {
-            separated.push_bind(agent_id.as_str());
-        }
-    }
-    query.push(") ORDER BY sb.agent_id");
-    let rows = query
-        .build()
-        .fetch_all(pool)
-        .await
-        .map_err(|error| map_sqlx("observe_checkpoint_bindings", error))?;
-    rows.into_iter().map(observation_from_row).collect()
-}
-
 /// What `authority_from_row` reads, of the binding `sb` and its `authority`.
 pub(crate) const AUTHORITY_COLUMNS: &str = r#"
             sb.agent_id AS binding_agent_id,
@@ -408,27 +384,7 @@ pub(crate) const AUTHORITY_TABLES: &str = r#"session_bindings AS sb
 /// Builds the authority SELECT from compile-time SQL only: the suffix is a
 /// `'static` fragment, never a caller value, so the result is audited SQL.
 fn authority_select(suffix: &'static str) -> String {
-    format!(
-        r#"
-        SELECT {AUTHORITY_COLUMNS},
-            checkpoint.schema_version AS checkpoint_schema_version,
-            checkpoint.checkpoint_text,
-            checkpoint.revision,
-            checkpoint.updated_by_session_id,
-            checkpoint.updated_by_binding_generation,
-            checkpoint.updated_at_ms AS checkpoint_updated_at_ms
-        FROM {AUTHORITY_TABLES}
-        -- Observation is a durable-state read: serve the agent's latest
-        -- checkpoint row even when the binding authority has advanced past
-        -- the generation that wrote it (rehost with no newer write). The
-        -- exact-binding fence stays on the write/read-your-write paths
-        -- (validate_exact_binding); scoping this join to the current
-        -- generation froze sidebars on pre-rehost text (2026-08-13).
-        LEFT JOIN agent_checkpoints AS checkpoint
-          ON checkpoint.agent_id = sb.agent_id
-        {suffix}
-        "#,
-    )
+    format!("SELECT {AUTHORITY_COLUMNS} FROM {AUTHORITY_TABLES} {suffix}")
 }
 
 pub(crate) fn authority_from_row(
@@ -514,52 +470,4 @@ pub(crate) fn authority_from_row(
         .validate()
         .map_err(|error| storage("corrupt_checkpoint_binding_authority", error.to_string()))?;
     Ok(authority)
-}
-
-fn observation_from_row(
-    row: SqliteRow,
-) -> Result<AgentCheckpointObservationV1, DomainStoreErrorV1> {
-    let checkpoint_schema = row
-        .try_get::<Option<i64>, _>("checkpoint_schema_version")
-        .map_err(|error| corrupt_row("agent_checkpoints", error))?;
-    let authority = authority_from_row(&row)?;
-    let checkpoint = checkpoint_schema
-        .map(|schema_version| {
-            let schema_version = u16::try_from(schema_version)
-                .map_err(|error| storage("corrupt_agent_checkpoint", error.to_string()))?;
-            if schema_version != AGENT_CHECKPOINT_SCHEMA_VERSION_V1 {
-                return Err(storage(
-                    "corrupt_agent_checkpoint",
-                    "unsupported checkpoint schema",
-                ));
-            }
-            let record = AgentCheckpointRecordV1 {
-                schema_version,
-                agent_id: authority.binding.agent_id.clone(),
-                checkpoint: row
-                    .try_get("checkpoint_text")
-                    .map_err(|error| corrupt_row("agent_checkpoints", error))?,
-                revision: row
-                    .try_get("revision")
-                    .map_err(|error| corrupt_row("agent_checkpoints", error))?,
-                updated_by_session_id: row
-                    .try_get("updated_by_session_id")
-                    .map_err(|error| corrupt_row("agent_checkpoints", error))?,
-                updated_by_binding_generation: row
-                    .try_get("updated_by_binding_generation")
-                    .map_err(|error| corrupt_row("agent_checkpoints", error))?,
-                updated_at_ms: row
-                    .try_get("checkpoint_updated_at_ms")
-                    .map_err(|error| corrupt_row("agent_checkpoints", error))?,
-            };
-            record
-                .validate()
-                .map_err(|error| storage("corrupt_agent_checkpoint", error.to_string()))?;
-            Ok(record)
-        })
-        .transpose()?;
-    Ok(AgentCheckpointObservationV1 {
-        authority,
-        checkpoint,
-    })
 }

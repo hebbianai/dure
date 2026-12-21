@@ -127,6 +127,8 @@ export function projectStructuredRunAgent(
 	project: Project,
 	presentationWorktree?: AgentRunPresentationWorktree,
 	parent?: AgentRunParentRefV1,
+	/** When the Run's spawn operation started, where the request says. */
+	startedAtMs?: number,
 ): {
 	patch: Partial<CliManagedRunPresentationState>;
 	agent: Agent;
@@ -235,6 +237,7 @@ export function projectStructuredRunAgent(
 		interactionProfile: profile,
 		executionProfile: run.executionProfile,
 		started: true,
+		...(startedAtMs === undefined ? {} : { startedAtMs }),
 		skipPermissions: run.permissionMode === "skip_permissions",
 		accountId: credentialId ?? null,
 		credentialId,
@@ -264,6 +267,8 @@ export async function presentStructuredRunInBackground(
 		executionTarget?: BackendPresentationTarget;
 		presentationWorktree?: AgentRunPresentationWorktree;
 		parent?: AgentRunParentRefV1;
+		/** When the Run's spawn operation started; the Agent keeps it. */
+		startedAtMs?: number;
 	},
 	dependencies: StructuredRunPresentationDependencies = structuredRunPresentationDependencies,
 ): Promise<Agent> {
@@ -286,6 +291,7 @@ export async function presentStructuredRunInBackground(
 					run.providerId,
 				),
 			target.parent,
+			target.startedAtMs,
 		);
 	await dependencies.refreshRuntime?.(run, projectRun);
 	const projected = projectRun();
@@ -399,6 +405,7 @@ async function commitStructuredRunPane(
 					run.providerId,
 				),
 			target.parent,
+			target.startedAtMs,
 		);
 	await dependencies.refreshRuntime?.(run, projectRun);
 	requireTargetWindow(target.spaceId, target.windowLabel, dependencies);

@@ -6,7 +6,10 @@ use dure_app::{
 
 use super::*;
 
-fn notice(run: &str, pending: Option<&str>) -> ChildResultNoticeV1 {
+#[path = "child_result_refused_tests.rs"]
+mod refused;
+
+pub(super) fn notice(run: &str, pending: Option<&str>) -> ChildResultNoticeV1 {
     ChildResultNoticeV1 {
         schema_version: 1,
         operation_id: OperationIdV1::new(run).unwrap(),
@@ -216,6 +219,76 @@ async fn a_queued_notice_says_what_waits_in_it_when_a_turn_takes_it_and_hears_it
             role: AgentTimelineMessageRoleV1::User,
             markdown: started.intent.input.clone(),
         }));
+}
+
+#[tokio::test]
+async fn a_result_after_a_notice_was_drained_gets_its_own_later_input() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("notice-steer.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let first = queued_notice("child-results-1", "old queued text");
+    store.enqueue_agent_turn(&first, None).await.unwrap();
+    store
+        .put_child_result_notices(&[notice("work-5", Some("child-results-1"))])
+        .await
+        .unwrap();
+    let taken = store
+        .prepare_queued_agent_steer(&first.interaction_session_id, &first.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(taken.intent.input.contains("work-5"));
+    assert!(!taken.intent.input.contains("old queued text"));
+
+    let second = queued_notice("child-results-2", "another old text");
+    store.enqueue_agent_turn(&second, None).await.unwrap();
+    store
+        .put_child_result_notices(&[notice("work-6", Some("child-results-2"))])
+        .await
+        .unwrap();
+    let later = store
+        .prepare_queued_agent_steer(&second.interaction_session_id, &second.runtime, 201)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(later.intent.input.contains("work-6"));
+    assert!(!later.intent.input.contains("work-5"));
+    assert_eq!(taken.intent.turn_id, later.intent.turn_id);
+    let page = tail(&store).await;
+    for (input, name) in [(&taken, "work-5"), (&later, "work-6")] {
+        let row = page
+            .rows
+            .iter()
+            .find(|row| {
+                row.item.client_message_id.as_ref() == Some(&input.intent.client_message_id)
+                    && row.item.body.is_turn_input()
+            })
+            .unwrap();
+        let AgentTimelineItemBodyV1::Notice { notice, markdown } = &row.item.body else {
+            panic!("the drained input must retain its notice");
+        };
+        assert_eq!(markdown, &input.intent.input);
+        assert_eq!(notice.parts.len(), 1);
+        assert_eq!(notice.parts[0].name, name);
+    }
+    for part in store
+        .child_result_notices(&first.interaction_session_id)
+        .await
+        .unwrap()
+    {
+        assert!(part.pending.is_none());
+        assert!(part.heard_part.is_some());
+    }
+    assert!(
+        store
+            .prepare_queued_agent_steer(&first.interaction_session_id, &first.runtime, 202)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// What a queued notice says is read from its children's records, so its
@@ -450,4 +523,236 @@ async fn a_person_withdraws_only_the_notice_revision_they_saw_and_hears_it() {
         assert_eq!(part.pending, None);
         assert!(part.heard.is_some());
     }
+}
+
+/// A page rebuilt from Claude's transcript restores Dure's delivered child-results
+/// notice as a `Notice` row by matching Dure's own recorded provider_message_id ->
+/// client_message_id -> Notice lineage, while a person's message with the exact
+/// same text (or a transcript whose notice record is gone) stays a User message (#2236).
+#[tokio::test]
+async fn rebuilt_history_restores_recorded_child_notice_without_matching_text() {
+    let root = TempDir::new().unwrap();
+    let first_binding = AgentInteractionBindingV1 {
+        provider_id: ProviderIdV1::new("claude").unwrap(),
+        provider_conversation_ref: Some("claude-conv-2236".into()),
+        history_complete: true,
+        ..interaction_binding()
+    };
+    let store = provision_with_binding(
+        &root.path().join("rebuilt-notice.sqlite"),
+        first_binding.clone(),
+    )
+    .await;
+
+    // Deliver a child-results notice on session 1.
+    let queued = queued_notice("child-results-1", "queued words");
+    store.enqueue_agent_turn(&queued, None).await.unwrap();
+    store
+        .put_child_result_notices(&[notice("work-5", Some("child-results-1"))])
+        .await
+        .unwrap();
+    let taken = store
+        .prepare_queued_agent_turn(&first_binding.interaction_session_id, &first_binding.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    let notice_markdown = taken.intent.input.clone();
+    let notice_id = taken.intent.client_message_id.clone();
+
+    // Record Claude's provider_user_message evidence linking client_message_id -> provider_message_id.
+    store
+        .apply_agent_provider_event(&AgentProviderEventCommitV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: first_binding.interaction_session_id.clone(),
+            event: AgentProviderEventIdentityV1 {
+                runtime: first_binding.runtime.clone(),
+                sequence: 1,
+            },
+            source_fingerprint: "provider-user-message-1".into(),
+            mutations: vec![AgentTimelineMutationV1::Append {
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new("evidence-notice-uuid").unwrap(),
+                    turn_id: None,
+                    client_message_id: Some(notice_id),
+                    provider_message_id: Some(
+                        AgentProviderMessageIdV1::new("claude-uuid-notice").unwrap(),
+                    ),
+                    body: AgentTimelineItemBodyV1::ProviderEvidence {
+                        namespace: "provider.claude".into(),
+                        kind: "provider_user_message".into(),
+                        value: serde_json::json!({ "providerMessageId": "claude-uuid-notice" }),
+                    },
+                    created_at_ms: 210,
+                },
+            }],
+            recorded_at_ms: 210,
+        })
+        .await
+        .unwrap();
+
+    // A second agent resumes the same Claude conversation and rebuilds its timeline
+    // from Claude's transcript. The transcript carries both the delivered notice and
+    // a person's own message with the exact same text.
+    let second_agent = AgentIdV1::new("agent-2236-resumed").unwrap();
+    store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: second_agent.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            display_name: "resumed".into(),
+            created_at_ms: 300,
+            updated_at_ms: 300,
+        })
+        .await
+        .unwrap();
+    let resumed_binding = AgentInteractionBindingV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: AgentInteractionSessionIdV1::new("interaction-2236-resumed")
+            .unwrap(),
+        agent_id: second_agent,
+        provider_id: ProviderIdV1::new("claude").unwrap(),
+        execution_profile: first_binding.execution_profile.clone(),
+        provider_conversation_ref: Some("claude-conv-2236".into()),
+        runtime: AgentProviderRuntimeFenceV1 {
+            runtime_generation: "runtime-gen-2".into(),
+            provider_epoch: "epoch-2".into(),
+        },
+        timeline_epoch: AgentTimelineEpochV1::new("timeline-2").unwrap(),
+        history_complete: false,
+        binding_revision: 1,
+        created_at_ms: 300,
+        updated_at_ms: 300,
+    };
+    store
+        .create_agent_interaction(&resumed_binding)
+        .await
+        .unwrap();
+
+    let snapshot = AgentHistorySnapshotV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        binding: resumed_binding.clone(),
+        items: vec![
+            AgentTimelineItemDraftV1 {
+                item_id: AgentTimelineItemIdV1::new("rebuilt-notice").unwrap(),
+                turn_id: None,
+                client_message_id: None,
+                provider_message_id: Some(
+                    AgentProviderMessageIdV1::new("claude-uuid-notice").unwrap(),
+                ),
+                body: AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::User,
+                    markdown: notice_markdown.clone(),
+                },
+                created_at_ms: 210,
+            },
+            AgentTimelineItemDraftV1 {
+                item_id: AgentTimelineItemIdV1::new("rebuilt-person-same-text").unwrap(),
+                turn_id: None,
+                client_message_id: None,
+                provider_message_id: Some(
+                    AgentProviderMessageIdV1::new("claude-uuid-person").unwrap(),
+                ),
+                body: AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::User,
+                    markdown: notice_markdown.clone(),
+                },
+                created_at_ms: 250,
+            },
+        ],
+        observed_at_ms: 310,
+        held_history_end: None,
+    };
+    store.reconcile_agent_history(&snapshot).await.unwrap();
+
+    let read_tail = |session: AgentInteractionSessionIdV1| {
+        let store = store.clone();
+        async move {
+            let AgentTimelineReadV1::Page { page } = store
+                .read_agent_timeline(&AgentTimelineReadRequestV1 {
+                    schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                    interaction_session_id: session,
+                    direction: AgentTimelineReadDirectionV1::Tail,
+                    cursor: None,
+                    limit: 20,
+                })
+                .await
+                .unwrap()
+            else {
+                panic!("expected timeline page");
+            };
+            page
+        }
+    };
+
+    let rebuilt_page = read_tail(resumed_binding.interaction_session_id.clone()).await;
+    assert_eq!(rebuilt_page.rows.len(), 2);
+    match &rebuilt_page.rows[0].item.body {
+        AgentTimelineItemBodyV1::Notice { notice, markdown } => {
+            assert_eq!(notice.kind, dure_app::AgentNoticeKindV1::ChildResults);
+            assert_eq!(markdown, &notice_markdown);
+        }
+        other => panic!("expected Notice row for delivered child notice, got {other:?}"),
+    }
+    match &rebuilt_page.rows[1].item.body {
+        AgentTimelineItemBodyV1::Message { role, markdown } => {
+            assert_eq!(role, &AgentTimelineMessageRoleV1::User);
+            assert_eq!(markdown, &notice_markdown);
+        }
+        other => panic!("expected User message for person's identical text, got {other:?}"),
+    }
+
+    // A conversation with no recorded notice leaves even identical text as a plain User message.
+    let unrecorded_agent = AgentIdV1::new("agent-2236-other").unwrap();
+    store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: unrecorded_agent.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            display_name: "other".into(),
+            created_at_ms: 400,
+            updated_at_ms: 400,
+        })
+        .await
+        .unwrap();
+    let other_binding = AgentInteractionBindingV1 {
+        interaction_session_id: AgentInteractionSessionIdV1::new("interaction-2236-other").unwrap(),
+        agent_id: unrecorded_agent,
+        provider_conversation_ref: Some("claude-conv-other".into()),
+        timeline_epoch: AgentTimelineEpochV1::new("timeline-3").unwrap(),
+        ..resumed_binding
+    };
+    store
+        .create_agent_interaction(&other_binding)
+        .await
+        .unwrap();
+    store
+        .reconcile_agent_history(&AgentHistorySnapshotV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            binding: other_binding.clone(),
+            items: vec![AgentTimelineItemDraftV1 {
+                item_id: AgentTimelineItemIdV1::new("rebuilt-unrecorded").unwrap(),
+                turn_id: None,
+                client_message_id: None,
+                provider_message_id: Some(
+                    AgentProviderMessageIdV1::new("claude-uuid-notice").unwrap(),
+                ),
+                body: AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::User,
+                    markdown: notice_markdown,
+                },
+                created_at_ms: 410,
+            }],
+            observed_at_ms: 420,
+            held_history_end: None,
+        })
+        .await
+        .unwrap();
+    let other_page = read_tail(other_binding.interaction_session_id).await;
+    assert!(matches!(
+        &other_page.rows[0].item.body,
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            ..
+        }
+    ));
 }

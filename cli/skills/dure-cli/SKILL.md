@@ -90,10 +90,30 @@ backend's sessions are unobserved, not gone. Page one backend with
 ## Where `dure run` puts the files
 
 ```sh
+dure run --cloud --project my-project --account work "Fix #890, test and open a PR"
 dure run --path /repo --provider codex --worktree fix-890 "…"
+dure run --path /repo --provider codex --worktree fix-890 --prompt-file brief.md
 ```
 
-**Without `--worktree NAME` the Run lands in the project root** — a checkout
+Use `--prompt-file PATH` (or `--prompt-file -` / `-` for stdin) to keep the
+brief off Dure’s command line. See the Claude Cloud exception below. An agent
+started by another agent opens no Space pane by default and appears in Work
+under its lead. Pass `--space` to open one. Closing a pane never stops its agent.
+
+`--cloud` defaults to Codex Cloud and starts from what's pushed to GitHub. Choose the account
+that owns the environment and pass its complete published ID with `--env ID`,
+or omit it for Default. Use `dure send`, `dure read` and `dure runs` as usual.
+Review changes in Codex.
+
+`--cloud --provider claude` uses Claude Code and the GitHub CLI on the backend.
+Start from a trusted, clean checkout of GitHub's main branch. Claude may upload
+history across all branches. Use a clone with only published commits. The backend
+passes the initial task on the Claude Code command line even with `--prompt-file`.
+Keep secrets out of the task. Ask for a push or PR to get a result in Work.
+`dure send` queues follow-ups. `dure read NAME --json` shows the session link and any
+observed branch or PR. Open Claude to read replies or stop the remote session.
+
+**Local Runs without `--worktree NAME` land in the project root**, a checkout
 someone else may be editing. Name one whenever the agent will touch files; its
 branch defaults to `agent/<name>`, and `--base-commit`, `--branch` and
 `--setup-command` are rejected without it.
@@ -119,7 +139,10 @@ next command needs are the first keys in the output; a value the receipt cannot
 vouch for is `null`. `startupGate` names the first-run gate an unfinished
 Run is stopped at (`login` or `workspace_trust`, below). A Run that stopped
 short says why in `error` (`stage`, `code`, `detail`, and what to do in
-`message`, if known). A `--branch` that
+`message`, if known). At a first-run gate `message` gives the `dure attach` and
+`dure runs open` commands that show a person the agent's waiting terminal
+(unless its pane is open in the app) and says whether the task goes on by
+itself once they answer; the text form prints the same lines. A `--branch` that
 already exists is refused before anything starts
 (`agent_spawn_worktree_branch_exists`); pick a new branch or worktree name. The full
 `receipt`, `presentation` and `registration` follow unchanged. `source.backend`
@@ -652,6 +675,12 @@ send it again.
 Host `agentRuntimeState.progress`: the last provider activity, tool/thinking phase,
 and `progress_unconfirmed` after five quiet minutes of thinking. This is attention,
 not an exit or failure. Old Hosts and unsupported providers omit this evidence.
+`agentRuntimeState.backgroundWork` (only `true` beside `activity: "working"`) means
+the provider's turn ended and its prompt accepts a message, while background work it
+started still runs (`turnCompletedCount` only rises on a `Done` stop, not on a turn
+that ended with background work). `agentRuntimeState.programStatus` (`state`, optional
+`blockedKind`, `app`, `message`) is the running program's own OSC 7501 status report,
+not a Host fact, and its `message` is program-chosen text kept out of the human table.
 Read/acknowledgement remains durable; native turn history is bounded to the latest
 32 wake receipts in the current provider observation source and Host generation.
 Neither this observation nor its absence authorizes interruption.

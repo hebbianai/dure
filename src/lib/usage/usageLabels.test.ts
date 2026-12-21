@@ -9,6 +9,7 @@ import {
 	codexCreditsLabel,
 	codexResetCreditsLabel,
 	uncheckedUsageNote,
+	withInlineReset,
 } from "./usageLabels";
 
 function snapshot(
@@ -135,6 +136,30 @@ describe("Codex credit labels", () => {
 	});
 });
 
+describe("a reset said after a line", () => {
+	it("says the time until the reset in the reader's language", () => {
+		// Each test leaves the language as it found it: the suites around this
+		// one set theirs once, when the file is read.
+		const shown = currentLang();
+		try {
+			setLang("ko");
+			expect(withInlineReset("x", "1d 2h")).toBe(
+				`x ${t("usage.reset.inlineDotted", { reset: "1일 2시간" })}`,
+			);
+			setLang("en");
+			expect(withInlineReset("x", "1d 2h")).toBe(
+				`x ${t("usage.reset.inlineDotted", { reset: "1 day 2 hr" })}`,
+			);
+		} finally {
+			setLang(shown);
+		}
+	});
+
+	it("leaves the line as it is with no reset", () => {
+		expect(withInlineReset("x", null)).toBe("x");
+	});
+});
+
 describe("account limit lines after a reset", () => {
 	const lang = currentLang();
 	setLang("en");
@@ -184,7 +209,7 @@ describe("account limit lines after a reset", () => {
 				pct: null,
 			},
 			separate: [
-				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2d", pct: 30 },
+				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2 days", pct: 30 },
 				{ id: "seven_day_lantern", label: `Another limit · reset ${at(nowSec - 86_400)}`, pct: null },
 			],
 		});
@@ -212,7 +237,7 @@ describe("account limit lines after a reset", () => {
 			],
 		});
 		expect(accountLimitLines(unknown, "Another limit", nowSec, "en").separate).toEqual([
-			{ id: "seven_day_lantern", label: "Another limit · resets in 2d", pct: 30 },
+			{ id: "seven_day_lantern", label: "Another limit · resets in 2 days", pct: 30 },
 		]);
 		// One window alone keeps its own name.
 		const alone = meter({

@@ -59,6 +59,24 @@ describe("normalizePersistedAgents", () => {
 		expect(reset.displayName).toBeUndefined();
 	});
 
+	it("keeps when an agent was made, and loads a record without it as before", () => {
+		const [unrecorded, made, ...malformed] = normalizePersistedAgents([
+			agent,
+			{ ...agent, startedAtMs: 1_700_000_000_000 },
+			{ ...agent, startedAtMs: "2026-12-21" },
+			{ ...agent, startedAtMs: -1 },
+			{ ...agent, startedAtMs: Number.NaN },
+		]);
+
+		expect(made.startedAtMs).toBe(1_700_000_000_000);
+		expect(Object.keys(unrecorded)).not.toContain("startedAtMs");
+		// The time is all that tells the two records apart.
+		const { startedAtMs: _made, ...rest } = made;
+		expect(rest).toEqual(unrecorded);
+		// Anything but a time reads as not recorded; the record stays.
+		expect(malformed).toEqual([unrecorded, unrecorded, unrecorded]);
+	});
+
 	it("drops invalid canonical provenance instead of downgrading it to legacy", () => {
 		const normalized = normalizePersistedAgents([
 			{

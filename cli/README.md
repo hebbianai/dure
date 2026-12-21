@@ -51,7 +51,7 @@ Headless managed Runs accept local text and semantic keys by their exact Session
 and workspace IDs, without opening a pane or registering a client Agent:
 
 ```sh
-dure send SESSION "continue" --workspace WORKSPACE --json
+dure send --workspace WORKSPACE --json SESSION "continue"
 dure send-keys SESSION Down Enter --workspace WORKSPACE --json
 ```
 

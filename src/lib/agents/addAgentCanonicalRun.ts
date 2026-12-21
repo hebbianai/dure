@@ -478,7 +478,13 @@ async function presentCanonicalAddAgentRun(
 	route: DureBackendRouteAuthorityV1,
 	paneTarget: CanonicalRunPaneTarget | null,
 ): Promise<CanonicalAddAgentPresentationResult> {
-	const shown = { projectPath: input.project.path, presentationWorktree };
+	// The app made this Agent now: its row in Work stands by this moment
+	// until it has words for the person.
+	const shown = {
+		projectPath: input.project.path,
+		presentationWorktree,
+		startedAtMs: Date.now(),
+	};
 	if (paneTarget) {
 		try {
 			const target = {

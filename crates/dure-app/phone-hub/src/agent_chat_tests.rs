@@ -528,9 +528,10 @@ fn an_agent_without_a_chat_is_not_found() {
 }
 
 /// Dure's notices cross as the messages they are, with the notice beside
-/// them (#2012, #1799): a child's results by name and outcome token, and who a
-/// remote message is from. An older phone ignores the notice and shows the
-/// message as it did.
+/// them (#2012, #1799, #2790): a child's results by name and outcome token,
+/// who a remote message is from, an account move by why its turn had stopped,
+/// and a later kind by its summary. An older phone ignores the notice and
+/// shows the message as it did.
 #[test]
 fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
     let framed =
@@ -558,6 +559,25 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
                 "profileId": "build-box", "agentId": "agent-remote-1", "name": "claude-3",
             }},
         }, "markdown": framed})
+        ),
+        row(
+            6,
+            json!({"type": "notice", "notice": {
+            "kind": "account_move",
+            "parts": [],
+            "revision": "account-move",
+            "stoppedBy": "usage_limit",
+            "summary": "Moved to another account after a usage limit. The agent continues.",
+        }, "markdown": "Your previous turn stopped at a usage limit."})
+        ),
+        row(
+            7,
+            json!({"type": "notice", "notice": {
+            "kind": "a_later_kind",
+            "parts": [],
+            "revision": "later-1",
+            "summary": "Something a later Dure says.",
+        }, "markdown": "Later."})
         ),
     ]);
     // The remote message waits for a turn to take it up, as the person's
@@ -613,6 +633,22 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
                     },
                 },
             ),
+            message(
+                6,
+                "Your previous turn stopped at a usage limit.",
+                AgentChatItemNotice::AccountMove {
+                    stopped_by: Some("usage_limit".to_string()),
+                    summary: "Moved to another account after a usage limit. The agent continues."
+                        .to_string(),
+                },
+            ),
+            message(
+                7,
+                "Later.",
+                AgentChatItemNotice::Other {
+                    summary: "Something a later Dure says.".to_string(),
+                },
+            ),
         ]
     );
     // On the wire: the message an older phone reads, the notice beside it.
@@ -625,6 +661,83 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
         wire["notice"]["sender"]["remote"]["profile_id"],
         "build-box"
     );
+}
+
+#[test]
+fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
+    for kind in ["remote_message", "child_results", "account_move"] {
+        let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+        let mut notice = row(
+            4,
+            json!({
+                "type": "notice", "notice": if kind == "remote_message" {
+                    json!({"kind": kind, "parts": [], "revision": "remote-message", "sender": {"label": "builder"}})
+                } else if kind == "child_results" {
+                    json!({"kind": kind, "parts": [{"name": "builder", "outcome": "turn_completed"}], "revision": "child-result"})
+                } else {
+                    serde_json::to_value(dure_app::AgentNoticeV1::account_move(dure_app::AgentTurnFailureReasonV1::UsageLimit)).unwrap()
+                }, "markdown": "The build is green."
+            }),
+        );
+        notice["item"]["clientMessageId"] = json!("remote-1");
+        notice["item"]["turnId"] = json!("running-turn");
+        let shown = |rows: Value, queued: Value| {
+            let mut read = page(false);
+            read["page"]["rows"] = rows;
+            read["page"]["liveText"] = json!([]);
+            read["page"]["queuedInputs"]["inputs"] = queued;
+            let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+                panic!("a page")
+            };
+            project(&chat_binding, *page, &BTreeSet::new())
+        };
+        let steered = shown(json!([notice]), json!([]));
+        let mut queued_notice = notice.clone();
+        queued_notice["item"]["turnId"] = json!("next-turn");
+        assert_eq!(
+            steered.items,
+            shown(json!([queued_notice]), json!([])).items
+        );
+        let AgentChatItem::Message {
+            notice: Some(shown_notice),
+            held: false,
+            ..
+        } = &steered.items[0]
+        else {
+            panic!("a visible notice");
+        };
+        assert!(matches!(
+            (kind, shown_notice),
+            ("remote_message", AgentChatItemNotice::RemoteMessage { .. })
+                | ("child_results", AgentChatItemNotice::ChildResults { .. })
+                | ("account_move", AgentChatItemNotice::AccountMove { .. })
+        ));
+
+        let waiting = shown(
+            json!([notice]),
+            json!([{
+                "clientMessageId": "remote-1-queued", "sequence": 5, "preview": "The build is green."
+            }]),
+        );
+        assert!(waiting.items.is_empty());
+        assert_eq!(waiting.queued.len(), 1);
+        let mut fallback = row(5, json!({"type": "queued_input", "state": "dispatched"}));
+        fallback["item"]["clientMessageId"] = json!("remote-1-queued");
+        queued_notice["item"]["clientMessageId"] = json!("remote-1-queued");
+        queued_notice["cursor"]["sequence"] = json!(6);
+        let taken = shown(json!([notice, fallback, queued_notice]), json!([]));
+        assert_eq!(taken.items.len(), 1);
+        assert!(taken.queued.is_empty());
+        notice["item"]["body"] = json!({
+            "type": "provider_evidence", "namespace": "dure.delivery", "kind": "refused_steer",
+            "value": {"queuedClientMessageId": "remote-1-queued"}
+        });
+        assert!(shown(json!([notice]), json!([])).items.is_empty());
+        assert_eq!(
+            shown(json!([notice, queued_notice]), json!([])).items,
+            taken.items
+        );
+    }
 }
 
 #[test]

@@ -5542,6 +5542,64 @@ pub fn conversation_writer_holder(
         .transpose()
 }
 
+/// The session that wrote this exact conversation after `source` did: the
+/// claim's owner, or once that owner exited, the one create it hands the
+/// conversation to or continues it into, when that is not `source`. Unlike
+/// [`conversation_writer_holder`], an owner that exited without a successor
+/// still counts: no session wrote the conversation after it.
+///
+/// Only a source whose own create claimed this conversation is ordered by
+/// the claim. A create without a conversation identity never claims the one
+/// it later writes, so for it, and when no create ever claimed the
+/// conversation, the answer is `None`.
+pub fn conversation_writer_after(
+    discovery_root: &Path,
+    identity: &ProviderConversationIdentitySeed,
+    source_workspace_id: &str,
+    source_session_id: &str,
+) -> Result<Option<ManagedCreateReconcileRequest>, String> {
+    let Some(directory) = existing_ledger_directory(discovery_root)? else {
+        return Ok(None);
+    };
+    let source_key = logical_key(source_workspace_id, source_session_id);
+    let (lock_path, shard_path) = shard_paths(&directory, &source_key)?;
+    if !private_path_exists(&shard_path)? {
+        return Ok(None);
+    }
+    let source_claimed_it = {
+        let _lock = acquire_shard_lock(&lock_path)?;
+        let shard = read_shard_or_default(&shard_path)?;
+        validate_shard(&shard, shard_index(&source_key)?)?;
+        shard
+            .records
+            .get(&source_key)
+            .is_some_and(|record| record.conversation_identity.as_ref() == Some(identity))
+    };
+    if !source_claimed_it {
+        return Ok(None);
+    }
+    let admission = begin_conversation_writer_admission(&directory, identity)?;
+    let Some(claim) = admission.claim() else {
+        return Ok(None);
+    };
+    let writer = if conversation_writer_owner_is_released(discovery_root, &directory, claim)? {
+        conversation_writer_successor_owner(&directory, claim)?
+            .unwrap_or_else(|| claim.owner.clone())
+    } else {
+        claim.owner.clone()
+    };
+    if writer.workspace_id == source_workspace_id && writer.session_id == source_session_id {
+        return Ok(None);
+    }
+    ManagedCreateReconcileRequest::new(
+        writer.idempotency_key,
+        writer.session_id,
+        writer.workspace_id,
+    )
+    .map(Some)
+    .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))
+}
+
 /// The private ledger directory, when one was ever created; never creates it.
 fn existing_ledger_directory(discovery_root: &Path) -> Result<Option<PathBuf>, String> {
     let directory = discovery_root.join(LEDGER_DIRECTORY);

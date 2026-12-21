@@ -425,13 +425,24 @@ describe("dure send header from an Agent the app's list does not name", () => {
 
 
 describe("send message option placement", () => {
+  it.each(["--help", "-h", "--client", "--to-client", "--via"])(
+    "refuses %s if the send parser leaves it in the message", async (flag) => {
+      quiet();
+      const c = collaborators();
+      c.parseOptions = parseOpts;
+      await runSendCommand(["lead", "hello", flag], c);
+      expect(c.failures).toEqual([`${flag} came after the message; put options before the message or before --`]);
+      expect(c.send).not.toHaveBeenCalled();
+      expect(c.sendTracked).not.toHaveBeenCalled();
+    });
+
   it.each(["--json", "--file", "--stdin", "--track", "--from", "--replaces", "--no-enter", "--help", "-h"])(
     "refuses trailing %s before any delivery", async (flag) => {
       quiet();
-      for (const separator of [[], ["--"]]) {
+      for (const message of [["--", "hello"], ["hello", "--"]]) {
         const c = collaborators();
         c.fail = vi.fn();
-        await runSendCommand(["lead", ...separator, "hello", flag], c);
+        await runSendCommand(["lead", ...message, flag], c);
         expect(c.fail).toHaveBeenCalledWith(`${flag} came after the message; put options before the message or before --`, 2);
         expect(c.send).not.toHaveBeenCalled();
         expect(c.sendExactSession).not.toHaveBeenCalled();
@@ -441,8 +452,10 @@ describe("send message option placement", () => {
 
   it.each([
     [["--json", "use --json here"], "use --json here"],
+    [["use --json here", "--json"], "use --json here"],
+    [["hello", "--no-enter"], "hello"],
     [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
-  ])("keeps quoted and dash text with leading options: %j", async (args, text) => {
+  ])("keeps quoted and dash text with parsed options: %j", async (args, text) => {
     quiet();
     const c = collaborators();
     await runSendCommand(["lead", ...args], c);

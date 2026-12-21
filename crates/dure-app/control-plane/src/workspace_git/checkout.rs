@@ -24,7 +24,7 @@ pub(super) async fn acquire_workspace(
             branch_mode,
             checkout_path.as_deref(),
         ),
-        AgentSpawnWorktreePolicyV1::ProjectRoot => {
+        AgentSpawnWorktreePolicyV1::Cloud { .. } | AgentSpawnWorktreePolicyV1::ProjectRoot => {
             return Ok(project_root_handle(request.project_root));
         }
         AgentSpawnWorktreePolicyV1::ExistingCheckout { instance, .. } => {
@@ -409,7 +409,7 @@ pub(super) async fn resolve_workspace(
             checkout_path,
             ..
         } => (base_commit_sha, branch, checkout_path.as_deref()),
-        AgentSpawnWorktreePolicyV1::ProjectRoot => {
+        AgentSpawnWorktreePolicyV1::Cloud { .. } | AgentSpawnWorktreePolicyV1::ProjectRoot => {
             return Ok(project_root_handle(request.project_root));
         }
         AgentSpawnWorktreePolicyV1::ExistingCheckout { instance, .. } => {

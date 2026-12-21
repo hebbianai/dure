@@ -80,6 +80,7 @@ beforeEach(() => {
 	mocks.switchAccount.mockResolvedValue({
 		interactionProfile: "structured_protocol",
 		interactionSessionId: "replacement",
+		continuesTurnStoppedBy: "usage_limit",
 	});
 	mocks.session = {
 		phase: "ready",
@@ -147,7 +148,6 @@ beforeEach(() => {
 		loadOlder: vi.fn(),
 		readProviderHistory: vi.fn(async () => null),
 		send: vi.fn().mockResolvedValue(undefined),
-		resend: vi.fn().mockResolvedValue(undefined),
 		dequeueMessage: vi.fn(),
 		loadMoreQueued: vi.fn(),
 		retryTurn: vi.fn(),
@@ -162,8 +162,9 @@ afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
 });
-it("offers account switching without an IDE pane and sends retained input only on explicit resend", async () => {
+it("offers account switching without an IDE pane, and a switch answers the failed turn without sending anything", async () => {
 	render(<SharedAgentConversation target={target} />);
+	expect(document.querySelector("[data-turn-failure-actions]")).not.toBeNull();
 	fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
 	fireEvent.click(await screen.findByRole("menuitem", { name: /Team Work/ }));
 	await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
@@ -179,11 +180,21 @@ it("offers account switching without an IDE pane and sends retained input only o
 		undefined,
 		target.authority,
 	);
-	expect(mocks.session.resend).not.toHaveBeenCalled();
-	fireEvent.click(screen.getByRole("button", { name: "Resend last message" }));
-	// Sent again, not as the person's new message.
-	expect(mocks.session.resend).toHaveBeenCalledWith("Retained request");
+	// The move continues the turn, which the conversation's notice says; the
+	// failed turn offers nothing more.
+	expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
 	expect(mocks.session.send).not.toHaveBeenCalled();
+});
+it("keeps the failed turn's actions after a switch that doesn't say it continues the turn", async () => {
+	mocks.switchAccount.mockResolvedValue({
+		interactionProfile: "structured_protocol",
+		interactionSessionId: "replacement",
+	});
+	render(<SharedAgentConversation target={target} />);
+	fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
+	fireEvent.click(await screen.findByRole("menuitem", { name: /Team Work/ }));
+	await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+	expect(document.querySelector("[data-turn-failure-actions]")).not.toBeNull();
 });
 it("marks and keeps the conversation's login when it runs on another ID of it", async () => {
 	// The CLI and the app registered one folder: one login, two IDs.
@@ -214,7 +225,6 @@ it("keeps the failure and conversation after a refused switch", async () => {
 	await screen.findByText("The source has active work");
 	expect(screen.queryByRole("menu")).toBeNull();
 	expect(mocks.session.retryConnection).not.toHaveBeenCalled();
-	expect(mocks.session.resend).not.toHaveBeenCalled();
 	expect(mocks.session.send).not.toHaveBeenCalled();
 });
 it("locks account choices while work is active", async () => {

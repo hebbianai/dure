@@ -368,3 +368,41 @@ test("the login's outcome names what went wrong and leaves no host-key file behi
   assert.equal((await outcome({ kind: "timeout", stdout: "", stderr: "" })).detail, "dure@127.0.0.1:2222: ssh did not finish in 60 s");
   for (const directory of seen) assert.equal(existsSync(directory), false);
 });
+
+test("doctor prints the exact recipe and field path from a newer backend, and keeps today's hint for older ones (#2267)", async () => {
+  const runDoctor = async (details, json = false) => {
+    const output = [];
+    const ok = await runEnvironmentCommand(["doctor", "--project", "/repo", ...(json ? ["--json"] : [])], {
+      resolveBackend: async () => ({ profile: { id: "local" } }),
+      requestBackend: async () => {
+        throw new BackendTransportError("backend_transport_remote_error", { details });
+      },
+      output: (line) => output.push(line),
+    });
+    return { ok, output };
+  };
+
+  const withField = await runDoctor({
+    code: "environment_recipe_invalid",
+    recipe: "gpu-box",
+    field: "environments.gpu-box.resume",
+  });
+  assert.equal(withField.ok, false);
+  assert.match(withField.output[0], /^✗ recipes gpu-box — environment_recipe_invalid: environments\.gpu-box\.resume: /);
+
+  const withFieldJson = await runDoctor({
+    code: "environment_script_unavailable",
+    recipe: "ssh-host",
+    field: "environments.ssh-host.create",
+  }, true);
+  assert.equal(withFieldJson.ok, false);
+  const report = JSON.parse(withFieldJson.output[0]);
+  assert.equal(report.steps[0].recipe, "ssh-host");
+  assert.equal(report.steps[0].field, "environments.ssh-host.create");
+  assert.match(report.steps[0].detail, /^environments\.ssh-host\.create: /);
+
+  // Older backends send only the code and keep today's message unchanged.
+  const older = await runDoctor({ code: "environment_recipe_invalid" });
+  assert.equal(older.ok, false);
+  assert.match(older.output[0], /^✗ recipes — environment_recipe_invalid: dure\.environments\.json breaks the recipe contract/);
+});

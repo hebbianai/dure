@@ -316,6 +316,20 @@ function operationDisposition(
 		: undefined;
 }
 
+const PROJECT_ROOT_REFUSAL_KEYS: Readonly<Record<string, string>> = {
+	backend_project_root_writable_by_others:
+		"ipc.dureBackend.projectRootWritableByOthers",
+	backend_project_root_unsafe: "ipc.dureBackend.projectRootUnsafe",
+};
+
+/** Localized advice when the backend refuses a project folder as unsafe
+ * (mirroring `cli/lib/project-root-refusal.mjs`), or undefined for any other
+ * code. */
+export function projectRootRefusalMessage(code: string): string | undefined {
+	const key = PROJECT_ROOT_REFUSAL_KEYS[code];
+	return key ? t(key) : undefined;
+}
+
 export function dureBackendInvokeFailure(
 	error: unknown,
 	fallbackCode: string,
@@ -328,21 +342,26 @@ export function dureBackendInvokeFailure(
 	const candidateCode = candidate?.code;
 	const backendCode = token(candidateCode) ? candidateCode : undefined;
 	const code = backendCode ?? fallbackCode;
+	const rootRefusal = projectRootRefusalMessage(code);
 	const message =
 		code === OPERATION_NOT_LISTED
 			? t("ipc.dureBackend.operationNotListed")
-			: typeof candidate?.message === "string" && candidate.message
-				? candidate.message
-				: t(fallbackMessage);
-	const failure: DureRequestFailureV1 = disposition
-		? { kind: "operation", disposition }
-		: REFUSED_HERE.has(code)
-			? { kind: "operation", disposition: "terminal" }
-			: backendCode === "backend_transport_authority_changed"
-				? { kind: "authority_changed" }
-				: backendCode && !backendCode.startsWith("backend_transport_")
-					? { kind: "operation", disposition: "retry_same" }
-					: { kind: "transport" };
+			: rootRefusal
+				? rootRefusal
+				: typeof candidate?.message === "string" && candidate.message
+					? candidate.message
+					: t(fallbackMessage);
+	const failure: DureRequestFailureV1 = rootRefusal
+		? { kind: "operation", disposition: "terminal" }
+		: disposition
+			? { kind: "operation", disposition }
+			: REFUSED_HERE.has(code)
+				? { kind: "operation", disposition: "terminal" }
+				: backendCode === "backend_transport_authority_changed"
+					? { kind: "authority_changed" }
+					: backendCode && !backendCode.startsWith("backend_transport_")
+						? { kind: "operation", disposition: "retry_same" }
+						: { kind: "transport" };
 	return new DureBackendRequestError(code, message, failure, details);
 }
 

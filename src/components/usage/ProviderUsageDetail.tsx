@@ -24,6 +24,7 @@ import {
 } from "@/lib/usage/accountUsageSnapshots";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import { codexAccountUsage } from "@/lib/usage/usageAccounts";
+import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import { fmtAgo, fmtReset } from "@/lib/usage/usageMeter";
 import { cn } from "@/lib/utils";
 import {
@@ -224,8 +225,8 @@ function codexCredentialUsageSummary(
 		accountLoginUsage(u5.codexLogins, id),
 		nowSec,
 	);
-	const shortReset = fmtReset(usage.resetsAt, nowSec);
-	const weeklyReset = fmtReset(usage.weeklyResetsAt, nowSec);
+	const shortReset = usageDurationLabel(fmtReset(usage.resetsAt, nowSec));
+	const weeklyReset = usageDurationLabel(fmtReset(usage.weeklyResetsAt, nowSec));
 	const limits = [
 		usage.usedPercent != null
 			? `5h ${Math.round(usage.usedPercent)}%${shortReset ? ` · ${shortReset}` : ""}`
@@ -236,7 +237,7 @@ function codexCredentialUsageSummary(
 	]
 		.filter(Boolean)
 		.join(" / ");
-	const capturedAgo = fmtAgo(snapshot?.capturedAt, nowSec);
+	const capturedAgo = usageDurationLabel(fmtAgo(snapshot?.capturedAt, nowSec));
 	const freshness = accountSnapshotFreshness(snapshot, nowSec);
 	const source = snapshot?.capturedAt
 		? snapshot.error

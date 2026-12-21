@@ -1,3 +1,8 @@
+import { CHAT_ATTACHMENTS_UNAVAILABLE } from "@/lib/agents/chat/chatAttachmentTarget";
+import { claudeCloudSession } from "../../../cli/lib/contracts/claude-cloud.mjs";
+import { Button } from "@/components/ui/button";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { cloudProvider } from "@/lib/work/cloudPlace";
 import { type ReactNode, useEffect, useState } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
@@ -51,6 +56,7 @@ export function WorkConversation({
 	paneId,
 	launchPaneId = paneId,
 	onOpenLargeWindow,
+	readOnly = false,
 }: {
 	agent: Agent;
 	/** The agent's pane in a Space of this window; absent when it has none. */
@@ -60,6 +66,9 @@ export function WorkConversation({
 	launchPaneId?: string;
 	/** Absent when the agent has no large window. */
 	onOpenLargeWindow?: () => void;
+	/** Read-only session view beside a direct conversation: omits the second
+	 * composer while keeping pending requests answerable where they appear. */
+	readOnly?: boolean;
 }) {
 	const target = agentSessionWindowTarget(agent);
 	return (
@@ -73,14 +82,16 @@ export function WorkConversation({
 					<WorkChatConversation
 						agent={agent}
 						profile={target.profile}
-						launchPaneId={launchPaneId}
+						launchPaneId={readOnly ? undefined : launchPaneId}
+						readOnly={readOnly}
 					/>
 				) : (
 					<WorkNativeConversation
 						agent={agent}
 						paneId={paneId}
-						launchPaneId={launchPaneId}
+						launchPaneId={readOnly ? undefined : launchPaneId}
 						onOpenLargeWindow={onOpenLargeWindow}
+						readOnly={readOnly}
 					/>
 				)}
 			</ChatFileLinks>
@@ -92,15 +103,28 @@ function WorkChatConversation({
 	agent,
 	profile,
 	launchPaneId,
+	readOnly,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	launchPaneId?: string;
+	readOnly: boolean;
 }) {
 	// The window's shared lease on the session: the pane, its large window
 	// and this column read and send through the same controller.
 	const session = useAgentChatSession(agent.id, profile);
-	const attachmentTarget = useChatAttachmentTarget(agent);
+	const cloud =
+		session.page?.place?.kind === "cloud" && cloudProvider(agent.provider);
+	const hosted = claudeCloudSession(session.page?.place, session.page);
+	const resultLink = hosted?.result;
+	const lostThread = Boolean(
+		cloud &&
+			session.page &&
+			!session.page.activeTurn &&
+			!session.page.binding.providerConversationRef,
+	);
+	const localTarget = useChatAttachmentTarget(agent);
+	const attachmentTarget = cloud ? CHAT_ATTACHMENTS_UNAVAILABLE : localTarget;
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const identity = session.draftIdentity;
 	// A runtime change that did not start the Agent stops every surface's
@@ -121,29 +145,60 @@ function WorkChatConversation({
 	// conversation, the column runs no other pane controls: it has no
 	// recovery or new conversation, and its team is the managed list above,
 	// so there is no team line.
-	const launchSelection = useAgentPaneLaunchSelection(launchPaneId);
+	const launchSelection = useAgentPaneLaunchSelection(
+		cloud ? undefined : launchPaneId,
+	);
 	return (
 		<AgentChatTranscript
 			session={session}
 			typography={{ fontSize, lineHeight }}
 			attachmentTarget={attachmentTarget}
-			offersModelPicker={launchSelection !== undefined}
+			offersModelPicker={!readOnly && launchSelection !== undefined}
 			renderPending={(pending) => (
 				<AgentChatPendingAnswer session={session} pending={pending} />
 			)}
 		>
+			{hosted ? (
+				<div className="flex flex-wrap items-center gap-x-2 px-3 py-1 text-meta text-muted-foreground">
+					<span role="status">
+						{hosted.status === "working"
+							? t(hosted.delivery === "queued" ? "work.cloud.claudeQueued" : "work.cloud.claudeWorking")
+							: t("work.cloud.claudeSent")}
+					</span>
+					<Button type="button" variant="link" size="xs" className="px-0" onClick={() => void openExternalUrl(hosted.url)}>
+						{t("work.cloud.claudeOpen")}
+					</Button>
+					{resultLink && (
+						<Button type="button" variant="link" size="xs" className="px-0" onClick={() => void openExternalUrl(resultLink)}>
+							{t("work.cloud.claudeResult")}
+						</Button>
+					)}
+					<span>{t("work.cloud.claudeStop")}</span>
+				</div>
+			) : cloud && (
+				<p className="px-3 py-1 text-meta text-muted-foreground">
+					{t("work.cloud.runsOn", { name: cloud.name })}
+				</p>
+			)}
+			{lostThread && cloud && (
+				<ChatAlert className="mx-2">
+					{t("work.cloud.notResumable", { provider: cloud.reviewIn })}
+				</ChatAlert>
+			)}
 			<AgentGoalBar
 				key={`${identity.backendProfileId}:${identity.agentId}:${identity.interactionSessionId}`}
 				session={session}
 			/>
-			<ChatComposer
-				session={session}
-				disabled={false}
-				attachmentTarget={attachmentTarget}
-				runtimeRepair={runtimeRepair}
-				launchSelection={launchSelection}
-				onOpenLaunchPane={() => revealAgent(agent.id)}
-			/>
+			{!readOnly && (
+				<ChatComposer
+					session={session}
+					disabled={lostThread}
+					attachmentTarget={attachmentTarget}
+					runtimeRepair={runtimeRepair}
+					launchSelection={launchSelection}
+					onOpenLaunchPane={cloud ? undefined : () => revealAgent(agent.id)}
+				/>
+			)}
 		</AgentChatTranscript>
 	);
 }
@@ -153,11 +208,13 @@ function WorkNativeConversation({
 	paneId,
 	launchPaneId,
 	onOpenLargeWindow,
+	readOnly,
 }: {
 	agent: Agent;
 	paneId?: string;
 	launchPaneId?: string;
 	onOpenLargeWindow?: () => void;
+	readOnly: boolean;
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
 	// view reads them.
@@ -195,13 +252,18 @@ function WorkNativeConversation({
 			paneId={paneId}
 			launchSelection={launchSelection}
 			onOpenLargeWindow={onOpenLargeWindow}
+			readOnly={readOnly}
 		/>
 	) : (
 		<>
 			{state === "exited" ? (
 				<WorkEndedSession agent={agent} paneId={paneId} />
 			) : (
-				<WorkTerminal agent={agent} paneId={paneId} />
+				<WorkTerminal
+					agent={agent}
+					paneId={paneId}
+					inputDisabled={readOnly}
+				/>
 			)}
 			<WorkContinuedNote agent={agent} />
 			{held}
@@ -218,6 +280,7 @@ function WorkNativeTranscript({
 	paneId,
 	launchSelection,
 	onOpenLargeWindow,
+	readOnly,
 }: {
 	agent: Agent;
 	record: NativeConversationRecordV1;
@@ -230,6 +293,7 @@ function WorkNativeTranscript({
 	 * them the composer offers the way to that pane. */
 	launchSelection?: AgentLaunchSelectionSurface;
 	onOpenLargeWindow?: () => void;
+	readOnly: boolean;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const live = record.kind === "live" ? record : undefined;
@@ -253,7 +317,12 @@ function WorkNativeTranscript({
 		if (live) {
 			return (
 				<>
-					<WorkTerminal agent={agent} paneId={paneId} pending={pending} />
+					<WorkTerminal
+						agent={agent}
+						paneId={paneId}
+						pending={pending}
+						inputDisabled={readOnly}
+					/>
 					<WorkContinuedNote agent={agent} />
 					{held}
 				</>
@@ -272,18 +341,19 @@ function WorkNativeTranscript({
 	const prompt = live ? (
 		<>
 			<WorkContinuedNote agent={agent} />
-			{held ?? (
-				<NativeAgentChatComposer
-					agent={agent}
-					runtime={live.runtime}
-					state={state}
-					chat={chat}
-					paneId={paneId}
-					launchSelection={launchSelection}
-					onOpenLaunchPane={() => revealAgent(agent.id)}
-					onContinueInTerminal={onOpenLargeWindow}
-				/>
-			)}
+			{held ??
+				(!readOnly && (
+					<NativeAgentChatComposer
+						agent={agent}
+						runtime={live.runtime}
+						state={state}
+						chat={chat}
+						paneId={paneId}
+						launchSelection={launchSelection}
+						onOpenLaunchPane={() => revealAgent(agent.id)}
+						onContinueInTerminal={onOpenLargeWindow}
+					/>
+				))}
 		</>
 	) : (
 		<WorkEndedSession agent={agent} paneId={paneId} />
@@ -370,10 +440,12 @@ function WorkTerminal({
 	agent,
 	paneId,
 	pending = false,
+	inputDisabled = false,
 }: {
 	agent: Agent;
 	paneId?: string;
 	pending?: boolean;
+	inputDisabled?: boolean;
 }) {
 	const { recovery } = useWorkEndedRecovery(agent, paneId);
 	const target = agentSessionWindowTarget(agent);
@@ -401,6 +473,7 @@ function WorkTerminal({
 				binding={binding}
 				runtimeWorkingDirectory={agent.worktreePath}
 				attachRecovery={recovery}
+				inputDisabled={inputDisabled}
 			/>
 		</div>
 	);

@@ -42,6 +42,7 @@ import {
 	uncheckedUsageNote,
 	usageDurationLabel,
 	usageResetLabel,
+	withInlineReset,
 } from "@/lib/usage/usageLabels";
 import {
 	type CodexMeter,
@@ -106,9 +107,6 @@ export interface UsageViewInput {
 
 const resetIn = (duration: string | null) =>
 	usageResetLabel(usageDurationLabel(duration));
-
-const withInlineReset = (line: string, reset: string | null) =>
-	reset ? `${line} ${t("usage.reset.inlineDotted", { reset })}` : line;
 
 const presentNotices = (notices: readonly (string | null)[]) =>
 	notices.filter((notice): notice is string => notice != null);
@@ -184,7 +182,7 @@ function accountCheckSource(
 	const ago = usageDurationLabel(fmtAgo(check.capturedAt, nowSec)) ?? "—";
 	return check.error
 		? t("usage.source.accountCheckFailedKeepLast", { ago })
-		: t("usage.source.accountCheckCaptured", { ago });
+		: t("usage.source.checkedAgo", { ago });
 }
 
 // ── Claude ────────────────────────────────────────────────────────────────
@@ -542,7 +540,7 @@ function codexTip(facts: CodexFacts, working: number): string {
 
 function codexNotices(facts: CodexFacts, nowSec: number): string[] {
 	const { snapshot } = facts;
-	const ago = fmtAgo(snapshot?.capturedAt, nowSec) ?? "—";
+	const ago = usageDurationLabel(fmtAgo(snapshot?.capturedAt, nowSec)) ?? "—";
 	const source = snapshot?.capturedAt
 		? snapshot.error
 			? t("usage.source.appServerFailedKeepLast", { ago })

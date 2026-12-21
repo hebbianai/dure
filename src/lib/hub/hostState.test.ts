@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HUB_NOTICE_ACTION, IN_APP_HOST, readHubHostState } from "./hostState";
+import { HUB_NOTICE_ACTION, WAITING_HOST, readHubHostState } from "./hostState";
 
 describe("readHubHostState", () => {
 	it("reads each route and each notice the host task publishes", () => {
@@ -7,26 +7,35 @@ describe("readHubHostState", () => {
 			route: "backend",
 			notice: null,
 		});
-		expect(readHubHostState({ route: "moving", notice: null }).route).toBe(
-			"moving",
+		expect(readHubHostState({ route: "waiting", notice: null })).toEqual(
+			WAITING_HOST,
 		);
 		expect(
-			readHubHostState({ route: "in_app", notice: { cause: "copied" } }).notice,
+			readHubHostState({ route: "backend", notice: { cause: "copied" } }).notice,
 		).toEqual({
 			cause: "copied",
 		});
 		expect(
 			readHubHostState({
-				route: "in_app",
+				route: "backend",
 				notice: { cause: "broken", reason: "unreadable" },
 			}).notice,
 		).toEqual({ cause: "broken", reason: "unreadable" });
+		expect(
+			readHubHostState({
+				route: "waiting",
+				notice: { cause: "handover_failed", reason: "unreadable" },
+			}),
+		).toEqual({
+			route: "waiting",
+			notice: { cause: "handover_failed", reason: "unreadable" },
+		});
 	});
 
-	it("reads anything it does not know as the in-app hub with no notice", () => {
-		expect(readHubHostState(undefined)).toEqual(IN_APP_HOST);
+	it("reads anything it does not know as waiting with no notice", () => {
+		expect(readHubHostState(undefined)).toEqual(WAITING_HOST);
 		expect(readHubHostState({ route: "elsewhere", notice: null })).toEqual(
-			IN_APP_HOST,
+			WAITING_HOST,
 		);
 		expect(
 			readHubHostState({ route: "backend", notice: { cause: "broken" } }),

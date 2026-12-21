@@ -1,0 +1,46 @@
+// A span of time in a few characters, in the language the caller names:
+// "45 sec", "9 min", "1 hr 5 min" in English; "45초", "9분", "1시간 5분" in
+// Korean. Each part is the language's own short unit (`Intl.NumberFormat`):
+// never a letter put after a number by hand. It imports no store, i18n or
+// React, so the phone's build can share it.
+
+type DurationUnit = "day" | "hour" | "minute" | "second";
+export type DurationPart = readonly [value: number, unit: DurationUnit];
+
+/** One formatter per language and unit: a list asks for one per row. */
+const formats = new Map<string, Intl.NumberFormat>();
+
+function unitIn(language: string, unit: DurationUnit): Intl.NumberFormat {
+	const key = `${language}\u0000${unit}`;
+	let format = formats.get(key);
+	if (!format) {
+		format = new Intl.NumberFormat(language, { style: "unit", unit, unitDisplay: "short", useGrouping: false });
+		formats.set(key, format);
+	}
+	return format;
+}
+
+/** `parts`, the largest first, in `language`, a space between them. A part
+ * that is zero is left out ("1 hr", not "1 hr 0 min"); when all are, the last
+ * one says so ("0 sec"). */
+export function compactDurationIn(language: string, parts: readonly DurationPart[]): string {
+	const counted = parts.filter(([value]) => value !== 0);
+	const said = counted.length > 0 ? counted : parts.slice(-1);
+	return said.map(([value, unit]) => unitIn(language, unit).format(value)).join(" ");
+}
+
+const RAW_UNITS: Readonly<Record<string, DurationUnit>> = { d: "day", h: "hour", m: "minute", s: "second" };
+
+/** The raw form a computer keeps or sends ("1d 2h", "45m"), in `language`.
+ * Text that is not in that form comes back as it came: the computer's number
+ * is still better than nothing. */
+export function rawDurationIn(language: string, raw: string): string {
+	const parts: DurationPart[] = [];
+	for (const word of raw.trim().split(/\s+/)) {
+		const match = /^(\d+)([dhms])$/.exec(word);
+		const unit = match ? RAW_UNITS[match[2] ?? ""] : undefined;
+		if (!match || !unit) return raw.trim();
+		parts.push([Number(match[1]), unit]);
+	}
+	return compactDurationIn(language, parts);
+}

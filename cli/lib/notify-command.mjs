@@ -8,8 +8,10 @@ import { BACKEND_ADMISSION_REFUSALS, requestPastAdmission } from "./backend-admi
 import { recordedLocalBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { BackendTransportError, backendRefusalCode } from "./backend-transport-error.mjs";
+import { TEAM_CAPABILITY } from "./channel-command.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
+import { ASK_HELP, askFromValues, notAskedWords, withdrawQuestion } from "./notify-ask.mjs";
 
 const NOTIFY_CAPABILITY = "agent.notify_v1";
 /** The backend's phone hub, which takes notices once it lists `notices.v1`
@@ -42,9 +44,6 @@ const MAX_SESSION_ID_LENGTH = 512;
  *  crates/dure-app/team/src/file.rs). */
 const MAX_FILES = 10;
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
-/** The personal workspace's operations, where an agent's files go
- *  (crates/dure-app/control-plane/src/phone_hub/personal_files.rs). */
-const TEAM_CAPABILITY = "team.v1";
 /** The most bytes one part of an upload brings (`MAX_PART_BYTES` in
  *  crates/dure-app/team/src/file.rs). */
 const UPLOAD_PART_BYTES = 128 * 1024;
@@ -54,8 +53,11 @@ const UPLOAD_DEADLINE_MS = 30_000;
 const UPLOADS_UNKNOWN = new Set(["backend_operation_unsupported", "team_operation_unknown"]);
 const NOTIFY_OPTIONS = {
   json: { type: "boolean" }, help: { type: "boolean", short: "h" }, file: { type: "string", multiple: true },
+  option: { type: "string", multiple: true }, many: { type: "boolean" }, field: { type: "string", multiple: true },
+  withdraw: { type: "string" },
 };
-const NOTIFY_HELP = `dure notify [--file PATH]... [--json] [--] <message...>
+const NOTIFY_HELP = `dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--json] [--] <message...>
+dure notify --withdraw SEQ [--json]
 
 Send the person one short message through this host's Dure backend. The Dure
 app shows it as a desktop notification, and paired phones get it too when
@@ -68,9 +70,10 @@ their phones through that computer (the receipt there says phone not_sent).
 
 An agent's message is kept: it stays in the agent's conversation with the
 person in Dure until they read it, and they can answer there. It may be up to
-16 KiB; the notification shows its beginning. Over this computer's limits, or
-with notifications off, it is kept without a notification, and the receipt
-names the limit and when notifications go again. An agent's first 3 messages
+16 KiB; the notification shows its beginning. After this computer's daily
+limit, Dure bundles new messages in a Work summary at most once every 10
+minutes. The receipt gives the summary time. A burst over the pace limit or
+notifications turned off can still leave a message quiet. An agent's first 3 messages
 after the person wrote to it answer them: this computer's limits do not hold
 back their notifications (on a server, the phone part still counts against
 the person's computer's limits). A message from anywhere else is shown and not
@@ -87,6 +90,8 @@ argument, for example "$(cat file.md)".
 32 MiB each. This command reads each one and sends it to this host's Dure
 backend, which keeps it with the message; the person opens it there.
 
+${ASK_HELP}
+
 Words are joined with spaces. A message that is not kept is 1 to 280
 characters; line breaks are kept, and other control characters, invisible
 characters and characters that reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
@@ -102,8 +107,8 @@ Exit 0 when the message was kept for the person, shown, or queued for a phone;
 it, or an app that did not say in time whether it did: "unconfirmed"); 2 for a
 usage error.
 --json prints the receipt; put -- before a message that starts with -.
-Put options before the message or before --. A separate own option after the
-message is refused even after --; quote it inside the message to send it as text.`;
+Options may follow the message before --. After --, a separate own option
+following message text is refused; put options before -- or quote them inside the message.`;
 
 /** The app's admission rules, checked first so a mistake is reported at
  *  once: an agent's message, which this host's backend keeps, may be longer.
@@ -309,7 +314,17 @@ function heldByComputer(limit) {
 }
 
 /** One line for a person reading the terminal. */
-function describeNotifyReceipt(receipt) {
+function describeNotifyReceipt(receipt, { ask } = {}) {
+  const notAsked = receipt.notKept === "refused" ? notAskedWords(receipt.refusal) : undefined;
+  if (notAsked) return `Not asked: ${notAsked} Nothing was shown.`;
+  const said = describeKeptReceipt(receipt);
+  const seq = receipt.kept?.seq;
+  return ask && Number.isSafeInteger(seq)
+    ? `${said}\nThe question is message ${seq}; dure notify --withdraw ${seq} withdraws it.`
+    : said;
+}
+
+function describeKeptReceipt(receipt) {
   const notKept = NOT_KEPT[receipt.notKept];
   if (receipt.status === "rate_limited") {
     const seconds = Math.max(1, Math.ceil((receipt.retryAfterMs ?? 0) / 1000));
@@ -323,6 +338,13 @@ function describeNotifyReceipt(receipt) {
   // An app was told and has not said what it did: it may still show it.
   const unconfirmed = receipt.desktop.status === "unconfirmed";
   if (receipt.kept) {
+    if (receipt.summary) {
+      const { atMs, pending } = receipt.summary;
+      const time = new Date(atMs).toISOString().slice(11, 19);
+      const kept = `Kept for the person from ${sender}. Alert bundled in the Work summary`;
+      if (pending) return `${kept} scheduled for ${time} UTC.`;
+      return `${kept} at ${time} UTC. Desktop ${surface(receipt.desktop)}, phone ${surface(receipt.phone)}.`;
+    }
     if (receipt.status === "delivered") return `Kept for the person and delivered from ${sender}: ${surfaces}.`;
     const held = heldByComputer(receipt.computerLimit);
     if (held) return `Kept for the person from ${sender}, with no notification: ${held}.`;
@@ -366,7 +388,7 @@ function beginning(text, most) {
  * process cannot reach (`unreachable`), or one that is busy (`busy`). The
  * backend names the sender from the agent this process runs as.
  */
-async function noticeFromBackend({ loadBackend, message, attachments, environment, requestBackend }) {
+async function noticeFromBackend({ loadBackend, message, attachments, ask, environment, requestBackend }) {
   // Reading the recorded profile neither starts nor fails: no backend is null.
   const backend = await loadBackend?.();
   if (!backend?.profile?.expected?.capabilities?.includes(PHONE_HUB_CAPABILITY)) return { aside: { why: "none" } };
@@ -374,7 +396,10 @@ async function noticeFromBackend({ loadBackend, message, attachments, environmen
   try {
     const response = await requestBackend(backend.profile, {
       operation: "phone_hub.notify",
-      body: { schemaVersion: 1, text: message, ...(sender ? { sender } : {}), ...(attachments.length > 0 ? { attachments } : {}) },
+      body: {
+        schemaVersion: 1, text: message, ...(sender ? { sender } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}), ...(ask ? { ask } : {}),
+      },
       requiredCapabilities: [PHONE_HUB_CAPABILITY],
     }, { ...backend.transportOptions, deadlineMs: BACKEND_DEADLINE_MS });
     // A receipt reads as the app's does.
@@ -389,17 +414,31 @@ async function noticeFromBackend({ loadBackend, message, attachments, environmen
     if (code === undefined) return { aside: { why: "unreachable", code: error?.code } };
     if (code === "backend_operation_unsupported") return { aside: { why: "unsupported", code } };
     if (BACKEND_STEPS_ASIDE.has(code)) return { aside: { why: "busy", code } };
-    // A backend from before keeps nothing and takes 280 characters, and
-    // one from before Dure kept files takes none.
-    const tooLongBefore = code === "phone_hub_notice_invalid" && [...message].length > MAX_CODE_POINTS;
-    throw Object.assign(new Error(code !== "phone_hub_notice_invalid"
-      ? `This host's backend could not take the message (${code}). Nothing was shown.`
-      : tooLongBefore
-        ? `This host's backend refused the message: one from before Dure kept messages takes at most ${MAX_CODE_POINTS} characters. Nothing was shown.`
-        : attachments.length > 0
-          ? "This host's backend refused the message or its files: a backend from before Dure kept files takes none. Nothing was shown."
-          : "This host's backend refused the message. Nothing was shown."), { code });
+    throw Object.assign(new Error(refusedWords({ code, message, attachments, ask })), { code });
   }
+}
+
+/**
+ * What this host's backend refusing the message means. One from before
+ * keeps nothing and takes 280 characters, one from before Dure kept files
+ * takes none, and one from before questions refuses a request that asks.
+ * A question this backend takes from no agent it runs is refused the same
+ * way, and the reason it names does not reach this command.
+ */
+function refusedWords({ code, message, attachments, ask }) {
+  if (code !== "phone_hub_notice_invalid") return `This host's backend could not take the message (${code}). Nothing was shown.`;
+  if (ask) {
+    return "This host's Dure backend refused the question: it takes one only from an agent it runs, "
+      + "and one from before Dure took questions takes none. Ask from an agent's pane, update Dure on this host, "
+      + "or ask in words, without --option and --field. Nothing was shown.";
+  }
+  if ([...message].length > MAX_CODE_POINTS) {
+    return `This host's backend refused the message: one from before Dure kept messages takes at most ${MAX_CODE_POINTS} characters. Nothing was shown.`;
+  }
+  if (attachments.length > 0) {
+    return "This host's backend refused the message or its files: a backend from before Dure kept files takes none. Nothing was shown.";
+  }
+  return "This host's backend refused the message. Nothing was shown.";
 }
 
 /** Each reason this host's backend did not take the message: what it says,
@@ -441,12 +480,56 @@ function withAppDesktop(backend, app) {
     phone: backend.phone,
     status: shown || queued ? "delivered" : backend.kept ? "kept" : app.status,
   };
-  for (const field of ["kept", "notKept", "refusal"]) {
+  for (const field of ["kept", "notKept", "refusal", "summary", "computerLimit"]) {
     if (field in backend) merged[field] = backend[field];
   }
   if ("kept" in backend) merged.alerted = shown || queued;
   if (merged.status === "delivered" || merged.status === "kept") delete merged.retryAfterMs;
   return merged;
+}
+
+/**
+ * `dure notify --withdraw SEQ`: withdraws the question of message `SEQ`,
+ * one this agent asked the person, once it needs no answer any more. Only
+ * this host's Dure backend keeps questions.
+ */
+async function withdraw(values, positionals, { loadBackend, environment, requestBackend, stdout, refuse }) {
+  const seq = Number(values.withdraw);
+  if (positionals.length > 0 || values.option || values.field || values.many || values.file) {
+    refuse("notify_usage", "--withdraw SEQ takes nothing else: it sends no message.");
+    return 2;
+  }
+  if (!/^[1-9][0-9]*$/u.test(values.withdraw) || !Number.isSafeInteger(seq)) {
+    refuse("notify_usage", "--withdraw takes the number of the question's message, as its receipt gave it.");
+    return 2;
+  }
+  const sender = callerClaim(environment);
+  if (!sender) {
+    refuse("notify_usage", "Only an agent withdraws a question it asked: run dure notify --withdraw in its pane.");
+    return 2;
+  }
+  const backend = await loadBackend?.();
+  if (!backend?.profile?.expected?.capabilities?.includes(TEAM_CAPABILITY)) {
+    refuse("notify_question_unsent", "Questions are kept only by this host's Dure backend, and it does not keep them here: "
+      + "update Dure on this host, or start the Dure app.");
+    return 1;
+  }
+  let withdrawn;
+  try {
+    withdrawn = await withdrawQuestion({ backend, requestBackend, sender, seq });
+  } catch (error) {
+    const code = backendRefusalCode(error) ?? error?.code ?? "backend_transport_failed";
+    refuse(code, `This host's Dure backend could not withdraw the question (${code}).`);
+    return 1;
+  }
+  if (!withdrawn.ok) {
+    refuse(withdrawn.code, withdrawn.message);
+    return 1;
+  }
+  stdout(values.json
+    ? `${JSON.stringify({ ok: true, withdrawn: seq })}\n`
+    : `Withdrew the question of message ${seq}: the person no longer sees it waiting.\n`);
+  return 0;
 }
 
 /**
@@ -488,14 +571,23 @@ export async function runNotifyCommand(args, {
       ? `${JSON.stringify({ ok: false, error: { code, message, ...extra } })}\n`
       : `${message}\n`);
   };
-  if (positionals.length === 0) {
-    refuse("notify_usage", `A message is required.\n\n${NOTIFY_HELP}`);
-    return 2;
-  }
   // A request the backend refused at admission ran nothing: it is sent
   // again for a few seconds, so a busy backend still keeps the message.
   const requestBackend = (profile, asked, options) =>
     requestPastAdmission(() => requestOnce(profile, asked, options), { pause });
+  if (values.withdraw !== undefined) {
+    return withdraw(values, positionals, { loadBackend, environment, requestBackend, stdout, refuse });
+  }
+  if (positionals.length === 0) {
+    refuse("notify_usage", `A message is required.\n\n${NOTIFY_HELP}`);
+    return 2;
+  }
+  const asked = askFromValues(values);
+  if (asked.usage) {
+    refuse("notify_usage", asked.usage);
+    return 2;
+  }
+  const { ask } = asked;
   const message = trimWhiteSpace(positionals.join(" "));
   const agent = Boolean(callerClaim(environment));
   const problem = noticeTextProblem(message, { kept: agent });
@@ -506,6 +598,10 @@ export async function runNotifyCommand(args, {
   const paths = (values.file ?? []).map((file) => resolve(file));
   if (paths.length > 0 && !agent) {
     refuse("notify_usage", "Only an agent's message carries files: run dure notify --file in an agent's pane.");
+    return 2;
+  }
+  if (ask && !agent) {
+    refuse("notify_usage", "Only an agent asks the person: run dure notify --option or --field in an agent's pane.");
     return 2;
   }
   const fileProblem = filesProblem(paths);
@@ -542,7 +638,7 @@ export async function runNotifyCommand(args, {
   let aside = { why: "none" };
   try {
     const answer = await noticeFromBackend({
-      loadBackend: loadNoticeBackend, message, attachments, environment, requestBackend,
+      loadBackend: loadNoticeBackend, message, attachments, ask, environment, requestBackend,
     });
     if (answer?.aside) aside = answer.aside;
     else fromBackend = answer;
@@ -550,14 +646,19 @@ export async function runNotifyCommand(args, {
     refuse(error.code, error.message);
     return error.code === "phone_hub_notice_invalid" ? 2 : 1;
   }
-  // Only this host's backend keeps files; the app shows words.
+  // Only this host's backend keeps files and questions; the app shows words.
   if (!fromBackend && attachments.length > 0) {
     refuse("notify_files_unsent", `Files go only through this host's Dure backend, and ${backendAside(aside)}. `
       + "Nothing was shown.");
     return 1;
   }
+  if (!fromBackend && ask) {
+    refuse("notify_question_unsent", `A question goes only through this host's Dure backend, and ${backendAside(aside)}. `
+      + "Nothing was shown.");
+    return 1;
+  }
   const print = (receipt) => {
-    stdout(`${values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt)}\n`);
+    stdout(`${values.json ? JSON.stringify(receipt) : describeNotifyReceipt(receipt, { ask })}\n`);
     return reached(receipt) ? 0 : 1;
   };
   // Shown, queued for a phone, rate limited, or told to an app that did not

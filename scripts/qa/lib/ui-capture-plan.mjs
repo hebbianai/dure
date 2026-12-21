@@ -20,6 +20,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "first-start": {
+    page: "scripts/qa/first-start.fixture.html",
+    viewport: { width: 1100, height: 800 },
+    scenes: ["new", "reply", "phone", "empty", "minimum"],
+    about: "First-start guidance and the empty New greeting, over read-only conversation fixtures",
+  },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
@@ -95,6 +101,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1200, height: 760 },
     scenes: ["start", "start-none", "start-many", "channel", "members", "settings"],
     about: "The personal workspace's first page, a channel with its agents, Add agents, and its switch",
+  },
+  "work-side": {
+    page: "scripts/qa/work-side.fixture.html",
+    viewport: { width: 1200, height: 760 },
+    scenes: ["work", "team", "about"],
+    about: "A Work conversation with its right-side tabs open (Work, Team, and About)",
   },
 });
 

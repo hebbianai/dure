@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
-import { agentFixture } from "@/test/agentFixtures";
+import { NONE_OPEN } from "@/lib/work/openConversations";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
+import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 import { PROVIDERS } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -13,13 +17,28 @@ const mocks = vi.hoisted(() => ({
 	toggleMute: vi.fn(),
 	muted: false as boolean | undefined,
 	renaming: vi.fn(),
+	remove: vi.fn(),
+	pin: vi.fn(),
+	copy: vi.fn(),
+	openWindow: vi.fn(),
 }));
+vi.mock("@/lib/agents/agentRemovalDialog", () => ({ openAgentRemovalDialog: mocks.remove }));
+vi.mock("@/lib/platform/clipboardWrite", () => ({ copyTextToClipboard: mocks.copy }));
 vi.mock("@/components/work/useWorkConversations", () => ({
-	useWorkConversations: () => ({ rows: mocks.rows, shown: mocks.rows.length, selected: undefined }),
+	useWorkConversations: () => {
+		const choices = useWorkListChoices();
+		const list = { rows: mocks.rows, every: mocks.rows };
+		return { ...list, ...organizeWorkRows(list, choices), choices, selected: undefined };
+	},
 	useRowName: (row: WorkRow | undefined) => row?.key ?? "",
+	setWorkRowPinned: mocks.pin,
 	workRowKeyOf: (agent: { id: string }) => `local\n${agent.id}`,
 }));
-vi.mock("@/lib/agents/nextUpNavigation", () => ({ revealAgent: mocks.revealAgent }));
+vi.mock("@/lib/agents/nextUpNavigation", () => ({
+	revealAgent: mocks.revealAgent,
+	agentSourcePaneOwnerId: () => "main:pane-1",
+}));
+vi.mock("@/lib/workspace/window/windows", () => ({ openAgentSessionWindow: mocks.openWindow }));
 vi.mock("@/lib/agents/agentNotificationMute", () => ({
 	useAgentNotificationsMute: (agentId: string | undefined) => ({
 		muted: agentId === undefined ? undefined : mocks.muted,
@@ -39,15 +58,18 @@ vi.mock("@/components/agents/AgentRenameDialog", () => ({
 	},
 }));
 
+import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 
 afterEach(() => {
 	cleanup();
 	vi.clearAllMocks();
 	mocks.muted = false;
+	useWorkListChoices.setState(noChoices);
+	useWorkConversationStore.setState({ ...NONE_OPEN, dragged: null, room: Number.POSITIVE_INFINITY });
 });
 
-function row(key: string, inApp: boolean): WorkRow {
+function row(key: string, inApp: boolean, app = agentFixture({ id: key, provider: "claude" })): WorkRow {
 	return {
 		key,
 		waits: false,
@@ -72,7 +94,7 @@ function row(key: string, inApp: boolean): WorkRow {
 						leads: false,
 						needsPerson: false,
 						session: "live" as const,
-						app: agentFixture({ id: key, provider: "claude" }),
+						app,
 					},
 				}
 			: {}),
@@ -89,13 +111,36 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.contextMenu(named("mine"));
 		expect(entries()).toEqual([
 			t("common.agentRename.menu"),
-			t("work.detail.showInSpace"),
+			t("work.row.section"),
+			t("agents.manager.moveUnder"),
+			t("workspace.pane.pin"),
+			t("work.row.markUnread"),
+			t("work.conversations.openBeside"),
 			t("agents.notifications.mute"),
+			t("sessions.actions.copyConversationId"),
+			t("common.hideFromList"),
+			t("common.deleteAgent"),
 			`${t("agents.fork.toLabel", { label: PROVIDERS.codex.label })} · ${t("common.newConversation")}`,
 		]);
-		fireEvent.click(screen.getByRole("menuitem", { name: t("work.detail.showInSpace") }));
-		expect(mocks.revealAgent).toHaveBeenCalledWith("mine");
+		fireEvent.click(screen.getByRole("menuitem", { name: t("work.row.markUnread") }));
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
 		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("pins from the row and unpins from the title through the same action", () => {
+		const current = row("mine", true);
+		mocks.rows = [current];
+		const list = render(<WorkConversationList />);
+		fireEvent.contextMenu(named("mine"));
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.pin") }));
+		expect(mocks.pin).toHaveBeenCalledExactlyOnceWith(current, true);
+		list.unmount();
+		if (!current.agent) throw new Error("Missing agent");
+		const pinned = { ...current, agent: { ...current.agent, pinned: 0 } };
+		render(<WorkConversationTitle row={pinned} name="Dure lead" />);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.unpin") }));
+		expect(mocks.pin).toHaveBeenLastCalledWith(pinned, false);
 	});
 
 	it("mutes and unmutes the agent's alerts through their owner", () => {
@@ -107,11 +152,117 @@ describe("the menu of a Work row (#2965)", () => {
 		expect(mocks.toggleMute).toHaveBeenCalledTimes(1);
 	});
 
-	it("has no menu for a conversation whose agent this app doesn't list, while nothing works for it", () => {
+	it("copies a short ID and hides and restores a conversation with no registered agent", () => {
 		mocks.rows = [row("elsewhere", false)];
+		const direct = mocks.rows[0].direct;
+		if (!direct) throw new Error("Missing conversation");
+		mocks.rows[0] = { ...mocks.rows[0], direct: { ...direct, conversation: "dm-0123456789abcdef" } };
 		render(<WorkConversationList />);
 		fireEvent.contextMenu(named("elsewhere"));
-		expect(screen.queryByRole("menu")).toBeNull();
+		expect(entries()).not.toContain(t("common.deleteAgent"));
+		fireEvent.click(screen.getByText(t("sessions.actions.copyConversationId")));
+		expect(mocks.copy).toHaveBeenCalledExactlyOnceWith("01234567");
+		fireEvent.contextMenu(named("elsewhere"));
+		fireEvent.click(screen.getByText(t("common.hideFromList")));
+		expect(screen.queryByText("elsewhere says")).toBeNull();
+		fireEvent.click(screen.getByText(t("work.row.hidden", { count: 1 })));
+		fireEvent.contextMenu(named("elsewhere"));
+		fireEvent.click(screen.getByText(t("work.row.restore")));
+		expect(named("elsewhere")).toBeTruthy();
+		expect(mocks.remove).not.toHaveBeenCalled();
+	});
+
+	it("opens the bound agent with its pane owner without navigating to its Space", () => {
+		const bound = row("mine", true);
+		if (!bound.agent) throw new Error("Missing agent");
+		bound.agent.app = managedAgentFixture({ id: "mine" });
+		mocks.rows = [bound];
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(named("mine"));
+		fireEvent.click(screen.getByText(t("common.openInNewWindow")));
+		expect(mocks.openWindow).toHaveBeenCalledExactlyOnceWith("mine", "mine", "main:pane-1");
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
+	});
+
+	it("moves to a named section and shows the checked choice until ungrouped", async () => {
+		mocks.rows = [row("mine", true), row("another", false)];
+		render(<WorkConversationList />);
+		const openMove = () => {
+			fireEvent.contextMenu(named("mine"));
+			fireEvent.click(screen.getByText(t("work.row.section")));
+		};
+		openMove();
+		fireEvent.click(screen.getByText(`${t("work.row.create")}…`));
+		const input = await screen.findByRole("textbox");
+		fireEvent.change(input, { target: { value: "Build" } });
+		fireEvent.keyDown(input, { key: "Enter" });
+		expect(screen.getByRole("heading", { name: "Build" })).toBeTruthy();
+		openMove();
+		expect(screen.getByRole("menuitemradio", { name: "Build", checked: true })).toBeTruthy();
+		fireEvent.click(screen.getByRole("menuitemradio", { name: t("work.row.ungrouped") }));
+		expect(screen.queryByRole("heading", { name: "Build" })).toBeNull();
+	});
+
+	it("takes removal through the agent confirmation dialog", async () => {
+		mocks.rows = [row("mine", true)];
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(named("mine"));
+		fireEvent.click(screen.getByText(t("common.deleteAgent")));
+		await waitFor(() => expect(mocks.remove).toHaveBeenCalledExactlyOnceWith(mocks.rows[0].agent?.app));
+	});
+
+	it("opens the row beside the open conversations, and it is no reminder any more", () => {
+		mocks.rows = [row("mine", true), row("far", false)];
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(named("far"));
+		fireEvent.click(screen.getByText(t("work.row.markUnread")));
+		fireEvent.contextMenu(named("far"));
+		fireEvent.click(screen.getByRole("menuitem", { name: t("work.conversations.openBeside") }));
+		expect(useWorkConversationStore.getState()).toMatchObject({ columns: ["far"], selected: "far" });
+		expect(named("far").textContent).not.toContain(t("work.conversations.unread", { count: 1 }));
+	});
+
+	it("offers nothing beside where there is no room: the entry says so, and the platform's key opens nothing", () => {
+		mocks.rows = [row("mine", true), row("other", true)];
+		render(<WorkConversationList />);
+		fireEvent.click(named("mine"));
+		act(() => useWorkConversationStore.getState().fits(1));
+		fireEvent.contextMenu(named("other"));
+		const entry = screen.getByRole("menuitem", { name: t("work.conversations.noRoomBeside") });
+		expect(entry.getAttribute("aria-disabled")).toBe("true");
+		expect(screen.queryByRole("menuitem", { name: t("work.conversations.openBeside") })).toBeNull();
+		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+		fireEvent.click(named("other"), { metaKey: true });
+		expect(useWorkConversationStore.getState()).toMatchObject({ columns: ["mine"], selected: "mine" });
+	});
+
+	it("opens beside on a click with the platform's key, and carries the row when it is dragged", () => {
+		mocks.rows = [row("mine", true), row("other", true)];
+		render(<WorkConversationList />);
+		fireEvent.click(named("mine"));
+		fireEvent.click(named("other"), { ctrlKey: true });
+		expect(useWorkConversationStore.getState()).toMatchObject({ columns: ["mine", "other"], selected: "other" });
+		fireEvent.click(named("mine"), { metaKey: true });
+		expect(useWorkConversationStore.getState().columns).toEqual(["other", "mine"]);
+
+		const carried = new Map<string, string>();
+		const dataTransfer = { effectAllowed: "none", setData: (type: string, value: string) => void carried.set(type, value) };
+		expect(named("other").draggable).toBe(true);
+		fireEvent.dragStart(named("other"), { dataTransfer });
+		expect([...carried.values()]).toEqual(["other"]);
+		expect(useWorkConversationStore.getState().dragged).toBe("other");
+		fireEvent.dragEnd(named("other"), { dataTransfer });
+		expect(useWorkConversationStore.getState().dragged).toBeNull();
+	});
+
+	it("clears only the personal unread reminder when the row opens", () => {
+		mocks.rows = [row("mine", true)];
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(named("mine"));
+		fireEvent.click(screen.getByText(t("work.row.markUnread")));
+		expect(named("mine").textContent).toContain(t("work.conversations.unread", { count: 1 }));
+		fireEvent.click(named("mine"));
+		expect(named("mine").textContent).not.toContain(t("work.conversations.unread", { count: 1 }));
 	});
 
 	it.each([
@@ -135,5 +286,69 @@ describe("the menu of a Work row (#2965)", () => {
 		render(<WorkConversationList />);
 		fireEvent.keyDown(named("mine"), { key: "F10" });
 		expect(screen.queryByRole("menu")).toBeNull();
+	});
+});
+
+describe("the Work conversation title", () => {
+	it("omits the window action for an unsupported session and restores focus on Escape", async () => {
+		const current = row("mine", true);
+		render(<WorkConversationTitle row={current} name="Dure lead" />);
+		const title = screen.getByRole("button", { name: "Dure lead" });
+		title.focus();
+		fireEvent.keyDown(title, { key: "Enter" });
+		expect(title.getAttribute("aria-expanded")).toBe("true");
+		expect(entries()).toEqual([
+			t("common.agentRename.menu"),
+			t("workspace.pane.pin"),
+			t("work.conversation.copySessionId"),
+			t("agents.notifications.mute"),
+			`${t("agents.fork.toLabel", { label: PROVIDERS.codex.label })} · ${t("common.newConversation")}`,
+			t("common.deleteAgent"),
+		]);
+		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+		await waitFor(() => expect(document.activeElement).toBe(title));
+		expect(title.getAttribute("aria-expanded")).toBe("false");
+	});
+
+	it("opens the existing session view with the title and source pane from Open in new window", () => {
+		const current = row("mine", true, managedAgentFixture({ id: "mine" }));
+		render(<WorkConversationTitle row={current} name="Dure lead" />);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "ArrowDown" });
+		expect(entries()).not.toContain(t("work.detail.showInSpace"));
+		fireEvent.click(screen.getByRole("menuitem", { name: t("common.openInNewWindow") }));
+		expect(mocks.openWindow).toHaveBeenCalledExactlyOnceWith("mine", "Dure lead", "main:pane-1");
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("copies the selected session ID directly, keeping the conversation ID separate", () => {
+		const app = agentFixture({ id: "mine", sessionId: "session-mine", conversationId: "provider-id" });
+		render(<WorkConversationTitle row={row("mine", true, app)} name="Dure lead" />);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("work.conversation.copySessionId") }));
+		expect(mocks.copy).toHaveBeenCalledExactlyOnceWith("session-mine");
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("closes the menu before requesting confirmation for this agent", async () => {
+		const app = managedAgentFixture({ id: "mine" });
+		render(<WorkConversationTitle row={row("mine", true, app)} name="Dure lead" />);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("common.deleteAgent") }));
+		expect(screen.queryByRole("menu")).toBeNull();
+		await waitFor(() => expect(mocks.remove).toHaveBeenCalledExactlyOnceWith(app));
+	});
+
+	it("opens Rename after closing the dropdown", async () => {
+		render(<WorkConversationTitle row={row("mine", true)} name="Dure lead" />);
+		fireEvent.pointerDown(screen.getByRole("button", { name: "Dure lead" }), { button: 0 });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("common.agentRename.menu") }));
+		expect(screen.queryByRole("menu")).toBeNull();
+		await waitFor(() => expect(mocks.renaming).toHaveBeenCalled());
+	});
+
+	it("keeps a conversation without an app agent as a plain heading", () => {
+		render(<WorkConversationTitle row={row("elsewhere", false)} name="Remote" />);
+		expect(screen.getByRole("heading", { name: "Remote" })).toBeTruthy();
+		expect(screen.queryByRole("button")).toBeNull();
 	});
 });

@@ -32,6 +32,7 @@ import {
   withPinnedProfileHost,
   withRegisteredSshHost,
 } from "./backend-profile-add.mjs";
+import { BACKEND_REPLACEMENT_EFFECT, backendReplacementLimits } from "./backend-release-record.mjs";
 import { describeSshFailure } from "./backend-ssh-dial.mjs";
 import { SSH_STDIN_SHELL } from "./backend-transport.mjs";
 import { releaseCleanupLines } from "./backend-releases-command.mjs";
@@ -461,25 +462,32 @@ async function installRelease(
   if (assessed.refusal) fail(assessed.refusal.code, { detail: assessed.refusal.detail });
   const directory = mkdtempSync(join(temporaryRoot, "dure-backend-install-"));
   try {
-    const { format, asset, contents } = await withReleaseFormat(
+    const { format, asset, downloadMs, contents } = await withReleaseFormat(
       assessed.arch,
       packageVersion,
       async (format, name) => {
-        onProgress({ stage: "download", name });
+        // The download line names the package's size, and the install line
+        // says how long it took to download and verify (#3099).
+        let began;
         const asset = await downloadVerifiedReleaseAsset({
           version: packageVersion,
           name,
           directory,
+          onStart: ({ size }) => {
+            began = performance.now();
+            onProgress({ stage: "download", name, bytes: size });
+          },
           ...(fetchImpl === undefined ? {} : { fetchImpl }),
           ...(publicKey === undefined ? {} : { publicKey }),
         });
-        return { format, asset, contents: await format.read(asset.file) };
+        const downloadMs = Math.round(performance.now() - began);
+        return { format, asset, downloadMs, contents: await format.read(asset.file) };
       },
     );
     const { refusal: noRoom } = installSpace(assessed.freeKiB, contents.size);
     if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
     await keepBackendAfterLogout(host.run, assessed);
-    onProgress({ stage: "install", name: asset.name });
+    onProgress({ stage: "install", name: asset.name, bytes: asset.size, downloadMs });
     // Names this run on the host, so its rollback and checks act on its own
     // backup only.
     const token = randomBytes(16).toString("hex");
@@ -690,12 +698,23 @@ export function formatBackendInstallReport(report) {
   const update = report.kind === "dure.backend.update";
   const where = update ? `${report.destination}, the backend of ${id}` : `SSH host ${report.hostId}`;
   const host = update ? id : report.hostId;
+  // What that did to the agents of the release it had (#3099).
+  const agents =
+    previous === ""
+      ? []
+      : [
+          [
+            `${BACKEND_REPLACEMENT_EFFECT[0].toUpperCase()}${BACKEND_REPLACEMENT_EFFECT.slice(1)}.`,
+            ...backendReplacementLimits(report.previousRelease),
+          ].join(" "),
+        ];
   return [
     `${update ? "Updated" : "Installed"} Dure ${report.release.version} (${report.cli.buildId}) on ${where}${previous}`,
     `  package: ${report.release.package} sha256:${report.release.sha256}`,
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id}`,
     ...hostLinkLines(report),
     `  backend: ${expected.backendId}@${shortId(expected.generation)}`,
+    ...agents,
     ...(report.cleanup === null ? [] : releaseCleanupLines(report.cleanup, { there: true })),
     ...readinessLines(report.readiness, host, update ? "update" : "install"),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,

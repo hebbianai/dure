@@ -1,4 +1,4 @@
-import { Clock3, KeyRound, LogIn, Upload, X, Zap } from "lucide-react";
+import { ChevronDown, Clock3, KeyRound, LogIn, Upload, X, Zap } from "lucide-react";
 import { useState } from "react";
 import { AccountServersMenu } from "@/components/agents/AccountServersMenu";
 import { CredentialAccountMenu } from "@/components/agents/CredentialAccountMenu";
@@ -68,6 +68,9 @@ interface AgentCredentialSwitcherProps {
 	/** Lets the owning pane open the menu, e.g. from a sign-in recovery. */
 	open?: boolean;
 	onOpenChange?: (open: boolean) => void;
+	/** `toolbar` (default) draws the compact pane-toolbar control with a key
+	 * mark; `value` reads like an About detail row value with a trailing chevron. */
+	variant?: "toolbar" | "value";
 }
 
 export function AgentCredentialSwitcher({
@@ -95,6 +98,7 @@ export function AgentCredentialSwitcher({
 	onManageAccounts,
 	open: controlledOpen,
 	onOpenChange,
+	variant = "toolbar",
 }: AgentCredentialSwitcherProps) {
 	const [ownOpen, setOwnOpen] = useState(false);
 	const open = controlledOpen ?? ownOpen;
@@ -163,25 +167,51 @@ export function AgentCredentialSwitcher({
 				)
 			}
 			trigger={
-				<ToolbarControl
-					label={label.description}
-					aria-busy={switching}
-					reveal={3}
-					className="max-w-[150px]"
-					status={
-						label.status && (
-							<span role="status" aria-live="polite">
-								{label.status}
-							</span>
-						)
-					}
-					data-credential-state={label.state}
-					icon={<CredentialSwitchMark label={label} />}
-				>
-					{label.account === undefined ? undefined : (
-						<span className="truncate">{label.account}</span>
-					)}
-				</ToolbarControl>
+				variant === "value" ? (
+					<button
+						type="button"
+						aria-label={label.description}
+						aria-busy={switching}
+						data-credential-state={label.state}
+						className={cn(
+							"inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-sm text-xs transition-colors outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50",
+							label.state === "error"
+								? "text-destructive"
+								: label.scheduled
+									? "text-status-warn"
+									: "text-foreground",
+						)}
+					>
+						{switching && <DureLoader size={12} decorative />}
+						<span className="truncate">
+							{label.status ?? label.account ?? t("common.default")}
+						</span>
+						<ChevronDown
+							aria-hidden="true"
+							className="size-3 shrink-0 text-muted-foreground"
+						/>
+					</button>
+				) : (
+					<ToolbarControl
+						label={label.description}
+						aria-busy={switching}
+						reveal={3}
+						className="max-w-[150px]"
+						status={
+							label.status && (
+								<span role="status" aria-live="polite">
+									{label.status}
+								</span>
+							)
+						}
+						data-credential-state={label.state}
+						icon={<CredentialSwitchMark label={label} />}
+					>
+						{label.account === undefined ? undefined : (
+							<span className="truncate">{label.account}</span>
+						)}
+					</ToolbarControl>
+				)
 			}
 		>
 			{servers && <AccountServersMenu offer={servers} />}

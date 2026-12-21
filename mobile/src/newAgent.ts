@@ -1,0 +1,197 @@
+/** The phone's closed adapter for agent_spawn.start.v1; no launch fallback. */
+export const NEW_CAPABILITY = "agent_spawn.start.v1";
+export const NEW_DRAFT_KEY = "dure.phone.new.v1";
+const NEW_REQUEST_LIMIT = 256 * 1024;
+
+export type NewPlace =
+	| { kind: "no_project" }
+	| { kind: "project"; projectId: string }
+	| { kind: "folder"; path: string };
+type ExecutionProfile =
+	| { kind: "provider_default" }
+	| {
+			kind: "credential_reference";
+			reference_id: string;
+			credential_generation?: string | null;
+	  };
+export interface NewInput {
+	schemaVersion: 1;
+	idempotencyKey: string;
+	note: string;
+	place: NewPlace;
+	name?: string;
+	providerId?: string;
+	executionProfile?: ExecutionProfile;
+	model?: string;
+	effort?: string;
+	permissionOverride?: "require_approvals" | "auto_edit" | "bypass_approvals";
+	/** Identity only. The hub constructs the backend's Run parent claim. */
+	parentClaim?: { agentId: string };
+}
+export type NewDraft = Omit<NewInput, "schemaVersion" | "idempotencyKey"> & {
+	hubId: string;
+	placeLabel?: string;
+};
+export interface NewResult {
+	schemaVersion: 1;
+	receipt: null | {
+		state: string;
+		recovery?: { kind: string; error_code?: string; error_detail?: string };
+		terminalCode?: string | null;
+		plan: { agentId: string; request: { agentName: string } };
+		[key: string]: unknown;
+	};
+	place: null | {
+		kind: "project" | "no_project";
+		path: string;
+		projectId?: string;
+	};
+	conversation: null | { conversation: string; seq: number };
+}
+export interface NewFailure {
+	code: string;
+	message: string;
+	details?: unknown;
+	disposition: "unassigned" | "stale_generation" | "retry_same" | "terminal";
+}
+export type NewAnswer<T> = { hub_agent_spawn_version: 1 } & (
+	| { result: T }
+	| { error: NewFailure }
+);
+export interface NewOffer {
+	schemaVersion: 1;
+	projects: { projectId: string; name: string; pathHint: string }[];
+	agents: {
+		agentId: string;
+		name: string;
+		projectId?: string;
+		current: boolean;
+		leads: boolean;
+	}[];
+	providers: { providerId: string; label: string }[];
+	accounts: {
+		label: string;
+		executionProfile: ExecutionProfile;
+		availability?: string;
+		usage?: string;
+	}[];
+	models: { id: string; label: string }[];
+	efforts: string[];
+	permissions: NonNullable<NewInput["permissionOverride"]>[];
+	/** Absent fields mean inherited. Only backend owners supply defaults. */
+	defaults: Partial<
+		Pick<
+			NewInput,
+			| "providerId"
+			| "executionProfile"
+			| "model"
+			| "effort"
+			| "permissionOverride"
+		>
+	>;
+	truncated: boolean;
+}
+export interface NewAttempt {
+	hubId: string;
+	input: NewInput;
+	result?: NewResult;
+	/** Set before sending; a later response cannot clear earlier uncertainty. */
+	uncertain?: boolean;
+	/** A terminal response to this exact start, never an offer/status error. */
+	refusal?: NewFailure;
+}
+export interface KeptNew {
+	version: 1;
+	draft: NewDraft;
+	attempt?: NewAttempt;
+	offer?: { hubId: string; selection: string; value: NewOffer };
+}
+
+export function keepNew(
+	storage: Pick<Storage, "setItem">,
+	kept: KeptNew,
+): void {
+	// Failure must reach the UI before any network mutation is allowed.
+	storage.setItem(NEW_DRAFT_KEY, JSON.stringify(kept));
+}
+
+export function readNew(
+	storage: Pick<Storage, "getItem">,
+): KeptNew | undefined {
+	const raw = storage.getItem(NEW_DRAFT_KEY);
+	if (!raw) return undefined;
+	const kept = JSON.parse(raw) as KeptNew;
+	if (
+		kept.version !== 1 ||
+		typeof kept.draft?.note !== "string" ||
+		typeof kept.draft.hubId !== "string" ||
+		!kept.draft.place ||
+		(kept.attempt &&
+			(!kept.attempt.input?.idempotencyKey ||
+				kept.attempt.input.schemaVersion !== 1))
+	) {
+		throw new Error("The saved New note could not be read");
+	}
+	return kept;
+}
+
+export function freezeNew(draft: NewDraft, key: string): NewAttempt {
+	const { hubId, placeLabel: _placeLabel, ...values } = draft;
+	// Snapshot by value: later edits can never change what this key means.
+	const input: NewInput = JSON.parse(
+		JSON.stringify({ schemaVersion: 1, idempotencyKey: key, ...values }),
+	);
+	if (
+		new TextEncoder().encode(JSON.stringify(input)).byteLength >
+		NEW_REQUEST_LIMIT
+	) {
+		throw new Error("new.tooLarge");
+	}
+	return { hubId, input, uncertain: false };
+}
+
+export function currentLead(
+	offer: NewOffer | undefined,
+	place: NewPlace,
+): NewOffer["agents"][number] | undefined {
+	if (place.kind !== "project" || offer?.truncated) return undefined;
+	const leads =
+		offer?.agents.filter(
+			(agent) =>
+				agent.projectId === place.projectId && agent.current && agent.leads,
+		) ?? [];
+	return leads.length === 1 ? leads[0] : undefined;
+}
+
+export function finished(result: NewResult): boolean {
+	return result.receipt?.state === "succeeded" && !!result.conversation;
+}
+
+/** Reconcile first after an unknown result or restart; only the frozen request can be replayed. */
+export async function recoverNew(
+	attempt: NewAttempt,
+	ports: {
+		status(
+			hubId: string,
+			input: { schemaVersion: 1; idempotencyKey: string; includeStart: true },
+		): Promise<NewAnswer<NewResult>>;
+		start(hubId: string, input: NewInput): Promise<NewAnswer<NewResult>>;
+	},
+): Promise<NewAnswer<NewResult>> {
+	if (attempt.result && finished(attempt.result))
+		return { hub_agent_spawn_version: 1, result: attempt.result };
+	const status = await ports.status(attempt.hubId, {
+		schemaVersion: 1,
+		idempotencyKey: attempt.input.idempotencyKey,
+		includeStart: true,
+	});
+	if (
+		"error" in status ||
+		(status.result.receipt &&
+			!["applying", "ready_to_succeed"].includes(status.result.receipt.state))
+	)
+		return status;
+	if (!status.result.receipt && attempt.uncertain === false && attempt.refusal)
+		return { hub_agent_spawn_version: 1, error: attempt.refusal };
+	return ports.start(attempt.hubId, attempt.input);
+}

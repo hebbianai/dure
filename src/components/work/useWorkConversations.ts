@@ -1,29 +1,31 @@
-import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { useMemo, useSyncExternalStore } from "react";
+import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
 	conversationPresentationRevision,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
-import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { workRowKeyOf } from "@/lib/work/agentInWork";
 import {
-	agentKey,
 	type ListAgent,
 	shownWorkRow,
-	type WorkConversationList,
 	type WorkConversationRow,
 	workConversationList,
+	workRowName,
 } from "@/lib/work/conversationList";
 import type { AppAgent } from "@/lib/work/directConversationView";
+import { workListAgents } from "@/lib/work/workListAgents";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { organizeWorkRows, repositoryProject } from "@/lib/work/workSections";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -33,48 +35,35 @@ export interface WorkListAgent extends ListAgent {
 	app: Agent;
 }
 
-export type WorkRow = WorkConversationRow<WorkListAgent>;
+export type WorkRow = WorkConversationRow<WorkListAgent, DirectConversation>;
 
 /** The new Work screen's one list (#2651), over the person's conversations
  * with their agents on every backend and the agents this app runs, and the
  * row it shows (`shownWorkRow`). */
-export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
-	selected: WorkRow | undefined;
-	/** A conversation asked for is not in the list yet while a backend is
-	 * still read. */
-	waiting: boolean;
-} {
+export function useWorkConversations() {
 	const direct = useDirectConversations();
+	const pins = useStore((state) => state.pinnedPanes);
 	const agents = useStore((state) => state.agents);
 	const relations = useAgentRelations();
 	const needsPerson = useNeedsPerson();
 	const displayStates = useAgentAttention((state) => state.displayStates);
 	const activityTimes = useAgentsActivityAt(agents);
-	const started = useWorkNewStore((state) => state.started);
-	const startedKey = started ? `${started.profile}\n${started.agentId}` : undefined;
+	const startedKey = useWorkNewStore(startedRowKey);
 	const chosen = useWorkConversationStore((state) => state.selected);
 	const opening = useWorkConversationStore((state) => state.opening);
-	const list = useMemo(
+	const base = useMemo(
 		() =>
 			workConversationList(
-				agents.map((agent): WorkListAgent => {
-					const activityAt = activityTimes.get(agent.id);
-					return {
-						id: agent.id,
-						profile: backendProfileOf(agent),
-						managed: relations.managerOf(agent.id) !== undefined,
-						leads: relations.managedBy(agent.id).length > 0,
-						needsPerson: needsPerson.has(agent.id),
-						session: sessionOf(displayStates[agent.id]),
-						...(activityAt === undefined ? {} : { activityAt }),
-						app: agent,
-					};
-				}),
+				workListAgents(agents, relations, needsPerson, displayStates, activityTimes, pins),
 				direct.rows,
 				startedKey,
 			),
-		[agents, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey],
+		[agents, pins, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey],
 	);
+	const choices = useWorkListChoices();
+	const projects = useStore((state) => state.projects);
+	const projectOf = useCallback((row: WorkRow) => repositoryProject(projects, row.agent?.app.projectId), [projects]);
+	const list = useMemo(() => ({ ...base, ...organizeWorkRows(base, choices, projectOf) }), [base, choices, projectOf]);
 	// One that search found stays the one that shows, though the list
 	// leaves it out.
 	const { row: selected, waiting } = shownWorkRow(list, {
@@ -83,46 +72,38 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 		organizationOf: (profile) => directConversations().workspaceOf(profile)?.organization,
 		reading: direct.sources.length === 0 || direct.sources.some(({ state }) => state === "reading"),
 	});
-	return { ...list, selected, waiting };
+	return { ...list, choices, projectOf, selected, waiting, direct };
 }
 
-/** The backend that runs an agent, as a direct conversation's source names
- * it. */
-function backendProfileOf(agent: Agent): string {
-	return agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
-}
+export { workRowKeyOf };
 
-/** The key of the row of one of the app's agents. */
-export function workRowKeyOf(agent: Agent): string {
-	return agentKey(backendProfileOf(agent), agent.id);
-}
-
-/** An agent this window can't reach, or hasn't yet, is not called ended. */
-function sessionOf(state: AgentDisplayState | undefined): ListAgent["session"] {
-	if (state === "exited") return "ended";
-	return state === undefined || state === "unknown" ? "unreached" : "live";
+/** Work and the agent's pane share the pin on its backend. */
+export function setWorkRowPinned(row: WorkRow, pinned: boolean): void {
+	if (row.agent) useStore.getState().setAgentPinned(row.agent.profile, row.agent.id, pinned);
 }
 
 /** What a row calls its agent: the app's title for it, else the name its
  * conversation gives it. */
 export function useRowName(row: WorkRow | undefined): string {
-	const title = useAgentTitle(row?.agent?.app);
-	const party = row?.direct?.with.find((each) => each.kind === "agent");
-	return title ?? party?.name ?? party?.agentId ?? "";
+	return workRowName(row, useAgentTitle(row?.agent?.app));
 }
 
-/** The name of the project an agent works in. */
-export function useAgentProjectName(agent: Agent | undefined): string | undefined {
+/** The agent's own checkout, including its host when it runs on a server. */
+export function useWorkAgentProject(agent: Agent | undefined) {
 	return useStore((state) =>
-		agent ? state.projects.find((each) => each.id === agent.projectId)?.name : undefined,
+		agent ? state.projects.find((each) => each.id === agent.projectId) : undefined,
 	);
+}
+
+export function useAgentProjectName(agent: Agent | undefined): string | undefined {
+	return useWorkAgentProject(agent)?.name;
 }
 
 /** The app's title and provider of each of its agents on the backend
  * `profile`, by its id there. Re-renders when one of those titles changes. */
 export function useBackendAgents(profile: string): ReadonlyMap<string, AppAgent> {
 	const agents = useStore((state) => state.agents);
-	const there = useMemo(() => agents.filter((agent) => backendProfileOf(agent) === profile), [agents, profile]);
+	const there = useMemo(() => agents.filter((agent) => agentBackendProfileId(agent) === profile), [agents, profile]);
 	// A provider-reported title re-renders the reader, as useAgentTitle.
 	useSyncExternalStore(
 		subscribeConversationPresentation,

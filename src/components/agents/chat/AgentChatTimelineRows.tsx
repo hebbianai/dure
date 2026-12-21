@@ -606,7 +606,7 @@ function TurnFooter({
 				</span>
 			)}
 			{actionable && failure && (
-				<ChatTurnFailureActions failure={failure} moved={move !== undefined} />
+				<ChatTurnFailureActions failure={failure} />
 			)}
 		</div>
 	);
@@ -712,7 +712,10 @@ export const TranscriptContents = memo(function TranscriptContents({
 		() => conversationPictures(rows, waiting, filesHost),
 		[rows, waiting, filesHost],
 	);
-	const transcript = useMemo(() => projectAgentChatTranscript(rows), [rows]);
+	const transcript = useMemo(
+		() => projectAgentChatTranscript(rows, page.queuedInputs?.inputs),
+		[rows, page.queuedInputs?.inputs],
+	);
 	const heldPrompts = useMemo(
 		() => waitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
 		[page.rows, page.activeTurn],

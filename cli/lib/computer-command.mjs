@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -6,10 +7,12 @@ import {
   readProcessTable,
   readResponsibleProcessId,
 } from "./app-bundle-identity.mjs";
-import { loadAppControlDescriptor } from "./app-control-location.mjs";
+import { appRootDirectory, ensureAppRoot, loadAppControlDescriptor } from "./app-control-location.mjs";
+import { callerAgent } from "./caller-agent.mjs";
+import { agentDisplayName } from "./client-registry.mjs";
 import { COMPUTER_HELP, parseComputerArgs } from "./computer-options.mjs";
-import { clickMacMenu, runMacComputerInput } from "./macos-computer-input.mjs";
-import { desktopState, displayToCapture } from "./macos-desktop.mjs";
+import { runMacComputerInput } from "./macos-computer-input.mjs";
+import { captureOptions, describeTree, desktopState } from "./macos-desktop.mjs";
 import { spawnSync } from "./program-launch.mjs";
 
 // macOS checks a session's privacy access against the Dure copy that started
@@ -57,28 +60,41 @@ function runSubcommand(options, controlDirectory) {
         .split(", ").join("\n");
     case "state":
       return desktopState(options, osa);
+    case "tree":
+    case "press":
+    case "fill":
+    case "menu":
     case "activate":
     case "type":
     case "key": {
       let receipt;
       try {
+        if (process.platform === "darwin" && (sub !== "tree" || options.full)) {
+          const root = appRootDirectory();
+          ensureAppRoot(root);
+          options.lockRoot = join(root, "computer-input");
+        }
         receipt = runMacComputerInput(options);
       } catch (error) {
         throw /permission/i.test(error.message) ? denied(error.message) : error;
       }
+      if (sub === "tree") return describeTree(receipt.tree, app ?? `PID ${receipt.pid}`);
+      if (sub === "menu") return `\x1b[32m✓\x1b[0m ${app}: ${options.menu} > ${options.item}`;
+      if (sub === "press" || sub === "fill") {
+        return `${sub === "press" ? "Observed a change after pressing" : "Verified the field value in"} ${app ?? "app"} (PID ${receipt.pid})`;
+      }
       const action = sub === "activate" ? "Activated" : `Dispatched ${receipt.focusMode} input to`;
       return `${action} ${app ?? "app"} (PID ${receipt.pid})`;
     }
-    case "menu":
-      clickMacMenu(options, osa);
-      return `\x1b[32m✓\x1b[0m ${app}: ${options.menu} > ${options.item}`;
+    case "window":
     case "screenshot": {
-      const display = displayToCapture(options, osa);
-      const path = options.path ?? join(controlDirectory, `screenshot-${Date.now()}.png`);
+      const selector = captureOptions(options, osa);
+      if (!options.path) mkdirSync(controlDirectory, { recursive: true, mode: 0o700 });
+      const path = options.path ?? join(controlDirectory, `${sub}-${Date.now()}.png`);
       // A literal path after -- must not become a screencapture option.
       const result = spawnSync(
         "screencapture",
-        ["-x", ...(display === undefined ? [] : ["-D", String(display)]), resolve(path)],
+        ["-x", ...selector, resolve(path)],
         { encoding: "utf8" },
       );
       if (result.status !== 0) throw denied("screencapture failed (Screen Recording permission may be required).");
@@ -88,10 +104,18 @@ function runSubcommand(options, controlDirectory) {
 }
 
 /** `dure computer` with the words after it. */
-export function runComputerCommand(args, { controlDirectory, fail }) {
+export async function runComputerCommand(args, { controlDirectory, loadRegistry, fail }) {
   let output;
   try {
     const options = parseComputerArgs(args);
+    if (options.pointer && process.env.DURE_COMPUTER_POINTER !== "0") {
+      // An unavailable registry must not block local desktop input.
+      const caller = await callerAgent({ loadRegistry }).catch(() => undefined);
+      const name = caller?.agents.length === 1 ? agentDisplayName(caller.agents[0]) : undefined;
+      options.pointer = (name || `Dure · ${process.pid}`).replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 48);
+    } else {
+      delete options.pointer;
+    }
     output = options.sub === "help" ? COMPUTER_HELP : runSubcommand(options, controlDirectory);
   } catch (error) {
     fail(error.message);
