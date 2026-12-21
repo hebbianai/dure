@@ -279,26 +279,25 @@ async fn a_hibernation_that_wakes_after_its_stop_goes_ahead_over_scheduled_promp
     assert!(launcher.requests().is_empty());
 }
 
-/// At its account's limit a session runs nothing until the limit resets, so
-/// a switch, an update's restart, one that waits for scheduled tasks and a
-/// plain hibernation each go at once, whatever else the Host reports beside
-/// the limit: work, unsent input or cron jobs in its records (#2662). Busy
-/// anywhere else, they keep their rules (the tests above).
+/// At its account's limit a session's provider answers nothing until the
+/// limit resets, so a switch goes at once, whatever else the Host reports
+/// beside the limit: work, unsent input or cron jobs in its records, and it
+/// continues the turn the limit stopped (#2662). An update's restart no
+/// longer waits for the limit itself, but it and a plain hibernation still
+/// wait for work beside it, which runs without the provider, and for unsent
+/// input. Busy anywhere else, each keeps its rule (the tests above).
 #[tokio::test]
-async fn at_the_limit_a_switch_or_restart_goes_at_once() {
+async fn at_the_limit_a_switch_goes_at_once_and_a_restart_waits_only_for_work_beside_it() {
     let at_limit = |failure: &str, background_work: bool| {
         json!({"attention": "error", "attention_id": "attention-3", "turn_failure": failure,
             "background_work": background_work})
     };
-    let hibernate = |state: &ServiceState, key: &str, wake_after_stop: bool, holds: bool| {
+    let hibernate = |state: &ServiceState, key: &str, wake_after_stop: bool| {
         let mut request = orchestration_backend_request(state, key, "", Value::Null);
         request.operation = "agent_runtime.hibernate".into();
         request.expected.required_capabilities.clear();
         request.body = json!({ "schemaVersion": 1, "agentId": "coordinator-1",
             "expectedSourceRevision": 1, "wakeAfterStop": wake_after_stop });
-        if holds {
-            request.body["scheduledWorkHolds"] = json!(true);
-        }
         request
     };
     use dure_app::AgentRuntimeDeferredTargetV1::{Waiting, WakeAfterStop};
@@ -310,7 +309,6 @@ async fn at_the_limit_a_switch_or_restart_goes_at_once() {
         for (change, expected) in [
             ("switch", None),
             ("update", Some(WakeAfterStop)),
-            ("update-holds", Some(WakeAfterStop)),
             ("hibernate", Some(Waiting)),
         ] {
             let label = format!("{failure}, work {background_work}, typed {pending}: {change}");
@@ -335,19 +333,23 @@ async fn at_the_limit_a_switch_or_restart_goes_at_once() {
                 .await
                 .map(|_| ())
                 .map_err(|error| error.code),
-                _ => dispatch(
-                    &state,
-                    &hibernate(
-                        &state,
-                        change,
-                        change != "hibernate",
-                        change == "update-holds",
-                    ),
-                )
-                .await
-                .map(|_| ())
-                .map_err(|error| error.code),
+                _ => dispatch(&state, &hibernate(&state, change, change == "update"))
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.code),
             };
+            // A hibernation keeps its rule: it takes the limit only with
+            // nothing beside it, where it is a stop boundary.
+            if change != "switch" && (background_work || pending) {
+                assert_eq!(
+                    answer,
+                    Err("agent_runtime_source_busy".to_owned()),
+                    "{label}"
+                );
+                assert_eq!(active_switch(&state).await, None, "{label}");
+                assert!(launcher.requests().is_empty(), "{label}");
+                continue;
+            }
             let admitted = active_switch(&state)
                 .await
                 .unwrap_or_else(|| panic!("{label}: {answer:?}"));
@@ -465,12 +467,14 @@ fn record_wakeup(root: &std::path::Path, due_in_ms: i64) {
 /// (#2694). The Host reports them only after a turn that ended normally, so
 /// the restart also waits at a turn that settled on an error, whether or not
 /// the records name a task, and where only the records name one, as after a
-/// resume with no turn since. Each is refused and nothing stops; at a limit
-/// it goes at once (`at_the_limit_a_switch_or_restart_goes_at_once`).
-/// Without the field, each answers as before.
+/// resume with no turn since. Each is refused and nothing stops; a limit is
+/// such an error. Without the field, each answers as before, and a limit
+/// alone no longer holds it (#2662).
 #[tokio::test]
 async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_them() {
     let provider_error = json!({"attention": "error", "attention_id": "attention-3", "turn_failure": "provider_error"});
+    let usage_limit =
+        json!({"attention": "error", "attention_id": "attention-4", "turn_failure": "usage_limit"});
     let cases = [
         (
             "scheduled-only",
@@ -492,6 +496,13 @@ async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_t
             json!({"turn_completed_count": "0"}),
             true,
             "agent_background_work",
+            None,
+        ),
+        (
+            "usage-limit",
+            usage_limit,
+            false,
+            "agent_attention_required",
             None,
         ),
     ];

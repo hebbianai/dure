@@ -1349,6 +1349,33 @@ async fn continue_native(
 mod tests {
     use super::*;
 
+    /// Recovery's move continues the turn with the wakeup Claude Code dropped
+    /// on resume, once, and adds nothing when none was pending (#2662).
+    #[test]
+    fn a_moved_conversation_is_told_the_wakeup_it_dropped() {
+        let account = |name: &str| MovedAccountV1 {
+            name: name.into(),
+            organization: None,
+        };
+        let moved = AccountMoveV1 {
+            from: account("work"),
+            to: account("spare"),
+        };
+        let cause = Some(AccountRecoveryCauseV1::Limit);
+        let plain = native_continuation(cause, &moved, None);
+        assert!(plain.ends_with(ACCOUNT_MOVE_ENDED), "{plain}");
+        let wakeup = dure_provider_profile::background_work::PendingWakeup {
+            prompt: "check the deploy".into(),
+            reason: None,
+            due_unix_ms: 600_000,
+        };
+        let dropped = wakeup_notice(&wakeup, 0);
+        let told = native_continuation(cause, &moved, Some(dropped.clone()));
+        assert_eq!(told, plain + &dropped);
+        assert_eq!(told.matches("did not carry over").count(), 1);
+        assert!(told.contains("check the deploy"), "{told}");
+    }
+
     /// A Host that settled on `turn_failure` (none: an error with no reason)
     /// as episode `attention`.
     fn settled(attention: &str, turn_failure: Option<&str>) -> HmuxSessionInspection {

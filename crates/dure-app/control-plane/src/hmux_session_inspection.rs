@@ -341,14 +341,17 @@ impl HmuxSessionInspection {
         self.lifecycle == "exited" && self.health == "exited"
     }
 
-    /// The provider's turn settled on its account's usage or rate limit, as
-    /// the Host typed it. A Host stops reporting the prompts the provider
+    /// The account's usage or rate limit the provider's turn settled on, as
+    /// the Host typed it, with or without work the turn left or unsent input
+    /// beside it: unlike `settled_turn_failure`, which those keep from being
+    /// a stop boundary. Nothing the provider runs goes on until the limit
+    /// resets (#2662). A Host stops reporting the prompts the provider
     /// scheduled to run later once a turn settles there (measured on 0.2.142,
     /// #2694), so whether a wakeup is still pending can't be told.
-    pub(crate) fn is_at_provider_limit(&self) -> bool {
+    pub(crate) fn limit_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
         self.agent_runtime_state
             .as_ref()
-            .is_some_and(AgentRuntimeState::is_settled_at_limit)
+            .and_then(AgentRuntimeState::limit_failure)
     }
 
     pub(crate) fn managed_stop_quiescence_fence(
@@ -592,11 +595,11 @@ impl AgentRuntimeState {
         self.turn_failure()
     }
 
-    /// The turn ended on a typed failure that the account's limit caused.
-    fn is_settled_at_limit(&self) -> bool {
-        self.typed_turn_failure()
-            .and_then(dure_app::AgentTurnFailureReasonV1::account_recovery_cause)
-            == Some(dure_app::AccountRecoveryCauseV1::Limit)
+    /// The typed failure the turn ended on, when the account's limit caused it.
+    fn limit_failure(&self) -> Option<dure_app::AgentTurnFailureReasonV1> {
+        self.typed_turn_failure().filter(|reason| {
+            reason.account_recovery_cause() == Some(dure_app::AccountRecoveryCauseV1::Limit)
+        })
     }
 
     /// The provider is stopped at its sign-in, as a Host that projects the
@@ -1015,24 +1018,28 @@ mod tests {
             state["background_work"] = json!(background_work);
             parse_exact_hmux_session(&serde_json::to_vec(&observed).unwrap(), &expected()).unwrap()
         };
+        use dure_app::AgentTurnFailureReasonV1::{RateLimit, UsageLimit};
         for (failure, background_work, limit) in [
-            ("usage_limit", false, true),
-            ("rate_limit", false, true),
-            ("rate_limit", true, true),
-            ("authentication_failed", false, false),
-            ("provider_error", false, false),
-            ("quota_exhausted_v9", false, false),
+            ("usage_limit", false, Some(UsageLimit)),
+            ("rate_limit", false, Some(RateLimit)),
+            ("rate_limit", true, Some(RateLimit)),
+            ("authentication_failed", false, None),
+            ("provider_error", false, None),
+            ("quota_exhausted_v9", false, None),
         ] {
             assert_eq!(
-                at(failure, background_work).is_at_provider_limit(),
+                at(failure, background_work).limit_failure(),
                 limit,
                 "{failure}, background work {background_work}"
             );
         }
+        // Beside work its turn left, the limit is no stop boundary, but it
+        // is the limit all the same.
+        assert_eq!(at("rate_limit", true).settled_turn_failure(), None);
         let idle =
             parse_exact_hmux_session(&serde_json::to_vec(&inspection()).unwrap(), &expected())
                 .unwrap();
-        assert!(!idle.is_at_provider_limit());
+        assert_eq!(idle.limit_failure(), None);
     }
 
     #[test]

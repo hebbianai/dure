@@ -1085,7 +1085,9 @@ describe("shared account picker with the deferred runtime service", () => {
 		await vi.waitFor(() =>
 			expect(mocks.switchRuntime).toHaveBeenCalledTimes(2),
 		);
-		await vi.waitFor(() => expect(pendingSwitch()?.lastError).toBeDefined());
+		await vi.waitFor(() =>
+			expect(pendingSwitch()?.lastError).toBe("agent_runtime_source_retained"),
+		);
 		pushSessionRuntime(turnCompletedIdle("14"));
 		await flushTasks();
 		expect(mocks.switchRuntime).toHaveBeenCalledTimes(2);

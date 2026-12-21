@@ -166,9 +166,9 @@ async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource
             "#!/bin/sh\ncat > \"$0.request\"\nprintf '%s\\n' \"$2\" >> '{calls}'\ncase \"$2\" in\n  \
              {MANAGED_STOP_RECONCILE_BROKER_SUBCOMMAND}) exec cat \"$0.reconcile\" ;;\n  \
              {MANAGED_STOP_BROKER_SUBCOMMAND})\n    \
-             if grep -aq expected_quiescence \"$0.request\"; then\n      \
+             if grep -aq expectedQuiescence \"$0.request\"; then\n      \
              printf 'quiescence\\n' >> '{calls}'; exec cat \"$0.refused\"\n    fi\n    \
-             grep -aq expected_conversation \"$0.request\" && printf 'conversation\\n' >> '{calls}'\n    \
+             grep -aq expectedConversation \"$0.request\" && printf 'conversation\\n' >> '{calls}'\n    \
              exec cat \"$0.stop\" ;;\n  *) exit 64 ;;\nesac\n",
             calls = calls.display(),
         ),
