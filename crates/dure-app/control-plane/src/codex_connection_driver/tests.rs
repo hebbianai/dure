@@ -299,7 +299,8 @@ async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
 /// A message from Codex larger than a client reads ended the driver and its
 /// Codex, cutting the turn in it (#3099: a whole history in one reply). The
 /// driver refuses such a reply to its request, refuses such a request of
-/// Codex's to Codex, drops such a notification, and runs on.
+/// Codex's to Codex, drops such a notification, tells the backend of each,
+/// and runs on.
 #[tokio::test]
 async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_runs_on() {
     use crate::json_rpc_socket_client::JsonRpcSocketClient;
@@ -384,11 +385,34 @@ async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_run
         .unwrap()
         .unwrap();
     assert_eq!(answered["error"]["message"], TOO_LARGE, "{answered}");
-    assert!(
-        tokio::time::timeout(Duration::from_millis(200), incoming.recv())
-            .await
-            .is_err(),
-        "nothing too large is passed on"
+    // The backend is told what was refused, by kind, method and size, and
+    // is passed on nothing it held.
+    let mut told = Vec::new();
+    while let Ok(Some(event)) =
+        tokio::time::timeout(Duration::from_millis(500), incoming.recv()).await
+    {
+        told.push((
+            event.method,
+            event.params["kind"].clone(),
+            event.params["method"].clone(),
+            event.params["bytes"].as_u64() > Some(MAX_MESSAGE_BYTES as u64),
+        ));
+    }
+    let refused = |kind: &str, method: Value| {
+        (
+            UPSTREAM_REFUSED_METHOD.to_owned(),
+            json!(kind),
+            method,
+            true,
+        )
+    };
+    assert_eq!(
+        told,
+        vec![
+            refused("notification", json!("item/completed")),
+            refused("request", json!("item/tool/call")),
+            refused("reply", Value::Null),
+        ],
     );
     client.request("fixture/next", json!({})).await.unwrap();
     assert!(!driver.is_finished());

@@ -15,7 +15,9 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{WebSocketStream, accept_async_with_config, client_async_with_config};
 
-use crate::codex_connection_driver_protocol::{THREAD_ATTACH_METHOD, advertise_thread_attach};
+use crate::codex_connection_driver_protocol::{
+    THREAD_ATTACH_METHOD, UPSTREAM_REFUSED_METHOD, advertise_thread_attach,
+};
 
 pub mod native;
 mod state;
@@ -441,7 +443,11 @@ async fn capture_upstream_message(
         Message::Pong(_) => Ok(()),
         Message::Close(_) => Err(CodexConnectionDriverError::new("upstream_closed")),
         Message::Text(_) | Message::Binary(_) => {
-            let Some(message) = read_upstream(upstream, message).await? else {
+            let (message, refused) = read_upstream(upstream, message).await?;
+            if let Some(refused) = refused {
+                retain_upstream_event(&mut state.retained, refused)?;
+            }
+            let Some(message) = message else {
                 return Ok(());
             };
             observe_thread_materialized(state, &message);
@@ -472,10 +478,18 @@ async fn handle_upstream_for_downstream(
         }
         Message::Pong(_) => return Ok(true),
         Message::Close(_) => return Err(CodexConnectionDriverError::new("upstream_closed")),
-        Message::Text(_) | Message::Binary(_) => match read_upstream(upstream, message).await? {
-            Some(message) => message,
-            None => return Ok(true),
-        },
+        Message::Text(_) | Message::Binary(_) => {
+            let (message, refused) = read_upstream(upstream, message).await?;
+            if let Some(refused) = refused
+                && !(ready && send_json(downstream, &refused).await?)
+            {
+                state.retained.retain_notification(refused)?;
+            }
+            match message {
+                Some(message) => message,
+                None => return Ok(true),
+            }
+        }
         Message::Frame(_) => {
             return Err(CodexConnectionDriverError::new("upstream_message_invalid"));
         }
@@ -784,23 +798,25 @@ const TOO_LARGE: &str = "Dure could not read this message: it is larger than 64 
 /// [`MAX_MESSAGE_BYTES`] is read only for what it answers or asks: a reply
 /// becomes an error answer to its request, a request Codex made is refused
 /// to Codex, and a notification is dropped (`None`). Either ended the driver
-/// and its Codex before, and the turn running in it.
+/// and its Codex before, and the turn running in it. The second value tells
+/// the backend what was refused ([`UPSTREAM_REFUSED_METHOD`]), never what
+/// it held.
 async fn read_upstream(
     upstream: &mut Socket,
     message: Message,
-) -> Result<Option<Value>, CodexConnectionDriverError> {
+) -> Result<(Option<Value>, Option<Value>), CodexConnectionDriverError> {
     let size = match &message {
         Message::Text(source) => source.len(),
         Message::Binary(source) => source.len(),
         _ => return Err(CodexConnectionDriverError::new("message_type_invalid")),
     };
     if size <= MAX_MESSAGE_BYTES {
-        return message_json(message).map(Some);
+        return message_json(message).map(|message| (Some(message), None));
     }
     #[derive(serde::Deserialize)]
     struct Envelope {
         id: Option<Value>,
-        method: Option<serde::de::IgnoredAny>,
+        method: Option<String>,
     }
     let bytes = match &message {
         Message::Text(source) => source.as_bytes(),
@@ -810,16 +826,32 @@ async fn read_upstream(
     let envelope: Envelope = serde_json::from_slice(bytes)
         .map_err(|_| CodexConnectionDriverError::new("message_json_invalid"))?;
     let refused = |id| json!({ "id": id, "error": { "code": -32603, "message": TOO_LARGE } });
+    let kind = match (&envelope.id, &envelope.method) {
+        (Some(_), None) => "reply",
+        (Some(_), Some(_)) => "request",
+        (None, _) => "notification",
+    };
+    let told = json!({
+        "method": UPSTREAM_REFUSED_METHOD,
+        "params": {
+            "kind": kind,
+            "method": envelope.method,
+            "id": envelope.id,
+            "bytes": size,
+        },
+    });
     match envelope {
         Envelope {
             id: Some(id),
             method: None,
-        } => Ok(Some(refused(id))),
+        } => Ok((Some(refused(id)), Some(told))),
         Envelope {
             id: Some(id),
             method: Some(_),
-        } => send_upstream(upstream, &refused(id)).await.map(|()| None),
-        Envelope { id: None, .. } => Ok(None),
+        } => send_upstream(upstream, &refused(id))
+            .await
+            .map(|()| (None, Some(told))),
+        Envelope { id: None, .. } => Ok((None, Some(told))),
     }
 }
 
