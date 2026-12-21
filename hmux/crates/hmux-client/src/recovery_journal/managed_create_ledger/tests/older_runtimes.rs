@@ -11,7 +11,8 @@
 //!   file is present, the observed conversation itself included: it never
 //!   opens that file, and this build follows the writer it admits.
 //! - An older Host whose provider continues into an observed conversation
-//!   claims it as usual, and keeps running and answering `/clear`.
+//!   keeps running and answering `/clear`. Releases from 0.2.99 on claim the
+//!   continuation in the writer shard, and this build follows that claim.
 //!
 //! It needs shipped builds for this platform, so it is ignored by default.
 //! For Linux x86_64, take
@@ -264,6 +265,22 @@ impl Computer {
             })
     }
 
+    /// The session the writer shard every runtime reads names for
+    /// `conversation`, read as raw JSON.
+    fn ordinary_claim_owner(&self, conversation: &str) -> Option<String> {
+        let path = self.discovery_root().join(LEDGER_DIRECTORY).join(format!(
+            "{CONVERSATION_WRITER_FILE}_{:02x}.json",
+            writer_shard(conversation)
+        ));
+        let shard: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).unwrap();
+        shard["claims"]
+            .get(conversation_writer_key(&seed(conversation)))?
+            .get("owner")?
+            .get("sessionId")?
+            .as_str()
+            .map(str::to_string)
+    }
+
     /// Whether the observed file of `conversation`'s writer shard claims it,
     /// read as raw JSON.
     fn observed_file_names(&self, conversation: &str) -> bool {
@@ -432,8 +449,7 @@ fn every_shipped_runtime_resumes_conversations_beside_an_observed_claim() {
             .iter()
             .any(|capability| capability == PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY)
         {
-            // Its provider continues into the other observed conversation,
-            // and the older Host claims it as it claims any continuation.
+            // Its provider continues into the other observed conversation.
             let outcome = computer.report_continuation(
                 &older_writer,
                 "conversation-observed-continued",
@@ -455,11 +471,24 @@ fn every_shipped_runtime_resumes_conversations_beside_an_observed_claim() {
                 "{}",
                 older.display()
             );
+            // Releases from 0.2.99 on claim a continuation in the writer
+            // shard; this build then follows that claim. An older one claims
+            // nothing, and the observed claim still names its session.
+            let continued_claim = computer.ordinary_claim_owner("conversation-observed-continued");
+            eprintln!(
+                "{}: its continuation claim names {continued_claim:?}",
+                older.display()
+            );
+            assert!(
+                continued_claim
+                    .as_deref()
+                    .is_none_or(|owner| owner == "older-writer"),
+                "{}",
+                older.display()
+            );
             assert_eq!(
-                computer
-                    .holder("conversation-observed-continued")
-                    .as_deref(),
-                Some("older-writer"),
+                computer.holder("conversation-observed-continued"),
+                continued_claim.or_else(|| Some("continued-observer".into())),
                 "{}",
                 older.display()
             );
@@ -476,8 +505,8 @@ fn every_shipped_runtime_resumes_conversations_beside_an_observed_claim() {
                 older.display()
             );
             assert_eq!(
-                computer.holder("conversation-older-cleared").as_deref(),
-                Some("older-writer"),
+                computer.holder("conversation-older-cleared"),
+                computer.ordinary_claim_owner("conversation-older-cleared"),
                 "{}",
                 older.display()
             );
