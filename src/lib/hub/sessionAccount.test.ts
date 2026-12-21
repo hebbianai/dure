@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type {
-	ClaudeUsageSnapshot,
-	ClaudeUsageWindow,
-	UsageRecentReport,
-} from "@/lib/ipc";
+import type { UsageRecentReport } from "@/lib/ipc";
 import {
 	appAccountChoices,
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
+import { claudeLogin } from "@/test/claudeLoginUsageFixture";
 import type { AccountProfile, Agent } from "@/types";
 import {
 	type SessionAccountReadings,
@@ -56,18 +53,12 @@ function agent(overrides: Partial<Agent> = {}): Agent {
 }
 
 const nowSec = 1_000;
-const report = {
-	claudeAccounts: [
-		{
-			profileKey: "claude-work",
-			usedPercent: 100,
-			usedPercentWeekly: 40,
-			resetsAt: nowSec + 5_400,
-			weeklyResetsAt: null,
-			usedPercentCapturedAt: nowSec,
-		},
-	],
-} as unknown as UsageRecentReport;
+const work = claudeLogin("acct-work", {
+	capturedAt: nowSec,
+	fiveHour: { usedPercent: 100, resetsAt: nowSec + 5_400 },
+	weekly: { usedPercent: 40, resetsAt: null },
+});
+const report = { claudeLogins: [work] } as unknown as UsageRecentReport;
 
 describe("sessionAccountSummary", () => {
 	it("names the account the selector shows, and nothing for the default", () => {
@@ -170,36 +161,20 @@ describe("sessionAccountChoices", () => {
 	 * key. One the account has not used, or whose reset has passed, says
 	 * nothing about which account to pick. */
 	it("sends each separate limit in use with its reset", () => {
-		const window = (
-			id: string,
-			kind: ClaudeUsageWindow["kind"],
-			usedPercent: number,
-			resetsAt: number | null,
-			model: string | null = null,
-		): ClaudeUsageWindow => ({ id, kind, model, usedPercent, resetsAt });
-		const check: ClaudeUsageSnapshot = {
-			credentialId: "acct-spare",
+		const spareLogin = claudeLogin("acct-spare", {
 			capturedAt: nowSec,
-			attemptedAt: nowSec,
-			error: null,
-			windows: [
-				window("five_hour", "fiveHour", 20, nowSec + 3_600),
-				window("seven_day", "weekly", 40, nowSec + 3 * 86_400),
-				window(
-					"seven_day_fable",
-					"modelWeekly",
-					100,
-					nowSec + 93_600,
-					"Fable 5.1",
-				),
-				window("seven_day_opus", "modelWeekly", 0, null, "Opus"),
-				window("seven_day_sonnet", "modelWeekly", 64, nowSec - 1, "Sonnet"),
-				window("seven_day_lantern", "other", 7, null),
+			fiveHour: { usedPercent: 20, resetsAt: nowSec + 3_600 },
+			weekly: { usedPercent: 40, resetsAt: nowSec + 3 * 86_400 },
+			modelWeekly: [
+				{ model: "Fable 5.1", usedPercent: 100, resetsAt: nowSec + 93_600 },
+				{ model: "Opus", usedPercent: 0, resetsAt: null },
+				{ model: "Sonnet", usedPercent: 64, resetsAt: nowSec - 1 },
 			],
-		};
+			otherWindows: [{ name: "seven_day_lantern", usedPercent: 7, resetsAt: null }],
+		});
 		const spare = sessionAccountChoices(agent(), appAccountChoices("claude", accounts), {
 			...unread,
-			usage: { ...report, claudeAccountSnapshots: [check] },
+			usage: { ...report, claudeLogins: [work, spareLogin] },
 			nowSec,
 		})[2];
 		expect(spare).toEqual({

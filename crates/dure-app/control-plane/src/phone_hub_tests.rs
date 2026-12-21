@@ -2185,6 +2185,7 @@ async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
         organization: dure_team::id::OrgId::new("org-1").unwrap(),
         conversation: dure_team::id::ResourceId::new(conversation).unwrap(),
         seq: 1,
+        answers_the_person: false,
     };
     let (read, unread) = (kept("cnv-read"), kept("cnv-unread"));
     let sender = notice_sender();
