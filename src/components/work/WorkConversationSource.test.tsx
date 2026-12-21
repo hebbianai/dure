@@ -206,10 +206,12 @@ describe("the Work conversation's source", () => {
 				<Authors />
 			</WorkConversationSource>,
 		);
-		// Read with the people as they were: nobody says who wrote it.
+		// Read with the people as they were: nobody says who wrote it, so it
+		// reads as an agent's, with no placeholder that could stay.
 		await waitFor(() => expect(screen.getByRole("status").textContent).toBe("nobody"));
 		const article = screen.getByRole("article");
-		expect(article.querySelector('[data-slot="team-name-unknown"]')).not.toBeNull();
+		expect(article.querySelector('[data-slot="team-name-unknown"]')).toBeNull();
+		expect(article.querySelector("header > span")?.textContent).toBe(t("team.agent.unnamed"));
 		// The list reads the conversation, and whom it is with.
 		act(() => list.set([row], workspace));
 		expect(screen.getByRole("status").textContent).toBe("agent marketing-lead @marketing-lead");
