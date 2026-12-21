@@ -14,7 +14,7 @@ async fn setup_provider(
     setup_provider_mode(outcomes, provider, AgentInteractionProfileV1::NativeCli).await
 }
 
-async fn setup_provider_mode(
+pub(super) async fn setup_provider_mode(
     outcomes: Vec<LaunchOutcome>,
     provider: &'static str,
     mode: AgentInteractionProfileV1,

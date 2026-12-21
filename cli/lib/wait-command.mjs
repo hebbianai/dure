@@ -22,6 +22,7 @@ import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 import { childrenObserver, unfinishedLaunch } from "./run-children.mjs";
 import { parseChildrenCursor } from "./children-cursor.mjs";
 import { CHILDREN_WAIT_MODES, childrenCondition } from "./children-wait.mjs";
+import { shortIds } from "./short-id.mjs";
 
 const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
 
@@ -540,9 +541,9 @@ export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal
     if (error instanceof CommandExit) throw error;
     report = { apiVersion: "dure.wait/v1", state: "unknown", error: { code: "wait_arguments_invalid", message: error.message }, exitCode: 2 };
   }
-  const childLines = report.subject === "children" && Array.isArray(report.observation?.children)
-    ? report.observation.children.map((child) => `  ${child.name}\t${child.agentId}\t${child.state}\n`).join("")
-    : "";
+  const children = report.subject === "children" && Array.isArray(report.observation?.children) ? report.observation.children : [];
+  const shown = shortIds(children.map((child) => child.agentId));
+  const childLines = children.map((child) => `  ${child.name}\t${shown(child.agentId)}\t${child.state}\n`).join("");
   const nextLine = report.subject === "children" && report.observation?.cursor
     ? `next: ${nextChildrenWait(options, report.observation.cursor)}\n` : "";
   output(options?.json || args.includes("--json") ? `${JSON.stringify(report)}\n`

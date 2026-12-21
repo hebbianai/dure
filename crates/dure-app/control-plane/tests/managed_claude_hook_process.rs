@@ -1,25 +1,22 @@
 //! The managed Claude hook as Claude runs it: a non-zero exit is what Claude
 //! shows as a failed hook. Each run has a disposable HOME and DURE_HOME, and
-//! its report goes to an in-process fixture app, never a live one.
+//! its report goes to a fixture runtime's broker, never a live Host.
+
+#[path = "../src/fixture_executable.rs"]
+mod fixture_executable;
 
 use std::{
-    io::{BufRead, BufReader, Read, Write},
-    net::{TcpListener, TcpStream},
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    io::Write,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
-    sync::{Arc, Mutex},
-    thread,
     time::{Duration, Instant},
 };
 
-use serde_json::Value;
+use fixture_executable::write_fixture_executable;
 
-const TOKEN: &str = "fixture-report-token";
-const GENERATION: &str = "fixture-generation";
 /// Claude's own limit for the managed hook (`"timeout": 3`).
 const CLAUDE_HOOK_TIMEOUT: Duration = Duration::from_secs(3);
-/// Longer than any hook budget: an answer that never comes in time.
-const NEVER: Duration = Duration::from_secs(30);
 const FENCE: [(&str, &str); 7] = [
     ("HMUX_SESSION_ID", "fixture-session"),
     ("HMUX_WORKSPACE_ID", "fixture-workspace"),
@@ -29,102 +26,61 @@ const FENCE: [(&str, &str); 7] = [
     ("HMUX_HOST_INSTANCE_ID", "fixture-host"),
     ("HMUX_TERMINAL_EPOCH", "fixture-terminal"),
 ];
+const APPLIED: &str = r#"{"state":"completed","payload":"applied"}"#;
+const REFUSED: &str = r#"{"state":"refused","payload":{"code":"hmux_agent_state_report_source_mismatch","message":"moved"}}"#;
 
-/// How the fixture app answers: its liveness check after `ping_delay`, and a
-/// report, recorded as it arrives, with `status` and `body` after `delay`.
+/// How the hook is published: whether it names a runtime, and how that
+/// runtime's broker answers, `answer` after `delay`.
 #[derive(Clone, Copy)]
-struct Answers {
-    ping_delay: Duration,
-    status: u16,
-    delay: Duration,
-    body: &'static str,
+enum Runtime {
+    Unnamed,
+    Missing,
+    Broker {
+        delay: Duration,
+        answer: &'static str,
+    },
 }
 
-const ACCEPTED: Answers = Answers {
-    ping_delay: Duration::ZERO,
-    status: 202,
+const ANSWERING: Runtime = Runtime::Broker {
     delay: Duration::ZERO,
-    body: r#"{"ok":true,"accepted":true}"#,
+    answer: APPLIED,
 };
 
-struct App {
-    port: u16,
-    reports: Arc<Mutex<Vec<String>>>,
-}
-
-fn app(answers: Answers) -> App {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let reports = Arc::new(Mutex::new(Vec::new()));
-    let recorded = Arc::clone(&reports);
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let recorded = Arc::clone(&recorded);
-            thread::spawn(move || serve(stream, answers, &recorded));
-        }
-    });
-    App { port, reports }
-}
-
-/// A port nothing listens on, as for an app that is restarting or closed. No
-/// other socket gets it while the returned one is kept.
-fn closed_port() -> (tokio::net::TcpSocket, u16) {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    (socket, port)
-}
-
-fn serve(mut stream: TcpStream, answers: Answers, recorded: &Mutex<Vec<String>>) {
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let mut request = String::new();
-    let mut length = 0;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            return;
-        }
-        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-            length = value.trim().parse().unwrap();
-        }
-        let end = line == "\r\n";
-        request.push_str(&line);
-        if end {
-            break;
-        }
-    }
-    let mut content = vec![0; length];
-    if reader.read_exact(&mut content).is_err() {
-        return;
-    }
-    let (status, answer) = if request.starts_with("GET /ping ") {
-        thread::sleep(answers.ping_delay);
-        let ping = serde_json::json!({
-            "ok": true, "channel": "stable", "generation": GENERATION,
-            "processId": std::process::id(),
-            "capabilities": ["managed_claude_host_report_causality_v1"],
-        });
-        (200, ping.to_string())
-    } else {
-        assert!(request.starts_with("POST /hooks/claude "), "{request}");
-        assert!(request.contains(&format!("authorization: Bearer {TOKEN}\r\n")));
-        let report: Value = serde_json::from_slice(&content).unwrap();
-        let event = report["hook_event_name"].as_str().unwrap().to_owned();
-        recorded.lock().unwrap().push(event);
-        thread::sleep(answers.delay);
-        (answers.status, answers.body.to_owned())
-    };
-    let _ = write!(
-        stream,
-        "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
-        answer.len()
+/// A broker that records the event it was handed in `record`, then answers.
+fn fake_runtime(directory: &Path, delay: Duration, answer: &str) -> (PathBuf, PathBuf) {
+    let runtime = directory.join("hmux-runtime");
+    let record = directory.join("reported-events");
+    write_fixture_executable(
+        &runtime,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, sys, time
+assert sys.argv[1:] == ["--no-autostart", "internal-hmux-managed-agent-state-report"], sys.argv
+size = int.from_bytes(sys.stdin.buffer.read(4), "big")
+request = json.loads(sys.stdin.buffer.read(size))
+open({record}, "a").write(request["claudeHook"]["event"]["hook_event_name"] + "\n")
+time.sleep({delay})
+body = {answer}.encode()
+sys.stdout.buffer.write(len(body).to_bytes(4, "big") + body)
+"#,
+            record = serde_json::to_string(&record).unwrap(),
+            delay = delay.as_secs_f64(),
+            answer = serde_json::to_string(answer).unwrap(),
+        ),
     );
+    (runtime, record)
 }
 
-/// Runs the hook once for a Stop. `published` is the port the app's
-/// descriptor names, if any app was ever published; with `hold_input` stdin
-/// is never closed, as if the caller never finished writing the event.
-fn run_hook(published: Option<u16>, hold_input: bool) -> (Output, Duration) {
+struct Run {
+    output: Output,
+    elapsed: Duration,
+    /// The events the broker was handed.
+    reported: Vec<String>,
+}
+
+/// Runs the hook once for a Stop; with `hold_input` stdin is never closed, as
+/// if the caller never finished writing the event.
+fn run_hook(runtime: Runtime, hold_input: bool) -> Run {
     let scope = tempfile::tempdir().unwrap();
     let (home, dure) = (scope.path().join("home"), scope.path().join("dure"));
     for directory in [&home, &dure] {
@@ -133,17 +89,8 @@ fn run_hook(published: Option<u16>, hold_input: bool) -> (Output, Duration) {
             .create(directory)
             .unwrap();
     }
-    if let Some(port) = published {
-        let descriptor = dure.join("server.json");
-        let contents = serde_json::json!({
-            "channel": "stable", "port": port, "processId": std::process::id(),
-            "generation": GENERATION, "reportToken": TOKEN,
-        });
-        std::fs::write(&descriptor, contents.to_string()).unwrap();
-        std::fs::set_permissions(&descriptor, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    let started = Instant::now();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dure-control-plane"));
+    command
         .arg("managed-claude-hook")
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -154,9 +101,24 @@ fn run_hook(published: Option<u16>, hold_input: bool) -> (Output, Duration) {
         .current_dir(scope.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    let record = match runtime {
+        Runtime::Unnamed => None,
+        Runtime::Missing => {
+            command.env(
+                "DURE_HMUX_RUNTIME_EXECUTABLE",
+                scope.path().join("missing-runtime"),
+            );
+            None
+        }
+        Runtime::Broker { delay, answer } => {
+            let (runtime, record) = fake_runtime(scope.path(), delay, answer);
+            command.env("DURE_HMUX_RUNTIME_EXECUTABLE", runtime);
+            Some(record)
+        }
+    };
+    let started = Instant::now();
+    let mut child = command.spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     let held = if hold_input {
         Some(input)
@@ -171,8 +133,17 @@ fn run_hook(published: Option<u16>, hold_input: bool) -> (Output, Duration) {
         None
     };
     let output = child.wait_with_output().unwrap();
+    let elapsed = started.elapsed();
     drop(held);
-    (output, started.elapsed())
+    let reported = record
+        .and_then(|record| std::fs::read_to_string(record).ok())
+        .map(|events| events.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+    Run {
+        output,
+        elapsed,
+        reported,
+    }
 }
 
 fn stderr(output: &Output) -> String {
@@ -180,78 +151,78 @@ fn stderr(output: &Output) -> String {
 }
 
 /// Claude sees no failed hook, and the stderr diagnostic names why.
-fn assert_degraded(output: &Output, elapsed: Duration, code: &str) {
-    assert!(output.status.success(), "{}", stderr(output));
-    assert!(stderr(output).contains(code), "{}", stderr(output));
-    assert!(output.stdout.is_empty());
-    assert!(elapsed < CLAUDE_HOOK_TIMEOUT, "{elapsed:?}");
+fn assert_degraded(run: &Run, code: &str) {
+    assert!(run.output.status.success(), "{}", stderr(&run.output));
+    assert!(
+        stderr(&run.output).contains(code),
+        "{}",
+        stderr(&run.output)
+    );
+    assert!(run.output.stdout.is_empty());
+    assert!(run.elapsed < CLAUDE_HOOK_TIMEOUT, "{:?}", run.elapsed);
 }
 
 /// Claude shows a failed hook naming the misconfiguration.
-fn assert_failed(output: &Output, elapsed: Duration, code: &str) {
-    assert!(!output.status.success(), "{}", stderr(output));
-    assert!(stderr(output).contains(code), "{}", stderr(output));
-    assert!(elapsed < CLAUDE_HOOK_TIMEOUT, "{elapsed:?}");
-}
-
-#[test]
-fn a_stop_the_app_confirms_too_late_is_not_a_failed_hook_and_the_app_holds_it() {
-    // #822: a loaded app answered after the 2.4 s budget, and Claude showed
-    // "Stop hook failed" for a report the app had already received.
-    let app = app(Answers {
-        delay: NEVER,
-        ..ACCEPTED
-    });
-    let (output, elapsed) = run_hook(Some(app.port), false);
-    assert_degraded(&output, elapsed, "managed_hook_report_timeout");
-    assert_eq!(*app.reports.lock().unwrap(), ["Stop"]);
-}
-
-#[test]
-fn an_app_whose_ping_never_answers_in_time_is_not_a_failed_hook() {
-    // #822: on a machine at load ~500 the app was running but its liveness
-    // check did not answer within the budget, and every hook failed.
-    let app = app(Answers {
-        ping_delay: NEVER,
-        ..ACCEPTED
-    });
-    let (output, elapsed) = run_hook(Some(app.port), false);
-    assert_degraded(&output, elapsed, "managed_hook_report_");
-    assert!(app.reports.lock().unwrap().is_empty());
-}
-
-#[test]
-fn an_app_that_is_restarting_is_not_a_failed_hook() {
-    let (_kept, port) = closed_port();
-    let (output, elapsed) = run_hook(Some(port), false);
-    assert_degraded(&output, elapsed, "managed_hook_report_unavailable");
-}
-
-#[test]
-fn a_report_the_app_refuses_is_still_a_failed_hook() {
-    let app = app(Answers {
-        status: 400,
-        body: r#"{"ok":false,"error":{"code":"invalid_hook_report","message":"fixture"}}"#,
-        ..ACCEPTED
-    });
-    let (output, elapsed) = run_hook(Some(app.port), false);
-    assert_failed(
-        &output,
-        elapsed,
-        "managed_hook_report_rejected: invalid_hook_report",
+fn assert_failed(run: &Run, code: &str) {
+    assert!(!run.output.status.success(), "{}", stderr(&run.output));
+    assert!(
+        stderr(&run.output).contains(code),
+        "{}",
+        stderr(&run.output)
     );
+    assert!(run.elapsed < CLAUDE_HOOK_TIMEOUT, "{:?}", run.elapsed);
 }
 
 #[test]
-fn a_home_without_a_published_app_is_still_a_failed_hook() {
-    let (output, elapsed) = run_hook(None, false);
-    assert_failed(&output, elapsed, "managed_hook_app_not_found");
+fn a_stop_the_broker_takes_is_reported_once() {
+    let run = run_hook(ANSWERING, false);
+    assert!(run.output.status.success(), "{}", stderr(&run.output));
+    assert!(run.output.stderr.is_empty(), "{}", stderr(&run.output));
+    assert_eq!(run.reported, ["Stop"]);
+}
+
+#[test]
+fn a_stop_the_broker_confirms_too_late_is_not_a_failed_hook_and_the_broker_holds_it() {
+    // #822: a loaded machine answered after the 2.4 s budget, and Claude showed
+    // "Stop hook failed" for a report that had already been received.
+    let run = run_hook(
+        Runtime::Broker {
+            delay: Duration::from_secs(5),
+            answer: APPLIED,
+        },
+        false,
+    );
+    assert_degraded(&run, "managed_hook_report_timeout");
+    assert_eq!(run.reported, ["Stop"]);
+}
+
+#[test]
+fn a_report_the_host_did_not_take_is_not_a_failed_hook() {
+    let run = run_hook(
+        Runtime::Broker {
+            delay: Duration::ZERO,
+            answer: REFUSED,
+        },
+        false,
+    );
+    assert_degraded(&run, "managed_hook_report_not_applied");
+}
+
+#[test]
+fn a_runtime_that_cannot_run_is_not_a_failed_hook() {
+    let run = run_hook(Runtime::Missing, false);
+    assert_degraded(&run, "managed_hook_report_unavailable");
+}
+
+#[test]
+fn a_hook_that_names_no_runtime_is_a_failed_hook() {
+    let run = run_hook(Runtime::Unnamed, false);
+    assert_failed(&run, "managed_hook_runtime_missing");
 }
 
 #[test]
 fn input_that_never_arrives_is_still_a_failed_hook() {
-    let app = app(ACCEPTED);
-    let (output, elapsed) = run_hook(Some(app.port), true);
-    assert_failed(&output, elapsed, "managed_hook_input_unavailable");
-    assert!(app.reports.lock().unwrap().is_empty());
+    let run = run_hook(ANSWERING, true);
+    assert_failed(&run, "managed_hook_input_unavailable");
+    assert!(run.reported.is_empty());
 }

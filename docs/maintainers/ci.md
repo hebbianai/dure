@@ -51,6 +51,14 @@ new version of Dure in a manifest or lockfile is no such change. For a change th
 only reaches the part, through a crate it links or a shared file, the lints, types
 and compile checks run before the merge and the job after it.
 
+A merge queue entry also leaves out such a job when its pull request's own run
+passed it on the same head in the last six hours. It runs the job again when the
+change touches the part's own files on the ground where a later fix can't take a
+mistake back: saved data and its steps, protocols between versions, sign-in and
+accounts, remote access and keys, the updater, and starting and stopping sessions
+(`onSensitiveGround` in the scope classifier). What two changes break only
+together then shows in the run after the merge.
+
 [after-merge.yml](../../.github/workflows/after-merge.yml) runs the three jobs on
 `main`, for everything since its last successful run, whether or not the queue ran
 them. One run goes on while a newer push replaces the one waiting behind it. Its
@@ -337,6 +345,12 @@ without the queue or the required CI result. This exception covers the pull-requ
 and status-check requirements; force-push, deletion and linear-history rules
 remain in the separate branch-protection ruleset. The existing administrator
 `komojini` retains the previously configured full ruleset bypass.
+
+They don't use it while the queue works: [nothing merges around the
+queue](../../CONTRIBUTING.md#checks-and-review), urgent fixes included. A direct
+push or merge starts the checks of every entry being checked again. Only when
+GitHub's queue itself is down does a maintainer merge directly, and says why on
+#2866.
 
 Every push to `main` starts a run of the same checks. A maintainer's direct push
 gets every check its range waits for. For commits the merge queue put there, the

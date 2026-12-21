@@ -6,6 +6,7 @@ import {
   openSync,
   rmSync,
   truncateSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,8 +55,11 @@ describe("readVerifiedDescriptorText", () => {
   it("returns null when the file is rewritten in place with the same size", () => {
     const { path, descriptor } = fixtureFile("original!!");
     const before = fstatSync(descriptor, { bigint: true });
-    // Same byte length, different content: only mtimeNs/ctimeNs move.
+    // Same byte length, different content. A filesystem clock tick may cover
+    // both writes, so give this observable-change fixture a distinct mtime.
     writeFileSync(path, "tampered!!", { mode: 0o600 });
+    utimesSync(path, Number(before.atimeNs) / 1e9, Number(before.mtimeNs) / 1e9 + 1);
+    expect(fstatSync(descriptor, { bigint: true }).mtimeNs).toBeGreaterThan(before.mtimeNs);
     expect(readVerifiedDescriptorText(descriptor, before)).toBeNull();
   });
 });

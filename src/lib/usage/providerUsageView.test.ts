@@ -8,8 +8,9 @@ import type {
 	UsageRecentReport,
 } from "@/lib/ipc";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
+import { claudeLogin } from "@/test/claudeLoginUsageFixture";
 import { usageSurface } from "./providerUsageView";
-import type { ClaudeAccountRateLimit, CodexAccountUsage } from "./usageAccounts";
+import type { CodexAccountUsage } from "./usageAccounts";
 import type { ProviderUsage } from "./usageMeter";
 
 const NOW = 1_800_000_000;
@@ -41,7 +42,6 @@ function report(over: Partial<UsageRecentReport> = {}): UsageRecentReport {
 	return {
 		claude: usage(),
 		codex: usage(),
-		claudeAccounts: [],
 		codexAccounts: [],
 		...over,
 	};
@@ -87,6 +87,24 @@ function claudeCheck(
 	};
 }
 
+/** The default login's check and its limits as the report serves them: the
+ * check's 5-hour window, read when the check last succeeded. */
+function checked(
+	over: Partial<ClaudeUsageSnapshot> = {},
+): Partial<UsageRecentReport> {
+	const check = claudeCheck(over);
+	return {
+		claudeAccountSnapshots: [check],
+		claudeLogins: [
+			claudeLogin(null, {
+				capturedAt: check.capturedAt,
+				fiveHour: { usedPercent: 12, resetsAt: NOW + 3600 },
+				lastCheck: { checkedAt: check.attemptedAt ?? 0, error: check.error },
+			}),
+		],
+	};
+}
+
 const sharedTokens = t("usage.attribution.sharedTokens").replace(
 	" %",
 	" %",
@@ -96,15 +114,13 @@ describe("the Claude usage view: notices", () => {
 	it.each<[string, UsageRecentReport, ClaudeCollectorState | null, string[]]>([
 		[
 			"the account usage check measured the limits",
-			report({ claudeAccountSnapshots: [claudeCheck()] }),
+			report(checked()),
 			"installed",
 			[t("usage.source.accountCheckCaptured", { ago: "2m" }), sharedTokens],
 		],
 		[
 			"the last check failed and its reading is kept",
-			report({
-				claudeAccountSnapshots: [claudeCheck({ error: "claude_usage_rate_limited" })],
-			}),
+			report(checked({ error: "claude_usage_rate_limited" })),
 			"installed",
 			[
 				t("usage.source.accountCheckFailedKeepLast", { ago: "2m" }),
@@ -113,9 +129,7 @@ describe("the Claude usage view: notices", () => {
 		],
 		[
 			"the check waits for the account's next use to renew its login",
-			report({
-				claudeAccountSnapshots: [claudeCheck({ error: "claude_usage_login_expired" })],
-			}),
+			report(checked({ error: "claude_usage_login_expired" })),
 			"installed",
 			[
 				t("usage.account.notCheckedSince", {
@@ -126,11 +140,19 @@ describe("the Claude usage view: notices", () => {
 			],
 		],
 		[
+			// No account's limits were read: a check's attempt alone does not
+			// stand for them, so the collector's latest reading is all there is.
 			"the login expired before the check ever read the account",
 			report({
 				claude: usage({ usedPercent: 30 }),
 				claudeAccountSnapshots: [
 					claudeCheck({ capturedAt: null, error: "claude_usage_login_expired" }),
+				],
+				claudeLogins: [
+					claudeLogin(null, {
+						capturedAt: null,
+						lastCheck: { checkedAt: NOW - 60, error: "claude_usage_login_expired" },
+					}),
 				],
 			}),
 			"installed",
@@ -139,9 +161,15 @@ describe("the Claude usage view: notices", () => {
 		[
 			"the statusLine read the account after the check's expired-login attempt",
 			report({
-				claude: usage({ usedPercent: 30, usedPercentCapturedAt: NOW - 10 }),
 				claudeAccountSnapshots: [
 					claudeCheck({ error: "claude_usage_login_expired" }),
+				],
+				claudeLogins: [
+					claudeLogin(null, {
+						capturedAt: NOW - 10,
+						fiveHour: { usedPercent: 30, resetsAt: null },
+						lastCheck: { checkedAt: NOW - 60, error: "claude_usage_login_expired" },
+					}),
 				],
 			}),
 			"installed",
@@ -175,6 +203,12 @@ describe("the Claude usage view: notices", () => {
 				claudeAccountSnapshots: [
 					claudeCheck({ capturedAt: null, error: "claude_usage_unavailable" }),
 				],
+				claudeLogins: [
+					claudeLogin(null, {
+						capturedAt: null,
+						lastCheck: { checkedAt: NOW - 60, error: "claude_usage_unavailable" },
+					}),
+				],
 			}),
 			"installed",
 			[t("usage.source.statusLine"), t("usage.status.checkFailed"), sharedTokens],
@@ -188,15 +222,12 @@ describe("the Claude usage view: notices", () => {
 		[
 			"other accounts were measured but not this one",
 			report({
-				claudeAccounts: [
-					{
-						profileKey: "other",
-						usedPercent: 40,
-						usedPercentWeekly: null,
-						resetsAt: null,
-						weeklyResetsAt: null,
-						usedPercentCapturedAt: NOW - 60,
-					} satisfies ClaudeAccountRateLimit,
+				claude: usage({ usedPercent: 40, usedPercentCapturedAt: NOW - 60 }),
+				claudeLogins: [
+					claudeLogin("acc-other", {
+						capturedAt: NOW - 60,
+						fiveHour: { usedPercent: 40, resetsAt: null },
+					}),
 				],
 			}),
 			"installed",
@@ -258,16 +289,12 @@ describe("the Claude usage view: limits and metrics", () => {
 	it("adds each model's own weekly window from the account usage check", () => {
 		const view = claude(
 			report({
-				claudeAccountSnapshots: [
-					claudeCheck({
-						windows: [
-							{
-								id: "seven_day_fable_5_1",
-								kind: "modelWeekly",
-								model: "Fable 5.1",
-								usedPercent: 97,
-								resetsAt: NOW + 86400 + 7200,
-							},
+				claudeAccountSnapshots: [claudeCheck()],
+				claudeLogins: [
+					claudeLogin(null, {
+						capturedAt: NOW - 120,
+						modelWeekly: [
+							{ model: "Fable 5.1", usedPercent: 97, resetsAt: NOW + 86400 + 7200 },
 						],
 					}),
 				],
@@ -276,7 +303,7 @@ describe("the Claude usage view: limits and metrics", () => {
 		expect(view.pct).toBe(97);
 		expect(view.limits).toEqual([
 			{
-				id: "seven_day_fable_5_1",
+				id: "model:Fable 5.1",
 				kind: "model",
 				label: `${t("usage.window.weekly")} · Fable 5.1`,
 				value: "97%",
@@ -289,25 +316,23 @@ describe("the Claude usage view: limits and metrics", () => {
 
 	it("says when each window of an expired login's reading reset, never a share", () => {
 		const at = (sec: number) => momentLabelIn("en", sec * 1000, NOW * 1000);
-		const window = (
-			id: string,
-			kind: ClaudeUsageSnapshot["windows"][number]["kind"],
-			usedPercent: number,
-			resetsAt: number,
-			model: string | null = null,
-		) => ({ id, kind, model, usedPercent, resetsAt });
+		const expired = claudeCheck({
+			capturedAt: NOW - 4 * 86400,
+			error: "claude_usage_login_expired",
+		});
+		const lastCheck = { checkedAt: NOW - 60, error: expired.error };
 		const view = claude(
 			report({
-				claudeAccountSnapshots: [
-					claudeCheck({
+				claudeAccountSnapshots: [expired],
+				claudeLogins: [
+					claudeLogin(null, {
 						capturedAt: NOW - 4 * 86400,
-						error: "claude_usage_login_expired",
-						windows: [
-							window("five_hour", "fiveHour", 40, NOW - 4 * 86400 + 3600),
-							window("seven_day", "weekly", 88, NOW - 3600),
-							window("seven_day_fable_5_1", "modelWeekly", 100, NOW - 3600, "Fable 5.1"),
-							window("seven_day_opus", "modelWeekly", 0, NOW - 3600, "Opus"),
+						resetWindows: [
+							{ kind: "fiveHour", resetAt: NOW - 4 * 86400 + 3600 },
+							{ kind: "weekly", resetAt: NOW - 3600 },
+							{ kind: "modelWeekly", name: "Fable 5.1", resetAt: NOW - 3600 },
 						],
+						lastCheck,
 					}),
 				],
 			}),
@@ -316,7 +341,7 @@ describe("the Claude usage view: limits and metrics", () => {
 		// Once the weekly window reset too, it alone stands for both.
 		expect(view.limits).toEqual([
 			{
-				id: "claude-reset-seven_day",
+				id: "claude-reset-weekly:1",
 				kind: "general",
 				label: t("usage.window.weeklyAllModels"),
 				value: null,
@@ -325,7 +350,7 @@ describe("the Claude usage view: limits and metrics", () => {
 				reset: t("usage.reset.passedStandalone", { time: at(NOW - 3600) }),
 			},
 			{
-				id: "claude-reset-seven_day_fable_5_1",
+				id: "claude-reset-modelWeekly:Fable 5.1",
 				kind: "model",
 				label: `${t("usage.window.weekly")} · Fable 5.1`,
 				value: null,
@@ -334,20 +359,15 @@ describe("the Claude usage view: limits and metrics", () => {
 				reset: t("usage.reset.passedStandalone", { time: at(NOW - 3600) }),
 			},
 		]);
-		// A newer reading of the general windows describes them instead: the
-		// check's older 5-hour reset is not shown beside it.
+		// A newer reading of the general windows describes them instead.
 		const current = claude(
 			report({
-				claude: usage({ usedPercentWeekly: 12, weeklyResetsAt: NOW + 86400, usedPercentCapturedAt: NOW - 60 }),
-				claudeAccountSnapshots: [
-					claudeCheck({
-						capturedAt: NOW - 4 * 86400,
-						attemptedAt: NOW - 120,
-						error: "claude_usage_login_expired",
-						windows: [
-							window("five_hour", "fiveHour", 40, NOW - 4 * 86400 + 3600),
-							window("seven_day", "weekly", 88, NOW - 3600),
-						],
+				claudeAccountSnapshots: [expired],
+				claudeLogins: [
+					claudeLogin(null, {
+						capturedAt: NOW - 60,
+						weekly: { usedPercent: 12, resetsAt: NOW + 86400 },
+						lastCheck,
 					}),
 				],
 			}),

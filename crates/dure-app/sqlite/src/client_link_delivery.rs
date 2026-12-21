@@ -539,6 +539,26 @@ impl SqliteDomainStore {
         .map_err(|error| map_sqlx("read_agents_named", error))?;
         rows.into_iter().map(agent_from_row).collect()
     }
+
+    /// The agents whose ID begins with `beginning`, at most a few: enough to
+    /// tell one from several.
+    pub async fn agents_with_id_beginning(
+        &self,
+        beginning: &str,
+    ) -> Result<Vec<AgentRecordV1>, DomainStoreErrorV1> {
+        let rows = sqlx::query(
+            "SELECT agent_id, workspace_id, provider_id, display_name, created_at_ms, \
+             updated_at_ms FROM agents WHERE agent_id >= ?1 AND agent_id < ?2 \
+             ORDER BY agent_id LIMIT ?3",
+        )
+        .bind(beginning)
+        .bind(after_all(beginning))
+        .bind(i64::try_from(CLIENT_LINK_MAX_AGENTS_NAMED_V1).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agents_with_id_beginning", error))?;
+        rows.into_iter().map(agent_from_row).collect()
+    }
 }
 
 #[cfg(test)]
@@ -819,7 +839,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agents_are_found_by_their_name() {
+    async fn agents_are_found_by_their_name_or_the_beginning_of_their_id() {
         let (_root, store) = store().await;
         store
             .upsert_project(&ProjectRecordV1 {
@@ -872,6 +892,25 @@ mod tests {
         assert!(store.agents_named("nobody").await.unwrap().is_empty());
         // Nothing in a name reads as a pattern.
         assert!(store.agents_named("%").await.unwrap().is_empty());
+        // The beginning of an Agent ID is a range of IDs, never a pattern.
+        assert_eq!(
+            ids(store.agents_with_id_beginning("agent-").await.unwrap()),
+            [agent(1), agent(2), agent(3)]
+        );
+        assert_eq!(
+            ids(store.agents_with_id_beginning("agent-2").await.unwrap()),
+            [agent(2)]
+        );
+        for nothing in ["agent-4", "agent-%", "agent-_"] {
+            assert!(
+                store
+                    .agents_with_id_beginning(nothing)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "{nothing}"
+            );
+        }
     }
 
     #[tokio::test]

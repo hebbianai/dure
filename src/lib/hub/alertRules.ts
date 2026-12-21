@@ -2,7 +2,9 @@
  * The person's alert rules, for the alerts the backend's hub raises itself
  * while the app is closed (#1246 S3), from the Notifications settings the
  * desktop applies to its own alerts (`agentAttentionNotifier.ts`):
- * - whether the finished turns of agents another agent manages alert too;
+ * - whether the finished turns of agents another agent manages alert too:
+ *   no switch sets it since a finished turn alerts nothing by itself
+ *   (#3124), so it is off, as it was by default; hubs still take it;
  * - whether agents' messages (`dure notify`) reach the phones: "Messages from
  *   agents" under the master switch, so turning notifications off on the
  *   computer stops them on the phone too (#1246 S3 PR 8c).
@@ -22,7 +24,7 @@ type AlertRulesSink = (rules: HubAlertRules) => Promise<void>;
 export function currentHubAlertRules(): HubAlertRules {
 	const prefs = { ...DEFAULT_NOTIFY_PREFS, ...useStore.getState().notifyPrefs };
 	return {
-		managedAgentDone: prefs.managedAgentDone,
+		managedAgentDone: false,
 		agentMessages: prefs.enabled && prefs.agentMessage,
 	};
 }

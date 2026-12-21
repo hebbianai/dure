@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 /// what reached it, and that draws the approval's dialog. The phone names the approval by the Host's attention id,
 /// as a push about it does.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+#[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
 async fn phone_hub_serves_a_phone_from_real_hmux_with_no_app() {
     let hosted = hosted(|root| {
         format!(
@@ -228,7 +228,7 @@ exec cat > "$typed"
 /// process reads it by, for the phone to type. One fenced on another process
 /// is not kept.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+#[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
 async fn phone_hub_saves_a_terminal_paste_from_real_hmux_with_no_app() {
     let hosted = hosted(|root| {
         format!(
@@ -289,7 +289,7 @@ async fn phone_hub_saves_a_terminal_paste_from_real_hmux_with_no_app() {
 /// named as its bytes show, whatever the phone called it. The answer is one
 /// that phone reads. A session the backend does not list keeps nothing.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+#[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
 async fn phone_hub_saves_an_older_phones_terminal_paste_from_real_hmux_with_no_app() {
     use base64::Engine as _;
     let hosted = hosted(|root| {
@@ -342,7 +342,7 @@ async fn phone_hub_saves_an_older_phones_terminal_paste_from_real_hmux_with_no_a
 /// it from the conversation the agent's binding records for that Host
 /// generation, once no Host reports one. It takes no prompt.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires isolated real Hmux; use scripts/qa/hmux-control-plane-smoke.mjs"]
+#[ignore = "requires isolated real Hmux; run pnpm test:hmux-phone-hub-native"]
 async fn phone_hub_reads_an_ended_agents_last_conversation_with_no_app() {
     let agent = AgentIdV1::new("agent-ended").unwrap();
     let hosted = hosted_with(

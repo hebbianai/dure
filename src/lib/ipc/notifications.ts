@@ -18,14 +18,12 @@ export interface AlertingHost {
 
 export const pushAgentNotification = (
 	event: {
-		kind: "approval" | "done" | "input";
+		kind: "approval" | "input";
 		eventId: string;
 		/** The phone's key for the agent, so a tap on the alert opens it. */
 		sessionId?: string;
 		/** The pending approval the alert's Allow once and Deny answer. */
 		approval?: { attentionId: string; terminalEpoch: string };
-		/** The idle process a text reply on a finished turn's alert reaches. */
-		reply?: { terminalEpoch: string };
 	},
 	/** Not sent on: the desktop offers a reply only where it serves prompts. */
 	provider?: string,
@@ -149,6 +147,24 @@ export interface NotificationPaneTarget {
 	windowLabel?: string;
 	desktopId: string;
 	panelId: string;
+	/** The Work conversation the alert's message is kept in, which this
+	 * build opens instead of the pane. A build before it reads the pane alone
+	 * and opens it (#3105). */
+	work?: NotificationWorkPlace;
+}
+
+/** The person's conversation with an agent in Work, where its backend keeps
+ * the agent's messages (#3105). */
+export interface NotificationWorkPlace {
+	organization: string;
+	conversation: string;
+}
+
+/** The Work conversation of an agent's message, for an agent with no pane
+ * to name beside it: such an alert carried no route before (#3105). */
+export interface NotificationWorkTarget extends NotificationWorkPlace {
+	/** The window that sent the alert, which opens it while it is there. */
+	windowLabel?: string;
 }
 
 /** A team message a click on its alert opens. */
@@ -166,7 +182,8 @@ export interface NotificationConversationTarget {
  * carries it (`desktop_notification::NotificationTarget`). */
 export type NotificationTarget =
 	| ({ kind: "pane" } & NotificationPaneTarget)
-	| ({ kind: "conversation" } & NotificationConversationTarget);
+	| ({ kind: "conversation" } & NotificationConversationTarget)
+	| ({ kind: "work" } & NotificationWorkTarget);
 
 export interface NotificationActivation {
 	activationId: string;
