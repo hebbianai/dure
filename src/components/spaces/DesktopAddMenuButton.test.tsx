@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesktopAddMenuButton } from "@/components/spaces/DesktopAddMenuButton";
 import { onQuickDispatchRequest } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { openBrowserPanelOnDesktop } from "@/lib/workspace/dock/openBrowserPanel";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import {
 	HOVER_MENU_CLOSE_DELAY_MS,
 	HOVER_MENU_OPEN_DELAY_MS,
@@ -107,13 +108,28 @@ describe("DesktopAddMenuButton", () => {
 		});
 		// 단축키는 라벨 안 괄호가 아니라 오른쪽 키캡 슬롯이다 — 라벨에 넣으면
 		// 패널 오른쪽이 비좁아진다(2026-08-31 사용자 제보).
-		expect(screen.getByText("⌘").tagName).toBe("KBD");
+		expect(screen.getByText("Ctrl").tagName).toBe("KBD");
 		expect(screen.getByText("N").tagName).toBe("KBD");
 
 		fireEvent.click(item);
 
 		expect(requested).toHaveBeenCalledTimes(1);
 		stop();
+	});
+
+	it("renders the macOS modifier glyph in the menu shortcut on macOS", async () => {
+		setDesktopPlatform("macos");
+		render(
+			<DesktopAddMenuButton
+				desktop={DESKTOP}
+				onAddAgent={vi.fn()}
+				onAddTerminal={vi.fn()}
+			/>,
+		);
+		openMenu();
+		await screen.findByRole("menuitem", { name: /새 에이전트 요청/ });
+		expect(screen.getByText("⌘").tagName).toBe("KBD");
+		expect(screen.getByText("N").tagName).toBe("KBD");
 	});
 
 	it("opens agents, terminals, and the browser on the menu's desktop", async () => {

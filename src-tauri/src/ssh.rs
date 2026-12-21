@@ -656,6 +656,19 @@ fn open_exec_channel(sess: &Session, cmd: &str) -> Result<ssh2::Channel, String>
     Ok(channel)
 }
 
+const CONNECTION_LOST_ERROR: &str = "ssh_exec_connection_lost";
+
+/// Marks transport failures that happened after `channel.exec` started the
+/// command so callers can tell a dropped connection from one that failed before
+/// the command ran. Structured `ssh_exec_*` refusals stay unchanged.
+fn format_started_exec_error(error: String) -> String {
+    if error.starts_with("ssh_exec_") {
+        error
+    } else {
+        format!("{CONNECTION_LOST_ERROR}: {error}")
+    }
+}
+
 fn drive_exec_channel(
     sess: &Session,
     channel: ssh2::Channel,
@@ -674,7 +687,8 @@ fn drive_exec_channel(
             budget.output_limit,
             Instant::now() + budget.timeout,
         )
-    }?;
+    }
+    .map_err(format_started_exec_error)?;
     Ok(ExecResult {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -835,6 +849,22 @@ mod tests {
         assert_eq!(
             validate_exec_payload("sh -s", Some(&stdin)).unwrap_err(),
             "ssh_exec_stdin_too_large"
+        );
+    }
+
+    #[test]
+    fn started_exec_errors_distinguish_dropped_connections_from_structured_refusals() {
+        assert_eq!(
+            format_started_exec_error("Transport read: unexpected eof".to_string()),
+            "ssh_exec_connection_lost: Transport read: unexpected eof"
+        );
+        assert_eq!(
+            format_started_exec_error("ssh_exec_timeout".to_string()),
+            "ssh_exec_timeout"
+        );
+        assert_eq!(
+            format_started_exec_error("ssh_exec_output_limit".to_string()),
+            "ssh_exec_output_limit"
         );
     }
 }

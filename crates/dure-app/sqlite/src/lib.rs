@@ -67,6 +67,7 @@ mod conversation_account;
 mod error;
 mod operations;
 mod orchestration;
+mod personal_nudges;
 mod plugin_apply;
 mod plugin_native_target_binding;
 mod provider_account_names;

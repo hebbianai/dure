@@ -25,11 +25,11 @@
 //!   witness).
 //! - `hmux-host`: the browser resource hosts, and behind `session-host` (which
 //!   requires `local-runtime`) the session state machine, the terminal replay
-//!   engine and its terminal cores.
+//!   engine and its terminal core.
 //!
 //! The absence of the packages only that half pulls in is asserted too: the
-//! process sampler (`hmux-client/local-runtime`) and both terminal cores
-//! (`hmux-host`'s core features). They are a second, independent witness that
+//! process sampler (`hmux-client/local-runtime`) and the terminal core
+//! (`hmux-host/ghostty-core`). They are a second, independent witness that
 //! does not rely on reading a feature list correctly. `dirs` is deliberately
 //! *not* used that way: `tauri` and `wry` both depend on it, so its presence
 //! proves nothing either direction.
@@ -44,14 +44,10 @@ const LOCAL_RUNTIME: &str = "local-runtime";
 const LEAN_CRATES: [&str; 2] = ["hmux-client", "hmux-host"];
 
 /// Pulled in only by the local-runtime half: `hmux-client/local-runtime` takes
-/// the process sampler, and `hmux-host` takes a terminal core only for its
-/// session host. A phone renders frames it is sent and hosts no PTY, so any of
-/// them in the graph means the split leaked.
-const LOCAL_RUNTIME_ONLY_PACKAGES: [&str; 3] = [
-    "hebbian-process-sampler",
-    "alacritty_terminal",
-    "terminal-core-ghostty",
-];
+/// the process sampler, and `hmux-host` takes the terminal core only for its
+/// session host. A phone renders frames it is sent and hosts no PTY, so either
+/// of them in the graph means the split leaked.
+const LOCAL_RUNTIME_ONLY_PACKAGES: [&str; 2] = ["hebbian-process-sampler", "terminal-core-ghostty"];
 
 struct Metadata {
     /// Package name -> resolved feature set, for the crates under test.

@@ -1,5 +1,5 @@
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { LayoutGrid, PanelRight } from "lucide-react";
+import { LayoutGrid, PanelRight, X } from "lucide-react";
 import {
 	type ReactNode,
 	type RefObject,
@@ -28,14 +28,17 @@ import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
+import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
+import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
 	useAgentProjectName,
 	useBackendAgents,
@@ -181,7 +184,8 @@ function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number })
 }
 
 /** One line: who, in which project, how many of its team work, and the way
- * to its work. */
+ * to its work. With others open beside it, the way to its work is its icon
+ * alone, and it closes. */
 function WorkConversationHead({
 	row,
 	name,
@@ -199,26 +203,15 @@ function WorkConversationHead({
 }) {
 	const agent = row.agent?.app;
 	const project = useAgentProjectName(agent);
+	const close = useWorkColumnClose();
 	const working = useAgentManagedSummary(agent?.id ?? "")?.working ?? 0;
 	return (
 		<header
 			ref={headRef}
-			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4"
+			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline px-2"
 		>
-			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
-				{onOpenAbout ? (
-					<button
-						type="button"
-						onClick={onOpenAbout}
-						className="max-w-full cursor-pointer truncate rounded-sm text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
-					>
-						{name}
-					</button>
-				) : (
-					name
-				)}
-			</h1>
-			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
+			<WorkConversationTitle row={row} name={name} onOpenAbout={onOpenAbout} />
+			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
 			{(working > 0 || agent || onShowWork) && (
 				<div className="ml-auto flex shrink-0 items-center gap-2">
 					{working > 0 && onOpenTeam && (
@@ -252,6 +245,15 @@ function WorkConversationHead({
 						/>
 					)}
 				</div>
+			)}
+			{close && (
+				<IconButton
+					title={t("common.close")}
+					className={agent || onShowWork ? "-ml-1.5 shrink-0" : "ml-auto shrink-0"}
+					onClick={close}
+				>
+					<X />
+				</IconButton>
 			)}
 		</header>
 	);

@@ -1,0 +1,50 @@
+/* A phone's status bar and home indicator for design captures (#3089). The
+ * capture server maps `env(safe-area-inset-*)` to `--qa-safe-*`. */
+
+.qa-status {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 100;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  height: var(--qa-safe-top);
+  padding: 0 26px 12px 40px;
+  box-sizing: border-box;
+  color: var(--foreground);
+  font: 600 16px/1 -apple-system, "SF Pro Text", system-ui, sans-serif;
+  pointer-events: none;
+}
+
+.qa-status--small {
+  align-items: center;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.qa-status__icons {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.qa-status__icons svg {
+  fill: currentColor;
+}
+
+.qa-status--small .qa-status__icons svg {
+  transform: scale(0.8);
+}
+
+.qa-home {
+  position: fixed;
+  bottom: 8px;
+  left: 50%;
+  z-index: 100;
+  width: 134px;
+  height: 5px;
+  margin-left: -67px;
+  border-radius: 3px;
+  background: var(--foreground);
+  pointer-events: none;
+}

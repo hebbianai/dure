@@ -15,6 +15,7 @@ import {
 } from "@/lib/agents/agentRuntimeProjectionRecovery";
 import { computeTextDigest } from "@/lib/agents/promptIdentity";
 import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
+import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
 import {
 	ProviderExplicitResumeUnsupportedError,
 	providerSupportsExplicitResume,
@@ -40,7 +41,7 @@ import { recordManagedRecoveryFailure } from "@/lib/sessions/managed/managedReco
 import { openAgentPanel } from "@/lib/workspace/dock";
 import type { PanelPosition } from "@/lib/workspace/pane/panePlacement";
 import { useStore } from "@/store";
-import { type Agent, PROVIDERS } from "@/types";
+import type { Agent } from "@/types";
 
 export class ManagedConversationAlreadyActiveError extends Error {
 	readonly code = "conversation_already_active";
@@ -196,14 +197,10 @@ export function managedConversationLaunchFailureMessage(
 			reason: error.reason,
 		});
 	}
-	if (
-		error instanceof ProviderPreflightError &&
-		error.preflight.status === "not_found"
-	) {
-		return t("sessions.launch.providerCliMissing", {
-			provider: PROVIDERS[error.preflight.provider].label,
-			command: error.preflight.command,
-		});
+	if (error instanceof ProviderPreflightError) {
+		const { detail, message } = preflightDisplay(error.preflight);
+		if (detail) return message ? `${detail}\n${message}` : detail;
+		return error.message;
 	}
 	if (!(error instanceof ManagedRecoveryRefusedError)) return String(error);
 	return t("sessions.launch.recoveryRefused", {

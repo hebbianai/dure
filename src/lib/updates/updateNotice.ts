@@ -1,4 +1,4 @@
-import type { DeferredText } from "@/lib/i18n";
+import { type DeferredText, DeferredTextError } from "@/lib/i18n";
 import { createBroadcast } from "@/lib/state/broadcast";
 
 interface UpdateNoticeAction {
@@ -27,7 +27,7 @@ export interface UpdateNotice {
 interface UpdateNoticeProjection extends UpdateNotice {
 	dismissed: boolean;
 	phase: "ready" | "running" | "failed";
-	error?: string;
+	error?: DeferredText;
 }
 
 export interface UpdateNoticeSnapshot {
@@ -39,7 +39,7 @@ interface StoredNotice {
 	notice: UpdateNotice;
 	dismissed: boolean;
 	phase: UpdateNoticeProjection["phase"];
-	error?: string;
+	error?: DeferredText;
 }
 
 type Listener = () => void;
@@ -149,7 +149,12 @@ export async function performUpdateNoticeAction(
 		records.set(sourceRef, {
 			...current,
 			phase: "failed",
-			error: cause instanceof Error ? cause.message : String(cause),
+			error:
+				cause instanceof DeferredTextError
+					? cause.deferred
+					: cause instanceof Error
+						? cause.message
+						: String(cause),
 		});
 		publish();
 	}

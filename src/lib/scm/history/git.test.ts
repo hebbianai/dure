@@ -12,7 +12,13 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withoutLocalGitOverrides } from "../../../../scripts/lib/git-environment.mjs";
 import type { Project } from "@/types";
-import { type GitInfo, GitHostUnreachable, gitExec, gitInfo } from "./git";
+import {
+	type GitInfo,
+	GitHostDisconnected,
+	GitHostUnreachable,
+	gitExec,
+	gitInfo,
+} from "./git";
 
 const ipc = vi.hoisted(() => ({ local: vi.fn(), ssh: vi.fn() }));
 vi.mock("@/lib/ipc", () => ({
@@ -160,4 +166,17 @@ it("keeps the backend's own failure for a request that reached the Host but didn
 	const request = gitExec(project, ["push"]);
 
 	await expect(request).rejects.toBe("ssh_exec_timeout");
+});
+
+it("rejects with GitHostDisconnected when the connection drops after git has started", async () => {
+	ipc.ssh.mockRejectedValue("ssh_exec_connection_lost: Transport read: unexpected eof");
+	const project = { id: "p", name: "p", path: "/srv/repo", kind: "ssh", sshHostId: "host-a" } as Project;
+
+	const request = gitExec(project, ["pull"]);
+
+	await expect(request).rejects.toBeInstanceOf(GitHostDisconnected);
+	await expect(request).rejects.toMatchObject({
+		host: "Build box",
+		reason: "Transport read: unexpected eof",
+	});
 });

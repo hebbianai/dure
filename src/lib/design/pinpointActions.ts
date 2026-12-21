@@ -7,6 +7,7 @@
 // 알 수 있다. 목록으로 두면 테스트가 답한다.
 
 import { t } from "@/lib/i18n";
+import { formatShortcutLabels } from "@/lib/settings/shortcutBindings";
 
 export type PinpointActionId = "self" | "browser";
 
@@ -24,12 +25,12 @@ export function pinpointActions(dev: boolean): PinpointAction[] {
 	const self: PinpointAction = {
 		id: "self",
 		label: t("design.pinpoint.commandLabel"),
-		shortcut: "⌥⇧D",
+		shortcut: formatShortcutLabels(["⌥", "⇧", "D"]),
 	};
 	const browser: PinpointAction = {
 		id: "browser",
 		label: t("design.pinpoint.openMyApp"),
-		shortcut: "⌥⇧B",
+		shortcut: formatShortcutLabels(["⌥", "⇧", "B"]),
 	};
 	return dev ? [self, browser] : [browser];
 }

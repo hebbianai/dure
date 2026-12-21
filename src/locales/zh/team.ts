@@ -22,6 +22,7 @@ export const team: Record<string, string> = {
 	"team.timeline.new": "新消息",
 	"team.agent.yours": "你的代理",
 	"team.someone": "某位成员",
+	"team.agent.unnamed": "代理",
 	"team.agent.of": "{owner} 的代理",
 	"team.list.separator": "、",
 	"team.message.forPeople": "代 {names}",

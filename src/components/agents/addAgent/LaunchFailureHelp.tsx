@@ -103,6 +103,7 @@ export function LaunchFailureHelp({
     <ProviderInstallGuidance
       failure={failure}
       hostName={hostLaunch?.host.name}
+      hostId={hostLaunch?.host.id}
       onInstall={install}
     />
   );

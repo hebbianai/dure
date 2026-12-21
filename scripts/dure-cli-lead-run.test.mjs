@@ -35,7 +35,7 @@ afterEach(() => {
 /** Runs the CLI with a disposable home and no backend profiles, so any
  *  command that gets past argument validation fails loudly instead of
  *  touching the developer's real state. */
-function isolatedCli(args) {
+function isolatedCli(args, input) {
   const root = mkdtempSync(join(tmpdir(), "dure-lead-run-"));
   roots.push(root);
   const env = scriptTestEnvironment({
@@ -44,7 +44,7 @@ function isolatedCli(args) {
     HMUX_DISCOVERY_ROOT: join(root, "discovery"),
     DURE_APP_CHANNEL: "stable",
   });
-  return { ...spawnSync(process.execPath, [cliPath, ...args], { cwd: root, encoding: "utf8", env }), env };
+  return { ...spawnSync(process.execPath, [cliPath, ...args], { cwd: root, encoding: "utf8", env, input }), env };
 }
 
 describe("leadRunPrompt", () => {
@@ -238,8 +238,37 @@ describe("dure run --lead", () => {
     const result = isolatedCli(["run", "--help"]);
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("[--lead [--merge-policy auto|review]]");
+    expect(result.stdout).toContain("--prompt-file -");
     expect(result.stdout).toContain(`dure skills get ${LEAD_SKILL_NAME}`);
     expect(result.stdout).toContain(LEAD_APPROVED_LABEL);
+    expect(existsSync(result.env.DURE_HOME)).toBe(false);
+  });
+
+  it.each([
+    ["missing path", ["run", "--prompt-file"]],
+    ["missing file", ["run", "--prompt-file", "absent.txt"]],
+    ["directory", ["run", "--prompt-file", "."]],
+    ["empty goal", ["run", "--lead", "--prompt-file", "-"], "   \n"],
+    ["invalid UTF-8", ["run", "--prompt-file", "-"], Buffer.from([0xff])],
+    ["two sources", ["run", "--prompt-file", "-", "--prompt-file", "goal.md"]],
+    ["positional text", ["run", "brief", "--prompt-file", "-"]],
+    ["legacy prompt", ["spawn", "--prompt", "brief", "--prompt-file", "-"]],
+    ["status", ["spawn", "status", "--operation-id", "id", "--prompt-file", "-"]],
+  ])("refuses --prompt-file with %s before selecting a backend", (_, args, input) => {
+    const result = isolatedCli(args, input);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("--prompt-file");
+    expect(result.stdout).toBe("");
+    expect(existsSync(result.env.DURE_HOME)).toBe(false);
+  });
+
+  it("reports unreadable prompt files as a CLI error in JSON mode", () => {
+    const result = isolatedCli(["run", "--json", "--prompt-file", "missing.md"]);
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stderr)).toMatchObject({
+      kind: "dure.run.error", error: { code: "run_prompt_input_failed" },
+    });
+    expect(result.stdout).toBe("");
     expect(existsSync(result.env.DURE_HOME)).toBe(false);
   });
 

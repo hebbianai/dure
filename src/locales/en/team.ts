@@ -23,6 +23,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.timeline.new": "New",
 	"team.agent.yours": "your agent",
 	"team.someone": "Someone",
+	"team.agent.unnamed": "Agent",
 	"team.agent.of": "{owner}'s agent",
 	"team.list.separator": ", ",
 	"team.message.forPeople": "for {names}",

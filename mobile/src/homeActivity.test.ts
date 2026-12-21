@@ -7,12 +7,10 @@ import {
 import type { HubProbeSession } from "./ipc";
 import { t } from "./i18n";
 import { projectHome } from "./homeProjection";
-import { loadHomeViewOptions } from "./homeViewPreferences";
-import { renderSessionSwitcher } from "./sessionSwitcher";
+import { renderSessionSwitcher, SWITCHER_VIEW_OPTIONS } from "./sessionSwitcher";
 
 const actions: CensusActions = {
 	open: () => {},
-	selectDesktop: () => {},
 	pair: () => {},
 	settings: () => {},
 	refresh: () => {},
@@ -61,16 +59,17 @@ function draw(
 		busy: false,
 		emptyMessage: "",
 		opening,
-		// An ended row folds under Ended; these read its mark, so it is open.
-		foldsOpen: ["ended:Dure"],
+		// An ended agent stands in the list only when Search finds it; these
+		// read its mark, so Search is open.
+		search: { query: "" },
 	};
-	return renderHomeScreen(model, actions).querySelector(".session-row__lead")!;
+	return renderHomeScreen(model, actions).querySelector(".work-row__lead")!;
 }
 
 const badge = (lead: Element) =>
 	lead.querySelector<HTMLElement>(".session-row__badge");
-const rowOf = (lead: Element) => lead.closest(".session-row");
-const meta = (lead: Element) => rowOf(lead)?.querySelector(".session-row__meta");
+const rowOf = (lead: Element) => lead.closest(".work-row");
+const meta = (lead: Element) => rowOf(lead)?.querySelector(".work-row__state");
 
 type DisplayState = NonNullable<HubProbeSession["presentation"]>["displayState"];
 
@@ -102,7 +101,7 @@ function listing(agents: Agents, reachable = true): CensusModel {
 		failures: [],
 		busy: false,
 		emptyMessage: "",
-		foldsOpen: ["ended:Dure"],
+		search: { query: "" },
 	};
 }
 
@@ -128,10 +127,15 @@ describe("Home live activity", () => {
 		expect(working.querySelector(".session-row__provider")).not.toBeNull();
 		expect(badge(draw("waiting"))).toBeNull();
 	});
+	it.each(["input", "blocked", "error"] as const)(
+		"marks a row whose %s state waits for the person as waiting, not by the badge",
+		(state) => {
+			const lead = draw(state);
+			expect(badge(lead)).toBeNull();
+			expect(lead.closest("li")?.querySelector(".work-row__unread, .work-approval__tag")).not.toBeNull();
+		},
+	);
 	it.each([
-		["input", "attention", "agents.status.awaitingInput"],
-		["blocked", "attention", "agents.status.approvalRequired"],
-		["error", "danger", "agents.status.error"],
 		["connecting", "neutral", "common.connecting"],
 		["exited", "neutral", "common.exited"],
 	] as const)(
@@ -190,7 +194,7 @@ describe("A computer that sends no agent's state (#1750)", () => {
 	it("is said once above its agents, which keep only the grey mark", () => {
 		const screen = home([["one", undefined], ["two", undefined]]);
 		expect(notices(screen)).toEqual([silentNotice]);
-		const leads = [...screen.querySelectorAll(".session-row__lead")];
+		const leads = [...screen.querySelectorAll(".work-row__lead")];
 		expect(leads).toHaveLength(2);
 		for (const lead of leads) {
 			const mark = badge(lead);
@@ -203,7 +207,7 @@ describe("A computer that sends no agent's state (#1750)", () => {
 		const screen = home([["one", "working"], ["two", undefined]]);
 		expect(notices(screen)).toEqual([]);
 		const lone = screen.querySelector('[data-session-id="two"]')!;
-		expect(lone.querySelector(".session-row__meta")?.firstElementChild?.textContent).toBe(
+		expect(lone.querySelector(".work-row__state")?.firstElementChild?.textContent).toBe(
 			t("agents.status.unknown"),
 		);
 		expect(badge(lone)?.getAttribute("aria-hidden")).toBe("true");
@@ -211,7 +215,7 @@ describe("A computer that sends no agent's state (#1750)", () => {
 	it("is not said while the computer does not answer: its rows are out of reach", () => {
 		const screen = home([["one", undefined]], false);
 		expect(notices(screen)).toEqual([]);
-		const lead = screen.querySelector(".session-row__lead")!;
+		const lead = screen.querySelector(".work-row__lead")!;
 		expect(badge(lead)).toBeNull();
 		expect(rowOf(lead)?.textContent).not.toContain(t("agents.status.unknown"));
 	});
@@ -228,10 +232,11 @@ describe("A computer that sends no agent's state (#1750)", () => {
 				failures: [],
 				busy: false,
 				emptyMessage: "",
+				search: { query: "" },
 			},
 			actions,
 		);
-		expect(screen.querySelectorAll(".session-row")).toHaveLength(1);
+		expect(screen.querySelectorAll(".work-row")).toHaveLength(1);
 		expect(notices(screen)).toEqual([]);
 		expect(screen.textContent).not.toContain(t("agents.status.unknown"));
 	});
@@ -256,8 +261,8 @@ describe("A computer that sends no agent's state (#1750)", () => {
 		expect(badge(bySsh)?.getAttribute("aria-label")).toBe(t("agents.status.unknown"));
 	});
 	it("is said above the same rows in the session switcher", () => {
-		const projected = projectHome(listing([["one", undefined], ["two", undefined]]), loadHomeViewOptions(), Date.now());
-		const panel = renderSessionSwitcher(projected.groups, loadHomeViewOptions(), "one", undefined, Date.now(), () => {});
+		const projected = projectHome(listing([["one", undefined], ["two", undefined]]), SWITCHER_VIEW_OPTIONS, Date.now());
+		const panel = renderSessionSwitcher(projected.groups, SWITCHER_VIEW_OPTIONS, "one", undefined, Date.now(), () => {});
 		const list = panel.querySelector(".session-switcher__list")!;
 		expect(list.firstElementChild?.matches("li.silent-computer")).toBe(true);
 		expect(notices(panel)).toEqual([silentNotice]);

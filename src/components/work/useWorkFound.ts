@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { WorkListAgent, WorkRow } from "@/components/work/useWorkConversations";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
 	conversationPresentationRevision,
@@ -20,7 +21,7 @@ const NO_NAMES: readonly string[] = [];
  * that holds what the person typed, the managed and ended ones too.
  * Undefined while there is nothing to search for. */
 export function useWorkFound(
-	list: Pick<WorkConversationList<WorkListAgent>, "every">,
+	list: Pick<WorkConversationList<WorkListAgent, DirectConversation>, "every">,
 ): readonly WorkRow[] | undefined {
 	const query = useWorkConversationStore((state) => state.query) ?? "";
 	const searching = query.trim() !== "";

@@ -805,6 +805,7 @@ export function AddRemoteProjectDialog({
           {error && (
             <SshFailure
               error={error.message}
+              hostId={hostId}
               onRetry={asked && (() => void browse(asked.target, asked.syncInput))}
               leaveDialog={onLeave}
               className="max-w-none"
