@@ -33,6 +33,7 @@ function open(overrides: Partial<EndedChatOptions> = {}) {
   const options = {
     fetch: vi.fn(async () => recorded),
     copyText: vi.fn(async () => true),
+    openLink: vi.fn(),
     activityAt: NOW - 22 * HOUR,
     now: () => NOW,
     ...overrides,

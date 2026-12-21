@@ -1,54 +1,137 @@
 import "./chatView.css";
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
+import { type ContentBlock, type ContentInline, parseMessageContent } from "@/lib/team/messageContent";
 import type { ChatFile } from "./chat";
 import { codeBlock, type CopyText } from "./chatCodeBlock";
-import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
 import { element } from "./dom";
 import { fileChip } from "./fileChip";
 import { messageLang, t } from "./i18n";
 
-function inline(spans: readonly ChatInline[]): Node[] {
-  return spans.map((span) => {
-    if (span.kind === "code") return element("code", "chat__inline-code", span.text);
-    if (span.kind === "strong") return element("strong", undefined, span.text);
-    return document.createTextNode(span.text);
+/** The attribute a link in a message carries its address in. The message
+ * gives the WebView no `href` to follow: `onMessageLinks` hands the address
+ * to the system browser. */
+const MESSAGE_LINK = "data-message-link";
+const HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
+
+function inlines(nodes: readonly ContentInline[]): Node[] {
+  return nodes.map((node): Node => {
+    switch (node.type) {
+      case "text":
+        return document.createTextNode(node.text);
+      case "break":
+        return element("br");
+      case "code":
+        return element("code", "chat__inline-code", node.text);
+      case "mention":
+        return document.createTextNode(`@${node.handle}`);
+      case "link": {
+        // The phone opens the web; any other address is its words, as in
+        // the desktop's Chat.
+        const words = element("span");
+        words.append(...inlines(node.children));
+        if (!/^https?:\/\//i.test(node.href)) return words;
+        words.className = "chat__link";
+        words.setAttribute("role", "link");
+        words.tabIndex = 0;
+        words.setAttribute(MESSAGE_LINK, node.href);
+        return words;
+      }
+      default: {
+        const marked = element(node.type === "strong" ? "strong" : node.type === "emphasis" ? "em" : "del");
+        marked.append(...inlines(node.children));
+        return marked;
+      }
+    }
   });
 }
 
-function block(item: ChatBlock, copyText: CopyText): HTMLElement {
-  switch (item.kind) {
-    case "paragraph": {
-      const paragraph = element("p", "chat__p");
-      paragraph.append(...inline(item.inline));
-      return paragraph;
-    }
-    case "code":
+function withInlines<T extends HTMLElement>(node: T, children: readonly ContentInline[]): T {
+  node.append(...inlines(children));
+  return node;
+}
+
+/** A table cell: its words in a box as wide as they are, up to about 40
+ * characters, so a table that scrolls keeps its columns' natural widths. */
+function cell(tag: "th" | "td", children: readonly ContentInline[], align: string | null): HTMLElement {
+  const node = element(tag);
+  if (align) node.style.textAlign = align;
+  node.append(withInlines(element("span", "chat__cell"), children));
+  return node;
+}
+
+function block(item: ContentBlock, copyText: CopyText): HTMLElement {
+  switch (item.type) {
+    case "paragraph":
+      return withInlines(element("p", "chat__p"), item.children);
+    case "heading":
+      return withInlines(element(HEADINGS[Math.min(Math.max(item.level, 1), 6) - 1], "chat__heading"), item.children);
+    case "code_block":
       return codeBlock(item.text, copyText);
+    case "quote": {
+      const quote = element("blockquote", "chat__quote");
+      quote.append(...item.children.map((child) => block(child, copyText)));
+      return quote;
+    }
     case "list": {
       const list = element(item.ordered ? "ol" : "ul", "chat__list-block");
-      if (item.ordered && item.start !== 1) list.setAttribute("start", String(item.start));
-      for (const entry of item.items) {
-        const li = element("li");
-        li.append(...inline(entry));
-        list.append(li);
-      }
+      if (item.start !== undefined) list.setAttribute("start", String(item.start));
+      list.append(...item.items.map((entry) => withInlines(element("li"), entry)));
       return list;
     }
+    case "table": {
+      // It scrolls sideways inside the message rather than widen it.
+      const scroller = element("div", "chat__table");
+      const table = element("table");
+      const head = element("thead");
+      const titles = element("tr");
+      titles.append(...item.head.map((words, column) => cell("th", words, item.align[column])));
+      head.append(titles);
+      table.append(head);
+      if (item.rows.length > 0) {
+        const body = element("tbody");
+        for (const row of item.rows) {
+          const line = element("tr");
+          line.append(...row.map((words, column) => cell("td", words, item.align[column])));
+          body.append(line);
+        }
+        table.append(body);
+      }
+      scroller.append(table);
+      return scroller;
+    }
+    case "rule":
+      return element("hr", "chat__rule");
   }
 }
 
 /**
- * `text` read as Markdown, as an agent's answer is: its words carry their own
- * language where the phone's would wrap them wrong (`messageLang`), and each
- * code block copies through `copyText`.
+ * `text` read as Markdown by the one message parser (`messageContent.ts`), as
+ * an agent's answer is: never HTML, links only to the web and opened outside
+ * the app. Its words carry their own language where the phone's would wrap
+ * them wrong (`messageLang`), and each code block copies through `copyText`.
  */
 export function markdownBlocks(text: string, copyText: CopyText): HTMLElement[] {
   const lang = messageLang(text);
-  return chatBlocks(text).map((item) => {
+  return parseMessageContent(text).map((item) => {
     const node = block(item, copyText);
-    if (lang && item.kind !== "code") node.lang = lang;
+    if (lang && item.type !== "code_block") node.lang = lang;
     return node;
   });
+}
+
+/** Hands a link a message shows under `root` to `open` when it is tapped,
+ * or chosen from the keyboard, for as long as `root` lives. */
+export function onMessageLinks(root: HTMLElement, open: (url: string) => void): void {
+  const follow = (event: Event) => {
+    if (event instanceof KeyboardEvent && event.key !== "Enter") return;
+    const link = event.target instanceof Element ? event.target.closest(`[${MESSAGE_LINK}]`) : null;
+    const url = link?.getAttribute(MESSAGE_LINK);
+    if (!url) return;
+    event.preventDefault();
+    open(url);
+  };
+  root.addEventListener("click", follow);
+  root.addEventListener("keydown", follow);
 }
 
 /**

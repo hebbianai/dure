@@ -21,6 +21,7 @@ function asking(request: AgentApprovalRequest) {
 		fetch: vi.fn(async () => ({ outcome: "transcript" as const, entries: [], history_complete: true })),
 		send: vi.fn(),
 		copyText: vi.fn(async () => true),
+		openLink: vi.fn(),
 		openTerminal,
 		fallBack: vi.fn(),
 		answerApproval,

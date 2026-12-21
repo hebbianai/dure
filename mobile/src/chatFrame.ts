@@ -27,6 +27,7 @@
 
 import "./chatView.css";
 import iconArrowUp from "./assets/icon-arrow-up.svg";
+import { onMessageLinks } from "./chatMessageRow";
 import { element, glyph } from "./dom";
 import { t } from "./i18n";
 import { attachPullToRefresh } from "./pullToRefresh";
@@ -84,6 +85,9 @@ export interface ChatFrameOptions {
   readonly closed?: HTMLElement;
   /** Pull-to-refresh asks this. */
   readonly refresh: () => void;
+  /** Opens a page a message links to in the system browser, and says so
+   * when it can't (`onMessageLinks`). */
+  readonly openLink: (url: string) => void;
 }
 
 export interface ChatFrame {
@@ -135,6 +139,7 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
   let wantsFocus = false;
 
   const root = element("section", options.className ? `chat ${options.className}` : "chat");
+  onMessageLinks(root, options.openLink);
   const scroll = element("div", "chat__scroll");
   const pull = element("div", "home__pull chat__pull");
   pull.append(element("span", "home__pull-mark"));

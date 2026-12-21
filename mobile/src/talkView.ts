@@ -50,6 +50,8 @@ export interface TalkViewOptions {
 	readonly draft: { readonly read: () => Draft | undefined; readonly write: (draft: Draft) => void };
 	/** What a code block's copy button calls. */
 	readonly copyText: CopyText;
+	/** Opens a page a message links to in the system browser. */
+	readonly openLink: (url: string) => void;
 	readonly now?: () => number;
 	/** Names an answer (`launch.newActionId`). */
 	readonly answerId?: () => string;
@@ -136,6 +138,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		top: older,
 		...(closed ? { closed } : {}),
 		refresh: () => void refresh(),
+		openLink: options.openLink,
 	});
 	const { input, send, note, outgoing, status } = frame;
 	input.placeholder = t("chat.composer.placeholder");

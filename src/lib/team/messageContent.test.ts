@@ -72,6 +72,13 @@ describe("parseMessageContent", () => {
 			"#\n",
 			"- - \n",
 			"\\| ",
+			// Fences of either mark, runs of backticks, indented list lines.
+			"``a ",
+			"` `` ",
+			"~~~\n",
+			"````\n```\n",
+			"- a\n  b\n",
+			"__a ",
 		]) {
 			const short = median(of(unit, 8 * 1024));
 			const long = median(of(unit, 32 * 1024));

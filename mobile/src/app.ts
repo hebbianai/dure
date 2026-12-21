@@ -4273,7 +4273,7 @@ export function startApp(root: HTMLElement): () => void {
       queueKey: key,
       terminalEpoch: screenState.session.terminal_epoch,
       ...chatChannel(screenState, key),
-      copyText,
+      copyText, openLink: (url) => void openLink(url),
       openTerminal: () => switchSessionView("terminal"),
       holdBack: nativeBack.hold,
       fallBack: fallback => {

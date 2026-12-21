@@ -20,7 +20,7 @@
 import { AGENT_CHAT_PAGE, finalAnswer } from "./agentChat";
 import { type FinishedCard, RECENTLY_FINISHED_LIMIT } from "./homeProjection";
 import type { ConversationCursor, ipc } from "./ipc";
-import { chatBlocks, type ChatInline } from "./chatMarkdown";
+import { messagePreview } from "@/lib/team/messageContent";
 
 /** Longer first lines are cut here; the card shows one line anyway. */
 const MAX_LINE_CHARS = 280;
@@ -178,25 +178,10 @@ export function createFinalResponseReader(options: {
 }
 
 /**
- * The first line of an answer as plain text: its first paragraph's first
- * line, its first list item, or its first code line, through the chat's own
- * reading of the agent's markdown, so a heading's `#` or a `**` never shows.
+ * The first line of an answer with words in it, as plain text, read by the
+ * one message parser the chat draws it with, so a heading's `#` or a `**`
+ * never shows.
  */
 export function answerLine(text: string): string | undefined {
-	const plain = (inline: readonly ChatInline[]) =>
-		inline.map((span) => span.text).join("");
-	for (const block of chatBlocks(text)) {
-		const source =
-			block.kind === "paragraph"
-				? plain(block.inline)
-				: block.kind === "list"
-					? block.items.map(plain).join("\n")
-					: block.text;
-		const line = source
-			.split("\n")
-			.map((candidate) => candidate.replace(/\s+/g, " ").trim())
-			.find(Boolean);
-		if (line) return [...line].slice(0, MAX_LINE_CHARS).join("");
-	}
-	return undefined;
+	return messagePreview(text, MAX_LINE_CHARS) || undefined;
 }

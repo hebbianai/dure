@@ -9,6 +9,7 @@ it("names the request its answers are for, also once another one took its place"
 		fetch: vi.fn(async () => ({ outcome: "transcript" as const, entries: [], history_complete: true })),
 		send: vi.fn(),
 		copyText: vi.fn(async () => true),
+		openLink: vi.fn(),
 		openTerminal: vi.fn(),
 		fallBack: vi.fn(),
 		answerApproval: vi.fn(async () => undefined),

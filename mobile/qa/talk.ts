@@ -10,7 +10,9 @@
  *   reached;
  * - `given-back`: an answer typed on the message's notification was not sent;
  *   `given-back-unsure`: and may have arrived after all;
- * - `empty`: nothing was read yet and the computer can't be reached.
+ * - `empty`: nothing was read yet and the computer can't be reached;
+ * - `markdown`: an answer with a heading, a list, a command, a table and a
+ *   link (#3014); `&picture`: and a picture with it.
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
@@ -18,6 +20,7 @@ import type { PersonalOutcome } from "../src/personalCommands";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
+import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -64,6 +67,12 @@ const SCENES: Record<string, () => object[]> = {
 		}),
 	],
 	empty: () => [],
+	markdown: () => [
+		me(4, markdownQuestion()),
+		agent(1, markdownAnswer(), query.has("picture")
+			? { attachments: [{ id: "p", name: "login-suite.png", mediaType: "image/png", bytes: 9 }] }
+			: {}),
+	],
 };
 const messages = (SCENES[scene] ?? (() => question))();
 const gone = scene.startsWith("gone");
@@ -97,6 +106,7 @@ const view = createTalkView({
 	keep: () => {},
 	draft: { read: () => draft || undefined, write: () => {} },
 	copyText: async () => true,
+	openLink: () => {},
 });
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
