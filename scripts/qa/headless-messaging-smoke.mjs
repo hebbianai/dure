@@ -284,6 +284,16 @@ try {
       waited.status === 0, json(waited)?.observation?.state ?? waited.stdout.trim().slice(0, 300));
     sends.push({ from: "worker's terminal", to: "chatty", by: "name, tracked", word: trackedWord });
   }
+  // The same message sent again with its key, as after a lost answer, is
+  // looked up: the second send names the first one's input (#2133).
+  const repeatedWord = `m-${sends.length + 1}-to-chatty`;
+  const repeated = [1, 2].map(() => dure(["send", "chatty", "--idempotency-key", "sent-twice", "--json", repeatedWord],
+    senders["worker's terminal"].environment));
+  const inputIds = repeated.map((sent) => json(sent)?.receipt?.inputId);
+  check("from worker's terminal to chatty, the same message twice: both sends name one input",
+    repeated.every((sent) => sent.status === 0) && Boolean(inputIds[0]) && inputIds[0] === inputIds[1],
+    `${JSON.stringify(inputIds)} ${repeated.map((sent) => sent.stderr.trim()).join(" ").slice(0, 300)}`.trim());
+  sends.push({ from: "worker's terminal", to: "chatty", by: "name, sent twice with one key", word: repeatedWord });
   // An agent on a computer that uses this backend, or on another backend that
   // computer uses, is none of its own: the refusal says so and names the sends
   // that reach it there.

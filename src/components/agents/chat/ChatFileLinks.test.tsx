@@ -7,7 +7,9 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { ChatSystemText } from "@/components/agents/chat/ChatSystemRow";
@@ -36,10 +38,10 @@ function agentIn(projectId: string, worktreePath: string) {
 	return { id: "agent-1", projectId, worktreePath } as Agent;
 }
 
-function transcript(agent: Agent, markdown: string, desktopId?: string) {
+function transcript(agent: Agent, markdown: string | ReactNode, desktopId?: string) {
 	const content = (
 		<ChatFileLinks agent={agent}>
-			<ChatMarkdown markdown={markdown} />
+			{typeof markdown === "string" ? <ChatMarkdown markdown={markdown} /> : markdown}
 		</ChatFileLinks>
 	);
 	return desktopId === undefined ? (
@@ -204,6 +206,33 @@ describe("files an agent links in Chat", () => {
 			{ reveal: undefined },
 		);
 		expect(openFileViewer).not.toHaveBeenCalled();
+	});
+
+	it("opens a file the person sent from its name, where the paths open", async () => {
+		// A name may end as a line would: it is still the whole name.
+		const kept = "/Users/me/.dure/chat-attachments/a1/standup 50%#2 10:30";
+		const sent = (
+			<ChatMessageFiles align="start" files={[{ fileName: "standup 50%#2 10:30", path: kept }]} />
+		);
+		const agent = { ...agentIn("here", "/repo"), sessionId: "session-1" } as Agent;
+		const view = render(transcript(agent, sent));
+		fireEvent.click(screen.getByRole("button", { name: "standup 50%#2 10:30" }));
+		await waitFor(() =>
+			expect(presentLocalFile).toHaveBeenCalledExactlyOnceWith(kept, "session-1", { reveal: undefined }),
+		);
+		view.rerender(transcript(agent, sent, "space-1"));
+		fireEvent.click(screen.getByRole("button", { name: "standup 50%#2 10:30" }));
+		await waitFor(() =>
+			expect(openFileViewer).toHaveBeenCalledExactlyOnceWith("space-1", {
+				path: kept,
+				source: "local",
+			}),
+		);
+		// The file window reads only this computer's files: the name opens
+		// nothing, and the file is still there to save (#3114).
+		view.rerender(transcript(agentIn("there", "/srv"), sent));
+		expect(screen.queryByRole("button", { name: "standup 50%#2 10:30" })).toBeNull();
+		expect(screen.getByText("standup 50%#2 10:30")).toBeTruthy();
 	});
 
 	it("shows plain text where the file can't open", () => {

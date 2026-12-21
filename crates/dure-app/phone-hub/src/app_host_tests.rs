@@ -1,24 +1,24 @@
 //! Every row of the table in the S2b design (#1246, section 4.3), and the mixes
-//! of app and backend versions in 4.7.
+//! of app and backend versions in 4.7, as J1 left them: the app hosts no hub of
+//! its own, so what was "in the app" is off or asked again.
 
 use super::*;
 use serde_json::json;
 
-/// The stable app of a computer whose hub is on in the app.
+/// The stable app of a computer whose hub an earlier version turned on in the
+/// app.
 fn app() -> AppFacts {
     AppFacts {
         channel: "stable".into(),
         stable: true,
         handed_over: false,
         in_app_on: true,
-        in_app_server_id: Some("server-app".into()),
     }
 }
 
 fn never_on() -> AppFacts {
     AppFacts {
         in_app_on: false,
-        in_app_server_id: None,
         ..app()
     }
 }
@@ -59,11 +59,10 @@ fn says(status: BackendStatus) -> BackendHub {
     BackendHub::Status(status)
 }
 
-/// Rows 1 and 2. A backend that cannot host, or cannot take a screen, leaves
-/// everything as it was, until the phones have moved: then no second identity
-/// may appear in the app.
+/// Rows 1 and 2. A backend that cannot host, or cannot take a screen, turns the
+/// phones off with its notice, also before the move: nothing else hosts them.
 #[test]
-fn a_backend_that_cannot_do_both_changes_nothing_before_the_move() {
+fn a_backend_that_cannot_do_both_turns_the_phones_off_with_its_notice() {
     let without = |missing: &str| {
         let mut status = status("absent", None);
         status.features.retain(|feature| feature != missing);
@@ -74,14 +73,13 @@ fn a_backend_that_cannot_do_both_changes_nothing_before_the_move() {
         without("host.v1"),
         without("screen.v1"),
     ] {
-        for app in [app(), never_on(), dev()] {
-            assert_eq!(decide(&app, &backend), Decision::InApp, "{backend:?}");
+        for app in [app(), never_on(), dev(), handed_over()] {
+            assert_eq!(
+                decide(&app, &backend),
+                Decision::Off(Some(Notice::BackendUnsupported)),
+                "{app:?} {backend:?}"
+            );
         }
-        assert_eq!(
-            decide(&handed_over(), &backend),
-            Decision::Off(Some(Notice::BackendUnsupported)),
-            "{backend:?}"
-        );
     }
 }
 
@@ -102,17 +100,34 @@ fn a_backend_that_does_not_answer_yet_is_asked_again() {
     assert_eq!(decide(&dev(), &theirs), Decision::AskAgain);
 }
 
-/// A backend that did not start says nothing about what it can do. The app's
-/// phones are served as before, unless they live in that backend.
+/// A backend that did not start says nothing about what it can do. It is asked
+/// again, and the phones are off meanwhile, as when the computer sleeps.
 #[test]
-fn a_backend_nobody_reaches_does_not_take_the_phones_away() {
-    for app in [app(), never_on(), dev()] {
-        assert_eq!(decide(&app, &BackendHub::NoAnswer), Decision::InApp);
+fn a_backend_nobody_reaches_is_asked_again() {
+    for app in [app(), never_on(), dev(), handed_over()] {
+        assert_eq!(
+            decide(&app, &BackendHub::NoAnswer),
+            Decision::AskAgain,
+            "{app:?}"
+        );
     }
-    assert_eq!(
-        decide(&handed_over(), &BackendHub::NoAnswer),
-        Decision::AskAgain
-    );
+}
+
+/// Before the backend says whose its home is, its hub serves only the released
+/// app with nothing to move: another's pairing would make the home its own, or
+/// give the backend a second identity.
+#[test]
+fn only_the_released_app_with_nothing_to_move_may_pair_first() {
+    for app in [never_on(), handed_over()] {
+        assert!(app.may_pair_first(), "{app:?}");
+    }
+    let dev_never_on = AppFacts {
+        in_app_on: false,
+        ..dev()
+    };
+    for app in [app(), dev(), dev_never_on] {
+        assert!(!app.may_pair_first(), "{app:?}");
+    }
 }
 
 /// A status without its home is not a home that is absent: that one would be
@@ -167,12 +182,12 @@ fn a_home_that_is_a_copy_or_broken_is_told_to_the_stable_app() {
     }
 }
 
-/// Row 9. A channel that does not own the home hosts in the app as today and
-/// never creates, moves, repairs or takes over the home, whatever state that is
-/// in. So does one that once owned a home that is gone: the backend's route
-/// would let its next pairing create the home under its channel.
+/// Row 9. A channel that does not own the home serves no phones, and never
+/// creates, moves, repairs or takes over the home, whatever state that is in.
+/// Nor does one that once owned a home that is gone: the backend's route would
+/// let its next pairing create the home under its channel.
 #[test]
-fn another_channel_keeps_its_own_hub() {
+fn another_channel_serves_no_phones() {
     let once_moved = AppFacts {
         channel: "dev-1".into(),
         stable: false,
@@ -190,39 +205,22 @@ fn another_channel_keeps_its_own_hub() {
         for app in [dev(), once_moved.clone()] {
             assert_eq!(
                 decide(&app, &says(backend.clone())),
-                Decision::InApp,
+                Decision::Off(None),
                 "{app:?} {backend:?}"
             );
         }
     }
     for home in ["hosted", "a-later-state"] {
         let theirs = says(status(home, Some("dev-1")));
-        assert_eq!(decide(&app(), &theirs), Decision::InApp, "{home}");
+        assert_eq!(decide(&app(), &theirs), Decision::Off(None), "{home}");
     }
 }
 
-/// Two dialers of one identity take the phones from each other, so the app
-/// never hosts an identity the backend already does, whoever owns it.
+/// No answer of any backend moves an identity again after the move, for the
+/// stable app or another channel whose home it still is: the backend would get
+/// a second one.
 #[test]
-fn an_identity_the_backend_hosts_is_never_hosted_in_the_app() {
-    let same = AppFacts {
-        in_app_server_id: Some("server-home".into()),
-        ..dev()
-    };
-    for moved in [false, true] {
-        let same = AppFacts {
-            handed_over: moved,
-            ..same.clone()
-        };
-        let backend = says(status("hosted", Some("stable")));
-        assert_eq!(decide(&same, &backend), Decision::Off(None));
-    }
-}
-
-/// No answer of any backend makes the stable app host again after it handed
-/// over, nor another channel whose home it still is.
-#[test]
-fn nothing_brings_the_in_app_hub_back_after_the_move() {
+fn nothing_moves_an_identity_again_after_the_move() {
     let homes = |owners: &[Option<&str>]| {
         let mut backends = vec![
             BackendHub::Undeclared,
@@ -249,7 +247,7 @@ fn nothing_brings_the_in_app_hub_back_after_the_move() {
         for backend in &backends {
             let decision = decide(&app, backend);
             assert!(
-                !matches!(decision, Decision::InApp | Decision::HandOver),
+                !matches!(decision, Decision::HandOver),
                 "{channel} {backend:?}: {decision:?}"
             );
         }
@@ -261,7 +259,7 @@ fn nothing_brings_the_in_app_hub_back_after_the_move() {
 fn the_page_reads_the_state_as_its_typescript_does() {
     assert_eq!(
         serde_json::to_value(HostState::default()).unwrap(),
-        json!({ "route": "in_app", "notice": null })
+        json!({ "route": "waiting", "notice": null })
     );
     let reason = || "unreadable".to_string();
     for (notice, shape, action) in [
@@ -294,7 +292,7 @@ fn the_page_reads_the_state_as_its_typescript_does() {
         );
     }
     assert_eq!(
-        serde_json::to_value(Route::Moving).unwrap(),
-        json!("moving")
+        serde_json::to_value(Route::Waiting).unwrap(),
+        json!("waiting")
     );
 }

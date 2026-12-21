@@ -152,6 +152,8 @@ describe("listUnlistedAgent", () => {
 			},
 			project,
 			{ agentId: "agent-lead" },
+			// When its Run started: the Agent keeps it.
+			1_797_000_000_000,
 		);
 		expect(using.presentTerminal).not.toHaveBeenCalled();
 	});
@@ -167,6 +169,8 @@ describe("listUnlistedAgent", () => {
 			expect.objectContaining({ worktree: { kind: "project_root" } }),
 			project,
 			{ agentId: "agent-lead" },
+			// When its Run started: the Agent keeps it.
+			1_797_000_000_000,
 		);
 	});
 
@@ -186,20 +190,24 @@ describe("listUnlistedAgent", () => {
 		);
 	});
 
+	it("lists a Chat a person put in Plan mode (#2905)", async () => {
+		const planning = { ...chat, launchSelection: { model: null, effort: null, permissionMode: "plan" } };
+		const using = chatDeps({ inspect: vi.fn().mockResolvedValue(planning) });
+		expect(await listUnlistedAgent("agent-area", {}, using as never)).toBe(true);
+		expect(using.presentChat).toHaveBeenCalledWith(
+			expect.objectContaining({ permissionMode: "plan" }),
+			project,
+			{ agentId: "agent-lead" },
+			// When its Run started: the Agent keeps it.
+			1_797_000_000_000,
+		);
+	});
+
 	it.each<[string, Record<string, unknown>]>([
 		["the backend doesn't run it", { inspect: vi.fn().mockResolvedValue({ state: "unmanaged", agentId: "agent-area" }) }],
 		["its runtime is changing", { inspect: vi.fn().mockResolvedValue({ ...chat, state: "transitioning" }) }],
 		["the app has no project for it, which only a person adds", { readProjects: () => [{ ...project, path: "/elsewhere" }] }],
 		["a Chat has no Run to present", { readAgentRun: vi.fn().mockResolvedValue(undefined) }],
-		[
-			"a Chat plans, which its presentation can't hold",
-			{
-				inspect: vi.fn().mockResolvedValue({
-					...chat,
-					launchSelection: { model: null, effort: null, permissionMode: "plan" },
-				}),
-			},
-		],
 		["its Run started it as a terminal", { readRunLaunch: vi.fn().mockResolvedValue(terminalLaunch) }],
 		[
 			"it works in a folder its Run didn't start it in",

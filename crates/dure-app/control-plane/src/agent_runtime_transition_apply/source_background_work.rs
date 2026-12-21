@@ -162,8 +162,9 @@ pub(super) async fn refuse_pending_scheduled_prompts(
 /// The wakeup a restarted Claude conversation had set, which Claude Code
 /// (2.1.353) drops as it resumes it, read from the records of the account
 /// it ran on as of `as_of_unix_ms`, when the restart was asked for; `None`
-/// when they name none or can't be read.
-pub(super) async fn dropped_wakeup(
+/// when they name none or can't be read. A Chat's move to this build waits
+/// for it instead (#2553).
+pub(crate) async fn dropped_wakeup(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
     conversation: &str,
@@ -246,7 +247,7 @@ pub(super) fn scheduled_prompts_notice(
 /// its time has passed. The time it was due is given too, for a notice read
 /// later. A call too long to give, or with characters a prompt can't carry,
 /// is left to the session's own record of it.
-fn wakeup_notice(wakeup: &PendingWakeup, now_unix_ms: u64) -> String {
+pub(crate) fn wakeup_notice(wakeup: &PendingWakeup, now_unix_ms: u64) -> String {
     let left_secs = wakeup
         .due_unix_ms
         .saturating_sub(now_unix_ms)

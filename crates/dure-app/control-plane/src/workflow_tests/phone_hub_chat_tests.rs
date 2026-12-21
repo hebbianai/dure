@@ -5,8 +5,9 @@ use super::*;
 use crate::agent_conversation::{AgentProviderCommandFuture, AgentProviderCommands};
 use crate::phone_hub::test_support::{Phone, operation, relay, turn_on, wait_registered};
 use dure_app::{
-    AgentClientMessageIdV1, AgentInputReceiptV1, AgentQueuedTurnStore as _, AgentStartTurnIntentV1,
-    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTurnEffectStateV1,
+    AgentClientMessageIdV1, AgentInputReceiptV1, AgentPendingRequestKindV1,
+    AgentQueuedTurnStore as _, AgentStartTurnIntentV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMessageRoleV1, AgentTurnEffectStateV1,
 };
 use dure_hub_protocol::agent_chat::{
     AgentChatActionState, AgentChatDelivery, AgentChatItem, AgentChatRefusal,
@@ -237,7 +238,7 @@ async fn the_persons_message_from_their_phone_lifts_their_pause_and_an_inbox_one
                 let intent =
                     crate::agent_inbox::input_intent(binding, "inbox-1".into(), message).unwrap();
                 let conversations = &state.agent_conversations;
-                conversations.deliver_input(&intent).await.unwrap();
+                conversations.deliver_input(&intent, None).await.unwrap();
                 let started = conversations.start_queued_turn(binding).await.unwrap();
                 assert!(started.is_some());
             }
@@ -291,8 +292,9 @@ enum NoSteer {
 }
 
 /// A message to a busy agent whose provider does not take it mid-turn waits
-/// in the conversation's queue under IDs of its own, and a second press of it
-/// does not queue it again (#1814).
+/// in the conversation's queue, and a second press of it does not queue it
+/// again (#1814). It waits under its own ID, or under the second one a steer
+/// its provider refused leaves it (#2133).
 async fn a_busy_agent_queues_the_message(no_steer: NoSteer) {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (mut conversation, provider) = chat_coordinator(&state).await;
@@ -331,10 +333,11 @@ async fn a_busy_agent_queues_the_message(no_steer: NoSteer) {
         .await
         .unwrap();
     assert_eq!(queue.inputs.len(), 1, "{no_steer:?}");
-    assert_eq!(
-        queue.inputs[0].client_message_id.as_str(),
-        "phone-queued-press-1"
-    );
+    let queued_as = match no_steer {
+        NoSteer::Channel => "phone-message-press-1",
+        NoSteer::Refused(_) => "phone-message-press-1-queued",
+    };
+    assert_eq!(queue.inputs[0].client_message_id.as_str(), queued_as);
     assert_eq!(queue.inputs[0].preview, "Then run lint");
     let steer = state
         .store
@@ -345,7 +348,10 @@ async fn a_busy_agent_queues_the_message(no_steer: NoSteer) {
         .await
         .unwrap();
     match no_steer {
-        NoSteer::Channel => assert_eq!(steer, None),
+        NoSteer::Channel => assert!(
+            matches!(&steer, Some(AgentInputReceiptV1::Queued { .. })),
+            "{steer:?}"
+        ),
         NoSteer::Refused(_) => assert!(
             matches!(&steer, Some(AgentInputReceiptV1::Turn { receipt }) if receipt.state == AgentTurnEffectStateV1::Failed),
             "{steer:?}"
@@ -508,6 +514,7 @@ async fn a_terminal_agent_with_an_old_conversation_is_never_on_chat_while_it_cha
             requested_at_ms: at_ms,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -706,4 +713,175 @@ async fn next_signal(
     })
     .await
     .unwrap()
+}
+
+/// The hub's way to this backend's real conversation, with something done
+/// right before the first request for an operation goes in, as another thread
+/// of the hub does it.
+struct Interleaved {
+    state: Arc<ServiceState>,
+    runtime: tokio::runtime::Handle,
+    before: std::sync::Mutex<Vec<Before>>,
+}
+
+/// What is done right before the first request for an operation goes in.
+type Before = (&'static str, Box<dyn FnOnce() + Send>);
+
+impl dure_phone_hub::host::ChatAgents for Interleaved {
+    fn list(
+        &self,
+        _: &dure_phone_hub::layout::SidebarLayout,
+        _: Duration,
+    ) -> dure_phone_hub::host::ListedChats {
+        unreachable!("no phone lists")
+    }
+
+    fn find(
+        &self,
+        agent_id: &str,
+        _: Duration,
+    ) -> Result<Option<dure_phone_hub::layout::ChatAgent>, String> {
+        Ok(Some(dure_phone_hub::layout::ChatAgent {
+            agent_id: agent_id.into(),
+            backend_profile_id: dure_phone_hub::host::LOCAL_PROFILE.into(),
+            provider_id: "codex".into(),
+            name: None,
+            runs_on: None,
+        }))
+    }
+}
+
+impl dure_phone_hub::agent_chat::ChatBackend for Interleaved {
+    fn request(
+        &self,
+        _: &str,
+        operation: &str,
+        body: Value,
+        _: Duration,
+        origin: Option<dure_app::AgentInputOriginV1>,
+        _: dure_phone_hub::permission::Asks<'_>,
+    ) -> Result<Value, dure_phone_hub::agent_chat::BackendFailure> {
+        let first = {
+            let mut before = self.before.lock().unwrap();
+            let at = before.iter().position(|(at, _)| *at == operation);
+            at.map(|at| before.remove(at).1)
+        };
+        if let Some(first) = first {
+            first();
+        }
+        let conversations = &self.state.agent_conversations;
+        let form = crate::agent_conversation_api::ReadForm::V7;
+        self.runtime
+            .block_on(conversations.dispatch_as(operation, &body, form, origin))
+            .expect("a conversation operation")
+            .map_err(|error| dure_phone_hub::agent_chat::BackendFailure {
+                code: error.code().into(),
+                message: "refused".into(),
+            })
+    }
+
+    fn subscribe(
+        &self,
+        _: &str,
+        _: Value,
+        _: Duration,
+    ) -> Result<dure_phone_hub::agent_chat::ChatChanges, dure_phone_hub::agent_chat::BackendFailure>
+    {
+        unreachable!("no phone watches")
+    }
+}
+
+/// The phone's connection drops in the middle of a press, and it sends the
+/// same press again while the hub still works on the first (#2133): a turn
+/// starts, and the second press steers into it before the first reaches the
+/// backend. The backend finds the message under the press's IDs, and the
+/// agent hears it once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_press_sent_again_before_the_first_reaches_the_backend_is_heard_once() {
+    use dure_phone_hub::agent_chat::{AgentChatSink as _, BackendAgentChats, ChatAction};
+    use dure_phone_hub::permission::PhonePermission;
+
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (mut conversation, provider) = chat_coordinator(&state).await;
+    let session = conversation.binding.interaction_session_id.clone();
+    let state = Arc::new(state);
+    let backend = Arc::new(Interleaved {
+        state: Arc::clone(&state),
+        runtime: tokio::runtime::Handle::current(),
+        before: std::sync::Mutex::default(),
+    });
+    let chats = Arc::new(BackendAgentChats {
+        agents: backend.clone(),
+        backend: backend.clone(),
+        now_ms: || 1_000,
+        deadline: Duration::from_secs(30),
+    });
+    let press = {
+        let chats = Arc::clone(&chats);
+        move || {
+            let text = ChatAction::Send {
+                text: "Then run lint",
+            };
+            chats.act(AGENT, "press-1", text, &PhonePermission::always())
+        }
+    };
+    let (runtime, turn_state) = (backend.runtime.clone(), Arc::clone(&state));
+    let (second, heard) = std::sync::mpsc::channel();
+    let again = press.clone();
+    let meanwhile = move || {
+        runtime.block_on(async {
+            let rows = vec![
+                conversation.message("user-1", AgentTimelineMessageRoleV1::User, "Fix the build"),
+                conversation.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            ];
+            conversation.commit(&turn_state, rows).await;
+        });
+        second.send(again()).unwrap();
+    };
+    backend
+        .before
+        .lock()
+        .unwrap()
+        .push(("agent_conversation.deliver_input", Box::new(meanwhile)));
+
+    let first = tokio::task::spawn_blocking(press).await.unwrap();
+    let second = heard.try_recv().expect("the second press went first");
+    for (press, sent) in [("first", &first), ("second", &second)] {
+        assert_eq!(
+            sent.delivery,
+            Some(AgentChatDelivery::Steered),
+            "{press}: {sent:?}"
+        );
+    }
+    let queue = state.store.read_queued_agent_turns(&session, 0).await;
+    let queued = queue.unwrap().inputs.len();
+    let (started, steered) = (provider.inputs().len(), provider.steered().len());
+    assert_eq!(
+        (started, steered, queued),
+        (0, 1, 0),
+        "the first press heard {first:?}, the second {second:?}"
+    );
+}
+
+/// An approval that waits is the person's to answer: a message from their
+/// phone goes into the running turn, and the approval still waits (#2133).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_from_the_phone_leaves_a_waiting_approval_alone() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (mut conversation, provider) = chat_coordinator(&state).await;
+    let rows = vec![
+        conversation.message("user-1", AgentTimelineMessageRoleV1::User, "Fix the build"),
+        conversation.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+        conversation.ask("permission-1", AgentPendingRequestKindV1::Permission),
+    ];
+    conversation.commit(&state, rows).await;
+    let (state, phone) = hosted(state).await;
+
+    let sent = send(&phone, "press-1", "Use the other folder").await;
+    assert_eq!(sent.delivery, Some(AgentChatDelivery::Steered), "{sent:?}");
+    assert_eq!(provider.steered().len(), 1);
+    let read = timeline(&phone).await;
+    let waiting = read.timeline.expect("a timeline").pending;
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    state.phone_hub.shutdown().await;
 }

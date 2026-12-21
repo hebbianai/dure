@@ -27,6 +27,14 @@ import { cn } from "@/lib/utils";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs, useStore } from "@/store";
 
+const eventRows = [
+	["approvalRequired", "approvalRequired"],
+	["agentExited", "sessionExited"],
+	["agentMessage", "agentMessage"],
+	["teamMessages", "teamMessages"],
+	["terminalBell", "terminalBell"],
+] as const;
+
 const SOUNDS = [
 	"Ping",
 	"Glass",
@@ -71,7 +79,12 @@ function SwitchRow({
 				</span>
 				<span className="text-xs text-muted-foreground">{desc}</span>
 			</span>
-			<Switch id={id} checked={checked} onCheckedChange={onCheckedChange} />
+			<Switch
+				data-setting={title}
+				id={id}
+				checked={checked}
+				onCheckedChange={onCheckedChange}
+			/>
 		</label>
 	);
 }
@@ -117,10 +130,9 @@ export function NotificationsPage() {
 			: nativeStatus?.authorization === "denied"
 				? "destructive"
 				: "secondary";
-	const senderDescription =
-		!nativeStatus
-			? t("settings.notifications.status.checking")
-			: nativeStatus.sender === "dure-app"
+	const senderDescription = !nativeStatus
+		? t("settings.notifications.status.checking")
+		: nativeStatus.sender === "dure-app"
 			? t("settings.notifications.status.appIdentity")
 			: nativeStatus.sender === "dure-installed-bridge"
 				? t("settings.notifications.status.devBuildIdentity")
@@ -137,12 +149,11 @@ export function NotificationsPage() {
 		!hasPersistentPresentation &&
 		(nativeStatus.authorization === "authorized" ||
 			nativeStatus.sender === "dure-installed-bridge");
-	const presentationDescription =
-		hasPersistentPresentation
-			? t("settings.notifications.status.persistent")
-			: shouldRecommendPersistent
-				? t("settings.notifications.status.temporary")
-				: null;
+	const presentationDescription = hasPersistentPresentation
+		? t("settings.notifications.status.persistent")
+		: shouldRecommendPersistent
+			? t("settings.notifications.status.temporary")
+			: null;
 	const deliveryReason = lastReceipt?.accepted
 		? null
 		: lastReceipt?.reason === "permission-denied"
@@ -217,10 +228,7 @@ export function NotificationsPage() {
 	};
 	return (
 		<>
-			<PageTitle
-				title={t("settings.notifications.title")}
-				desc={t("settings.notifications.description")}
-			/>
+			<PageTitle title={t("settings.notifications.title")} />
 			<div className="flex w-full flex-col">
 				{/* 시안 2524:70578 — 제목에서 32px, 구분선까지 24px */}
 				<SwitchRow
@@ -232,53 +240,18 @@ export function NotificationsPage() {
 				/>
 
 				<div className="flex w-full flex-col gap-6 border-t border-border py-6">
-					<SwitchRow
-						title={t("settings.notifications.event.taskComplete.title")}
-						desc={t("settings.notifications.event.taskComplete.desc")}
-						checked={np.agentDone}
-						onCheckedChange={(v) => set({ agentDone: v })}
-					/>
-					<SwitchRow
-						title={t("settings.notifications.event.managedAgentDone.title")}
-						desc={t("settings.notifications.event.managedAgentDone.desc")}
-						checked={np.managedAgentDone}
-						onCheckedChange={(v) => set({ managedAgentDone: v })}
-					/>
-					{/* 시안에 없지만 지우지 않는다 — 이 둘은 agentAttentionNotifier가
-					    실제로 읽는 게이트라, 스위치만 빼면 알림은 계속 오는데 끄는
-					    길이 사라진다(둘 다 기본값 true). */}
-					<SwitchRow
-						title={t("settings.notifications.event.approvalRequired.title")}
-						desc={t("settings.notifications.event.approvalRequired.desc")}
-						checked={np.approvalRequired}
-						onCheckedChange={(v) => set({ approvalRequired: v })}
-					/>
-					<SwitchRow
-						title={t("settings.notifications.event.sessionExited.title")}
-						desc={t("settings.notifications.event.sessionExited.desc")}
-						checked={np.agentExited}
-						onCheckedChange={(v) => set({ agentExited: v })}
-					/>
-					<SwitchRow
-						title={t("settings.notifications.event.agentMessage.title")}
-						desc={t("settings.notifications.event.agentMessage.desc")}
-						checked={np.agentMessage}
-						onCheckedChange={(v) => set({ agentMessage: v })}
-					/>
-					{teamShown && (
-						<SwitchRow
-							title={t("settings.notifications.event.teamMessages.title")}
-							desc={t("settings.notifications.event.teamMessages.desc")}
-							checked={np.teamMessages}
-							onCheckedChange={(v) => set({ teamMessages: v })}
-						/>
+					{eventRows.map(
+						([key, event]) =>
+							(key !== "teamMessages" || teamShown) && (
+								<SwitchRow
+									key={key}
+									title={t(`settings.notifications.event.${event}.title`)}
+									desc={t(`settings.notifications.event.${event}.desc`)}
+									checked={np[key]}
+									onCheckedChange={(value) => set({ [key]: value })}
+								/>
+							),
 					)}
-					<SwitchRow
-						title={t("settings.notifications.event.terminalBell.title")}
-						desc={t("settings.notifications.event.terminalBell.desc")}
-						checked={np.terminalBell}
-						onCheckedChange={(v) => set({ terminalBell: v })}
-					/>
 				</div>
 
 				<div className="flex w-full flex-col gap-3 border-t border-border py-6">
@@ -293,6 +266,7 @@ export function NotificationsPage() {
 						</span>
 					</div>
 					<SelectField
+						aria-label={t("settings.notifications.sound.title")}
 						value={normalizedNotificationSoundPreference(np.sound)}
 						onValueChange={(sound) => set({ sound })}
 						className="w-[420px]"
@@ -392,7 +366,9 @@ export function NotificationsPage() {
 									disabled={busy !== null}
 									onClick={() => void requestAuthorization()}
 								>
-									{busy === "permission" ? t("settings.permissions.requesting") : t("settings.permissions.request")}
+									{busy === "permission"
+										? t("settings.permissions.requesting")
+										: t("settings.permissions.request")}
 								</Button>
 							)}
 						<Button
@@ -401,7 +377,9 @@ export function NotificationsPage() {
 							disabled={busy !== null}
 							onClick={() => void sendTest()}
 						>
-							{busy === "test" ? t("settings.notifications.test.testing") : t("settings.notifications.test.send")}
+							{busy === "test"
+								? t("settings.notifications.test.testing")
+								: t("settings.notifications.test.send")}
 						</Button>
 						<Button variant="ghost" size="sm" onClick={loadStatus}>
 							<RefreshCw className="size-3" /> {t("common.refresh")}

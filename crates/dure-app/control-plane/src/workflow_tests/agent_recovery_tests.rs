@@ -132,6 +132,7 @@ impl StructuredProviderRuntime for RecoveryRuntime {
                     target_execution_profile: request.execution_profile,
                     provider_conversation_ref: request.provider_conversation_ref,
                     replaced_at_ms: now_ms().unwrap(),
+                    target_provider_id: None,
                 })
                 .await
                 .unwrap();
@@ -497,6 +498,7 @@ async fn reopened_backend_resumes_after_committed_switch_without_launching_again
             share_conversations: false,
             target_execution_profile: Some(record.target.as_ref().unwrap().execution_profile()),
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -583,6 +585,7 @@ async fn an_agent_on_another_account_is_past_the_limit_that_stopped_it() {
                 share_conversations: false,
                 target_execution_profile: Some(policy.accounts[0].execution_profile()),
                 target_launch_selection: None,
+                target_provider_id: None,
             },
         )
         .await
@@ -643,10 +646,43 @@ async fn a_persons_switch_continues_the_chat_turn_its_limit_stopped() {
             continue;
         }
         assert_eq!(queued.len(), 1, "{queued:?}");
+        // A person sees Dure's notice of the move, naming no account, never
+        // their own message.
+        let moved =
+            dure_app::AgentNoticeV1::account_move(dure_app::AgentTurnFailureReasonV1::UsageLimit);
+        assert_eq!(queued[0].notice.as_ref(), Some(&moved));
         // The continuation loop's step for the Agent starts it.
         crate::agent_conversation::continuation::advance(&state, &agent_id, None)
             .await
             .unwrap();
+        let dure_app::AgentTimelineReadV1::Page { page } = state
+            .store
+            .read_agent_timeline(&dure_app::AgentTimelineReadRequestV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                direction: dure_app::AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 128,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("the conversation reads");
+        };
+        let taken: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|row| row.item.client_message_id == Some(queued[0].client_message_id.clone()))
+            .filter(|row| row.item.body.is_turn_input())
+            .map(|row| &row.item.body)
+            .collect();
+        assert!(
+            matches!(
+                taken.as_slice(),
+                [dure_app::AgentTimelineItemBodyV1::Notice { notice, .. }] if *notice == moved
+            ),
+            "{taken:?}"
+        );
         let inputs = runtime.commands.inputs.lock().unwrap();
         assert_eq!(inputs.len(), 1);
         assert_eq!(inputs[0].runtime.runtime_generation, "recovery-target");
@@ -688,6 +724,7 @@ async fn switch_to_first_account(
             share_conversations: false,
             target_execution_profile: Some(policy.accounts[0].execution_profile()),
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -996,6 +1033,7 @@ async fn pending_recovery_survives_startup_reattachment_of_the_same_source_conve
             target_execution_profile: record.source.execution_profile.clone(),
             provider_conversation_ref: record.source.provider_conversation_ref.clone(),
             replaced_at_ms: now_ms().unwrap(),
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2279,6 +2317,7 @@ async fn a_pick_taken_in_place_keeps_the_wait_and_the_runtime_that_took_it_goes_
                 effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse("high").unwrap()),
                 permission_mode: None,
             }),
+            target_provider_id: None,
         },
     )
     .await

@@ -778,42 +778,61 @@ pub(super) async fn agent_puts(
 /// A message to the agent `id` from the app's backend operation: the
 /// person's own from the composer (`origin` "person"), or another sender's
 /// the app carries, such as `dure send`, which goes the same way unmarked.
-async fn app_message(state: &Arc<ServiceState>, id: &str, origin: Option<&str>) -> Value {
-    let mut capabilities = vec!["agent_conversation.start_turn"];
+/// `deliver` sends it as the backend's choice of turn, which names no runtime.
+async fn app_message(
+    state: &Arc<ServiceState>,
+    id: &str,
+    origin: Option<&str>,
+    deliver: bool,
+) -> Value {
+    let (operation, capability) = match deliver {
+        false => (
+            "agent_conversation.start_turn",
+            "agent_conversation.start_turn",
+        ),
+        true => (DELIVER_INPUT, "agent_conversation.deliver_input.v1"),
+    };
+    let mut capabilities = vec![capability];
     capabilities.extend(origin.map(|_| dure_app::AGENT_PERSON_INPUT_CAPABILITY_V1));
-    let mut request = test_request(
-        state,
-        "agent_conversation.start_turn",
-        &capabilities,
-        json!({
-            "schemaVersion": 1, "interactionSessionId": format!("conversation-{id}"),
-            "runtime": { "runtimeGeneration": format!("runtime-{id}"), "providerEpoch": "epoch-1" },
-            "turnId": "message-turn", "clientMessageId": "message",
-            "input": "Write it to the other folder instead.", "requestedAtMs": now_ms().unwrap(),
-        }),
-    );
+    let mut body = json!({
+        "schemaVersion": 1, "interactionSessionId": format!("conversation-{id}"),
+        "turnId": "message-turn", "clientMessageId": "message",
+        "input": "Write it to the other folder instead.", "requestedAtMs": now_ms().unwrap(),
+    });
+    if !deliver {
+        body["runtime"] =
+            json!({ "runtimeGeneration": format!("runtime-{id}"), "providerEpoch": "epoch-1" });
+    }
+    let mut request = test_request(state, operation, &capabilities, body);
     if let Some(origin) = origin {
         request["inputOrigin"] = json!(origin);
     }
     let response: Value =
         serde_json::from_slice(&exchange_over_test_connection(Arc::clone(state), &request).await)
             .unwrap();
-    assert_eq!(
-        response["result"]["receipt"]["state"], "accepted",
-        "{response}"
-    );
+    let result = &response["result"];
+    let receipt = if deliver {
+        &result["input"]["receipt"]
+    } else {
+        &result["receipt"]
+    };
+    assert_eq!(receipt["state"], "accepted", "{response}");
     response
 }
+
+const DELIVER_INPUT: &str = "agent_conversation.deliver_input";
 
 #[tokio::test]
 async fn the_persons_own_message_from_the_app_lifts_their_pause_and_a_send_does_not() {
     // A pause the person caused: a request they declined, or their Pause.
-    for (cause, origin, lifted) in [
-        ("decline", None, false),
-        ("decline", Some("person"), true),
-        ("pause", None, false),
-        ("pause", Some("person"), true),
-    ] {
+    for (cause, origin, lifted, deliver) in [false, true].into_iter().flat_map(|deliver| {
+        [
+            ("decline", None, false, deliver),
+            ("decline", Some("person"), true, deliver),
+            ("pause", None, false, deliver),
+            ("pause", Some("person"), true, deliver),
+        ]
+    }) {
         let (_root, state, _) = goal_fixture(None, false).await;
         put(&state, "goal-b", 0, "active").await;
         match cause {
@@ -822,11 +841,14 @@ async fn the_persons_own_message_from_the_app_lifts_their_pause_and_a_send_does_
         }
         let kept = agent_puts(&state, "goal-b", 1 + u64::from(cause == "pause"), "active").await;
         assert_eq!(kept["status"], "paused", "{cause}");
-        app_message(&state, "goal-b", origin).await;
+        app_message(&state, "goal-b", origin, deliver).await;
         let revision = kept["revision"].as_u64().unwrap();
         let next = agent_puts(&state, "goal-b", revision, "active").await;
         let expected = if lifted { "active" } else { "paused" };
-        assert_eq!(next["status"], expected, "{cause} {origin:?}: {next}");
+        assert_eq!(
+            next["status"], expected,
+            "{cause} {origin:?} {deliver}: {next}"
+        );
     }
 }
 
@@ -878,7 +900,7 @@ async fn mention(state: &Arc<ServiceState>, id: &str, hearing: Hearing) {
         markdown: "Write it to the other folder instead.".into(),
         from: None,
         hearing,
-        chat_notice: false,
+        chat_notice: None,
     };
     inbox.deliver(state, message).await.unwrap();
     let started = conversations.start_queued_turn(&binding).await.unwrap();
@@ -898,7 +920,7 @@ async fn inbox_message(state: &Arc<ServiceState>, id: &str) {
         "Your scheduled run work-5 finished".into(),
     )
     .unwrap();
-    conversations.deliver_input(&intent).await.unwrap();
+    conversations.deliver_input(&intent, None).await.unwrap();
     let started = conversations.start_queued_turn(&binding).await.unwrap();
     assert!(started.is_some());
 }
@@ -973,6 +995,7 @@ async fn a_request_off_the_persons_route_that_carries_the_mark_is_refused() {
             "agent_conversation.start_turn",
             vec!["agent_conversation.start_turn"],
         ),
+        (DELIVER_INPUT, vec!["agent_conversation.deliver_input.v1"]),
     ] {
         let mut request = test_request(&state, operation, &capabilities, json!({}));
         request["inputOrigin"] = json!("person");

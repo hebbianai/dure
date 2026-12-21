@@ -51,6 +51,12 @@ dure spaces show desk-Jd7tlL   # PANE TYPE TITLE STATE LIVE IDLE SESSION
 dure projects list             # project ids; dure spaces list gives desk ids
 ```
 
+Text shows an ID by its first 8 characters, more only where 8 fit two. Any 6
+or more characters from its start, with or without `agent-`, select an Agent
+of the app's list, its Session or a Run, and a Session with its workspace as a
+row shows them (`dure read 1234abcd --workspace 9876fedc`); one that fits
+several is refused with each of them. `--json` keeps whole IDs.
+
 `FAILURE`, not `LIVE`, is the column that explains a broken session.
 `HOST` is the Dure release a session's Host runs, marked `(older)` when the
 Host started before the installed update: it keeps the bugs fixed since until
@@ -113,7 +119,10 @@ next command needs are the first keys in the output; a value the receipt cannot
 vouch for is `null`. `startupGate` names the first-run gate an unfinished
 Run is stopped at (`login` or `workspace_trust`, below). A Run that stopped
 short says why in `error` (`stage`, `code`, `detail`, and what to do in
-`message`, if known). A `--branch` that
+`message`, if known). At a first-run gate `message` gives the `dure attach` and
+`dure runs open` commands that show a person the agent's waiting terminal
+(unless its pane is open in the app) and says whether the task goes on by
+itself once they answer; the text form prints the same lines. A `--branch` that
 already exists is refused before anything starts
 (`agent_spawn_worktree_branch_exists`); pick a new branch or worktree name. The full
 `receipt`, `presentation` and `registration` follow unchanged. `source.backend`
@@ -198,7 +207,10 @@ Automatic account recovery moves an agent only within its account's organization
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
 instead. An agent on a registered account that is not on the recovery list also
-stays there. `dure runs recovery NAME on|off` changes either later.
+stays there. `dure runs recovery NAME on|off` changes either later. While
+recovery switches accounts, `dure recovery get` marks each account the list
+leaves out `not on the recovery list`, and `dure runs switch-account` says so
+when it moves an agent to one.
 
 ## Switch an existing Agent's account
 
@@ -598,7 +610,7 @@ the installed CLI.
 
 ## Track a sent message
 
-Use `dure send <agent-or-session> --track "message" --json` for a durable inbox message.
+Use `dure send <agent-or-session> --track --json "message"` for a durable inbox message.
 Use `--workspace ID` with an exact Session ID. This requires an observable managed
 Session and its orchestration context. The receipt contains `receiptPath`; keep that
 private local file, which holds the exact read capability but no message text.

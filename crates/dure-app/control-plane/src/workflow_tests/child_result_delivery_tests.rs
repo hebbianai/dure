@@ -576,6 +576,7 @@ pub(super) async fn move_child_to_chat(
             requested_at_ms: at_ms,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1083,6 +1084,127 @@ async fn a_chat_childs_parent_hears_its_turn_once_its_background_work_ends() {
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
+/// hebbianai/dure#2836: a chat child's background task reported back after
+/// its turn ended, and Claude began a turn by itself to work on it. Its
+/// provider reads working before the conversation records that turn, which
+/// holds the turn before; its parent then hears of the turn Claude ran, with
+/// that turn's answer, and of the one before it not at all.
+#[tokio::test]
+async fn a_chat_childs_parent_hears_the_turn_its_provider_began_by_itself() {
+    let (_root, mut state, _launcher, prompt_deliverer) = fixture_with_delivery(
+        vec![LaunchOutcome::Succeed],
+        vec![DeliveryOutcome::Succeed; 1],
+    )
+    .await;
+    let (context, _) = prepare_exact_session_run(&state).await;
+    let (child, _repository) = spawn_linked_child(&state).await;
+    let binding = move_child_to_chat(&state, &child.plan.agent_id).await;
+    let session = binding.interaction_session_id.as_str().to_owned();
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    run_chat_provider(
+        &mut state,
+        &binding,
+        ProviderActivity::Reports(Some(
+            crate::hmux_session_inspection::AgentActivityEvidence {
+                background_work: Some(false),
+                working: true,
+                ..Default::default()
+            },
+        )),
+    );
+    let mut chat = ChatConversation {
+        binding: binding.clone(),
+        sequence: 0,
+    };
+    chat.commit(
+        &state,
+        vec![
+            chat.message("user-1", AgentTimelineMessageRoleV1::User, "Fix #12"),
+            chat.lifecycle("started-1", AgentTimelineLifecycleStateV1::TurnStarted),
+            chat.message(
+                "answer-1",
+                AgentTimelineMessageRoleV1::Assistant,
+                "Tests run in the background.",
+            ),
+            chat.lifecycle("completed-1", AgentTimelineLifecycleStateV1::TurnCompleted),
+        ],
+    )
+    .await;
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert!(prompt_deliverer.requests().is_empty());
+
+    let own = |id: &str, turn: Option<&str>, body| AgentTimelineItemDraftV1 {
+        item_id: AgentTimelineItemIdV1::new(id).unwrap(),
+        turn_id: turn.map(|turn| AgentTurnIdV1::new(turn).unwrap()),
+        client_message_id: Some(AgentClientMessageIdV1::new("provider-turn-1").unwrap()),
+        provider_message_id: None,
+        body,
+        created_at_ms: chat.at_ms(),
+    };
+    let lifecycle = |state| AgentTimelineItemBodyV1::Lifecycle {
+        state,
+        detail: None,
+    };
+    let answer = AgentTimelineItemDraftV1 {
+        client_message_id: None,
+        ..own(
+            "answer-own",
+            None,
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::Assistant,
+                markdown: "The tests passed.".into(),
+            },
+        )
+    };
+    let mutations = vec![
+        AgentTimelineMutationV1::StartTurn {
+            item: own(
+                "started-own",
+                Some("provider-turn-1"),
+                lifecycle(AgentTimelineLifecycleStateV1::TurnStarted),
+            ),
+        },
+        AgentTimelineMutationV1::Append { item: answer },
+        AgentTimelineMutationV1::Append {
+            item: own(
+                "completed-own",
+                None,
+                lifecycle(AgentTimelineLifecycleStateV1::TurnCompleted),
+            ),
+        },
+    ];
+    chat.commit(&state, mutations).await;
+    run_chat_provider(
+        &mut state,
+        &binding,
+        ProviderActivity::background_work(Some(false)),
+    );
+    deliveries.minutes_later(1);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let parent = ChildParent::Session(AgentSpawnParentV1 {
+        session_id: PARENT_SESSION.into(),
+        workspace_id: PARENT_WORKSPACE.into(),
+    });
+    let id = child_result_delivery::interaction_id(
+        &child.operation_id,
+        &parent,
+        &format!("turn_completed:{session}:completed-own"),
+    );
+    let message = parent_message(&state, &context, &id).await;
+    assert_eq!(message["common"]["title"], "fix-12 finished a turn");
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(body.contains("The tests passed."), "{body}");
+    assert!(!body.contains("Tests run in the background."), "{body}");
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(prompt_deliverer.requests().len(), 1);
+}
+
 /// A chat child whose provider session ended outside a stop is not resting:
 /// its parent hears so once per ending, and still hears from it once a
 /// resume started the provider again.
@@ -1330,7 +1452,27 @@ impl AgentProviderCommands for RecordingCommands {
 pub(super) async fn chat_coordinator(
     state: &ServiceState,
 ) -> (ChatConversation, Arc<RecordingCommands>) {
-    let agent = AgentIdV1::new("chat-coordinator").unwrap();
+    chat_agent(
+        state,
+        "chat-coordinator",
+        "Chat coordinator",
+        "coordinator-conversation",
+        "interaction-retained",
+    )
+    .await
+}
+
+/// An Agent `agent` called `name` on the chat runtime, with its
+/// `conversation` in the interaction session `interaction` and a running
+/// provider that records the turns it starts.
+pub(super) async fn chat_agent(
+    state: &ServiceState,
+    agent: &str,
+    name: &str,
+    conversation: &str,
+    interaction: &str,
+) -> (ChatConversation, Arc<RecordingCommands>) {
+    let agent = AgentIdV1::new(agent).unwrap();
     let provider = ProviderIdV1::new("codex").unwrap();
     state
         .store
@@ -1338,17 +1480,20 @@ pub(super) async fn chat_coordinator(
             agent_id: agent.clone(),
             workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
             provider_id: provider.clone(),
-            display_name: "Chat coordinator".into(),
+            display_name: name.into(),
             created_at_ms: 1,
             updated_at_ms: 1,
         })
         .await
         .unwrap();
-    let (_, binding) = initialize_structured_source_with_conversation(
+    let (_, binding) = initialize_structured_source_as(
         state,
         agent,
         provider,
-        Some("coordinator-conversation"),
+        Some(conversation),
+        None,
+        AgentExecutionProfileV1::ProviderDefault,
+        interaction,
     )
     .await;
     let commands = Arc::new(RecordingCommands::default());

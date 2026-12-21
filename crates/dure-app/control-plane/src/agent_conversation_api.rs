@@ -1,3 +1,5 @@
+mod deliver_input;
+
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
@@ -40,6 +42,7 @@ pub const START_TURN_OPERATION: &str = "agent_conversation.start_turn";
 pub const CONTINUE_TURN_OPERATION: &str = "agent_conversation.continue_turn";
 pub const STEER_TURN_OPERATION: &str = "agent_conversation.steer_turn";
 pub const ENQUEUE_TURN_OPERATION: &str = "agent_conversation.enqueue_turn";
+pub const DELIVER_INPUT_OPERATION: &str = "agent_conversation.deliver_input";
 pub const CANCEL_QUEUED_TURN_OPERATION: &str = "agent_conversation.cancel_queued_turn";
 pub const ANSWER_PENDING_OPERATION: &str = "agent_conversation.answer_pending";
 pub const INTERRUPT_TURN_OPERATION: &str = "agent_conversation.interrupt_turn";
@@ -50,6 +53,10 @@ pub const SUBSCRIBE_V8_CAPABILITY: &str = "agent_conversation.subscribe.v8";
 /// another backend as Dure's notice (#1799).
 pub const READ_V9_CAPABILITY: &str = "agent_conversation.read.v9";
 pub const SUBSCRIBE_V9_CAPABILITY: &str = "agent_conversation.subscribe.v9";
+/// Reads and subscriptions that show every notice typed, with its summary,
+/// which is what they show of a kind they don't know (#2790).
+pub const READ_V10_CAPABILITY: &str = "agent_conversation.read.v10";
+pub const SUBSCRIBE_V10_CAPABILITY: &str = "agent_conversation.subscribe.v10";
 
 /// Whether a request for `operation` that requires `required_capabilities`
 /// may carry the person's mark (`inputOrigin`): turn input the conversation
@@ -59,7 +66,10 @@ pub const SUBSCRIBE_V9_CAPABILITY: &str = "agent_conversation.subscribe.v9";
 pub fn takes_input_origin(operation: &str, required_capabilities: &[String]) -> bool {
     matches!(
         operation,
-        START_TURN_OPERATION | STEER_TURN_OPERATION | ENQUEUE_TURN_OPERATION
+        START_TURN_OPERATION
+            | STEER_TURN_OPERATION
+            | ENQUEUE_TURN_OPERATION
+            | DELIVER_INPUT_OPERATION
     ) && required_capabilities
         .iter()
         .any(|capability| capability == dure_app::AGENT_PERSON_INPUT_CAPABILITY_V1)
@@ -75,6 +85,7 @@ pub enum ReadForm {
     V7,
     V8,
     V9,
+    V10,
 }
 
 impl ReadForm {
@@ -84,7 +95,9 @@ impl ReadForm {
                 .iter()
                 .any(|capability| capability == read || capability == subscribe)
         };
-        if names(READ_V9_CAPABILITY, SUBSCRIBE_V9_CAPABILITY) {
+        if names(READ_V10_CAPABILITY, SUBSCRIBE_V10_CAPABILITY) {
+            Self::V10
+        } else if names(READ_V9_CAPABILITY, SUBSCRIBE_V9_CAPABILITY) {
             Self::V9
         } else if names(READ_V8_CAPABILITY, SUBSCRIBE_V8_CAPABILITY) {
             Self::V8
@@ -99,6 +112,7 @@ impl ReadForm {
             Self::V7 => 7,
             Self::V8 => 8,
             Self::V9 => 9,
+            Self::V10 => 10,
         }
     }
 
@@ -119,6 +133,33 @@ pub enum AgentConversationApiErrorV1 {
     /// The provider history the read named could not be read: its
     /// transcript, or the credential profile holding it, is gone or changed.
     HistoryUnavailable,
+    /// The runtime's own login failed (#2662). It answers as its failure
+    /// always did and names the runtime's code beside it for the clients'
+    /// words.
+    OwnLogin {
+        failure: OwnLoginFailureV1,
+        reason_code: String,
+    },
+}
+
+/// How the runtime's own login failed (#2662).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnLoginFailureV1 {
+    /// The session no longer runs on the login its account names.
+    Stale,
+    /// The login can't be used.
+    Unavailable,
+}
+
+impl OwnLoginFailureV1 {
+    /// The error this failure answered as before it named its reason, whose
+    /// code and disposition it keeps.
+    pub fn answers_as(self) -> AgentConversationApiErrorV1 {
+        match self {
+            Self::Stale => AgentConversationApiErrorV1::Conflict,
+            Self::Unavailable => AgentConversationApiErrorV1::RuntimeUnavailable,
+        }
+    }
 }
 
 impl AgentConversationApiErrorV1 {
@@ -132,6 +173,7 @@ impl AgentConversationApiErrorV1 {
             Self::ProviderFailed(_) => "agent_conversation_provider_failed",
             Self::StoreFailed => "agent_conversation_store_failed",
             Self::HistoryUnavailable => "agent_conversation_history_unavailable",
+            Self::OwnLogin { failure, .. } => failure.answers_as().code(),
         }
     }
 }
@@ -367,7 +409,7 @@ pub struct AgentConversationApi<S> {
     service: Arc<AgentConversationService<S>>,
 }
 
-/// Where Dure's own input for an agent stands ([`AgentConversationApi::deliver_input`]).
+/// Where input for an agent stands ([`AgentConversationApi::steer_input`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InputState {
     Undelivered,
@@ -425,7 +467,7 @@ fn refused_steer_requeue(
 pub(crate) fn refused_steer_requeue_id(
     id: &dure_app::AgentClientMessageIdV1,
 ) -> Result<dure_app::AgentClientMessageIdV1, AgentConversationApiErrorV1> {
-    dure_app::AgentClientMessageIdV1::new(format!("{}-queued", id.as_str()))
+    dure_app::AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(id.as_str()))
         .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)
 }
 
@@ -478,6 +520,7 @@ where
             CONTINUE_TURN_OPERATION => Some(self.continue_turn(body).await),
             STEER_TURN_OPERATION => Some(self.steer_turn(body, origin).await),
             ENQUEUE_TURN_OPERATION => Some(self.enqueue_turn(body, origin).await),
+            DELIVER_INPUT_OPERATION => Some(self.deliver_client_input(body, origin).await),
             CANCEL_QUEUED_TURN_OPERATION => Some(self.cancel_queued_turn(body).await),
             ANSWER_PENDING_OPERATION => Some(self.answer_pending(body).await),
             INTERRUPT_TURN_OPERATION => Some(self.interrupt_turn(body).await),
@@ -554,6 +597,29 @@ where
 
     pub(crate) fn notifications(&self) -> broadcast::Receiver<AgentConversationNotificationV1> {
         self.service.subscribe()
+    }
+
+    /// Where a provider's events stand in its conversation, for a backend
+    /// step that writes in the provider's place (#2553).
+    pub(crate) async fn provider_cursor(
+        &self,
+        interaction_session_id: &dure_app::AgentInteractionSessionIdV1,
+        runtime: &dure_app::AgentProviderRuntimeFenceV1,
+    ) -> Result<dure_app::AgentProviderCursorV1, crate::agent_conversation::AgentConversationErrorV1>
+    {
+        self.service
+            .provider_cursor(interaction_session_id, runtime)
+            .await
+    }
+
+    /// Commits a provider event and announces it, as a provider bridge does,
+    /// for a backend step that ends a provider's session in its place
+    /// (#2553).
+    pub(crate) async fn commit_provider_event(
+        &self,
+        event: &dure_app::AgentProviderEventCommitV1,
+    ) -> Result<(), crate::agent_conversation::AgentConversationErrorV1> {
+        self.service.commit_provider_event(event).await.map(|_| ())
     }
 
     /// The service that commits provider events and announces each change,
@@ -683,16 +749,13 @@ where
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 
-    /// Queues input Dure didn't write, such as a message from a remote
-    /// backend: it starts a turn of its own once no turn runs and no
-    /// question or approval waits for an answer, and never reaches a running
-    /// turn, so it can't answer one. Its input ID is the idempotency key:
+    /// Queues input no running turn took. Its input ID is the idempotency key:
     /// input already queued, or taken into a turn, is not queued again.
     /// `origin` marks what the person wrote themselves.
     pub(crate) async fn queue_input(
         &self,
         intent: &AgentStartTurnIntentV1,
-        from: Option<&dure_app::AgentNoticeSenderV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
         origin: Option<AgentInputOriginV1>,
     ) -> Result<(), AgentConversationApiErrorV1>
     where
@@ -704,7 +767,7 @@ where
         if self.intent_state(intent).await? != InputState::Undelivered {
             return Ok(());
         }
-        match self.service.enqueue_turn(intent, origin, from).await {
+        match self.service.enqueue_turn(intent, origin, notice).await {
             Ok(_) => Ok(()),
             // Queued meanwhile under the same ID.
             Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
@@ -732,26 +795,45 @@ where
     /// turn runs or the running one can't take it, into the queue that
     /// starts the next turn. `intent` is the turn it would start. Its input
     /// ID is the idempotency key: input already delivered is not delivered
-    /// again.
+    /// again. Input that is Dure's `notice` is kept as it, in the turn that
+    /// takes it or while it waits.
     pub(crate) async fn deliver_input(
         &self,
         intent: &AgentStartTurnIntentV1,
+        notice: Option<&dure_app::AgentNoticeV1>,
     ) -> Result<(), AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let steered = self.steer_input(intent).await?;
-        self.queue_unsteered(intent, steered).await.map(|_| ())
+        let steered = self.steer_input_from(intent, None, notice).await?;
+        self.queue_unsteered(intent, steered, None, notice)
+            .await
+            .map(|_| ())
     }
 
-    /// Steers Dure's own input into the turn the conversation runs now, if
-    /// any, and returns where the input stands: taken when the provider took
+    /// Steers input into the turn the conversation runs now, if any, and
+    /// returns where the input stands: taken when the provider took
     /// it. What the steer left in the store decides: a steer refused before
     /// it was recorded (the turn just ended, no runtime, a provider that
     /// takes nothing mid-turn) leaves the input undelivered.
     pub(crate) async fn steer_input(
         &self,
         intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+    ) -> Result<InputState, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        self.steer_input_from(intent, origin, None).await
+    }
+
+    /// [`Self::steer_input`], with the turn's row kept as Dure's `notice`
+    /// when the input is one.
+    async fn steer_input_from(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
     ) -> Result<InputState, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -769,21 +851,23 @@ where
             if let Ok(commands) = self.commands(&intent.interaction_session_id).await {
                 let _ = self
                     .service
-                    .steer_turn(commands.as_ref(), &steer, None)
+                    .steer_turn_from(commands.as_ref(), &steer, origin, notice)
                     .await;
             }
         }
         self.intent_state(intent).await
     }
 
-    /// Queues Dure's own input that no running turn took ([`Self::steer_input`]
+    /// Queues input that no running turn took ([`Self::steer_input`]
     /// says where it stands): under its own ID, or, after its provider
     /// refused the steer, which stays in the timeline without reaching the
-    /// agent, under a second one.
+    /// agent, under a second one. Input that is Dure's `notice` waits as it.
     pub(crate) async fn queue_unsteered(
         &self,
         intent: &AgentStartTurnIntentV1,
         steered: InputState,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
     ) -> Result<HeldInput, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -799,8 +883,8 @@ where
             }
             state => return Ok(held(intent, state)),
         };
-        self.service.enqueue_turn(&intent, None, None).await?;
-        Ok(held(&intent, InputState::Queued))
+        self.queue_input(&intent, notice, origin).await?;
+        Ok(held(&intent, self.intent_state(&intent).await?))
     }
 
     /// Tells the conversation's readers that Dure's notice that waits in its
@@ -825,6 +909,25 @@ where
             .await
     }
 
+    /// What the conversation keeps of the input with this ID.
+    async fn kept(
+        &self,
+        interaction_session_id: &AgentInteractionSessionIdV1,
+        client_message_id: &dure_app::AgentClientMessageIdV1,
+    ) -> Result<Option<dure_app::AgentInputReceiptV1>, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        Ok(self
+            .service
+            .inspect_input(&dure_app::AgentInputReadRequestV1 {
+                schema_version: 1,
+                interaction_session_id: interaction_session_id.clone(),
+                client_message_id: client_message_id.clone(),
+            })
+            .await?)
+    }
+
     /// Where the conversation's input with this ID stands.
     pub(crate) async fn input_state(
         &self,
@@ -834,14 +937,7 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let receipt = self
-            .service
-            .inspect_input(&dure_app::AgentInputReadRequestV1 {
-                schema_version: 1,
-                interaction_session_id: interaction_session_id.clone(),
-                client_message_id: client_message_id.clone(),
-            })
-            .await?;
+        let receipt = self.kept(interaction_session_id, client_message_id).await?;
         Ok(match receipt {
             None => InputState::Undelivered,
             Some(dure_app::AgentInputReceiptV1::Turn { receipt })

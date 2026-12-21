@@ -3,11 +3,15 @@ import {
 	type AgentHostBuild,
 	afterRestart,
 	agentUpdateCounts,
+	agentUpdateListOrder,
+	agentUpdateReleases,
 	automaticAgentUpdateStage,
 	buildRelease,
 	olderAgents,
+	oneRelease,
 	refusedForNow,
 	restingState,
+	uncheckedServers,
 	updateOrder,
 } from "@/lib/agents/agentUpdate";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
@@ -16,6 +20,8 @@ import {
 	managedAgentFixture,
 	managedBindingFixture,
 } from "@/test/agentFixtures";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import type { Agent } from "@/types";
 
 const project = { id: "project-1", path: "/repo", kind: "local" as const };
@@ -119,6 +125,7 @@ describe("olderAgents", () => {
 				agentId: "a",
 				sessionId: "session-a",
 				name: "Builder",
+				profileId: "local",
 				fromVersion: "0.2.142",
 				toVersion: "0.2.150",
 			},
@@ -126,6 +133,7 @@ describe("olderAgents", () => {
 				agentId: "b",
 				sessionId: "session-b",
 				name: "Reviewer",
+				profileId: "local",
 				fromVersion: "0.2.136",
 				toVersion: "0.2.150",
 			},
@@ -141,12 +149,238 @@ describe("olderAgents", () => {
 				agentId: "b",
 				sessionId: "session-b",
 				name: "Other",
+				profileId: "local",
 				fromVersion: "0.2.142",
 				toVersion: "0.2.150",
 			},
 		]);
 		expect(olderAgents(agents, [], observed, releases)).toEqual([]);
 		expect(olderAgents(agents, [project], observed, {})).toEqual([]);
+	});
+
+	it("counts a server's agent against the release that server starts Hosts on, as that server listed it", () => {
+		const remoteProject = {
+			id: "project-2",
+			path: "/srv/repo",
+			kind: "ssh" as const,
+			sshHostId: "host-build",
+		};
+		const onServer = agent("s", "Server", {
+			projectId: "project-2",
+			runtimeBinding: {
+				...managedBindingFixture({
+					sessionId: "session-s",
+					workspaceId: "workspace-1",
+				}),
+				source: "ssh",
+				hostId: "host-build",
+				backendProfileId: "build",
+				commandBridgeNonce: "nonce-1",
+			} as unknown as Agent["runtimeBinding"],
+		});
+		const agents = [agent("a", "Builder"), onServer];
+		const server = (build: AgentHostBuild, readAgain = false) => ({
+			...reads({ a: running("0.2.142") }),
+			build: {
+				agents: {
+					s: {
+						agentId: "s",
+						sessionId: "session-s",
+						workspaceId: "workspace-1",
+						build,
+					},
+				},
+				readAgain,
+			},
+		});
+		const both = { local: "0.2.153", build: "0.2.150" };
+
+		expect(
+			olderAgents(
+				agents,
+				[project, remoteProject],
+				server(running("0.2.148")),
+				both,
+			),
+		).toEqual([
+			{
+				agentId: "a",
+				sessionId: "session-a",
+				name: "Builder",
+				profileId: "local",
+				fromVersion: "0.2.142",
+				toVersion: "0.2.153",
+			},
+			{
+				agentId: "s",
+				sessionId: "session-s",
+				name: "Server",
+				profileId: "build",
+				hostId: "host-build",
+				fromVersion: "0.2.148",
+				toVersion: "0.2.150",
+			},
+		]);
+		// Its server runs its release already, though this computer's is newer.
+		expect(
+			olderAgents(
+				[onServer],
+				[remoteProject],
+				server(running("0.2.150")),
+				both,
+			),
+		).toEqual([]);
+		// What this computer's backend listed of the same session says nothing
+		// of it.
+		expect(
+			olderAgents(
+				[onServer],
+				[remoteProject],
+				{
+					local: {
+						agents: {
+							s: {
+								agentId: "s",
+								sessionId: "session-s",
+								workspaceId: "workspace-1",
+								build: running("0.2.140"),
+							},
+						},
+						readAgain: false,
+					},
+				},
+				both,
+			),
+		).toEqual([]);
+
+		// A server is checked once its last read listed every agent asked.
+		expect(
+			uncheckedServers(
+				agents,
+				[project, remoteProject],
+				server(running("0.2.148")),
+				both,
+			),
+		).toEqual([]);
+		expect(
+			uncheckedServers(
+				agents,
+				[project, remoteProject],
+				server({ kind: "unprobed" }, true),
+				both,
+			),
+		).toEqual(["host-build"]);
+		// No read yet, or no release a restart reaches there.
+		expect(
+			uncheckedServers(
+				agents,
+				[project, remoteProject],
+				reads({ a: running("0.2.142") }),
+				both,
+			),
+		).toEqual(["host-build"]);
+		expect(
+			uncheckedServers(
+				agents,
+				[project, remoteProject],
+				server(running("0.2.148")),
+				{ local: "0.2.153" },
+			),
+		).toEqual(["host-build"]);
+		// This computer isn't a server: its agents aren't named here.
+		expect(
+			uncheckedServers([agent("a", "Builder")], [project], {}, {}),
+		).toEqual([]);
+	});
+});
+
+describe("agentUpdateReleases", () => {
+	it("takes this computer's release while it is current, and a server's while it reports one and declares what Update agents asks of it", () => {
+		const status = (
+			profileId: string,
+			kind: "current" | "behind",
+			version: string,
+		): BackendStatus => ({ profileId, remote: null, kind, version });
+		const profiles = [
+			testDureBackendProfile("local", "local"),
+			testDureBackendProfile("current", "ssh"),
+			testDureBackendProfile("behind", "ssh"),
+			testDureBackendProfile("old", "ssh", {
+				missingCapabilities: ["agent_runtime.hibernate.wake_after_stop.v1"],
+			}),
+			testDureBackendProfile("unsorted", "ssh", {
+				missingCapabilities: ["sessions.list.bounded_catalog_v1"],
+			}),
+			testDureBackendProfile("foreign", "ssh", { protocolSupported: false }),
+			testDureBackendProfile("away", "ssh"),
+		];
+		const servers: BackendStatus[] = [
+			status("current", "current", "0.2.153"),
+			status("behind", "behind", "0.2.150"),
+			status("old", "current", "0.2.153"),
+			status("unsorted", "current", "0.2.153"),
+			status("foreign", "current", "0.2.153"),
+			{ profileId: "away", remote: null, kind: "unreachable" },
+			status("unlisted", "current", "0.2.153"),
+		];
+
+		expect(
+			agentUpdateReleases(
+				status("local", "current", "0.2.153"),
+				servers,
+				profiles,
+			),
+		).toEqual({ local: "0.2.153", current: "0.2.153", behind: "0.2.150" });
+		// This computer's backend, older than the app, restarts nothing on the
+		// installed release yet.
+		expect(
+			agentUpdateReleases(status("local", "behind", "0.2.150"), [], profiles),
+		).toEqual({});
+	});
+});
+
+describe("agentUpdateListOrder", () => {
+	it("puts this computer's agents first, then each server's by the server's name, two servers of one name apart, and the agents by name within each", () => {
+		const names: Record<string, string> = {
+			"host-b": "alpha",
+			"host-a": "beta",
+			"host-c": "beta",
+		};
+		const rows = [
+			{ name: "Zed", hostId: "host-a" },
+			{ name: "Ann", hostId: "host-c" },
+			{ name: "Yan" },
+			{ name: "Bob", hostId: "host-b" },
+			{ name: "Amy", hostId: "host-a" },
+			{ name: "Kim" },
+		];
+
+		expect(
+			agentUpdateListOrder(rows, (hostId) => names[hostId] ?? hostId).map(
+				(row) => row.name,
+			),
+		).toEqual(["Kim", "Yan", "Bob", "Amy", "Zed", "Ann"]);
+		// The rows given keep their order.
+		expect(rows.map((row) => row.name)).toEqual([
+			"Zed",
+			"Ann",
+			"Yan",
+			"Bob",
+			"Amy",
+			"Kim",
+		]);
+	});
+});
+
+describe("oneRelease", () => {
+	it("names the release only when every row goes to it", () => {
+		expect(
+			oneRelease([{ toVersion: "0.2.150" }, { toVersion: "0.2.150" }]),
+		).toBe("0.2.150");
+		expect(
+			oneRelease([{ toVersion: "0.2.150" }, { toVersion: "0.2.153" }]),
+		).toBe(null);
+		expect(oneRelease([])).toBe(null);
 	});
 });
 
@@ -228,6 +462,22 @@ describe("refusedForNow", () => {
 		).toMatchObject({ reason: "agent_working" });
 		expect(refusedForNow("agent_attention_required", scheduled)).toMatchObject({
 			reason: "agent_attention_required",
+		});
+	});
+
+	it("says scheduled tasks beside other work hold a restart that waits for them, so the agent isn't asked", () => {
+		const beside = {
+			items: [],
+			counts: {},
+			scheduled: [{ id: "57137911" }],
+			scheduledOnly: false,
+		};
+
+		expect(refusedForNow("agent_background_work", beside, true)).toMatchObject({
+			reason: "scheduled_tasks",
+		});
+		expect(refusedForNow("agent_background_work", beside)).toMatchObject({
+			reason: "agent_background_work",
 		});
 	});
 

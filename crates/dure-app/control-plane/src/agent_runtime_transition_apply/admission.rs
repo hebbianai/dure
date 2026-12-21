@@ -209,6 +209,7 @@ pub(super) async fn load_or_admit_with_activation(
         pending_scheduled_prompts,
         in_place,
         stopped_turn,
+        target_provider,
     ) = loop {
         let source_projection = match observed.into_explicit_successor_source() {
             Ok(source) => source,
@@ -260,7 +261,21 @@ pub(super) async fn load_or_admit_with_activation(
         ) {
             return Err("agent_runtime_transition_request_invalid".into());
         }
-        let target_launch_selection = body.target_launch_selection.clone();
+        // A move to another provider (#2857).
+        let target_provider = body.provider_move_from(&source.provider_id).cloned();
+        let target_launch_selection = match &target_provider {
+            Some(target_provider) => Some(
+                provider_move::admit(
+                    state,
+                    body,
+                    activation == TargetActivation::Immediate,
+                    &source,
+                    target_provider,
+                )
+                .await?,
+            ),
+            None => body.target_launch_selection.clone(),
+        };
         let effective_launch =
             target_launch_selection
                 .clone()
@@ -273,7 +288,8 @@ pub(super) async fn load_or_admit_with_activation(
             .permission_mode
             .clone()
             .unwrap_or_else(|| source.permission_mode.clone());
-        let launch_selection_changed = effective_launch.model != source.model
+        let launch_selection_changed = target_provider.is_some()
+            || effective_launch.model != source.model
             || effective_launch.effort != source.effort
             || effective_permission != source.permission_mode;
         if !source_already_stopped
@@ -347,23 +363,29 @@ pub(super) async fn load_or_admit_with_activation(
                 let (authority, provider_conversation_ref) =
                     converge_native_provider_conversation(state, &source, authority, &inspection)
                         .await?;
-                stopped_turn = inspection.settled_turn_failure();
                 if provider_conversation_ref.as_option().is_none()
                     && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Discard
                 {
                     return Err("agent_runtime_provider_conversation_unavailable".into());
                 }
-                // A restart that wakes after its stop waits out a provider limit:
-                // once a turn settles there, the Host stops reporting what the
-                // provider scheduled to run later, so a wakeup can't be seen, the
-                // new session's notice can't be answered, and it would be lost.
-                if activation.wakes_after_stop() && inspection.is_at_provider_limit() {
-                    return Err(source_busy(AgentBusyReason::ProviderLimit, None));
-                }
+                // At its account's limit a switch goes at once, whatever else
+                // the session holds: never refused as busy, never waiting for a
+                // turn, and its turn continues on the new account even beside
+                // work it left or unsent input, which its stop ends. A wakeup
+                // it had set may be lost; the new session is told
+                // (`successor_prompt`). The founder's rule (#2662).
+                let at_limit = super::native::limit_change_goes_over(
+                    &body.source_stop_policy,
+                    activation == TargetActivation::Immediate,
+                    &inspection,
+                );
+                let goes_at_limit = at_limit.is_some();
+                stopped_turn = inspection.settled_turn_failure().or(at_limit);
                 // A turn that settled on a provider error (a usage limit, or one
                 // its reporter did not name) is a stop boundary too: nothing runs
                 // and the conversation resumes.
                 if body.source_stop_policy.requires_idle()
+                    && !goes_at_limit
                     && !inspection.is_exited_exact()
                     && !inspection.is_stop_boundary()
                 {
@@ -394,7 +416,10 @@ pub(super) async fn load_or_admit_with_activation(
                 // them doesn't take the source: at a turn that settled on an
                 // error, which it would also clear before anyone saw it, and
                 // where the records still name some.
-                if activation.scheduled_work_holds() && !inspection.is_exited_exact() {
+                if activation.scheduled_work_holds()
+                    && !goes_at_limit
+                    && !inspection.is_exited_exact()
+                {
                     if inspection.is_settled_on_error() {
                         return Err(source_busy(AgentBusyReason::AttentionRequired, None));
                     }
@@ -454,6 +479,7 @@ pub(super) async fn load_or_admit_with_activation(
                         // with its next turn keeps running through it, busy
                         // or not.
                         in_place = activation == TargetActivation::Immediate
+                            && target_provider.is_none()
                             && body.source_stop_policy == AgentRuntimeSourceStopPolicyV1::Preserve
                             && source.changes_only_turn_settings_to(
                                 body.target_interaction_profile,
@@ -497,6 +523,7 @@ pub(super) async fn load_or_admit_with_activation(
             pending_scheduled_prompts,
             in_place,
             stopped_turn,
+            target_provider,
         );
     };
     // Hibernation can only wake the conversation it retained. A source that
@@ -516,21 +543,27 @@ pub(super) async fn load_or_admit_with_activation(
     source_authority
         .validate_for_transition(&source, &provider_conversation_ref)
         .map_err(store_error)?;
+    // Another provider starts a conversation of its own.
+    let (target_provider_id, target_conversation) = match &target_provider {
+        Some(provider) => (provider, AgentProviderConversationPlanV1::fresh()),
+        None => (&source.provider_id, provider_conversation_ref.clone()),
+    };
     preflight_transition_target(
         state,
         &source,
+        target_provider_id,
         &target_execution_profile,
         &effective_launch,
         kind,
         source_already_stopped,
-        &provider_conversation_ref,
+        &target_conversation,
     )
     .await?;
     account_conversations::admit(
         state,
         &source,
         &target_execution_profile,
-        &provider_conversation_ref,
+        &target_conversation,
         source_already_stopped,
         body.share_conversations,
     )
@@ -546,7 +579,7 @@ pub(super) async fn load_or_admit_with_activation(
         Some(Box::new(
             state
                 .credential_profiles
-                .prepare_for_launch_with_detail(&source.provider_id, &target_execution_profile)
+                .prepare_for_launch_with_detail(target_provider_id, &target_execution_profile)
                 .await
                 .map_err(crate::BackendDispatchError::from)?,
         ))
@@ -569,6 +602,7 @@ pub(super) async fn load_or_admit_with_activation(
         pending_scheduled_prompts,
         continues_turn_stopped_by: None,
         requested_at_ms,
+        target_provider_id: target_provider,
     }
     .continuing_turn_stopped_by(stopped_turn);
     if in_place {
@@ -663,16 +697,6 @@ fn match_admitted_target(
     body: &AgentRuntimeTransitionApplyBodyV1,
 ) -> Result<(), String> {
     let intent = &transition.intent;
-    let launch_matches = body.target_launch_selection.as_ref().is_none_or(|launch| {
-        let target = intent.effective_launch_selection();
-        launch.model == target.model
-            && launch.effort == target.effort
-            && launch
-                .permission_mode
-                .as_ref()
-                .unwrap_or(&intent.source.permission_mode)
-                == &intent.effective_permission_mode()
-    });
     if intent.workspace_move.is_some()
         || body
             .expected_source_revision
@@ -683,16 +707,51 @@ fn match_admitted_target(
             .target_execution_profile
             .as_ref()
             .is_some_and(|profile| profile != &intent.target_execution_profile)
-        || !launch_matches
+        || !asks_admitted_launch(body, intent)
+        || !names_target_provider(body, intent)
     {
         return Err("agent_runtime_transition_conflict".into());
     }
     Ok(())
 }
 
+/// Whether the launch `body` asks for is the one `intent` was admitted
+/// with: what it names matches, and a mode it leaves out is the source's, or
+/// for a move to another provider (#2857) the one the move picked for it.
+fn asks_admitted_launch(
+    body: &AgentRuntimeTransitionApplyBodyV1,
+    intent: &AgentRuntimeTransitionIntentV1,
+) -> bool {
+    body.target_launch_selection.as_ref().is_none_or(|launch| {
+        let target = intent.effective_launch_selection();
+        launch.model == target.model
+            && launch.effort == target.effort
+            && match &launch.permission_mode {
+                Some(mode) => mode == &intent.effective_permission_mode(),
+                None => {
+                    intent.moves_provider()
+                        || intent.source.permission_mode == intent.effective_permission_mode()
+                }
+            }
+    })
+}
+
+/// A retry names the provider its admitted change moves to, or none when it
+/// moves none.
+fn names_target_provider(
+    body: &AgentRuntimeTransitionApplyBodyV1,
+    intent: &AgentRuntimeTransitionIntentV1,
+) -> bool {
+    body.provider_move_from(&intent.source.provider_id) == intent.target_provider_id.as_ref()
+}
+
+/// `provider_conversation_ref` is the conversation the target resumes, and
+/// `target_provider` the provider that runs it.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn preflight_transition_target(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
+    target_provider: &ProviderIdV1,
     target_execution_profile: &AgentExecutionProfileV1,
     effective_launch: &AgentRuntimeLaunchSelectionV1,
     kind: TransitionKind,
@@ -705,7 +764,7 @@ pub(super) async fn preflight_transition_target(
         .unwrap_or(&source.permission_mode);
     let _resolved_credential = state
         .credential_profiles
-        .resolve(&source.provider_id, target_execution_profile)
+        .resolve(target_provider, target_execution_profile)
         .await
         .map_err(|error| crate::BackendDispatchError::from(error.code().to_string()))?;
     match runtime_workspace(state, source).await.map_err(String::from) {
@@ -725,12 +784,12 @@ pub(super) async fn preflight_transition_target(
         TransitionKind::StructuredTarget => {
             state
                 .structured_runtimes
-                .new_session_availability(&source.provider_id)
+                .new_session_availability(target_provider)
                 .map_err(crate::structured_provider_runtime_error)?;
             let plan = state
                 .agent_providers
                 .structured_session_plan(dure_app::AgentProviderStructuredSessionRequestV1 {
-                    provider_id: &source.provider_id,
+                    provider_id: target_provider,
                     execution_profile: target_execution_profile,
                     permission_mode: effective_permission,
                     model: effective_launch.model.as_ref(),
@@ -791,7 +850,14 @@ pub(super) async fn validate_replay(
         || (transition.predecessor_operation_id.is_none()
             && transition.intent.source_stop_policy != body.source_stop_policy)
         || !execution_matches
-        || transition.intent.target_launch_selection != body.target_launch_selection
+        || !names_target_provider(body, &transition.intent)
+        // A move stores the launch it picked (#2857), which its request asks
+        // for only in part.
+        || if transition.intent.moves_provider() {
+            !asks_admitted_launch(body, &transition.intent)
+        } else {
+            transition.intent.target_launch_selection != body.target_launch_selection
+        }
     {
         return Err("agent_runtime_transition_idempotency_conflict".into());
     }
@@ -879,8 +945,8 @@ async fn validate_replay_source_fences(
 
 /// Why a Chat conversation's last turn stopped, as its timeline keeps it
 /// until a later turn: also while its runtime is stopped. A store that cannot
-/// say gives nothing, so the switch goes on untold and its person is shown
-/// the command that continues the turn.
+/// say gives nothing, so the switch goes on untold: its receipt names no
+/// continued turn, and the failed turn keeps its actions.
 async fn chat_stopped_turn(
     state: &ServiceState,
     binding: &dure_app::AgentInteractionBindingV1,

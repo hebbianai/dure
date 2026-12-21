@@ -1,0 +1,405 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
+import { TeamComposer } from "@/components/team/TeamComposer";
+import { TeamMessageRow } from "@/components/team/TeamMessageRow";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { revealLabel } from "@/lib/files/revealLabel";
+import { t } from "@/lib/i18n";
+import {
+	conversationKey,
+	type TeamChannelsActions,
+	type TeamChannelsSnapshot,
+	type TeamMessage,
+	type TeamPrincipal,
+} from "@/lib/team/teamModel";
+
+const clipboard = vi.hoisted(() => ({ writeText: vi.fn(async (_text: string) => {}) }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => clipboard);
+const toast = vi.hoisted(() => ({ showToast: vi.fn(), showErrorToast: vi.fn() }));
+vi.mock("@/lib/toast", () => toast);
+const files = vi.hoisted(() => ({ save: vi.fn(), saveFileAs: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ save: files.save }));
+vi.mock("@/lib/ipc/system", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/system")>()),
+	saveFileAs: files.saveFileAs,
+}));
+vi.mock("@/lib/workspace/desktop/desktopPlatform", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
+	isMacPlatform: () => true,
+}));
+
+afterEach(() => {
+	cleanup();
+	vi.clearAllMocks();
+	host.answers = false;
+	useComposerDrafts.setState(useComposerDrafts.getInitialState(), true);
+});
+
+const MINA: TeamPrincipal = { kind: "person", id: "mina", name: "Mina", handle: "mina" };
+const THEO: TeamPrincipal = { kind: "agent", id: "theo", name: "Theo", handle: "theo", owner: "mina", mentionableBy: "owner" };
+const C = conversationKey("o", "c");
+/** A conversation of two: no threads, and nobody to name. */
+const GRANTED = ["message.post", "reaction.add"];
+
+/** Whether the host keeps which message a message answers. */
+const host = { answers: false };
+
+function snapshot(messages: readonly TeamMessage[] = []): TeamChannelsSnapshot {
+	return {
+		viewer: "mina",
+		organizations: [{ id: "o", name: "Mina", personal: true, granted: [], ...(host.answers ? { answers: true as const } : {}) }],
+		organizationMembers: new Map([["o", ["mina", "theo"]]]),
+		directory: new Map([
+			["mina", MINA],
+			["theo", THEO],
+		]),
+		conversations: new Map([
+			[
+				"o",
+				[
+					{
+						key: C,
+						conversation: { id: "c", kind: "dm", visibility: "private", lastSeq: 2 },
+						lastReadSeq: 2,
+						unread: 0,
+						mentions: 0,
+						granted: GRANTED,
+					},
+				],
+			],
+		]),
+		members: new Map([[C, ["mina", "theo"]]]),
+		messages: new Map([[C, messages]]),
+		milestones: new Map(),
+	};
+}
+
+const message = (extra: Partial<TeamMessage> = {}): TeamMessage => ({
+	id: "c:1",
+	conversation: "c",
+	seq: 1,
+	author: "theo",
+	body: "The **release** can go out tomorrow.",
+	mentions: [],
+	clientId: "x",
+	createdAtMs: 0,
+	replies: 0,
+	...extra,
+});
+
+function show(value: TeamMessage, extra: Partial<TeamChannelsActions> = {}) {
+	const actions = { edit: vi.fn(async () => ({ taken: true })), ...extra } as unknown as TeamChannelsActions;
+	render(
+		<TeamChannelsProvider source={{ snapshot: snapshot(), actions }}>
+			<TeamMessageRow
+				conversation={C}
+				message={value}
+				grouped={false}
+				granted={GRANTED}
+				inThread={false}
+				onOpenThread={vi.fn()}
+			/>
+		</TeamChannelsProvider>,
+	);
+	return screen.getByRole("article");
+}
+
+const menuItem = (name: string) => screen.queryByRole("menuitem", { name });
+
+describe("copying a message", () => {
+	it("copies its words as they were written, from its button, and says so there", async () => {
+		show(message());
+		const copy = screen.getByRole("button", { name: t("common.copy") });
+		await act(async () => {
+			fireEvent.click(copy);
+		});
+		expect(clipboard.writeText).toHaveBeenCalledWith("The **release** can go out tomorrow.");
+		expect(copy.querySelector(".lucide-check")).not.toBeNull();
+		expect(toast.showToast).not.toHaveBeenCalled();
+	});
+
+	it("says that the clipboard refused it", async () => {
+		clipboard.writeText.mockRejectedValueOnce(new Error("denied"));
+		show(message());
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("common.copy") }));
+		});
+		expect(toast.showErrorToast).toHaveBeenCalledWith(t("common.copyToClipboardFailed"));
+	});
+
+	it("offers none for files alone or a deleted message", () => {
+		show(message({ body: "" }));
+		expect(screen.queryByRole("button", { name: t("common.copy") })).toBeNull();
+		cleanup();
+		show(message({ body: "", deletedAtMs: 1 }));
+		expect(screen.queryByRole("button", { name: t("common.copy") })).toBeNull();
+	});
+});
+
+describe("a file a message carries", () => {
+	const report = { id: "f1", name: "report.zip", mediaType: "application/zip", bytes: 2048, sha256: "s" };
+	const readAttachment = vi.fn(async () => ({ mime: "application/zip", dataB64: "UEsDBA==" }));
+
+	it("saves its bytes where the save dialog points, under its own name", async () => {
+		files.save.mockResolvedValueOnce("/Users/mina/Desktop/report.zip");
+		show(message({ attachments: [report] }), { readAttachment });
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
+		});
+		expect(readAttachment).toHaveBeenCalledWith(C, report, 1);
+		expect(files.save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "report.zip" }));
+		expect(files.saveFileAs).toHaveBeenCalledWith("/Users/mina/Desktop/report.zip", "UEsDBA==");
+	});
+
+	it("opens its own menu on a right-click on its chip, and the message's beside it", () => {
+		const row = show(message({ attachments: [report] }), { readAttachment });
+		const chip = row.querySelector('[data-slot="message-file"]') as HTMLElement;
+		fireEvent.contextMenu(chip);
+		expect(menuItem(t("common.save"))).not.toBeNull();
+		expect(menuItem(t("common.share"))).not.toBeNull();
+		// Not a file here, so not in Finder.
+		expect(menuItem(revealLabel())).toBeNull();
+		expect(menuItem(t("common.copy"))).toBeNull();
+		fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+		cleanup();
+		fireEvent.contextMenu(show(message({ attachments: [report] }), { readAttachment }));
+		expect(menuItem(t("common.copy"))).not.toBeNull();
+		expect(menuItem(t("common.save"))).toBeNull();
+	});
+});
+
+describe("a right-click on a message", () => {
+	it("offers what its buttons do, in words", async () => {
+		const row = show(message({ author: "mina" }));
+		fireEvent.contextMenu(row);
+		expect(menuItem(t("team.message.edit"))).not.toBeNull();
+		expect(menuItem(t("team.message.delete"))).not.toBeNull();
+		// No thread between two.
+		expect(menuItem(t("team.message.reply"))).toBeNull();
+		fireEvent.click(menuItem(t("common.copy")) as HTMLElement);
+		// Once the menu is closed.
+		await waitFor(() => expect(toast.showToast).toHaveBeenCalledWith(t("common.copiedToClipboard")));
+		expect(clipboard.writeText).toHaveBeenCalledWith("The **release** can go out tomorrow.");
+	});
+
+	it("offers an agent's message to copy, and nothing that is the author's", () => {
+		fireEvent.contextMenu(show(message()));
+		expect(menuItem(t("common.copy"))).not.toBeNull();
+		expect(menuItem(t("team.message.edit"))).toBeNull();
+		expect(menuItem(t("team.message.delete"))).toBeNull();
+	});
+
+	it("leaves the field the focus when Edit is chosen", async () => {
+		const row = show(message({ author: "mina" }));
+		fireEvent.contextMenu(row);
+		fireEvent.click(menuItem(t("team.message.edit")) as HTMLElement);
+		const field = await screen.findByRole("textbox", { name: t("team.message.editLabel") });
+		expect(document.activeElement).toBe(field);
+		// Its own right-click is the field's while it is edited.
+		fireEvent.contextMenu(row);
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("is the system's on words the person selected", () => {
+		const row = show(message());
+		const selection = {
+			isCollapsed: false,
+			rangeCount: 1,
+			getRangeAt: () => ({ getClientRects: () => [{ left: 0, top: 0, right: 100, bottom: 20 }] }),
+			toString: () => "release",
+			removeAllRanges: vi.fn(),
+		};
+		const read = vi.spyOn(document, "getSelection").mockReturnValue(selection as unknown as Selection);
+		fireEvent.pointerDown(row, { button: 2, clientX: 10, clientY: 10 });
+		const kept = fireEvent.contextMenu(row);
+		expect(screen.queryByRole("menu")).toBeNull();
+		// Not prevented: the system's menu opens.
+		expect(kept).toBe(true);
+		// Beside them, the message's own menu.
+		fireEvent.pointerDown(row, { button: 2, clientX: 300, clientY: 10 });
+		fireEvent.contextMenu(row);
+		expect(screen.queryByRole("menu")).not.toBeNull();
+		expect(selection.removeAllRanges).not.toHaveBeenCalled();
+		read.mockRestore();
+	});
+
+	it("takes away the word the press selected for the system's menu", () => {
+		const row = show(message());
+		const selection = {
+			isCollapsed: true,
+			rangeCount: 0,
+			toString: () => "",
+			removeAllRanges: vi.fn(),
+		};
+		const read = vi.spyOn(document, "getSelection").mockReturnValue(selection as unknown as Selection);
+		fireEvent.pointerDown(row, { button: 2, clientX: 10, clientY: 10 });
+		Object.assign(selection, { isCollapsed: false, toString: () => "release" });
+		fireEvent.contextMenu(row);
+		expect(selection.removeAllRanges).toHaveBeenCalled();
+		expect(screen.queryByRole("menu")).not.toBeNull();
+		read.mockRestore();
+	});
+
+	it("is the system's on a message that offers nothing", () => {
+		const row = show(message({ body: "", deletedAtMs: 1 }));
+		expect(fireEvent.contextMenu(row)).toBe(true);
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
+});
+
+/** The conversation's messages above its box, as Work shows them. */
+function converse(messages: readonly TeamMessage[]) {
+	const post = vi.fn(async () => ({ taken: true as const }));
+	const actions = { post, show: vi.fn(), closeRefused: vi.fn() } as unknown as TeamChannelsActions;
+	render(
+		<TeamChannelsProvider source={{ snapshot: snapshot(messages), actions }}>
+			{messages.map((each) => (
+				<TeamMessageRow
+					key={each.seq}
+					conversation={C}
+					message={each}
+					grouped={false}
+					granted={GRANTED}
+					inThread={false}
+					onOpenThread={vi.fn()}
+				/>
+			))}
+			<TeamComposer conversation={C} granted={GRANTED} placeholder="Message Theo" />
+		</TeamChannelsProvider>,
+	);
+	return { post, field: screen.getByRole("textbox", { name: "Message Theo" }) as HTMLTextAreaElement };
+}
+
+const TALK = [
+	message({ body: "The login work is split in three." }),
+	message({ id: "c:2", seq: 2, clientId: "y", body: "The release can go out **tomorrow** or wait until Monday." }),
+];
+const quoteInBox = () => document.querySelector('[data-slot="team-reply-to"] [data-slot="team-quote"]')?.textContent;
+
+describe("replying to one message", () => {
+	it("is offered only where the host keeps which message is answered", () => {
+		converse(TALK);
+		expect(screen.queryByRole("button", { name: t("team.message.answer") })).toBeNull();
+		fireEvent.contextMenu(screen.getAllByRole("article")[0]);
+		expect(menuItem(t("team.message.answer"))).toBeNull();
+	});
+
+	it("quotes the message in the box, where the person goes on, and sends which one it was", async () => {
+		host.answers = true;
+		const { post, field } = converse(TALK);
+		fireEvent.click(screen.getAllByRole("button", { name: t("team.message.answer") })[0]);
+		// The same line as above a sent reply, behind the mark that says what it is for.
+		expect(quoteInBox()).toBe(t("team.message.quote", { name: "Theo", words: "The login work is split in three." }));
+		expect(screen.getByRole("img", { name: t("team.message.answer") })).toBeTruthy();
+		expect(document.activeElement).toBe(field);
+		// A press on it goes to the message; the reply stays as it is, and the
+		// focus in the box, where the person is writing.
+		const inBox = document.querySelector('[data-slot="team-reply-to"] [data-slot="team-quote"]') as HTMLElement;
+		inBox.focus();
+		fireEvent.click(inBox);
+		expect(useChannelsView.getState().messageJump).toMatchObject({ conversation: C, seq: 1, focusStays: true });
+		expect(document.activeElement).toBe(field);
+		useChannelsView.setState({ messageJump: null });
+		expect(quoteInBox()).toBe(t("team.message.quote", { name: "Theo", words: "The login work is split in three." }));
+		// Another one picked takes its place.
+		fireEvent.contextMenu(screen.getAllByRole("article")[1]);
+		fireEvent.click(menuItem(t("team.message.answer")) as HTMLElement);
+		await waitFor(() =>
+			expect(quoteInBox()).toBe(
+				t("team.message.quote", { name: "Theo", words: "The release can go out tomorrow or wait until Monday." }),
+			),
+		);
+		fireEvent.change(field, { target: { value: "Tomorrow at nine." } });
+		await act(async () => {
+			fireEvent.keyDown(field, { key: "Enter" });
+		});
+		expect(post).toHaveBeenCalledWith(C, { body: "Tomorrow at nine.", mentions: [], files: [], answers: 2 }, undefined);
+		// Sent: the next message replies to none.
+		expect(quoteInBox()).toBeUndefined();
+	});
+
+	it("lets the quote go by its button or Esc, and keeps the words", () => {
+		host.answers = true;
+		const { field } = converse(TALK);
+		fireEvent.click(screen.getAllByRole("button", { name: t("team.message.answer") })[0]);
+		fireEvent.change(field, { target: { value: "Who checks it?" } });
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.replyDrop") }));
+		expect(quoteInBox()).toBeUndefined();
+		expect(field.value).toBe("Who checks it?");
+		expect(document.activeElement).toBe(field);
+		fireEvent.click(screen.getAllByRole("button", { name: t("team.message.answer") })[0]);
+		fireEvent.keyDown(field, { key: "Escape" });
+		expect(quoteInBox()).toBeUndefined();
+		expect(field.value).toBe("Who checks it?");
+	});
+
+	it("picks the newest message with Up in an empty box, and leaves Up alone in words", () => {
+		host.answers = true;
+		const { field } = converse(TALK);
+		fireEvent.change(field, { target: { value: "two\nlines" } });
+		fireEvent.keyDown(field, { key: "ArrowUp" });
+		expect(quoteInBox()).toBeUndefined();
+		fireEvent.change(field, { target: { value: "" } });
+		fireEvent.keyDown(field, { key: "ArrowUp" });
+		expect(quoteInBox()).toBe(
+			t("team.message.quote", { name: "Theo", words: "The release can go out tomorrow or wait until Monday." }),
+		);
+	});
+
+	it("sends no reply to a message that was deleted meanwhile", async () => {
+		host.answers = true;
+		useComposerDrafts.getState().change(`${C}:`, () => ({ answers: { seq: 1 } }));
+		const { post, field } = converse([message({ body: "", deletedAtMs: 5 })]);
+		expect(quoteInBox()).toBeUndefined();
+		fireEvent.change(field, { target: { value: "Still there?" } });
+		await act(async () => {
+			fireEvent.keyDown(field, { key: "Enter" });
+		});
+		expect(post).toHaveBeenCalledWith(C, { body: "Still there?", mentions: [], files: [], answers: undefined }, undefined);
+	});
+});
+
+describe("a message that replies to one", () => {
+	const quote = () => document.querySelector('[data-slot="team-quote"]')?.textContent;
+	const reply = (extra: Partial<TeamMessage> = {}) =>
+		message({ id: "c:3", seq: 3, clientId: "z", author: "mina", body: "Who checks the help page?", answers: { seq: 1 }, ...extra });
+
+	it("shows whose it was and its first words above its own", () => {
+		converse([TALK[0], reply()]);
+		expect(quote()).toBe(t("team.message.quote", { name: "Theo", words: "The login work is split in three." }));
+	});
+
+	it("says that the answered message was deleted", () => {
+		converse([message({ body: "", deletedAtMs: 5 }), reply()]);
+		expect(quote()).toBe(t("team.message.deleted"));
+	});
+
+	it("shows no quote on what was chosen on a question's card, which shows it", () => {
+		converse([TALK[0], reply({ body: "", answers: { seq: 1, value: { kind: "fields", values: [{ id: "when", value: "Monday" }] } } })]);
+		expect(quote()).toBeUndefined();
+	});
+
+	it("says only that it is an earlier one when it was not read here", () => {
+		converse([reply()]);
+		expect(quote()).toBe(t("team.message.quoteEarlier"));
+	});
+
+	it("goes to the message its quote names on a press, also to one that is deleted or was not read here", () => {
+		const asked = () => useChannelsView.getState().messageJump;
+		for (const before of [[TALK[0]], [message({ body: "", deletedAtMs: 5 })], []]) {
+			useChannelsView.setState({ messageJump: null });
+			converse([...before, reply()]);
+			const line = document.querySelector('[data-slot="team-quote"]') as HTMLElement;
+			// A button named by what it says.
+			expect(screen.getByRole("button", { name: quote() ?? "" })).toBe(line);
+			fireEvent.click(line);
+			expect(asked()).toMatchObject({ conversation: C, seq: 1, focusStays: false });
+			cleanup();
+		}
+		useChannelsView.setState({ messageJump: null });
+	});
+});

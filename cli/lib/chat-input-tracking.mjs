@@ -1,8 +1,7 @@
 import fs from "node:fs";
-import { randomUUID } from "node:crypto";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import {
-  INSPECT_INPUT, READ, READ_CAPABILITY, chatInputIds, conversationRequest, providerFailure, sendChatInput,
+  INSPECT_INPUT, READ, READ_CAPABILITY, conversationRequest, providerFailure, sendChatInput,
 } from "./chat-input.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
@@ -36,12 +35,10 @@ const TURN_ENDS = new Set(["turn_completed", "turn_failed", "turn_canceled"]);
  */
 export async function sendTrackedChatInput({
   agentId, text, backend, requestBackend = performBackendProfileRequest, environment = process.env, now = Date.now,
-  expectedInteractionSessionId,
+  expectedInteractionSessionId, pause, checking, inputOrigin,
 }) {
-  const idempotencyKey = randomUUID();
-  const ids = chatInputIds(idempotencyKey);
   let receiptPath;
-  const beforeWrite = ({ interactionSessionId, cursor, activeTurn }) => {
+  const beforeWrite = ({ interactionSessionId, messageIds, cursor, activeTurn }) => {
     if (!record(cursor) || typeof cursor.epoch !== "string" || !Number.isSafeInteger(cursor.sequence)) {
       throw new SendFailure("chat_conversation_unavailable",
         `The conversation of ${agentId} did not say where it ends, so the message could not be tracked. Nothing was sent.`);
@@ -50,16 +47,15 @@ export async function sendTrackedChatInput({
     // that turn's own prompt.
     const runningTurn = isDureDomainIdV1(activeTurn?.turnId) && isDureDomainIdV1(activeTurn.clientMessageId)
       ? { turnId: activeTurn.turnId, clientMessageId: activeTurn.clientMessageId } : null;
-    receiptPath = writeMessageTracking({ environment, name: ids.direct.clientMessageId, value: {
+    receiptPath = writeMessageTracking({ environment, name: messageIds.direct, value: {
       apiVersion: CHAT_INPUT_TRACKING, backendId: backend.profile.id, agentId, interactionSessionId,
-      messageIds: { direct: ids.direct.clientMessageId, queued: ids.queued.clientMessageId }, cursor, runningTurn,
-      sentAtMs: now() } });
+      messageIds, cursor, runningTurn, sentAtMs: now() } });
   };
   const uncertainNext = () =>
     `Read what became of it with dure wait --message ${JSON.stringify(receiptPath)} --timeout 0 --json, and do not resend.`;
   try {
-    const input = await sendChatInput({ agentId, text, idempotencyKey, backend, requestBackend, now, beforeWrite,
-      uncertainNext, expectedInteractionSessionId });
+    const input = await sendChatInput({ agentId, text, backend, requestBackend, now, beforeWrite,
+      uncertainNext, expectedInteractionSessionId, pause, checking, inputOrigin });
     return { ...input, receipt: { ...input.receipt, receiptPath } };
   } catch (error) {
     // Input whose outcome is unknown keeps its file, which says where to read it.

@@ -87,7 +87,7 @@ use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
-use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
+use crate::structured_provider_runtime::{BACKGROUND_WORK_READ, ProviderWork};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 mod host_reads;
@@ -895,7 +895,7 @@ async fn send_message(
                 markdown,
                 from: None,
                 hearing: Hearing::NextStep,
-                chat_notice: false,
+                chat_notice: None,
             },
         )
         .await
@@ -1059,7 +1059,8 @@ struct ChatReading {
 /// A chat child's conversation tail and the outcome it reports, or `None`
 /// once the conversation moved to another runtime. With `hold_turns`, a
 /// finished turn is no outcome while its provider reports work it started
-/// still running; a provider that hasn't answered in time fails the reading,
+/// still running, or a turn the conversation records a moment later
+/// (#2836); a provider that hasn't answered in time fails the reading,
 /// since it may still say so. One that can't say leaves the turn as the
 /// conversation gives it.
 async fn read_chat(
@@ -1091,12 +1092,12 @@ async fn read_chat(
     let (mut held, mut unsaid) = (false, false);
     if hold_turns && finished_turn {
         let runtimes = &state.structured_runtimes;
-        let background_work = runtimes
-            .source_background_work(binding, Instant::now() + BACKGROUND_WORK_READ)
+        let work = runtimes
+            .source_work(binding, Instant::now() + BACKGROUND_WORK_READ)
             .await
             .map_err(|_| BackendDispatchError::from("child_result_background_work_unanswered"))?;
-        held = background_work == Some(true);
-        unsaid = background_work.is_none()
+        held = matches!(work, Some(ProviderWork::Turn | ProviderWork::Background));
+        unsaid = work.is_none()
             && runtimes
                 .resolve(&binding.provider_id)
                 .is_some_and(|runtime| runtime.reports_background_work());

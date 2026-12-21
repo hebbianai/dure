@@ -174,7 +174,8 @@ function facts(view: View) {
 					)
 				: [],
 		backendsInNavigation:
-			document.getElementById("settings-nav-backends") !== null,
+			document.getElementById("settings-nav-servers") !== null &&
+			document.querySelector("[data-backend-section]") !== null,
 		rows: backendRows().map((row) => ({
 			profileId: row.dataset.backendRow,
 			status: row.querySelector('[role="status"]')?.textContent,

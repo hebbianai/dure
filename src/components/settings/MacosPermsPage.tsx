@@ -20,7 +20,7 @@ import { Accessibility, Bluetooth, Camera, ExternalLink, HardDrive, Mic, Monitor
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { PageTitle } from "@/components/settings/PageTitle";
+import { SectionTitle } from "@/components/settings/SettingsSection";
 import {
   type MacosPermissions,
   macosPermissions,
@@ -76,7 +76,7 @@ export function MacosPermsPage() {
 
   return (
     <>
-      <PageTitle
+      <SectionTitle
         title={t("settings.macosPerms.title")}
         desc={t("settings.macosPerms.description")}
       />

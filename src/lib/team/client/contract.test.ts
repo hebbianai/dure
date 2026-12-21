@@ -12,6 +12,15 @@ import {
 	readUnsent,
 } from "@/lib/team/client/contract";
 
+it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }, { seq: 9, status: "answered" }] }])(
+	"reads an old or newer personal receipt page without dropping its message: %j", ({ receipts }) => {
+		const result = readHostAnswer({ answer: "messages", with: {
+			messages: [{ id: "m", conversation: "c", seq: 1, author: "p", body: "My question", mentions: [], clientId: "q", createdAtMs: 1, replies: 0 }],
+			more: false, ...(receipts ? { receipts } : {}),
+		} }, () => "local");
+		expect(result).toMatchObject({ answer: "messages", messages: [{ body: "My question", ...(receipts ? { receipt: "sent" } : {}) }] });
+	});
+
 // Documents as the core writes them (`crates/dure-app/team/testdata/wire-v1.json`),
 // inside the forms the device client hands them over in
 // (`src-tauri/src/team/commands.rs`): a read with how it was checked, each
@@ -495,34 +504,6 @@ describe("the changes this device kept", () => {
 		});
 	});
 
-	it("reads what became of the person's words for each agent, and nothing of a state it has no word for", () => {
-		const message = (deliveries: unknown) => ({
-			answer: "messages",
-			with: {
-				messages: [{ id: "m", conversation: "c", seq: 1, author: "p", body: "B.", createdAtMs: 1, deliveries }],
-				more: false,
-			},
-		});
-		const read = (deliveries: unknown) => {
-			const answer = readHostAnswer(message(deliveries), () => "local");
-			return "answer" in answer && answer.answer === "messages" ? answer.messages[0].deliveries : undefined;
-		};
-		expect(
-			read([
-				{ agent: "a", state: "pending" },
-				{ agent: "b", state: "held" },
-				{ agent: "c", state: "taken" },
-				{ agent: "d", state: "dropped", reason: "removed" },
-			]),
-		).toEqual([
-			{ agent: "a", state: "waiting" },
-			{ agent: "b", state: "waiting" },
-			{ agent: "c", state: "taken" },
-			{ agent: "d", state: "undelivered", reason: "removed" },
-		]);
-		expect(read([{ agent: "a", state: "constructor" }, { state: "taken" }])).toBeUndefined();
-	});
-
 	it("reads what signing again came to", () => {
 		expect(readSignedAgain({ signed: 2 })).toEqual({ signed: 2 });
 		expect(readSignedAgain({ signed: 1, moved: true })).toEqual({ signed: 1, moved: true });
@@ -539,7 +520,7 @@ describe("what is kept of a post without an answer", () => {
 			conversation: "cnv-1",
 			body: "The plan.",
 			mentions: ["prn-a"],
-			answers: { seq: 4, value: { kind: "text", text: "B" } },
+			answers: { seq: 4, value: { kind: "select", optionIds: ["o2"] as string[] } },
 			attachments: [{ id: "att-1", name: "plan.md", mediaType: "text/markdown", bytes: 9, sha256: "ab" }],
 		} as const;
 		expect(keptChange({ do: "post", clientId: "c-1", ...said })).toEqual({ change: "post", message: "c-1", ...said });

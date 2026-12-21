@@ -24,6 +24,7 @@ import {
 	isValidFeedbackDevice,
 } from "./contracts/feedback-envelope.mjs";
 import { parseOpts } from "./cli-options.mjs";
+import { classifyMessageArgs } from "./message-arguments.mjs";
 import { cliPackageVersion } from "./runtime-diagnostics.mjs";
 import { readUtf8Stdin } from "./text-input.mjs";
 
@@ -33,111 +34,13 @@ import { readUtf8Stdin } from "./text-input.mjs";
  *  person picks by hand on this path. */
 export const FEEDBACK_CLI_KINDS = Object.freeze(["bug", "idea", "other"]);
 
-/** A token that reads as a flag rather than a word — one or two leading
- *  dashes followed by a letter. Narrow on purpose: a bare "-" and "-5" (as
- *  in "dropped to -5 fps") do not match, and must pass through as ordinary
- *  text, never as something this command second-guesses. */
-const FEEDBACK_FLAG_SHAPE = /^--?[A-Za-z]/;
+export const FEEDBACK_OPTIONS = {
+	"--kind": 1, "--contact": 1, "--json": 0, "--yes": 0, "-y": 0, "--help": 0, "-h": 0,
+};
 
-/** The complete, closed set of options `dure feedback` accepts. Nothing
- *  else is ever an option, regardless of where it appears — see
- *  `classifyFeedbackArgs`'s doc comment for why this had to become a
- *  closed set rather than a positional rule. */
-const FEEDBACK_OWN_FLAGS = new Set(["--kind", "--contact", "--json", "--yes", "--help", "-h"]);
-
-/** The two of `FEEDBACK_OWN_FLAGS` that consume the next argv token as
- *  their value. That next token is never re-examined — it is skipped
- *  whole, whatever it looks like (`--contact -x` takes `-x` as the
- *  contact verbatim, matching `parseOpts` exactly). */
-const FEEDBACK_VALUE_TAKING_FLAGS = new Set(["--kind", "--contact"]);
-
-/**
- * History of this function, because the same class of bug reached it three
- * times:
- *
- * Round 1 allow-listed nothing — it rejected any `--`-prefixed token not in
- * a fixed list of feedback's own flags, checked anywhere in the sentence.
- * Round 2 replaced that with a purely positional rule ("options before the
- * text") because the allow-list let feedback's *own* flags — `--contact`,
- * `--kind` — through unconditionally, and `parseOpts` does not care where a
- * recognized flag sits: "the --contact flag doesnt work" had `--contact`
- * consume "flag" as its value mid-sentence, no error, silently truncating
- * the body. But round 2's positional rule then trusted *any* flag-shaped
- * token before the first positional word as an option — including one
- * `parseOpts` itself recognizes as *value-taking* for some other command
- * (`--branch`, `--app`, `--title`, `-p`, `-a`, …). `["--branch", "is",
- * "broken"]` classified as `ok`, while the real `parseOpts` silently
- * consumed "is" as `--branch`'s value, sending just "broken".
- *
- * Both rounds were reconciling two independently-maintained grammars — this
- * hand-written scan, and the shared `parseOpts` — by hand, one failing case
- * at a time. That is structural, not a series of unrelated bugs, so this
- * version closes it two ways instead of adding a third case:
- *
- * 1. The only options `dure feedback` accepts are `FEEDBACK_OWN_FLAGS` —
- *    a closed set, not "anything flag-shaped". Before the first literal
- *    `--`, any flag-shaped token that is *not* in that set is an error
- *    wherever it appears, first word included — there is no more "before
- *    the first positional word is automatically safe". An own flag found
- *    *after* the first positional word remains an error too, exactly as
- *    round 2 established (`--contact` mid-sentence is still rejected).
- * 2. A backstop, for whatever divergence neither round anticipated: the
- *    tokens this scan believes are the feedback text must exactly equal
- *    `parseOpts(rawArgs).rest` — the real answer, from the real shared
- *    parser. Any disagreement fails loudly (`{outcome: "error"}`, no
- *    specific token to blame) instead of silently sending a shortened
- *    report. This makes a *future* divergence between the two grammars a
- *    visible error the day it's introduced, not a fourth silent-corruption
- *    incident to be found by reproducing a support report.
- *
- * A literal `--` always ends option scanning from that point on, whether
- * or not a positional word has already appeared — the rest of the argv is
- * unconditionally text, exactly as `parseOpts` itself already treats it
- * (including a second literal `--`, which becomes ordinary text too).
- *
- * This must run against the RAW pre-parse argv tokens for the scan itself:
- * by the time `parseOpts` has produced `opts.rest`, the evidence (the
- * swallowed flag and its value) is already gone. The agreement check calls
- * `parseOpts` separately, on the same raw tokens, specifically to compare
- * against what the scan concluded.
- *
- * Returns `{outcome: "help"}` (`--help`/`-h` found while still in the
- * options region), `{outcome: "error", token}` (a disallowed or misplaced
- * flag-shaped token — `token` is the offending one), `{outcome: "error"}`
- * with no `token` (the agreement backstop tripped), or `{outcome: "ok"}`.
- */
+/** Check the raw argv before the shared parser can consume report text. */
 export function classifyFeedbackArgs(rawArgs, { parseOptsImpl = parseOpts } = {}) {
-	const separatorIndex = rawArgs.indexOf("--");
-	const scanned = separatorIndex === -1 ? rawArgs : rawArgs.slice(0, separatorIndex);
-	const afterSeparator = separatorIndex === -1 ? [] : rawArgs.slice(separatorIndex + 1);
-	let sawPositionalWord = false;
-	const text = [];
-	for (let i = 0; i < scanned.length; i++) {
-		const token = scanned[i];
-		if (FEEDBACK_FLAG_SHAPE.test(token)) {
-			if (!FEEDBACK_OWN_FLAGS.has(token) || sawPositionalWord) {
-				return { outcome: "error", token };
-			}
-			if (token === "--help" || token === "-h") {
-				return { outcome: "help" };
-			}
-			if (FEEDBACK_VALUE_TAKING_FLAGS.has(token)) {
-				i++; // Skip the value whole — never re-examined, never text.
-			}
-			continue;
-		}
-		sawPositionalWord = true;
-		text.push(token);
-	}
-	const scannedText = [...text, ...afterSeparator];
-	const parsedRest = parseOptsImpl(rawArgs).rest;
-	const agrees =
-		scannedText.length === parsedRest.length &&
-		scannedText.every((value, index) => value === parsedRest[index]);
-	if (!agrees) {
-		return { outcome: "error" };
-	}
-	return { outcome: "ok" };
+	return classifyMessageArgs(rawArgs, { options: FEEDBACK_OPTIONS, closed: true, help: true, parseOptsImpl });
 }
 
 /** The one place the `--json` decision is made for every failure exit —
@@ -185,10 +88,10 @@ Text:
   stdin and stdout are TTYs, shows a preview and asks for confirmation unless --yes.
   The body is limited to ${FEEDBACK_BODY_LIMIT} characters and --contact to ${FEEDBACK_CONTACT_LIMIT}, counted in Unicode
   scalar values. An empty or whitespace-only body is refused.
-  The option set above is closed. A flag-shaped word inside the text (for example
-  "the --contact flag is ignored") must follow a literal -- or arrive via stdin;
-  anywhere else it is refused instead of being swallowed as an option. A bare -
-  and a negative number such as -5 are ordinary text.
+  Put options before the message or before --. A separate own option after the
+  message is refused, even after --. Quote it inside the message to send it as
+  text: "the --contact flag is ignored". Other dash-prefixed arguments must follow
+  a literal -- or arrive via stdin; a bare - and -5 are ordinary text.
 
 Exit codes:
   0  accepted; the reference id is the only line on stdout.

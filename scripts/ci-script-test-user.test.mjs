@@ -45,6 +45,23 @@ afterEach(() => {
 });
 
 describe("isolated script test user", () => {
+  test.each(["root", "queue-test-", "queue-test-0", "queue-test-2-root", "queue-test-2/root"])("refuses invalid sudo target %s before running anything", (user) => {
+    const result = runHelper(["prepare"], { GITHUB_ACTIONS: "true", DURE_CI_TEST_USER: user });
+    expect(result.status).toBe(1);
+    expect(result.sudoCalls).toEqual([]);
+  });
+
+  test.each([2, 5, 8, 12])("uses paired unprivileged account %s on a queue runner", (number) => {
+    const user = `queue-test-${number}`;
+    const result = runHelper(["run", "true"], { GITHUB_ACTIONS: "true", DURE_CI_TEST_USER: user });
+    expect(result.status).toBe(0);
+    expect(result.sudoCalls).toEqual([
+      `--user=${user}`, "--set-home", "env", `PATH=${result.PATH}`, "CI=true",
+      `DURE_CI_TEST_USER=${user}`, "sh", `/home/${user}/source/scripts/ci-script-test-user.sh`,
+      "run-as-user", "true",
+    ]);
+  });
+
   test.each([["prepare"], ["run", "true"], ["run-fresh", "true"], ["settle"]])(
     "refuses %s outside GitHub Actions without calling sudo",
     (action, ...command) => {
@@ -98,6 +115,7 @@ describe("isolated script test user", () => {
       "env",
       `PATH=${result.PATH}`,
       "CI=true",
+      "DURE_CI_TEST_USER=dure-source-checks",
       "sh",
       "/home/dure-source-checks/source/scripts/ci-script-test-user.sh",
       `${action}-as-user`,
@@ -112,7 +130,7 @@ describe("isolated script test user", () => {
 
   // The helper's own lines, with stand-ins for the system commands and with a
   // folder of this test as the user's repository copy.
-  function runAsUser(args, { ps = "exit 1", sudo = "exit 0" } = {}) {
+  function runAsUser(args, { ps = "exit 1", sudo = "exit 0", environment = {} } = {}) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ci-script-test-user-"));
     temporaryDirectories.push(directory);
     const home = path.join(directory, "home");
@@ -130,7 +148,7 @@ describe("isolated script test user", () => {
     command("sleep", "exit 0");
     const result = spawnSync("sh", [path.join(directory, "helper.sh"), ...args], {
       encoding: "utf8",
-      env: { PATH: `${directory}${path.delimiter}${process.env.PATH}`, HOME: home, GITHUB_ACTIONS: "true" },
+      env: { PATH: `${directory}${path.delimiter}${process.env.PATH}`, HOME: home, GITHUB_ACTIONS: "true", ...environment },
     });
     const calls = path.join(directory, "sudo-calls");
     return { ...result, home, directory, repository, sudoCalls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [] };
@@ -152,6 +170,15 @@ describe("isolated script test user", () => {
     expect(entries).toBe("0");
   });
 
+  // sudo hands on the runner's XDG_CONFIG_HOME, which this user can't read.
+  test.each(["run-as-user", "run-fresh-as-user"])("%s leaves out the runner's configuration folder", (action) => {
+    const result = runAsUser([action, "sh", "-c", 'echo "${XDG_CONFIG_HOME-unset}"'], {
+      environment: { XDG_CONFIG_HOME: "/home/runner/.config" },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("unset\n");
+  });
+
   test("ends nothing when nothing is left", () => {
     expect(runAsUser(["settle"])).toMatchObject({ status: 0, stdout: "", sudoCalls: [] });
   });
@@ -162,7 +189,7 @@ describe("isolated script test user", () => {
       sudo: 'touch "$(dirname "$0")/ended"',
     });
     expect(gone).toMatchObject({ status: 0, stdout: "Ended what the test left running:\n  42 node leaked.mjs\n" });
-    expect(gone.sudoCalls).toEqual(["pkill -KILL -u dure-source-checks"]);
+    expect(gone.sudoCalls).toEqual(["--user=dure-source-checks pkill -KILL -u dure-source-checks"]);
     const stays = runAsUser(["settle"], { ps: 'echo "  42 node leaked.mjs"' });
     expect(stays).toMatchObject({ status: 1, stderr: "ci script test user: could not end it\n" });
     expect(stays.sudoCalls).toHaveLength(10);

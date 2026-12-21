@@ -3,6 +3,8 @@
 // shapes are the view's own (`src/lib/team/teamModel.ts`), so the backend's
 // team contract can stand in for this file without touching the view.
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
+import { atlasAsks } from "@/qa/teamChannelsAsks";
+import { fixtureTextAttachment } from "@/qa/teamChannelsTexts";
 import { withRestore } from "@/qa/teamRestoreFixture";
 import type { TeamChannelsApp, Written, WrittenListed } from "@/qa/teamChannelsWritten";
 import { personalChannelFixture, personalFixture } from "@/qa/teamPersonalFixture";
@@ -301,35 +303,8 @@ function designTimeline(conversation: string): {
 				{ agent: "a-juno", reason: "delivery.expired" },
 			],
 		}),
-		message(c, 11, "a-atlas", at(10, 31), "Which nonce strategy should the CSP use for the one inline style left in the splash screen?", {
-			question: {
-				response: {
-					kind: "select",
-					options: [
-						{ id: "nonce", label: "A nonce per load" },
-						{ id: "hash", label: "A hash of the style" },
-						{ id: "move", label: "Move it to a stylesheet" },
-					],
-					minSelections: 1,
-					maxSelections: 1,
-				},
-				answerers: [VIEWER],
-			},
-		}),
-		message(c, 12, "a-juno", at(10, 40), "Which locales should the empty-state copy go to first?", {
-			question: {
-				response: {
-					kind: "select",
-					options: [
-						{ id: "all", label: "All seven" },
-						{ id: "en", label: "English, then the rest" },
-					],
-					minSelections: 1,
-					maxSelections: 1,
-				},
-				answerers: ["p-ana"],
-			},
-		}),
+		message(c, 11, "a-atlas", at(10, 31), "Which nonce strategy should the CSP use for the one inline style left in the splash screen?", {}),
+		message(c, 12, "a-juno", at(10, 40), "Which locales should the empty-state copy go to first?", {}),
 		message(c, 13, "a-sable", at(10, 52), "@probe please run the layout smoke on the new tokens.", {
 			mentions: ["a-probe"],
 			notDelivered: [{ agent: "a-probe", reason: "conversation.agent_run" }],
@@ -366,6 +341,16 @@ function fewFixture(): Written {
 	const dmAtlas = [
 		message("d-atlas", 1, VIEWER, at(8, 50), "Keep an eye on #design today, Ray may ask you for the CSP check."),
 		message("d-atlas", 2, "a-atlas", at(8, 51), "Will do."),
+		...atlasAsks(at, VIEWER),
+		// Text files an agent sends: a Markdown note, code, and a log over the
+		// 64 KB a card reads (#3114).
+		message("d-atlas", 3 + atlasAsks(at, VIEWER).length, "a-atlas", at(10, 30), "The copy rules I checked against, the renderer, and last night's build log.", {
+			attachments: [
+				fixtureTextAttachment("rules-md", "message-rules.md"),
+				fixtureTextAttachment("render-ts", "renderMessage.ts"),
+				fixtureTextAttachment("build-log", "build.log"),
+			],
+		}),
 	];
 	const notes = [
 		message("c-notes", 1, VIEWER, at(18, 0, 2), "Ideas for the onboarding flow:\n\n1. Start with one agent\n2. Show the Work view early\n3. Ask before the first push"),
@@ -398,7 +383,7 @@ function fewFixture(): Written {
 					listed("c-design", { name: "design", lastSeq: 14, unread: 4, mentions: 1 }),
 					listed("c-release", { name: "release", privateChannel: true }),
 					listed("d-ray", { dm: [VIEWER, "p-ray"], lastSeq: 1, unread: 1, mentions: 1 }),
-					listed("d-atlas", { dm: [VIEWER, "a-atlas"], lastSeq: 2 }),
+					listed("d-atlas", { dm: [VIEWER, "a-atlas"], lastSeq: 3 + atlasAsks(at, VIEWER).length }),
 				],
 			}),
 			members: keyed(members),
@@ -799,8 +784,9 @@ export function teamHostSeed(fixture: TeamChannelsFixture): FakeOrganization[] {
 		conversations: (snapshot.conversations.get(organization.id) ?? []).map((listed) => ({
 			conversation: listed.conversation,
 			members: [...(snapshot.members.get(listed.key) ?? [snapshot.viewer])],
+			// The fake host doesn't settle questions: they stay this view's.
 			messages: (snapshot.messages.get(listed.key) ?? []).map(
-				({ question: _question, attachments: _files, ...message }) => message,
+				({ attachments: _files, ask: _ask, ...message }) => message,
 			),
 			lastReadSeq: listed.lastReadSeq,
 			granted: listed.granted,

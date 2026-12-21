@@ -36,14 +36,18 @@ vi.mock("@/lib/sessions/managed/managedAgentRehost", () => ({
 	inspectManagedAgentCredentialSwitch: mocks.inspectNative,
 }));
 
-vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
-	...(await original<object>()),
-	createDureAgentRuntimeClient: () => ({
-		inspect: mocks.inspect,
-		inspectExact: mocks.inspect,
-		transition: mocks.transition,
-	}),
-}));
+vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => {
+	const { inspectChangeOver } = await import("@/test/dureAgentRuntimeFixtures");
+	return {
+		...(await original<object>()),
+		createDureAgentRuntimeClient: () => ({
+			inspect: mocks.inspect,
+			inspectExact: mocks.inspect,
+			inspectChange: inspectChangeOver(mocks.inspect),
+			transition: mocks.transition,
+		}),
+	};
+});
 vi.mock("@/lib/sessions/managed/managedAgentRehostConvergence", () => ({
 	convergeManagedAgentRehost: mocks.converge,
 }));

@@ -86,6 +86,8 @@ export const ORCHESTRATION_PAYLOAD_NAMES = Object.freeze([
   "process-interrupt.mjs",
   "contracts/conversation-sharing-refusal.mjs",
   "contracts/account-preparation-check.mjs",
+  "short-id.mjs",
+  "backend-admission.mjs",
 ]);
 
 // A remote delivery also carries the installer its runner imports.
@@ -126,6 +128,9 @@ try {
     provider: request.provider,
     approval: request.approval,
     transportRef: request.transportRef,
+    // The server's own Dure CLI may have installed its integration, as
+    // another build: a status there reads it by content (#3093).
+    byContent: true,
   });
   process.stdout.write(JSON.stringify({
     schemaVersion: 1,

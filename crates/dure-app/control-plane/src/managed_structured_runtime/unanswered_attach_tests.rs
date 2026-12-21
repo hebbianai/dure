@@ -4,7 +4,7 @@
 //! provider is gone: it may be in the middle of a turn, and that connection
 //! has already taken the words of it that the driver kept.
 
-use super::left_login_tests::{FailedLogin, Fixture, fixture};
+use super::left_login_tests::{FailedLogin, Fixture, HANDSHAKE, fixture};
 use super::*;
 
 /// Longer than a request usually waits for its answer.
@@ -87,6 +87,11 @@ async fn a_running_provider_that_resumes_late_is_attached_and_runs_on() {
 }
 
 #[tokio::test]
+async fn a_running_provider_that_takes_the_connection_late_is_attached_and_runs_on() {
+    assert_a_late_answer_is_taken(HANDSHAKE).await;
+}
+
+#[tokio::test]
 async fn a_running_provider_that_lists_its_turns_late_is_attached_and_runs_on() {
     assert_a_late_answer_is_taken("thread/turns/list").await;
 }
@@ -106,13 +111,12 @@ async fn a_provider_that_leaves_its_models_unanswered_stays_connected() {
     assert!(!fixture.stopped(), "{}", fixture.hmux_calls());
 }
 
-/// A provider that never answers doesn't keep its Chat from going on: it is
-/// stopped and its runtime replaced.
-#[tokio::test]
-async fn a_running_provider_that_never_answers_is_replaced() {
+/// A provider that never answers `method` doesn't keep its Chat from going on:
+/// it is stopped and its runtime replaced.
+async fn assert_no_answer_replaces(method: &'static str) {
     let fixture = busy_chat().await;
 
-    let _ = attach_held(&fixture, "thread/resume", Duration::from_secs(91), false).await;
+    let _ = attach_held(&fixture, method, Duration::from_secs(91), false).await;
 
     assert!(fixture.stopped(), "{}", fixture.hmux_calls());
     let replaced = fixture
@@ -123,4 +127,14 @@ async fn a_running_provider_that_never_answers_is_replaced() {
         .unwrap()
         .unwrap();
     assert!(!replaced.same_runtime_authority(&fixture.binding));
+}
+
+#[tokio::test]
+async fn a_running_provider_that_never_answers_is_replaced() {
+    assert_no_answer_replaces("thread/resume").await;
+}
+
+#[tokio::test]
+async fn a_running_provider_that_never_takes_the_connection_is_replaced() {
+    assert_no_answer_replaces(HANDSHAKE).await;
 }

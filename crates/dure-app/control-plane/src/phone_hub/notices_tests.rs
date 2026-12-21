@@ -147,6 +147,46 @@ fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
     ));
 }
 
+/// A kept notice's alert held back by this computer names the limit that
+/// holds it longer, and how long (#3151): its pace for a minute, its day
+/// until UTC midnight.
+#[test]
+fn this_computers_limit_is_named_with_how_long_it_holds() {
+    let home = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    let mut admission = admission(home.path(), noon());
+    for _ in 0..HUB_PACE.burst {
+        assert_eq!(admission.admit_computer(start, noon()), Ok(()));
+    }
+    let paced = admission.admit_computer(start, noon());
+    assert_eq!(paced, Err(ComputerLimit::Pace(HUB_PACE.refill)));
+    assert_eq!(
+        paced.unwrap_err().json(),
+        json!({ "limit": "pace", "most": 6, "againInMs": 60_000 })
+    );
+
+    put_day_file(
+        home.path(),
+        br#"{"version":1,"date":"2026-12-14","count":100}"#,
+    );
+    let mut full = self::admission(home.path(), noon());
+    let day = full.admit_computer(start, noon());
+    assert_eq!(
+        day,
+        Err(ComputerLimit::Day(Duration::from_secs(12 * 60 * 60)))
+    );
+    assert_eq!(
+        day.unwrap_err().json(),
+        json!({ "limit": "day", "most": 100, "againInMs": 43_200_000 })
+    );
+    // Its pace, spent as well, holds for less than the day.
+    assert_eq!(
+        admission.admit_computer(start, noon()),
+        Err(ComputerLimit::Day(Duration::from_secs(12 * 60 * 60)))
+    );
+    assert_eq!(ComputerLimit::Unavailable.json(), Value::Null);
+}
+
 #[test]
 fn a_count_that_cannot_be_written_admits_nothing() {
     let home = tempfile::tempdir().unwrap();
@@ -275,11 +315,21 @@ async fn an_app_that_never_answers_costs_three_seconds_and_is_named_so() {
     let (_silent, _events) = notices.join().unwrap();
     let started = tokio::time::Instant::now();
     let told = notices.tell(&event("n.1"));
-    assert_eq!(
-        notices.desktop(told).await,
-        DesktopReceipt::not_sent("no_answer")
-    );
+    assert_eq!(notices.desktop(told).await, DesktopReceipt::unconfirmed());
     assert_eq!(started.elapsed(), RECEIPT_WAIT);
+}
+
+/// One app that did not show it does not speak for another that has not
+/// answered: that one may have shown it.
+#[tokio::test(start_paused = true)]
+async fn a_silent_app_leaves_what_another_did_not_show_unconfirmed() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    let (muted, _muted_events) = notices.join().unwrap();
+    let (_silent, _silent_events) = notices.join().unwrap();
+    let told = notices.tell(&event("n.1"));
+    answered(&notices, "n.1", &muted, "not_sent", Some("muted"));
+    assert_eq!(notices.desktop(told).await, DesktopReceipt::unconfirmed());
 }
 
 /// The notify request never waits on an app's socket: one that does not read

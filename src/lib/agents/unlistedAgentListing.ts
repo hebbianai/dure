@@ -69,19 +69,21 @@ const unlistedAgentListingDependencies = {
 		run: DureStructuredAgentRunResultV1,
 		project: Project,
 		parent: AgentRunParentRefV1 | undefined,
+		startedAtMs: number | undefined,
 	) =>
 		presentStructuredRunInBackground(
 			run,
-			{ projectPath: project.path, ...(parent ? { parent } : {}) },
+			{
+				projectPath: project.path,
+				...(parent ? { parent } : {}),
+				...(startedAtMs === undefined ? {} : { startedAtMs }),
+			},
 			{
 				...structuredRunPresentationDependencies,
 				ensureProject: async () => project,
 			},
 		),
 };
-
-/** What a Chat Agent's presentation accepts. */
-const CHAT_PERMISSION_MODES = new Set(["default", "auto_edit", "skip_permissions"]);
 
 const normalizedPath = (path: string) => path.replace(/\/+$/u, "") || path;
 
@@ -181,8 +183,6 @@ export async function listUnlistedAgent(
 		launch.interactionProfile === "structured_protocol" &&
 		runtime.interactionProfile === "structured_protocol"
 	) {
-		const permissionMode = runtime.launchSelection.permissionMode;
-		if (!CHAT_PERMISSION_MODES.has(permissionMode)) return false;
 		await deps.presentChat(
 			{
 				schemaVersion: 1,
@@ -197,13 +197,14 @@ export async function listUnlistedAgent(
 				// As `dure run` presents a Chat: its conversation is the backend's.
 				providerConversationRef: null,
 				worktree,
-				permissionMode: permissionMode as DureStructuredAgentRunResultV1["permissionMode"],
+				permissionMode: runtime.launchSelection.permissionMode,
 				interactionProfile: "structured_protocol",
 				backendProfileId: "local",
 				interactionSessionId: runtime.interactionSessionId,
 			},
 			project,
 			parent,
+			typeof launch.startedAtMs === "number" ? launch.startedAtMs : undefined,
 		);
 		return true;
 	}

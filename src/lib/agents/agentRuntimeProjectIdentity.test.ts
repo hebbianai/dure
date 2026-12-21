@@ -545,6 +545,16 @@ describe("structured project moves preserve the existing composer", () => {
 		projectAgentRuntimeTransition(chatAgent.id, transition);
 		expect(useStore.getState().chatDrafts).toBe(drafts);
 	});
+	it("projects the move of a Chat listed before it knew its conversation (#2905)", () => {
+		const listed = { ...chatAgent, conversationId: undefined };
+		useStore.setState({ agents: [listed], projects: [project, destination] });
+		projectAgentRuntimeTransition(listed.id, moved());
+		expect(useStore.getState().agents[0]).toMatchObject({
+			projectId: destination.id,
+			worktreePath: destination.path,
+			interactionProfile: profile,
+		});
+	});
 	it.each(["conversation", "binding", "provider", "revision", "host", "target-binding", "target-mode", "target-conversation"])(
 		"rejects mismatched %s before changing the pane",
 		(boundary) => {

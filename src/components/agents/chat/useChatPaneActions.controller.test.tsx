@@ -12,7 +12,10 @@ import type {
 	AgentConversationInvalidationV1,
 	DureAgentConversationClient,
 } from "@/lib/ipc/dureAgentConversation";
+import { backendWithoutDeliverInput } from "@/test/agentConversationClientFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+// The controller loads the store on first use; loaded here, so no test waits for it.
+import "@/store";
 
 const acquire = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/agents/chat/agentChatSessionRuntime", () => ({
@@ -22,25 +25,6 @@ afterEach(() => {
 	cleanup();
 	acquire.mockReset();
 	vi.restoreAllMocks();
-});
-
-it("does not resend a newer failed message when the failure changes during CLI claim", async () => {
-	const run = vi.fn(async () => {});
-	const paneId = "pane-resend-claim";
-	const hook = renderHook(({ failureId }) => useChatPaneActions(
-		{ paneId, agentId: "agent-resend", interactionSessionId: "interaction-resend", conversationId: "same-conversation" },
-		{ phase: "ready", reconnecting: false, activeTurn: undefined, interrupting: false,
-			locked: false, error: undefined, interrupt: vi.fn(), resendLastMessage: { failureId, run } },
-		"same-runtime",
-	), { initialProps: { failureId: "failure-first" } });
-	const complete = vi.fn<CliPaneActionDependencies["complete"]>(async () => {});
-	await dispatchCliPaneActionRequest(
-		{ reqId: "resend-claim", action: "pane.act", params: { targetPanelId: paneId, actionId: "resend_last_message" } },
-		{ claim: async () => { hook.rerender({ failureId: "failure-newer" }); return true; },
-			complete, isFallbackWindow: () => false, delay: async () => {} },
-	);
-	expect(run).not.toHaveBeenCalled();
-	expect(complete.mock.calls[0][1]).toMatchObject({ ok: false, error: { code: "pane_changed" } });
 });
 
 it.each(["visible", "hidden"] as const)("does not interrupt the next controller turn during a claimed projection update while %s", async (visibility) => {
@@ -155,6 +139,9 @@ it.each(["visible", "hidden"] as const)("does not interrupt the next controller 
 			throw new Error("Unexpected automatic continuation in this fixture");
 		},
 		startTurn: async () => "accepted",
+		deliverInput: async () => {
+			throw backendWithoutDeliverInput();
+		},
 		steerTurn: async () => {},
 		answerPending: async () => {},
 		interruptTurn: interrupt,

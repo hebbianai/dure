@@ -173,6 +173,12 @@ async fn a_text_or_request_the_rules_refuse_is_invalid() {
         (relayed("box\u{202E}", "n.1", None), "format_character"),
         (relayed(&"s".repeat(65), "n.1", None), "too_long"),
         (relayed("box", "n 1", None), "origin"),
+        // Only an agent's notice, which is kept, asks (#2843).
+        (
+            json!({ "schemaVersion": 1, "text": "hi", "origin": { "server": "box", "notice": "n.1" },
+                    "ask": { "response": { "kind": "fields", "fields": [{ "id": "1", "label": "Day" }] } } }),
+            "ask",
+        ),
     ] {
         let response = notify(&state, body.clone()).await;
         assert_eq!(error_code(&response), "phone_hub_notice_invalid", "{body}");
@@ -488,7 +494,7 @@ async fn an_app_answers_a_notice_under_the_subscriber_it_was_told() {
     receipt(&state, &id, &forged).await;
     assert_eq!(
         second.await.unwrap()["result"]["desktop"],
-        json!({ "status": "not_sent", "reason": "no_answer" })
+        json!({ "status": "unconfirmed", "reason": "no_answer" })
     );
     // An answer after the wait is taken, and nothing waits for it any longer.
     assert_eq!(state.phone_hub.notices.waiting(), 0);

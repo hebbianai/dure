@@ -70,8 +70,8 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      # The third-party crates the last release of main compiled for this job
-      # (#2866), as in the release's macOS build: only an artifact that a
+      # The crates the last release of main compiled for this job (#2866), as
+      # in the release's macOS build: only an artifact that a
       # release of main itself kept, and Cargo compiles every crate without
       # one or when any of this fails.
       - name: Find the compiled dependencies of the last release

@@ -51,6 +51,14 @@ new version of Dure in a manifest or lockfile is no such change. For a change th
 only reaches the part, through a crate it links or a shared file, the lints, types
 and compile checks run before the merge and the job after it.
 
+A merge queue entry also leaves out such a job when its pull request's own run
+passed it on the same head in the last six hours. It runs the job again when the
+change touches the part's own files on the ground where a later fix can't take a
+mistake back: saved data and its steps, protocols between versions, sign-in and
+accounts, remote access and keys, the updater, and starting and stopping sessions
+(`onSensitiveGround` in the scope classifier). What two changes break only
+together then shows in the run after the merge.
+
 [after-merge.yml](../../.github/workflows/after-merge.yml) runs the three jobs on
 `main`, for everything since its last successful run, whether or not the queue ran
 them. One run goes on while a newer push replaces the one waiting behind it. Its
@@ -231,6 +239,28 @@ off](ci-switches.md) without a merge. Rerunning only failed
 jobs does not ask for a new turn, so rerun hosted macOS jobs only while no
 release, `main` or merge queue job waits for such a runner.
 
+## Pull requests give way to merges and releases
+
+The account runs only so many hosted jobs at once, and GitHub gives a free
+machine to the job that has waited longest. So when the machines are full, pull
+request jobs that came first stand in front of the merge queue's and the
+release's. A pull request run therefore plans in one of three lanes, by the last
+digit of its number, one at a time in each: the others wait for their turn in
+the plan job's concurrency group, without a machine. The run at the front of a
+lane gives way while a job of `main`, its merge queue or a release has waited a
+minute or more for a hosted Linux or Windows machine; the Macs have [their own
+line](#the-line-for-hosted-macos-runners). It goes on once no such job waits, 15
+minutes after the run started at the latest, or at once when GitHub can't be
+read, and it never fails the run. Its step summary names what it gave way to
+([script](../../scripts/pull-request-turn.mjs)).
+
+On a calm day a lane costs a pull request about half a minute. When the machines
+are full, a run also waits behind the others in its lane, each of which still
+waits for a machine to plan. That is the point: pull requests give way. A newer
+push to the pull request cancels the waiting run, and the new one joins at the
+back of the lane. Maintainers can [switch it off](ci-switches.md#pull-requests-giving-way)
+without a merge.
+
 ## A control-plane build for macOS QA
 
 Native QA of a branch on a Mac needs that branch's `dure-control-plane` built
@@ -301,7 +331,9 @@ dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the
 [merge queue cleanup](../../.github/workflows/merge-queue-cleanup.yml) then cancels the
-old ones, which nothing waits for. It also removes the copies of `main`'s caches
+old ones, which nothing waits for. A run whose entry was replaced before its
+plan job started stops in that job, before its other jobs take machines: the
+cleanup waits for a machine like any other job. It also removes the copies of `main`'s caches
 that a newer copy of the same cache replaced, so that they don't push the ones in
 use out of GitHub's room for a repository's caches. It has a
 [switch](ci-switches.md) as well.
@@ -313,6 +345,12 @@ without the queue or the required CI result. This exception covers the pull-requ
 and status-check requirements; force-push, deletion and linear-history rules
 remain in the separate branch-protection ruleset. The existing administrator
 `komojini` retains the previously configured full ruleset bypass.
+
+They don't use it while the queue works: [nothing merges around the
+queue](../../CONTRIBUTING.md#checks-and-review), urgent fixes included. A direct
+push or merge starts the checks of every entry being checked again. Only when
+GitHub's queue itself is down does a maintainer merge directly, and says why on
+#2866.
 
 Every push to `main` starts a run of the same checks. A maintainer's direct push
 gets every check its range waits for. For commits the merge queue put there, the

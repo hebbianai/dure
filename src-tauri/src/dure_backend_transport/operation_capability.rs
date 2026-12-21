@@ -15,6 +15,11 @@ const ONLY_HERE: &str = "agent_manager.servers.v1";
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
+        operations: &["agent_spawn.status"],
+        applies: |body| body.get("includeStart").and_then(serde_json::Value::as_bool) == Some(true),
+        capability: "agent_spawn.start.v1",
+    },
+    BodyCapability {
         operations: &["agent_manager.links", "agent_manager.choose"],
         applies: |body| body.get("profileId").is_some(),
         capability: ONLY_HERE,
@@ -63,6 +68,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         operations: &["agent_runtime.hibernate"],
         applies: |body| body.get("wakeAfterStop").is_some(),
         capability: "agent_runtime.hibernate.wake_after_stop.v1",
+    },
+    // A list that asks for some sessions first, as Update agents asks a
+    // backend for its agents' sessions (#2694); an older backend refuses the
+    // field.
+    BodyCapability {
+        operations: &["sessions.list"],
+        applies: |body| body.get("prioritized").is_some(),
+        capability: "sessions.list.bounded_catalog_v1",
     },
     // A backend that reads a gap's history also reads older history.
     BodyCapability {
@@ -227,15 +240,18 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
 /// Capabilities whose newer forms the app asks for wherever the backend
 /// declares one, the newest first. A backend that predates a newer form
 /// answers an older one, which the app still reads: a conversation read
-/// without typed notices (#1795), or without a remote agent's message as a
-/// notice (#1799). A read of the conversation's queue has no capability of
-/// its own for them; it asks for the read's, which only a backend with typed
-/// queued notices declares.
+/// without typed notices (#1795), without a remote agent's message as a
+/// notice (#1799), or without notices' summaries (#2790). A read of the
+/// conversation's queue has no capability of its own for them; it asks for
+/// the read's, which only a backend with typed queued notices declares.
 const NEWER_FORMS: &[(&str, &str)] = &[
+    ("agent_conversation.read.v7", "agent_conversation.read.v10"),
     ("agent_conversation.read.v7", "agent_conversation.read.v9"),
     ("agent_conversation.read.v7", "agent_conversation.read.v8"),
+    ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v10"),
     ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v9"),
     ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v8"),
+    ("agent_conversation.read_queue", "agent_conversation.read.v10"),
     ("agent_conversation.read_queue", "agent_conversation.read.v9"),
     ("agent_conversation.read_queue", "agent_conversation.read.v8"),
 ];
@@ -264,20 +280,31 @@ mod tests {
     #[test]
     fn a_conversation_read_asks_for_the_newest_form_the_backend_has() {
         let declared = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
-        let newest = declared(&[
+        let v9 = [
             "agent_conversation.read.v7",
             "agent_conversation.read.v8",
             "agent_conversation.read.v9",
             "agent_conversation.subscribe.v7",
             "agent_conversation.subscribe.v8",
             "agent_conversation.subscribe.v9",
-        ]);
+        ];
+        let newest = declared(
+            &[&v9[..], &["agent_conversation.read.v10", "agent_conversation.subscribe.v10"]]
+                .concat(),
+        );
+        for (capability, typed) in [
+            ("agent_conversation.read.v7", "agent_conversation.read.v10"),
+            ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v10"),
+            ("agent_conversation.read_queue", "agent_conversation.read.v10"),
+        ] {
+            assert_eq!(super::declared_form(capability, &newest), typed);
+        }
         for (capability, typed) in [
             ("agent_conversation.read.v7", "agent_conversation.read.v9"),
             ("agent_conversation.subscribe.v7", "agent_conversation.subscribe.v9"),
             ("agent_conversation.read_queue", "agent_conversation.read.v9"),
         ] {
-            assert_eq!(super::declared_form(capability, &newest), typed);
+            assert_eq!(super::declared_form(capability, &declared(&v9)), typed);
         }
     }
 
@@ -603,6 +630,28 @@ mod tests {
                 })
             ),
             Some("agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1")
+        );
+    }
+
+    #[test]
+    fn a_list_that_asks_for_sessions_first_needs_the_bounded_catalog() {
+        use super::operation_body_capability;
+        assert_eq!(
+            operation_body_capability(
+                "sessions.list",
+                &serde_json::json!({
+                    "schemaVersion": 1, "maxItems": 128,
+                    "prioritized": [{"sessionId": "s", "workspaceId": "w"}]
+                })
+            ),
+            Some("sessions.list.bounded_catalog_v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "sessions.list",
+                &serde_json::json!({"schemaVersion": 1, "maxItems": 128})
+            ),
+            Some("sessions.list")
         );
     }
 

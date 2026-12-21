@@ -16,6 +16,7 @@ import {
 } from "../cli/lib/agent-runtime-command.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { createDureAgentRuntimeClient } from "../src/lib/ipc/dureAgentRuntime.ts";
+import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
 import {
   agentRuntimeBackendEnvelope,
@@ -800,6 +801,50 @@ describe("exact runtime account switch", () => {
       expectedSourceRevision: 1, targetExecutionProfile });
   });
 
+  // A Chat goes on with another provider on one of its logins (#2857).
+  const codexMove = (providerId = "codex") => {
+    const targetExecutionProfile = { kind: "credential_reference", reference_id: "codex-work", credential_generation: "gen-1" };
+    const { receipt } = agentRuntimeBackendEnvelope().result;
+    return { targetExecutionProfile, result: { schemaVersion: 1, receipt: { ...receipt, providerId,
+      executionProfile: targetExecutionProfile, providerConversationRef: null,
+      authority: { ...receipt.authority, binding: { ...receipt.authority.binding, providerId,
+        executionProfile: targetExecutionProfile, providerConversationRef: null } } } } };
+  };
+
+  it("asks a backend that moves agents between providers to go on with another", async () => {
+    const { targetExecutionProfile, result } = codexMove();
+    const calls = [];
+    const report = await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "chat"],
+      account: "codex-work", credentialGeneration: "gen-1", provider: "codex", expectedRevision: 1,
+      requestId: "move-1", resolveBackend: async () => ({ profile: { id: "local" } }),
+      requestBackend: async (_profile, request) => { calls.push(request); return { result }; } });
+    expect(report).toMatchObject({ ok: true, requestId: "move-1", result });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].requiredCapabilities).toEqual(["agent_runtime.transition",
+      "agent_runtime.transition.provider_move.v1"]);
+    expect(calls[0].body).toEqual({ schemaVersion: 1, agentId: "agent-1", targetInteractionProfile: "structured_protocol",
+      expectedSourceRevision: 1, targetExecutionProfile, targetProviderId: "codex" });
+  });
+
+  it("refuses a provider move's answer that names another provider", async () => {
+    const { result } = codexMove("claude");
+    const report = await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "chat"],
+      account: "codex-work", credentialGeneration: "gen-1", provider: "codex", expectedRevision: 1,
+      resolveBackend: async () => ({ profile: { id: "local" } }), requestBackend: async () => ({ result }) });
+    expect(report).toMatchObject({ ok: false, error: { code: "runtime_response_invalid" } });
+  });
+
+  it.each([
+    { args: ["switch", "agent-1", "chat"], provider: "codex" },
+    { args: ["switch", "agent-1", "terminal"], provider: "codex", account: "codex-work", credentialGeneration: "gen-1", expectedRevision: 1 },
+    { args: ["switch", "agent-1", "chat"], provider: "", account: "codex-work", credentialGeneration: "gen-1", expectedRevision: 1 },
+    { args: ["get", "agent-1"], provider: "codex" },
+  ])("refuses a provider move without an account, or not to a Chat, before transport: %j", async (input) => {
+    const report = await collectAgentRuntimeCommand({ ...input,
+      resolveBackend: async () => { throw new Error("must not contact backend"); } });
+    expect(report).toMatchObject({ ok: false, error: { code: "runtime_command_invalid" } });
+  });
+
   // The backend commits a Terminal target whose provider exited as it started,
   // so recovery can resume it. The command must not call that a running switch.
   const switched = (transport, observeNativeTarget) => {
@@ -838,5 +883,69 @@ describe("exact runtime account switch", () => {
     const report = await switched(transport, observe);
     expect(report).toMatchObject({ ok: true, result: { receipt: { selectionRevision: 2 } } });
     expect(report.targetExited).toBeUndefined();
+  });
+});
+
+// get reads one Agent by the beginning of its ID too, as text shows it; the
+// transitions keep whole IDs, fenced by the revision they read (#2924).
+describe("runtime get by the beginning of an Agent ID", () => {
+  const part = (head) => head.padEnd(32, "0");
+  const run = (head, name = "builder") => runOf({ agentId: `agent-${part(head)}`, operationId: `spawn-${part(head)}`, name });
+  const get = (f, agentId, loadRegistry = () => undefined) => collectAgentRuntimeCommand({
+    args: ["get", agentId], resolveBackend: async () => f.backend, requestBackend: f.requestBackend, loadRegistry });
+  const inspected = (f) => f.requests.filter((request) => request.operation === "agent_runtime.projection.inspect")
+    .map((request) => request.body.agentId);
+
+  it("reads the one Agent it fits by its whole ID", async () => {
+    const f = sendBackend({ runs: [run("970661a0"), run("12345678", "far")] });
+    const report = await get(f, "970661");
+    expect(report).toMatchObject({ ok: true, agentId: `agent-${part("970661a0")}` });
+    expect(inspected(f)).toEqual([`agent-${part("970661a0")}`]);
+  });
+
+  it("reads none of several it fits, and names each by the characters that tell them apart", async () => {
+    const f = sendBackend({ runs: [run("970661a0"), run("970661ff")] });
+    const report = await get(f, "970661");
+    expect(report).toMatchObject({ ok: false, agentId: "970661", error: { code: "run_selector_ambiguous" } });
+    // --json keeps whole IDs.
+    expect(report.error.candidates.map((candidate) => candidate.retry))
+      .toEqual([`agent-${part("970661a0")}`, `agent-${part("970661ff")}`].map((id) =>
+        ["runtime", "get", id, "--backend", "local"]));
+    const lines = formatAgentRuntimeCommand(report).split("\n");
+    expect(lines.slice(0, 5)).toEqual([
+      "run_selector_ambiguous: 2 Runs match 970661. Retry with one of them:",
+      "  builder\tqa\tsucceeded", "    dure runtime get 970661a0 --backend local",
+      "  builder\tqa\tsucceeded", "    dure runtime get 970661ff --backend local",
+    ]);
+    // Nor does it print the refused command as the one to inspect with.
+    expect(lines.slice(5).filter((line) => !line.startsWith("Request: "))).toEqual([]);
+    expect(inspected(f)).toEqual([]);
+  });
+
+  it("refuses a word that names one Agent and begins another's ID", async () => {
+    const named = runOf({ agentId: `agent-${part("12345678")}`, operationId: `spawn-${part("12345678")}`, name: "970661a0" });
+    const f = sendBackend({ runs: [run("970661a0"), named] });
+    const report = await get(f, "970661a0");
+    expect(report.error.message).toBe("2 Agents match 970661a0: by name and by the beginning of an ID. Retry with one of them:");
+    expect(formatAgentRuntimeCommand(report)).toContain("    dure runtime get 12345678 --backend local\n");
+    expect(formatAgentRuntimeCommand(report)).toContain("    dure runtime get 970661a00 --backend local\n");
+  });
+
+  it("reads a whole ID, or a name, as it was given, with no Run record read", async () => {
+    const f = sendBackend({ runs: [run("970661a0")] });
+    await get(f, `agent-${part("970661a0")}`);
+    await get(f, "agent-1");
+    expect(inspected(f)).toEqual([`agent-${part("970661a0")}`, "agent-1"]);
+    expect(f.requests.filter((request) => request.operation === "agent_spawn.list")).toEqual([]);
+  });
+
+  it("weighs the app's Agent list, and asks the backend for a beginning nothing fits", async () => {
+    const f = sendBackend({ runs: [run("970661a0")] });
+    const listed = { id: `agent-${part("970661bb")}`, name: "lister", project: "qa", sessionId: `session-${part("970661bb")}` };
+    const report = await get(f, "970661", () => ({ agents: [listed] }));
+    expect(report.error.message).toBe("2 Agents match 970661. Retry with one of them:");
+    const g = sendBackend({ runs: [run("970661a0")] });
+    await get(g, "abcdef");
+    expect(inspected(g)).toEqual(["abcdef"]);
   });
 });

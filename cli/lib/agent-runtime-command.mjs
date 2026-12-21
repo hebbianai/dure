@@ -23,6 +23,8 @@ import {
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
 import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { formatRunCandidates, wholeAgentId } from "./run-agent-selection.mjs";
+import { shortForm } from "./short-id.mjs";
 
 export const RUNTIME_HELP = `Usage:
   dure runtime idle [--backend ID] [--json]
@@ -32,12 +34,13 @@ export const RUNTIME_HELP = `Usage:
   dure runtime switch <agent-id> chat|terminal [--backend ID] [--json]
     [--idempotency-key KEY] [--deadline-ms MS] [--expected-revision N]
     [--expected-operation-id ID] [--only-if-ended] [--share-conversations]
-    [--account ACCOUNT_ID|default [--credential-generation ID]]
+    [--account ACCOUNT_ID|default [--credential-generation ID] [--provider PROVIDER]]
   dure runtime hibernate <agent-id> --expected-revision N [--wake-after-stop] [--backend ID] [--json]
   dure runtime wake <agent-id> --operation-id ID --expected-revision N
     [--conversation-id ID] [--backend ID] [--json] [--idempotency-key KEY] [--deadline-ms MS]
 
 Uses the backend directly; no open Dure window is required.
+get also takes the first 6 or more characters of an Agent ID; the others take whole IDs.
 Idle shows retained observations for a bounded page, not a complete session census.
 Journal outcomes cover hibernations among the latest 64 runtime transition admissions.
 Confirmed source stops do not measure reclaimed memory or every auxiliary process.
@@ -76,6 +79,14 @@ account requires its exact --credential-generation; default requires none.
 Both account selections require --expected-revision. A local Terminal switch
 whose provider exits as it starts is saved but not running; it reports
 agent_runtime_target_exited with the dure runs resume command that restarts it.
+--provider moves a Chat agent to another provider's Chat, now Claude to Codex,
+on the account --account names there. It stays the same agent and goes on in a
+new conversation, told what was done so far; the earlier one stays readable.
+Its permission mode stays, or the nearest stricter one that provider has; the
+model and effort are that provider's own. Only work on a personal login moves,
+whoever asks: work never goes from a company login to a personal one or to
+another company, and providers name a company differently, so Dure can't tell
+that two of them are the same company.
 Use dure runs switch-account <name-or-id> --account ACCOUNT to preview a
 same-conversation switch and obtain the revision-fenced command, including for
 an Agent without a Run record. recovery get PROVIDER lists registered accounts
@@ -95,6 +106,8 @@ After response loss, inspect with get before taking another action. Reusing
 
 /** The backend refuses a switch whose source still runs when asked to. */
 const ONLY_IF_ENDED_CAPABILITY = "agent_runtime.transition.only_if_ended.v1";
+/** The backend moves an agent to another provider (#2857). */
+const PROVIDER_MOVE_CAPABILITY = "agent_runtime.transition.provider_move.v1";
 /** The backend starts a hibernated runtime again once its stop is recorded. */
 const WAKE_AFTER_STOP_CAPABILITY = "agent_runtime.hibernate.wake_after_stop.v1";
 
@@ -169,6 +182,8 @@ export async function collectAgentRuntimeCommand({
   operationId,
   conversationId,
   account,
+  // Another provider the agent goes on with, on `account`.
+  provider,
   shareConversations = false,
   // Whether the caller asked `refuseSharingByAgent` already.
   agreementChecked = false, environment, loadRegistry,
@@ -178,7 +193,9 @@ export async function collectAgentRuntimeCommand({
   requestBackend = performBackendProfileRequest,
   observeNativeTarget,
 }) {
-  const [action, agentId, target] = args;
+  const [action, , target] = args;
+  // get may take the beginning of an Agent ID, made whole below.
+  let agentId = args[1];
   const idle = action === "idle";
   const idleConfigure = idle && args.length > 1;
   const idleBody = idleConfigure
@@ -216,6 +233,7 @@ export async function collectAgentRuntimeCommand({
       (action !== "switch" || !isDureDomainIdV1(expectedOperationId) ||
         !Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) ||
     (account !== undefined && !accountSwitch) ||
+    (provider !== undefined && (!accountSwitch || target !== "chat" || !isDureDomainIdV1(provider))) ||
     (onlyIfEnded && action !== "switch") ||
     (wakeAfterStop && action !== "hibernate") ||
     (accountSwitch && (!isDureDomainIdV1(account) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1 ||
@@ -236,6 +254,18 @@ export async function collectAgentRuntimeCommand({
     return failure(backendRequestFailure(backend?.error, backend?.profile));
   }
   if (isDureBackendProfileIdV1(backend.profile.id)) base.backendProfileId = backend.profile.id;
+  // get reads one Agent by the beginning of its ID too, as text shows it
+  // (#2924): the one Agent it selects, or none of several (wholeAgentId).
+  if (action === "get" && shortForm(agentId)) {
+    const registry = loadRegistry?.();
+    const whole = await wholeAgentId({ selector: agentId, backend, requestBackend,
+      // The list it gives is read in full, or not given.
+      registry: registry && !registry.state ? { ...registry, state: "available" } : registry,
+      retry: (id) => ["runtime", "get", id, ...(base.backendProfileId ? ["--backend", base.backendProfileId] : [])] });
+    if (whole.error) return failure(whole.error);
+    agentId = whole.agentId ?? agentId;
+    base.agentId = agentId;
+  }
   const operation =
     idle ? `agent_runtime.idle.${idleConfigure ? "configure" : "inspect"}` : action === "get" ? "agent_runtime.projection.inspect" :
       action === "switch" ? "agent_runtime.transition" : `agent_runtime.${action}`;
@@ -246,6 +276,7 @@ export async function collectAgentRuntimeCommand({
         requestId,
         operation,
         requiredCapabilities: [operation, ...(onlyIfEnded ? [ONLY_IF_ENDED_CAPABILITY] : []),
+          ...(provider === undefined ? [] : [PROVIDER_MOVE_CAPABILITY]),
           ...(wakeAfterStop ? [WAKE_AFTER_STOP_CAPABILITY] : [])],
         body: action === "switch"
           ? agentRuntimeTransitionBody({
@@ -256,6 +287,7 @@ export async function collectAgentRuntimeCommand({
               onlyIfEnded,
               shareConversations,
               ...(accountSwitch ? { targetExecutionProfile } : {}),
+              ...(provider === undefined ? {} : { targetProviderId: provider }),
             })
           : idleBody ?? lifecycleBody ?? (idle ? { schemaVersion: 1 } : { schemaVersion: 1, agentId }),
       },
@@ -270,7 +302,8 @@ export async function collectAgentRuntimeCommand({
         result.receipt.selectionRevision !== expectedRevision + 1
       )) || (accountSwitch && (
         result.receipt.authority?.interactionProfile !== PROFILES[target] ||
-        !sameAgentExecutionProfile(result.receipt.executionProfile, targetExecutionProfile)
+        !sameAgentExecutionProfile(result.receipt.executionProfile, targetExecutionProfile) ||
+        (provider !== undefined && result.receipt.providerId !== provider)
       )) || (idleConfigure && (result.policyRevision !== expectedRevision + 1 ||
         result.configuration !== (idleBody.policy.mode === "enabled" ? "enabled" : "disabled") ||
         result.afterMs !== (idleBody.policy.afterMs ?? null)))) {
@@ -358,10 +391,13 @@ export function formatAgentRuntimeCommand(report) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
   if (!report.ok) {
     return [`${refusalLabel(report.error)}: ${report.error.message ?? "Runtime request failed"}`,
+      ...formatRunCandidates(report.error.candidates, { short: true, besides: [report.agentId] }),
       ...(report.error.targetFailure ? [`Target failed: ${report.error.targetFailure}`] : []),
       ...(report.targetExited ? scheduledUntold(report.result.receipt) : []),
       `Request: ${report.requestId}`,
-      `Inspect: dure runtime ${report.action === "idle" ? "idle" : `get ${report.agentId}`}${backendOption}`].join("\n");
+      // A refusal with candidates names the commands that read each.
+      ...(report.error.candidates ? [] :
+        [`Inspect: dure runtime ${report.action === "idle" ? "idle" : `get ${report.agentId}`}${backendOption}`])].join("\n");
   }
   if (report.action === "idle") {
     const status = report.result;

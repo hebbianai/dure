@@ -42,9 +42,9 @@ import {
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
   DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS,
-  formatAgentSpawnQuery,
   MAX_AGENT_SPAWN_APPLY_DEADLINE_MS,
 } from "../cli/lib/agent-spawn-query.mjs";
+import { formatAgentSpawnQuery } from "../cli/lib/spawn-receipt-text.mjs";
 import {
   presentAgentRunRuntime,
   resolveRunPresentationTarget,
@@ -321,6 +321,37 @@ describe("agent spawn query contract", () => {
     },
   );
 
+  describe("dure run prints the lines dure spawn does, each ID short (#2924)", () => {
+    const applied = (value) => ({ kind: "dure.agent_spawn.apply", action: "apply", found: true, receipt: value });
+
+    it("keeps every line in its place, the Session by its short ID and the operation whole for --operation-id", () => {
+      const value = succeededNativeReceipt();
+      expect([value.operationId, value.plan.agentId, value.plan.launch.sessionId]).toEqual([
+        "spawn-0123456789abcdef0123456789abcdef", "agent-0123456789abcdef0123456789abcdef",
+        "session-0123456789abcdef0123456789abcdef"]);
+      const presentation = { state: "opened", pane: { spaceId: "space-1", panelId: "panel-1" } };
+      const whole = formatAgentSpawnQuery(applied(value)).split("\n");
+      expect(formatAgentRun(applied(value), { presentation,
+        registration: { state: "failed", error: { code: "client_unreachable" } } }).split("\n")).toEqual([
+        `operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded", "agent\tcodex-1",
+        "account\tprovider_default", "session\t01234567", "pane\tspace-1/panel-1",
+        "registration\tfailed (client_unreachable); inspect with dure runs show 01234567",
+      ]);
+      // dure spawn's next step takes the whole operation ID and plan token.
+      expect(whole).toEqual([`operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded",
+        "agent\tcodex-1", "account\tprovider_default", `session\t${value.plan.launch.sessionId}`]);
+    });
+
+    it("names a Session and a parent that have other random parts, short", () => {
+      const value = succeededNativeReceipt();
+      value.plan.launch.sessionId = "runtime-native-4ab3cdef0000000000000000000000ff";
+      value.plan.request.parent = { sessionId: "session-1ead00000000000000000000000000ff", workspaceId: "workspace-1" };
+      const text = formatAgentRun(applied(value)).split("\n");
+      expect(text).toContain("parent\t1ead0000");
+      expect(text).toContain("session\t4ab3cdef");
+    });
+  });
+
   describe("a chat Run whose Codex login is not usable", () => {
     const stopped = async (value) => collectAgentSpawnQuery({
       action: "status",
@@ -385,6 +416,105 @@ describe("agent spawn query contract", () => {
       const report = await stopped(value);
       expect(formatAgentRun(report).endsWith("error\tcodex_app_server_launch_failed")).toBe(true);
       expect(runReceiptSummary(report).error.message).toBeNull();
+    });
+  });
+
+  describe("a terminal Run stopped at a first-run question only a person answers (#3181)", () => {
+    const stopped = async (value) => collectAgentSpawnQuery({
+      action: "status",
+      operationId: value.operationId,
+      backend: { profile: profile(), transportOptions: {} },
+      requestBackend: async () => backendResult({ schemaVersion: 1, receipt: value }),
+    });
+    const guidance = (report, presentation) => {
+      const text = formatAgentRun(report, { presentation }).split("\n");
+      const advice = text.slice(text.findIndex((line) => line.startsWith("detail\t")) + 1, -1);
+      // --json carries the same advice in summary.error.message.
+      expect(runReceiptSummary(report, presentation).error.message).toBe(advice.join("\n"));
+      return advice;
+    };
+    const headless = { state: "headless", reason: "no_client" };
+    const applied = (value) => ({ kind: "dure.agent_spawn.apply", receipt: value, source: { profileId: "local" } });
+
+    it("says how to show the person the waiting terminal, and that the task goes on by itself", async () => {
+      const value = trustGatedNativeReceipt();
+      const { sessionId, workspaceId } = value.completed[1].evidence.session;
+      expect(guidance(await stopped(value), headless)).toEqual([
+        "The agent is asking whether to trust this folder, and only a person decides that. Show it to them with " +
+          `dure attach ${sessionId} --workspace ${workspaceId} --backend remote-a in a terminal, or ` +
+          `dure runs open ${value.plan.agentId} --space SPACE --backend remote-a in the app.`,
+        "Once they're past it, the agent starts on the task by itself: do not send the task again.",
+      ]);
+      // A brief the Host holds behind the question goes on the same way.
+      value.completed[1].evidence.startup_gate.launch_prompt_carried = false;
+      expect(guidance(await stopped(value), headless)[1]).toBe(
+        "Once they're past it, the agent starts on the task by itself: do not send the task again.");
+    });
+
+    it("needs no command when the agent's pane is open in the app", async () => {
+      const opened = { state: "opened", pane: { spaceId: "space-1", panelId: "panel-1" } };
+      const [where] = guidance(await stopped(loginGatedNativeReceipt()), opened);
+      expect(where).toBe("The agent's account is not signed in, and only a person signs it in. " +
+        "Its pane is open in the app.");
+    });
+
+    it("names the gate the delivery stopped at, not one the person answered before it", async () => {
+      // The folder was trusted while the Host held the brief, then Claude ended
+      // that turn at sign-in: the backend's detail says to send it again.
+      const value = trustGatedNativeReceipt();
+      value.completed[1].evidence.startup_gate.launch_prompt_carried = false;
+      value.recovery.error_code = "agent_spawn_prompt_behind_login";
+      value.recovery.error_detail = "Claude Code ended its first turn at sign-in because the selected account's login " +
+        "is missing or expired; nothing ran and Claude does not retry that turn, so sign in again with /login in the " +
+        "session, then send the prompt again";
+      expect(guidance(await stopped(value), headless).map((line) => line.split(". Show")[0])).toEqual([
+        "The agent's account is not signed in, and only a person signs it in",
+        "The detail says what becomes of the task once they're past it.",
+      ]);
+      // A prompt that went in after the question and was not taken up, and a
+      // delivery that recorded no failure yet, stop at no question.
+      const unanswered = trustGatedNativeReceipt();
+      unanswered.recovery.error_code = "agent_spawn_prompt_unanswered";
+      const inFlight = trustGatedNativeReceipt();
+      delete inFlight.recovery.error_code;
+      delete inFlight.recovery.error_detail;
+      for (const receipt of [unanswered, inFlight]) {
+        expect(formatAgentRun(applied(receipt), { presentation: headless })).not.toContain("only a person");
+        expect(runReceiptSummary(applied(receipt), headless).error?.message ?? null).toBeNull();
+      }
+    });
+
+    it("says to run the command again when nothing was typed in", async () => {
+      const value = trustGatedNativeReceipt();
+      value.completed[1].evidence.startup_gate.launch_prompt_carried = false;
+      value.state = "retry_required";
+      value.recovery = { kind: "retry_required", stage: "prompt_delivery", failed_attempt: 1,
+        error_code: "agent_spawn_prompt_behind_workspace_trust", error_detail: "Claude Code is asking whether to trust " +
+          "this folder before it reads anything; typing the prompt now would answer that dialog instead, so trust the " +
+          "folder in the session and retry", inputs: value.recovery.inputs };
+      expect(guidance(await stopped(value), headless)[1]).toBe("Nothing was typed into it: once they're past it, run " +
+        `the same command again with --idempotency-key ${value.plan.request.idempotencyKey}, which sends the task.`);
+    });
+
+    it("leaves what becomes of the task to the detail for a question only the delivery names", async () => {
+      const value = trustGatedNativeReceipt();
+      delete value.completed[1].evidence.startup_gate;
+      value.recovery.error_code = "agent_spawn_prompt_behind_hook_review";
+      const [where, task] = guidance(await stopped(value), headless);
+      expect(where).toMatch(/^The agent is asking about hooks that are new or changed, and only a person decides that\. /u);
+      expect(task).toBe("The detail says what becomes of the task once they're past it.");
+    });
+
+    it("adds nothing to dure spawn, to a Run past its question, or to one that stopped for another reason", async () => {
+      expect(formatAgentSpawnQuery(await stopped(trustGatedNativeReceipt()))).not.toContain("dure attach");
+      const answered = succeededNativeReceipt();
+      answered.completed[1].evidence.startup_gate = { kind: "workspace_trust", launch_prompt_carried: false };
+      expect(formatAgentRun(applied(answered))).not.toContain("only a person");
+      const failed = trustGatedNativeReceipt();
+      failed.state = "failed";
+      failed.recovery = { kind: "none" };
+      failed.terminalCode = "agent_spawn_runtime_launch_failed";
+      expect(runReceiptSummary(applied(failed)).error).toMatchObject({ code: "agent_spawn_runtime_launch_failed", message: null });
     });
   });
 
@@ -1479,6 +1609,7 @@ function installRunRemoteFixture(root) {
   const profilesPath = join(root, "backend-profiles.json");
   const profiles = JSON.parse(readFileSync(profilesPath, "utf8"));
   profiles.profiles[0].expected.capabilities.push(
+    "agent_spawn.start.v1",
     "agent_spawn.apply",
     "agent_spawn.presentation_project.v1",
     "agent_spawn.send_delivery.v1",
@@ -1496,7 +1627,8 @@ if (request.operation === "backend.release" && process.env.DURE_AGENT_SPAWN_FIXT
     requestId: request.requestId,
     backend: { id: request.expected.backendId, generation: request.expected.generation, protocol: { major: 1, minor: 0 },
       // Listed apart from the plan's own list, which other tests rewrite.
-      capabilities: ["agent_spawn.apply", "agent_spawn.presentation_project.v1", "agent_spawn.preview.v2",
+      capabilities: ["agent_spawn.start.v1",
+    "agent_spawn.apply", "agent_spawn.presentation_project.v1", "agent_spawn.preview.v2",
         "agent_spawn.status", "agent_spawn.send_delivery.v1"], observedAtMs: Date.now() },
     result: { schemaVersion: 1, version: process.env.DURE_AGENT_SPAWN_FIXTURE_RELEASE },
   }));
@@ -1510,6 +1642,14 @@ const operationId = "spawn-0123456789abcdef0123456789abcdef";
 const planToken = "sha256:${"b".repeat(64)}";
 const selectorRequest = observations[0].request.body;
 const spawnRequest = { ...selectorRequest };
+if (observations[0].request.operation === "agent_spawn.start") {
+  const { createHash } = require("node:crypto");
+  spawnRequest.agentName = selectorRequest.name ?? "check-the-work";
+  spawnRequest.agentNameSupplied = true;
+  spawnRequest.projectId = selectorRequest.place.projectId ?? "dure";
+  spawnRequest.promptDigest = "sha256:" + createHash("sha256").update(selectorRequest.note).digest("hex");
+  for (const field of ["place", "note", "name", "attachments", "prepareOnly"]) delete spawnRequest[field];
+}
 const permissionOverride = selectorRequest.permissionOverride ?? null;
 delete spawnRequest.permissionOverride;
 delete spawnRequest.includePresentationProject;
@@ -1561,7 +1701,7 @@ const session = {
   terminalEpoch: "terminal-epoch-1"
 };
 const applyState = process.env.DURE_AGENT_SPAWN_FIXTURE_APPLY_STATE || "succeeded";
-const applied = request.operation === "agent_spawn.apply";
+const applied = request.operation === "agent_spawn.apply" || (request.operation === "agent_spawn.start" && !request.body.prepareOnly);
 const succeeded = applied && applyState === "succeeded";
 const promptUncertain = applied && applyState === "prompt_delivery_uncertain";
 // "login": Codex sat on its sign-in screen, so the carried prompt is queued.
@@ -1651,7 +1791,12 @@ const receipt = {
                 error_code: "agent_spawn_prompt_behind_login",
                 error_detail: "Codex is showing its sign-in screen because the selected account's login is missing or expired"
               }
-            : { error_code: "workflow_prompt_provider_exited" })
+            : startupGate === "workspace_trust"
+              ? {
+                  error_code: "agent_spawn_prompt_behind_workspace_trust",
+                  error_detail: "Claude Code is asking whether to trust this folder before it reads anything"
+                }
+              : { error_code: "workflow_prompt_provider_exited" })
         }
       : { kind: "continue", stage: "worktree", next_attempt: 1 },
   terminalCode: null,
@@ -1668,7 +1813,8 @@ process.stdout.write(JSON.stringify({
     generation: request.expected.generation,
     protocol: { major: 1, minor: 0 },
     capabilities: [
-      "agent_spawn.apply",
+      "agent_spawn.start.v1",
+    "agent_spawn.apply",
       "agent_spawn.presentation_project.v1",
       "agent_spawn.preview.v2",
       "agent_spawn.send_delivery.v1",
@@ -1679,7 +1825,11 @@ process.stdout.write(JSON.stringify({
   result: {
     schemaVersion: 1,
     receipt,
-    ...(request.operation === "agent_spawn.preview" && request.body.includePresentationProject
+    ...(request.operation === "agent_spawn.start" ? {
+      place: { kind: "project", projectId: "dure", path: "/remote/dure" },
+      conversation: request.body.prepareOnly ? null : { conversation: "personal-start", seq: 1 },
+    } : {}),
+    ...((request.operation === "agent_spawn.preview" && request.body.includePresentationProject) || request.operation === "agent_spawn.start"
       ? {
           presentationProject: {
             projectId: plan.authority.projectId,
@@ -1700,7 +1850,9 @@ process.stdout.write(JSON.stringify({
 function functionalArguments(args) {
   return args.includes("--deadline-ms")
     ? args
-    : [...args, "--deadline-ms", String(FUNCTIONAL_DEADLINE_MS)];
+    : [...args.slice(0, args[0] === "spawn" && ["preview", "apply", "status"].includes(args[1]) ? 2 : 1),
+      "--deadline-ms", String(FUNCTIONAL_DEADLINE_MS),
+      ...args.slice(args[0] === "spawn" && ["preview", "apply", "status"].includes(args[1]) ? 2 : 1)];
 }
 
 function runCli(root, args, environment = {}, cwd = process.cwd()) {
@@ -1875,12 +2027,40 @@ async function installClientControlFixture(
 }
 
 describe("dure run and spawn CLI", () => {
+  it.each(["run", "spawn"])("checks argv prompt options before %s starts anything", (command) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const environment = { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` };
+    for (const message of [["--", "hello"], ["hello", "--"]]) {
+      const result = runCli(root, [command, ...message, "--json"], environment);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toBe("--json came after the message; put options before the message or before --\n");
+      expect(existsSync(remote.log)).toBe(false);
+    }
+    for (const [args, text] of [
+      [["use --json here"], "use --json here"],
+      [["hello", "--name", "after-text", "--json"], "hello"],
+      [["--", "-dash", "--unknown"], "-dash --unknown"],
+    ]) {
+      const result = runCli(root, [command, "--project", "dure", "--provider", "codex", "--backend", "remote-a",
+        "--json", ...args], environment);
+      expect(result.status, result.stderr).toBe(0);
+      const requests = JSON.parse(readFileSync(remote.log, "utf8"));
+      const submissions = requests.filter(({ request }) => command === "run"
+        ? request.operation === "agent_spawn.start" && request.body.prepareOnly === false
+        : request.operation === "agent_spawn.apply");
+      expect(submissions).toHaveLength(1);
+      expect(submissions[0].request.body[command === "run" ? "note" : "prompt"]).toBe(text);
+      rmSync(remote.log);
+    }
+  });
+
   it("reports invalid client pane preferences as JSON before any spawn request", async () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     const client = await installClientControlFixture(root, { interactionPreference: "future-profile" });
     try {
-      const result = await runCliAsync(root, ["run", prompt, "--project", "dure", "--provider", "codex", "--idempotency-key", "invalid-preference-1", "--backend", "remote-a", "--json"], {
+      const result = await runCliAsync(root, ["run", "--project", "dure", "--provider", "codex", "--idempotency-key", "invalid-preference-1", "--backend", "remote-a", "--json", prompt], {
         DURE_AGENT_SPAWN_LOG: remote.log,
         HMUX_SESSION_ID: "source-session", HMUX_WORKSPACE_ID: "source-workspace",
         PATH: `${remote.bin}:${process.env.PATH}`,
@@ -1897,7 +2077,7 @@ describe("dure run and spawn CLI", () => {
     const remote = installRunRemoteFixture(root);
     const client = await installClientControlFixture(root, { interactionPreference });
     try {
-      const result = await runCliAsync(root, ["run", prompt, "--project", "dure", "--provider", "codex", "--idempotency-key", "preference-run-1", "--backend", "remote-a", "--json"], {
+      const result = await runCliAsync(root, ["run", "--project", "dure", "--provider", "codex", "--idempotency-key", "preference-run-1", "--backend", "remote-a", "--json", prompt], {
         DURE_AGENT_SPAWN_LOG: remote.log,
         HMUX_SESSION_ID: "source-session", HMUX_WORKSPACE_ID: "source-workspace",
         PATH: `${remote.bin}:${process.env.PATH}`,
@@ -1906,7 +2086,7 @@ describe("dure run and spawn CLI", () => {
       expect(client.requests.map(({ url }) => url)).toEqual(["/agent/launch-preference", "/hmux/attach"]);
       const observations = JSON.parse(readFileSync(remote.log, "utf8"));
       expect(observations[0].request.body.interactionPreference).toBe(interactionPreference ?? undefined);
-      expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.preview", "agent_spawn.apply"]);
+      expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.start", "agent_spawn.start"]);
       expect(JSON.parse(result.stdout).presentation.state).toBe("opened");
     } finally { await client.close(); }
   });
@@ -2278,8 +2458,8 @@ describe("dure run and spawn CLI", () => {
         action,
         "--operation-id",
         "spawn-0123456789abcdef0123456789abcdef",
-        ...(action === "apply" ? ["--plan-token", `sha256:${"b".repeat(64)}`, "--expected-sequence", "1"] : []),
         ...extra,
+        ...(action === "apply" ? ["--plan-token", `sha256:${"b".repeat(64)}`, "--expected-sequence", "1"] : []),
       ]);
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("Usage: dure spawn preview");
@@ -2293,22 +2473,21 @@ describe("dure run and spawn CLI", () => {
       action,
       "--operation-id",
       "spawn-0123456789abcdef0123456789abcdef",
-      ...(action === "apply" ? ["--plan-token", `sha256:${"b".repeat(64)}`, "--expected-sequence", "1"] : []),
       "--account",
       "work",
+      ...(action === "apply" ? ["--plan-token", `sha256:${"b".repeat(64)}`, "--expected-sequence", "1"] : []),
     ]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("Usage: dure spawn preview");
   });
 
-  it("runs one prompt through preview and apply without app-owned state", () => {
+  it("runs one note through start and apply without app-owned state", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     const result = runCli(
       root,
       [
         "run",
-        prompt,
         "--project",
         "dure",
         "--provider",
@@ -2318,6 +2497,7 @@ describe("dure run and spawn CLI", () => {
         "--backend",
         "remote-a",
         "--json",
+        prompt,
       ],
       {
         DURE_AGENT_SPAWN_LOG: remote.log,
@@ -2336,23 +2516,22 @@ describe("dure run and spawn CLI", () => {
         plan: {
           request: {
             idempotencyKey: "run-request-1",
-            agentName: expect.stringMatching(/^codex-[a-f0-9]{12}$/),
+            agentName: "check-the-work",
           },
         },
       },
     });
     expect(observations.map(({ request }) => request.operation)).toEqual([
-      "agent_spawn.preview",
-      "agent_spawn.apply",
+      "agent_spawn.start",
+      "agent_spawn.start",
     ]);
-    expect(observations[0].request.body.promptDigest).toBe(promptDigest);
-    expect(JSON.stringify(observations[0])).not.toContain(prompt);
+    expect(observations[0].request.body.note).toBe(prompt);
+    expect(report.receipt.plan.request.promptDigest).toBe(promptDigest);
     expect(observations[1].request.body).toMatchObject({
       schemaVersion: 1,
-      operationId: "spawn-0123456789abcdef0123456789abcdef",
-      planToken: `sha256:${"b".repeat(64)}`,
-      expectedLastSequence: 1,
-      prompt,
+      idempotencyKey: "run-request-1",
+      prepareOnly: false,
+      note: prompt,
     });
     expect(result.stdout).not.toContain(prompt);
     expect(existsSync(join(root, "server.json"))).toBe(false);
@@ -2362,7 +2541,6 @@ describe("dure run and spawn CLI", () => {
       root,
       [
         "run",
-        prompt,
         "--project",
         "dure",
         "--provider",
@@ -2372,6 +2550,7 @@ describe("dure run and spawn CLI", () => {
         "--backend",
         "remote-a",
         "--json",
+        prompt,
       ],
       {
         DURE_AGENT_SPAWN_LOG: remote.log,
@@ -2380,15 +2559,15 @@ describe("dure run and spawn CLI", () => {
     );
     expect(replay.status, `${replay.stdout}\n${replay.stderr}`).toBe(0);
     const replayedObservations = JSON.parse(readFileSync(remote.log, "utf8"));
-    expect(replayedObservations[2].request.body.agentName).toBe(
-      replayedObservations[0].request.body.agentName,
+    expect(replayedObservations[2].request.body.name).toBe(
+      replayedObservations[0].request.body.name,
     );
   });
 
   it("starts once on the named account and lists the Run when the app answers again", async () => {
     const root = temporaryRoot();
     const { profile, socketPath } = managedLocalCatalog(root, [
-      "account_recovery.v1", "agent_spawn.preview.v2", "agent_spawn.apply", "agent_spawn.presentation_project.v1",
+      "account_recovery.v1", "agent_spawn.start.v1", "agent_spawn.preview.v2", "agent_spawn.apply", "agent_spawn.presentation_project.v1",
     ], { backendId: "fixture" });
     const applied = succeededNativeReceipt();
     const backend = localBackendServer(profile, ({ operation, body }) => {
@@ -2396,14 +2575,18 @@ describe("dure run and spawn CLI", () => {
         return { schemaVersion: 1, profiles: [{ schemaVersion: 1, providerId: body.providerId,
           referenceId: "work", credentialGeneration: "generation-2" }] };
       }
-      if (operation === "agent_spawn.preview") {
-        const { includePresentationProject, ...intent } = body;
+      if (operation === "agent_spawn.start") {
+        const { note, place, name, prepareOnly, ...settings } = body;
+        const intent = { ...settings, agentName: name ?? "check-the-work", agentNameSupplied: true,
+          projectId: place.projectId, promptDigest: `sha256:${createHash("sha256").update(note).digest("hex")}` };
         const preview = canonicalNativeReceipt(intent);
         preview.plan.request.executionProfile = intent.executionProfile;
         applied.plan = preview.plan;
         const { projectId, rootId, repositoryId } = preview.plan.authority;
-        return { schemaVersion: 1, receipt: preview, ...(includePresentationProject
-          ? { presentationProject: { projectId, rootId, repositoryId, root } } : {}) };
+        return { schemaVersion: 1, receipt: body.prepareOnly ? preview : applied,
+          place: { kind: "project", projectId, path: root },
+          conversation: body.prepareOnly ? null : { conversation: "personal-start", seq: 1 },
+          presentationProject: { projectId, rootId, repositoryId, root } };
       }
       return { schemaVersion: 1, receipt: applied };
     });
@@ -2425,8 +2608,8 @@ describe("dure run and spawn CLI", () => {
     try {
       await listen(backend.server, socketPath);
       const result = await runCliAsync(root, [
-        "run", prompt, "--project", "dure", "--provider", "codex", "--account", "work", "--no-parent",
-        "--worktree", "codex-1", "--base-commit", "a".repeat(40), "--idempotency-key", "slow-app", "--json",
+        "run", "--project", "dure", "--provider", "codex", "--account", "work", "--no-parent",
+        "--worktree", "codex-1", "--base-commit", "a".repeat(40), "--idempotency-key", "slow-app", "--json", prompt,
       ], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery"),
         HMUX_SESSION_ID: "source-session", HMUX_WORKSPACE_ID: "source-workspace" });
       expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -2434,7 +2617,7 @@ describe("dure run and spawn CLI", () => {
       expect(summary).toMatchObject({ state: "succeeded", presentation: "opened" });
       expect(registration.state).toBe("registered");
       expect(backend.requests.map(({ operation }) => operation)).toEqual([
-        "provider_recovery.get", "agent_spawn.preview", "agent_spawn.apply",
+        "provider_recovery.get", "agent_spawn.start", "agent_spawn.start",
       ]);
       const executionProfile = { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" };
       expect(backend.requests[1].body).toMatchObject({ executionProfile, interactionPreference: "native_cli" });
@@ -2457,8 +2640,8 @@ describe("dure run and spawn CLI", () => {
     try {
       const result = await runCliAsync(
         root,
-        ["run", prompt, "--project", "dure", "--provider", "codex", "--account", "work",
-          "--idempotency-key", "run-unreachable-app-1", "--backend", "remote-a", "--json"],
+        ["run", "--project", "dure", "--provider", "codex", "--account", "work",
+          "--idempotency-key", "run-unreachable-app-1", "--backend", "remote-a", "--json", prompt],
         { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
       );
 
@@ -2481,8 +2664,8 @@ describe("dure run and spawn CLI", () => {
       });
       expect(readFileSync(`${remote.log}.operations`, "utf8").trim().split("\n")).toEqual([
         "provider_recovery.get",
-        "agent_spawn.preview",
-        "agent_spawn.apply",
+        "agent_spawn.start",
+        "agent_spawn.start",
       ]);
       expect(app.connections()).toBe(1);
     } finally {
@@ -2497,7 +2680,6 @@ describe("dure run and spawn CLI", () => {
       root,
       [
         "run",
-        prompt,
         "--project",
         "dure",
         "--provider",
@@ -2511,6 +2693,7 @@ describe("dure run and spawn CLI", () => {
         "--backend",
         "remote-a",
         "--json",
+        prompt,
       ],
       {
         DURE_AGENT_SPAWN_LOG: remote.log,
@@ -2560,7 +2743,6 @@ describe("dure run and spawn CLI", () => {
       explicitRoot,
       [
         "run",
-        prompt,
         "--project",
         "dure",
         "--provider",
@@ -2576,6 +2758,7 @@ describe("dure run and spawn CLI", () => {
         "--backend",
         "remote-a",
         "--json",
+        prompt,
       ],
       {
         DURE_AGENT_SPAWN_LOG: explicitRemote.log,
@@ -2618,7 +2801,6 @@ describe("dure run and spawn CLI", () => {
       root,
       [
         "run",
-        prompt,
         "--project",
         "dure",
         "--provider",
@@ -2629,6 +2811,7 @@ describe("dure run and spawn CLI", () => {
         "--backend",
         "remote-a",
         "--json",
+        prompt,
       ],
       {
         DURE_AGENT_SPAWN_LOG: remote.log,
@@ -2652,8 +2835,8 @@ describe("dure run and spawn CLI", () => {
     const remote = installRunRemoteFixture(root);
     const run = (extra) => runCli(
       root,
-      ["run", prompt, "--project", "dure", "--provider", "codex", ...extra,
-        "--idempotency-key", "run-inbox-1", "--backend", "remote-a", "--json"],
+      ["run", "--project", "dure", "--provider", "codex", ...extra,
+        "--idempotency-key", "run-inbox-1", "--backend", "remote-a", "--json", prompt],
       { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
     );
 
@@ -2661,7 +2844,7 @@ describe("dure run and spawn CLI", () => {
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     const [preview] = JSON.parse(readFileSync(remote.log, "utf8"));
     expect(preview.request.body).toMatchObject({ sendDelivery: "inbox", interactionPreference: "native_cli" });
-    expect(preview.request.expected.requiredCapabilities).toContain("agent_spawn.send_delivery.v1");
+    expect(preview.request.expected.requiredCapabilities).toContain("agent_spawn.start.v1");
     expect(JSON.parse(result.stdout).summary).toMatchObject({ sendDelivery: "inbox", interactionProfile: "native_cli" });
 
     // An inbox needs a terminal session, and only known deliveries exist.
@@ -2680,8 +2863,8 @@ describe("dure run and spawn CLI", () => {
     const remote = installRunRemoteFixture(root);
     const run = (provider, environment = {}) => runCli(
       root,
-      ["run", prompt, "--project", "dure", "--provider", provider, "--send-delivery", "inbox",
-        "--idempotency-key", `run-inbox-${provider}`, "--backend", "remote-a", "--json"],
+      ["run", "--project", "dure", "--provider", provider, "--send-delivery", "inbox",
+        "--idempotency-key", `run-inbox-${provider}`, "--backend", "remote-a", "--json", prompt],
       { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}`, ...environment },
     );
     for (const provider of ["gemini", "opencode"]) {
@@ -2690,7 +2873,7 @@ describe("dure run and spawn CLI", () => {
       const { error } = JSON.parse(refused.stdout);
       expect(error).toMatchObject({ code: "run_send_delivery_unsupported", disposition: "terminal" });
       expect(error.message).toBe(
-        "--send-delivery inbox needs a provider with Dure's durable inbox (--provider claude, codex, antigravity). " +
+        "--send-delivery inbox needs a provider with Dure's durable inbox (--provider claude, codex, antigravity, cursor). " +
           `${provider} has none, so dure send could never reach this agent. ` +
           "Start it without --send-delivery, or with one of those providers. Nothing was started.",
       );
@@ -2712,18 +2895,18 @@ describe("dure run and spawn CLI", () => {
     // The fixture plans only Codex, so the Run goes as far as the backend's plan.
     runCli(
       root,
-      ["run", prompt, "--project", "dure", "--provider", "antigravity", "--send-delivery", "inbox",
-        "--idempotency-key", "run-inbox-agy", "--backend", "remote-a", "--json"],
+      ["run", "--project", "dure", "--provider", "antigravity", "--send-delivery", "inbox",
+        "--idempotency-key", "run-inbox-agy", "--backend", "remote-a", "--json", prompt],
       { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}`,
         DURE_AGENT_SPAWN_FIXTURE_RELEASE: "0.2.139" },
     );
     const [preview] = JSON.parse(readFileSync(remote.log, "utf8"));
-    expect(preview.request.operation).toBe("agent_spawn.preview");
+    expect(preview.request.operation).toBe("agent_spawn.start");
     expect(preview.request.body).toMatchObject({ providerId: "antigravity", sendDelivery: "inbox",
       interactionPreference: "native_cli" });
   });
 
-  it("records a Run's name as given only when the caller gave one", () => {
+  it("lets the backend name a Run unless the caller gives a name", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     const profilesPath = join(root, "backend-profiles.json");
@@ -2739,8 +2922,8 @@ describe("dure run and spawn CLI", () => {
       rmSync(remote.log, { force: true });
       const result = runCli(
         root,
-        ["run", prompt, "--project", "dure", "--provider", "codex", ...extra,
-          "--idempotency-key", key, "--backend", "remote-a", "--json"],
+        ["run", "--project", "dure", "--provider", "codex", ...extra,
+          "--idempotency-key", key, "--backend", "remote-a", "--json", prompt],
         { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
       );
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
@@ -2750,11 +2933,11 @@ describe("dure run and spawn CLI", () => {
     for (const [extra, agentName] of [[["--name", "lead-auth"], "lead-auth"],
       [["--worktree", "lead-auth"], "lead-auth"]]) {
       const preview = run(extra, "run-named-1");
-      expect(preview.body).toMatchObject({ agentName, agentNameSupplied: true });
-      expect(preview.expected.requiredCapabilities).toContain("agent_spawn.agent_name_supplied.v1");
+      expect(preview.body).toMatchObject({ name: agentName });
+      expect(preview.expected.requiredCapabilities).toContain("agent_spawn.start.v1");
     }
     const madeUp = run([], "run-made-up-1");
-    expect(madeUp.body.agentName).toMatch(/^codex-[0-9a-f]{12}$/);
+    expect(madeUp.body).not.toHaveProperty("name");
     expect(madeUp.body).not.toHaveProperty("agentNameSupplied");
   });
 
@@ -2765,8 +2948,8 @@ describe("dure run and spawn CLI", () => {
       rmSync(remote.log, { force: true });
       const result = runCli(
         root,
-        ["run", prompt, "--project", "dure", "--provider", "codex", ...extra,
-          "--idempotency-key", key, "--backend", "remote-a", "--json"],
+        ["run", "--project", "dure", "--provider", "codex", ...extra,
+          "--idempotency-key", key, "--backend", "remote-a", "--json", prompt],
         { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
       );
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
@@ -2774,7 +2957,7 @@ describe("dure run and spawn CLI", () => {
     };
 
     const selected = run(["--name", "migration-review", "--model", "gpt-6-sol", "--effort", "high"], "run-model-1");
-    expect(selected.preview).toMatchObject({ agentName: "migration-review", model: "gpt-6-sol", effort: "high" });
+    expect(selected.preview).toMatchObject({ name: "migration-review", model: "gpt-6-sol", effort: "high" });
     expect(selected.output.summary.state).toBe("succeeded");
     expect(selected.output.receipt.plan.request).toMatchObject({ model: "gpt-6-sol", effort: "high" });
     const modelOnly = run(["--model", "gpt-6-sol"], "run-model-2");
@@ -2789,12 +2972,12 @@ describe("dure run and spawn CLI", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     const env = { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` };
-    const run = ["run", prompt, "--project", "dure", "--provider", "codex", "--backend", "remote-a"];
+    const run = ["run", "--project", "dure", "--provider", "codex", "--backend", "remote-a"];
     for (const args of [
-      [...run, "--model", ""],
-      [...run, "--model", "gpt 5"],
-      [...run, "--effort", ""],
-      [...run, "--effort", "provider/high"],
+      [...run, "--model", "", prompt],
+      [...run, "--model", "gpt 5", prompt],
+      [...run, "--effort", "", prompt],
+      [...run, "--effort", "provider/high", prompt],
       ["spawn", "status", "--operation-id", "spawn-0123456789abcdef0123456789abcdef", "--model", "gpt-6-sol"],
       ["spawn", "apply", "--operation-id", "spawn-0123456789abcdef0123456789abcdef", "--plan-token",
         `sha256:${"b".repeat(64)}`, "--expected-sequence", "1", "--effort", "high"],
@@ -2832,17 +3015,17 @@ describe("dure run and spawn CLI", () => {
         root,
         [
           "run",
-          prompt,
           "--project",
           "dure",
           "--provider",
           "codex",
           "--worktree",
           "feature-x",
-          ...override,
           "--backend",
           "remote-a",
           "--json",
+          ...override,
+          prompt,
         ],
         {
           DURE_AGENT_SPAWN_LOG: remote.log,
@@ -2863,8 +3046,6 @@ describe("dure run and spawn CLI", () => {
       mkdirSync(selectorPath);
       const args = [
         "run",
-        prompt,
-        ...(explicitPath ? ["--path", selectorPath] : []),
         "--provider",
         "codex",
         "--idempotency-key",
@@ -2872,6 +3053,8 @@ describe("dure run and spawn CLI", () => {
         "--backend",
         "remote-a",
         "--json",
+        ...(explicitPath ? ["--path", selectorPath] : []),
+        prompt,
       ];
       const result = runCli(
         root,
@@ -2887,7 +3070,7 @@ describe("dure run and spawn CLI", () => {
       const report = JSON.parse(result.stdout);
       const observations = JSON.parse(readFileSync(remote.log, "utf8"));
       expect(observations[0].request.body).toMatchObject({
-        projectPath: explicitPath ? selectorPath : realpathSync(selectorPath),
+        place: { kind: explicitPath ? "registered_path" : "current_directory", path: explicitPath ? selectorPath : realpathSync(selectorPath) },
       });
       expect(observations[0].request.body).not.toHaveProperty("projectId");
       expect(report.receipt.plan).toMatchObject({
@@ -2905,7 +3088,6 @@ describe("dure run and spawn CLI", () => {
       root,
       [
         "run",
-        prompt,
         "--project",
         "dure",
         "--path",
@@ -2913,6 +3095,7 @@ describe("dure run and spawn CLI", () => {
         "--backend",
         "remote-a",
         "--json",
+        prompt,
       ],
       {
         DURE_AGENT_SPAWN_LOG: remote.log,
@@ -2921,13 +3104,13 @@ describe("dure run and spawn CLI", () => {
     );
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("--project ID | --path PATH");
+    expect(result.stderr).toContain("--project PROJECT | --path PATH");
     expect(existsSync(remote.log)).toBe(false);
   });
 
   it("sends the composed lead brief, not the bare goal, with --lead and never serializes it", async () => {
     // The brief is composed in cmdRun from the positional goal; what proves
-    // it reached the Run is the backend's view: the preview digest and the
+    // it reached the Run is the backend's view: the start note and the
     // apply prompt are those of leadRunPrompt(goal). The receipt stays free
     // of prompt text either way.
     const root = temporaryRoot();
@@ -2935,7 +3118,7 @@ describe("dure run and spawn CLI", () => {
     const goal = "close the three open onboarding issues";
     const result = await runCliAsync(
       root,
-      ["run", "--lead", goal, "--project", "dure", "--provider", "codex", "--idempotency-key", "lead-run-1", "--backend", "remote-a", "--json"],
+      ["run", "--lead", "--project", "dure", "--provider", "codex", "--idempotency-key", "lead-run-1", "--backend", "remote-a", "--json", goal],
       { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
     );
 
@@ -2943,9 +3126,10 @@ describe("dure run and spawn CLI", () => {
     const composed = leadRunPrompt(goal);
     expect(composed).not.toBe(goal);
     const observations = JSON.parse(readFileSync(remote.log, "utf8"));
-    expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.preview", "agent_spawn.apply"]);
-    expect(observations[0].request.body.promptDigest).toBe(`sha256:${createHash("sha256").update(composed).digest("hex")}`);
-    expect(observations[1].request.body.prompt).toBe(composed);
+    expect(observations.map(({ request }) => request.operation)).toEqual(["agent_spawn.start", "agent_spawn.start"]);
+    expect(observations[0].request.body.note).toBe(composed);
+    expect(JSON.parse(result.stdout).receipt.plan.request.promptDigest).toBe(`sha256:${createHash("sha256").update(composed).digest("hex")}`);
+    expect(observations[1].request.body.note).toBe(composed);
     expect(JSON.parse(result.stdout)).toMatchObject({
       receipt: { state: "succeeded", plan: { request: { providerId: "codex" } } },
       presentation: { state: "headless" },
@@ -2959,7 +3143,7 @@ describe("dure run and spawn CLI", () => {
     const goal = "close the three open onboarding issues";
     const result = await runCliAsync(
       root,
-      ["run", "--lead", "--merge-policy", "review", goal, "--project", "dure", "--provider", "codex", "--idempotency-key", "lead-run-review-1", "--backend", "remote-a", "--json"],
+      ["run", "--lead", "--merge-policy", "review", "--project", "dure", "--provider", "codex", "--idempotency-key", "lead-run-review-1", "--backend", "remote-a", "--json", goal],
       { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` },
     );
 
@@ -2967,8 +3151,9 @@ describe("dure run and spawn CLI", () => {
     const composed = leadRunPrompt(goal, { mergePolicy: "review" });
     expect(composed).not.toBe(leadRunPrompt(goal));
     const observations = JSON.parse(readFileSync(remote.log, "utf8"));
-    expect(observations[0].request.body.promptDigest).toBe(`sha256:${createHash("sha256").update(composed).digest("hex")}`);
-    expect(observations[1].request.body.prompt).toBe(composed);
+    expect(observations[0].request.body.note).toBe(composed);
+    expect(JSON.parse(result.stdout).receipt.plan.request.promptDigest).toBe(`sha256:${createHash("sha256").update(composed).digest("hex")}`);
+    expect(observations[1].request.body.note).toBe(composed);
     expect(result.stdout).not.toContain("Merge policy");
   });
 
@@ -2976,14 +3161,14 @@ describe("dure run and spawn CLI", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     const env = { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` };
-    const run = ["run", "x".repeat(16_508), "--project", "dure", "--provider", "codex",
-      "--idempotency-key", "long-prompt-1", "--backend", "remote-a"];
+    const run = ["run", "--project", "dure", "--provider", "codex",
+      "--idempotency-key", "long-prompt-1", "--backend", "remote-a", "x".repeat(16_508)];
 
     const text = runCli(root, run, env);
     expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(2);
     expect(text.stdout).toContain("The prompt has 16,508 bytes; at most 16,384 fit. Nothing was started.");
 
-    const json = runCli(root, [...run, "--json"], env);
+    const json = runCli(root, [run[0], "--json", ...run.slice(1)], env);
     expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(2);
     expect(JSON.parse(json.stdout)).toMatchObject({
       kind: "dure.agent_spawn.error",
@@ -3015,7 +3200,6 @@ describe("dure run and spawn CLI", () => {
         root,
         [
           "run",
-          prompt,
           "--project",
           "dure",
           "--provider",
@@ -3025,6 +3209,7 @@ describe("dure run and spawn CLI", () => {
           "--backend",
           "remote-a",
           "--json",
+          prompt,
         ],
         {
           DURE_AGENT_SPAWN_LOG: remote.log,
@@ -3046,7 +3231,7 @@ describe("dure run and spawn CLI", () => {
           },
         },
       });
-      expect(result.stdout).not.toContain("/remote/dure");
+      expect(JSON.parse(result.stdout).place).toEqual({ kind: "project", projectId: "dure", path: "/remote/dure" });
       expect(client.requests).toEqual([
         expect.objectContaining({
           method: "POST",
@@ -3076,20 +3261,17 @@ describe("dure run and spawn CLI", () => {
       ]);
       const backendRequests = JSON.parse(readFileSync(remote.log, "utf8"));
       expect(backendRequests[0].request).toMatchObject({
-        operation: "agent_spawn.preview",
-        body: { includePresentationProject: true },
+        operation: "agent_spawn.start",
+        body: { place: { kind: "project", projectId: "dure" }, prepareOnly: true },
         expected: {
-          requiredCapabilities: expect.arrayContaining([
-            "agent_spawn.presentation_project.v1",
-            "agent_spawn.preview.v2",
-          ]),
+          requiredCapabilities: ["agent_spawn.start.v1"],
         },
       });
       expect(
         backendRequests.map(
           ({ request }) => request.operation,
         ),
-      ).toEqual(["agent_spawn.preview", "agent_spawn.apply"]);
+      ).toEqual(["agent_spawn.start", "agent_spawn.start"]);
     } finally {
       await client.close();
     }
@@ -3104,7 +3286,6 @@ describe("dure run and spawn CLI", () => {
         root,
         [
           "run",
-          prompt,
           "--project",
           "dure",
           "--provider",
@@ -3114,6 +3295,7 @@ describe("dure run and spawn CLI", () => {
           "--backend",
           "remote-a",
           "--json",
+          prompt,
         ],
         {
           DURE_AGENT_SPAWN_FIXTURE_APPLY_STATE: "prompt_delivery_uncertain",
@@ -3152,8 +3334,8 @@ describe("dure run and spawn CLI", () => {
       try {
         return await runCliAsync(
           root,
-          ["run", prompt, "--project", "dure", "--provider", "codex", "--idempotency-key",
-            "run-login-gated-1", "--backend", "remote-a", ...(json ? ["--json"] : [])],
+          ["run", "--project", "dure", "--provider", "codex", "--idempotency-key",
+            "run-login-gated-1", "--backend", "remote-a", ...(json ? ["--json"] : []), prompt],
           {
             DURE_AGENT_SPAWN_FIXTURE_APPLY_STATE: "prompt_delivery_uncertain",
             DURE_AGENT_SPAWN_FIXTURE_STARTUP_GATE: "login",
@@ -3182,11 +3364,52 @@ describe("dure run and spawn CLI", () => {
       error_code: "agent_spawn_prompt_behind_login",
     });
 
+    // Its pane is open, and the brief rode the launch command (#3181).
+    const advice = "The agent's account is not signed in, and only a person signs it in. Its pane is open in " +
+      "the app.\nOnce they're past it, the agent starts on the task by itself: do not send the task again.";
+    expect(report.summary.error.message).toBe(advice);
+
     const text = await run(false);
     expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(1);
     expect(text.stdout).toContain("state\tprompt_delivery_uncertain");
     expect(text.stdout).toContain("startup_gate\tlogin");
     expect(text.stdout).toContain("detail\tCodex is showing its sign-in screen");
+    expect(text.stdout).toContain(`\n${advice}\npane\t`);
+  });
+
+  it("says how to show a person a headless worker waiting at its folder question (#3181)", async () => {
+    const run = (json) => {
+      const root = temporaryRoot();
+      const remote = installRunRemoteFixture(root);
+      return runCliAsync(
+        root,
+        ["run", prompt, "--project", "dure", "--provider", "codex", "--idempotency-key",
+          "run-trust-headless-1", "--backend", "remote-a", ...(json ? ["--json"] : [])],
+        {
+          DURE_AGENT_SPAWN_FIXTURE_APPLY_STATE: "prompt_delivery_uncertain",
+          DURE_AGENT_SPAWN_FIXTURE_STARTUP_GATE: "workspace_trust",
+          DURE_AGENT_SPAWN_LOG: remote.log,
+          HMUX_SESSION_ID: "",
+          HMUX_WORKSPACE_ID: "",
+          PATH: `${remote.bin}:${process.env.PATH}`,
+        },
+      );
+    };
+
+    const json = await run(true);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(1);
+    const { summary } = JSON.parse(json.stdout);
+    expect(summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "workspace_trust",
+      presentation: "headless" });
+    const advice = "The agent is asking whether to trust this folder, and only a person decides that. Show it to " +
+      `them with dure attach ${summary.sessionId} --workspace ${summary.workspaceId} --backend remote-a in a ` +
+      `terminal, or dure runs open ${summary.agentId} --space SPACE --backend remote-a in the app.\n` +
+      "Once they're past it, the agent starts on the task by itself: do not send the task again.";
+    expect(summary.error.message).toBe(advice);
+
+    const text = await run(false);
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(1);
+    expect(text.stdout).toContain(`\n${advice}\npane\theadless`);
   });
 
   it("names the login gate a typed brief met after the launch", async () => {
@@ -3198,8 +3421,8 @@ describe("dure run and spawn CLI", () => {
     try {
       const result = await runCliAsync(
         root,
-        ["run", prompt, "--project", "dure", "--provider", "codex", "--idempotency-key",
-          "run-login-after-prompt-1", "--backend", "remote-a", "--json"],
+        ["run", "--project", "dure", "--provider", "codex", "--idempotency-key",
+          "run-login-after-prompt-1", "--backend", "remote-a", "--json", prompt],
         {
           DURE_AGENT_SPAWN_FIXTURE_APPLY_STATE: "prompt_delivery_uncertain",
           DURE_AGENT_SPAWN_FIXTURE_STARTUP_GATE: "login",
@@ -3214,6 +3437,10 @@ describe("dure run and spawn CLI", () => {
       const report = JSON.parse(result.stdout);
       expect(report.receipt.completed[1].evidence.startup_gate).toBeUndefined();
       expect(report.summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "login" });
+      // Claude ends that turn at sign-in and does not retry it, so the
+      // backend's detail, not this advice, says what becomes of the brief.
+      expect(report.summary.error.message.split("\n")[1])
+        .toBe("The detail says what becomes of the task once they're past it.");
     } finally {
       await client.close();
     }
@@ -3233,7 +3460,6 @@ describe("dure run and spawn CLI", () => {
         root,
         [
           "run",
-          prompt,
           "--project",
           "dure",
           "--provider",
@@ -3243,6 +3469,7 @@ describe("dure run and spawn CLI", () => {
           "--backend",
           "remote-a",
           "--json",
+          prompt,
         ],
         {
           DURE_AGENT_SPAWN_LOG: remote.log,
@@ -3267,7 +3494,7 @@ describe("dure run and spawn CLI", () => {
         JSON.parse(readFileSync(remote.log, "utf8")).map(
           ({ request }) => request.operation,
         ),
-      ).toEqual(["agent_spawn.preview", "agent_spawn.apply"]);
+      ).toEqual(["agent_spawn.start", "agent_spawn.start"]);
       expect(client.requests).toHaveLength(1);
     } finally {
       await client.close();
@@ -3293,8 +3520,8 @@ describe("dure run and spawn CLI", () => {
       try {
         const result = await runCliAsync(
           root,
-          ["run", prompt, "--project", "dure", "--provider", "codex", "--idempotency-key",
-            "run-column-full-1", "--backend", "remote-a", ...(json ? ["--json"] : [])],
+          ["run", "--project", "dure", "--provider", "codex", "--idempotency-key",
+            "run-column-full-1", "--backend", "remote-a", ...(json ? ["--json"] : []), prompt],
           {
             DURE_AGENT_SPAWN_LOG: remote.log,
             HMUX_SESSION_ID: "source-session",
@@ -3355,7 +3582,6 @@ describe("dure run and spawn CLI", () => {
         root,
         [
           "run",
-          prompt,
           "--project",
           "dure",
           "--provider",
@@ -3365,6 +3591,7 @@ describe("dure run and spawn CLI", () => {
           "--backend",
           "remote-a",
           "--json",
+          prompt,
         ],
         {
           DURE_AGENT_SPAWN_LOG: remote.log,
@@ -3402,7 +3629,6 @@ describe("dure run and spawn CLI", () => {
         root,
         [
           "run",
-          prompt,
           "--project",
           "dure",
           "--provider",
@@ -3411,6 +3637,7 @@ describe("dure run and spawn CLI", () => {
           "run-uncertain-pane-failed-1",
           "--backend",
           "remote-a",
+          prompt,
         ],
         {
           DURE_AGENT_SPAWN_FIXTURE_APPLY_STATE: "prompt_delivery_uncertain",
@@ -3641,12 +3868,12 @@ describe("dure run and spawn CLI", () => {
     const help = runCli(root, ["help"]);
     expect(help.status, help.stderr).toBe(0);
     expect(help.stdout).toContain(
-      "dure spawn preview (--project <id> | --path <path>)",
+      "dure spawn preview (--project <project> | --path <path>)",
     );
     expect(help.stdout).toContain("dure spawn apply --operation-id <id>");
     expect(help.stdout).toContain("dure spawn status (--operation-id <id>");
     expect(help.stdout).toContain(
-      "dure run [--project <id> | --path <path>]",
+      "dure run [--project <project> | --path <path>]",
     );
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
   });

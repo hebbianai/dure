@@ -192,6 +192,9 @@ impl<'de> Deserialize<'de> for Answer {
 #[serde(rename_all = "camelCase")]
 pub struct MessagePage {
     pub messages: Vec<Message>,
+    /// Personal message progress, projected from existing delivery records.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<MessageReceipt>,
     /// Whether more messages lie beyond this page, in the direction asked.
     pub more: bool,
     /// For the replies to a message: whether the caller follows that
@@ -199,6 +202,21 @@ pub struct MessagePage {
     /// agent, which follows nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MessageReceipt {
+    pub seq: u64,
+    pub status: MessageStatus,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    Read,
+    Answered,
+    #[serde(other)]
+    Sent,
 }
 
 /// The caller of a question, as if their device had confirmed it. A question
@@ -460,6 +478,7 @@ fn page(messages: Vec<Message>, range: Range, limit: usize) -> Result<MessagePag
     Ok(MessagePage {
         more: messages.len() < found,
         messages,
+        receipts: Vec::new(),
         following: None,
     })
 }

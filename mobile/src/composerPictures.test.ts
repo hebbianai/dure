@@ -156,6 +156,60 @@ describe("the composer's pictures", () => {
     expect(button?.disabled).toBe(false);
   });
 
+  describe("with other files beside them", () => {
+    /** As the real one: only a picture's bytes make a picture. */
+    const onlyPictures = async (file: Blob): Promise<PreparedPicture> => {
+      const name = await file.text();
+      if (!name.startsWith("picture")) return { ok: false, problem: "type" };
+      return { ok: true, picture: { ...picture(name), mediaType: "image/jpeg" } };
+    };
+    const withFiles = () => open({ files: { most: 3, maxBytes: 20 }, prepare: onlyPictures });
+    const named = (name: string, words: string) => new File([words], name);
+    const names = (opened: ReturnType<typeof open>) => opened.pictures.items.map(({ name }) => name);
+
+    it("takes any file, a picture made ready and the rest as they are", async () => {
+      const opened = withFiles();
+      const { attach, tray } = opened.pictures;
+      expect(attach?.querySelector("button")?.getAttribute("aria-label")).toBe("Attach files");
+      expect(attach?.querySelector("input")?.accept).toBe("");
+      const plan = named("plan.pdf", "the plan");
+      await opened.pictures.add([named("Photo 1.PNG", "picture-1"), plan]);
+      // Drawn again as a JPEG, the photo is named as one.
+      expect(names(opened)).toEqual(["Photo 1.jpg", "plan.pdf"]);
+      expect(opened.pictures.items[1]).toMatchObject({ file: plan });
+      expect(ids(opened.pictures.pictures)).toEqual(["picture-1"]);
+      expect(tray.querySelector(".chat__picture--file")?.textContent).toBe("plan.pdf");
+      tray.querySelector<HTMLButtonElement>('[aria-label="Remove plan.pdf"]')?.click();
+      expect(names(opened)).toEqual(["Photo 1.jpg"]);
+    });
+
+    it("says why a file was not added", async () => {
+      const opened = withFiles();
+      await opened.pictures.add([named("empty.txt", ""), named("long.txt", "x".repeat(21))]);
+      expect(opened.refused.mock.calls).toEqual([["empty"], ["large"]]);
+      await opened.pictures.add(["a", "b", "c", "d"].map((name) => named(name, name)));
+      expect(opened.refused).toHaveBeenLastCalledWith("many");
+      expect(names(opened)).toEqual(["a", "b", "c"]);
+      expect(opened.pictures.attach?.querySelector("button")?.disabled).toBe(true);
+    });
+
+    it("takes a pasted file, and files given back stand in front", async () => {
+      const opened = withFiles();
+      const field = document.createElement("textarea");
+      opened.pictures.listen(field);
+      const event = new Event("paste", { cancelable: true });
+      const pasted = { files: [named("notes.md", "notes")], types: ["Files"] };
+      Object.defineProperty(event, "clipboardData", { value: pasted });
+      field.dispatchEvent(event);
+      await vi.waitFor(() => expect(names(opened)).toEqual(["notes.md"]));
+      const sent = opened.pictures.items;
+      opened.pictures.clear();
+      await opened.pictures.add([named("later.md", "later")]);
+      opened.pictures.restore(sent);
+      expect(names(opened)).toEqual(["notes.md", "later.md"]);
+    });
+  });
+
   it("draws a message's pictures as the conversation draws its images, and none as nothing", () => {
     expect(pictureStrip([])).toBeUndefined();
     expect(pictureStrip()).toBeUndefined();

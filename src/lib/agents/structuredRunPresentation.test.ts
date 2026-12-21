@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { rereadRunOnConflict } from "@/lib/agents/runRuntimeReread";
 import {
 	presentStructuredRun,
 	presentStructuredRunInBackground,
@@ -7,6 +8,7 @@ import {
 } from "@/lib/agents/structuredRunPresentation";
 import type { CliManagedRunPresentationState } from "@/lib/cli/managedRunPresentationModel";
 import type { DureStructuredAgentRunResultV1 } from "@/lib/ipc/dureAgentRun";
+import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { WORKER_COLUMN_FULL } from "@/lib/workspace/dock/workerColumnPlacement";
 import type { Project } from "@/types";
 
@@ -104,6 +106,12 @@ describe("projectStructuredRunAgent", () => {
 			leadAgentId: "agent-lead",
 		});
 		expect(projectStructuredRunAgent(state(), run, project).agent.runParent).toBeUndefined();
+	});
+
+	it("keeps when the Run started on the Agent it records, and no time where none is given", () => {
+		const made = projectStructuredRunAgent(state(), run, project, undefined, undefined, 1_700_000_000_000);
+		expect(made.agent.startedAtMs).toBe(1_700_000_000_000);
+		expect(Object.keys(projectStructuredRunAgent(state(), run, project).agent)).not.toContain("startedAtMs");
 	});
 
 	it("converges the same interaction and preserves its pinned credential", () => {
@@ -254,6 +262,86 @@ describe("projectStructuredRunAgent", () => {
 		});
 	});
 
+	it("reads a Chat moved outside this app from its backend once, then opens it (#2905)", async () => {
+		const destination: Project = {
+			...project,
+			id: "project-2",
+			path: "/destination",
+		};
+		const listed = projectStructuredRunAgent(state(), run, project).agent;
+		let current: CliManagedRunPresentationState = {
+			...state(),
+			projects: [project, destination],
+			agents: [listed],
+		};
+		const inspect = vi.fn(
+			async () =>
+				({ state: "stable" }) as DureAgentRuntimeProjectionInspectResultV1,
+		);
+		// The backend's record of the move, as the shared runtime writer applies it.
+		const writeMove = vi.fn().mockImplementation(() => {
+			current = {
+				...current,
+				agents: [
+					{
+						...listed,
+						projectId: destination.id,
+						worktreePath: destination.path,
+					},
+				],
+			};
+		});
+		const dependencies: StructuredRunPresentationDependencies = {
+			windowLabel: () => "main",
+			readState: () => current,
+			setState: (producer) => {
+				current = { ...current, ...producer(current) };
+			},
+			ensureProject: vi.fn(async () => destination),
+			refreshRuntime: (moved, projectRun) =>
+				rereadRunOnConflict(moved, projectRun, {
+					readAgents: () => current.agents,
+					inspect,
+					project: writeMove,
+				}),
+			requestSpaceMount: vi.fn(),
+			waitForSpace: vi.fn(async () => ({})),
+			resolveReference: vi.fn(),
+			openAgent: vi.fn(() => "presented-pane"),
+		};
+		const moved = { ...run, projectId: "project-2" };
+
+		const agent = await presentStructuredRunInBackground(
+			moved,
+			{ projectPath: destination.path },
+			dependencies,
+		);
+
+		expect(inspect).toHaveBeenCalledWith({
+			agentId: run.agentId,
+			backendProfileId: run.backendProfileId,
+		});
+		expect(writeMove).toHaveBeenCalledTimes(1);
+		expect(agent).toMatchObject({
+			id: run.agentId,
+			projectId: destination.id,
+			worktreePath: destination.path,
+		});
+		expect(current.agents).toHaveLength(1);
+
+		// A record the backend doesn't bring up to date is still refused.
+		current = { ...current, agents: [listed] };
+		writeMove.mockImplementation(() => {});
+		await expect(
+			presentStructuredRunInBackground(
+				moved,
+				{ projectPath: destination.path },
+				dependencies,
+			),
+		).rejects.toMatchObject({ code: "client_agent_identity_conflict" });
+		expect(inspect).toHaveBeenCalledTimes(2);
+	});
+
 	it("projects an SSH Chat run onto the uniquely mapped remote project", async () => {
 		const remoteProject: Project = {
 			...project,
@@ -359,6 +447,93 @@ describe("presentStructuredRun", () => {
 			}
 		},
 	);
+
+	it.each([
+		["opens a pane for a Chat moved outside this app once it has read the backend", false],
+		["refuses it when its Space moved to another window during the read", true],
+	])("%s (#2905)", async (_, spaceMoves) => {
+		const destination: Project = {
+			...project,
+			id: "project-2",
+			path: "/destination",
+		};
+		const listed = projectStructuredRunAgent(state(), run, project).agent;
+		let current: CliManagedRunPresentationState = {
+			...state(),
+			projects: [project, destination],
+			spaces: [{ id: "space-1", name: "Build" }],
+			agents: [listed],
+		};
+		let windowLabel = "main";
+		const inspect = vi.fn(async () => {
+			if (spaceMoves) windowLabel = "win-popout-space-1";
+			return { state: "stable" } as DureAgentRuntimeProjectionInspectResultV1;
+		});
+		const openAgent = vi.fn(() => "presented-pane");
+		const dependencies: StructuredRunPresentationDependencies = {
+			windowLabel: () => windowLabel,
+			readState: () => current,
+			setState: (producer) => {
+				current = { ...current, ...producer(current) };
+			},
+			ensureProject: vi.fn(async () => destination),
+			refreshRuntime: (moved, projectRun) =>
+				rereadRunOnConflict(moved, projectRun, {
+					readAgents: () => current.agents,
+					inspect,
+					// The backend's record of the move, as the shared writer applies it.
+					project: vi.fn().mockImplementation(() => {
+						current = {
+							...current,
+							agents: [
+								{
+									...listed,
+									projectId: destination.id,
+									worktreePath: destination.path,
+								},
+							],
+						};
+					}),
+				}),
+			requestSpaceMount: vi.fn(),
+			waitForSpace: vi.fn(async () => ({})),
+			resolveReference: vi.fn(),
+			openAgent,
+		};
+
+		const presented = presentStructuredRun(
+			{ ...run, projectId: destination.id },
+			{
+				projectPath: destination.path,
+				spaceId: "space-1",
+				windowLabel: "main",
+			},
+			dependencies,
+		);
+
+		if (spaceMoves) {
+			await expect(presented).rejects.toMatchObject({
+				code: "client_space_window_changed",
+			});
+			expect(openAgent).not.toHaveBeenCalled();
+		} else {
+			await expect(presented).resolves.toMatchObject({
+				pane: { panelId: "presented-pane", outcome: "reused" },
+			});
+			expect(openAgent).toHaveBeenCalledWith(
+				"space-1",
+				expect.objectContaining({
+					id: run.agentId,
+					projectId: destination.id,
+					worktreePath: destination.path,
+				}),
+				undefined,
+				undefined,
+				"always",
+			);
+		}
+		expect(inspect).toHaveBeenCalledOnce();
+	});
 
 	it("keeps the resumed workspace snapshot when the source is removed while the Space mounts", async () => {
 		const source = {
