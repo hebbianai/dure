@@ -89,7 +89,6 @@ export const team: Record<string, string> = {
 	"team.composer.placeholder": "Mensagem para {name}",
 	"team.composer.placeholderUnnamed": "Escreva uma mensagem",
 	"team.composer.replyPlaceholder": "Responder",
-	"team.composer.replyTo": "Resposta a: {words}",
 	"team.composer.replyDrop": "Remover a citação",
 	"team.composer.readOnly": "Você pode ler esta conversa, mas não escrever nela.",
 	"team.composer.attach": "Anexar arquivos",

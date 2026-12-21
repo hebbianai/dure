@@ -14,26 +14,17 @@ const GONE = {
 } as const;
 
 /** The message a reply answers, in one line with a rule before it: who
- * wrote it and its first words, or that it is gone. `words` puts them in
- * other words, as the box does while the reply is written. */
-export function TeamMessageQuote({
-	quote,
-	words,
-	className,
-}: {
-	quote: MessageQuote;
-	words?: (quoted: string) => string;
-	className?: string;
-}) {
+ * wrote it and its first words, or that it is gone. The same line stands
+ * in the box while the reply is written and above the reply once sent. */
+export function TeamMessageQuote({ quote, className }: { quote: MessageQuote; className?: string }) {
 	const { snapshot } = useTeamChannels();
 	const gone = quote.is !== "words";
 	const said = gone
 		? t(GONE[quote.is])
-		: (words?.(quote.words) ??
-			t("team.message.quote", {
+		: t("team.message.quote", {
 				name: nameInWords(principalName(snapshot.directory, quote.author)),
 				words: quote.words,
-			}));
+			});
 	return (
 		<p
 			data-slot="team-quote"

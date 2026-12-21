@@ -89,7 +89,6 @@ export const team: Record<string, string> = {
 	"team.composer.placeholder": "{name} にメッセージ",
 	"team.composer.placeholderUnnamed": "メッセージを入力",
 	"team.composer.replyPlaceholder": "返信",
-	"team.composer.replyTo": "返信先: {words}",
 	"team.composer.replyDrop": "引用を外す",
 	"team.composer.readOnly": "この会話は読めますが、書き込めません。",
 	"team.composer.attach": "ファイルを添付",

@@ -89,7 +89,6 @@ export const team: Record<string, string> = {
 	"team.composer.placeholder": "发消息到 {name}",
 	"team.composer.placeholderUnnamed": "输入消息",
 	"team.composer.replyPlaceholder": "回复",
-	"team.composer.replyTo": "回复：{words}",
 	"team.composer.replyDrop": "移除引用",
 	"team.composer.readOnly": "你可以阅读此对话，但不能在其中发言。",
 	"team.composer.attach": "附加文件",

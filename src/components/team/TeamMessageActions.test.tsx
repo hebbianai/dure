@@ -248,14 +248,16 @@ describe("replying to one message", () => {
 		host.answers = true;
 		const { post, field } = converse(TALK);
 		fireEvent.click(screen.getAllByRole("button", { name: t("team.message.answer") })[0]);
-		expect(quoteInBox()).toBe(t("team.composer.replyTo", { words: "The login work is split in three." }));
+		// The same line as above a sent reply, behind the mark that says what it is for.
+		expect(quoteInBox()).toBe(t("team.message.quote", { name: "Theo", words: "The login work is split in three." }));
+		expect(screen.getByRole("img", { name: t("team.message.answer") })).toBeTruthy();
 		expect(document.activeElement).toBe(field);
 		// Another one picked takes its place.
 		fireEvent.contextMenu(screen.getAllByRole("article")[1]);
 		fireEvent.click(menuItem(t("team.message.answer")) as HTMLElement);
 		await waitFor(() =>
 			expect(quoteInBox()).toBe(
-				t("team.composer.replyTo", { words: "The release can go out tomorrow or wait until Monday." }),
+				t("team.message.quote", { name: "Theo", words: "The release can go out tomorrow or wait until Monday." }),
 			),
 		);
 		fireEvent.change(field, { target: { value: "Tomorrow at nine." } });
@@ -291,7 +293,7 @@ describe("replying to one message", () => {
 		fireEvent.change(field, { target: { value: "" } });
 		fireEvent.keyDown(field, { key: "ArrowUp" });
 		expect(quoteInBox()).toBe(
-			t("team.composer.replyTo", { words: "The release can go out tomorrow or wait until Monday." }),
+			t("team.message.quote", { name: "Theo", words: "The release can go out tomorrow or wait until Monday." }),
 		);
 	});
 

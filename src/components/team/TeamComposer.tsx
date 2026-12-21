@@ -1,4 +1,4 @@
-import { AtSign, Paperclip, X } from "lucide-react";
+import { AtSign, Paperclip, Reply, X } from "lucide-react";
 import { useAreaFileDrops } from "@/components/files/FileDropArea";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
@@ -348,12 +348,14 @@ export function TeamComposer({
 			header={
 				<>
 					{replyTo && (
-						<div data-slot="team-reply-to" className="mb-1 flex min-w-0 items-center gap-1 pl-1">
-							<TeamMessageQuote
-								quote={replyTo}
-								words={(words) => t("team.composer.replyTo", { words })}
-								className="flex-1"
+						<div data-slot="team-reply-to" className="mb-1 flex min-w-0 items-center gap-1.5 pl-1">
+							{/* The mark says what the line is for; it stands for the rule. */}
+							<Reply
+								role="img"
+								aria-label={t("team.message.answer")}
+								className="size-3.5 shrink-0 text-muted-foreground"
 							/>
+							<TeamMessageQuote quote={replyTo} className="flex-1 border-l-0 pl-0" />
 							<IconButton
 								title={t("team.composer.replyDrop")}
 								className="size-5 shrink-0"

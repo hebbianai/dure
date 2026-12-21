@@ -90,7 +90,6 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.composer.placeholder": "Message {name}",
 	"team.composer.placeholderUnnamed": "Write a message",
 	"team.composer.replyPlaceholder": "Reply",
-	"team.composer.replyTo": "Reply to: {words}",
 	"team.composer.replyDrop": "Remove the quote",
 	"team.composer.readOnly": "You can read this conversation but not write in it.",
 	"team.composer.attach": "Attach files",

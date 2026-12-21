@@ -89,7 +89,6 @@ export const team: Record<string, string> = {
 	"team.composer.placeholder": "{name}에 메시지 보내기",
 	"team.composer.placeholderUnnamed": "메시지 보내기",
 	"team.composer.replyPlaceholder": "답장",
-	"team.composer.replyTo": "답장 대상: {words}",
 	"team.composer.replyDrop": "인용 빼기",
 	"team.composer.readOnly": "이 대화는 읽을 수만 있고 쓸 수는 없습니다.",
 	"team.composer.attach": "파일 첨부",
