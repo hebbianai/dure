@@ -6,12 +6,7 @@ import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { t } from "@/lib/i18n";
 import { draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
-import { directConversations } from "@/lib/team/direct/appDirectConversations";
-import { writeFirst } from "@/lib/work/writeFirst";
-
-/** A post the person's device keeps and sends again: it goes from the box,
- * as one sent does, and its conversation shows once it is in. */
-const NOT_SENT = "not_sent";
+import { sendWriteFirstDraft, writeFirstPlace } from "@/lib/work/sendWriteFirst";
 
 /** The box for an agent that has not written to the person and shows no
  * box of its provider's (#3111): the first send opens their conversation,
@@ -20,7 +15,7 @@ const NOT_SENT = "not_sent";
 export function WorkWriteFirst({ profile, agentId, name }: { profile: string; agentId: string; name: string }) {
 	// Kept as the conversations' boxes keep theirs: it stays while another
 	// row shows.
-	const here = `first:${profile}\n${agentId}`;
+	const here = writeFirstPlace(profile, agentId);
 	const { body, notice, sending } = useComposerDrafts((state) => draftAt(state, here));
 	const { change, leave } = useComposerDrafts.getState();
 	useEffect(() => () => leave(here), [leave, here]);
@@ -29,14 +24,7 @@ export function WorkWriteFirst({ profile, agentId, name }: { profile: string; ag
 	const placeholder = name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed");
 	const submit = async () => {
 		if (sending || !body.trim()) return;
-		change(here, () => ({ sending: true, notice: undefined }));
-		const outcome = await writeFirst(directConversations(), { profile, agentId }, body);
-		const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
-		change(here, () => ({
-			sending: false,
-			notice: outcome.taken ? undefined : outcome.notice,
-			...(outcome.taken || kept ? { body: "" } : {}),
-		}));
+		await sendWriteFirstDraft(here, { profile, agentId });
 	};
 	return (
 		<div className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col" style={{ fontSize, lineHeight }}>

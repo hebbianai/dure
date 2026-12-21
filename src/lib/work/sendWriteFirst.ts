@@ -1,0 +1,42 @@
+// The send of the box that writes to an agent first (#3111): what Work's
+// box does when the person presses Send, and what the quick message box
+// (#3098) asks the main window to do for them. One function, so one draft and
+// one Send lock: the draft's `sending`, under the draft's own place.
+import { type DraftPlace, draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import type { DirectConversations } from "@/lib/team/direct/directConversations";
+import { writeFirst } from "@/lib/work/writeFirst";
+import type { ComposerSent } from "@/lib/team/composerSend";
+
+/** A post the person's device keeps and sends again: it goes from the box,
+ * as one sent does, and its conversation shows once it is in. */
+const NOT_SENT = "not_sent";
+
+/** Where the first words to an agent are kept, as the conversations' boxes
+ * keep theirs: they stay while another row shows. */
+export function writeFirstPlace(profile: string, agentId: string): DraftPlace {
+	return `first:${profile}\n${agentId}`;
+}
+
+/** Sends the draft at `place` as the first words to `to`, unless it is on
+ * its way already or holds no words: then nothing is sent and nothing is
+ * returned. A refused first send keeps its words, with why; one taken or kept
+ * clears them. */
+export async function sendWriteFirstDraft(
+	place: DraftPlace,
+	to: { profile: string; agentId: string },
+	list: Pick<DirectConversations, "openWith" | "workspaceOf"> = directConversations(),
+): Promise<ComposerSent | undefined> {
+	const { change } = useComposerDrafts.getState();
+	const { body, sending } = draftAt(useComposerDrafts.getState(), place);
+	if (sending || !body.trim()) return undefined;
+	change(place, () => ({ sending: true, notice: undefined }));
+	const outcome = await writeFirst(list, to, body);
+	const kept = !outcome.taken && outcome.notice.reason === NOT_SENT;
+	change(place, () => ({
+		sending: false,
+		notice: outcome.taken ? undefined : outcome.notice,
+		...(outcome.taken || kept ? { body: "" } : {}),
+	}));
+	return { taken: outcome.taken, kept };
+}
