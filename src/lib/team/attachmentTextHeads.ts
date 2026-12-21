@@ -46,4 +46,3 @@ export function textHead(
 	);
 	return head;
 }
-
