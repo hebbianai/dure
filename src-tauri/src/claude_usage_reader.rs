@@ -762,11 +762,15 @@ mod tests {
         )
     }
 
-    fn chunked(body: &str) -> String {
-        format!(
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
-            body.len()
-        )
+    /// A response that sends its body in `chunks`, one chunk each.
+    fn chunked(chunks: &[&str]) -> String {
+        let mut response =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_owned();
+        for chunk in chunks {
+            response.push_str(&format!("{:x}\r\n{chunk}\r\n", chunk.len()));
+        }
+        response.push_str("0\r\n\r\n");
+        response
     }
 
     /// A local server's exchange, which fails the test if the client never
@@ -785,7 +789,7 @@ mod tests {
 
     /// The client reads a body of up to the cap it is given, and says no more
     /// than that a larger one is larger, whether the response gives its
-    /// length or sends chunks.
+    /// length or sends chunks, however many.
     #[tokio::test]
     async fn the_client_reads_a_body_up_to_its_cap() {
         let client = ClaudeUsage::prepare(Path::new("/")).await.unwrap();
@@ -793,8 +797,10 @@ mod tests {
         for (response, status, body) in [
             (sized("200 OK", "12345"), 200, read(b"12345")),
             (sized("200 OK", "123456"), 200, UsageHttpBody::OverLimit),
-            (chunked("12345"), 200, read(b"12345")),
-            (chunked("123456"), 200, UsageHttpBody::OverLimit),
+            (chunked(&["12345"]), 200, read(b"12345")),
+            (chunked(&["123456"]), 200, UsageHttpBody::OverLimit),
+            (chunked(&["123", "45"]), 200, read(b"12345")),
+            (chunked(&["123", "456"]), 200, UsageHttpBody::OverLimit),
             // A refusal's body is not read: its status says all.
             (sized("429 Too Many Requests", "123456"), 429, read(b"")),
         ] {
