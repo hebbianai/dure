@@ -8,6 +8,8 @@
  * - `unreachable`: the computer can't be reached, and an answer was refused;
  * - `gone`: the agent was removed; `gone-away`: and its computer can't be
  *   reached;
+ * - `given-back`: an answer typed on the message's notification was not sent;
+ *   `given-back-unsure`: and may have arrived after all;
  * - `empty`: nothing was read yet and the computer can't be reached.
  */
 import "../src/styles.css";
@@ -67,6 +69,12 @@ const messages = (SCENES[scene] ?? (() => question))();
 const gone = scene.startsWith("gone");
 const away = ["unreachable", "gone-away", "empty"].includes(scene);
 const answer = { answer: "messages", with: { messages, more: scene === "long" } };
+/** What the failed answer's notice puts into the field. */
+const givenBack = scene.startsWith("given-back") ? "B, please. And add a line to the release notes." : undefined;
+const draft = givenBack && {
+	text: givenBack,
+	...(scene === "given-back-unsure" ? { answer: { text: givenBack, clientId: "alert-4" } } : {}),
+};
 const reached = async (outcome: PersonalOutcome) => {
 	if (away) throw new Error("away");
 	return outcome;
@@ -87,7 +95,7 @@ const view = createTalkView({
 	command: () => reached({ result: { reply: { reply: "done" } } }),
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
 	keep: () => {},
-	draft: { read: () => undefined, write: () => {} },
+	draft: { read: () => draft || undefined, write: () => {} },
 	copyText: async () => true,
 });
 document.getElementById("root")!.append(

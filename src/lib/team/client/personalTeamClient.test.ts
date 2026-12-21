@@ -232,6 +232,15 @@ describe("the personal workspace's client", () => {
 		]);
 	});
 
+	it("makes an agent's handle of the words given for it, so a new name leaves its handle", async () => {
+		const known: KnownAgent[] = [
+			{ id: "ag-lead", name: "Fix the phone login", handle: "claude-resume-2", principal: "prn-lead" },
+		];
+		const read = await client(calls(), known).query("org-mine", { read: "people" });
+		if (!("answer" in read) || read.answer !== "people") throw new Error(`not people: ${JSON.stringify(read)}`);
+		expect(read.people[1]).toMatchObject({ name: "Fix the phone login", handle: "claude-resume-2" });
+	});
+
 	it("asks about an app's many agents in pages the backend takes, and names those of every page", async () => {
 		// More than one ask takes: the backend refuses a longer one.
 		const known: KnownAgent[] = Array.from({ length: 1_030 }, (_, index) => ({ id: `ag-${index}`, name: `Agent ${index}` }));

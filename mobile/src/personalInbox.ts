@@ -38,6 +38,8 @@ interface Entry {
 	/** Something was said while a read was out. */
 	again: boolean;
 	retry?: ReturnType<typeof setTimeout>;
+	/** Told once the read under way, and one asked for meanwhile, landed. */
+	landed?: () => void;
 }
 
 export interface PersonalInbox {
@@ -51,6 +53,8 @@ export interface PersonalInbox {
 	/** A conversation of this computer is open, or none. It is watched until it
 	 * comes back, though the census rests while another screen covers home. */
 	show(hubId: string | undefined): void;
+	/** Reads a computer's list once more, and resolves as that landed. */
+	read(hubId: string): Promise<void>;
 	/** What each computer said last (`recentList` makes one list of it). */
 	sources(): readonly RecentSource[];
 	dispose(): void;
@@ -75,10 +79,11 @@ export function createPersonalInbox(options: {
 	/** What was kept when the app started, of computers not seen since. */
 	const atStart = new Map(keptLists(options.storage));
 	let shown: string | undefined;
+	let pairedNow: ReadonlySet<string> = new Set();
 
 	function keep(): void {
 		const kept = [...entries].flatMap(([id, entry]): [string, Kept][] => (entry.kept ? [[id, entry.kept]] : []));
-		keepLists(options.storage, new Map(kept));
+		keepLists(options.storage, new Map(kept), pairedNow);
 	}
 
 	function read(id: string, entry: Entry): void {
@@ -104,10 +109,12 @@ export function createPersonalInbox(options: {
 			if (entry.again) {
 				entry.again = false;
 				read(id, entry);
-			} else if (!rows && entry.watch.watched()) {
-				// Without a watch the next one taken reads again.
-				entry.retry = setTimeout(() => read(id, entry), rewatchDelay(entry.failures));
+				return;
 			}
+			entry.landed?.();
+			// Without a watch the next one taken reads again.
+			if (!rows && entry.watch.watched())
+				entry.retry = setTimeout(() => read(id, entry), rewatchDelay(entry.failures));
 		};
 		options.query(id, { read: "recent", kinds: ["dm"], limit: LISTED }).then(
 			(outcome) => landed(readPersonal<unknown>(outcome, (document) => document.answer)),
@@ -165,10 +172,13 @@ export function createPersonalInbox(options: {
 		entries.delete(id);
 		entry.watch.hold(undefined);
 		clearTimeout(entry.retry);
+		entry.landed?.();
 	}
 
 	return {
 		observe(paired, listed, failed) {
+			const pairedBefore = pairedNow;
+			pairedNow = new Set(paired.map(({ id }) => id));
 			const serving = new Set<string>();
 			for (const { id, label } of paired) {
 				const hub = listed[id];
@@ -186,7 +196,7 @@ export function createPersonalInbox(options: {
 			}
 			const gone = [...entries].filter(([id]) => !serving.has(id));
 			for (const [id, entry] of gone) leave(id, entry);
-			if (gone.length) keep();
+			if (gone.length || [...pairedBefore].some((id) => !pairedNow.has(id))) keep();
 		},
 		show(hubId) {
 			const before = shown;
@@ -195,6 +205,20 @@ export function createPersonalInbox(options: {
 				const entry = id === undefined ? undefined : entries.get(id);
 				if (id !== undefined && entry) hold(id, entry);
 			}
+		},
+		read: async (hubId) => {
+			const entry = entries.get(hubId);
+			if (!entry) return;
+			const landed = new Promise<void>((resolve) => {
+				const others = entry.landed;
+				entry.landed = () => {
+					entry.landed = undefined;
+					others?.();
+					resolve();
+				};
+			});
+			read(hubId, entry);
+			await landed;
 		},
 		sources: () =>
 			[...entries].flatMap(([id, entry]) =>
