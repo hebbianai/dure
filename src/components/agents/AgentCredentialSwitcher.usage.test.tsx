@@ -49,7 +49,6 @@ const emptyUsage = {
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 };
 const report = (workPercent = 41): UsageRecentReport => withCodexLogins({

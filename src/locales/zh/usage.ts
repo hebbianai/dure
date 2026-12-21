@@ -68,7 +68,6 @@ export const usage: Record<string, string> = {
 	"usage.reset.passedStandalone": "已于 {time} 重置",
 	"usage.reset.limitsAt": "限额已于 {time} 重置",
 	"usage.reset.weeklyLimitsAt": "每周限额已于 {time} 重置",
-	"usage.reset.rowValue": "{reset}后重置",
 	"usage.reset.standalone": "{reset}后重置",
 	"usage.resources.disk": "磁盘",
 	"usage.resources.memory": "内存",

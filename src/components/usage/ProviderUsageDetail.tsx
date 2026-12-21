@@ -217,7 +217,6 @@ function codexCredentialUsageSummary(
 		usedPercentWeekly: null,
 		resetsAt: null,
 		weeklyResetsAt: null,
-		usedPercentCapturedAt: null,
 		rateLimits: [],
 	};
 	const usage = withCodexCheck(

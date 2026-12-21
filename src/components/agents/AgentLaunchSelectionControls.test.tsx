@@ -39,7 +39,7 @@ describe("AgentLaunchSelectionControls", () => {
 	it("marks the model whose quota is used up on the Agent's Antigravity account, and says until when", async () => {
 		const now = Math.floor(Date.now() / 1000);
 		const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, usedPercent: null,
-			usedPercentWeekly: null, resetsAt: null, weeklyResetsAt: null, usedPercentCapturedAt: null, rateLimits: [] };
+			usedPercentWeekly: null, resetsAt: null, weeklyResetsAt: null, rateLimits: [] };
 		usageRecentMock.mockResolvedValue({
 			claude: usage, codex: usage, codexAccounts: [],
 			antigravityLogins: [servedLogin("acc-work", {
