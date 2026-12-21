@@ -104,6 +104,16 @@ describe("account usage meters", () => {
 		weeklyResetLabel: null,
 	};
 
+	it("reads the selected weekly limit from the backend login observation", () => {
+        const report = claudeReport([
+            claudeLogin(null, { capturedAt: nowSec, weekly: { usedPercent: 12, resetsAt: nowSec + 100 } }),
+            claudeLogin("work", { capturedAt: nowSec, weekly: { usedPercent: 42, resetsAt: nowSec + 100 } }),
+        ]);
+        expect(providerAccountWeeklyUse("claude", report, undefined, nowSec)).toBe(12);
+        expect(providerAccountWeeklyUse("claude", report, "work", nowSec)).toBe(42);
+        expect(providerAccountWeeklyUse("claude", report, "missing", nowSec)).toBeNull();
+        expect(providerAccountWeeklyUse("claude", report, "work", nowSec + 100)).toBeNull();
+    });
 	it("draws a Claude account's limits as the report serves them, by its ID alone", () => {
 		const report = claudeReport([
 			claudeLogin("acc-b", {
