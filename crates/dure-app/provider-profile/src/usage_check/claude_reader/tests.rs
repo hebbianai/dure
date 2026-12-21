@@ -249,21 +249,29 @@ std::thread_local! {
     static PROGRAMS: std::cell::RefCell<Option<Vec<RunningProgram>>> =
         const { std::cell::RefCell::new(None) };
     static SHELL: std::cell::Cell<Option<LoginShellError>> = const { std::cell::Cell::new(None) };
+    static NO_CLIENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static STORE: std::cell::Cell<Option<LoginStoreError>> = const { std::cell::Cell::new(None) };
 }
 
 impl ClaudeUsageHost for FakeHost {
     type Http = OneWeeklyWindow;
 
     fn client() -> Option<OneWeeklyWindow> {
-        Some(OneWeeklyWindow)
+        (!NO_CLIENT.with(std::cell::Cell::get)).then_some(OneWeeklyWindow)
     }
 
-    async fn login_stamp<'a>(_directory: &'a Path, _scoped: bool) -> Vec<StoredLoginStamp> {
+    async fn login_stamp(_directory: &Path, _scoped: bool) -> Vec<StoredLoginStamp> {
         vec![StoredLoginStamp::Unknown]
     }
 
-    async fn stored_login(directory: &Path, _scoped: bool) -> Result<StoredLogin, &'static str> {
-        Ok(Ok(std::fs::read(directory.join("login")).ok()))
+    async fn stored_login(
+        directory: &Path,
+        _scoped: bool,
+    ) -> Result<Option<Vec<u8>>, LoginStoreError> {
+        match STORE.with(std::cell::Cell::get) {
+            Some(error) => Err(error),
+            None => Ok(std::fs::read(directory.join("login")).ok()),
+        }
     }
 
     async fn running_programs() -> Option<Vec<RunningProgram>> {
@@ -310,6 +318,32 @@ async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
         .await
         .unwrap();
     assert_eq!(reading.windows[0].used_percent, 5.0);
+    // A store the host cannot read, or cannot even name, fails in the
+    // reader's own codes.
+    for (error, code) in [
+        (
+            LoginStoreError::Unreadable,
+            "claude_usage_credential_unreadable",
+        ),
+        (
+            LoginStoreError::Unnamed,
+            "claude_usage_credential_unavailable",
+        ),
+    ] {
+        STORE.with(|store| store.set(Some(error)));
+        assert_eq!(
+            Reader::read(&client, home, &account, &directory).await,
+            Err(code)
+        );
+    }
+    STORE.with(|store| store.set(None));
+    // A host that cannot build its client checks nothing.
+    NO_CLIENT.with(|missing| missing.set(true));
+    assert_eq!(
+        Reader::prepare(home).await.err(),
+        Some("claude_usage_client_unavailable")
+    );
+    NO_CLIENT.with(|missing| missing.set(false));
 
     // Programs the host cannot see might use the login; a Claude Code on
     // another login does not.

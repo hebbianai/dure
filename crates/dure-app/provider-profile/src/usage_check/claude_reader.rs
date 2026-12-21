@@ -50,10 +50,6 @@ const RENEWAL_SETTINGS: [(&str, &str); 2] = [
 const PROVIDER: &str = "claude";
 const CREDENTIAL_UNAVAILABLE: &str = "claude_usage_credential_unavailable";
 
-/// The stored login as the host read it: `Ok(None)` when the account holds
-/// none.
-pub type StoredLogin = Result<Option<Vec<u8>>, StoredLoginUnreadable>;
-
 /// What the Claude reader needs from the host that runs the check.
 pub trait ClaudeUsageHost: Send + Sync + 'static {
     /// The host's HTTPS client for the usage request, which times out after
@@ -70,12 +66,11 @@ pub trait ClaudeUsageHost: Send + Sync + 'static {
         scoped: bool,
     ) -> impl Future<Output = Vec<StoredLoginStamp>> + Send + 'a;
 
-    /// The account's stored login; `Err` with a failure code when its store
-    /// cannot even be named.
+    /// The account's stored login: `Ok(None)` when its store holds none.
     fn stored_login<'a>(
         directory: &'a Path,
         scoped: bool,
-    ) -> impl Future<Output = Result<StoredLogin, &'static str>> + Send + 'a;
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, LoginStoreError>> + Send + 'a;
 
     /// The programs running now, or `None` when they cannot be seen.
     fn running_programs() -> impl Future<Output = Option<Vec<RunningProgram>>> + Send;
@@ -85,6 +80,16 @@ pub trait ClaudeUsageHost: Send + Sync + 'static {
     fn login_shell_command<'a>(
         home: &'a Path,
     ) -> impl Future<Output = Result<LoginShellCommand, LoginShellError>> + Send + 'a;
+}
+
+/// Why the host could not give an account's stored login.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LoginStoreError {
+    /// The store holds a login that could not be read.
+    Unreadable,
+    /// The account's store could not be named, as a Keychain item named after
+    /// a directory whose path is not text.
+    Unnamed,
 }
 
 /// One running program, as the host sees it.
@@ -130,9 +135,8 @@ impl<H: ClaudeUsageHost> AccountUsageReader for ClaudeUsage<H> {
     type Login = Vec<StoredLoginStamp>;
     type Renewal = PreparedRenewal;
 
-    /// Without CLAUDE_CONFIG_DIR, Claude Code keeps its state in `~/.claude`.
     fn default_directory(home: &Path) -> PathBuf {
-        home.join(".claude")
+        default_login(home)
     }
 
     async fn prepare(_home: &Path) -> Result<H::Http, &'static str> {
@@ -212,19 +216,18 @@ impl<H: ClaudeUsageHost> AccountUsageReader for ClaudeUsage<H> {
         account: &'a UsageAccount,
         directory: &'a Path,
     ) -> Result<Self::Reading, &'static str> {
-        let stored = H::stored_login(directory, account.credential_id.is_some()).await?;
+        let stored = match H::stored_login(directory, account.credential_id.is_some()).await {
+            Ok(login) => Ok(login),
+            Err(LoginStoreError::Unreadable) => Err(StoredLoginUnreadable),
+            Err(LoginStoreError::Unnamed) => return Err(CREDENTIAL_UNAVAILABLE),
+        };
         claude_check::read_usage(client, stored, now_ms()).await
     }
 }
 
-/// The config directory that scopes a login's Keychain item, for a host
-/// that reads one: the profile directory for an account profile, none for
-/// the default login.
-pub fn keychain_root(directory: &Path, scoped: bool) -> Result<Option<&str>, &'static str> {
-    if !scoped {
-        return Ok(None);
-    }
-    directory.to_str().map(Some).ok_or(CREDENTIAL_UNAVAILABLE)
+/// Without CLAUDE_CONFIG_DIR, Claude Code keeps its state in `~/.claude`.
+fn default_login(home: &Path) -> PathBuf {
+    home.join(".claude")
 }
 
 /// `claude plugin list` as a launch on this account would run Claude Code:
@@ -364,7 +367,7 @@ fn selects_login(environment: &[OsString], selected: Option<&Path>, home: &Path)
     let Some(policy) = dure_app::provider_credential_environment_policy_v1(PROVIDER) else {
         return true;
     };
-    let default_directory = || home.join(".claude");
+    let default_directory = || default_login(home);
     let roots: Vec<(&str, PathBuf)> = environment
         .iter()
         .filter_map(|entry| {

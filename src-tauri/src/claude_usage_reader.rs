@@ -10,7 +10,7 @@ use dure_provider_profile::usage_check::claude::{
     Unreachable, UsageHttp, UsageHttpAnswer, UsageHttpBody,
 };
 use dure_provider_profile::usage_check::claude_reader::{
-    self, ClaudeUsageHost, LoginShellCommand, LoginShellError, RunningProgram, StoredLogin,
+    self, ClaudeUsageHost, LoginShellCommand, LoginShellError, LoginStoreError, RunningProgram,
     REQUEST_TIMEOUT,
 };
 use hmux_client::TerminalEnvironment;
@@ -48,14 +48,18 @@ impl ClaudeUsageHost for DesktopClaude {
             .unwrap_or_else(|_| vec![StoredLoginStamp::Unknown])
     }
 
-    async fn stored_login(directory: &Path, scoped: bool) -> Result<StoredLogin, &'static str> {
+    async fn stored_login(
+        directory: &Path,
+        scoped: bool,
+    ) -> Result<Option<Vec<u8>>, LoginStoreError> {
         let root = keychain_scope(directory, scoped)?;
         let directory = directory.to_path_buf();
-        Ok(tauri::async_runtime::spawn_blocking(move || {
+        tauri::async_runtime::spawn_blocking(move || {
             read_claude_stored_login(&directory, root.as_deref(), None)
         })
         .await
-        .unwrap_or(Err(StoredLoginUnreadable)))
+        .unwrap_or(Err(StoredLoginUnreadable))
+        .map_err(|StoredLoginUnreadable| LoginStoreError::Unreadable)
     }
 
     async fn running_programs() -> Option<Vec<RunningProgram>> {
@@ -142,9 +146,9 @@ impl UsageHttp for DesktopHttp {
 /// this account's login in (see `read_claude_stored_login`): none for the
 /// default login, and none off macOS, where only the credential file holds
 /// it.
-fn keychain_scope(directory: &Path, scoped: bool) -> Result<Option<String>, &'static str> {
+fn keychain_scope(directory: &Path, scoped: bool) -> Result<Option<String>, LoginStoreError> {
     #[cfg(target_os = "macos")]
-    let scope = claude_reader::keychain_root(directory, scoped)?.map(str::to_owned);
+    let scope = keychain_root(directory, scoped)?.map(str::to_owned);
     #[cfg(not(target_os = "macos"))]
     let scope = {
         let _ = (directory, scoped);
@@ -158,7 +162,7 @@ fn stored_login_stamp(directory: &Path, scoped: bool) -> Vec<StoredLoginStamp> {
     let file = credential_file_stamp(&directory.join(CLAUDE_CREDENTIAL_FILE));
     #[cfg(target_os = "macos")]
     {
-        let item = match claude_reader::keychain_root(directory, scoped) {
+        let item = match keychain_root(directory, scoped) {
             Ok(root) => crate::login_identity::claude_keychain_item_stamp(root, None),
             Err(_) => StoredLoginStamp::Unknown,
         };
@@ -169,6 +173,16 @@ fn stored_login_stamp(directory: &Path, scoped: bool) -> Vec<StoredLoginStamp> {
         let _ = scoped;
         vec![file]
     }
+}
+
+/// The config directory Claude Code names the login's Keychain item after:
+/// the profile directory for an account profile, none for the default login.
+#[cfg(target_os = "macos")]
+fn keychain_root(directory: &Path, scoped: bool) -> Result<Option<&str>, LoginStoreError> {
+    if !scoped {
+        return Ok(None);
+    }
+    directory.to_str().map(Some).ok_or(LoginStoreError::Unnamed)
 }
 
 /// Every running program with its command line and environment, or `None`
