@@ -270,6 +270,10 @@ describe("transcript --workspace by the beginning of a workspace ID", () => {
       "  qa/worker (aaaaaaaa workspace=5e5e5e01)",
       "  qa/worker (bbbbbbbb workspace=5e5e5e02)",
     ]);
+    // --json keeps whole IDs in the refusal it prints as text.
+    expect(listedTranscriptAgent(registry, "worker", { workspaceId: "5e5e5e", short: false }).error.split("\n").slice(1))
+      .toEqual([`  qa/worker (agent-${part("aaaaaaaa")} workspace=workspace-${part("5e5e5e01")})`,
+        `  qa/worker (agent-${part("bbbbbbbb")} workspace=workspace-${part("5e5e5e02")})`]);
     // Each name it prints selects that Agent alone.
     expect(listedTranscriptAgent(registry, "aaaaaaaa", {}).agent?.id).toBe(`agent-${part("aaaaaaaa")}`);
     expect(listedTranscriptAgent(registry, "worker", { workspaceId: "5e5e5e02" }).agent?.id)
@@ -290,6 +294,10 @@ describe("transcript --workspace by the beginning of a workspace ID", () => {
       "  worker\tqa\tsucceeded", "    dure transcript bbbbbbbb --workspace 5e5e5e --backend local",
     ]);
     expect(f.requests.some((request) => request.operation === "agent_conversation.inspect")).toBe(false);
+    const whole = await collectBackendAgentTranscript({ selector: "worker", workspaceId: "5e5e5e", short: false,
+      registry: { state: "absent", agents: [] }, backend: f.backend, entryLimit: 20, requestBackend: f.requestBackend })
+      .catch((error) => error);
+    expect(whole.message).toContain(`    dure transcript agent-${part("aaaaaaaa")} --workspace 5e5e5e --backend local\n`);
     // The command it printed reads that one Agent.
     await collectBackendAgentTranscript({ selector: "bbbbbbbb", workspaceId: "5e5e5e",
       registry: { state: "absent", agents: [] }, backend: f.backend, entryLimit: 20, requestBackend: f.requestBackend })

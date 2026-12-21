@@ -88,7 +88,11 @@ async fn refused_remote_steer_keeps_both_rows_but_only_its_fallback_is_visible()
                 && matches!(row.item.body, AgentTimelineItemBodyV1::Notice { .. }))
     );
     store
-        .enqueue_agent_turn_from(&remote_input("remote-1-queued"), None, Some(&from()))
+        .enqueue_agent_turn_from(
+            &remote_input("remote-1-queued"),
+            None,
+            Some(&AgentNoticeV1::remote_message(from())),
+        )
         .await
         .unwrap();
     let stored: i64 = sqlx::query_scalar(
@@ -193,7 +197,11 @@ async fn a_fallback_without_a_failed_effect_does_not_hide_a_remote_notice() {
         .await
         .unwrap();
     store
-        .enqueue_agent_turn_from(&remote_input("remote-2-queued"), None, Some(&from()))
+        .enqueue_agent_turn_from(
+            &remote_input("remote-2-queued"),
+            None,
+            Some(&AgentNoticeV1::remote_message(from())),
+        )
         .await
         .unwrap();
     assert!(

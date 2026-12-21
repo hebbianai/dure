@@ -65,6 +65,25 @@ describe("a conversation between the person and one agent", () => {
 		expect(withParties(snapshot, [])).toBe(snapshot);
 	});
 
+	it("fills a missing agent link from the same principal without replacing known identities", () => {
+		const held: TeamPrincipal = { kind: "agent", id: "p-a", name: " ", handle: "editor", owner: "me" };
+		const other: TeamPrincipal = { ...held, id: "p-b", name: "Other", agentId: "b" };
+		const me: TeamPrincipal = { kind: "person", id: "me", name: "Me", handle: "me" };
+		const snapshot = {
+			viewer: "me",
+			directory: new Map<string, TeamPrincipal>([["p-a", held], ["p-b", other], ["me", me]]),
+		} as unknown as TeamChannelsSnapshot;
+		const named = withParties(snapshot, ["p-a", "p-b", "me"].map((principal) => ({
+			principal, kind: "agent", name: "Story editor", agentId: "a",
+		})));
+		expect(named.directory.get("p-a")).toEqual({ ...held, name: "Story editor", agentId: "a" });
+		const shown = withAppAgents(named, new Map([["a", { provider: "codex", title: "Editor" }]]));
+		expect(shown.directory.get("p-a")).toMatchObject({ name: "Editor", provider: "codex" });
+		expect(shown.directory.get("p-b")).toBe(other);
+		expect(shown.directory.get("me")).toBe(me);
+		expect(snapshot.directory.get("p-a")).toBe(held);
+	});
+
 	it("gives an agent the provider and the title the app knows it by", () => {
 		const agent: TeamPrincipal = { kind: "agent", id: "p-a", name: "a", handle: "a", owner: "me", agentId: "a" };
 		const told: TeamPrincipal = { ...agent, id: "p-b", name: "b", agentId: "b", provider: "codex" };

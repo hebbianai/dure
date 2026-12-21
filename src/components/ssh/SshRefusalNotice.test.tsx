@@ -166,8 +166,9 @@ describe("a refused unknown key of a Host the app lists", () => {
 		expect(mocks.errorToast).toHaveBeenLastCalledWith(t("ssh.refusal.cardUnread"));
 	});
 
-	it("offers no card for a name no Host, or more than one, is filed under, nor outside the main window", async () => {
-		useStore.setState({ sshHosts: [db, { ...db, id: "host-db-2", name: "DB again" }] });
+	it("offers no card for a name no Host, or more than one, is filed under without hostId, nor outside the main window", async () => {
+		const second = { ...db, id: "host-db-2", name: "DB again" };
+		useStore.setState({ sshHosts: [db, second] });
 		const { unmount } = render(<SshFailure error={TEXT}>{TEXT}</SshFailure>);
 		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
 		expect(checkInDure()).toBeNull();
@@ -176,6 +177,25 @@ describe("a refused unknown key of a Host the app lists", () => {
 		useStore.setState({ sshHosts: [db] });
 		mocks.main.mockReturnValue(false);
 		render(<SshFailure error={TEXT}>{TEXT}</SshFailure>);
+		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
+		expect(checkInDure()).toBeNull();
+	});
+
+	it("offers the card for the exact Host being opened when several Hosts share an address", async () => {
+		const second: SshHostConfig = { ...db, id: "host-db-2", name: "DB two", user: "ops" };
+		useStore.setState({ sshHosts: [db, second] });
+		const { unmount } = render(
+			<SshFailure error={TEXT} hostId={second.id}>{TEXT}</SshFailure>,
+		);
+		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
+		const button = checkInDure();
+		expect(button).toBeTruthy();
+		await act(async () => fireEvent.click(button as HTMLElement));
+		expect(mocks.card).toHaveBeenCalledWith(second);
+		unmount();
+
+		// An explicit hostId that is not filed under the refused name never falls back to another Host.
+		render(<SshFailure error={TEXT} hostId="host-other">{TEXT}</SshFailure>);
 		await screen.findByRole("button", { name: `Copy ${COMMAND}` });
 		expect(checkInDure()).toBeNull();
 	});

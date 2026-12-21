@@ -23,7 +23,8 @@ import {
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
 import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
-import { formatRunCandidates, wholeAgentId } from "./run-agent-selection.mjs";
+import { agentMayRunOn } from "./client-registry.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
 
 export const RUNTIME_HELP = `Usage:
@@ -187,6 +188,8 @@ export async function collectAgentRuntimeCommand({
   shareConversations = false,
   // Whether the caller asked `refuseSharingByAgent` already.
   agreementChecked = false, environment, loadRegistry,
+  // The app's Agent list with how much of it was read (loadSessionClientProjection).
+  loadAgentList,
   credentialGeneration,
   onlyIfEnded = false,
   wakeAfterStop = false,
@@ -254,16 +257,11 @@ export async function collectAgentRuntimeCommand({
     return failure(backendRequestFailure(backend?.error, backend?.profile));
   }
   if (isDureBackendProfileIdV1(backend.profile.id)) base.backendProfileId = backend.profile.id;
-  // get reads one Agent by the beginning of its ID too, as text shows it
-  // (#2924): the one Agent it selects, or none of several (wholeAgentId).
   if (action === "get" && shortForm(agentId)) {
-    const registry = loadRegistry?.();
-    const whole = await wholeAgentId({ selector: agentId, backend, requestBackend,
-      // The list it gives is read in full, or not given.
-      registry: registry && !registry.state ? { ...registry, state: "available" } : registry,
+    const whole = await wholeRuntimeAgentId({ selector: agentId, registry: loadAgentList?.(), backend, requestBackend,
       retry: (id) => ["runtime", "get", id, ...(base.backendProfileId ? ["--backend", base.backendProfileId] : [])] });
     if (whole.error) return failure(whole.error);
-    agentId = whole.agentId ?? agentId;
+    agentId = whole.agentId;
     base.agentId = agentId;
   }
   const operation =
@@ -387,6 +385,40 @@ export function wakeAgentRuntime({
   });
 }
 
+/** The whole ID of the one Agent on `backend` whose ID begins with
+ * `selector`, as text shows it (#2924), among its Run records and the Agents
+ * of the app's list it may run (wholeAgentId); a refusal names each that
+ * fits, retried by its ID, since get takes no name. None that fits, a list
+ * read in part, which may hold the one meant, or records that can't be read
+ * select none. */
+async function wholeRuntimeAgentId({ selector, registry, backend, requestBackend, retry }) {
+  if (["partial", "invalid"].includes(registry?.state)) {
+    return { error: { code: "agent_list_incomplete", message: `The app's Agent list couldn't be read in full, so ` +
+      `${selector} may begin another Agent's ID. Use its exact Agent ID, as dure ls --json lists it.` } };
+  }
+  const here = registry?.state === "available"
+    ? { ...registry, agents: registry.agents.filter((agent) => agentMayRunOn(agent, backend)) } : undefined;
+  let whole;
+  try {
+    // Loaded here: Run selection reads runtimes through this command.
+    const { wholeAgentId } = await import("./run-agent-selection.mjs");
+    whole = await wholeAgentId({ selector, registry: here, backend, requestBackend, retry });
+  } catch (error) {
+    return { error: backendRequestFailure(error, backend.profile) };
+  }
+  if (whole.unread) return { error: whole.unread };
+  if (whole.error) {
+    return { error: { ...whole.error, candidates: whole.error.candidates?.map((candidate) =>
+      ({ ...candidate, selector: undefined })) } };
+  }
+  if (whole.fitsNone) {
+    return { error: { code: "run_not_found",
+      message: `No Agent on backend ${backend.profile.id} has an ID that begins with ${selector}.` } };
+  }
+  // A selector the records hold whole, or by name, goes on as it was typed.
+  return { agentId: whole.agentId ?? selector };
+}
+
 export function formatAgentRuntimeCommand(report) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
   if (!report.ok) {
@@ -395,8 +427,9 @@ export function formatAgentRuntimeCommand(report) {
       ...(report.error.targetFailure ? [`Target failed: ${report.error.targetFailure}`] : []),
       ...(report.targetExited ? scheduledUntold(report.result.receipt) : []),
       `Request: ${report.requestId}`,
-      // A refusal with candidates names the commands that read each.
-      ...(report.error.candidates ? [] :
+      // Inspect only by a whole ID: a beginning get refused would be refused
+      // again, and candidates name the commands that read each.
+      ...(report.error.candidates || (report.action !== "idle" && shortForm(report.agentId)) ? [] :
         [`Inspect: dure runtime ${report.action === "idle" ? "idle" : `get ${report.agentId}`}${backendOption}`])].join("\n");
   }
   if (report.action === "idle") {

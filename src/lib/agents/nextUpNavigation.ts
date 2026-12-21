@@ -90,6 +90,12 @@ function currentRevealFacts(): AgentRevealFacts {
 	};
 }
 
+/** Resolve once when opening a window, without focusing or restoring a pane. */
+export function agentSourcePaneOwnerId(agentId: string): string | undefined {
+	const target = agentRevealTargets([agentId], currentRevealFacts()).get(agentId);
+	return target?.kind === "pane" ? `${target.desktopId}:${target.panelId}` : undefined;
+}
+
 /** Brings an agent forward. Bringing its pane into view is also what
  * acknowledges its unread episode. */
 export function revealAgent(agentId: string): boolean {

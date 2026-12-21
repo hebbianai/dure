@@ -67,6 +67,7 @@ mod conversation_account;
 mod error;
 mod operations;
 mod orchestration;
+mod personal_nudges;
 mod plugin_apply;
 mod plugin_native_target_binding;
 mod provider_account_names;
@@ -104,7 +105,7 @@ pub use orchestration::{
     OrchestrationDispatchContextResolutionV1, OrchestrationDispatchGenerationV1,
     OrchestrationDispatchSessionInspectionReceiptV1, OrchestrationDispatchSessionRebindReceiptV1,
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
-    message_progress::OrchestrationMessageProgressV1,
+    SESSION_REBOUND_WAKE_REASON, message_progress::OrchestrationMessageProgressV1,
     session_identity as orchestration_session_identity, wake_messages::WokenInteractionV1,
     wake_retries::QueuedOrchestrationWakeV1,
 };

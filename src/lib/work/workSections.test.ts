@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import type { WorkConversationRow } from "@/lib/work/conversationList";
+import { changeRow, noChoices, organizeWorkRows, repositoryProject, rowChoices, withGroupFolded } from "@/lib/work/workSections";
+
+function row(key: string): WorkConversationRow {
+	return { key, waits: false };
+}
+
+type ProjectRow = WorkConversationRow & { project?: string };
+
+/** One of the app's agents in `project`, under this computer's `manager`.
+ * It runs on this computer unless `profile` names a server. */
+function agent(id: string, project: string, manager?: string, leads = false, profile = "local"): ProjectRow {
+	return {
+		key: `${profile}\n${id}`,
+		waits: false,
+		project,
+		agent: { id, profile, managed: manager !== undefined, ...(manager ? { lead: `local\n${manager}` } : {}), leads, needsPerson: false, session: "live" },
+	};
+}
+
+const projectOf = (each: ProjectRow) => (each.project ? { id: `p-${each.project}`, name: each.project } : undefined);
+
+/** Each group's name with its agents' ids, an agent under its lead marked ">". */
+function shape(rows: readonly ProjectRow[], choices = noChoices) {
+	return organizeWorkRows({ rows, every: rows }, choices, projectOf).groups.map((group) => [
+		group.name ?? null,
+		...group.rows.map((each) => `${group.under.has(each.key) ? ">" : ""}${each.agent?.id ?? each.key}`),
+	]);
+}
+
+describe("Work sections", () => {
+	it("brings a search result into its new section, before the rest", () => {
+		const rows = Array.from({ length: 3 }, (_, i) => row(String(i)));
+		const result = row("server\nmanaged");
+		const list = { rows, every: [...rows, result] };
+		const first = changeRow(noChoices, result, { operation: "move", section: "  Cafe\u0301 " });
+		const next = changeRow(first, rows[1], { operation: "move", section: "Café" });
+		const view = organizeWorkRows(list, next);
+		expect(view.names).toEqual(["Café"]);
+		expect(view.groups.map(({ key, name, section, rows: held }) => [key, name, section, held])).toEqual([
+			["section:Café", "Café", true, [rows[1], result]],
+			["other", undefined, false, [rows[0], rows[2]]],
+		]);
+		expect(view.rows).toEqual([rows[1], result, rows[0], rows[2]]);
+		expect(organizeWorkRows(list, changeRow(first, result, { operation: "ungroup" }))).toMatchObject({
+			rows,
+			names: [],
+			groups: [{ key: "other", rows }],
+		});
+	});
+
+	it("keeps a waiting row at the top only once and remembers where it returns", () => {
+		const a = row("a");
+		const b = row("b");
+		const c = { ...row("c"), waits: true };
+		const choices = changeRow(noChoices, c, { operation: "move", section: "Build" });
+		const rows = [c, a, b];
+		const view = organizeWorkRows({ rows, every: rows }, choices);
+		expect(view.names).toEqual(["Build"]);
+		expect(view.urgent).toEqual([c]);
+		expect(view.rows).toEqual(rows);
+		expect(view.groups.map((group) => group.name)).toEqual([undefined]);
+		const quiet = [a, b, { ...c, waits: false }];
+		expect(organizeWorkRows({ rows: quiet, every: quiet }, choices).groups[0]).toMatchObject({
+			name: "Build",
+			rows: [quiet[2]],
+		});
+	});
+
+	it("keeps the last hidden row reachable and surfaces a request without hiding the agent", () => {
+		const a = row("local\na");
+		const choices = changeRow(noChoices, a, { operation: "hide" });
+		expect(organizeWorkRows({ rows: [a], every: [a] }, choices)).toMatchObject({ rows: [], hidden: [a] });
+		const request = {
+			...a, waits: true,
+			agent: { profile: "local", id: "a", managed: false, leads: false, session: "live", needsPerson: true },
+		} as const;
+		expect(rowChoices(request, choices)).toMatchObject({ hidden: false, canHide: false });
+		expect(organizeWorkRows({ rows: [request], every: [request] }, choices).rows).toEqual([request]);
+	});
+});
+
+describe("the Work list's groups (#2651)", () => {
+	it("stands by project, by name, with the conversations of no known project last", () => {
+		const rows = [agent("w1", "web"), row("far"), agent("d1", "data"), agent("w2", "web")];
+		expect(shape(rows)).toEqual([
+			["data", "d1"],
+			["web", "w1", "w2"],
+			[null, "far"],
+		]);
+	});
+
+	it("puts the person's sections before the projects, and a row in one place only", () => {
+		const rows = [agent("w1", "web"), agent("d1", "data"), agent("w2", "web")];
+		const choices = changeRow(noChoices, rows[2], { operation: "move", section: "Zoo" });
+		expect(shape(rows, choices)).toEqual([
+			["Zoo", "w2"],
+			["data", "d1"],
+			["web", "w1"],
+		]);
+	});
+
+	it("puts each lead first with its workers right under it", () => {
+		const rows = [
+			agent("solo", "web"),
+			agent("fix", "web", "lead"),
+			agent("lead", "web", undefined, true),
+			agent("tests", "web", "lead"),
+			agent("other-lead", "web", undefined, true),
+		];
+		expect(shape(rows)).toEqual([["web", "lead", ">fix", ">tests", "other-lead", "solo"]]);
+	});
+
+	it("leaves a worker on its own where its lead stands in another group", () => {
+		const lead = agent("lead", "web", undefined, true);
+		const elsewhere = agent("crawler", "data", "lead");
+		const moved = agent("notes", "web", "lead");
+		const rows = [lead, elsewhere, moved, agent("fix", "web", "lead")];
+		const choices = changeRow(noChoices, moved, { operation: "move", section: "Release" });
+		expect(shape(rows, choices)).toEqual([
+			["Release", "notes"],
+			["data", "crawler"],
+			["web", "lead", ">fix"],
+		]);
+	});
+
+	it("takes a worker that waits out of its lead's group, to the top", () => {
+		const waiting = { ...agent("fix", "web", "lead"), waits: true };
+		const rows = [waiting, agent("lead", "web", undefined, true)];
+		const view = organizeWorkRows({ rows, every: rows }, noChoices, projectOf);
+		expect(view.urgent).toEqual([waiting]);
+		expect(shape(rows)).toEqual([["web", "lead"]]);
+	});
+
+	it("groups copies of one repository as one, and joins nothing by a shared name alone", () => {
+		const projects = [
+			{ id: "p-web", name: "web", path: "/repo/web", repositoryKey: "example.com/team/web" },
+			{ id: "p-web-on-server", name: "web", path: "/srv/web", sshHostId: "server", repositoryKey: "example.com/team/web" },
+			{ id: "p-other", name: "web", path: "/repo/other" },
+		];
+		expect(repositoryProject(projects, "p-web-on-server")).toEqual({ id: "p-web", name: "web" });
+		expect(repositoryProject(projects, "p-other")).toEqual({ id: "p-other", name: "web" });
+		expect(repositoryProject(projects, "p-gone")).toBeUndefined();
+		expect(repositoryProject(projects, undefined)).toBeUndefined();
+	});
+
+	it("keeps two that manage each other, in their order", () => {
+		expect(shape([agent("a", "web", "b"), agent("b", "web", "a")])).toEqual([["web", "a", ">b"]]);
+	});
+
+	it("folds a group and opens it again, and changes nothing where it stands so already", () => {
+		const folded = withGroupFolded(noChoices, "project:p-web", true);
+		expect(folded.folded).toEqual({ "project:p-web": "1" });
+		expect(withGroupFolded(folded, "project:p-web", true)).toBe(folded);
+		expect(withGroupFolded(folded, "project:p-web", false).folded).toEqual({});
+		expect(withGroupFolded(noChoices, "project:p-web", false)).toBe(noChoices);
+	});
+});

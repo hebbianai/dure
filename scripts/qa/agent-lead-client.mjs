@@ -107,9 +107,11 @@ record({ project });
 const projectName = project.registration?.project?.name;
 assert.ok(projectName, "the app names the project");
 
+const workerBrief = join(home, "worker-brief.txt");
+writeFileSync(workerBrief, "ok", { mode: 0o600 });
 function run(name, ...options) {
   const started = json("run", "--path", repo, "--space", space, "--name", name,
-    "--provider", "claude", "--runtime", "terminal", ...options, "ok");
+    "--provider", "claude", "--runtime", "terminal", ...options, "--prompt-file", workerBrief);
   assert.ok(started.summary?.agentId, `dure run ${name} printed no Agent: ${JSON.stringify(started).slice(0, 2000)}`);
   return started.summary;
 }

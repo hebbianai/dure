@@ -264,10 +264,12 @@ describe("WorkSide right panel", () => {
 		expect(screen.getByRole("dialog", { name: t("common.agentRename.title") })).toBeTruthy();
 	});
 
-	it("opens directly at About when clicking the agent name in the conversation head", () => {
+	it("opens the About tab from the agent name menu in the conversation head", () => {
 		renderConversation(directRow(agentA));
 
-		fireEvent.click(screen.getByRole("button", { name: agentA.name }));
+		fireEvent.keyDown(screen.getByRole("button", { name: agentA.name }), { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("work.side.tab.about") }));
+		expect(screen.queryByRole("menu")).toBeNull();
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		expect(
 			within(aside).getByRole("tab", { name: t("work.side.tab.about") }).getAttribute("aria-selected"),

@@ -8,7 +8,8 @@ import {
 } from "./contracts/agent-dispatch-stop.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
-import { formatRunCandidates, listRunRecords, selectRunRecord, wholeAgentId } from "./run-agent-selection.mjs";
+import { listRunRecords, selectRunRecord, wholeAgentId } from "./run-agent-selection.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
 
 export const AGENT_REMOVE_HELP = `Usage:

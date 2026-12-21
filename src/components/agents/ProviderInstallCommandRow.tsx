@@ -3,6 +3,8 @@ import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { CopyableCommand } from "@/components/common/CopyableCommand";
 import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
+import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
+import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
 import {
 	NODE_NPM_INSTALL_GUIDE,
 	type ProviderInstallCommand,
@@ -25,19 +27,45 @@ export interface ProviderSetupFailure {
 export function ProviderInstallGuidance({
 	failure,
 	hostName,
+	hostId,
 	onInstall,
 }: {
 	failure: ProviderSetupFailure | null;
 	hostName?: string;
+	hostId?: string;
 	onInstall?: (entry: ProviderInstallCommand) => void;
 }) {
 	if (!failure) return null;
+	const preflight =
+		failure.cause instanceof ProviderPreflightError
+			? preflightDisplay(failure.cause.preflight)
+			: null;
 	return (
 		<div className="space-y-2">
-			<SshFailure error={errorMessage(failure.cause)} className="max-w-none">
-				<p className="text-meta break-words text-destructive">
-					<KeepWhole text={errorMessage(failure.cause)} name={hostName} />
-				</p>
+			<SshFailure
+				error={errorMessage(failure.cause)}
+				hostId={hostId}
+				className="max-w-none"
+			>
+				{preflight?.detail ? (
+					<div className="space-y-0.5">
+						<p className="text-meta break-words text-destructive">
+							{preflight.detail}
+						</p>
+						{preflight.message && (
+							<p
+								data-selectable
+								className="font-mono text-[11px] break-words text-muted-foreground"
+							>
+								{preflight.message}
+							</p>
+						)}
+					</div>
+				) : (
+					<p className="text-meta break-words text-destructive">
+						<KeepWhole text={errorMessage(failure.cause)} name={hostName} />
+					</p>
+				)}
 			</SshFailure>
 			{failure.guide && (
 				<Disclosure

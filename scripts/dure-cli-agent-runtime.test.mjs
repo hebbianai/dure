@@ -891,10 +891,13 @@ describe("exact runtime account switch", () => {
 describe("runtime get by the beginning of an Agent ID", () => {
   const part = (head) => head.padEnd(32, "0");
   const run = (head, name = "builder") => runOf({ agentId: `agent-${part(head)}`, operationId: `spawn-${part(head)}`, name });
-  const get = (f, agentId, loadRegistry = () => undefined) => collectAgentRuntimeCommand({
-    args: ["get", agentId], resolveBackend: async () => f.backend, requestBackend: f.requestBackend, loadRegistry });
+  const get = (f, agentId, agentList = { state: "absent", agents: [] }) => collectAgentRuntimeCommand({
+    args: ["get", agentId], resolveBackend: async () => f.backend, requestBackend: f.requestBackend,
+    loadAgentList: () => agentList });
   const inspected = (f) => f.requests.filter((request) => request.operation === "agent_runtime.projection.inspect")
     .map((request) => request.body.agentId);
+  const listedAgent = (head, extra = {}) =>
+    ({ id: `agent-${part(head)}`, name: "lister", project: "qa", sessionId: `session-${part(head)}`, ...extra });
 
   it("reads the one Agent it fits by its whole ID", async () => {
     const f = sendBackend({ runs: [run("970661a0"), run("12345678", "far")] });
@@ -939,13 +942,31 @@ describe("runtime get by the beginning of an Agent ID", () => {
     expect(f.requests.filter((request) => request.operation === "agent_spawn.list")).toEqual([]);
   });
 
-  it("weighs the app's Agent list, and asks the backend for a beginning nothing fits", async () => {
+  it("weighs the Agents of the app's list it may run, each retried by its ID, since get takes no name", async () => {
     const f = sendBackend({ runs: [run("970661a0")] });
-    const listed = { id: `agent-${part("970661bb")}`, name: "lister", project: "qa", sessionId: `session-${part("970661bb")}` };
-    const report = await get(f, "970661", () => ({ agents: [listed] }));
+    const report = await get(f, "970661", { state: "available", agents: [listedAgent("970661bb")] });
     expect(report.error.message).toBe("2 Agents match 970661. Retry with one of them:");
+    const text = formatAgentRuntimeCommand(report);
+    expect(text).toContain("    dure runtime get 970661a0 --backend local\n");
+    expect(text).toContain("    dure runtime get 970661bb --backend local\n");
+    expect(text).not.toContain("get lister");
+    // An Agent the list places on another backend is not read here.
+    const there = listedAgent("970661bb", { runtimeBinding: { source: "ssh", hostId: "host-1", backendProfileId: "gpu-box" } });
     const g = sendBackend({ runs: [run("970661a0")] });
-    await get(g, "abcdef");
-    expect(inspected(g)).toEqual(["abcdef"]);
+    expect(await get(g, "970661", { state: "available", agents: [there] })).toMatchObject({ ok: true,
+      agentId: `agent-${part("970661a0")}` });
+  });
+
+  it("selects none where nothing fits, the app's list was read in part, or the records can't be read", async () => {
+    const f = sendBackend({ runs: [run("970661a0")] });
+    const none = await get(f, "abcdef");
+    expect(none.error).toEqual({ code: "run_not_found", message: "No Agent on backend local has an ID that begins with abcdef." });
+    expect(formatAgentRuntimeCommand(none)).not.toContain("Inspect:");
+    const partial = await get(f, "970661", { state: "partial", agents: [] });
+    expect(partial.error.code).toBe("agent_list_incomplete");
+    expect(inspected(f)).toEqual([]);
+    const refused = await collectAgentRuntimeCommand({ args: ["get", "970661"], resolveBackend: async () => f.backend,
+      requestBackend: async () => { throw new BackendTransportError("backend_transport_capability_missing"); } });
+    expect(refused).toMatchObject({ ok: false, error: { code: "backend_transport_capability_missing" } });
   });
 });

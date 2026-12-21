@@ -646,41 +646,27 @@ describe("Hmux test guardian", () => {
       fs.readFileSync(path.join(directory, "../package.json"), "utf8"),
     );
     expect(packageJson.scripts["hmux:test"]).toBe(
-      "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml --workspace && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host --features hmux-runtime/terminal-state-stream,hmux-host/ghostty-core --bin hmux-runtime --lib --test long_history_projection --test claude_approval_dialogs --test listener_lifecycle --test host_panic_evidence --test managed_rehost_ssh --test standalone_smoke --test managed_smoke --no-run && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --bin hmux-runtime && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test long_history_projection --test claude_approval_dialogs --test listener_lifecycle --test host_panic_evidence --test managed_rehost_ssh && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host --features hmux-runtime/terminal-state-stream,hmux-host/ghostty-core --bin hmux-runtime --lib -- terminal_replay::view_projection terminal_replay::ghostty_state_projection terminal_replay::frame_tables terminal_replay::history_find terminal_replay::tests && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test standalone_smoke sixteen_terminal_surfaces_progress_while_one_attachment_is_undrained -- --exact && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test standalone_smoke an_active_terminal_find_follows_output_written_after_it -- --exact && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test standalone_smoke a_guarded_send_reads_a_dialog_still_pending_in_the_pty_before_it_writes -- --exact && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test standalone_smoke -- --exact a_wide_terminal_keeps_its_view_through_long_links_and_long_scrolls terminal_surface_attaches_to_a_complete_viewport_larger_than_one_envelope every_attach_shows_the_terminal_whatever_was_printed && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test managed_smoke -- --exact a_pending_approval_is_answered_once_from_outside_the_terminal an_answer_is_only_for_the_dialog_it_names a_pending_question_is_answered_once_from_outside_the_terminal && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test managed_smoke program_dialog:: && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test managed_smoke held_fresh_prompt:: && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test managed_smoke brief_submit:: && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test managed_smoke choice_card:: && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test managed_smoke provider_limit:: && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --test managed_smoke first_run_prompt:: && node scripts/qa/hmux-test-guardian-fault-matrix.mjs",
+      "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml --workspace --features hmux-runtime/terminal-state-stream -- --skip terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml --workspace --features hmux-runtime/terminal-state-stream --lib --bin hmux-runtime -- --exact terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest && node scripts/qa/hmux-test-guardian-fault-matrix.mjs",
     );
     expect(packageJson.scripts["hmux:clippy"]).toBe(
       "cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings && cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings && node scripts/run-hmux-tests.mjs -- cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --all-targets -- -D warnings",
     );
   });
 
-  test("the package Hmux gate compiles its feature tests once, for the runs after it", () => {
+  test("every package Hmux test run builds the runtime as products do", () => {
     const commands = JSON.parse(
       fs.readFileSync(path.join(directory, "../package.json"), "utf8"),
     ).scripts["hmux:test"].split(" && ");
-    const prebuild = commands.findIndex((command) => command.endsWith(" --no-run"));
-    expect(prebuild).toBeGreaterThan(-1);
-    // hmux-host resolves some of its dependencies with fewer features when it is
-    // selected alone, so its run only reuses the prebuild with the same selection.
-    const selection =
-      "-p hmux-runtime -p hmux-host --features hmux-runtime/terminal-state-stream,hmux-host/ghostty-core";
-    expect(commands[prebuild]).toContain(selection);
-    const targets = (command) => [...command.matchAll(/--(?:test|bin) \S+|--lib/g)].map(([target]) => target);
-    const usesFeatures = (command) => /--features (?:terminal-state-stream|\S*ghostty-core)/.test(command);
-    // No feature run comes before it, and every one after it names what it runs.
-    expect(commands.slice(0, prebuild).filter(usesFeatures)).toEqual([]);
-    const later = commands.slice(prebuild + 1).filter(usesFeatures);
-    expect(later.length).toBeGreaterThan(0);
-    for (const command of later) {
-      expect(targets(command), command).not.toEqual([]);
-      for (const target of targets(command)) expect(targets(commands[prebuild]), command).toContain(target);
-      // hmux-host's run names the runtime binary too. Without it no target in the
+    const cargoTests = commands.filter((command) => command.includes(" cargo test "));
+    expect(cargoTests.length).toBeGreaterThan(0);
+    // One feature set: the runs share one build, and none tests a runtime no product ships.
+    for (const command of cargoTests) {
+      expect(command).toContain(" --workspace --features hmux-runtime/terminal-state-stream");
+      // A run of libraries names the runtime binary too. Without it no target in the
       // run uses anyhow as a normal dependency, only the prost-derive proc macro
       // does, so cargo builds anyhow with the build-override profile and rebuilds
       // prost-derive, prost, terminal-state-protocol and hmux-host.
-      if (command.includes("--lib")) {
-        expect(command).toContain(selection);
-        expect(targets(command), command).toContain("--bin hmux-runtime");
-      }
+      if (command.includes(" --lib")) expect(command).toContain(" --lib --bin hmux-runtime ");
     }
   });
 

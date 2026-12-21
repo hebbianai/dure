@@ -208,6 +208,65 @@ pub fn input_origin(text: &str) -> InputOrigin {
     }
 }
 
+fn timestamp(value: &Value) -> Option<String> {
+    value
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+fn ended(provider: &str, value: &Value) -> bool {
+    match provider {
+        "claude" => {
+            value
+                .pointer("/message/stop_reason")
+                .and_then(Value::as_str)
+                == Some("end_turn")
+        }
+        "codex" => {
+            let payload = value.get("payload").unwrap_or(value);
+            payload.get("type").and_then(Value::as_str) == Some("task_complete")
+                || payload.get("phase").and_then(Value::as_str) == Some("final_answer")
+        }
+        "pi" => crate::pi::pi_final_reply(value),
+        _ => false,
+    }
+}
+
+/// Preserve explicit final markers; a tool preamble is not a final response.
+pub fn provider_final_response(provider: &str, value: &Value) -> Option<String> {
+    match provider {
+        "claude"
+            if value
+                .pointer("/message/stop_reason")
+                .and_then(Value::as_str)
+                == Some("end_turn") =>
+        {
+            crate::claude_turn(value)
+                .filter(|(role, _)| *role == ConversationTurnRole::Agent)
+                .map(|(_, text)| text)
+        }
+        "codex" => {
+            let payload = value.get("payload").unwrap_or(value);
+            if payload.get("type").and_then(Value::as_str) == Some("task_complete") {
+                return payload
+                    .get("last_agent_message")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+            (payload.get("phase").and_then(Value::as_str) == Some("final_answer"))
+                .then(|| crate::codex_turn(value))
+                .flatten()
+                .filter(|(role, _)| *role == ConversationTurnRole::Agent)
+                .map(|(_, text)| text)
+        }
+        "pi" if crate::pi::pi_final_reply(value) => crate::pi_turn(value)
+            .filter(|(role, _)| *role == ConversationTurnRole::Agent)
+            .map(|(_, text)| text),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,64 +385,5 @@ mod tests {
         .unwrap();
         assert_eq!(turn.key, "prompt-First");
         assert_eq!(turn.response.as_deref(), Some("Old answer"));
-    }
-}
-
-fn timestamp(value: &Value) -> Option<String> {
-    value
-        .get("timestamp")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-}
-
-fn ended(provider: &str, value: &Value) -> bool {
-    match provider {
-        "claude" => {
-            value
-                .pointer("/message/stop_reason")
-                .and_then(Value::as_str)
-                == Some("end_turn")
-        }
-        "codex" => {
-            let payload = value.get("payload").unwrap_or(value);
-            payload.get("type").and_then(Value::as_str) == Some("task_complete")
-                || payload.get("phase").and_then(Value::as_str) == Some("final_answer")
-        }
-        "pi" => crate::pi::pi_final_reply(value),
-        _ => false,
-    }
-}
-
-/// Preserve explicit final markers; a tool preamble is not a final response.
-pub fn provider_final_response(provider: &str, value: &Value) -> Option<String> {
-    match provider {
-        "claude"
-            if value
-                .pointer("/message/stop_reason")
-                .and_then(Value::as_str)
-                == Some("end_turn") =>
-        {
-            crate::claude_turn(value)
-                .filter(|(role, _)| *role == ConversationTurnRole::Agent)
-                .map(|(_, text)| text)
-        }
-        "codex" => {
-            let payload = value.get("payload").unwrap_or(value);
-            if payload.get("type").and_then(Value::as_str) == Some("task_complete") {
-                return payload
-                    .get("last_agent_message")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-            }
-            (payload.get("phase").and_then(Value::as_str) == Some("final_answer"))
-                .then(|| crate::codex_turn(value))
-                .flatten()
-                .filter(|(role, _)| *role == ConversationTurnRole::Agent)
-                .map(|(_, text)| text)
-        }
-        "pi" if crate::pi::pi_final_reply(value) => crate::pi_turn(value)
-            .filter(|(role, _)| *role == ConversationTurnRole::Agent)
-            .map(|(_, text)| text),
-        _ => None,
     }
 }

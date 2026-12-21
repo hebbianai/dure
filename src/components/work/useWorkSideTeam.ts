@@ -149,7 +149,7 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 					: undefined) ??
 				(convWaits ? conversation.newest.text : undefined);
 			const atMs =
-				conversation?.newest.atMs ?? activityTimes.get(agent.id);
+				conversation?.newest.atMs ?? activityTimes.get(agent);
 			const localRepoPath =
 				agent.worktreePath && projectPaths.has(agent.projectId)
 					? agent.worktreePath

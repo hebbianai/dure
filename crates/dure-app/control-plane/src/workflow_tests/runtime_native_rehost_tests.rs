@@ -2626,17 +2626,6 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
     )
     .unwrap();
     let hmux_executable = state.hmux_identity.executable_path.clone();
-    let final_hmux_script = fs::read_to_string(&hmux_executable).unwrap();
-    write_fixture_executable(
-        &hmux_executable,
-        final_hmux_script.replace("worker-session-rehosted ]", "worker-session-intermediate ]"),
-    );
-    state.hmux_identity = resolve_hmux_toolchain_identity(
-        &hmux_executable,
-        &runtime,
-        &state.hmux_identity.discovery_root,
-    )
-    .unwrap();
     let first_body = json!({
         "schemaVersion": 1,
         "agentId": agent_id,
@@ -2814,13 +2803,6 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
             .discovery_root
             .join("current-session.json"),
         serde_json::to_vec(&final_session).unwrap(),
-    )
-    .unwrap();
-    write_fixture_executable(&hmux_executable, final_hmux_script);
-    state.hmux_identity = resolve_hmux_toolchain_identity(
-        &hmux_executable,
-        &runtime,
-        &state.hmux_identity.discovery_root,
     )
     .unwrap();
 
@@ -3405,17 +3387,6 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
         &second_request,
         &second_receipt,
     );
-    let hmux_script = fs::read_to_string(&hmux_executable).unwrap().replace(
-        "worker-session-rehosted ]",
-        "worker-session-rehosted-again ]",
-    );
-    write_fixture_executable(&hmux_executable, hmux_script);
-    state.hmux_identity = resolve_hmux_toolchain_identity(
-        &hmux_executable,
-        &runtime,
-        &state.hmux_identity.discovery_root,
-    )
-    .unwrap();
     let second_body = json!({
         "schemaVersion": 1,
         "agentId": agent_id,

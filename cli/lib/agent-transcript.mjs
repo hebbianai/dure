@@ -2,6 +2,7 @@ import { pendingPresentation, pendingRequestText, permissionFilesText, presentPe
 import { waitingPrompts } from "./contracts/agent-prompt-take-up.mjs";
 import { commandWithInstructions, readConversationSummary, summarizedPrompt } from "./contracts/conversation-summary.mjs";
 import { sessionExitReason } from "./contracts/agent-session-exit.mjs";
+import { splitPromptAttachments } from "./contracts/prompt-attachments.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 
@@ -754,6 +755,14 @@ function messageAuthor(entry) {
   );
 }
 
+function formatMessageText(entry) {
+  if (entry.role !== "user") return entry.text;
+  const { body, attachments } = splitPromptAttachments(entry.text);
+  if (attachments.length === 0) return entry.text;
+  const files = attachments.map(({ fileName }) => `    ${fileName}`).join("\n");
+  return [body, `### Attached files\n\n${files}`].filter(Boolean).join("\n\n");
+}
+
 function formatEntry(entry) {
   switch (entry.kind) {
     case "message":
@@ -762,7 +771,7 @@ function formatEntry(entry) {
           entry.held ? " (queued: the agent has not taken it up yet)" : ""
         }`,
         ENTRY_ORIGINS.get(entry.origin?.kind)?.lead?.(entry.origin),
-        entry.text,
+        formatMessageText(entry),
       ]
         .filter((part) => part !== undefined)
         .join("\n\n");

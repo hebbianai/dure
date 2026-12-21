@@ -6,6 +6,7 @@
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
+import { withReceipts } from "@/lib/team/client/receiptReads";
 import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
 import { readAnswers, readAsk } from "@/lib/team/client/askContract";
 import { count, type Document, each, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
@@ -541,22 +542,13 @@ function readAnswer(
 			return body ? { answer: "recent", ...readRecentPage(body) } : UNREADABLE;
 		case "messages": {
 			if (!body) return UNREADABLE;
-			const receipts = new Map(each(body.receipts, (item) => {
-				const receipt = record(item);
-				if (!receipt || !count(receipt.seq)) return undefined;
-				const status: NonNullable<TeamMessage["receipt"]> = receipt.status === "read" || receipt.status === "answered" ? receipt.status : "sent";
-				return { seq: receipt.seq, status };
-			}).map(({ seq, status }) => [seq, status] as const));
 			// A page is of one conversation, the place it was checked in.
 			const place = record(body.place)?.id;
 			const checked = readChecked(body, body.placeConflict === true && text(place) ? [{ id: place }] : []);
 			return {
 				answer: "messages",
 				// A message that did not come checked is not shown.
-				messages: each(body.messages, readOne).map((message) => {
-					const receipt = receipts.get(message.seq);
-					return receipt ? { ...message, receipt } : message;
-				}),
+				messages: withReceipts(each(body.messages, readOne), body.receipts),
 				more: body.more === true,
 				...(count(body.missing) ? { missing: body.missing } : {}),
 				...(checked ? { checked } : {}),

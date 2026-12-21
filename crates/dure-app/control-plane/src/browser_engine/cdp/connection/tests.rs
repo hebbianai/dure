@@ -379,10 +379,12 @@ async fn browser_capture_reuses_session_across_fragmented_reply_and_control_limi
 async fn browser_capture_limit_restores_on_rejection_timeout_and_cancellation() {
     for mode in ["rejection", "timeout", "cancellation"] {
         let (client, mut server) = pair().await;
+        let (seen_request, request_seen) = oneshot::channel();
         let (send_header, wait_header) = oneshot::channel();
         let (retire, retired) = oneshot::channel();
         let peer = tokio::spawn(async move {
             let capture = request(&mut server).await;
+            let _ = seen_request.send(());
             if mode == "rejection" {
                 server
                     .send(Message::text(
@@ -397,21 +399,28 @@ async fn browser_capture_limit_restores_on_rejection_timeout_and_cancellation() 
             let _ = retired.await;
         });
         if mode == "cancellation" {
-            assert!(
-                timeout(
-                    Duration::from_millis(30),
-                    client.capture_screenshot(json!({}), "session")
-                )
-                .await
-                .is_err()
-            );
+            let capture = client.capture_screenshot(json!({}), "session");
+            tokio::pin!(capture);
+            tokio::select! {
+                outcome = &mut capture => {
+                    panic!("cancellation capture ended before cancel: {outcome:?}");
+                }
+                seen = timeout(Duration::from_secs(10), request_seen) => {
+                    seen.expect("peer observed capture request").unwrap();
+                }
+            }
         } else {
+            let deadline = if mode == "rejection" {
+                Duration::from_secs(10)
+            } else {
+                Duration::from_millis(30)
+            };
             let response = client
                 .request_with_limit(
                     "Page.captureScreenshot",
                     json!({}),
                     Some("session"),
-                    Duration::from_millis(30),
+                    deadline,
                     CAPTURE_BYTES,
                 )
                 .await;
@@ -427,7 +436,7 @@ async fn browser_capture_limit_restores_on_rejection_timeout_and_cancellation() 
         send_header.send(()).unwrap();
         // No new request sets the limit: a passive read must already be small.
         assert_eq!(
-            timeout(Duration::from_secs(1), client.next_event())
+            timeout(Duration::from_secs(10), client.next_event())
                 .await
                 .unwrap(),
             Err("browser_cdp_read_failed"),
