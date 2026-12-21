@@ -405,4 +405,7 @@ export const team: Record<string, string> = {
 	"team.alert.summary": "{conversations} 件の会話に {count} 件の新着メッセージ",
 	"team.alert.summaryMore": "ほか {count} 件",
 	"team.rail.unread": "未読 {count} 件",
+	"team.message.receipt.sent": "送信済み",
+	"team.message.receipt.read": "既読",
+	"team.message.receipt.answered": "回答済み",
 };

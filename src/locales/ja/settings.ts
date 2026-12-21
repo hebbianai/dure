@@ -701,8 +701,6 @@ export const settings: Record<string, string> = {
 	"settings.providers.wiring.notWired": "未接続",
 	"settings.accounts.recovery.errorCode": "エラーコード: {code}",
 	"settings.shortcuts.cmd.focusPaneRight": "右のペインにフォーカス",
-	"settings.shortcuts.cmd.focusPanePrevious": "前のペインにフォーカス",
-	"settings.shortcuts.cmd.focusPaneNext": "次のペインにフォーカス",
 	"settings.shortcuts.cmd.goToNextUp": "あなたを待っている次のエージェントへ移動",
 	"settings.providers.notifySource.title": "完了通知のソース",
 	"settings.appearance.title": "外観",
