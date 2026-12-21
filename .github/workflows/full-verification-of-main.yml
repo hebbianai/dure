@@ -14,6 +14,12 @@ on:
 permissions:
   contents: read
 
+# One night at a time: a run started by hand during the scheduled one waits, so
+# no more than two hosted Macs ever run this.
+concurrency:
+  group: full-verification-of-main
+  cancel-in-progress: false
+
 jobs:
   macos-turn:
     name: Hosted macOS turn
@@ -105,7 +111,9 @@ jobs:
         if: always()
         run: sh scripts/manage-ci-cargo-target.sh release
 
-  # The parts that need no Mac, with the same steps but the Mac's own.
+  # The parts that need no Mac, with the Mac part's steps but those that are the
+  # Mac's own, and the Linux runner's own two; scripts/full-verification.test.mjs
+  # keeps them so.
   linux:
     name: Linux part
     if: github.event_name != 'schedule' || github.repository == 'hebbianai/dure'
@@ -124,10 +132,15 @@ jobs:
           printf '%s\n' \
             "RUSTUP_HOME=$RUNNER_TEMP/dure-rustup-home" \
             "NODE_COMPILE_CACHE=$RUNNER_TEMP/dure-node-cache" \
-            "HEBBIAN_CI_RUNNER_TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+            "HEBBIAN_CI_RUNNER_TEMP=$RUNNER_TEMP" \
+            "DURE_GHOSTTY_VT_CACHE_ROOT=$RUNNER_TEMP/dure-ghostty-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # setup-node's own download stalls on Linux runners (#2602).
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
@@ -144,15 +157,15 @@ jobs:
         with:
           toolchain: 1.97.1
           components: rustfmt, clippy
-      # The terminal state protocol's own checks build with its Rust baseline.
-      - name: Install the terminal state protocol's toolchain
-        run: rustup toolchain install 1.85.0 --profile minimal --component rustfmt,clippy
-      # Login-shell fixtures of the script tests start zsh.
-      - name: Install zsh for test fixtures
-        if: startsWith(matrix.part, 'scripts-')
-        run: sh scripts/ci-apt-update.sh && sudo apt-get install -y --no-install-recommends zsh
+      # A fresh VM has no cached Ghostty VT proof, and the proof builder
+      # compiles with its reviewed Rust baseline.
+      - name: Install the Ghostty VT proof toolchain
+        run: rustup toolchain install 1.85.0 --profile minimal
+      # Tauri's beforeBuildCommand and the push gates call `pnpm` directly; a
+      # hosted VM has no global pnpm, only Corepack.
       - name: Enable the pinned package manager
-        run: node scripts/ci-prepare-pnpm.mjs
+        # A release of a commit from before this script only enables it.
+        run: node scripts/ci-prepare-pnpm.mjs || corepack enable
       - name: Lease isolated verification target
         env:
           CARGO_TARGET_DIR: ""
@@ -160,6 +173,11 @@ jobs:
         run: sh scripts/manage-ci-cargo-target.sh prepare
       - name: Install pinned dependencies
         run: corepack pnpm install --frozen-lockfile
+      # Login-shell fixtures of the script tests start zsh, which a Mac has.
+      - name: Install zsh for test fixtures
+        if: startsWith(matrix.part, 'scripts-')
+        timeout-minutes: 10
+        run: sh scripts/ci-apt-update.sh && sudo apt-get install -y --no-install-recommends zsh
       - name: Run the part
         env:
           PART: ${{ matrix.part }}
