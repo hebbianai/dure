@@ -108,7 +108,11 @@ pub(crate) fn quick_message_shortcut_set<R: Runtime>(
     let answer = match wanted {
         Wanted::Hold(shortcut) if previous == Some(shortcut) => QuickMessageShortcut::Registered,
         wanted => {
-            if let Some(previous) = lock(&state.held).take() {
+            // The record is free again before the system is asked: letting a
+            // shortcut go waits for the main thread, where a press reads the
+            // record, and neither may wait for the other.
+            let previous = lock(&state.held).take();
+            if let Some(previous) = previous {
                 let_go(app, previous);
             }
             match wanted {

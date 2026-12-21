@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::{
-    GlobalShortcut, GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState,
+    GlobalShortcut, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState,
 };
 
 use super::{lock, press, QuickMessage, QuickMessageShortcut};
@@ -27,6 +27,14 @@ pub(super) fn wanted(accelerator: Option<&str>, wayland: bool) -> Result<Wanted,
     let shortcut = text
         .parse::<Shortcut>()
         .map_err(|error| format!("quick_message_shortcut_invalid: {error}"))?;
+    // Held system-wide, a bare key or Shift with a key would be taken from
+    // every app the person types in.
+    let apart = Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER | Modifiers::META;
+    if !shortcut.mods.intersects(apart) {
+        return Err(format!(
+            "quick_message_shortcut_invalid: {text} needs Control, Alt or Command"
+        ));
+    }
     Ok(if wayland {
         Wanted::Unsupported
     } else {
@@ -142,7 +150,17 @@ mod tests {
             wanted(Some("CommandOrControl+Shift+Space"), true),
             Ok(Wanted::Unsupported)
         );
-        for text in ["", "Shift+Nope", "Shift+", "Space+Shift", "Control+A+B"] {
+        // A bare key, or Shift with one, is what people type.
+        for text in [
+            "",
+            "Shift+Nope",
+            "Shift+",
+            "Space+Shift",
+            "Control+A+B",
+            "A",
+            "Shift+A",
+            "F5",
+        ] {
             for wayland in [false, true] {
                 let refused = wanted(Some(text), wayland).unwrap_err();
                 assert!(
