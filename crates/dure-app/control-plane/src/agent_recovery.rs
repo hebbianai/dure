@@ -812,12 +812,10 @@ async fn advance_locked(
             // Any other refusal, such as the source's, is not the
             // account's fault either.
             _ => {
-                return stop(
-                    state,
-                    &record,
-                    AgentRecoveryStopV1::Failed { code: error.code },
-                )
-                .await;
+                let code = crate::agent_runtime_stop_boundary::retained_reason(&error)
+                    .unwrap_or(&error.code)
+                    .to_owned();
+                return stop(state, &record, AgentRecoveryStopV1::Failed { code }).await;
             }
         }
     };
