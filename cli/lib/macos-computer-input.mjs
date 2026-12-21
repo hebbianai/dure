@@ -3,28 +3,10 @@ import { isDureAppBundle, performComputerInput } from "./computer-input.mjs";
 import { macAccessibility } from "./macos-desktop.mjs";
 import { showMacPointer } from "./macos-computer-pointer.mjs";
 
-/** `dure computer menu`: as activate, type and key, one process, picked by
- * its unix ID, is judged and then clicked by that ID, and never a Dure app.
- * `osa` runs AppleScript and answers its output. */
-export function clickMacMenu({ app, menu, item }, osa) {
-  const quote = (text) => String(text).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  const ids = osa(`tell application "System Events" to get unix id of every process whose name is "${quote(app)}"`)
-    .split(/,\s*/).filter(Boolean).map(Number);
-  if (ids.length === 0) throw new Error("computer_app_not_running: No running app matches the target. Open it first, then retry.");
-  if (ids.length !== 1 || !Number.isSafeInteger(ids[0]) || ids[0] <= 1) {
-    throw new Error(`computer_app_ambiguous: Several running apps are named ${app}: ${ids.join(", ")}.`);
-  }
-  const target = `first process whose unix id is ${ids[0]}`;
-  if (isDureAppBundle(osa(`tell application "System Events" to get bundle identifier of ${target}`))) {
-    throw new Error("computer_target_refused: dure computer sends no input to Dure's own windows; ask the person to answer them.");
-  }
-  osa(`tell application "System Events" to tell ${target} to click menu item "${quote(item)}" of menu "${quote(menu)}" of menu bar 1`);
-}
-
 // This adapter runs in JXA, not Node. No target is launched or resolved again by
 // name after selection. NSRunningApplication.launchDate can be nil, so use the
 // same kernel process unique ID as scripts/native/owned-process-observer.c.
-export function createMacComputerDesktop() {
+export function createMacComputerDesktop(lockRoot) {
   ObjC.import("AppKit");
   ObjC.import("ApplicationServices");
   ObjC.import("Carbon");
@@ -34,6 +16,7 @@ export function createMacComputerDesktop() {
   ObjC.bindFunction("CGEventKeyboardSetUnicodeString", ["void", ["void *", "unsigned long", "void *"]]);
   ObjC.bindFunction("CGPreflightPostEventAccess", ["bool", []]);
   ObjC.bindFunction("CGEventPostToPid", ["void", ["int", "void *"]]);
+  ObjC.bindFunction("CGEventSourceSecondsSinceLastEventType", ["double", ["int", "unsigned int"]]);
   ObjC.bindFunction("CFDataGetBytePtr", ["void *", ["void *"]]);
   ObjC.bindFunction("UCKeyTranslate", ["int", ["void *", "unsigned short", "unsigned short", "unsigned int", "unsigned int", "unsigned int", "void *", "unsigned long", "void *", "void *"]]);
   // The app macOS holds responsible for a process: the one that started it,
@@ -201,12 +184,16 @@ export function createMacComputerDesktop() {
     }
     // Re-resolve the selector after preparation, then act on the original
     // handle. Never let a moved row or a newly ambiguous label redirect input.
-    var current = ax.select(request.element);
-    if (!current || current.info.id !== row.info.id || current.info.enabled === false) {
-      refuse("The control changed. Check tree before choosing it again.");
+    function recheck() {
+      var current = ax.select(request.element);
+      if (!current || current.info.id !== row.info.id || current.info.enabled === false ||
+          (fill && current.info.value !== row.info.value)) {
+        refuse("The control changed. Check tree before choosing it again.");
+      }
     }
+    recheck();
     mark(ax, element);
-    checkTarget();
+    checkTarget(recheck);
     var status = fill
       ? $.AXUIElementSetAttributeValue(element, $("AXValue"), $(request.text))
       : $.AXUIElementPerformAction(element, $("AXPress"));
@@ -251,6 +238,28 @@ export function createMacComputerDesktop() {
     };
   }
   return {
+    // Lock the directory itself, not a marker that might survive a crash.
+    // Darwin releases flock when osascript exits, including on timeout.
+    reserve: function (pid) {
+      ObjC.bindFunction("open", ["int", ["char *", "int"]]);
+      ObjC.bindFunction("flock", ["int", ["int", "int"]]);
+      ObjC.bindFunction("close", ["int", ["int"]]);
+      var directory = lockRoot + "/" + pid;
+      $.NSFileManager.defaultManager.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(directory), true, $({}), null);
+      var fd = $.open(directory, 0x100000 | 0x100); // O_DIRECTORY | O_NOFOLLOW
+      if (fd < 0) throw new Error("Could not coordinate desktop input. Check the Dure home directory.");
+      var deadline = this.now() + 15000;
+      while ($.flock(fd, 2 | 4) !== 0) { // LOCK_EX | LOCK_NB
+        if (this.now() >= deadline) {
+          $.close(fd);
+          var error = new Error("Another agent is still using the app. Check its state before trying again.");
+          error.code = "computer_target_refused";
+          throw error;
+        }
+        wait(50);
+      }
+      return function () { $.close(fd); };
+    },
     resolve: function (request) {
       var pids = request.pid !== undefined
         ? [request.pid]
@@ -267,7 +276,12 @@ export function createMacComputerDesktop() {
       // NSRunningApplication/NSWorkspace observations refresh on the run loop.
       wait(1);
       var value = snapshot(pid);
-      if (value) value.frontmostPid = Number($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
+      if (value) {
+        value.frontmostPid = Number($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
+        // HID key down/up ages only. Never observe the keys or text.
+        if (value.frontmostPid === pid) value.keyboardIdleMs = 1000 * Math.min(
+          $.CGEventSourceSecondsSinceLastEventType(1, 10), $.CGEventSourceSecondsSinceLastEventType(1, 11));
+      }
       return value;
     },
     activate: function (target) {
@@ -296,6 +310,13 @@ export function createMacComputerDesktop() {
       return { elements: tree.rows.map(function (row) { return row.info; }), truncated: tree.truncated, full: request.full };
     },
     send: function (request, target, checkTarget) {
+      if (request.sub === "menu") {
+        var process = events.applicationProcesses.whose({ unixId: target.pid })[0];
+        var item = process.menuBars[0].menuBarItems.byName(request.menu).menus[0].menuItems.byName(request.item);
+        checkTarget();
+        item.click();
+        return;
+      }
       return withPointer(request, target, function (mark) {
         if (request.sub === "press" || request.sub === "fill") return actOnControl(request, target, checkTarget, mark);
         if (!$.CGPreflightPostEventAccess()) throw new Error("Accessibility permission is required to send input.");
@@ -319,14 +340,14 @@ function computerInputScript(request) {
   return `var request = ${JSON.stringify(request)};\n` +
     (request.pointer ? showMacPointer.toString() + "\n" : "") +
     (request.pointer || ["tree", "press", "fill"].includes(request.sub) ? macAccessibility.toString() + "\n" : "") +
-    `${performComputerInput.toString()}\n${createMacComputerDesktop.toString()}\n` +
-    `JSON.stringify(performComputerInput(request, createMacComputerDesktop()));`;
+    `${isDureAppBundle.toString()}\n${performComputerInput.toString()}\n${createMacComputerDesktop.toString()}\n` +
+    `JSON.stringify(performComputerInput(request, createMacComputerDesktop(request.lockRoot)));`;
 }
 
 export function runMacComputerInput(request, { run = spawnSync, platform = process.platform } = {}) {
   if (platform !== "darwin") throw new Error("computer_unsupported_platform: Desktop input requires macOS.");
   const result = run("osascript", ["-l", "JavaScript", "-e", computerInputScript(request)], {
-    encoding: "utf8", timeout: 15_000,
+    encoding: "utf8", timeout: 45_000,
   });
   if (result.status !== 0) {
     const cause = result.error?.code || result.stderr?.trim() || "osascript failed";

@@ -5,8 +5,19 @@ description: Inspect macOS apps with the Accessibility tree or a single-window p
 
 # Dure computer
 
-Keep the person's focus. Inspect one app with `state` and `window` and use
-background actions. For a web page use `dure browser`.
+## Keep the person's focus
+
+1. Start with `dure computer window --app NAME` for a picture of just the
+   requested app's front window, even behind another app. `screenshot --app`
+   includes other windows on the display.
+2. Use `dure computer tree --app NAME` to find the control. If an Electron
+   app exposes little, use `--full` only in the requested app as described below.
+3. Use `press` or `fill` on that control. Check the result with `tree` or
+   `window`. For a web page use `dure browser`. When only a shortcut works,
+   `key` and `type` send background input by default.
+4. If the app ignores input, report what happened. Never use `activate` or
+   `--foreground` as a fallback. Both take the person's focus and require
+   an explicit request to do so.
 
 ## Permissions decide whether any of this works
 
@@ -37,7 +48,8 @@ running, and use a session started from the installed app for desktop control.
   `state` is no substitute, exiting 1 without state output on a window-query error.
 
 Every failure exits 1 with the message on stderr. Explicit foreground activation
-has a 5-second deadline; the osascript subprocess has a 15-second deadline.
+has a 5-second deadline. The input and tree subprocess has a 45-second
+deadline, including waits. Other osascript calls have 15 seconds.
 
 ## Look before you act
 
@@ -104,7 +116,6 @@ panel takes no clicks or focus. Use `--no-pointer` for one command or set
 the label identifies the Dure CLI process.
 
 ```sh
-dure computer activate --app Safari
 dure computer type Notes hello world
 dure computer type --app Notes hello world
 dure computer type --app Notes --text "hello world"
@@ -112,16 +123,13 @@ dure computer key Notes cmd+s
 dure computer key --app Notes cmd+s
 dure computer key --app Notes --key cmd+s
 dure computer type --pid 12345 "hello world"
-dure computer type --app Notes --foreground "hello world"
-dure computer key --app Notes --foreground cmd+s
 dure computer menu Safari File "New Window"
 dure computer menu --app Safari File "New Window"
 ```
 
 `dure computer` sends no input to Dure's own windows. `press`, `fill`,
-`tree --full`, `activate`, `type` and `key` refuse a Dure app, by name or
-`--pid`, and processes Dure is responsible
-for that are not apps of their own; `menu` refuses a Dure app. Each answers
+`tree --full`, `activate`, `menu`, `type` and `key` refuse a Dure app and processes
+Dure is responsible for that are not apps of their own. Each answers
 `computer_target_refused`. When Dure's window asks something, tell the person
 what it asks instead. An app you started from a Dure terminal, bundled or not,
 is not Dure and takes input as usual. WebKit helper processes are refused too:
@@ -135,8 +143,13 @@ above is a placeholder, not a PID to copy without observing your own target.
 
 **`type` and `key` use background input by default.** They post only to the pinned
 PID without activating the app, moving the pointer, or changing the clipboard.
-You can keep using other apps. Avoid using the same target app concurrently:
-background input still affects its current input destination and selection.
+You can keep using other apps. Dure input commands sharing a Dure home wait
+up to 15 seconds for one another on the same PID. A lock covers one command.
+Recheck the destination and selection between commands.
+When that app is frontmost, input waits for two seconds of keyboard quiet
+or a switch away. This uses the age of key events without reading their
+contents. After ten seconds of continued typing the command stops. If
+typing starts between characters, check the partial result before continuing.
 Some apps ignore background input or shortcuts; inspect the result. The CLI
 never activates an app as a fallback and never replays input automatically.
 An action handled by the target app can itself open windows or change focus.
