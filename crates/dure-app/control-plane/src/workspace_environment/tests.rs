@@ -346,6 +346,21 @@ fn invalid_connections_and_escaping_scripts_are_rejected() {
 }
 
 #[test]
+fn duplicate_manifest_and_script_keys_are_rejected_without_echoing_values() {
+    let fixture = Fixture::new("true", "true");
+    for source in [
+        r#"{"schemaVersion":2,"schemaVersion":1,"environments":[]}"#,
+        r#"{"schemaVersion":1,"environments":[{"id":"test","name":"Test","create":"private.sh","create":"create.sh","destroy":"destroy.sh"}]}"#,
+    ] {
+        fs::write(fixture.project.path().join(recipe::MANIFEST), source).unwrap();
+        assert_eq!(
+            recipe::catalog(fixture.project.path()).unwrap_err(),
+            recipe::RecipeError::code("environment_recipe_invalid")
+        );
+    }
+}
+
+#[test]
 fn recipe_validation_names_the_refused_recipe_and_field_without_leaking_values() {
     let fixture = Fixture::new("true", "true");
     let manifest_path = fixture.project.path().join(recipe::MANIFEST);

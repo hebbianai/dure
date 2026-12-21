@@ -12,6 +12,24 @@ const MAX_FILE_BYTES: usize = 64 * 1024;
 const ALLOWED_MANIFEST_KEYS: [&str; 2] = ["schemaVersion", "environments"];
 const ALLOWED_RECIPE_KEYS: [&str; 6] = ["id", "name", "create", "destroy", "suspend", "resume"];
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Manifest {
+    schema_version: u16,
+    environments: Vec<Recipe>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Recipe {
+    id: String,
+    name: String,
+    create: String,
+    destroy: String,
+    suspend: Option<String>,
+    resume: Option<String>,
+}
+
 /// A refused recipe manifest or script, carrying only machine-safe recipe
 /// names and field paths (never recipe values or secrets) (#2267).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,36 +103,63 @@ fn safe_key(key: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
 }
 
-fn required_string<'a>(
-    object: &'a serde_json::Map<String, Value>,
-    key: &str,
-    recipe: &Option<String>,
-    prefix: &str,
-) -> Result<&'a str, RecipeError> {
-    object.get(key).and_then(Value::as_str).ok_or_else(|| {
-        RecipeError::recipe_field(
-            "environment_recipe_invalid",
-            recipe.clone(),
-            format!("{prefix}.{key}"),
-        )
-    })
-}
-
-fn optional_string<'a>(
-    object: &'a serde_json::Map<String, Value>,
-    key: &str,
-    recipe: &Option<String>,
-    prefix: &str,
-) -> Result<Option<&'a str>, RecipeError> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.as_str())),
-        Some(_) => Err(RecipeError::recipe_field(
-            "environment_recipe_invalid",
-            recipe.clone(),
-            format!("{prefix}.{key}"),
-        )),
+// Only use a generic JSON object for diagnostics. A map would silently
+// overwrite duplicate keys, including script names, on the execution path.
+fn malformed_manifest(source: &str) -> RecipeError {
+    const INVALID: &str = "environment_recipe_invalid";
+    let Ok(Value::Object(manifest)) = serde_json::from_str(source) else {
+        return RecipeError::code(INVALID);
+    };
+    if let Some(key) = manifest
+        .keys()
+        .find(|key| !ALLOWED_MANIFEST_KEYS.contains(&key.as_str()))
+    {
+        return if safe_key(key) {
+            RecipeError::field(INVALID, key)
+        } else {
+            RecipeError::code(INVALID)
+        };
     }
+    if manifest.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
+        return RecipeError::field(INVALID, "schemaVersion");
+    }
+    let Some(entries) = manifest.get("environments").and_then(Value::as_array) else {
+        return RecipeError::field(INVALID, "environments");
+    };
+    for (index, entry) in entries.iter().enumerate() {
+        let indexed = format!("environments[{index}]");
+        let Some(object) = entry.as_object() else {
+            return RecipeError::field(INVALID, indexed);
+        };
+        let id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| token(id));
+        let prefix = id.map(|id| format!("environments.{id}")).unwrap_or(indexed);
+        let invalid = |key: &str| {
+            let field = if safe_key(key) {
+                format!("{prefix}.{key}")
+            } else {
+                prefix.clone()
+            };
+            RecipeError::recipe_field(INVALID, id.map(str::to_owned), field)
+        };
+        if let Some(key) = object
+            .keys()
+            .find(|key| !ALLOWED_RECIPE_KEYS.contains(&key.as_str()))
+        {
+            return invalid(key);
+        }
+        for key in ALLOWED_RECIPE_KEYS {
+            if matches!(key, "suspend" | "resume") && entry[key].is_null() {
+                continue;
+            }
+            if !entry[key].is_string() {
+                return invalid(key);
+            }
+        }
+    }
+    RecipeError::code(INVALID)
 }
 
 pub(super) fn catalog(root: &Path) -> Result<Vec<CapturedRecipe>, RecipeError> {
@@ -126,72 +171,41 @@ pub(super) fn catalog(root: &Path) -> Result<Vec<CapturedRecipe>, RecipeError> {
         return Ok(Vec::new());
     }
     let source = read_file(root, MANIFEST).map_err(RecipeError::code)?;
-    let parsed: Value = serde_json::from_str(&source)
-        .map_err(|_| RecipeError::code("environment_recipe_invalid"))?;
-    let manifest = parsed
-        .as_object()
-        .ok_or_else(|| RecipeError::code("environment_recipe_invalid"))?;
-    if let Some(unknown) = manifest
-        .keys()
-        .find(|key| !ALLOWED_MANIFEST_KEYS.contains(&key.as_str()))
-    {
-        return Err(if safe_key(unknown) {
-            RecipeError::field("environment_recipe_invalid", unknown.as_str())
-        } else {
-            RecipeError::code("environment_recipe_invalid")
-        });
-    }
-    if manifest.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
+    let manifest: Manifest =
+        serde_json::from_str(&source).map_err(|_| malformed_manifest(&source))?;
+    if manifest.schema_version != 1 {
         return Err(RecipeError::field(
             "environment_recipe_invalid",
             "schemaVersion",
         ));
     }
-    let environments = manifest
-        .get("environments")
-        .and_then(Value::as_array)
-        .filter(|list| list.len() <= 32)
-        .ok_or_else(|| RecipeError::field("environment_recipe_invalid", "environments"))?;
+    if manifest.environments.len() > 32 {
+        return Err(RecipeError::field(
+            "environment_recipe_invalid",
+            "environments",
+        ));
+    }
     let mut ids = BTreeSet::new();
-    environments
-        .iter()
+    manifest
+        .environments
+        .into_iter()
         .enumerate()
-        .map(|(index, entry)| {
-            let indexed = format!("environments[{index}]");
-            let object = entry
-                .as_object()
-                .ok_or_else(|| RecipeError::field("environment_recipe_invalid", &indexed))?;
-            let valid_id = object
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|value| token(value))
-                .map(str::to_owned);
-            let prefix = match &valid_id {
-                Some(id) => format!("environments.{id}"),
-                None => indexed,
-            };
-            if let Some(unknown) = object
-                .keys()
-                .find(|key| !ALLOWED_RECIPE_KEYS.contains(&key.as_str()))
-            {
-                let field = if safe_key(unknown) {
-                    format!("{prefix}.{unknown}")
-                } else {
-                    prefix
-                };
-                return Err(RecipeError::recipe_field(
+        .map(|(index, recipe)| {
+            let Recipe {
+                id,
+                name,
+                create,
+                destroy,
+                suspend,
+                resume,
+            } = recipe;
+            if !token(&id) {
+                return Err(RecipeError::field(
                     "environment_recipe_invalid",
-                    valid_id,
-                    field,
+                    format!("environments[{index}].id"),
                 ));
             }
-            let Some(id) = valid_id else {
-                return Err(RecipeError::recipe_field(
-                    "environment_recipe_invalid",
-                    None,
-                    format!("{prefix}.id"),
-                ));
-            };
+            let prefix = format!("environments.{id}");
             if !ids.insert(id.clone()) {
                 return Err(RecipeError::recipe_field(
                     "environment_recipe_invalid",
@@ -200,18 +214,13 @@ pub(super) fn catalog(root: &Path) -> Result<Vec<CapturedRecipe>, RecipeError> {
                 ));
             }
             let recipe_id = Some(id.clone());
-            let name = required_string(object, "name", &recipe_id, &prefix)?;
-            if !label(name) {
+            if !label(&name) {
                 return Err(RecipeError::recipe_field(
                     "environment_recipe_invalid",
                     recipe_id,
                     format!("{prefix}.name"),
                 ));
             }
-            let create = required_string(object, "create", &recipe_id, &prefix)?;
-            let destroy = required_string(object, "destroy", &recipe_id, &prefix)?;
-            let suspend = optional_string(object, "suspend", &recipe_id, &prefix)?;
-            let resume = optional_string(object, "resume", &recipe_id, &prefix)?;
             if suspend.is_some() != resume.is_some() {
                 let missing = if suspend.is_some() {
                     "resume"
@@ -235,40 +244,24 @@ pub(super) fn catalog(root: &Path) -> Result<Vec<CapturedRecipe>, RecipeError> {
             };
             let mut captured = CapturedRecipe {
                 id,
-                name: name.to_owned(),
+                name,
                 digest: String::new(),
-                create: read("create", create)?,
-                destroy: read("destroy", destroy)?,
-                suspend: suspend.map(|path| read("suspend", path)).transpose()?,
-                resume: resume.map(|path| read("resume", path)).transpose()?,
+                create: read("create", &create)?,
+                destroy: read("destroy", &destroy)?,
+                suspend: suspend.map(|path| read("suspend", &path)).transpose()?,
+                resume: resume.map(|path| read("resume", &path)).transpose()?,
             };
-            if serde_json::to_vec(&captured)
-                .map_err(|_| {
-                    RecipeError::recipe_field(
-                        "environment_recipe_invalid",
-                        recipe_id.clone(),
-                        &prefix,
-                    )
-                })?
-                .len()
-                > 256 * 1024
-            {
+            let bytes = serde_json::to_vec(&captured).map_err(|_| {
+                RecipeError::recipe_field("environment_recipe_invalid", recipe_id.clone(), &prefix)
+            })?;
+            if bytes.len() > 256 * 1024 {
                 return Err(RecipeError::recipe_field(
                     "environment_recipe_too_large",
                     recipe_id,
                     prefix,
                 ));
             }
-            captured.digest = format!(
-                "sha256:{:x}",
-                Sha256::digest(serde_json::to_vec(&captured).map_err(|_| {
-                    RecipeError::recipe_field(
-                        "environment_recipe_invalid",
-                        recipe_id.clone(),
-                        &prefix,
-                    )
-                })?)
-            );
+            captured.digest = format!("sha256:{:x}", Sha256::digest(&bytes));
             Ok(captured)
         })
         .collect()
