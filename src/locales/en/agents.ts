@@ -435,7 +435,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.chat.workSearchMany": "ran {count} searches",
 	"agents.chat.workSearchOne": "ran a search",
 	"agents.chat.workedFor": "Worked for {duration}",
-	"agents.chat.submitAnswer": "Submit answer",
+	"agents.chat.submitAnswer": "Send answer",
 	"agents.chat.transcript": "Conversation",
 	"agents.chat.toolState.canceled": "canceled",
 	"agents.chat.toolState.completed": "completed",
