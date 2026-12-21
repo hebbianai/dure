@@ -2,8 +2,7 @@
  * A conversation with one agent, for design captures (#2824): `&lang=en|ko`
  * as the other pages, and `?case=`
  * - `question` (default): an agent asks, and the person has not answered;
- * - `answered`: answers it took, one that waits for its turn and one it did
- *   not get;
+ * - `answered`: the person's answers after the question;
  * - `long`: two days of them, with a list, code and files;
  * - `unreachable`: the computer can't be reached, and an answer was refused;
  * - `gone`: the agent was removed; `gone-away`: and its computer can't be
@@ -34,8 +33,7 @@ const said = (author: string, minutesAgo: number, body: string, more: object = {
 	return { id: `m-${seq}`, conversation: "cnv", seq, author, body, createdAtMs, ...more };
 };
 const agent = (minutesAgo: number, body: string, more?: object) => said("agent", minutesAgo, body, more);
-const me = (minutesAgo: number, body: string, state = "taken", reason?: string) =>
-	said("me", minutesAgo, body, { deliveries: [{ agent: "agent", state, reason }] });
+const me = (minutesAgo: number, body: string) => said("me", minutesAgo, body);
 
 const question = [
 	me(52, "The login test fails on main since this morning. Can you look?"),
@@ -46,8 +44,8 @@ const SCENES: Record<string, () => object[]> = {
 	answered: () => [
 		...question,
 		me(2, "B, please."),
-		me(1, "And add a line to the release notes.", "held"),
-		me(0, "Also tell docs-search about it.", "dropped", "inbox_full"),
+		me(1, "And add a line to the release notes."),
+		me(0, "Also tell docs-search about it."),
 	],
 	long: () => [
 		agent(1500, "The nightly run found 3 flaky tests. I have a fix for two of them.", {
