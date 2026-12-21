@@ -60,7 +60,7 @@ describe("picture actions", () => {
 		let resolve!: (image: typeof png) => void;
 		const pending = copyPicture(new Promise((done) => (resolve = done)));
 		expect(write).toHaveBeenCalledTimes(1);
-		const [[[item]]] = write.mock.calls as unknown as [[[StubItem]]][];
+		const [[[item]]] = write.mock.calls as unknown as [[StubItem]][];
 		resolve(png);
 		const blob = await item.items["image/png"];
 		expect(blob.type).toBe("image/png");

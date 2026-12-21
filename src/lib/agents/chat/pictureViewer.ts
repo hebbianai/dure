@@ -2,7 +2,7 @@
 // is saved under. The viewer itself is ChatMessageImages' MessagePictures.
 
 /** What a key pressed in the open picture asks for. */
-export type PictureViewerKey = "previous" | "next" | "save" | "copy";
+type PictureViewerKey = "previous" | "next" | "save" | "copy";
 
 interface PressedKey {
 	key: string;
