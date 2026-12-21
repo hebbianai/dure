@@ -842,10 +842,22 @@ impl<'de> Deserialize<'de> for ProviderStateEnvironment {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Shown by name alone, as [`TerminalEnvironment`] is: it carries that
+/// environment's values, checked or not.
+#[derive(Clone, Eq, PartialEq)]
 pub struct TerminalEnvironmentPolicy {
     set: BTreeMap<String, String>,
     remove: BTreeSet<String>,
+}
+
+impl fmt::Debug for TerminalEnvironmentPolicy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TerminalEnvironmentPolicy")
+            .field("set_keys", &self.set.keys().collect::<Vec<_>>())
+            .field("removed_keys", &self.remove)
+            .finish()
+    }
 }
 
 impl TerminalEnvironmentPolicy {
@@ -6259,12 +6271,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_terminal_environment_shows_its_names_alone() {
+    fn a_terminal_environment_and_its_policy_show_their_names_alone() {
         let environment = TerminalEnvironment(BTreeMap::from([
             ("TERM".to_owned(), Some("fixture-secret-term".to_owned())),
             ("NO_COLOR".to_owned(), None),
         ]));
-        for shown in [format!("{environment:?}"), format!("{environment:#?}")] {
+        let policy = interactive_terminal_environment_policy(&environment);
+        for shown in [
+            format!("{environment:?}"),
+            format!("{environment:#?}"),
+            format!("{policy:?}"),
+            format!("{policy:#?}"),
+        ] {
             assert!(
                 shown.contains("TERM") && shown.contains("NO_COLOR"),
                 "{shown}"

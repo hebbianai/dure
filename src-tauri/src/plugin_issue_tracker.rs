@@ -270,6 +270,19 @@ struct ActivatedProvider {
     activation_epoch: u64,
 }
 
+impl std::fmt::Debug for ActivatedProvider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ActivatedProvider")
+            .field("executable", &self.executable)
+            .field("environment", &self.environment.keys().collect::<Vec<_>>())
+            .field("binding", &self.binding)
+            .field("repository", &self.repository)
+            .field("activation_epoch", &self.activation_epoch)
+            .finish()
+    }
+}
+
 enum QueryExecutionAttempt {
     Failed(IssueTrackerError),
     MissingActivation {
@@ -306,19 +319,6 @@ enum WatchSubscriptionPreparation {
         root: PathBuf,
         binding: ProviderBinding,
     },
-}
-
-impl std::fmt::Debug for ActivatedProvider {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ActivatedProvider")
-            .field("executable", &self.executable)
-            .field("environment", &self.environment.keys().collect::<Vec<_>>())
-            .field("binding", &self.binding)
-            .field("repository", &self.repository)
-            .field("activation_epoch", &self.activation_epoch)
-            .finish()
-    }
 }
 
 impl ActivatedProvider {

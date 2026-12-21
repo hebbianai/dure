@@ -11,7 +11,7 @@ pub(crate) struct AppStandaloneCreateRequest {
     pub cwd: String,
     pub rows: u16,
     pub columns: u16,
-    /// Its derived `Debug` shows the variables by name alone.
+    /// `TerminalEnvironment`'s `Debug` shows the variables by name alone.
     pub terminal_env: Option<TerminalEnvironment>,
     pub command_line: Option<String>,
     pub terminal_default_colors: TerminalDefaultColors,
@@ -76,8 +76,8 @@ mod tests {
     /// before the request is built.
     #[test]
     fn a_requests_terminal_environment_shows_its_names_alone_and_is_checked() {
-        let shown = request(serde_json::json!({ "COLORTERM": "fixture-secret-colorterm" }));
-        for shown in [format!("{shown:?}"), format!("{shown:#?}")] {
+        let named = request(serde_json::json!({ "COLORTERM": "fixture-secret-colorterm" }));
+        for shown in [format!("{named:?}"), format!("{named:#?}")] {
             assert!(shown.contains("COLORTERM"), "{shown}");
             assert!(!shown.contains("fixture-secret-colorterm"), "{shown}");
         }

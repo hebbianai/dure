@@ -219,7 +219,7 @@ struct WindowsManagedShellCreatePayload {
     cwd: String,
     rows: u16,
     columns: u16,
-    /// Its derived `Debug` shows the variables by name alone.
+    /// `TerminalEnvironment`'s `Debug` shows the variables by name alone.
     terminal_env: Option<TerminalEnvironment>,
     terminal_default_colors: TerminalDefaultColors,
 }

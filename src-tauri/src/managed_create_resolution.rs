@@ -24,7 +24,7 @@ pub(crate) struct ManagedCreateCommandPayload {
     pub(crate) initial_prompt: Option<String>,
     pub(crate) rows: u16,
     pub(crate) columns: u16,
-    /// Its derived `Debug` shows the variables by name alone.
+    /// `TerminalEnvironment`'s `Debug` shows the variables by name alone.
     pub(crate) terminal_env: Option<TerminalEnvironment>,
     pub(crate) terminal_default_colors: TerminalDefaultColors,
 }
