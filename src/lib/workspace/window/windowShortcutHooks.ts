@@ -4,10 +4,9 @@
 // (2026-08-01 UX 검수). 로직은 App.tsx에서 그대로 옮겨 왔다.
 
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
-import { closePaneWithPinGuard } from "@/lib/workspace/pane/paneClose";
+import { closePaneWithPinGuard, paneClosePinKey } from "@/lib/workspace/pane/paneClose";
 import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
 import { paneCommandSpaceId } from "@/lib/workspace/pane/paneCommandSpace";
-import { panePinKey } from "@/lib/workspace/pane/panePin";
 import { useCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
 import { DEFAULT_TERMINAL_FONT_SIZE } from "@/lib/terminal/renderer/terminalFont";
 import { useStore } from "@/store";
@@ -36,7 +35,7 @@ export function closeActivePane(targetDesktopId?: string): boolean {
   if (!active) return false;
   void closePaneWithPinGuard({
     id: active.api.id,
-    pinKey: panePinKey(desktopId, active.api.id),
+    pinKey: paneClosePinKey(desktopId, active.api.id, active.params),
     title: active.api.title,
     params: active.params,
     close: () => closePanelById(active.api.id, desktopId),

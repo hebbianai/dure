@@ -20,7 +20,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 
 const mocks = vi.hoisted(() => ({
 	history: { entries: [] as ProviderConversationRecord[], loadState: "ready" },
-	spaces: [] as (LayoutSpace & { key: string; kind: "term"; notificationsMuted?: true })[],
+	spaces: [] as (LayoutSpace & { key: string; kind: "term" | "agent"; agentId?: string; notificationsMuted?: true })[],
 }));
 
 // Most fixtures have no open panes, so agent rows use unopened presentation.
@@ -172,6 +172,22 @@ describe("useHubSidebarLayout — mobile presentation", () => {
 		act(() => useStore.setState({ pinnedPanes: { "work:term:one": true } }));
 		expect(presentation()).toMatchObject({ pinned: true });
 		act(() => useStore.setState({ pinnedPanes: {} }));
+		expect(presentation()).toMatchObject({ pinned: false });
+	});
+
+	it("shows an agent's pane pinned by the agent's pin, not by a pin of the pane", () => {
+		mocks.spaces = [{
+			key: "agent:agent-1", kind: "agent", desktopId: "work", projectName: "Dure",
+			title: "codex-14", agentId: agent.id, hmuxSessionId: "hmux-1",
+		}];
+		useStore.setState({ desktops: [{ id: "work", name: "Work" }] });
+		const send = vi.fn();
+		renderHook(() => useHubSidebarLayout(send));
+		const presentation = () => lastSent(send).placements["hmux-1"].presentation;
+		expect(presentation()).toMatchObject({ pinned: false });
+		act(() => useStore.getState().setAgentPinned("local", agent.id, true));
+		expect(presentation()).toMatchObject({ pinned: true });
+		act(() => useStore.getState().setAgentPinned("local", agent.id, false));
 		expect(presentation()).toMatchObject({ pinned: false });
 	});
 
