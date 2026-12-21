@@ -75,6 +75,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ResumingChatRunt
                         target_execution_profile: request.execution_profile,
                         provider_conversation_ref: request.provider_conversation_ref,
                         replaced_at_ms: 30,
+                        target_provider_id: None,
                     })
                     .await
                     .map_err(|_| unavailable());
@@ -320,6 +321,7 @@ async fn move_into_chat(
             share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await

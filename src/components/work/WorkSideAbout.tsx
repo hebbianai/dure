@@ -152,7 +152,7 @@ function AccountSwitch({ agent }: { agent: Agent }) {
 	if (!account.switcher) return <AccountName agent={agent} />;
 	return (
 		<>
-			<AgentCredentialSwitcher {...account.switcher} />
+			<AgentCredentialSwitcher {...account.switcher} variant="value" />
 			{account.dialog}
 		</>
 	);

@@ -26,6 +26,7 @@ import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
+import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
@@ -48,6 +49,7 @@ import { conversationKey, conversationOf, type TeamListedConversation } from "@/
 import { timelineRows } from "@/lib/team/timelineRows";
 import { grantedBetweenTwo, withAppAgents } from "@/lib/work/directConversationView";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
+import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
  * the agent of the row the list shows, and its work beside it when asked.
@@ -80,9 +82,17 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 					row={row}
 					name={name}
 					headRef={headRef}
+					onOpenAbout={agent ? () => openSideTab("about") : undefined}
 					onShowWork={agent && !sideOpen ? () => openSideTab("work") : undefined}
 				/>
-				{row.direct && <DirectConversationBody conversation={row.direct.conversation} name={name} />}
+				{row.direct && (
+					<DirectConversationBody
+						conversation={row.direct.conversation}
+						name={name}
+						// The right side is read-only, so approvals and questions stay answerable here.
+						asking={agent}
+					/>
+				)}
 			</section>
 			{agent && sideOpen && (
 				<WorkSide agent={agent} onClose={closeSideAndFocusTrigger} />
@@ -103,11 +113,13 @@ function WorkConversationHead({
 	row,
 	name,
 	headRef,
+	onOpenAbout,
 	onShowWork,
 }: {
 	row: WorkRow;
 	name: string;
 	headRef: RefObject<HTMLElement | null>;
+	onOpenAbout?: () => void;
 	onShowWork?: () => void;
 }) {
 	const agent = row.agent?.app;
@@ -117,7 +129,19 @@ function WorkConversationHead({
 			ref={headRef}
 			className="flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4"
 		>
-			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">{name}</h1>
+			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
+				{onOpenAbout ? (
+					<button
+						type="button"
+						onClick={onOpenAbout}
+						className="max-w-full cursor-pointer truncate rounded-sm text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
+					>
+						{name}
+					</button>
+				) : (
+					name
+				)}
+			</h1>
 			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
 			{onShowWork && (
 				<ToolbarControl
@@ -202,7 +226,18 @@ function ClientSource({
 }
 
 /** The conversation once its workspace listed it. */
-function DirectConversationBody({ conversation, name }: { conversation: string; name: string }) {
+function DirectConversationBody({
+	conversation,
+	name,
+	asking,
+}: {
+	conversation: string;
+	name: string;
+	/** The app's agent whose requests the conversation shows on their card:
+	 * absent for one the app doesn't run, and while its work beside shows
+	 * them. */
+	asking?: Agent;
+}) {
 	const source = useOptionalTeamChannels();
 	if (!source) return <PaneEmptyState title={t("work.conversation.reading")} />;
 	const { snapshot } = source;
@@ -214,13 +249,21 @@ function DirectConversationBody({ conversation, name }: { conversation: string; 
 					.get(organization)
 					?.find((each) => each.key === conversationKey(organization, conversation));
 	return listed ? (
-		<DirectTimeline listed={listed} name={name} />
+		<DirectTimeline listed={listed} name={name} asking={asking} />
 	) : (
 		<PaneEmptyState title={t("work.conversation.reading")} />
 	);
 }
 
-function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name: string }) {
+function DirectTimeline({
+	listed,
+	name,
+	asking,
+}: {
+	listed: TeamListedConversation;
+	name: string;
+	asking?: Agent;
+}) {
 	const { snapshot, actions } = useTeamChannels();
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
@@ -262,7 +305,8 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 					extra={steps}
 				/>
 			)}
-			<TeamAgentNow listed={listed} />
+			{/* What the agent asks, answered here, in place of the line that names its wait. */}
+			<WorkAgentAsks agent={asking} title={name} line={<TeamAgentNow listed={listed} />} />
 			<TeamComposer
 				key={String(key)}
 				conversation={key}

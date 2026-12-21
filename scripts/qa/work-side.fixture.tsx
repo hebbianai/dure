@@ -1,7 +1,7 @@
 // The Work conversation's right side (#2651) with its tabs Work and About,
 // over the canned backend of `pnpm ui:capture`. `?scene=` picks the open tab:
-// `work` (the default) shows the session beside the conversation; `about`
-// shows the agent's details and actions.
+// `work` (the default) shows a real live session transcript with a running step
+// beside the conversation; `about` shows the agent's details and actions.
 import { useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -26,6 +26,8 @@ exposeQaHarnessGlobals(window, useStore, undefined);
 
 const ORG = "org-personal";
 const CONVERSATION = "dm-login-fix";
+const PROVIDER_CONVERSATION_ID = "conv-login-fix-1";
+const TERMINAL_EPOCH = "epoch-login-fix-1";
 const NOW = Date.UTC(2026, 11, 21, 18, 44, 0);
 
 const project: Project = {
@@ -56,15 +58,83 @@ const workerAgent: Agent = {
 	projectId: project.id,
 	sessionId: "session-login-fix",
 	sessionKind: "pty",
+	conversationId: PROVIDER_CONVERSATION_ID,
 	worktreePath: "/Users/dev/dure/.worktrees/login-fix",
 	branch: "login-fix",
 	accountId: "acc-work",
-	runParent: {
+	runParent: { agentId: leadAgent.id },
+	runtimeBinding: {
 		schemaVersion: 1,
-		kind: "agent",
-		agentId: leadAgent.id,
-		recordedAtMs: NOW - 2 * 3600_000,
+		runtime: "hmux_managed_v1",
+		source: "local",
+		hostId: "local",
+		sessionId: "session-login-fix",
+		workspaceId: "workspace-dure",
+		conversationIdentity: {
+			schemaVersion: 1,
+			terminalEpoch: TERMINAL_EPOCH,
+			sessionId: "session-login-fix",
+			workspaceId: "workspace-dure",
+			revision: "2",
+			observedThroughOutputSeq: "12",
+			providerId: "claude",
+			conversationId: PROVIDER_CONVERSATION_ID,
+			source: "provider_event",
+		},
 	},
+};
+
+const bridge = (window as unknown as {
+	__TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
+}).__TAURI_INTERNALS__;
+const canned = bridge.invoke.bind(bridge);
+bridge.invoke = (cmd, args) => {
+	if (cmd === "read_provider_conversation_transcript") {
+		return Promise.resolve({
+			schemaVersion: 1,
+			provider: "claude",
+			conversationId: PROVIDER_CONVERSATION_ID,
+			historyComplete: true,
+			entries: [
+				{
+					role: "user",
+					text: "Fix the sign-in error people get after a token expires, and add regression tests for expired refresh tokens.",
+				},
+				{
+					role: "agent",
+					text: "I traced the sign-in failure to refreshToken() swallowing the expired-session error instead of clearing the stale cookie. I updated the handler to reset the session and return a clear message.",
+				},
+				{
+					role: "user",
+					text: "Start fresh and run the auth test suite to verify.",
+				},
+			],
+			tools: [
+				{
+					afterEntries: 1,
+					callId: "call-read-1",
+					name: "Read",
+					state: "completed",
+					input: { file_path: "src/lib/auth/tokens.ts" },
+				},
+				{
+					afterEntries: 1,
+					callId: "call-edit-1",
+					name: "Edit",
+					state: "completed",
+					input: { file_path: "src/lib/auth/tokens.ts" },
+				},
+				{
+					afterEntries: 3,
+					callId: "call-bash-1",
+					name: "Bash",
+					state: "running",
+					input: { command: "pnpm vitest run src/lib/auth/tokens.test.ts" },
+				},
+			],
+		});
+	}
+	return canned(cmd, args);
 };
 
 useStore.setState({
@@ -74,6 +144,18 @@ useStore.setState({
 		{ id: "acc-work", provider: "claude", name: "Work", dir: "/Users/dev/.dure/accounts/claude-work" },
 		{ id: "acc-personal", provider: "claude", name: "Personal", dir: "/Users/dev/.dure/accounts/claude-personal" },
 	],
+	sessionAgentRuntimeState: {
+		[workerAgent.sessionId]: {
+			terminalEpoch: TERMINAL_EPOCH,
+			revision: "2",
+			observedThroughOutputSeq: "12",
+			source: "provider_event",
+			lifecycle: "running",
+			activity: "working",
+			attention: "none",
+			turnCompletedCount: "1",
+		},
+	},
 });
 
 useWorkSideStore.setState({

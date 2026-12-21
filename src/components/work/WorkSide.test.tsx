@@ -56,8 +56,14 @@ vi.mock("@/components/agents/useAgentAccountSwitch", () => ({
 }));
 
 vi.mock("@/components/agents/AgentCredentialSwitcher", () => ({
-	AgentCredentialSwitcher: ({ agentId }: { agentId?: string }) => (
-		<button type="button" data-testid="account-switcher">
+	AgentCredentialSwitcher: ({
+		agentId,
+		variant,
+	}: {
+		agentId?: string;
+		variant?: string;
+	}) => (
+		<button type="button" data-testid="account-switcher" data-variant={variant}>
 			{`account:${agentId}`}
 		</button>
 	),
@@ -243,6 +249,17 @@ describe("WorkSide right panel", () => {
 
 		fireEvent.click(within(aside).getByRole("button", { name: t("common.agentRename.tooltip") }));
 		expect(screen.getByRole("dialog", { name: t("common.agentRename.title") })).toBeTruthy();
+	});
+
+	it("opens directly at About when clicking the agent name in the conversation head", () => {
+		renderConversation(directRow(agentA));
+
+		fireEvent.click(screen.getByRole("button", { name: agentA.name }));
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		expect(
+			within(aside).getByRole("tab", { name: t("work.side.tab.about") }).getAttribute("aria-selected"),
+		).toBe("true");
+		expect(within(aside).getByTestId("account-switcher").getAttribute("data-variant")).toBe("value");
 	});
 
 	it("hides Update in About when the agent is already current", () => {
