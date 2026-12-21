@@ -10,7 +10,6 @@ export const sidebar: Record<string, string> = {
 	"sidebar.fileTree.emptyFolder": "(vide)",
 	"sidebar.fileTree.loadFailedRetry": "Échec du chargement — réessayer",
 	"sidebar.fileTree.noFiles": "Aucun fichier",
-	"sidebar.fileTree.revealInFinder": "Afficher dans le Finder",
 	"sidebar.fileTree.search": "Rechercher des fichiers",
 	"sidebar.fileTree.searchResults": "Résultats de recherche de fichiers",
 	"sidebar.files.allFiles": "Tous les fichiers",
