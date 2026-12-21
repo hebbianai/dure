@@ -81,8 +81,9 @@ once. To check that commit again, re-run all its jobs: a rerun of the failed job
 alone leaves the macOS jobs skipped. After an hour, if a newer push's run waits
 behind it, it is cancelled and reports nothing, and the newer run checks the same
 commits. It keeps its place while no run here has passed for 3 hours, and a
-dispatch or a rerun never gives way. Neither the queue nor a release waits for it, and its result is no release evidence: a
-dispatch of `public-repository.yml` on `main` or on a release's tag leaves these jobs
+dispatch or a rerun never gives way. Neither the queue nor a release waits for
+it, and its result is no release evidence: a dispatch of `public-repository.yml`
+on `main` or on a release's tag leaves these jobs
 out as well. A release with `verification=full` runs their suites itself before it
 makes its tag. A run that doesn't pass opens an issue, or adds a comment to the open
 one, with the changes it covered. To run the three jobs without a new commit on
