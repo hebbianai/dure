@@ -20,6 +20,9 @@ const TRAY_ID: &str = "dure-menu-bar";
 /// Every menu's clicks reach every menu listener in Tauri, the app menu's
 /// included, so the tray's own items carry this before the frontend's id.
 const ITEM_ID_PREFIX: &str = "dure-menu-bar:";
+/// The same for an item whose choice leaves the app's window where it is
+/// (`MenuBarEntry::Item::reveal`).
+const QUIET_ITEM_ID_PREFIX: &str = "dure-menu-bar-quiet:";
 /// The one choice answered here rather than by the frontend.
 const QUIT_ID: &str = "quit";
 const CHOSEN_EVENT: &str = "menu-bar:chosen";
@@ -55,6 +58,11 @@ enum MenuBarEntry {
         /// (`Control+Space`). The system only shows them: nothing is held
         /// here, and text that names no keys shows none.
         accelerator: Option<String>,
+        /// Whether choosing it brings the window that hears the choice
+        /// forward first. It does unless this says otherwise: a row that
+        /// opens something of its own over the app in front leaves the
+        /// app's window where it is.
+        reveal: Option<bool>,
     },
     Separator,
 }
@@ -198,32 +206,49 @@ fn replace_entries<R: Runtime>(
                 menu_id,
                 text,
                 enabled,
-                picture: None,
+                picture,
                 accelerator,
-            } => menu.append(&MenuItem::with_id(
-                app,
-                menu_id,
-                text,
-                *enabled,
-                accelerator.as_deref(),
-            )?)?,
-            PlannedEntry::Item {
-                menu_id,
-                text,
-                enabled,
-                picture: Some(picture),
-                accelerator,
-            } => menu.append(&IconMenuItem::with_id(
-                app,
-                menu_id,
-                text,
-                *enabled,
-                Some(picture.image()),
-                accelerator.as_deref(),
-            )?)?,
+            } => {
+                let row = |keys: Option<&str>| {
+                    append_row(app, menu, menu_id, text, *enabled, picture.as_ref(), keys)
+                };
+                match accelerator.as_deref() {
+                    None => row(None)?,
+                    // The keys are only shown. A menu that cannot draw them
+                    // (Windows refuses the Windows key) draws the row
+                    // without them, so no row after it is lost.
+                    Some(keys) => {
+                        if row(Some(keys)).is_err() {
+                            row(None)?;
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())
+}
+
+fn append_row<R: Runtime>(
+    app: &AppHandle<R>,
+    menu: &Menu<R>,
+    menu_id: &str,
+    text: &str,
+    enabled: bool,
+    picture: Option<&Picture>,
+    keys: Option<&str>,
+) -> tauri::Result<()> {
+    match picture {
+        None => menu.append(&MenuItem::with_id(app, menu_id, text, enabled, keys)?),
+        Some(picture) => menu.append(&IconMenuItem::with_id(
+            app,
+            menu_id,
+            text,
+            enabled,
+            Some(picture.image()),
+            keys,
+        )?),
+    }
 }
 
 fn failed(what: &'static str) -> impl FnOnce(tauri::Error) -> String {
@@ -291,12 +316,17 @@ fn plan(model: &MenuBarModel) -> Result<Plan, String> {
                 picture: key,
                 enabled,
                 accelerator,
+                reveal,
             } => {
                 if !ids.insert(id.as_str()) {
                     return Err(format!("the menu bar lists {id:?} twice"));
                 }
                 PlannedEntry::Item {
-                    menu_id: format!("{ITEM_ID_PREFIX}{id}"),
+                    menu_id: if reveal.unwrap_or(true) {
+                        format!("{ITEM_ID_PREFIX}{id}")
+                    } else {
+                        format!("{QUIET_ITEM_ID_PREFIX}{id}")
+                    },
                     // A lone `&` would mark the next letter as the mnemonic.
                     text: text.replace('&', "&&"),
                     enabled: enabled.unwrap_or(true),
@@ -382,21 +412,28 @@ fn entries_of(model: &MenuBarModel) -> Vec<(&MenuBarEntry, Option<&MenuBarPictur
 #[derive(Debug, PartialEq, Eq)]
 enum Choice<'a> {
     Quit,
-    Item(&'a str),
+    Item {
+        id: &'a str,
+        /// The window that hears it comes forward first.
+        reveal: bool,
+    },
 }
 
 /// What a click on `menu_id` asks for; `None` for another menu's item.
 fn chosen(menu_id: &str) -> Option<Choice<'_>> {
+    if let Some(id) = menu_id.strip_prefix(QUIET_ITEM_ID_PREFIX) {
+        return Some(Choice::Item { id, reveal: false });
+    }
     match menu_id.strip_prefix(ITEM_ID_PREFIX)? {
         QUIT_ID => Some(Choice::Quit),
-        id => Some(Choice::Item(id)),
+        id => Some(Choice::Item { id, reveal: true }),
     }
 }
 
 fn menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     match chosen(&event.id().0) {
         Some(Choice::Quit) => quit(app),
-        Some(Choice::Item(id)) => tell_owner(app, id),
+        Some(Choice::Item { id, reveal }) => tell_owner(app, id, reveal),
         None => {}
     }
 }
@@ -423,11 +460,13 @@ struct Chosen<'a> {
     id: &'a str,
 }
 
-fn tell_owner<R: Runtime>(app: &AppHandle<R>, id: &str) {
+fn tell_owner<R: Runtime>(app: &AppHandle<R>, id: &str, reveal: bool) {
     let Some(window) = owner_window(app) else {
         return;
     };
-    crate::durable_window_exit::reveal_window(&window);
+    if reveal {
+        crate::durable_window_exit::reveal_window(&window);
+    }
     let label = window.label();
     if let Err(error) = app.emit_to(label, CHOSEN_EVENT, Chosen { id }) {
         eprintln!("[menu-bar] choice not delivered: label={label} error={error}");
@@ -528,7 +567,7 @@ mod tests {
             "items": [
                 { "kind": "item", "id": "agent:a", "text": "Fix & ship", "picture": "dot" },
                 { "kind": "separator" },
-                { "kind": "item", "id": "agent:b", "text": "Waiting", "enabled": false, "accelerator": "Control+Space" },
+                { "kind": "item", "id": "agent:b", "text": "Waiting", "enabled": false, "accelerator": "Control+Space", "reveal": false },
                 { "kind": "item", "id": "quit", "text": "Quit Dure", "picture": null, "enabled": true },
             ],
             "pictures": {
@@ -555,6 +594,7 @@ mod tests {
                     picture: Some("dot".into()),
                     enabled: None,
                     accelerator: None,
+                    reveal: None,
                 },
                 MenuBarEntry::Separator,
                 MenuBarEntry::Item {
@@ -563,6 +603,7 @@ mod tests {
                     picture: None,
                     enabled: Some(false),
                     accelerator: Some("Control+Space".into()),
+                    reveal: Some(false),
                 },
                 MenuBarEntry::Item {
                     id: "quit".into(),
@@ -570,6 +611,7 @@ mod tests {
                     picture: None,
                     enabled: Some(true),
                     accelerator: None,
+                    reveal: None,
                 },
             ]
         );
@@ -639,7 +681,7 @@ mod tests {
                 },
                 PlannedEntry::Separator,
                 PlannedEntry::Item {
-                    menu_id: "dure-menu-bar:agent:b".into(),
+                    menu_id: "dure-menu-bar-quiet:agent:b".into(),
                     text: "Waiting".into(),
                     enabled: false,
                     picture: None,
@@ -785,9 +827,28 @@ mod tests {
         assert_eq!(chosen("dure-menu-bar:quit"), Some(Choice::Quit));
         assert_eq!(
             chosen("dure-menu-bar:agent:a"),
-            Some(Choice::Item("agent:a"))
+            Some(Choice::Item {
+                id: "agent:a",
+                reveal: true
+            })
         );
-        assert_eq!(chosen("dure-menu-bar:"), Some(Choice::Item("")));
+        assert_eq!(
+            chosen("dure-menu-bar:"),
+            Some(Choice::Item {
+                id: "",
+                reveal: true
+            })
+        );
+        // A row that says so leaves the app's window where it is; Quit asks
+        // first either way.
+        assert_eq!(
+            chosen("dure-menu-bar-quiet:quick-message"),
+            Some(Choice::Item {
+                id: "quick-message",
+                reveal: false
+            })
+        );
+        assert_eq!(chosen("dure-menu-bar-quiet:quit"), Some(Choice::Quit));
         // The app menu's items, its own durable Quit among them, are not the tray's.
         assert_eq!(chosen("quit"), None);
         assert_eq!(chosen("dure.durable-quit"), None);
