@@ -111,12 +111,12 @@ fn conflict_owner(error: ManagedCreateAdmissionError) -> String {
     }
 }
 
-/// The files of `conversation`'s writer shard.
+/// The files of `conversation`'s writer shard, which may not exist yet.
 fn shard_files(
     root: &Path,
     conversation: &ProviderConversationIdentitySeed,
 ) -> ConversationWriterPaths {
-    let directory = existing_ledger_directory(root).unwrap().unwrap();
+    let directory = root.join(LEDGER_DIRECTORY);
     let index = shard_index(&conversation_writer_key(conversation)).unwrap();
     ConversationWriterPaths::new(&directory, index)
 }
