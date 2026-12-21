@@ -69,7 +69,7 @@ describe("turnFailureCause", () => {
 });
 
 describe("latestTurnFailure", () => {
-	it("projects retained input and the provider's cause from the loaded rows", () => {
+	it("projects the provider's cause from the loaded rows", () => {
 		expect(
 			latestTurnFailure(
 				{
@@ -90,11 +90,10 @@ describe("latestTurnFailure", () => {
 				words,
 				requiredRuntimeVersion: "2.1.290",
 			},
-			userInput: "finish this",
 		});
 	});
 
-	it("does not invent input, a cause or a failure the store and page lack", () => {
+	it("does not invent a cause or a failure the store and page lack", () => {
 		expect(latestTurnFailure(null)).toBeUndefined();
 		expect(latestTurnFailure(undefined)).toBeUndefined();
 		expect(

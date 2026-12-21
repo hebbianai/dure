@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
+import { DureAgentRunError } from "@/lib/ipc/dureAgentRun";
 import {
 	assertDureBackendRouteAuthority,
 	createDureBackendRequester,
@@ -523,5 +524,31 @@ describe("a profile that pins no host key", () => {
 				),
 			),
 		).toBe(false);
+	});
+});
+
+describe("project root refusal copy", () => {
+	it.each([
+		[
+			"backend_project_root_writable_by_others",
+			"ipc.dureBackend.projectRootWritableByOthers",
+		],
+		["backend_project_root_unsafe", "ipc.dureBackend.projectRootUnsafe"],
+	])("explains %s as a terminal refusal in the active locale", (code, key) => {
+		const error = dureBackendInvokeFailure(
+			{ code, message: code },
+			"unused",
+			"unused",
+		);
+		expect(error.code).toBe(code);
+		expect(error.message).toBe(t(key));
+		expect(error.failure).toEqual({
+			kind: "operation",
+			disposition: "terminal",
+		});
+
+		const runError = new DureAgentRunError(code, code);
+		expect(runError.code).toBe(code);
+		expect(runError.message).toBe(t(key));
 	});
 });

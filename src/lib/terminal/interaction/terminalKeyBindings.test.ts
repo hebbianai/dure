@@ -132,6 +132,9 @@ describe("terminalTakesKeydown", () => {
 
   it.each([
     ["takes Ctrl+W, the shell's word erase", { ctrlKey: true, key: "w" }, true],
+    ["takes Ctrl+V, leaving quoted-insert and visual block to the terminal", { ctrlKey: true, key: "v" }, true],
+    ["leaves Ctrl+Shift+V to browser paste on Linux and Windows", { ctrlKey: true, shiftKey: true, key: "V" }, false],
+    ["leaves Shift+Insert to browser paste on Linux and Windows", { shiftKey: true, key: "Insert" }, false],
     ["takes ⌘⌫, an editing chord", { metaKey: true, key: "Backspace" }, true],
     ["leaves ⌘W, which the Host does not encode", { metaKey: true, key: "w" }, false],
     ["leaves a plain letter, which arrives as text", { key: "w" }, false],

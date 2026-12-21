@@ -878,10 +878,10 @@ function workspaceProjection(plan, evidence) {
           rootPath: plan.request.worktree.instance.canonicalPath }
       : null;
   }
-  if (plan.request.worktree.kind === "project_root") {
+  if (plan.request.worktree.kind === "project_root" || plan.request.worktree.kind === "cloud") {
     return evidence.disposition === "adopted_existing" &&
       evidence.lease === undefined
-      ? { kind: "project_root" }
+      ? { kind: plan.request.worktree.kind }
       : null;
   }
   const branch = plan.request.worktree.branch;

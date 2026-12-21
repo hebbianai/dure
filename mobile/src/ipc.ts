@@ -1,3 +1,4 @@
+import type { NewAnswer, NewInput, NewOffer, NewResult } from "./newAgent";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { HubAgentSetting, HubAgentSettingRefusal } from "@/lib/hub/agentSettingWire";
 import { Channel } from "@tauri-apps/api/core";
@@ -84,6 +85,7 @@ export interface HubOfferPreview extends Pick<HubRow, "box_label" | "endpoint" |
 
 /** 허브 하나에 붙어 본 결과. `hub_probe`와 `hub_open`이 같은 모양을 돌려준다. */
 export interface HubProbe extends ListedBoxes {
+  agent_spawn?: { version: 1; capabilities: string[] };
   /** `HubRow.id`와 같은 값(인증서 지문). 방금 저장된 줄을 목록에서 찾는 열쇠다. */
   id: string;
   box_label: string;
@@ -115,48 +117,6 @@ export interface HubProbe extends ListedBoxes {
   unreachable: string[];
   /** The newest phone feature this computer serves, sent only while this phone shows less (`phoneUpdate.ts`). */
   newer_phone_feature?: number;
-}
-
-export interface LaunchOfferTarget {
-  id: string;
-  space_label: string;
-  folder_label: string;
-  /** 비어 있으면 짝지은 그 컴퓨터다 — 화면이 자기가 아는 이름을 채운다. */
-  box_label: string;
-  path_hint: string;
-  startable: boolean;
-  /** Older offers retain local worktree support. */
-  worktree_supported?: boolean;
-  /** Reported installation is local to the paired computer. */
-  provider_installation?: "reported" | "check_on_start";
-}
-
-export interface LaunchOfferKind {
-  id: string;
-  label: string;
-  installed: boolean;
-}
-
-export interface LaunchOffer {
-  /**
-   * 노트북 화면이 이 표를 한 번이라도 내려보냈는가.
-   *
-   * 빈 목록과 갈라 읽는다. 방금 켜진 노트북은 기다리면 되고, 폴더가 하나도 없는
-   * 노트북은 거기 가서 등록해야 한다 — 사람이 할 일이 다르다.
-   */
-  published: boolean;
-  targets: LaunchOfferTarget[];
-  kinds: LaunchOfferKind[];
-}
-
-export interface StartAgentOutcome {
-  /** 노트북이 실제로 띄웠는가. 요청이 닿았는가가 아니다. */
-  started: boolean;
-  agent_id: string | null;
-  /** 띄웠어도 없을 수 있다 — 제공자에 따라 세션 id 는 나중에 생긴다. */
-  session_id: string | null;
-  detail: string | null;
-  code: string | null;
 }
 
 /** The computer's answer to a setting change. A refusal is a result: `code` says why. */
@@ -830,42 +790,18 @@ export const ipc = {
       want: want ?? null,
     }),
 
-  /** "새 에이전트" 폼이 고를 수 있는 것들. 폼을 열 때 묻는다. */
-  hubLaunchOffer: (hubId: string) => invoke<LaunchOffer>("hub_launch_offer", { id: hubId }),
+  hubAgentSpawnOffer: (hubId: string, input: { schemaVersion: 1; providerId?: string; executionProfile?: NewInput["executionProfile"] }) =>
+    invoke<NewAnswer<NewOffer>>("hub_agent_spawn_offer", { id: hubId, input }),
+  hubAgentSpawnStart: (hubId: string, input: NewInput) =>
+    invoke<NewAnswer<NewResult>>("hub_agent_spawn_start", { id: hubId, input }),
+  hubAgentSpawnStatus: (hubId: string, input: { schemaVersion: 1; idempotencyKey: string; includeStart: true }) =>
+    invoke<NewAnswer<NewResult>>("hub_agent_spawn_status", { id: hubId, input }),
 
   hubBrowseFolder: (hubId: string, path?: string) =>
     invoke<FolderBrowserOutcome>("hub_browse_folder", { id: hubId, path: path ?? null }),
 
   hubCreateFolder: (hubId: string, parent: string, name: string) =>
     invoke<FolderBrowserOutcome>("hub_create_folder", { id: hubId, parent, name }),
-
-  /**
-   * 에이전트를 하나 띄워 달라고 한다.
-   *
-   * `actionId` 는 **이 누름**의 이름이다. 답이 오는 길이 끊겨 다시 부를 때는 같은
-   * 값을 그대로 넘겨야 한다 — 노트북은 그 이름으로 재시도와 두 번째 누름을
-   * 가른다. 새 값을 지어 주면 그 순간 에이전트가 둘 뜬다.
-   */
-  hubStartAgent: (
-    hubId: string,
-    targetId: string,
-    kindId: string,
-    actionId: string,
-    useWorktree: boolean,
-    branch: string | null,
-    folderPath?: string,
-  ) =>
-    invoke<StartAgentOutcome>("hub_start_agent", {
-      id: hubId,
-      input: {
-        targetId,
-        kindId,
-        actionId,
-        useWorktree,
-        branch,
-        folderPath: folderPath ?? null,
-      },
-    }),
 
   /** Which account a session runs on, and the others the computer would switch it to. */
   hubSessionAccounts: (hubId: string, sessionId: string) =>

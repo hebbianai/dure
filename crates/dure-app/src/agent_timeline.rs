@@ -657,12 +657,13 @@ impl AgentTimelineItemBodyV1 {
     #[must_use]
     pub fn for_read(self, version: u16) -> Self {
         match self {
-            Self::Notice { notice, markdown } if notice.kind.first_read_version() > version => {
-                Self::Message {
+            Self::Notice { notice, markdown } => match notice.for_read(version) {
+                Some(notice) => Self::Notice { notice, markdown },
+                None => Self::Message {
                     role: AgentTimelineMessageRoleV1::User,
                     markdown,
-                }
-            }
+                },
+            },
             body => body,
         }
     }
@@ -1570,6 +1571,8 @@ pub struct AgentTimelineFailureV1 {
     pub item_id: AgentTimelineItemIdV1,
     pub created_at_ms: i64,
     pub reason: AgentTurnFailureReasonV1,
+    /// The person's message that opened the turn; none when Dure's own notice
+    /// did, such as a move's, which nobody sends again.
     pub user_input: Option<String>,
 }
 
@@ -1722,6 +1725,17 @@ pub trait AgentTimelineStore: Send + Sync {
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1> {
+        self.record_agent_steer_intent_from(intent, origin, None)
+    }
+
+    /// The same steer journal, with the steered row kept as Dure's `notice`
+    /// when the input is one, such as a backend link's verified sender.
+    fn record_agent_steer_intent_from<'a>(
+        &'a self,
+        intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&'a crate::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
     fn complete_agent_turn_effect<'a>(

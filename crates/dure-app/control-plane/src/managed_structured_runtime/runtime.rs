@@ -1,4 +1,29 @@
 use super::*;
+use dure_app::{AgentSpawnJournalStore, AgentSpawnWorktreePolicyV1};
+
+// A backend that can read cloud Runs must never reattach one locally.
+async fn require_local(
+    store: &SqliteDomainStore,
+    agent: &dure_app::AgentIdV1,
+) -> Result<(), Error> {
+    if store
+        .agent_spawn_receipt_by_agent_id(agent)
+        .await
+        .map_err(|_| unavailable())?
+        .is_some_and(|run| {
+            matches!(
+                run.plan.request.worktree,
+                AgentSpawnWorktreePolicyV1::Cloud { .. }
+            )
+        })
+    {
+        return Err(error(
+            ErrorKind::RuntimeUnavailable,
+            "cloud_runtime_unsupported",
+        ));
+    }
+    Ok(())
+}
 
 impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainStore> {
     fn begin_ending(&self) {
@@ -37,6 +62,7 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         environment: ProviderStateEnvironment,
     ) -> StructuredProviderRuntimeFuture<'a, StructuredProviderWorkspaceOpenReceiptV1> {
         Box::pin(async move {
+            require_local(&self.store, &request.agent_id).await?;
             self.workspace_move_availability()?;
             if transition
                 .intent
@@ -88,7 +114,10 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         &self,
         request: StructuredProviderOpenRequestV1,
     ) -> StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1> {
-        Box::pin(self.open_runtime(request))
+        Box::pin(async move {
+            require_local(&self.store, &request.agent_id).await?;
+            self.open_runtime(request).await
+        })
     }
 
     fn attach_existing<'a>(
@@ -96,7 +125,10 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         selection: &'a dure_app::AgentRuntimeSelectionV1,
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
-        Box::pin(self.attach_existing_runtime(selection, binding))
+        Box::pin(async move {
+            require_local(&self.store, &selection.agent_id).await?;
+            self.attach_existing_runtime(selection, binding).await
+        })
     }
 
     fn open_replacement<'a>(
@@ -105,7 +137,11 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         transition: &'a AgentRuntimeTransitionRecordV1,
         provider_state_environment: ProviderStateEnvironment,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
-        Box::pin(self.open_replacement_runtime(request, transition, provider_state_environment))
+        Box::pin(async move {
+            require_local(&self.store, &request.agent_id).await?;
+            self.open_replacement_runtime(request, transition, provider_state_environment)
+                .await
+        })
     }
 
     fn stop_replacement_source<'a>(

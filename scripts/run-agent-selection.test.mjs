@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  ambiguousSelectionText, formatRunCandidates, listRunRecords, listedAgentsAmbiguity, resolveRunAgent, selectRunRecord,
+  ambiguousSelectionText, listRunRecords, listedAgentsAmbiguity, resolveRunAgent, selectRunRecord,
 } from "../cli/lib/run-agent-selection.mjs";
+import { formatRunCandidates } from "../cli/lib/run-candidates.mjs";
 import { matchingAgents } from "../cli/lib/client-registry.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 
@@ -159,5 +160,64 @@ describe("the beginning of a Run's Agent or operation ID", () => {
     const f = sendBackend({ runs: [run("970661a0", "builder"), named] });
     expect((await resolve(f, "970661a0")).run.agentId).toBe(named.agentId);
     expect((await resolve(f, "abcdef12")).error.code).toBe("run_not_found");
+  });
+});
+
+// --workspace takes the beginning of a workspace ID as text shows it, and
+// one that fits the workspaces of several Runs selects none of them (#2924).
+describe("the beginning of a workspace ID", () => {
+  const part = (head) => head.padEnd(32, "0");
+  const inWorkspace = (head, workspace, name = "builder") => runOf({ agentId: `agent-${part(head)}`,
+    operationId: `spawn-${part(head)}`, name, workspaceId: `workspace-${part(workspace)}` });
+  const resolve = (f, selector, workspaceId) => resolveRunAgent({ selector, workspaceId, retry,
+    registry: { state: "available", agents: [] }, backend: f.backend, requestBackend: f.requestBackend });
+
+  it("selects a Run by name or ID beginning in the one workspace it fits", async () => {
+    const f = sendBackend({ runs: [inWorkspace("aaaaaaaa", "5e5e5e01"), inWorkspace("bbbbbbbb", "7a7a7a01")] });
+    for (const workspace of ["5e5e5e", "workspace-5e5e5e01", `workspace-${part("5e5e5e01")}`]) {
+      expect((await resolve(f, "builder", workspace)).run?.agentId).toBe(`agent-${part("aaaaaaaa")}`);
+    }
+    expect((await resolve(f, "aaaaaa", "5e5e5e")).run?.agentId).toBe(`agent-${part("aaaaaaaa")}`);
+    expect((await resolve(f, "aaaaaa", "7a7a7a")).error.message).toContain("is in workspace 7a7a7a");
+    // Five characters are no beginning, nor is a workspace's name part.
+    expect((await resolve(f, "builder", "5e5e5")).error.code).toBe("run_not_found");
+  });
+
+  it("selects none of the Runs of two workspaces it fits, and names each by 8 characters in text", async () => {
+    const f = sendBackend({ runs: [inWorkspace("aaaaaaaa", "5e5e5e01"), inWorkspace("bbbbbbbb", "5e5e5e02")] });
+    const { error } = await resolve(f, "builder", "5e5e5e");
+    expect(error.code).toBe("run_selector_ambiguous");
+    expect(error.message).toBe("2 Runs match builder in workspaces that begin with 5e5e5e. Retry with one of them:");
+    // --json keeps whole IDs.
+    expect(error.candidates.map((candidate) => candidate.retry))
+      .toEqual([["send", `agent-${part("aaaaaaaa")}`], ["send", `agent-${part("bbbbbbbb")}`]]);
+    expect(formatRunCandidates(error.candidates, { short: true })).toEqual([
+      "  builder\tqa\tsucceeded", "    dure send aaaaaaaa",
+      "  builder\tqa\tsucceeded", "    dure send bbbbbbbb",
+    ]);
+  });
+
+  it("counts the Runs of a page that more may follow as more than it holds", async () => {
+    const others = Array.from({ length: 63 }, (_, i) => inWorkspace((0x10 + i).toString(16), "7a7a7a01"));
+    const f = sendBackend({ runs: [inWorkspace("0a0a0a0a", "5e5e5e01"), inWorkspace("0b0b0b0b", "5e5e5e02"), ...others] });
+    expect((await resolve(f, "builder", "5e5e5e")).error.message)
+      .toBe("More than 2 Runs match builder in workspaces that begin with 5e5e5e. Retry with one of them:");
+  });
+
+  it("selects none of two Runs an ID beginning fits in two workspaces the workspace beginning fits", async () => {
+    const f = sendBackend({ runs: [inWorkspace("970661a0", "5e5e5e01"), inWorkspace("970661ff", "5e5e5e02")] });
+    const { error } = await resolve(f, "970661", "5e5e5e");
+    expect(error.message).toBe("2 Runs match 970661 in workspaces that begin with 5e5e5e. Retry with one of them:");
+    expect(formatRunCandidates(error.candidates, { short: true, besides: ["970661"] })).toEqual([
+      "  builder\tqa\tsucceeded", "    dure send 970661a0",
+      "  builder\tqa\tsucceeded", "    dure send 970661ff",
+    ]);
+  });
+
+  it("selects an Agent with no Run record in the workspace its beginning fits", async () => {
+    const id = `agent-${part("cccccccc")}`;
+    const f = sendBackend({ agents: { [id]: terminal(part("5e5e5e01")) } });
+    expect((await resolve(f, id, "5e5e5e")).agent?.agentId).toBe(id);
+    expect((await resolve(f, id, "7a7a7a")).error.message).toContain("is in workspace 7a7a7a");
   });
 });

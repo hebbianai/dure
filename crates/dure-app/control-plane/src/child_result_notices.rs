@@ -41,6 +41,10 @@ use crate::{BackendDispatchError, ServiceState, now_ms};
 /// A change to one child's part in its parent's notice.
 pub(crate) struct NoticeUpdate {
     pub(crate) operation_id: OperationIdV1,
+    /// The finished turn the parent already heard before this Chat notice
+    /// part existed (for example, while the parent ran in a terminal), so a
+    /// dialog opened over that same turn keeps the turn heard (#2425).
+    pub(crate) heard_turn: Option<String>,
     /// The child's newest outcome its parent hears about, or `None` when
     /// there is nothing to report now: it works again, or its policy reports
     /// nothing it did.
@@ -300,6 +304,7 @@ impl<'a> Notice<'a> {
     async fn apply(&mut self, update: NoticeUpdate) -> Result<(), BackendDispatchError> {
         let NoticeUpdate {
             operation_id,
+            heard_turn,
             outcome,
         } = update;
         let known = self.parts.get(&operation_id);
@@ -328,7 +333,7 @@ impl<'a> Notice<'a> {
                 operation_id: operation_id.clone(),
                 interaction_session_id: conversation.clone(),
                 heard: None,
-                heard_turn: None,
+                heard_turn,
                 pending: None,
                 heard_part: None,
                 updated_at_ms: now,
@@ -338,17 +343,17 @@ impl<'a> Notice<'a> {
         let Some(outcome) = outcome else {
             return Ok(());
         };
-        part.pending = Some(ChildResultPendingNoticeV1 {
-            marker: outcome.marker,
-            outcome: outcome.outcome,
-            input_id: holder,
-            agent_id: Some(outcome.agent_id),
-            name: outcome.name,
-            markdown: outcome.markdown,
-        });
         if delivered_alone {
-            part.hear_pending();
+            part.hear_without_notice(outcome.marker, outcome.outcome);
         } else {
+            part.pending = Some(ChildResultPendingNoticeV1 {
+                marker: outcome.marker,
+                outcome: outcome.outcome,
+                input_id: holder,
+                agent_id: Some(outcome.agent_id),
+                name: outcome.name,
+                markdown: outcome.markdown,
+            });
             self.fresh.insert(operation_id);
             self.changed = true;
         }
@@ -444,7 +449,7 @@ impl<'a> Notice<'a> {
             Steering::QueueOnly => InputState::Undelivered,
         };
         let held = api
-            .queue_unsteered(&intent, steered, None)
+            .queue_unsteered(&intent, steered, None, None)
             .await
             .map_err(failed)?;
         match held.state {

@@ -3,20 +3,27 @@
  * pictures, what the chip of every other says, and how one opens.
  *
  * Pictures are the chats' own thumbnails (`chatImagesView.ts`), read as they
- * come near the view and kept while the app runs. Any other file is read when
- * its chip is tapped, checked against what its message says of it
- * (`readWhole`), and handed to the phone's own viewer.
+ * come near the view and kept while the app runs. A text, Markdown or code
+ * file shows its first lines under its chip once its first bytes prove it is
+ * text (#3114): Markdown as the chat reads it, never as HTML, the rest as
+ * monospace lines. Any file is read when its chip or Show more is tapped,
+ * checked against what its message says of it (`readWhole`), and handed to
+ * the phone's own viewer, which saves and shares it.
  */
 
 import { isShownImageFile } from "@/lib/agents/chat/imagePresentation";
+import { decodeTextHead, firstLines, type ShownText, TEXT_PREVIEW_BYTES, type TextPreview } from "@/lib/files/textPreview";
 import { bytesToBase64 } from "@/lib/platform/base64";
-import { fileKindLabel, inlineImage, showsInline } from "@/lib/team/attachmentKind";
+import { fileKindLabel, inlineImage, showsInline, textPreviewOf } from "@/lib/team/attachmentKind";
 import type { TeamRefused } from "@/lib/team/client/contract";
 import { readPart, readWhole } from "@/lib/team/client/workspaceFiles";
 import type { TeamAttachment, TeamMessage } from "@/lib/team/teamModel";
 import { formatBytes } from "@/lib/usage/systemResources";
+import type { CopyText } from "./chatCodeBlock";
 import { type AskImage, createImageCache, MAX_CHAT_IMAGE_BYTES } from "./chatImages";
+import { markdownBlocks } from "./chatMessageRow";
 import type { ConversationImage } from "./conversationEntryWire";
+import { element } from "./dom";
 import { openingChip, type OpeningState } from "./fileChip";
 import { t } from "./i18n";
 import { type PersonalOutcome, type PersonalQuery, readPersonal, type ReceivedFile } from "./personalCommands";
@@ -41,6 +48,8 @@ export interface TalkFilesOptions {
 	readonly show: (file: ReceivedFile) => Promise<void>;
 	/** A chip says something else now, and may be taller for it. */
 	readonly changed: () => void;
+	/** Copies a code block of a Markdown file's first lines. */
+	readonly copyText: CopyText;
 }
 
 /** Why a file did not open, in words, as a locale key. */
@@ -82,6 +91,9 @@ export function createTalkFiles(options: TalkFilesOptions) {
 	/** How the chip on screen of a file is told what became of it. */
 	const chips = new Map<string, (state: OpeningState) => void>();
 	const pictures = new Map<string, { readonly at: Carried; readonly file: TeamAttachment }>();
+	/** The first bytes of text files, as text, by id; none where they are
+	 * not text or could not be read. */
+	const heads = new Map<string, { readonly promise: Promise<ShownText | undefined>; done?: ShownText }>();
 	let disposed = false;
 
 	const read = (at: Carried, file: TeamAttachment, { wanted, onProgress }: Reading) =>
@@ -169,6 +181,76 @@ export function createTalkFiles(options: TalkFilesOptions) {
 		return chip;
 	}
 
+	/** A text file's first 64 KB, in one question. A read that may pass is
+	 * asked again the next time the file is drawn. */
+	function headOf(at: Carried, file: TeamAttachment) {
+		const known = heads.get(file.id);
+		if (known) return known;
+		const asked = { read: "file", ...at, attachment: file.id, offset: 0, limit: TEXT_PREVIEW_BYTES } as const;
+		const head: { readonly promise: Promise<ShownText | undefined>; done?: ShownText } = {
+			promise: options.query(asked).then(
+				(outcome) => {
+					const part = readPersonal(outcome, (document) => readPart(document, file));
+					if ("refused" in part) {
+						if (PASSING.has(part.refused.reason)) heads.delete(file.id);
+						return undefined;
+					}
+					const bytes = part.data.subarray(0, TEXT_PREVIEW_BYTES);
+					const text = decodeTextHead(bytes);
+					if (text === undefined) return undefined;
+					head.done = { text, whole: !part.more && bytes.length === file.bytes };
+					return head.done;
+				},
+				() => {
+					heads.delete(file.id);
+					return undefined;
+				},
+			),
+		};
+		heads.set(file.id, head);
+		return head;
+	}
+
+	/** A text file's chip with its first lines under it, and Show more where
+	 * there is more. Both open it as the chip does. */
+	function textCard(at: Carried, file: TeamAttachment, kind: TextPreview, text: ShownText): HTMLElement {
+		const card = element("div", "chat__text");
+		const opens = chipOf(at, file);
+		opens.classList.add("chat__text-chip");
+		const { lines, more } = firstLines(text.text);
+		const body = element("div", `chat__text-lines chat__text-lines--${kind}`);
+		if (kind === "markdown") body.append(...markdownBlocks(lines, options.copyText));
+		else body.append(element("pre", "chat__text-pre", lines));
+		card.append(opens, body);
+		const showMore = () => {
+			if (card.querySelector(".chat__text-more")) return;
+			body.classList.add("chat__text-lines--cut");
+			const button = element("button", "chat__text-more", t("talk.file.showMore"));
+			button.type = "button";
+			button.addEventListener("click", () => void open(at, file));
+			card.append(button);
+		};
+		if (more || !text.whole) showMore();
+		// Lines longer than the phone is wide fill the card before ten do.
+		else requestAnimationFrame(() => body.scrollHeight > body.clientHeight + 1 && showMore());
+		return card;
+	}
+
+	/** A text file: its chip until its first bytes prove it is text, then its
+	 * card. */
+	function textFile(at: Carried, file: TeamAttachment, kind: TextPreview): HTMLElement {
+		const head = headOf(at, file);
+		if (head.done) return textCard(at, file, kind, head.done);
+		const holder = element("div", "chat__text-holder");
+		holder.append(chipOf(at, file));
+		void head.promise.then((text) => {
+			if (disposed || !text) return;
+			holder.replaceChildren(textCard(at, file, kind, text));
+			options.changed();
+		});
+		return holder;
+	}
+
 	const carriedIn = (seq: number): Carried => ({ conversation: options.conversation, seq });
 
 	return {
@@ -181,9 +263,15 @@ export function createTalkFiles(options: TalkFilesOptions) {
 				return [{ record: seq, index, media_type, byte_size, label, file: id }];
 			});
 		},
-		/** Its other files, each as the chip that opens it. */
+		/** Its other files, each as the chip that opens it, a text file with
+		 * its first lines under it. */
 		others({ seq, attachments = [] }: TeamMessage): readonly HTMLElement[] {
-			return attachments.filter((file) => !isPicture(file)).map((file) => chipOf(carriedIn(seq), file));
+			return attachments
+				.filter((file) => !isPicture(file))
+				.map((file) => {
+					const kind = textPreviewOf(file);
+					return kind ? textFile(carriedIn(seq), file, kind) : chipOf(carriedIn(seq), file);
+				});
 		},
 		/** The bytes of a picture, for its thumbnail. */
 		ask: (async (_, image) => {

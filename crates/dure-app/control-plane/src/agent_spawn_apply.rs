@@ -361,6 +361,12 @@ pub(crate) async fn authorize(
     {
         return Err("agent_spawn_apply_authority_mismatch".into());
     }
+    if matches!(
+        receipt.plan.request.worktree,
+        AgentSpawnWorktreePolicyV1::Cloud { .. }
+    ) {
+        return Err("cloud_runtime_unsupported".into());
+    }
     if receipt.last_sequence != body.expected_last_sequence
         && !(receipt.state == AgentSpawnJournalStateV1::Succeeded
             && body.expected_last_sequence < receipt.last_sequence)

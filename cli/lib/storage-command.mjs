@@ -3,6 +3,8 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { projectWords, wholeProjectId } from "./project-selector.mjs";
+import { listRunRecords } from "./run-agent-selection.mjs";
+import { shortId } from "./short-id.mjs";
 
 const STORAGE_CAPABILITY = "storage.v1";
 /** The backend takes `timeLimitMs`: it answers by then with what it measured
@@ -127,19 +129,37 @@ function holdLabel({ hold, heldBy }) {
   return `${label} by ${[...names, ...(heldBy.more > 0 ? [`${heldBy.more} more`] : [])].join(", ")}`;
 }
 
+/** The stopped Agents whose removal frees a worktree that only they hold. */
+const releasingAgents = ({ heldBy } = {}) =>
+  (!heldBy || heldBy.more > 0 || !heldBy.agents.every(({ stopped }) => stopped) ? [] : heldBy.agents);
+
 /** What frees a worktree that only stopped Agents hold: the command that
- * removes each by its exact ID on this backend. A name never decides a removal,
- * which is permanent: the app could take it for another Agent. */
-function releaseCommands({ heldBy }, backendId) {
-  if (!heldBy || heldBy.more > 0 || !heldBy.agents.every(({ stopped }) => stopped)) return [];
-  return heldBy.agents.map(({ agentId }) => dureCommandLine(["remove", agentId, "--backend", backendId]));
+ * removes each on this backend by its ID as `holderId` gives it. A name never
+ * decides a removal, which is permanent: the app could take it for another
+ * Agent. */
+function releaseCommands(reclaim, backendId, holderId) {
+  return releasingAgents(reclaim).map(({ agentId }) => dureCommandLine(["remove", holderId(agentId), "--backend", backendId]));
 }
 
-function checkoutState(checkout, backendId) {
+/** How the hint names each stopped Agent that holds a worktree: by its 8
+ * characters where dure remove resolves them as here, through the Agent's Run
+ * record on this backend while the app's list is read in full (wholeAgentId);
+ * otherwise whole, which always works (#2924). */
+async function holderIds(result, { backend, requestBackend, registry }) {
+  const holders = registry?.state !== "available" ? [] : [...new Set(result.repositories.flatMap((repository) =>
+    (repository.storage?.checkouts ?? []).flatMap(({ reclaim }) => (reclaim?.hold ? releasingAgents(reclaim) : []))
+      .map(({ agentId }) => agentId)))];
+  const recorded = await Promise.all(holders.map((agentId) => listRunRecords({ backend, requestBackend, selector: agentId })
+    .then((read) => !read.error && read.page.runs.some((entry) => entry.agentId === agentId), () => false)));
+  const short = new Set(holders.filter((_agentId, index) => recorded[index]));
+  return (agentId) => (short.has(agentId) ? shortId(agentId) : agentId);
+}
+
+function checkoutState(checkout, backendId, holderId) {
   if (checkout.main) return "";
   if (!checkout.reclaim) return "not created by Dure";
   if (checkout.reclaim.hold) {
-    const [first, ...others] = releaseCommands(checkout.reclaim, backendId);
+    const [first, ...others] = releaseCommands(checkout.reclaim, backendId, holderId);
     if (!first) return holdLabel(checkout.reclaim);
     return `${holdLabel(checkout.reclaim)}; ${others.length === 0 ? `remove it with ${first}`
       : `remove them with ${[first, ...others].join(", ")}`}`;
@@ -208,12 +228,12 @@ function volumeLines(result) {
 }
 
 /** One line per checkout: what it holds, where it is and its state. */
-function checkoutRow(storage, checkout, backendId) {
+function checkoutRow(storage, checkout, backendId, holderId) {
   return {
     bytes: checkout.buildOutputBytes,
     size: formatBytes(checkout.buildOutputBytes),
     label: checkoutLabel(storage, checkout),
-    state: checkoutState(checkout, backendId),
+    state: checkoutState(checkout, backendId, holderId),
   };
 }
 
@@ -234,7 +254,7 @@ function buildOutputLine(building, left, count) {
     `${left} of ${count} checkouts not measured in time`;
 }
 
-function repositoryLines(result, repository, { all, backendId }) {
+function repositoryLines(result, repository, { all, backendId, holderId }) {
   const lines = [projectNames(repository)];
   if (!repository.storage) {
     lines.push(`  Not measured: ${repository.error.message} (${repository.error.code})`);
@@ -244,7 +264,7 @@ function repositoryLines(result, repository, { all, backendId }) {
   lines.push(`  ${storage.repositoryPath}`);
   const left = unmeasured(repository);
   const rows = [
-    ...storage.checkouts.map((checkout) => checkoutRow(storage, checkout, backendId)),
+    ...storage.checkouts.map((checkout) => checkoutRow(storage, checkout, backendId, holderId)),
     ...left.map((checkout) => unmeasuredRow(storage, checkout)),
   ].sort((one, other) => other.bytes - one.bytes);
   const building = rows.filter((row) => row.bytes > 0);
@@ -273,7 +293,9 @@ function repositoryLines(result, repository, { all, backendId }) {
 
 /** `backendId` is the backend that answered, for the commands printed, and
  * `timeLimitMs` how long it was asked to measure. */
-export function formatStorage(result, { all = false, backendId, timeLimitMs } = {}) {
+/** `holderId` gives each stopped holder's ID as the hint that removes it names it
+ * (holderIds); whole when not given. */
+export function formatStorage(result, { all = false, backendId, timeLimitMs, holderId = (id) => id } = {}) {
   if (result.repositories.length === 0) {
     return "No projects are registered on this backend.";
   }
@@ -284,7 +306,7 @@ export function formatStorage(result, { all = false, backendId, timeLimitMs } = 
     );
   }
   for (const repository of result.repositories) {
-    lines.push("", ...repositoryLines(result, repository, { all, backendId }));
+    lines.push("", ...repositoryLines(result, repository, { all, backendId, holderId }));
   }
   if (reclaimableWorktrees(result).length > 0) {
     lines.push("", "See what can go: dure storage reclaim. Add --yes to remove them, --project PROJECT for one project (branches are kept).");
@@ -470,6 +492,7 @@ export async function runStorageCommand(
   {
     resolveBackend,
     requestBackend = performBackendProfileRequest,
+    loadRegistry = () => undefined,
     output = (text) => process.stdout.write(`${text}\n`),
     errorOutput = (text) => process.stderr.write(`${text}\n`),
   },
@@ -519,8 +542,8 @@ export async function runStorageCommand(
       `Measuring build output. This can take up to ${seconds(timeLimitMs ?? deadlineMs)} on a large host.`,
     )));
     if (parsed.action === "inspect") {
-      output(parsed.json ? JSON.stringify(inspected)
-        : formatStorage(inspected, { ...parsed, backendId: backend.profile.id, timeLimitMs }));
+      output(parsed.json ? JSON.stringify(inspected) : formatStorage(inspected, { ...parsed, backendId: backend.profile.id,
+        timeLimitMs, holderId: await holderIds(inspected, { backend, requestBackend, registry: loadRegistry() }) }));
       return 0;
     }
     const rows = reclaimableWorktrees(inspected);

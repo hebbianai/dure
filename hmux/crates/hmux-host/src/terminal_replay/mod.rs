@@ -44,8 +44,6 @@ mod terminal_core;
 mod terminal_dialog;
 #[cfg(feature = "ghostty-core")]
 mod terminal_history_transfer;
-#[cfg(not(feature = "ghostty-core"))]
-mod terminal_model;
 mod turnless_submit;
 #[cfg(feature = "ghostty-core")]
 mod view_projection;
@@ -377,8 +375,6 @@ use terminal_core::TerminalCoreEvent;
 use terminal_core::{TerminalCoreCheckpoint, TerminalCoreCheckpointFormat};
 #[cfg(feature = "ghostty-core")]
 use terminal_history_transfer::TerminalHistoryTransfer;
-#[cfg(not(feature = "ghostty-core"))]
-use terminal_model::TerminalModel;
 #[cfg(feature = "ghostty-core")]
 use terminal_state_protocol::{
     ClipboardFormat, ClipboardWriteRequestEvent, TerminalEvent, TerminalStateRecord,
@@ -860,13 +856,6 @@ impl TerminalReplay {
                 Some(selected),
             )?;
         }
-        #[cfg(not(feature = "ghostty-core"))]
-        {
-            let _ = discovery_root;
-            if checkpoint.cold_history.is_some() {
-                return Err(TerminalReplayError::InvalidRecoveredPresentation);
-            }
-        }
         Ok(())
     }
 
@@ -906,10 +895,6 @@ impl TerminalReplay {
                 limits,
                 ColdHistoryPersistence::InMemory,
             )
-        }
-        #[cfg(not(feature = "ghostty-core"))]
-        {
-            Self::new_without_cold_history(fence, rows, columns, limits)
         }
     }
 
@@ -1098,80 +1083,6 @@ impl TerminalReplay {
         })
     }
 
-    #[cfg(not(feature = "ghostty-core"))]
-    fn new_without_cold_history(
-        fence: SessionFence,
-        rows: u16,
-        columns: u16,
-        limits: TerminalReplayLimits,
-    ) -> Result<Self, TerminalReplayError> {
-        validate_fence(&fence)?;
-        validate_limits(&limits)?;
-        validate_dimensions(rows, columns, &limits)?;
-        let terminal = create_terminal_core(
-            rows,
-            columns,
-            &fence.terminal_epoch,
-            limits.max_history_logical_lines,
-        )?;
-        Ok(Self {
-            fence,
-            terminal,
-            terminal_state_revision: 1,
-            output_seq: 0,
-            retained: DeltaRetention::new(limits.max_retained_records, limits.max_retained_bytes),
-            pending_output_geometry: None,
-            working_directory: None,
-            execution_location: None,
-            agent_identity: None,
-            agent_runtime_state: None,
-            published_agent_runtime_state: None,
-            provider_attention_cleared_at: None,
-            agent_runtime_changed_at: None,
-            agent_progress: Default::default(),
-            program_status: Default::default(),
-            synchronized_update: Default::default(),
-            last_output_at: None,
-            working_deadline: None,
-            pending_turn_completion: None,
-            accepted_turn_completions: Default::default(),
-            report_causality: None,
-            own_turn_reports: Default::default(),
-            submitted_over_turn: None,
-            prompt_unread: false,
-            prompts_queued: false,
-            begun_turns: Default::default(),
-            provider_conversation_identity: None,
-            process_load: None,
-            recovered_presentation: None,
-            pending_controller_input: PendingControllerInput::None,
-            submit_note: None,
-            person_enter: None,
-            unsubmitted_controller_draft: ControllerDraft::Empty,
-            draft_revision: 0,
-            draft_unfollowed_key: false,
-            line_view: line_reading::LineView::default(),
-            held_agent_prompts: HeldAgentPrompts::default(),
-            fresh_agent_prompt_consumed: false,
-            provider_reported: false,
-            past_start_question: false,
-            input_before_provider_report: false,
-            held_fresh_prompt: None,
-            awaited_fresh_prompts: 0,
-            interrupt_requested: false,
-            keys_since_raised: KeysSinceRaised::default(),
-            limit_behind_prompt: None,
-            answerable_since: None,
-            always_rule: None,
-            provider_prompt: ProviderPrompt::default(),
-            turn_left_work: false,
-            sign_in_confirmation: SignInConfirmation::Closed,
-            first_run_prompt: FirstRunPrompt::Unexpected,
-            first_run_prompt_end: FirstRunPromptEnd::ProgramStatus,
-            limits,
-        })
-    }
-
     #[must_use]
     pub fn fence(&self) -> &SessionFence {
         &self.fence
@@ -1247,8 +1158,6 @@ impl TerminalReplay {
         } else {
             self.admit_history_or_degrade(bytes.len())
         };
-        #[cfg(not(feature = "ghostty-core"))]
-        let history_degradation = None;
         let output_seq = self
             .output_seq
             .checked_add(1)
@@ -1262,8 +1171,6 @@ impl TerminalReplay {
             Some(terminal) => terminal.process(bytes)?,
             None => self.terminal.process(bytes)?,
         };
-        #[cfg(not(feature = "ghostty-core"))]
-        let core_write = self.terminal.process(bytes)?;
         #[cfg(feature = "ghostty-core")]
         if let Some(terminal) = successor_terminal {
             self.terminal = terminal;
@@ -1275,8 +1182,6 @@ impl TerminalReplay {
         }
         #[cfg(feature = "ghostty-core")]
         let presentation_changed = core_write.projection_changed || crossed_recovered_boundary;
-        #[cfg(not(feature = "ghostty-core"))]
-        let presentation_changed = true;
         #[cfg(feature = "ghostty-core")]
         let mut terminal_events = core_write
             .events
@@ -1310,8 +1215,6 @@ impl TerminalReplay {
         self.last_output_at = Some(received_at);
         #[cfg(feature = "ghostty-core")]
         let state_changed = presentation_changed || !terminal_events.is_empty();
-        #[cfg(not(feature = "ghostty-core"))]
-        let state_changed = presentation_changed;
         if state_changed {
             self.terminal_state_revision = terminal_state_revision;
         }
@@ -2658,13 +2561,7 @@ impl TerminalReplay {
             columns,
             bytes,
         } = self.terminal.checkpoint(self.limits.max_checkpoint_bytes)?;
-        #[cfg(not(feature = "ghostty-core"))]
-        let _ = &engine_fingerprint;
         let encoding = match format {
-            #[cfg(not(feature = "ghostty-core"))]
-            TerminalCoreCheckpointFormat::LegacyAnsiRedrawV1 => {
-                TerminalCheckpointEncoding::LegacyAnsiRedrawV1
-            }
             #[cfg(feature = "ghostty-core")]
             TerminalCoreCheckpointFormat::EngineNativeV1 => {
                 TerminalCheckpointEncoding::EngineNativeV1 {
@@ -2690,8 +2587,6 @@ impl TerminalReplay {
             cursor_visible: self.terminal.cursor_visible(),
             #[cfg(feature = "ghostty-core")]
             cold_history,
-            #[cfg(not(feature = "ghostty-core"))]
-            cold_history: None,
         })
     }
 
@@ -2929,11 +2824,6 @@ fn restore_terminal_core_with_hot_reserve(
                     retained_cold_history(checkpoint, maximum_history_logical_lines),
                 )?))
             }
-            #[cfg(not(feature = "ghostty-core"))]
-            {
-                let _ = engine_fingerprint;
-                Err(TerminalReplayError::InvalidRecoveredPresentation)
-            }
         }
     }
 }
@@ -2987,12 +2877,6 @@ fn create_terminal_core_with_hot_reserve(
             maximum_history_logical_lines,
             terminal_epoch,
         )?))
-    }
-    #[cfg(not(feature = "ghostty-core"))]
-    {
-        let _ = (terminal_epoch, hot_reserve_rows);
-        let terminal = TerminalModel::new(rows, columns, maximum_history_logical_lines);
-        Ok(Box::new(terminal))
     }
 }
 

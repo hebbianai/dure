@@ -90,6 +90,16 @@ describe("talkView", () => {
 		await settle();
 	};
 
+	it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }] }])("renders an old or newer receipt page: %j", async ({ receipts }) => {
+		query.mockResolvedValue({ result: { answer: { answer: "messages", with: {
+			messages: [mine(1, "My question")], more: false, ...(receipts ? { receipts } : {}),
+		} } } });
+		open();
+		await settle();
+		expect(words()).toContain("My question");
+		expect(host.textContent).toContain(t("talk.receipt.sent"));
+	});
+
 	beforeEach(() => {
 		names = 0;
 		left = undefined;
@@ -98,6 +108,49 @@ describe("talkView", () => {
 		query.mockReset().mockResolvedValue(page([mine(1, "Fix it."), message(2, "A or B?")]));
 		command.mockReset().mockResolvedValue(DONE);
 		host = document.body.appendChild(document.createElement("div"));
+	});	it("shows one receipt on the last equal-status message and keeps its delivery wait separate", async () => {
+		query.mockResolvedValue({
+			result: {
+				answer: {
+					answer: "messages",
+					with: {
+						messages: [
+							mine(1, "First line"),
+							mine(2, "Second line"),
+							mine(3, "One more", {
+								notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+							}),
+						],
+						more: false,
+						receipts: [
+							{ seq: 1, status: "answered" },
+							{ seq: 2, status: "answered" },
+							{ seq: 3, status: "sent" },
+						],
+					},
+				},
+			},
+		});
+		open();
+		await settle();
+		const captions = [...host.querySelectorAll(".chat__meta-text > span")].map(
+			(each) => each.textContent,
+		);
+		expect(
+			captions.filter((text) =>
+				text?.startsWith(`${t("talk.receipt.answered")} · `),
+			),
+		).toHaveLength(1);
+		expect(
+			captions.some((text) => text?.startsWith(`${t("talk.receipt.sent")} · `)),
+		).toBe(true);
+		expect(
+			captions.some(
+				(text) =>
+					text?.includes("current step ends") &&
+					!text.includes(t("talk.receipt.sent")),
+			),
+		).toBe(true);
 	});
 	afterEach(() => {
 		view?.dispose();
@@ -105,18 +158,23 @@ describe("talkView", () => {
 		vi.useRealTimers();
 	});
 
-	it("clears a delivery wait between watch notices and stops rereading", async () => {
+	it.each([
+		["agent.step", "talk.delivery.step"],
+		["delivery.waiting", "talk.delivery.other"],
+		["delivery.unconfirmed", "talk.delivery.unconfirmed"],
+	] as const)("clears %s between watch notices and stops rereading", async (limit, key) => {
 		vi.useFakeTimers();
 		query.mockResolvedValueOnce(page([mine(1, "While you work", {
-			notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+			notDelivered: [{ agent: AGENT, limit }],
 		})]));
 		open();
 		await settle();
-		expect(host.textContent).toContain("reads this when its current step ends");
+		const wait = t(key, { agent: "login-fix" });
+		expect(host.textContent).toContain(wait);
 		query.mockResolvedValue(page([mine(1, "While you work")]));
 		await vi.advanceTimersByTimeAsync(6_000);
 		expect(query).toHaveBeenCalledTimes(2);
-		expect(host.textContent).not.toContain("reads this when its current step ends");
+		expect(host.textContent).not.toContain(wait);
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(query).toHaveBeenCalledTimes(2);
 	});
@@ -258,6 +316,10 @@ describe("talkView", () => {
 			);
 		}
 		expect(host.textContent).not.toContain("agent.newer");
+		const caption = host.querySelector(".chat__row:last-child .chat__meta-text")!;
+		expect(caption.children).toHaveLength(2);
+		expect(caption.children[0].textContent).toBe(t("talk.delivery.other", { agent: "login-fix" }));
+		expect(caption.children[1].textContent).toMatch(/AM|PM/);
 		query.mockResolvedValue(page([mine(1, "First")]));
 		view?.told();
 		await settle();
@@ -292,6 +354,24 @@ describe("talkView", () => {
 		await settle();
 		expect(note().textContent).toBe(t("talk.refused.unsent"));
 		expect(host.querySelector(".chat__hint")?.textContent).toContain("Laptop");
+	});
+
+	it("leaves an unconfirmed message for the person to send again by hand", async () => {
+		query.mockResolvedValue(page([mine(1, "Please check the build", {
+			notDelivered: [{ agent: AGENT, limit: "delivery.unconfirmed" }],
+		})]));
+		open();
+		await settle();
+		expect(host.textContent).toContain(t("talk.delivery.unconfirmed", { agent: "login-fix" }));
+		expect(host.textContent).not.toContain(t("talk.delivery.other", { agent: "login-fix" }));
+		expect(sent("post")).toEqual([]);
+		view?.told();
+		await settle();
+		expect(sent("post")).toEqual([]);
+		await write("Please check the build");
+		expect(sent("post")).toEqual([
+			{ do: "post", conversation: "cnv-1", body: "Please check the build", clientId: "answer-1" },
+		]);
 	});
 
 	it("sends an unconfirmed answer again under its own name, and other words under another once it isn't there", async () => {

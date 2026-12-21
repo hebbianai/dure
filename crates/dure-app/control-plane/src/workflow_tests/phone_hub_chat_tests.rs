@@ -238,7 +238,7 @@ async fn the_persons_message_from_their_phone_lifts_their_pause_and_an_inbox_one
                 let intent =
                     crate::agent_inbox::input_intent(binding, "inbox-1".into(), message).unwrap();
                 let conversations = &state.agent_conversations;
-                conversations.deliver_input(&intent).await.unwrap();
+                conversations.deliver_input(&intent, None).await.unwrap();
                 let started = conversations.start_queued_turn(binding).await.unwrap();
                 assert!(started.is_some());
             }

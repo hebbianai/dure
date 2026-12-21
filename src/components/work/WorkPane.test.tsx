@@ -9,6 +9,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { activityLabel } from "@/components/agents/StatusBits";
 import * as rowFacts from "@/components/agents/useAgentRowFacts";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { IDLE_AFTER_MS } from "@/lib/agents/agentIdle";
@@ -694,9 +695,9 @@ describe("a person's manager choice", () => {
 		// Its project's agents, never one from another project: the ones that
 		// manage others or work first, then a separator, then the rest.
 		expect(await moveUnder("imported")).toEqual([
-			"Agent coordinator",
-			"Agent worker",
-			"Agent helper",
+			`Agent coordinator ${activityLabel("working")}`,
+			`Agent worker ${activityLabel("working")}`,
+			`Agent helper ${activityLabel("blocked")}`,
 		]);
 		const menus = screen.getAllByRole("menu");
 		const submenu = menus[menus.length - 1];
@@ -706,7 +707,7 @@ describe("a person's manager choice", () => {
 			).map((entry) => entry.getAttribute("role")),
 		).toEqual(["menuitemradio", "menuitemradio", "separator", "menuitemradio"]);
 		const coordinator = screen.getByRole("menuitemradio", {
-			name: "Agent coordinator",
+			name: `Agent coordinator ${activityLabel("working")}`,
 		});
 		expect(coordinator.getAttribute("aria-checked")).toBe("false");
 		fireEvent.pointerOver(coordinator);
@@ -766,9 +767,9 @@ describe("a person's manager choice", () => {
 		render(<WorkPane />);
 		expect(await moveUnder("there")).toEqual([
 			"Agent there-too",
-			"Agent coordinator",
-			"Agent worker",
-			"Agent helper",
+			`Agent coordinator ${activityLabel("working")}`,
+			`Agent worker ${activityLabel("working")}`,
+			`Agent helper ${activityLabel("blocked")}`,
 		]);
 		// Each group is headed by its computer, while there are two.
 		expect(screen.getByText("Build server")).toBeTruthy();
@@ -777,7 +778,9 @@ describe("a person's manager choice", () => {
 		expect(screen.queryByText("Build server")).toBeNull();
 		expect(screen.getByText(t("agents.manager.listedOnly"))).toBeTruthy();
 		fireEvent.click(
-			screen.getByRole("menuitemradio", { name: "Agent coordinator" }),
+			screen.getByRole("menuitemradio", {
+				name: `Agent coordinator ${activityLabel("working")}`,
+			}),
 		);
 		expect(managerBackend.choose).toHaveBeenLastCalledWith(
 			"build-box",
@@ -809,13 +812,15 @@ describe("a person's manager choice", () => {
 
 		expect(levelOf("worker")).toBe(1);
 		expect(await moveUnder("worker")).toEqual([
-			"Agent coordinator",
+			`Agent coordinator ${activityLabel("working")}`,
 			"Agent imported",
 		]);
 		// Its manager now carries the one-of-N mark.
 		expect(
 			screen
-				.getByRole("menuitemradio", { name: "Agent coordinator" })
+				.getByRole("menuitemradio", {
+					name: `Agent coordinator ${activityLabel("working")}`,
+				})
 				.getAttribute("aria-checked"),
 		).toBe("true");
 		fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Escape" });
@@ -940,15 +945,15 @@ describe("picking agents to move together", () => {
 				.getAllByRole("menuitemradio")
 				.map((item) => item.textContent),
 		).toEqual([
-			"Agent coordinator",
-			"Agent worker",
-			"Agent helper",
+			`Agent coordinator ${activityLabel("working")}`,
+			`Agent worker ${activityLabel("working")}`,
+			`Agent helper ${activityLabel("blocked")}`,
 			"Agent a2",
 		]);
 		const updates = vi.fn();
 		const unsubscribe = useStore.subscribe(updates);
 		const coordinator = within(submenu).getByRole("menuitemradio", {
-			name: "Agent coordinator",
+			name: `Agent coordinator ${activityLabel("working")}`,
 		});
 		fireEvent.pointerOver(coordinator);
 		fireEvent.click(coordinator);
@@ -983,6 +988,38 @@ describe("picking agents to move together", () => {
 		fireEvent.click(screen.getByRole("menuitemradio", { name: "Agent a1" }));
 		expect(managerChoiceOf("a2")).toEqual({ agentId: "a1" });
 		expect(managerChoiceOf("a1")).toBeUndefined();
+	});
+
+	it("names each candidate's state in words so needs-you and waiting do not differ only by colour", async () => {
+		useStore.setState({
+			agents: [...agents, agent("imported", "p-app"), agent("idle", "p-app")],
+		});
+		useAgentAttention.setState((state) => ({
+			...state,
+			displayStates: {
+				...state.displayStates,
+				idle: "waiting",
+				worker: "input",
+			},
+		}));
+		render(<WorkPane />);
+
+		await openMoveUnder("imported", t("agents.manager.moveUnder"));
+		expect(
+			screen.getByRole("menuitemradio", {
+				name: `Agent worker ${activityLabel("input")}`,
+			}),
+		).toBeTruthy();
+		expect(
+			screen.getByRole("menuitemradio", {
+				name: `Agent helper ${activityLabel("blocked")}`,
+			}),
+		).toBeTruthy();
+		expect(
+			screen.getByRole("menuitemradio", {
+				name: `Agent idle ${activityLabel("waiting")}`,
+			}),
+		).toBeTruthy();
 	});
 
 	it("offers no manager across projects, and takes them all to the top level", async () => {
@@ -1736,12 +1773,14 @@ describe("a lead in a plain shell pane", () => {
 		expect(document.querySelector('[data-slot="work-column"]')).toBeNull();
 	});
 
-	it("shows a live shell nothing reports on with the quiet mark", () => {
+	it("shows a live shell nothing reports on with the quiet mark and names no state on its card", () => {
 		renderShellDetail();
 		expect(shellMarks()).toEqual([
 			["rest", "solid"],
 			["rest", "solid"],
 		]);
+		const card = screen.getByRole("region", { name: "app" });
+		expect(card.textContent).not.toContain(activityLabel("waiting"));
 	});
 
 	it("shows the Host's state for the provider running in the shell", () => {
@@ -1760,11 +1799,14 @@ describe("a lead in a plain shell pane", () => {
 			},
 		});
 		renderShellDetail();
-		// A provider found in the shell names its row.
+		// A provider found in the shell names its row and its card names the state.
 		expect(shellMarks(PROVIDERS.claude.label)).toEqual([
 			["live", "solid"],
 			["live", "solid"],
 		]);
+		expect(
+			screen.getByRole("region", { name: PROVIDERS.claude.label }).textContent,
+		).toContain(activityLabel("working"));
 	});
 
 	it("shows the hollow mark once the Host lists the shell's session ended", () => {
@@ -1781,6 +1823,9 @@ describe("a lead in a plain shell pane", () => {
 			["neutral", "hollow"],
 			["neutral", "hollow"],
 		]);
+		expect(screen.getByRole("region", { name: "app" }).textContent).toContain(
+			activityLabel("exited"),
+		);
 	});
 
 	it("folds under Idle an hour after the Host lists its session ended, though its provider last read working", () => {

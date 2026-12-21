@@ -68,6 +68,18 @@ function cutText(text, bytes) {
   return `${kept}…`;
 }
 
+/** A bounded recent page, in the same oldest-to-newest order as Work. */
+export function recentText(conversation, page, nameOf) {
+  const where = conversation.kind === "dm" ? `The person (${conversation.id})` : `#${conversation.name ?? conversation.id}`;
+  const lines = [`${where}, latest ${page.messages.length} messages${page.more ? " (older messages remain)" : ""}:`];
+  for (const message of page.messages) {
+    const body = message.deletedAtMs !== undefined ? "(deleted)" : cutText(message.body || "(files only)", ASKED_BYTES);
+    lines.push(`${message.seq}  ${nameOf(message.author)}: ${body}`);
+    if (message.receipt) lines.push(`    ${message.receipt[0].toUpperCase()}${message.receipt.slice(1)}`);
+  }
+  return lines.join("\n");
+}
+
 /** The thread as text, each message by its number and author's name. */
 export function threadText(channelName, thread, nameOf) {
   const { asked, root, messages, earlier } = thread;

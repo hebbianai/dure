@@ -33,6 +33,11 @@ export function checkoutRegistrationMatches(worktree, registration) {
 
 export function validWorktree(value, { allowUnresolvedBase = false } = {}) {
   if (exactKeys(value, ["kind"]) && value.kind === "project_root") return true;
+  if (value?.kind === "cloud") {
+    return !allowUnresolvedBase && exactKeysWithOptional(value, ["kind"], ["environmentId"]) &&
+      (value.environmentId === undefined || (typeof value.environmentId === "string" &&
+        /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,255}$/.test(value.environmentId)));
+  }
   // A preview may name an existing linked worktree only by its root folder;
   // the backend observes it and plans the same existing checkout.
   if (value?.kind === "existing_checkout_path") {

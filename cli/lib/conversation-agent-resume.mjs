@@ -148,7 +148,8 @@ export async function collectConversationAgentResume({
     Object.assign(details, { recovery });
     if (!recovery.ok || !moves) {
       return { ...base, ...details, ok: recovery.ok, state: recovery.state ?? "refused",
-        execution: recovery.ok ? "completed" : recovery.state ? "unconfirmed" : "refused",
+        execution: recovery.ok ? "completed" : !recovery.state || recovery.state === "refused" ? "refused"
+          : "unconfirmed",
         ...(recovery.ok ? {} : { error: recovery.error }) };
     }
     const restored = await restart(collectManagedRehostPreview);

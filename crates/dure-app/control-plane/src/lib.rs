@@ -5,6 +5,7 @@
 compile_error!("dure-control-plane builds only for Unix targets");
 
 pub mod acp_connection_driver;
+mod acp_timeline_bridge;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
 pub mod agent_conversation;
@@ -835,6 +836,7 @@ struct ServiceState {
     /// What the Host pass read of the terminal children whose inspections
     /// child-result delivery keeps.
     child_hosts: Arc<child_result_delivery::ChildHosts>,
+    wake_watch: Arc<interaction_wake::QueuedWakeWatch>,
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_read_changes: agent_change_feed::AgentChangeTopic,
@@ -843,7 +845,7 @@ struct ServiceState {
     client_outbox: client_outbox::OutboxRuntime,
     agent_runtime_recovery_wake: Notify,
     /// The runtimes an account switch started that recovery waits on.
-    native_recovery_watches: agent_recovery::TargetWatches,
+    native_recovery_watches: Arc<agent_recovery::TargetWatches>,
     /// The native terminal Agents whose Host generation the Host pass read
     /// gone, which the pass leaves unprobed for a day.
     host_absences: host_pass::HostAbsences,
@@ -1733,14 +1735,68 @@ fn assert_owner_socket(path: &Path) -> Result<(), ControlPlaneError> {
     Ok(())
 }
 
+const GATEWAY_OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+fn is_pipe_or_socket(fd: std::os::fd::RawFd) -> bool {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    let mode = unsafe { stat.assume_init().st_mode } & libc::S_IFMT;
+    mode == libc::S_IFIFO || mode == libc::S_IFSOCK
+}
+
+fn output_reader_gone(fd: std::os::fd::RawFd) -> bool {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    let polled = unsafe { libc::poll(&mut pfd, 1, 0) };
+    polled > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0
+}
+
+/// Resolves once `fd` (a pipe or Unix socket whose reader is the gateway's
+/// caller, such as `sshd`) has no reader left. Never resolves for other file
+/// descriptors such as regular files or `/dev/null`.
+async fn output_peer_closed(fd: std::os::fd::RawFd) {
+    if !is_pipe_or_socket(fd) {
+        std::future::pending::<()>().await;
+        return;
+    }
+    let mut interval = tokio::time::interval(GATEWAY_OUTPUT_POLL_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        if output_reader_gone(fd) {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
 async fn relay_gateway<R, W>(
     stream: UnixStream,
-    mut input: R,
-    mut output: W,
+    input: R,
+    output: W,
 ) -> Result<(), ControlPlaneError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
+{
+    relay_gateway_watching(stream, input, output, std::future::pending()).await
+}
+
+async fn relay_gateway_watching<R, W, F>(
+    stream: UnixStream,
+    mut input: R,
+    mut output: W,
+    output_closed: F,
+) -> Result<(), ControlPlaneError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    F: std::future::Future<Output = ()>,
 {
     let (mut backend_read, mut backend_write) = stream.into_split();
     let upload = async {
@@ -1753,31 +1809,42 @@ where
     };
     tokio::pin!(upload);
     tokio::pin!(download);
+    tokio::pin!(output_closed);
     // The gateway relays bytes without reading the operation, so after the
     // request is sent it waits as long as any operation's response may take.
     let response_deadline =
         request_execution::longest_response_deadline(REQUEST_DEADLINE, WORKFLOW_REQUEST_DEADLINE)
             + REQUEST_IO_TIMEOUT;
+    let broken_pipe = || ControlPlaneError::Io(io::Error::from(io::ErrorKind::BrokenPipe));
     tokio::select! {
+        biased;
+        downloaded = &mut download => downloaded?,
         uploaded = &mut upload => {
             uploaded?;
-            timeout(response_deadline, &mut download)
-                .await
-                .map_err(|_| ControlPlaneError::Invalid("gateway response timed out"))??;
+            tokio::select! {
+                biased;
+                downloaded = timeout(response_deadline, &mut download) => {
+                    downloaded
+                        .map_err(|_| ControlPlaneError::Invalid("gateway response timed out"))??;
+                }
+                () = &mut output_closed => return Err(broken_pipe()),
+            }
         }
-        downloaded = &mut download => downloaded?,
+        () = &mut output_closed => return Err(broken_pipe()),
     }
     Ok(())
 }
 
-async fn gateway_with_io<R, W>(
+async fn gateway_with_io<R, W, F>(
     options: GatewayOptions,
     input: R,
     output: W,
+    output_closed: F,
 ) -> Result<(), ControlPlaneError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
+    F: std::future::Future<Output = ()>,
 {
     if !valid_generation(&options.expected_generation) {
         return Err(ControlPlaneError::Invalid(
@@ -1822,11 +1889,17 @@ where
             "control-plane descriptor changed before gateway relay",
         ));
     }
-    relay_gateway(stream, input, output).await
+    relay_gateway_watching(stream, input, output, output_closed).await
 }
 
 pub async fn gateway(options: GatewayOptions) -> Result<(), ControlPlaneError> {
-    gateway_with_io(options, tokio::io::stdin(), tokio::io::stdout()).await
+    gateway_with_io(
+        options,
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        output_peer_closed(libc::STDOUT_FILENO),
+    )
+    .await
 }
 
 fn write_descriptor(path: &Path, descriptor: &ServiceDescriptor) -> Result<(), ControlPlaneError> {
@@ -4662,19 +4735,7 @@ fn agent_conversation_api_error(
 ) -> BackendDispatchError {
     use agent_conversation_api::AgentConversationApiErrorV1;
 
-    let disposition = match &error {
-        AgentConversationApiErrorV1::RequestInvalid
-        | AgentConversationApiErrorV1::NotFound
-        | AgentConversationApiErrorV1::SteerUnsupported
-        | AgentConversationApiErrorV1::ProviderFailed(_)
-        | AgentConversationApiErrorV1::HistoryUnavailable => BackendFailureDispositionV1::Terminal,
-        AgentConversationApiErrorV1::Conflict | AgentConversationApiErrorV1::LoginStale(_) => {
-            BackendFailureDispositionV1::StaleGeneration
-        }
-        AgentConversationApiErrorV1::RuntimeUnavailable
-        | AgentConversationApiErrorV1::LoginUnavailable(_)
-        | AgentConversationApiErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
-    };
+    let disposition = agent_conversation_disposition(&error);
     BackendDispatchError {
         code: error.code().into(),
         message: match &error {
@@ -4685,13 +4746,32 @@ fn agent_conversation_api_error(
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
             }
-            AgentConversationApiErrorV1::LoginStale(reason)
-            | AgentConversationApiErrorV1::LoginUnavailable(reason) => {
-                Some(json!({ "reasonCode": reason }))
+            AgentConversationApiErrorV1::OwnLogin { reason_code, .. } => {
+                Some(json!({ "reasonCode": reason_code }))
             }
             _ => None,
         },
         disposition,
+    }
+}
+
+fn agent_conversation_disposition(
+    error: &agent_conversation_api::AgentConversationApiErrorV1,
+) -> BackendFailureDispositionV1 {
+    use agent_conversation_api::AgentConversationApiErrorV1;
+
+    match error {
+        AgentConversationApiErrorV1::RequestInvalid
+        | AgentConversationApiErrorV1::NotFound
+        | AgentConversationApiErrorV1::SteerUnsupported
+        | AgentConversationApiErrorV1::ProviderFailed(_)
+        | AgentConversationApiErrorV1::HistoryUnavailable => BackendFailureDispositionV1::Terminal,
+        AgentConversationApiErrorV1::Conflict => BackendFailureDispositionV1::StaleGeneration,
+        AgentConversationApiErrorV1::RuntimeUnavailable
+        | AgentConversationApiErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
+        AgentConversationApiErrorV1::OwnLogin { failure, .. } => {
+            agent_conversation_disposition(&failure.answers_as())
+        }
     }
 }
 

@@ -14,6 +14,9 @@ use dure_app::{
 };
 use tokio::sync::Semaphore;
 
+#[path = "agent_inbox_steer_tests.rs"]
+mod agent_inbox_steer;
+
 const DELIVER: &str = "agent_conversation.deliver_input";
 const CAPABILITY: &str = "agent_conversation.deliver_input.v1";
 const TEXT: &str = "Then run lint";
@@ -967,6 +970,114 @@ async fn work_reads_the_actual_message_hold_and_clears_it_after_delivery() {
         assert_eq!(chat.provider.heard().len(), 1);
         assert!(chat.queue().await.is_empty());
     }
+}
+
+/// A phone keeps its watch while there is no queue. Work's delivery wake
+/// re-arms the conversation subscription when a later message is queued.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_watch_started_without_queued_input_sees_a_later_wait_and_delivery() {
+    use super::team_personal_tests as personal;
+    use crate::phone_hub::personal_route::{Route, Runtimes, pass};
+    use dure_hub_protocol::watch::{Change, Changes as _};
+    use dure_phone_hub::permission::Asks;
+    use dure_phone_hub::personal::PersonalBackend;
+
+    let chat = Chat::working().await;
+    chat.provider.lacks_steering.store(true, Ordering::SeqCst);
+    chat.state
+        .phone_hub
+        // Drive the route below so posting and delivery are separate steps.
+        // The phone test adapter still has the real backend for its watch.
+        .host(std::sync::Weak::new())
+        .await
+        .unwrap();
+    personal::switch(&chat.state, true).await;
+    let notes = personal::notes(&chat.state).await;
+    let principal = personal::add(
+        &chat.state,
+        chat.conversation.binding.agent_id.as_str(),
+        &notes,
+    )
+    .await;
+    let phones = Arc::new(crate::phone_hub::test_support::personal_phones(&chat.state).await);
+    let watching = Arc::clone(&phones);
+    let watched = tokio::task::spawn_blocking(move || watching.changes(Duration::from_secs(3)))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut changes = Some(watched);
+    let mut next = async |wait| {
+        let watched = changes.take().unwrap();
+        let (change, watched) = tokio::task::spawn_blocking(move || (watched.next(wait), watched))
+            .await
+            .unwrap();
+        changes = Some(watched);
+        change
+    };
+    assert!(chat.queue().await.is_empty());
+    assert_eq!(next(Duration::from_millis(100)).await, Change::Silent);
+    let mut post = personal::post(&notes, TEXT, "work-later");
+    if let dure_team::host::Command::Post { mentions, .. } = &mut post {
+        mentions.push(principal);
+    }
+    personal::command(&chat.state, None, &post).await.unwrap();
+    assert_eq!(next(Duration::from_secs(3)).await, Change::Changed);
+    assert_eq!(next(Duration::from_millis(100)).await, Change::Silent);
+    // The first page may precede routing, while the watch has no queue yet.
+    let before = personal::query(&chat.state, None, &personal::latest(&notes))
+        .await
+        .unwrap();
+    assert!(before["answer"]["with"]["messages"][0]["notDelivered"].is_null());
+    let opened = crate::phone_hub::personal_ops::opened_at_home(&chat.state).await;
+    pass(&chat.state, &opened, &mut Route::default(), &Runtimes)
+        .await
+        .unwrap();
+    assert_eq!(next(Duration::from_secs(3)).await, Change::Changed);
+    let query = json!({ "schemaVersion": 1, "query": personal::latest(&notes) });
+    let reading = Arc::clone(&phones);
+    let body = query.clone();
+    let page = tokio::task::spawn_blocking(move || {
+        reading.request(
+            "team.personal_query",
+            body,
+            Duration::from_secs(3),
+            Asks::Reads,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        page["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"], "agent.step",
+        "{page}"
+    );
+    // That same watch is now subscribed to the conversation that has input.
+    assert_eq!(next(Duration::from_millis(100)).await, Change::Silent);
+    chat.provider.lacks_steering.store(false, Ordering::SeqCst);
+    chat.state
+        .agent_conversations
+        .start_queued_turn(&chat.conversation.binding)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next(Duration::from_secs(3)).await, Change::Changed);
+    let page = tokio::task::spawn_blocking(move || {
+        phones.request(
+            "team.personal_query",
+            query,
+            Duration::from_secs(3),
+            Asks::Reads,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        page["answer"]["with"]["messages"][0]["notDelivered"].is_null(),
+        "{page}"
+    );
+    assert!(chat.queue().await.is_empty());
+    chat.state.phone_hub.shutdown().await;
 }
 
 #[tokio::test]

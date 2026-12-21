@@ -1694,7 +1694,8 @@ mod tests {
 
     #[test]
     fn captured_viewport_validation_preserves_the_failed_invariant_without_content() {
-        let cases: [(fn(&mut CapturedViewportFrame), &str); 6] = [
+        type Invalidate = fn(&mut CapturedViewportFrame);
+        let cases: [(Invalidate, &str); 6] = [
             (
                 |capture| capture.state_revision = 0,
                 "state revision must be nonzero",
@@ -2459,15 +2460,17 @@ mod tests {
         assert_ne!(row_text(frame(&initial), 0), row_text(frame(&scrolled), 0));
     }
 
+    /// The two ways a successor takes over its predecessor's presentation.
     #[cfg(feature = "ghostty-core")]
-    #[test]
-    fn recovered_visible_rows_survive_successor_redraw_as_normal_history() {
-        let mut source = replay();
-        source
-            .ingest_output(b"SOURCE_CONTEXT_A\r\nSOURCE_CONTEXT_B\r\nLATEST_SOURCE_EXCHANGE")
-            .unwrap();
-        let checkpoint = source.checkpoint().unwrap();
-        let source_fence = checkpoint.fence.clone();
+    #[derive(Clone, Copy, Debug)]
+    enum Rehost {
+        NativeCheckpoint,
+        Repaint,
+    }
+
+    #[cfg(feature = "ghostty-core")]
+    fn rehost(source: &mut TerminalReplay, how: Rehost) -> TerminalReplay {
+        let source_fence = source.fence().clone();
         let mut successor_fence = source_fence.clone();
         successor_fence.session_id = "successor-session".into();
         successor_fence.runner_instance = "runner-2".into();
@@ -2475,35 +2478,102 @@ mod tests {
         successor_fence.terminal_epoch = "terminal-successor".into();
         let mut successor =
             TerminalReplay::new(successor_fence, 4, 24, TerminalReplayLimits::default()).unwrap();
+        let recovered = crate::local_protocol::RecoveredPresentation {
+            source_fence,
+            sequence_through: source.current_output_seq(),
+            captured_unix_ms: 1,
+            truncated: false,
+        };
+        match how {
+            Rehost::NativeCheckpoint => {
+                let checkpoint = source.checkpoint().unwrap();
+                successor.restore_checkpoint(recovered, checkpoint).unwrap();
+            }
+            Rehost::Repaint => {
+                let snapshot = source
+                    .snapshot(crate::local_protocol::ScreenSnapshotProfile::Full)
+                    .unwrap();
+                successor
+                    .restore_presentation(
+                        recovered,
+                        snapshot.rows,
+                        snapshot.columns,
+                        &snapshot.repaint_bytes,
+                    )
+                    .unwrap();
+            }
+        }
         successor
-            .restore_checkpoint(
-                crate::local_protocol::RecoveredPresentation {
-                    source_fence,
-                    sequence_through: checkpoint.sequence_through,
-                    captured_unix_ms: 1,
-                    truncated: false,
-                },
-                checkpoint,
-            )
-            .unwrap();
+    }
 
-        successor
-            .ingest_output(b"\x1b[2J\x1b[HSUCCESSOR_REDRAW_A\r\nSUCCESSOR_REDRAW_B")
-            .unwrap();
-        let mut projection = successor.attach_view_projection().unwrap();
-        configure(&mut successor, &mut projection, 1, 3);
-        let tail = take_frame(&mut successor, &mut projection);
-        assert!(
-            (0..frame(&tail).rows.len())
-                .any(|row| row_text(frame(&tail), row).contains("SUCCESSOR_REDRAW"))
-        );
+    /// The text of every row the Host keeps, read through a three-row view
+    /// scrolled up from the tail until it stops at the oldest row.
+    #[cfg(feature = "ghostty-core")]
+    fn retained_row_texts(replay: &mut TerminalReplay) -> Vec<String> {
+        let mut projection = replay.attach_view_projection().unwrap();
+        configure(replay, &mut projection, 1, 3);
+        let mut record = take_frame(replay, &mut projection);
+        let mut texts = Vec::new();
+        for record_id in 2..200 {
+            texts.extend((0..frame(&record).rows.len()).map(|row| row_text(frame(&record), row)));
+            if !frame(&record).has_more_before {
+                return texts;
+            }
+            scroll(replay, &mut projection, record_id, 3);
+            record = take_frame(replay, &mut projection);
+        }
+        panic!("the view never reached the oldest row");
+    }
 
-        scroll(&mut successor, &mut projection, 2, 4);
-        let history = take_frame(&mut successor, &mut projection);
+    #[cfg(feature = "ghostty-core")]
+    #[test]
+    fn recovered_visible_rows_survive_successor_redraw_as_normal_history() {
+        for how in [Rehost::NativeCheckpoint, Rehost::Repaint] {
+            let mut source = replay();
+            // More rows than the screen, so a repaint carries history too.
+            source
+                .ingest_output(
+                    b"OLDER_0\r\nOLDER_1\r\n\x1b[31mOLDER_2\x1b[0m\r\nOLDER_3\r\n\
+                      SOURCE_CONTEXT_A\r\nSOURCE_CONTEXT_B\r\nLATEST_SOURCE_EXCHANGE",
+                )
+                .unwrap();
+            let mut successor = rehost(&mut source, how);
+
+            successor
+                .ingest_output(b"\x1b[2J\x1b[HSUCCESSOR_REDRAW_A\r\nSUCCESSOR_REDRAW_B")
+                .unwrap();
+            let texts = retained_row_texts(&mut successor);
+            for text in [
+                "OLDER_0",
+                "OLDER_2",
+                "LATEST_SOURCE_EXCHANGE",
+                "SUCCESSOR_REDRAW_B",
+            ] {
+                assert!(
+                    texts.iter().any(|row| row == text),
+                    "{how:?}: {text} must stay reachable through Host-owned history: {texts:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "ghostty-core")]
+    #[test]
+    fn a_native_checkpoint_keeps_the_inactive_normal_buffer_in_host_history() {
+        let mut source = replay();
+        source.ingest_output(b"NORMAL_HISTORY_MARKER\r\n").unwrap();
+        source
+            .ingest_output(b"\x1b[?1049h\x1b[HCODEX_ALT_MARKER")
+            .unwrap();
+        let mut successor = rehost(&mut source, Rehost::NativeCheckpoint);
+        assert!(successor.terminal.alternate_screen());
+        assert!(successor.screen_contents().contains("CODEX_ALT_MARKER"));
+
+        successor.ingest_output(b"\x1b[?1049l").unwrap();
+        let texts = retained_row_texts(&mut successor);
         assert!(
-            (0..frame(&history).rows.len())
-                .any(|row| row_text(frame(&history), row).contains("LATEST_SOURCE_EXCHANGE")),
-            "the exact pre-rehost visible exchange must remain reachable through Host-owned history"
+            texts.iter().any(|row| row == "NORMAL_HISTORY_MARKER"),
+            "the normal buffer behind the alternate screen must stay reachable through Host-owned history: {texts:?}"
         );
     }
 

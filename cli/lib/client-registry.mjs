@@ -61,12 +61,16 @@ export function matchingAgents(registry, query, { callerSessionId, beginnings = 
     const shown = paneAgentIds(parseClientPresentation(registry.clientPresentation), query);
     matches = registry.agents.filter((agent) => shown.has(agent.id));
   }
-  if (matches.length === 0) {
-    const beginning = beginnings ? idBeginning(query) : null;
-    return beginning ? registry.agents.filter((agent) =>
-      beginsWith(agent.id, beginning) || beginsWith(agent.sessionId, beginning)) : [];
-  }
+  if (matches.length === 0) return beginnings ? agentsByBeginning(registry, query) : [];
   return inCallerProject(registry, matches, callerSessionId);
+}
+
+/** The registered Agents whose Agent or Session ID begins with `query`
+ * (short-id.mjs), whatever their names are. */
+export function agentsByBeginning(registry, query) {
+  const beginning = Array.isArray(registry?.agents) ? idBeginning(query) : null;
+  return beginning ? registry.agents.filter((agent) =>
+    beginsWith(agent.id, beginning) || beginsWith(agent.sessionId, beginning)) : [];
 }
 
 /** The shortest name that selects exactly this registered Agent: its own, or

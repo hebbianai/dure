@@ -4,7 +4,7 @@ use dure_app::{
 use serde::Deserialize;
 
 use crate::ServiceState;
-use crate::agent_conversation_api::AgentConversationApiErrorV1;
+use crate::agent_conversation_api::{AgentConversationApiErrorV1, OwnLoginFailureV1};
 use crate::agent_runtime_projection::AgentRuntimeObservedV1;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
@@ -92,10 +92,16 @@ fn recovery_runtime_error(error: StructuredProviderRuntimeErrorV1) -> AgentConve
         // The runtime's codes for these two kinds are a closed set, which
         // `agent-login-failures.mjs` lists or maps for the clients' words.
         StructuredProviderRuntimeErrorKindV1::CredentialStale => {
-            AgentConversationApiErrorV1::LoginStale(error.code)
+            AgentConversationApiErrorV1::OwnLogin {
+                failure: OwnLoginFailureV1::Stale,
+                reason_code: error.code,
+            }
         }
         StructuredProviderRuntimeErrorKindV1::CredentialUnavailable => {
-            AgentConversationApiErrorV1::LoginUnavailable(error.code)
+            AgentConversationApiErrorV1::OwnLogin {
+                failure: OwnLoginFailureV1::Unavailable,
+                reason_code: error.code,
+            }
         }
         StructuredProviderRuntimeErrorKindV1::SourceBusy
         | StructuredProviderRuntimeErrorKindV1::RuntimeConflict => {

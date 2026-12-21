@@ -3,16 +3,17 @@ import { randomUUID } from "node:crypto";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { readThread, threadJson, threadText } from "./channel-read.mjs";
+import { recentText, readThread, threadJson, threadText } from "./channel-read.mjs";
 import { agentDisplayName, matchingAgents } from "./client-registry.mjs";
 import { nameOrShortId } from "./short-id.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { messagesWithReceipts, unansweredByAgent, unansweredText } from "./personal-receipts.mjs";
 
 // `dure channel`: the channels of the person's personal workspace, on the
 // backend that runs their agents (#2651). A command from an agent's own shell
 // or terminal speaks as that agent; any other speaks as the person.
 
-const TEAM_CAPABILITY = "team.v1";
+export const TEAM_CAPABILITY = "team.v1";
 /** The most channels one page lists: the backend's own page bound. */
 const PAGE = 50;
 /** The most pages a name is looked for in. */
@@ -22,9 +23,11 @@ const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const CHANNEL_HELP = `dure channel — talk with your agents in your personal workspace (Beta)
 
   dure channel list [--backend ID] [--json]
+  dure channel unanswered [--backend ID] [--json]
   dure channel post CHANNEL [--reply-to N] [--mention AGENT]...
                     [--request-id KEY] [--backend ID] [--json] [--] TEXT...
   dure channel read CHANNEL N [--backend ID] [--json]
+  dure channel read CHANNEL --last N [--backend ID] [--json]
 
 Your personal workspace is kept by the backend that runs your agents. Only you
 and the agents of that backend you add come in. Turn it on, make channels and
@@ -32,9 +35,11 @@ add agents in the app's Channels view.
 
 Run in an agent's own shell or terminal, a command speaks as that agent, which
 must have been added; anywhere else it speaks as you. list shows the channels
-the speaker reads. CHANNEL is a channel's name, with or without #, or its id.
-Put options before the message or before --. A separate own option after the
-message is refused even after --; quote it inside the message to send it as text.
+the speaker reads, including an agent's own direct conversation with the person.
+CHANNEL is a channel's name, with or without #, or its id. Use the listed id
+for the direct conversation.
+Options may follow the message before --. After --, a separate own option
+following message text is refused; put options before -- or quote them inside the message.
 Other dashes after -- stay text. --reply-to N
 posts in the thread of message N. --mention AGENT names an agent, found as every
 dure command finds it (its name, project/name or ID); it gets the message, also
@@ -44,6 +49,11 @@ the same speaker; a post that may not have gone through says its request id.
 read shows message N with its thread: the thread's first message, its newest
 replies and N, each cut short. It marks the channel read up to N for the
 speaker.
+--last N reads the latest N messages (1 to 50), with their receipts, through
+the same message page the app reads. It marks the displayed page read.
+
+unanswered lists your unanswered direct messages by agent, with Sent or Read
+from the same receipts the app shows. It says when its bounded read is partial.
 
 Exit status: 0 done, 2 refused or failed.`;
 
@@ -53,8 +63,9 @@ function usage(message) {
 
 const VALUE_FLAGS = {
   list: new Set(["--backend"]),
+  unanswered: new Set(["--backend"]),
   post: new Set(["--backend", "--reply-to", "--request-id", "--mention"]),
-  read: new Set(["--backend"]),
+  read: new Set(["--backend", "--last"]),
 };
 /** The options that may be given more than once, each value kept. */
 const REPEATED = new Set(["--mention"]);
@@ -107,13 +118,19 @@ export function parseChannelCommand(args) {
     positional.push(argument);
   }
   const parsed = { action, backend: options.backend, json: options.json === true };
-  if (action === "list") {
-    if (positional.length > 0) throw usage("dure channel list takes no channel.");
+  if (action === "list" || action === "unanswered") {
+    if (positional.length > 0) throw usage(`dure channel ${action} takes no channel.`);
     return parsed;
   }
   if (action === "read") {
     const [channel, seq, ...more] = positional;
     if (!channel) throw usage("Name the channel to read in.");
+    if (options.last !== undefined) {
+      if (seq !== undefined || !messageNumber(options.last) || Number(options.last) > PAGE) {
+        throw usage("--last takes 1 to 50 messages, without a message number.");
+      }
+      return { ...parsed, channel, last: Number(options.last) };
+    }
     if (seq === undefined || more.length > 0 || !messageNumber(seq)) {
       throw usage("dure channel read needs the number of one message after the channel.");
     }
@@ -193,14 +210,20 @@ export async function runChannelCommand(
       const answer = (await requestBackend(backend.profile, request, backend.transportOptions)).result;
       return Array.isArray(answer?.agents) ? answer.agents : [];
     };
+    if (command.action === "unanswered") {
+      const found = await unansweredByAgent(async query => decided(await ask(query)));
+      if (found.refused) return refused(found.refused, command, { output, errorOutput });
+      output(command.json ? JSON.stringify(found) : unansweredText(found));
+      return 0;
+    }
     if (command.action === "list") {
-      const listed = await channels(ask);
+      const listed = await channels(ask, !!speaker);
       if (listed.refused) return refused(listed.refused, command, { output, errorOutput });
       if (command.json) output(JSON.stringify({ channels: listed.items.map(channelJson) }));
       else output(listText(listed.items));
       return 0;
     }
-    const found = await findChannel(ask, command.channel);
+    const found = await findChannel(ask, command.channel, !!speaker);
     if (found.refused) return refused(found.refused, command, { output, errorOutput });
     if (!found.conversation) {
       return refused(
@@ -211,6 +234,20 @@ export async function runChannelCommand(
     }
     if (command.action === "read") {
       const asked = async (query) => decided(await ask(query));
+      if (command.last !== undefined) {
+        const result = await asked({ read: "messages", conversation: found.conversation.id, range: "latest", limit: command.last });
+        if (result.refused) return refused(result.refused, command, { output, errorOutput });
+        const page = { ...result.done, messages: messagesWithReceipts(result.done) };
+        const names = await authorNames(page.messages, { agentsIn, loadRegistry, speaker });
+        if (command.json) output(JSON.stringify({ channel: channelJson({ conversation: found.conversation }), ...page }));
+        else output(recentText(found.conversation, page, names.nameOf));
+        const last = page.messages.at(-1)?.seq;
+        if (last !== undefined) {
+          const marked = decided(await run({ do: "mark_read", conversation: found.conversation.id, seq: last }));
+          if (marked.refused) return refused(marked.refused, command, { output, errorOutput });
+        }
+        return 0;
+      }
       const thread = await readThread(asked, found.conversation.id, command.seq);
       if (thread.refused) return refused(thread.refused, command, { output, errorOutput });
       const channelName = found.conversation.name ?? found.conversation.id;
@@ -336,7 +373,7 @@ function missedText(notDelivered) {
 }
 
 /** Every channel the speaker reads, page by page, or why not. */
-async function channels(ask) {
+async function channels(ask, ownDirect = false) {
   const items = [];
   let after;
   for (let page = 0; page < MOST_PAGES; page += 1) {
@@ -345,7 +382,8 @@ async function channels(ask) {
     );
     if (answer.refused) return answer;
     const listed = answer.done;
-    items.push(...listed.items.filter((item) => item.conversation?.kind === "channel"));
+    items.push(...listed.items.filter((item) => item.conversation?.kind === "channel"
+      || (ownDirect && item.conversation?.kind === "dm")));
     if (!listed.next) break;
     after = listed.next;
   }
@@ -353,8 +391,8 @@ async function channels(ask) {
 }
 
 /** The channel `named` names: by its id, or else by its name. */
-async function findChannel(ask, named) {
-  const listed = await channels(ask);
+async function findChannel(ask, named, ownDirect) {
+  const listed = await channels(ask, ownDirect);
   if (listed.refused) return listed;
   const conversations = listed.items.map((item) => item.conversation);
   const byId = conversations.find((conversation) => conversation.id === named);
@@ -364,7 +402,7 @@ async function findChannel(ask, named) {
 }
 
 /** What the backend's answer came to: what was done, or a refusal. */
-function decided(result) {
+export function decided(result) {
   if (result?.refused) {
     return { refused: { code: result.refused.refused, why: result.refused.why } };
   }
@@ -375,6 +413,7 @@ function decided(result) {
 function channelJson({ conversation, unread }) {
   return {
     id: conversation.id,
+    ...(conversation.kind === "dm" ? { kind: "dm" } : {}),
     name: conversation.name ?? null,
     visibility: conversation.visibility,
     lastSeq: conversation.lastSeq,
@@ -386,7 +425,7 @@ function listText(items) {
   if (items.length === 0) return "No channels yet. Make one in the app's Channels view.";
   return items
     .map(({ conversation, unread }) => {
-      const name = `#${conversation.name ?? conversation.id}`;
+      const name = conversation.kind === "dm" ? `The person  ${conversation.id}` : `#${conversation.name ?? conversation.id}`;
       return unread > 0 ? `${name}  ${unread} unread` : name;
     })
     .join("\n");

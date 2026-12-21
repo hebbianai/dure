@@ -7,6 +7,7 @@ import {
 	ghAuthState,
 	ghExec,
 	ghIssueDetails,
+	ghIssueSummaries,
 	ghMutateIssue,
 	ghRepository,
 	ghWorkItem,
@@ -545,5 +546,58 @@ describe("GitHub issue detail commands", () => {
 			ok: false,
 			error: { kind: "malformed-response" },
 		});
+	});
+});
+
+describe("ghIssueSummaries", () => {
+	it("fetches a repository's claimed issue numbers in one GraphQL call and tolerates partial NOT_FOUND", async () => {
+		invokeMock.mockResolvedValueOnce(
+			raw({
+				code: 1,
+				stdout: JSON.stringify({
+					data: {
+						repository: {
+							i412: {
+								number: 412,
+								title: "Say what went wrong when sign-in fails",
+								state: "OPEN",
+								url: "https://github.com/hebbianai/dure/issues/412",
+							},
+							i999: null,
+						},
+					},
+					errors: [{ type: "NOT_FOUND" }],
+				}),
+			}),
+		);
+		const result = await ghIssueSummaries("/work/dure", [999, 412, 412]);
+		expect(invokeMock).toHaveBeenCalledTimes(1);
+		expect(lastArgs()).toEqual([
+			"api",
+			"graphql",
+			"-F",
+			"owner=:owner",
+			"-F",
+			"repo=:repo",
+			"-f",
+			"query=query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){i412:issue(number:412){number title state url} i999:issue(number:999){number title state url}}}",
+		]);
+		expect(result?.get(412)).toEqual({
+			number: 412,
+			title: "Say what went wrong when sign-in fails",
+			closed: false,
+			url: "https://github.com/hebbianai/dure/issues/412",
+		});
+		expect(result?.has(999)).toBe(false);
+	});
+
+	it("returns null when gh is missing or the repository cannot be resolved", async () => {
+		invokeMock.mockResolvedValueOnce(raw({ missing: true }));
+		expect(await ghIssueSummaries("/work/dure", [412])).toBeNull();
+
+		invokeMock.mockResolvedValueOnce(
+			raw({ code: 1, stdout: JSON.stringify({ data: { repository: null } }) }),
+		);
+		expect(await ghIssueSummaries("/work/dure", [412])).toBeNull();
 	});
 });

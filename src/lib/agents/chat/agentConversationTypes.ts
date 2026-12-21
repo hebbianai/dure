@@ -1,5 +1,8 @@
 import type { RecoveryObservation } from "@/lib/agents/accountRecoveryContract";
-import type { AgentTimelineFailureV1 } from "./turnFailureReason";
+import type {
+	AgentTimelineFailureV1,
+	TurnFailureReason,
+} from "./turnFailureReason";
 
 export interface AgentProviderRuntimeFenceV1 {
 	runtimeGeneration: string;
@@ -136,11 +139,30 @@ export interface AgentRemoteMessageNoticeV1 {
 	revision: string;
 }
 
+/** Dure's notice that the conversation moved to another account, which
+ * continues the turn a stop ended (#2790, `agent_conversation.read.v10`):
+ * why, when the app knows the reason. It names no account. */
+export interface AgentAccountMoveNoticeV1 {
+	kind: "account_move";
+	stoppedBy?: TurnFailureReason;
+	revision: string;
+}
+
+/** A notice of a kind this app doesn't know, which a later backend wrote:
+ * what it says, in the backend's one English sentence. */
+export interface AgentOtherNoticeV1 {
+	kind: "other";
+	summary: string;
+	revision: string;
+}
+
 /** Dure's own notice in a conversation: the agent reads it as input, and a
  * person sees it as Dure's, never as their own message. */
 export type AgentNoticeV1 =
 	| AgentChildResultsNoticeV1
-	| AgentRemoteMessageNoticeV1;
+	| AgentRemoteMessageNoticeV1
+	| AgentAccountMoveNoticeV1
+	| AgentOtherNoticeV1;
 
 export type AgentTimelineItemBodyV1 =
 	| {

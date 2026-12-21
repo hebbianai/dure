@@ -1,15 +1,19 @@
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { LayoutGrid, PanelRight } from "lucide-react";
+import { LayoutGrid, PanelRight, X } from "lucide-react";
 import {
 	type ReactNode,
+	type RefObject,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
 	useMemo,
+	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { flushSync } from "react-dom";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
+import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
@@ -24,13 +28,17 @@ import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
+import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
+import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
+import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
 	useAgentProjectName,
 	useBackendAgents,
@@ -45,13 +53,13 @@ import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSou
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
-import { followDeliveryWait, hasDeliveryWait } from "@/lib/team/deliveryWait";
+import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
-import { cn } from "@/lib/utils";
 import { grantedBetweenTwo, withAnswers, withAppAgents, withParties } from "@/lib/work/directConversationView";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
@@ -72,7 +80,7 @@ export function WorkDirectConversation({
 	if (!row) return <PaneEmptyState title={t(reading ? "work.conversation.reading" : "work.list.empty")} />;
 	const agent = row.agent;
 	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} profile={agent.profile} name={name} dayStart={dayStart} />;
-	return <ConversationArea row={row} name={name} dayStart={dayStart} />;
+	return <ConversationArea row={row} name={name} />;
 }
 
 /** An agent that has not written to the person: its own box where its
@@ -101,36 +109,44 @@ function NotWrittenYet({
 		);
 	}
 	return (
-		<ConversationArea row={row} name={name} dayStart={dayStart}>
+		<ConversationArea row={row} name={name}>
 			<WorkWriteFirst profile={profile} agentId={agent.id} name={name} />
 		</ConversationArea>
 	);
 }
 
 /** The conversation's place: its head, the conversation under it (or
- * `children` before there is one), and the agent's work beside it when
+ * `children` before there is one), and the agent's right side beside it when
  * asked. */
 function ConversationArea({
 	row,
 	name,
-	dayStart,
 	children,
 }: {
 	row: WorkRow;
 	name: string;
-	dayStart: number;
 	children?: ReactNode;
 }) {
-	const [workShown, setWorkShown] = useState(false);
+	const side = useWorkSideStore((state) => state.byRow.get(row.key));
+	const openSideTab = useWorkSideStore((state) => state.openTab);
+	const closeSide = useWorkSideStore((state) => state.close);
+	const headRef = useRef<HTMLElement>(null);
+	const closeSideAndFocusTrigger = useCallback(() => {
+		flushSync(() => closeSide(row.key));
+		headRef.current?.querySelector<HTMLButtonElement>('[data-slot="work-show-work"]')?.focus();
+	}, [closeSide, row.key]);
 	const agent = row.agent?.app;
+	const showWork = agent ? () => openSideTab(row.key, "work") : undefined;
 	return (
-		<WorkConversationArea openWork={agent ? () => setWorkShown(true) : undefined}>
+		<WorkConversationArea openWork={showWork}>
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
 				<WorkConversationHead
 					row={row}
 					name={name}
-					workShown={workShown}
-					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
+					headRef={headRef}
+					onOpenAbout={agent ? () => openSideTab(row.key, "about") : undefined}
+					onOpenTeam={agent ? () => openSideTab(row.key, "team") : undefined}
+					onShowWork={side?.open ? undefined : showWork}
 				/>
 				{row.direct ? (
 					// What the agent wrote opens the files it names, as its Chat does.
@@ -139,18 +155,22 @@ function ConversationArea({
 							profile={row.direct.source.profile}
 							conversation={row.direct.conversation}
 							name={name}
-							// Its work beside shows what it asks: the conversation keeps the line.
-							asking={workShown ? undefined : agent}
+							// The right side is read-only, so approvals and questions stay answerable here.
+							asking={agent}
 						/>
 					</ChatFileLinks>
 				) : (
 					children
 				)}
 			</section>
-			{agent && workShown && (
-				<div className="flex min-h-0 w-[min(28rem,45%)] shrink-0 border-l border-glass-hairline">
-					<AgentWork agentId={agent.id} dayStart={dayStart} />
-				</div>
+			{agent && side?.open && (
+				<WorkSide
+					key={row.key}
+					agent={agent}
+					tab={side.tab}
+					onSelectTab={(tab) => openSideTab(row.key, tab)}
+					onClose={closeSideAndFocusTrigger}
+				/>
 			)}
 		</WorkConversationArea>
 	);
@@ -163,45 +183,77 @@ function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number })
 	);
 }
 
-/** One line: who, in which project, and the way to its work. */
+/** One line: who, in which project, how many of its team work, and the way
+ * to its work. With others open beside it, the way to its work is its icon
+ * alone, and it closes. */
 function WorkConversationHead({
 	row,
 	name,
-	workShown,
-	onToggleWork,
+	headRef,
+	onOpenAbout,
+	onOpenTeam,
+	onShowWork,
 }: {
 	row: WorkRow;
 	name: string;
-	workShown: boolean;
-	onToggleWork?: () => void;
+	headRef: RefObject<HTMLElement | null>;
+	onOpenAbout?: () => void;
+	onOpenTeam?: () => void;
+	onShowWork?: () => void;
 }) {
 	const agent = row.agent?.app;
 	const project = useAgentProjectName(agent);
+	const close = useWorkColumnClose();
+	const working = useAgentManagedSummary(agent?.id ?? "")?.working ?? 0;
 	return (
-		<header className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4">
-			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">{name}</h1>
-			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
-			{agent && (
-				<ToolbarControl
-					label={t("work.conversation.openPane")}
-					icon={<LayoutGrid aria-hidden="true" className="size-3.5" />}
-					reveal={0}
-					className="ml-auto text-meta"
-					onClick={() => revealAgent(agent.id)}
-				>
-					{t("work.conversation.openPane")}
-				</ToolbarControl>
+		<header
+			ref={headRef}
+			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline px-2"
+		>
+			<WorkConversationTitle row={row} name={name} onOpenAbout={onOpenAbout} />
+			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
+			{(working > 0 || agent || onShowWork) && (
+				<div className="ml-auto flex shrink-0 items-center gap-2">
+					{working > 0 && onOpenTeam && (
+						<button
+							type="button"
+							onClick={onOpenTeam}
+							className="cursor-pointer rounded-sm px-1.5 py-0.5 text-meta font-medium text-status-run tabular-nums transition-opacity outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50"
+						>
+							{t("agents.row.managedWorking", { n: working })}
+						</button>
+					)}
+					{agent && (
+						<ToolbarControl
+							label={t("work.conversation.openPane")}
+							icon={<LayoutGrid aria-hidden="true" className="size-3.5" />}
+							reveal={0}
+							className="text-meta"
+							onClick={() => revealAgent(agent.id)}
+						>
+							{t("work.conversation.openPane")}
+						</ToolbarControl>
+					)}
+					{onShowWork && (
+						<ToolbarControl
+							data-slot="work-show-work"
+							label={t("work.conversation.showWork")}
+							icon={<PanelRight aria-hidden="true" className="size-3.5" />}
+							status={t("work.conversation.showWork")}
+							className="text-meta"
+							onClick={onShowWork}
+						/>
+					)}
+				</div>
 			)}
-			{onToggleWork && (
-				<ToolbarControl
-					label={t("work.conversation.showWork")}
-					icon={<PanelRight aria-hidden="true" className="size-3.5" />}
-					aria-pressed={workShown}
-					className={cn("text-meta", workShown && "bg-glass-tint-selected text-foreground")}
-					onClick={onToggleWork}
+			{close && (
+				<IconButton
+					title={t("common.close")}
+					className={agent || onShowWork ? "-ml-1.5 shrink-0" : "ml-auto shrink-0"}
+					onClick={close}
 				>
-					{t("work.conversation.showWork")}
-				</ToolbarControl>
+					<X />
+				</IconButton>
 			)}
 		</header>
 	);
@@ -338,7 +390,7 @@ function DirectTimeline({
 	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
-	const waiting = hasDeliveryWait(messages ?? []);
+	const waiting = hasDeliveryWait(messages ?? []) || hasUnansweredReceipt(messages ?? []);
 	useEffect(() => {
 		if (!waiting || !actions.refreshMessages) return;
 		return followDeliveryWait(() => actions.refreshMessages!(key), () => document.visibilityState !== "hidden");

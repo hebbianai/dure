@@ -24,6 +24,9 @@ use crate::team::{Opened, Planned, Reading};
 
 const AGENT: &str = "coordinator-1";
 
+#[path = "team_personal_reply_tests.rs"]
+mod replies;
+
 /// The agents' turns as a test sets them: the coordinator's, and every
 /// other agent's.
 struct Turns {
@@ -1082,7 +1085,7 @@ async fn a_reply_tells_its_agent_which_message_it_answers() {
     let line = "In reply to your \"The release can go out **tomorrow at 9:00 AM** or wait until \
                 Monday.\":\n> Yes.\n";
     assert!(read.contains(line), "{read}");
-    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(read.contains(" It approves nothing."), "{read}");
     assert!(!read.contains("answers no question"), "{read}");
 
     // One that names no message says nothing of one.
@@ -1121,7 +1124,7 @@ async fn a_reply_tells_its_agent_which_message_it_answers() {
     assert!(!read.contains("In reply to"), "{read}");
     assert!(read.contains("> Go on.\n"), "{read}");
     // It still answers one: nothing says that it answers none.
-    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(read.contains(" It approves nothing."), "{read}");
     assert!(!read.contains("answers no question"), "{read}");
 
     // Words that name nothing settle the agent's one open question, and
@@ -1133,7 +1136,7 @@ async fn a_reply_tells_its_agent_which_message_it_answers() {
     let read = direct.person_says("Tomorrow.", None).await;
     let line = "In reply to your \"When does the release go out?\":\n> Tomorrow.\n";
     assert!(read.contains(line), "{read}");
-    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(read.contains(" It approves nothing."), "{read}");
     assert!(!read.contains("answers no question"), "{read}");
 }
 
@@ -1194,7 +1197,7 @@ async fn a_reply_never_repeats_a_secret_to_its_agent() {
     assert!(!read.contains("hunter2"), "{read}");
     assert!(!read.contains("In reply to"), "{read}");
     assert!(read.contains("> Not that one after all.\n"), "{read}");
-    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(read.contains(" It approves nothing."), "{read}");
     assert!(!read.contains("answers no question"), "{read}");
 }
 

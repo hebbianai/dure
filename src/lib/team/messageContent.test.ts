@@ -123,6 +123,12 @@ describe("messagePreview", () => {
 		expect(messagePreview("\u202e\u200f\nnext")).toBe("next");
 	});
 
+	it("reads a link to a file as its words", () => {
+		expect(messagePreview("Changed [the parser](src/lib/parser.ts#L12) and [x](/settings).")).toBe(
+			"Changed the parser and [x](/settings).",
+		);
+	});
+
 	it("is empty when no line has words", () => {
 		expect(messagePreview("")).toBe("");
 		expect(messagePreview("\u202e \n\t")).toBe("");

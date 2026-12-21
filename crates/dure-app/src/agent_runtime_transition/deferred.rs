@@ -123,17 +123,25 @@ pub(super) fn validate(record: &AgentRuntimeTransitionRecordV1) -> Result<(), Do
                 },
             ) if source == target
         ));
+    // Account recovery can prepare an ended Chat's next account using the
+    // same waiting journal. It grants neither a wake nor a failed-turn replay.
+    let next_account = matches!(
+        intent.source_authority,
+        AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
+    ) && intent.target_provider_id.is_none()
+        && intent.continues_turn_stopped_by.is_none()
+        && activation != &AgentRuntimeDeferredTargetV1::WakeAfterStop;
     // A target with no conversation starts fresh: a restart of an Agent
     // never given a message. Admission alone decides which sources may.
     if !intent.source_stop_policy.requires_idle()
         || intent.source.interaction_profile != intent.target_interaction_profile
-        || !execution_preserved
+        || (!execution_preserved && !next_account)
         || intent.launch_selection_changed()
         || record.predecessor_operation_id.is_some()
     {
         return Err(invalid(
             "deferredTarget",
-            "must preserve the exact source profile",
+            "must preserve the source runtime and launch settings",
         ));
     }
     // Only a restart someone asked for may end a provider that holds

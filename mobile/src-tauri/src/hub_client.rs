@@ -562,28 +562,6 @@ pub fn send_file_diff(
         .map_err(|error| HubClientError::Protocol(error.to_string()))
 }
 
-/// "새 에이전트" 폼이 열렸다. 무엇을 고를 수 있는지 묻는다.
-///
-/// [`send_git_status`] 와 같은 모양이고 같은 이유다 — 한 번의 TLS 왕복, 한 번의
-/// 악수, 그리고 노트북이 돌려주는 문서 하나.
-///
-/// # Errors
-/// 지문이 쓸 수 없거나, 붙지 못하거나, 노트북이 모르는 판을 돌려주면.
-pub fn send_launch_offer(
-    endpoint: &str,
-    relay: Option<(&str, &str)>,
-    pinned_fingerprint: &str,
-    token: &str,
-) -> Result<dure_hub_protocol::launch_offer::HubLaunchOffer, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
-    let _ack = handshake_for(&mut tls, token, HubRequest::LaunchOffer)?;
-    dure_hub_protocol::launch_offer::read(&mut tls)
-        .map_err(|error| HubClientError::Protocol(error.to_string()))
-}
-
 /// Read or create a local folder on the hub computer.
 pub fn send_folder_browser(
     endpoint: &str,
@@ -598,30 +576,6 @@ pub fn send_folder_browser(
     let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
     let _ack = handshake_for(&mut tls, token, request)?;
     dure_hub_protocol::folder_browser::read(&mut tls)
-        .map_err(|error| HubClientError::Protocol(error.to_string()))
-}
-
-/// 에이전트를 하나 띄워 달라고 한다.
-///
-/// 읽기들과 같은 길을 쓰지만 이것은 **쓰기**다. 요청이 들고 가는 `action_id` 가
-/// 그 차이를 감당한다 — 답이 오는 길이 끊겨 폰이 다시 물어도, 노트북은 같은
-/// 누름인 줄 알아보고 에이전트를 하나만 띄운다.
-///
-/// # Errors
-/// 지문이 쓸 수 없거나, 붙지 못하거나, 노트북이 모르는 판을 돌려주면.
-pub fn send_start_agent(
-    endpoint: &str,
-    relay: Option<(&str, &str)>,
-    pinned_fingerprint: &str,
-    token: &str,
-    request: HubRequest,
-) -> Result<dure_hub_protocol::start_agent::HubStartAgentResult, HubClientError> {
-    if !fingerprint::is_fingerprint(pinned_fingerprint) {
-        return Err(HubClientError::UnusablePin);
-    }
-    let mut tls = dial_tls(endpoint, relay, pinned_fingerprint)?;
-    let _ack = handshake_for(&mut tls, token, request)?;
-    dure_hub_protocol::start_agent::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
 }
 
@@ -1141,6 +1095,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
         let mut stream = Duplex::new(catalog::encode(&sent).expect("encodes"));
 
@@ -1166,6 +1121,7 @@ mod tests {
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
                 personal: None,
+                agent_spawn: None,
             };
             let mut stream = Duplex::new(catalog::encode(&catalog).expect("encodes"));
             read_catalog(&mut stream)

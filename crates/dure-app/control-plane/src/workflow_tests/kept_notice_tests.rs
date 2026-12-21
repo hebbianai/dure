@@ -581,3 +581,141 @@ async fn an_agents_notice_carries_the_files_it_uploaded() {
     let messages = timeline(&state, &conversation).await;
     assert_eq!(messages.len(), 3, "nothing more is kept");
 }
+
+/// An agent's notice asks its person with choices (#2843): its message is
+/// the question, open, in the agent's words. A question the host refuses is
+/// kept nowhere and shown nowhere, and the receipt says why. Only an agent's
+/// notice, which is kept, asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let choice = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Start fresh" }, { "id": "2", "label": "Keep going" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+    });
+    let mut asking = from(LEAD, "Which way?");
+    asking["ask"] = choice.clone();
+    let answer = notify(&state, asking).await;
+    let kept = &answer["result"]["kept"];
+    assert_ne!(*kept, Value::Null, "{answer}");
+    let messages = timeline(&state, &kept["conversation"]).await;
+    let asked = messages
+        .iter()
+        .find(|message| message["seq"] == kept["seq"]);
+    let asked = asked.expect("the question is kept");
+    assert_eq!(asked["body"], "Which way?");
+    assert_eq!(asked["ask"]["state"], "open", "{asked}");
+    assert_eq!(asked["ask"]["response"], choice["response"]);
+    // A receipt names a refusal only when the host refused the message.
+    assert_eq!(answer["result"].get("refusal"), None, "{answer}");
+    let plain = notify(&state, from(LEAD, "Plain words")).await;
+    assert_ne!(plain["result"]["kept"], Value::Null, "{plain}");
+    assert_eq!(plain["result"].get("refusal"), None, "{plain}");
+    let messages = timeline(&state, &kept["conversation"]).await;
+
+    // The host's own rules for a question decide: a single choice, and a
+    // secret, which no client draws a card for yet.
+    let single = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Only this" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+    });
+    let secret = json!({
+        "response": {
+            "kind": "secret",
+            "label": "Deploy key",
+            "name": "DEPLOY_KEY",
+            "command": "./deploy.sh --key \"$DEPLOY_KEY\"",
+            "folder": "/work/site",
+        },
+    });
+    for (ask, why) in [
+        (single, "not_2_to_6_options"),
+        (secret, "no_secret_card_yet"),
+    ] {
+        let mut asking = from(LEAD, "Which way?");
+        asking["ask"] = ask;
+        let refused = notify(&state, asking).await;
+        let result = &refused["result"];
+        assert_eq!(result["kept"], Value::Null, "{refused}");
+        assert_eq!(result["notKept"], "refused");
+        let refusal = json!({ "refused": "invalid_ask", "why": why });
+        assert_eq!(result["refusal"], refusal);
+        assert_eq!(result["desktop"]["reason"], "not_kept");
+        assert_eq!(result["phone"]["reason"], "not_kept");
+        let after = timeline(&state, &kept["conversation"]).await;
+        assert_eq!(after.len(), messages.len(), "nothing more is kept");
+    }
+
+    let mut command = json!({ "schemaVersion": 1, "text": "Which way?" });
+    command["ask"] = choice;
+    let not_an_agent = notify(&state, command).await;
+    assert_eq!(
+        not_an_agent["error"]["details"]["reason"], "ask",
+        "{not_an_agent}"
+    );
+}
+
+/// An agent's notice exposes per-step backend timings, keeps steady-state
+/// follow-up notices in the same conversation, and caps the desktop-receipt
+/// wait when the backend response budget is already spent so a kept message
+/// never times out the CLI (#3042).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_notice_reports_step_timings_and_caps_desktop_wait_on_spent_budget() {
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+
+    let first = notify(&state, from(LEAD, "First update")).await;
+    let first_result = &first["result"];
+    assert_ne!(first_result["kept"], Value::Null, "{first}");
+    for step in ["resolve", "keep", "admit", "alert", "total"] {
+        assert!(
+            first_result["timingsMs"][step].as_u64().is_some(),
+            "missing timingsMs.{step}: {first}"
+        );
+    }
+
+    // Second notice hits the single-transaction fast path and updates the
+    // kept conversation without creating a second DM.
+    let second = notify(&state, from(LEAD, "Second update")).await;
+    let second_result = &second["result"];
+    assert_eq!(
+        second_result["kept"]["conversation"], first_result["kept"]["conversation"],
+        "{second}"
+    );
+    assert_eq!(second_result["kept"]["seq"], json!(2), "{second}");
+    assert!(second_result["timingsMs"]["keep"].as_u64().is_some());
+
+    // With a silent subscribed desktop app and zero remaining response
+    // budget, the kept notice still delivers the feed event and answers
+    // promptly instead of blocking for the full 3 s RECEIPT_WAIT.
+    let (_subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+    state
+        .phone_hub
+        .notices
+        .cap_response_budget(std::time::Duration::ZERO);
+    let started = std::time::Instant::now();
+    let third = notify(&state, from(LEAD, "Third update")).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "kept notice waited too long ({elapsed:?}): {third}"
+    );
+    let third_result = &third["result"];
+    assert_eq!(third_result["status"], "kept", "{third}");
+    assert_eq!(third_result["desktop"]["status"], "unconfirmed", "{third}");
+    assert_eq!(third_result["kept"]["seq"], json!(3), "{third}");
+    let pushed = events
+        .recv()
+        .await
+        .expect("desktop feed must still receive the event");
+    assert_eq!(pushed.text, "Third update");
+}

@@ -23,6 +23,9 @@ import {
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
 import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { agentMayRunOn } from "./client-registry.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
+import { shortForm } from "./short-id.mjs";
 
 export const RUNTIME_HELP = `Usage:
   dure runtime idle [--backend ID] [--json]
@@ -38,6 +41,7 @@ export const RUNTIME_HELP = `Usage:
     [--conversation-id ID] [--backend ID] [--json] [--idempotency-key KEY] [--deadline-ms MS]
 
 Uses the backend directly; no open Dure window is required.
+get also takes the first 6 or more characters of an Agent ID; the others take whole IDs.
 Idle shows retained observations for a bounded page, not a complete session census.
 Journal outcomes cover hibernations among the latest 64 runtime transition admissions.
 Confirmed source stops do not measure reclaimed memory or every auxiliary process.
@@ -184,13 +188,17 @@ export async function collectAgentRuntimeCommand({
   shareConversations = false,
   // Whether the caller asked `refuseSharingByAgent` already.
   agreementChecked = false, environment, loadRegistry,
+  // The app's Agent list with how much of it was read (loadSessionClientProjection).
+  loadAgentList,
   credentialGeneration,
   onlyIfEnded = false,
   wakeAfterStop = false,
   requestBackend = performBackendProfileRequest,
   observeNativeTarget,
 }) {
-  const [action, agentId, target] = args;
+  const [action, , target] = args;
+  // get may take the beginning of an Agent ID, made whole below.
+  let agentId = args[1];
   const idle = action === "idle";
   const idleConfigure = idle && args.length > 1;
   const idleBody = idleConfigure
@@ -249,6 +257,13 @@ export async function collectAgentRuntimeCommand({
     return failure(backendRequestFailure(backend?.error, backend?.profile));
   }
   if (isDureBackendProfileIdV1(backend.profile.id)) base.backendProfileId = backend.profile.id;
+  if (action === "get" && shortForm(agentId)) {
+    const whole = await wholeRuntimeAgentId({ selector: agentId, registry: loadAgentList?.(), backend, requestBackend,
+      retry: (id) => ["runtime", "get", id, ...(base.backendProfileId ? ["--backend", base.backendProfileId] : [])] });
+    if (whole.error) return failure(whole.error);
+    agentId = whole.agentId;
+    base.agentId = agentId;
+  }
   const operation =
     idle ? `agent_runtime.idle.${idleConfigure ? "configure" : "inspect"}` : action === "get" ? "agent_runtime.projection.inspect" :
       action === "switch" ? "agent_runtime.transition" : `agent_runtime.${action}`;
@@ -370,14 +385,52 @@ export function wakeAgentRuntime({
   });
 }
 
+/** The whole ID of the one Agent on `backend` whose ID begins with
+ * `selector`, as text shows it (#2924), among its Run records and the Agents
+ * of the app's list it may run (wholeAgentId); a refusal names each that
+ * fits, retried by its ID, since get takes no name. None that fits, a list
+ * read in part, which may hold the one meant, or records that can't be read
+ * select none. */
+async function wholeRuntimeAgentId({ selector, registry, backend, requestBackend, retry }) {
+  if (["partial", "invalid"].includes(registry?.state)) {
+    return { error: { code: "agent_list_incomplete", message: `The app's Agent list couldn't be read in full, so ` +
+      `${selector} may begin another Agent's ID. Use its exact Agent ID, as dure ls --json lists it.` } };
+  }
+  const here = registry?.state === "available"
+    ? { ...registry, agents: registry.agents.filter((agent) => agentMayRunOn(agent, backend)) } : undefined;
+  let whole;
+  try {
+    // Loaded here: Run selection reads runtimes through this command.
+    const { wholeAgentId } = await import("./run-agent-selection.mjs");
+    whole = await wholeAgentId({ selector, registry: here, backend, requestBackend, retry });
+  } catch (error) {
+    return { error: backendRequestFailure(error, backend.profile) };
+  }
+  if (whole.unread) return { error: whole.unread };
+  if (whole.error) {
+    return { error: { ...whole.error, candidates: whole.error.candidates?.map((candidate) =>
+      ({ ...candidate, selector: undefined })) } };
+  }
+  if (whole.fitsNone) {
+    return { error: { code: "run_not_found",
+      message: `No Agent on backend ${backend.profile.id} has an ID that begins with ${selector}.` } };
+  }
+  // A selector the records hold whole, or by name, goes on as it was typed.
+  return { agentId: whole.agentId ?? selector };
+}
+
 export function formatAgentRuntimeCommand(report) {
   const backendOption = report.backendProfileId ? ` --backend ${report.backendProfileId}` : "";
   if (!report.ok) {
     return [`${refusalLabel(report.error)}: ${report.error.message ?? "Runtime request failed"}`,
+      ...formatRunCandidates(report.error.candidates, { short: true, besides: [report.agentId] }),
       ...(report.error.targetFailure ? [`Target failed: ${report.error.targetFailure}`] : []),
       ...(report.targetExited ? scheduledUntold(report.result.receipt) : []),
       `Request: ${report.requestId}`,
-      `Inspect: dure runtime ${report.action === "idle" ? "idle" : `get ${report.agentId}`}${backendOption}`].join("\n");
+      // Inspect only by a whole ID: a beginning get refused would be refused
+      // again, and candidates name the commands that read each.
+      ...(report.error.candidates || (report.action !== "idle" && shortForm(report.agentId)) ? [] :
+        [`Inspect: dure runtime ${report.action === "idle" ? "idle" : `get ${report.agentId}`}${backendOption}`])].join("\n");
   }
   if (report.action === "idle") {
     const status = report.result;

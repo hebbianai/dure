@@ -19,6 +19,8 @@ mod claude_local_command;
 mod claude_pasted_content;
 mod claude_project;
 mod conversation_summary;
+pub mod final_turn;
+pub use final_turn::provider_final_response;
 #[cfg(feature = "follow")]
 pub mod follow;
 #[cfg(feature = "hub")]
@@ -553,40 +555,6 @@ pub fn find_codex_conversation(
     best
 }
 
-/// Preserve explicit final markers; a tool preamble is not a final response.
-pub fn provider_final_response(provider: &str, value: &Value) -> Option<String> {
-    match provider {
-        "claude"
-            if value
-                .pointer("/message/stop_reason")
-                .and_then(Value::as_str)
-                == Some("end_turn") =>
-        {
-            claude_turn(value)
-                .filter(|(role, _)| *role == ConversationTurnRole::Agent)
-                .map(|(_, text)| text)
-        }
-        "codex" => {
-            let payload = value.get("payload").unwrap_or(value);
-            if payload.get("type").and_then(Value::as_str) == Some("task_complete") {
-                return payload
-                    .get("last_agent_message")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-            }
-            (payload.get("phase").and_then(Value::as_str) == Some("final_answer"))
-                .then(|| codex_turn(value))
-                .flatten()
-                .filter(|(role, _)| *role == ConversationTurnRole::Agent)
-                .map(|(_, text)| text)
-        }
-        "pi" if pi::pi_final_reply(value) => pi_turn(value)
-            .filter(|(role, _)| *role == ConversationTurnRole::Agent)
-            .map(|(_, text)| text),
-        _ => None,
-    }
-}
-
 pub fn transcript_from_file(
     path: &Path,
     provider: &str,
@@ -846,6 +814,7 @@ struct WindowRecord {
 }
 
 struct TranscriptWindow {
+    final_turn: Option<final_turn::FinalTurn>,
     transcript: ProviderConversationTranscript,
     tools: Vec<ProviderToolCall>,
     older_cursor: Option<u64>,
@@ -922,6 +891,7 @@ fn read_window(
         .transpose()?;
     let mut lossless = !branch.as_ref().is_some_and(|branch| branch.broken);
     let mut final_response = None;
+    let mut final_turn = final_turn::Collector::new(records_start == 0 && lossless);
     let mut records = VecDeque::<WindowRecord>::new();
     let mut compactions = CompactionReader::default();
     let (mut output_bytes, mut entry_count) = (0usize, 0usize);
@@ -952,6 +922,7 @@ fn read_window(
             Ok(line) => std::borrow::Cow::Borrowed(line),
             Err(_) => {
                 lossless = false;
+                final_turn.unread_record();
                 String::from_utf8_lossy(raw)
             }
         };
@@ -959,10 +930,12 @@ fn read_window(
             Ok(value) => value,
             Err(_) => {
                 lossless = false;
+                final_turn.unread_record();
                 continue;
             }
         };
         unterminated_tail = !terminated;
+        final_turn.record(provider, &value, record_offset, parse);
         if let Some(text) =
             provider_final_response(provider, &value).filter(|text| !text.trim().is_empty())
         {
@@ -1119,6 +1092,7 @@ fn read_window(
         .map_err(read_error)?;
     }
     Ok(TranscriptWindow {
+        final_turn: final_turn.finish(),
         transcript: ProviderConversationTranscript {
             schema_version: 1,
             provider: provider.to_string(),

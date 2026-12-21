@@ -340,7 +340,9 @@ impl JsonRpcSocketClient {
         .flatten()
     }
 
-    async fn request_with_timeout(
+    /// [`Self::request_ordered`] with its own limit, for a request whose
+    /// answer comes only when long work ends, such as a whole turn.
+    pub(crate) async fn request_with_timeout(
         &self,
         method: impl Into<String>,
         params: Value,

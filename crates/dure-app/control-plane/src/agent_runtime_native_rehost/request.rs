@@ -119,6 +119,28 @@ async fn credential_from_launch(
     })
 }
 
+/// Publishes the current Hmux successor of the session the Agent's binding
+/// names, as the observation of a retired source does, for a supervisor that
+/// found the Agent bound to the source of a completed rehost (#2958). False
+/// when the binding names another session by now, or Hmux resolves no
+/// successor of it.
+pub(crate) async fn publish_successor_of(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    provider_id: &ProviderIdV1,
+    source_session_id: &str,
+    source_workspace_id: &str,
+) -> Result<bool, BackendDispatchError> {
+    let _agent_guard = state.agent_operations.acquire(agent_id).await;
+    let source = source_projection::read(state, agent_id, provider_id).await?;
+    if source.authority.binding.session_id != source_session_id
+        || source.authority.runtime_workspace_id != source_workspace_id
+    {
+        return Ok(false);
+    }
+    publish_completed_successor_locked(state, &source.selection, &source.authority).await
+}
+
 /// The caller holds the Agent operation lock and has observed a retired or
 /// unavailable Stable native source, or a RepairRequired/Admitted transition
 /// whose native source was replaced in Hmux. Publication consumes completed

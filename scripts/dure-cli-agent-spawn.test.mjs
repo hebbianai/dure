@@ -419,6 +419,105 @@ describe("agent spawn query contract", () => {
     });
   });
 
+  describe("a terminal Run stopped at a first-run question only a person answers (#3181)", () => {
+    const stopped = async (value) => collectAgentSpawnQuery({
+      action: "status",
+      operationId: value.operationId,
+      backend: { profile: profile(), transportOptions: {} },
+      requestBackend: async () => backendResult({ schemaVersion: 1, receipt: value }),
+    });
+    const guidance = (report, presentation) => {
+      const text = formatAgentRun(report, { presentation }).split("\n");
+      const advice = text.slice(text.findIndex((line) => line.startsWith("detail\t")) + 1, -1);
+      // --json carries the same advice in summary.error.message.
+      expect(runReceiptSummary(report, presentation).error.message).toBe(advice.join("\n"));
+      return advice;
+    };
+    const headless = { state: "headless", reason: "no_client" };
+    const applied = (value) => ({ kind: "dure.agent_spawn.apply", receipt: value, source: { profileId: "local" } });
+
+    it("says how to show the person the waiting terminal, and that the task goes on by itself", async () => {
+      const value = trustGatedNativeReceipt();
+      const { sessionId, workspaceId } = value.completed[1].evidence.session;
+      expect(guidance(await stopped(value), headless)).toEqual([
+        "The agent is asking whether to trust this folder, and only a person decides that. Show it to them with " +
+          `dure attach ${sessionId} --workspace ${workspaceId} --backend remote-a in a terminal, or ` +
+          `dure runs open ${value.plan.agentId} --space SPACE --backend remote-a in the app.`,
+        "Once they're past it, the agent starts on the task by itself: do not send the task again.",
+      ]);
+      // A brief the Host holds behind the question goes on the same way.
+      value.completed[1].evidence.startup_gate.launch_prompt_carried = false;
+      expect(guidance(await stopped(value), headless)[1]).toBe(
+        "Once they're past it, the agent starts on the task by itself: do not send the task again.");
+    });
+
+    it("needs no command when the agent's pane is open in the app", async () => {
+      const opened = { state: "opened", pane: { spaceId: "space-1", panelId: "panel-1" } };
+      const [where] = guidance(await stopped(loginGatedNativeReceipt()), opened);
+      expect(where).toBe("The agent's account is not signed in, and only a person signs it in. " +
+        "Its pane is open in the app.");
+    });
+
+    it("names the gate the delivery stopped at, not one the person answered before it", async () => {
+      // The folder was trusted while the Host held the brief, then Claude ended
+      // that turn at sign-in: the backend's detail says to send it again.
+      const value = trustGatedNativeReceipt();
+      value.completed[1].evidence.startup_gate.launch_prompt_carried = false;
+      value.recovery.error_code = "agent_spawn_prompt_behind_login";
+      value.recovery.error_detail = "Claude Code ended its first turn at sign-in because the selected account's login " +
+        "is missing or expired; nothing ran and Claude does not retry that turn, so sign in again with /login in the " +
+        "session, then send the prompt again";
+      expect(guidance(await stopped(value), headless).map((line) => line.split(". Show")[0])).toEqual([
+        "The agent's account is not signed in, and only a person signs it in",
+        "The detail says what becomes of the task once they're past it.",
+      ]);
+      // A prompt that went in after the question and was not taken up, and a
+      // delivery that recorded no failure yet, stop at no question.
+      const unanswered = trustGatedNativeReceipt();
+      unanswered.recovery.error_code = "agent_spawn_prompt_unanswered";
+      const inFlight = trustGatedNativeReceipt();
+      delete inFlight.recovery.error_code;
+      delete inFlight.recovery.error_detail;
+      for (const receipt of [unanswered, inFlight]) {
+        expect(formatAgentRun(applied(receipt), { presentation: headless })).not.toContain("only a person");
+        expect(runReceiptSummary(applied(receipt), headless).error?.message ?? null).toBeNull();
+      }
+    });
+
+    it("says to run the command again when nothing was typed in", async () => {
+      const value = trustGatedNativeReceipt();
+      value.completed[1].evidence.startup_gate.launch_prompt_carried = false;
+      value.state = "retry_required";
+      value.recovery = { kind: "retry_required", stage: "prompt_delivery", failed_attempt: 1,
+        error_code: "agent_spawn_prompt_behind_workspace_trust", error_detail: "Claude Code is asking whether to trust " +
+          "this folder before it reads anything; typing the prompt now would answer that dialog instead, so trust the " +
+          "folder in the session and retry", inputs: value.recovery.inputs };
+      expect(guidance(await stopped(value), headless)[1]).toBe("Nothing was typed into it: once they're past it, run " +
+        `the same command again with --idempotency-key ${value.plan.request.idempotencyKey}, which sends the task.`);
+    });
+
+    it("leaves what becomes of the task to the detail for a question only the delivery names", async () => {
+      const value = trustGatedNativeReceipt();
+      delete value.completed[1].evidence.startup_gate;
+      value.recovery.error_code = "agent_spawn_prompt_behind_hook_review";
+      const [where, task] = guidance(await stopped(value), headless);
+      expect(where).toMatch(/^The agent is asking about hooks that are new or changed, and only a person decides that\. /u);
+      expect(task).toBe("The detail says what becomes of the task once they're past it.");
+    });
+
+    it("adds nothing to dure spawn, to a Run past its question, or to one that stopped for another reason", async () => {
+      expect(formatAgentSpawnQuery(await stopped(trustGatedNativeReceipt()))).not.toContain("dure attach");
+      const answered = succeededNativeReceipt();
+      answered.completed[1].evidence.startup_gate = { kind: "workspace_trust", launch_prompt_carried: false };
+      expect(formatAgentRun(applied(answered))).not.toContain("only a person");
+      const failed = trustGatedNativeReceipt();
+      failed.state = "failed";
+      failed.recovery = { kind: "none" };
+      failed.terminalCode = "agent_spawn_runtime_launch_failed";
+      expect(runReceiptSummary(applied(failed)).error).toMatchObject({ code: "agent_spawn_runtime_launch_failed", message: null });
+    });
+  });
+
   it("presents a completed structured Run through the provider-neutral client route", async () => {
     const requests = [];
     const value = succeededStructuredReceipt();
@@ -1692,7 +1791,12 @@ const receipt = {
                 error_code: "agent_spawn_prompt_behind_login",
                 error_detail: "Codex is showing its sign-in screen because the selected account's login is missing or expired"
               }
-            : { error_code: "workflow_prompt_provider_exited" })
+            : startupGate === "workspace_trust"
+              ? {
+                  error_code: "agent_spawn_prompt_behind_workspace_trust",
+                  error_detail: "Claude Code is asking whether to trust this folder before it reads anything"
+                }
+              : { error_code: "workflow_prompt_provider_exited" })
         }
       : { kind: "continue", stage: "worktree", next_attempt: 1 },
   terminalCode: null,
@@ -1751,9 +1855,10 @@ function functionalArguments(args) {
       ...args.slice(args[0] === "spawn" && ["preview", "apply", "status"].includes(args[1]) ? 2 : 1)];
 }
 
-function runCli(root, args, environment = {}, cwd = process.cwd()) {
+function runCli(root, args, environment = {}, cwd = process.cwd(), input) {
   return spawnSync(process.execPath, [cliPath, ...functionalArguments(args)], {
     cwd,
+    input,
     encoding: "utf8",
     env: {
       ...process.env,
@@ -1927,14 +2032,15 @@ describe("dure run and spawn CLI", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     const environment = { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` };
-    for (const separator of [[], ["--"]]) {
-      const result = runCli(root, [command, ...separator, "hello", "--json"], environment);
+    for (const message of [["--", "hello"], ["hello", "--"]]) {
+      const result = runCli(root, [command, ...message, "--json"], environment);
       expect(result.status).toBe(2);
       expect(result.stderr).toBe("--json came after the message; put options before the message or before --\n");
       expect(existsSync(remote.log)).toBe(false);
     }
     for (const [args, text] of [
       [["use --json here"], "use --json here"],
+      [["hello", "--name", "after-text", "--json"], "hello"],
       [["--", "-dash", "--unknown"], "-dash --unknown"],
     ]) {
       const result = runCli(root, [command, "--project", "dure", "--provider", "codex", "--backend", "remote-a",
@@ -2123,9 +2229,11 @@ describe("dure run and spawn CLI", () => {
     });
   });
 
-  it("uses only the selected SSH backend and does not bootstrap app state", () => {
+  it.each(["--prompt", "--prompt-file"])("previews %s on the selected SSH backend without bootstrapping app state", (option) => {
     const root = temporaryRoot();
     const remote = installRemoteFixture(root);
+    const file = join(root, "preview.txt");
+    writeFileSync(file, prompt);
     const result = runCli(
       root,
       [
@@ -2140,8 +2248,8 @@ describe("dure run and spawn CLI", () => {
         "--idempotency-key",
         "spawn-request-1",
         "--no-worktree",
-        "--prompt",
-        prompt,
+        option,
+        option === "--prompt-file" ? file : prompt,
         "--backend",
         "remote-a",
         "--json",
@@ -2768,7 +2876,7 @@ describe("dure run and spawn CLI", () => {
       const { error } = JSON.parse(refused.stdout);
       expect(error).toMatchObject({ code: "run_send_delivery_unsupported", disposition: "terminal" });
       expect(error.message).toBe(
-        "--send-delivery inbox needs a provider with Dure's durable inbox (--provider claude, codex, antigravity). " +
+        "--send-delivery inbox needs a provider with Dure's durable inbox (--provider claude, codex, antigravity, cursor). " +
           `${provider} has none, so dure send could never reach this agent. ` +
           "Start it without --send-delivery, or with one of those providers. Nothing was started.",
       );
@@ -3001,6 +3109,28 @@ describe("dure run and spawn CLI", () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("--project PROJECT | --path PATH");
     expect(existsSync(remote.log)).toBe(false);
+  });
+
+  it.each([
+    ["run", "goal file.md", true],
+    ["run", "-", false],
+    ["spawn", "-", false],
+  ])("reads a %s brief from --prompt-file %s without exposing it in the receipt", (command, source, lead) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const brief = "검토해 줘\n--help --json\n";
+    if (source !== "-") writeFileSync(join(root, source), brief);
+    const result = runCli(root, [
+      command, "--project", "dure", "--provider", "codex", "--backend", "remote-a",
+      "--idempotency-key", "file-run-1", "--json", ...(lead ? ["--lead"] : []), "--prompt-file", source,
+    ], { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` }, root, source === "-" ? brief : undefined);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const sent = lead ? leadRunPrompt(brief) : brief;
+    const calls = JSON.parse(readFileSync(remote.log, "utf8"));
+    expect(calls.at(-1).request.body[command === "run" ? "note" : "prompt"]).toBe(sent);
+    expect(JSON.parse(result.stdout).receipt.plan.request.promptDigest)
+      .toBe(`sha256:${createHash("sha256").update(sent).digest("hex")}`);
+    expect(result.stdout + result.stderr + JSON.stringify(calls.map(({ argv }) => argv))).not.toContain("검토해 줘");
   });
 
   it("sends the composed lead brief, not the bare goal, with --lead and never serializes it", async () => {
@@ -3259,11 +3389,52 @@ describe("dure run and spawn CLI", () => {
       error_code: "agent_spawn_prompt_behind_login",
     });
 
+    // Its pane is open, and the brief rode the launch command (#3181).
+    const advice = "The agent's account is not signed in, and only a person signs it in. Its pane is open in " +
+      "the app.\nOnce they're past it, the agent starts on the task by itself: do not send the task again.";
+    expect(report.summary.error.message).toBe(advice);
+
     const text = await run(false);
     expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(1);
     expect(text.stdout).toContain("state\tprompt_delivery_uncertain");
     expect(text.stdout).toContain("startup_gate\tlogin");
     expect(text.stdout).toContain("detail\tCodex is showing its sign-in screen");
+    expect(text.stdout).toContain(`\n${advice}\npane\t`);
+  });
+
+  it("says how to show a person a headless worker waiting at its folder question (#3181)", async () => {
+    const run = (json) => {
+      const root = temporaryRoot();
+      const remote = installRunRemoteFixture(root);
+      return runCliAsync(
+        root,
+        ["run", prompt, "--project", "dure", "--provider", "codex", "--idempotency-key",
+          "run-trust-headless-1", "--backend", "remote-a", ...(json ? ["--json"] : [])],
+        {
+          DURE_AGENT_SPAWN_FIXTURE_APPLY_STATE: "prompt_delivery_uncertain",
+          DURE_AGENT_SPAWN_FIXTURE_STARTUP_GATE: "workspace_trust",
+          DURE_AGENT_SPAWN_LOG: remote.log,
+          HMUX_SESSION_ID: "",
+          HMUX_WORKSPACE_ID: "",
+          PATH: `${remote.bin}:${process.env.PATH}`,
+        },
+      );
+    };
+
+    const json = await run(true);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(1);
+    const { summary } = JSON.parse(json.stdout);
+    expect(summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "workspace_trust",
+      presentation: "headless" });
+    const advice = "The agent is asking whether to trust this folder, and only a person decides that. Show it to " +
+      `them with dure attach ${summary.sessionId} --workspace ${summary.workspaceId} --backend remote-a in a ` +
+      `terminal, or dure runs open ${summary.agentId} --space SPACE --backend remote-a in the app.\n` +
+      "Once they're past it, the agent starts on the task by itself: do not send the task again.";
+    expect(summary.error.message).toBe(advice);
+
+    const text = await run(false);
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(1);
+    expect(text.stdout).toContain(`\n${advice}\npane\theadless`);
   });
 
   it("names the login gate a typed brief met after the launch", async () => {
@@ -3291,6 +3462,10 @@ describe("dure run and spawn CLI", () => {
       const report = JSON.parse(result.stdout);
       expect(report.receipt.completed[1].evidence.startup_gate).toBeUndefined();
       expect(report.summary).toMatchObject({ state: "prompt_delivery_uncertain", startupGate: "login" });
+      // Claude ends that turn at sign-in and does not retry it, so the
+      // backend's detail, not this advice, says what becomes of the brief.
+      expect(report.summary.error.message.split("\n")[1])
+        .toBe("The detail says what becomes of the task once they're past it.");
     } finally {
       await client.close();
     }

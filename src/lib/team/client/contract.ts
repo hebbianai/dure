@@ -6,6 +6,7 @@
 // build cannot read becomes a refusal, a variant it does not know becomes
 // the contract's own unknown, and nothing here throws.
 import type { FoundPlaceConflict } from "@/lib/team/client/placeConflicts";
+import { withReceipts } from "@/lib/team/client/receiptReads";
 import { readRecentPage, type TeamRecentPage, type TeamRecentPlace } from "@/lib/team/client/recentContract";
 import { readAnswers, readAsk } from "@/lib/team/client/askContract";
 import { count, type Document, each, LATEST_MS, moment, record, text, texts } from "@/lib/team/client/wireReaders";
@@ -547,7 +548,7 @@ function readAnswer(
 			return {
 				answer: "messages",
 				// A message that did not come checked is not shown.
-				messages: each(body.messages, readOne),
+				messages: withReceipts(each(body.messages, readOne), body.receipts),
 				more: body.more === true,
 				...(count(body.missing) ? { missing: body.missing } : {}),
 				...(checked ? { checked } : {}),

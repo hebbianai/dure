@@ -78,7 +78,7 @@ where
                 Standing::Undelivered => InputState::Undelivered,
                 Standing::SteerRefused => InputState::SteerRefused,
             };
-            let queued = self.queue_unsteered(&intent, state, origin).await;
+            let queued = self.queue_unsteered(&intent, state, origin, None).await;
             match self.standing(&intent).await? {
                 Standing::Kept(kept) => return self.answer(&intent, &kept).await,
                 // Another attempt recorded its refused steer meanwhile: one

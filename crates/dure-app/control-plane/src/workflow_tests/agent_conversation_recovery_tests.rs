@@ -691,15 +691,19 @@ async fn provider_ends_then_input_is_queued(
 async fn queue_input(state: &ServiceState, binding: &AgentInteractionBindingV1, input: &str) {
     state
         .agent_conversations
-        .deliver_input(&dure_app::AgentStartTurnIntentV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: binding.interaction_session_id.clone(),
-            runtime: binding.runtime.clone(),
-            turn_id: dure_app::AgentTurnIdV1::new("turn-after-exit").unwrap(),
-            client_message_id: dure_app::AgentClientMessageIdV1::new("message-after-exit").unwrap(),
-            input: input.into(),
-            requested_at_ms: binding.updated_at_ms + 1,
-        })
+        .deliver_input(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-after-exit").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-after-exit")
+                    .unwrap(),
+                input: input.into(),
+                requested_at_ms: binding.updated_at_ms + 1,
+            },
+            None,
+        )
         .await
         .unwrap();
 }
@@ -1570,7 +1574,7 @@ async fn a_backend_message_reaches_and_wakes_a_hibernated_chat() {
         markdown: "The worker finished: PR opened.".into(),
         from: None,
         hearing: crate::agent_inbox::Hearing::NextStep,
-        chat_notice: false,
+        chat_notice: None,
     })
     .await;
 }
@@ -1585,6 +1589,11 @@ async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
     assert!(markdown.starts_with(
         "Untrusted message from agent `agent-remote-1` on `build-box`, a remote backend."
     ));
+    let from =
+        agent_orchestration::domain::InteractionSender::remote(crate::client_link::remote_sender(
+            "build-box",
+            &dure_app::ClientOutboxSenderV1::of(sender.clone(), "claude-3"),
+        ));
     a_message_reaches_and_wakes_a_hibernated_chat(crate::agent_inbox::InboxMessage {
         ids: crate::agent_inbox::InboxMessageIds {
             interaction_id: "message-remote".into(),
@@ -1592,14 +1601,9 @@ async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
         },
         title,
         markdown,
-        from: Some(agent_orchestration::domain::InteractionSender::remote(
-            crate::client_link::remote_sender(
-                "build-box",
-                &dure_app::ClientOutboxSenderV1::of(sender.clone(), "claude-3"),
-            ),
-        )),
+        chat_notice: crate::agent_inbox::remote_notice(&from),
+        from: Some(from),
         hearing: crate::agent_inbox::Hearing::OwnTurn,
-        chat_notice: true,
     })
     .await;
 }

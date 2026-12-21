@@ -48,7 +48,7 @@ mod drive;
 pub(super) use drive::drive_locked;
 use drive::drive_prepared;
 mod request_replay;
-pub(super) use request_replay::{apply, apply_locked};
+pub(super) use request_replay::{apply, apply_recovery_locked};
 pub(super) mod native;
 mod replacement;
 mod session_settings;
@@ -58,7 +58,7 @@ pub(crate) use provider_handover::step_summary;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
 mod workspace;
-use admission::{load_or_admit, validate_replay};
+use admission::validate_replay;
 use replacement::corrected_successor_intent;
 use source_background_work::{
     only_scheduled_prompts, refuse_busy_structured_source, refuse_pending_scheduled_prompts,

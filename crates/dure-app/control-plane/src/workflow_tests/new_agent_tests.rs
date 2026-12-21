@@ -2,6 +2,9 @@ use super::*;
 use crate::agent_start;
 use std::sync::Weak;
 
+#[path = "team_personal_initial_reply_tests.rs"]
+mod personal_replies;
+
 struct StartedLauncher(FakeLauncher);
 impl workflow_launch::CredentialAwareWorkflowSessionLauncher for StartedLauncher {
     fn launch_with_provider_state(

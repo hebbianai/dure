@@ -37,7 +37,7 @@ pub(crate) async fn prepare(
         .await
         .map_err(store_error)?;
     let base_commit_sha = match &receipt.plan.request.worktree {
-        AgentSpawnWorktreePolicyV1::ProjectRoot => None,
+        AgentSpawnWorktreePolicyV1::Cloud { .. } | AgentSpawnWorktreePolicyV1::ProjectRoot => None,
         AgentSpawnWorktreePolicyV1::Dedicated {
             base_commit_sha, ..
         }
