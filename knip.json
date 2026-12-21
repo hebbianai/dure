@@ -71,6 +71,7 @@
 		"mobile": {
 			"entry": [
 				"qa/*.ts",
+				"qa/*.mjs",
 				"push-service/main.mjs",
 				"push-service/verify-native.mjs"
 			],
