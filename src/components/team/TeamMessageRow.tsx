@@ -269,7 +269,8 @@ export function TeamMessageRow({
 				</header>
 			)}
 			<div className="col-start-2 flex min-w-0 flex-col gap-1.5">
-				{!deleted && message.answers && (
+				{/* A reply in words. What was chosen on a question's card shows there. */}
+				{!deleted && message.answers && message.answers.value === undefined && (
 					<TeamMessageQuote
 						quote={messageQuote(snapshot.messages.get(conversation), message.answers.seq)}
 						// As wide as the words it stands above.

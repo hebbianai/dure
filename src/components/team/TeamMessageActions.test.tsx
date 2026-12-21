@@ -323,6 +323,11 @@ describe("a message that replies to one", () => {
 		expect(quote()).toBe(t("team.message.deleted"));
 	});
 
+	it("shows no quote on what was chosen on a question's card, which shows it", () => {
+		converse([TALK[0], reply({ body: "", answers: { seq: 1, value: { kind: "fields", values: [{ id: "when", value: "Monday" }] } } })]);
+		expect(quote()).toBeUndefined();
+	});
+
 	it("says only that it is an earlier one when it was not read here", () => {
 		converse([reply()]);
 		expect(quote()).toBe(t("team.message.quoteEarlier"));

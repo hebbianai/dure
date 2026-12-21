@@ -146,12 +146,14 @@ export function TeamComposer({
 	// The message replied to, while it is still there to be quoted.
 	const quoted = answers && messageQuote(snapshot.messages.get(conversation), answers.seq);
 	const replyTo = quoted?.is === "words" ? quoted : undefined;
-	// One picked while the field is on screen: the person goes on in it.
-	const answered = useRef(answers);
+	// One picked while this conversation's field is on screen: the person
+	// goes on in it. Another conversation coming on screen takes no focus.
+	const answered = useRef({ here, answers });
 	useEffect(() => {
-		if (answers && answers !== answered.current) inputRef.current?.focus();
-		answered.current = answers;
-	}, [answers]);
+		const before = answered.current;
+		answered.current = { here, answers };
+		if (answers && before.here === here && before.answers !== answers) inputRef.current?.focus();
+	}, [here, answers]);
 
 	const submit = async () => {
 		if (sending) return;
@@ -393,7 +395,9 @@ export function TeamComposer({
 						event.preventDefault();
 						changeDraft({ answers: { seq: newest } });
 					} else if (event.key === "Escape" && replyTo) {
+						// The quote goes, and nothing around the box closes with it.
 						event.preventDefault();
+						event.stopPropagation();
 						changeDraft({ answers: undefined });
 					}
 				},
