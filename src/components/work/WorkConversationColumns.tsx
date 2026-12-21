@@ -8,6 +8,7 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { roomFor, withShown } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 
 /** The backend that keeps a row's conversation; none before the agent wrote. */
 const profileOf = (row: WorkRow) => row.direct?.source.profile;
@@ -28,6 +29,7 @@ export function WorkConversationColumns() {
 	const close = useWorkConversationStore((state) => state.close);
 	const fits = useWorkConversationStore((state) => state.fits);
 	const dragged = useWorkConversationStore((state) => state.dragged);
+	const sideOpen = useWorkSideStore((state) => state.open);
 	// What shows stays until the person picks another: read, it drops in the
 	// list and takes nothing else with it. A conversation an alert asked for
 	// becomes the one chosen once it shows, or once the list was read
@@ -106,7 +108,9 @@ export function WorkConversationColumns() {
 								style={{ order: place * 2 }}
 								className={cn(
 									"flex min-h-0 flex-1 outline-none",
-									wide ? "min-w-0" : "min-w-[22.5rem]",
+									// The selected one keeps its least width beside the
+									// agent's right side too, which stands in it.
+									wide ? "min-w-0" : sideOpen && row.key === selected?.key && row.agent ? "min-w-[45rem]" : "min-w-[22.5rem]",
 									place > 0 && "border-l border-glass-hairline",
 								)}
 								// On the click and the key themselves, not on the press or

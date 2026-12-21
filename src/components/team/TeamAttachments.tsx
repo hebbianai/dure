@@ -1,10 +1,10 @@
 import { useMemo, useState } from "react";
-import { AttachmentChip } from "@/components/agents/chat/ChatAttachments";
 import {
 	ChatMessageImages,
 	type ShownMessageImage,
 	viewedPicture,
 } from "@/components/agents/chat/ChatMessageImages";
+import { MessageFileChip } from "@/components/agents/chat/ChatAttachments";
 import type { ViewedPicture } from "@/components/agents/chat/MessagePictures";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { t } from "@/lib/i18n";
@@ -58,7 +58,8 @@ export function teamPictures(
 
 /** A message's files: PNG, JPEG, GIF and WebP as thumbnails that open in the
  * image viewer, once their bytes prove what they are; every other file as a
- * chip with its kind and size, which the source opens. */
+ * chip with its kind and size, which the source opens, and Save and a "…"
+ * menu (#3114). */
 export function TeamAttachments({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { actions } = useTeamChannels();
 	const attachments = message.attachments ?? NONE;
@@ -103,11 +104,17 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 			{files.length > 0 && (
 				<div className="flex flex-wrap gap-1">
 					{files.map((attachment) => (
-						<AttachmentChip
+						<MessageFileChip
 							key={attachment.id}
-							fileName={attachment.name}
-							detail={detailOf(attachment)}
-							onOpen={() => void open(attachment)}
+							file={{
+								fileName: attachment.name,
+								detail: detailOf(attachment),
+								read: () =>
+									actions
+										.readAttachment(conversation, attachment, message.seq)
+										.then(({ dataB64 }) => dataB64),
+								onOpen: () => void open(attachment),
+							}}
 						/>
 					))}
 				</div>

@@ -5,6 +5,7 @@ import {
   BackendTransportError,
   performBackendProfileRequest,
 } from "./backend-transport.mjs";
+import { shortId } from "./short-id.mjs";
 
 const API_VERSION = "dure.backend-profiles/v1";
 
@@ -72,7 +73,7 @@ export function formatBackendProfileTestReport(report) {
     `  status: ${report.status}`,
     `  selected by: ${report.selection.source}`,
     `  transport: ${report.profile.transport.kind}`,
-    `  backend: ${report.backend.id}@${report.backend.generation}`,
+    `  backend: ${report.backend.id}@${shortId(report.backend.generation)}`,
     `  protocol: ${report.backend.protocol.major}.${report.backend.protocol.minor}`,
     `  capabilities: ${report.backend.capabilities.length}`,
   ].join("\n");

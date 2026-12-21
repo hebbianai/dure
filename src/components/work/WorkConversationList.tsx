@@ -4,6 +4,7 @@ import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { WorkListHead } from "@/components/work/WorkListHead";
+import { WorkNewRow } from "@/components/work/WorkNewRow";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
@@ -17,6 +18,7 @@ import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workShortIds } from "@/lib/work/workIdentity";
 import { clearWorkReminder } from "@/lib/work/workListActions";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { rowChoices } from "@/lib/work/workSections";
 
 /** The new Work screen's list (#2651): one row for each agent the person
@@ -24,6 +26,7 @@ import { rowChoices } from "@/lib/work/workSections";
  * and conversation that matches, with nothing folded away. */
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
+	const newOpen = useWorkNewStore((state) => state.open);
 	const all = useWorkConversationStore((state) => state.all);
 	const showAll = useWorkConversationStore((state) => state.showAll);
 	const select = useWorkConversationStore((state) => state.select);
@@ -47,8 +50,9 @@ export function WorkConversationList({ className }: { className?: string }) {
 					<WorkConversationRow
 						row={row}
 						markedUnread={rowChoices(row, list.choices).markedUnread}
-						selected={row.key === list.selected?.key}
+						selected={!newOpen && row.key === list.selected?.key}
 						onSelect={() => {
+							useWorkNewStore.getState().close();
 							clearWorkReminder(row);
 							select(row.key);
 						}}
@@ -60,6 +64,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 	return (
 		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
 			<WorkListHead />
+			<WorkNewRow />
 			{rows.length === 0 && !hasHidden ? (
 				<p className="px-3 py-2 text-meta text-muted-foreground">
 					{t(found ? "work.conversations.noMatches" : "work.list.empty")}
