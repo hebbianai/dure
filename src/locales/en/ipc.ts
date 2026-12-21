@@ -26,7 +26,7 @@ export const ipcEnglishTranslations: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "Message delivery could not be confirmed. Check the conversation before sending again.",
 	"ipc.dureBackend.generationChanged": "The Dure backend generation has changed. Retry with the same request.",
 	"ipc.dureBackend.operationNotListed": "This version of Dure can't do this. Update Dure and try again.",
-	"ipc.dureBackend.stoppedOnTheWay": "Couldn't reach the backend through its jump hosts. Settings → Backends says why.",
+	"ipc.dureBackend.stoppedOnTheWay": "Couldn't reach the backend through its jump hosts. Settings → Servers says why.",
 	"ipc.dureCoordinator.bindingMismatch": "The coordinator binding response does not match the current pane.",
 	"ipc.dureDelegation.invalidResponse": "The Dure backend returned an invalid delegation response.",
 	"ipc.dureDelegation.receiptMismatch": "The Dure backend returned a delegation receipt that does not match the request.",

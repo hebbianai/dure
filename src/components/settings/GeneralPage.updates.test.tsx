@@ -8,7 +8,7 @@ import {
 	within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GeneralPage } from "@/components/settings/GeneralPage";
+import { AppUpdatesSection } from "@/components/settings/AppUpdatesSection";
 import { Toaster } from "@/components/Toaster";
 import { setLang } from "@/lib/i18n";
 import { startUpdateChecks } from "@/lib/platform/updater";
@@ -68,7 +68,7 @@ describe("General app updates", () => {
 		const pending = deferred<null>();
 		mocks.check.mockReturnValue(pending.promise);
 		await act(async () => {
-			render(<GeneralPage />);
+			render(<AppUpdatesSection />);
 		});
 		const button = screen.getByRole("button", { name: "Check for updates" });
 		expect(screen.getByText("91.2.3")).toBeTruthy();
@@ -97,7 +97,7 @@ describe("General app updates", () => {
 	it("keeps a failed check local and retries without claiming the 404 feed is current", async () => {
 		mocks.check.mockRejectedValueOnce(new Error("HTTP 404 latest.json"));
 		await act(async () => {
-			render(<GeneralPage />);
+			render(<AppUpdatesSection />);
 		});
 		await act(async () => {
 			fireEvent.click(
@@ -120,13 +120,13 @@ describe("General app updates", () => {
 	it("leaves an unavailable running version unknown instead of using the frontend version", async () => {
 		mocks.backendCapabilities.mockResolvedValue(null);
 		await act(async () => {
-			render(<GeneralPage />);
+			render(<AppUpdatesSection />);
 		});
 		expect(screen.getByText("Version unavailable")).toBeTruthy();
 		expect(mocks.check).not.toHaveBeenCalled();
 	});
 
-	it("keeps the app action in General behind an earlier tooling card, including a dismissed app notice", async () => {
+	it("keeps the app action in Updates behind an earlier tooling card, including a dismissed app notice", async () => {
 		const toolingAction = vi.fn();
 		upsertUpdateNotice({
 			sourceRef: "tooling",
@@ -151,7 +151,7 @@ describe("General app updates", () => {
 		});
 		let page!: ReturnType<typeof render>;
 		await act(async () => {
-			page = render(<GeneralPage />);
+			page = render(<AppUpdatesSection />);
 			render(<Toaster />);
 		});
 		await act(async () => {
@@ -200,7 +200,7 @@ describe("General app updates", () => {
 		try {
 			let page!: ReturnType<typeof render>;
 			await act(async () => {
-				page = render(<GeneralPage />);
+				page = render(<AppUpdatesSection />);
 			});
 			await act(async () => {
 				fireEvent.click(
@@ -216,7 +216,7 @@ describe("General app updates", () => {
 				pending.resolve(null);
 			});
 			await act(async () => {
-				render(<GeneralPage />);
+				render(<AppUpdatesSection />);
 			});
 			expect(screen.getByRole("status").textContent).toBe(
 				"Dure is up to date.",
@@ -230,7 +230,7 @@ describe("General app updates", () => {
 	// Last: the check status it leaves behind is module state.
 	it("turns Beta versions off and on and checks the chosen feed each time (#2865)", async () => {
 		await act(async () => {
-			render(<GeneralPage />);
+			render(<AppUpdatesSection />);
 		});
 		const beta = screen.getByRole("switch", { name: "Get Beta versions" });
 		expect(beta.getAttribute("aria-checked")).toBe("true");

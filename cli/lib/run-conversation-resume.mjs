@@ -30,11 +30,11 @@ const SWITCH_HOLDER = /held for the runtime switch of (agent-[A-Za-z0-9_-]{1,128
  * sessions that run the conversation now; `heldBy` are the Agents that have the conversation: only this Run's own,
  * which an earlier try of the same request started, may be among them.
  * `mayHaveIt(folder)` finds the Agents whose conversation nobody knows: those
- * that worked `here` and don't run, and how many `others`. `runsItNow()`
- * looks once more, after a session that took the conversation since refused
- * the start, for the ID of the one Agent that runs it now, or none. Each
- * Agent in `heldBy` and `mayHaveIt` comes with the command that continues it,
- * as `retry`. */
+ * that worked `here` and don't run, and how many `others`.
+ * `runsItNow(except)` looks once more, after a session that took the
+ * conversation since refused the start, for the ID of the one Agent other than
+ * `except` that runs it now, or undefined. Each Agent in `heldBy` and
+ * `mayHaveIt` comes with the command that continues it, as `retry`. */
 export async function collectRunConversationResume({
   conversationId, providerId, projectId, projectPath, worktreePath, agentName, account, idempotencyKey,
   agentLookup = "none", notice, running = [], heldBy = [], mayHaveIt, runsItNow, backendProfileId, confirmRestart, backend, resolveAppBackend, descriptor, requestBackend = performBackendProfileRequest,
@@ -146,10 +146,9 @@ export async function collectRunConversationResume({
         "conversation with that Agent." } };
     }
     // Anything the look can't establish names nobody.
-    const [now, ...more] = (await runsItNow?.().catch(() => []) ?? [])
-      .filter((agentId) => agentId !== planned.plan.agentId);
+    const now = await runsItNow?.(planned.plan.agentId).catch(() => undefined);
     // It runs, so it is opened, not resumed.
-    if (now && more.length === 0) {
+    if (now) {
       return { ...refused, runningAgentId: now, error: { code, message: `Agent ${now} runs this conversation now, ` +
         "so nothing started and its session was left running. Open that Agent, below, to continue the conversation " +
         "there, or run this Apply again after it exits." } };

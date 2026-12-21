@@ -465,7 +465,7 @@ The app has two update feeds in `hebbianai/hebbian-releases` (#2865):
   and nothing else.
 
 The app reads one of the two by **Get Beta versions** under Settings ›
-General › App updates. Both feeds serve the same signed files, so a build
+Storage & updates › App updates. Both feeds serve the same signed files, so a build
 can't know which one it came from and the app shows no channel beside its
 version. macOS, the AppImage and the `.deb` all update this way
 (`src-tauri/src/app_update.rs`). Until the first Stable version exists the

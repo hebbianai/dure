@@ -101,7 +101,7 @@ export function ShortcutsPage() {
 
   return (
     <>
-      <PageTitle title={t("settings.shortcuts.title")} desc={t("settings.shortcuts.description")} />
+      <PageTitle title={t("settings.shortcuts.title")} />
       <div className="flex w-full flex-col">
         {/* 제목과 첫 그룹 사이 32px — 바깥 래퍼의 gap-6(24px)에 pt-2를 더한 값 */}
         <section className="flex w-full flex-col pt-2 pb-6">
@@ -188,7 +188,7 @@ export function ShortcutsPage() {
                 <span className="pb-1 text-sm font-medium text-foreground">{t(g.group)}</span>
                 {g.items.map((s) => (
                   <div
-                    key={s.id}
+                    key={s.id} data-setting={t(s.command)}
                     className="flex items-center gap-3 border-b border-border pt-[13px] pb-[14px] last:border-0"
                   >
                     {/* Mockup 2527:84810 puts the scope chip right next to the
