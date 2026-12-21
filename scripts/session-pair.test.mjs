@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { wholeSessionPair } from "../cli/lib/session-pair.mjs";
+import { sessionPairOptions, wholeSessionPair } from "../cli/lib/session-pair.mjs";
 
 // Sessions and workspaces as `dure ls` shows them, by the beginning of each ID
 // (#2924): scripts pass a row's two cells on as `<session> --workspace <id>`.
@@ -79,5 +79,17 @@ describe("a Session and workspace typed as dure ls shows them", () => {
     const failed = vi.fn(async () => ({ kind: "dure.sessions.error" }));
     expect(await wholeSessionPair({ sessionId: "970661a0", workspaceId: "970661a0", list: failed }))
       .toEqual({ sessionId: "970661a0", workspaceId: "970661a0" });
+  });
+});
+
+// Transcript selects an Agent, and an Agent's workspace may have no live
+// Session: its own selection takes the beginning, among the Agents'
+// workspaces, and refuses one that fits several (#2924).
+describe("transcript --workspace", () => {
+  it("is left to transcript's Agent selection, with no census read", async () => {
+    const context = vi.fn();
+    const opts = { rest: ["worker"], workspace: "5e5e5e" };
+    expect(await sessionPairOptions("transcript", opts, context, () => { throw new Error("refused"); })).toBe(opts);
+    expect(context).not.toHaveBeenCalled();
   });
 });
