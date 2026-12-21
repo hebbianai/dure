@@ -59,6 +59,8 @@ describe("going to a message of a conversation", () => {
 		goTo(C, 2);
 		expect(asked.rows.filter(Boolean).map((row) => row?.key)).toEqual(["message:2"]);
 		expect([marked(1), marked(2), marked(3)]).toEqual([false, true, false]);
+		// The keyboard goes on from the message.
+		expect(document.activeElement).toBe(screen.getByText("message 2").parentElement);
 		// The request is done with: nothing asks for the row again.
 		expect(useChannelsView.getState().messageJump).toBeNull();
 
@@ -66,6 +68,8 @@ describe("going to a message of a conversation", () => {
 		expect(marked(2)).toBe(true);
 		act(() => void vi.advanceTimersByTime(1));
 		expect(marked(2)).toBe(false);
+		// Focus stays where the person went.
+		expect(document.activeElement).toBe(screen.getByText("message 2").parentElement);
 	});
 
 	it("goes to the same message again, and to another while one is marked", () => {

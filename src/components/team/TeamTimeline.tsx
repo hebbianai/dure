@@ -1,5 +1,5 @@
 import { CircleSlash } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -99,6 +99,10 @@ export function TeamTimeline({
 		const timer = setTimeout(() => setHighlightedKey(null), JUMP_MARK_MS);
 		return () => clearTimeout(timer);
 	}, [highlightedKey]);
+	// The keyboard and a screen reader go on from the message too. It is
+	// focused as its row comes to be, which for a far one is after the
+	// scroll, and without a scroll of the browser's own.
+	const focusMarked = useCallback((row: HTMLDivElement | null) => row?.focus({ preventScroll: true }), []);
 	const items = useMemo<ChatTimelineContent[]>(() => {
 		return rows.map((row): ChatTimelineContent => {
 			if (row.kind === "day") {
@@ -153,11 +157,13 @@ export function TeamTimeline({
 				keepMounted: row.message.ask?.response !== undefined && row.message.ask.state === "open",
 				content: (
 					<div
+						ref={highlighted ? focusMarked : undefined}
+						tabIndex={-1}
 						data-highlighted={highlighted ? "true" : undefined}
 						className={
 							highlighted
-								? "rounded-md bg-glass-tint-selected/70 transition-colors"
-								: "transition-colors"
+								? "rounded-md bg-glass-tint-selected/70 outline-none transition-colors"
+								: "outline-none transition-colors"
 						}
 					>
 						<TeamMessageRow
@@ -173,7 +179,7 @@ export function TeamTimeline({
 				),
 			};
 		});
-	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, highlightedKey]);
+	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, highlightedKey, focusMarked]);
 	const shown = useMemo(() => {
 		if (!extra) return items;
 		const row = { key: extra.key, content: extra.content };
