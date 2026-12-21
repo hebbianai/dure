@@ -16,9 +16,7 @@ surface:
         - "surface:agents/ChatMarkdown"
         - "surface:agents/ChatToolBurst"
         - "surface:agents/TranscriptContents"
-    # First-run components render within their parent surface. OnboardingHero
-    # is also shared with the folder-start screen; that composition belongs
-    # to OnboardingFolderStart.
+    # The import preview owns these nested first-run components.
     "surface:onboarding/OnboardingImportPreview":
       members:
         - "surface:onboarding/OnboardingImportCheckbox"
@@ -26,12 +24,6 @@ surface:
         - "surface:onboarding/OnboardingImportLayoutPreview"
         - "surface:onboarding/OnboardingImportSpaceGroup"
         - "surface:onboarding/OnboardingImportToolbar"
-    # The agent-CLI installer row (b317983a9) is exported from and rendered
-    # only inside OnboardingFolderStart; that surface's spec already describes
-    # the install command rows and owns their states.
-    "surface:onboarding/OnboardingFolderStart":
-      members:
-        - "surface:onboarding/ProviderInstallCommandRow"
     # The one-click CLI update row renders only inside ProvidersPage's
     # per-provider CLI section and has no route or story of its own; the
     # ProvidersPage spec's CLI-update-row section judges its states too.
