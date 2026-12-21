@@ -218,7 +218,7 @@ export function ActivityRail({
 	useSurfaceCommit("commit.rail");
 	const sidebarOpen = useWindowSidebarStore((state) => state.open);
 	const sidebarTab = useEffectiveSidebarTab();
-	const setSidebarTab = useWindowSidebarStore((state) => state.setTab);
+	const showTab = useWindowSidebarStore((state) => state.showTab);
 	const toggleSidebar = useWindowSidebarStore((state) => state.toggle);
 	// The same needs-person map as Next up, the Dock badge and the Spaces
 	// rollups, so the count never disagrees with the list it leads to: Work's
@@ -289,26 +289,23 @@ export function ActivityRail({
 
 	/** Opens a view; on the one already open, folds or unfolds the sidebar. */
 	const openView = (id: RailViewId) => {
-		if (sidebarTab === id) {
-			toggleSidebar();
-			return;
-		}
-		setSidebarTab(id);
-		if (!sidebarOpen) toggleSidebar();
+		if (sidebarTab === id) toggleSidebar();
+		else showTab(id);
+	};
+	const showPluginView = (containerKey: string) => {
+		onOpenPluginContainer?.(containerKey);
+		showTab("plugin");
 	};
 	const openPluginView = (containerKey: string) => {
 		if (sidebarTab === "plugin" && activePluginContainerKey === containerKey) {
 			toggleSidebar();
-			return;
+		} else {
+			showPluginView(containerKey);
 		}
-		onOpenPluginContainer?.(containerKey);
-		setSidebarTab("plugin");
-		if (!sidebarOpen) toggleSidebar();
 	};
 	/** "More" opens what it lists and keeps its icon on the rail. */
 	const openFromMore = (key: string, open: () => void) => {
 		views.keep(key);
-		if (!sidebarOpen) toggleSidebar();
 		open();
 	};
 
@@ -417,7 +414,7 @@ export function ActivityRail({
 	const moreViewItem = (view: (typeof RAIL_VIEWS)[number]) => {
 		const Icon = RAIL_ICONS[view.id];
 		return moreItem(view.id, <Icon className={RAIL_ICON_SIZE} />, view.label(), () =>
-			setSidebarTab(view.id),
+			showTab(view.id),
 		);
 	};
 	const moreLabel = t("sidebar.rail.more");
@@ -483,10 +480,7 @@ export function ActivityRail({
 										className={RAIL_ICON_SIZE}
 									/>,
 									pluginLocalizedText(contribution.container.title, lang),
-									() => {
-										onOpenPluginContainer?.(containerKey);
-										setSidebarTab("plugin");
-									},
+									() => showPluginView(containerKey),
 								)}
 							</PluginRailItem>
 						);

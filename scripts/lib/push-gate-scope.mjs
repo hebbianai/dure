@@ -209,6 +209,23 @@ const VERIFICATION_AUTHORITY_PATHS = new Set([
   "scripts/run-push-gates.mjs",
 ]);
 
+// The public workflow and the workflows it calls run the checks the modules
+// above choose.
+const CHECK_WORKFLOW_PATHS = new Set([
+  ".github/workflows/dependency-advisories.yml",
+  ".github/workflows/hosted-macos-turn.yml",
+  ".github/workflows/public-repository.yml",
+]);
+
+/**
+ * Whether a change to `path` changes which checks run or what they accept. A
+ * Beta built on such a change waits for main's run of every suite instead of
+ * the merge queue's check, which that change judged itself (#2866).
+ */
+export function decidesChecks(path) {
+  return VERIFICATION_AUTHORITY_PATHS.has(path) || CHECK_WORKFLOW_PATHS.has(path);
+}
+
 const ROOT_DOCUMENTS = new Set([
   "CLAUDE.md",
   "README.ko.md",

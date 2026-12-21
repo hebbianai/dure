@@ -224,6 +224,39 @@ describe("Dure Agent runtime client", () => {
 		});
 	});
 
+	it("says what became of a change from one read of the answer as sent (#2662)", async () => {
+		const source = envelope();
+		const context = projectionContext();
+		const result = {
+			state: "stable",
+			schemaVersion: 1,
+			projectionContext: context,
+			receipt: source.result.receipt,
+		};
+		const invokeCommand = vi.fn().mockResolvedValue({ ...source, result });
+		const done = vi.fn(() => false);
+
+		const read = await createDureAgentRuntimeClient({
+			invokeCommand,
+		}).inspectChange("agent-1", source.routeAuthority, {
+			sourceRevision: 1,
+			ours: () => true,
+			done,
+		});
+
+		expect(read).toMatchObject({
+			outcome: "not_changed",
+			observed: { state: "stable", projectionContext: context },
+		});
+		expect(done).toHaveBeenCalledWith(result);
+		expect(invokeCommand).toHaveBeenCalledOnce();
+		expect(invokeCommand).toHaveBeenCalledWith("dure_backend_request", {
+			route: { kind: "exact", authority: source.routeAuthority },
+			operation: "agent_runtime.projection.inspect",
+			body: { schemaVersion: 1, agentId: "agent-1" },
+		});
+	});
+
 	it("parses one authoritative source snapshot for a stopped runtime", async () => {
 		const envelopeSource = envelope();
 		const context = projectionContext();
