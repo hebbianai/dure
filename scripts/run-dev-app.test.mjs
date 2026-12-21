@@ -13,7 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { finishDevLaunchFixtureRunner } from "./lib/dev-launch-fixture-cleanup.mjs";
+import {
+  finishDevLaunchFixtureRunner,
+  FIXTURE_READINESS_TIMEOUT_MS,
+} from "./lib/dev-launch-fixture-cleanup.mjs";
 import {
   appControlDirectory,
   resolveDevServer,
@@ -29,7 +32,6 @@ import {
   boundedDevLaunchFixtureOutcome,
   createDevLaunchFixtureRegistry,
   FIXTURE_LIFECYCLE_TIMEOUT_MS,
-  FIXTURE_READINESS_TIMEOUT_MS,
   processGroupWitnessReadySource,
   writeFixtureBackendRuntime,
   writeFixtureNodeDependencies,

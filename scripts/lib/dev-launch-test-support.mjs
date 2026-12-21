@@ -36,7 +36,6 @@ export const processGroupWitnessModuleUrl = new URL(
   import.meta.url,
 ).href;
 export const FIXTURE_LIFECYCLE_TIMEOUT_MS = CHILD_STOP_TIMEOUT_MS;
-export const FIXTURE_READINESS_TIMEOUT_MS = 20_000;
 
 export function writeFixtureNodeDependencies(root, lock = "lockfileVersion: '9.0'\n") {
   mkdirSync(join(root, "node_modules/.pnpm"), { recursive: true });

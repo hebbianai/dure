@@ -1,5 +1,7 @@
 import { boundedDevLaunchFixtureOutcome } from "./dev-launch-test-support.mjs";
 
+export const FIXTURE_READINESS_TIMEOUT_MS = 20_000;
+
 export async function finishDevLaunchFixtureRunner(
   { child, completed, processGroupId },
   { requestStop, timeoutMs = 5_000 } = {},
