@@ -18,6 +18,7 @@ import type {
 	RelayedAgentNotice,
 } from "@/lib/ipc/notifications";
 import { useStore } from "@/store";
+import { t } from "@/lib/i18n";
 import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 type StoreState = ReturnType<typeof useStore.getState>;
@@ -388,6 +389,16 @@ describe("showBackendNotice", () => {
 			status: "not_sent",
 			reason: "visible",
 		});
+
+		for (const [summaryCount, body] of [
+			[1, t("notifications.agentMessage.summaryOne")],
+			[3, t("notifications.agentMessage.summaryMany", { count: 3 })],
+		] as const) {
+			await showBackendNotice("local", { ...kept, summaryCount }, looking);
+			expect(looking.notify).toHaveBeenLastCalledWith(
+				"agent-1", "message", body, { eventId: `notify:${kept.id}`, kept: place },
+			);
+		}
 
 		// A server's still goes to this computer's phones.
 		const there = { ...dependencies("build box"), notify: vi.fn(inView) };

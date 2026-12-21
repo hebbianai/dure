@@ -3,6 +3,7 @@
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useWorkedFor } from "@/components/team/useAgentNow";
+import { compactDuration } from "@/lib/ui/moment";
 
 const NOW = 1_800_000_000_000;
 const appWindow = vi.hoisted(() => ({ inFront: true }));
@@ -25,14 +26,14 @@ afterEach(() => {
 
 describe("useWorkedFor", () => {
 	it("says whole minutes off the shared clock, and nothing in the first minute", () => {
-		expect(renderHook(() => useWorkedFor(NOW - 10 * 60_000 - 59_000)).result.current).toBe("10m");
+		expect(renderHook(() => useWorkedFor(NOW - 10 * 60_000 - 59_000)).result.current).toBe(compactDuration([[10, "minute"]]));
 		expect(renderHook(() => useWorkedFor(NOW - 59_000)).result.current).toBe("");
 		expect(clock.follows).toEqual([true, true]);
 	});
 
 	it("follows no clock while the window isn't in front, or with no turn to date", () => {
 		appWindow.inFront = false;
-		expect(renderHook(() => useWorkedFor(NOW - 10 * 60_000)).result.current).toBe("10m");
+		expect(renderHook(() => useWorkedFor(NOW - 10 * 60_000)).result.current).toBe(compactDuration([[10, "minute"]]));
 		appWindow.inFront = true;
 		expect(renderHook(() => useWorkedFor(undefined)).result.current).toBe("");
 		expect(clock.follows).toEqual([false, false]);

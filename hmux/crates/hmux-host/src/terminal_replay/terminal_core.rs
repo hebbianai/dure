@@ -1,14 +1,11 @@
-#[cfg(feature = "ghostty-core")]
 use super::composite_viewport_source::HotHistoryViewportSource;
 use super::line_reading::RowCell;
-#[cfg(feature = "ghostty-core")]
 use super::terminal_history_transfer::TerminalHistoryTransferSource;
 use super::{TerminalPresentationDegradation, TerminalReplayError};
 use crate::local_protocol::ScreenSnapshotProfile;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TerminalCoreCheckpointFormat {
-    #[cfg(feature = "ghostty-core")]
     EngineNativeV1,
 }
 
@@ -32,15 +29,12 @@ pub(super) struct TerminalCoreCheckpoint {
 pub(super) struct TerminalCoreWrite {
     pub pty_replies: Vec<u8>,
     pub pty_reply_overflow: bool,
-    #[cfg(feature = "ghostty-core")]
     pub events: Vec<TerminalCoreEvent>,
-    #[cfg(feature = "ghostty-core")]
     pub event_overflow: bool,
     pub projection_changed: bool,
     pub presentation_degradation: Option<TerminalPresentationDegradation>,
 }
 
-#[cfg(feature = "ghostty-core")]
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum TerminalCoreEvent {
     ClipboardWrite(Vec<u8>),
@@ -78,31 +72,25 @@ pub(super) trait TerminalCore: Send {
         maximum: usize,
     ) -> Result<SnapshotRepaint, TerminalReplayError>;
     fn checkpoint(&self, maximum: usize) -> Result<TerminalCoreCheckpoint, TerminalReplayError>;
-    #[cfg(feature = "ghostty-core")]
     fn encode_input(
         &mut self,
         intent: &terminal_state_protocol::InputIntent,
     ) -> Result<Vec<u8>, TerminalReplayError>;
-    #[cfg(feature = "ghostty-core")]
     fn viewport_metadata(
         &self,
         through_event_id: u64,
     ) -> Result<terminal_state_protocol::StateSnapshot, TerminalReplayError>;
-    #[cfg(feature = "ghostty-core")]
     fn capture_hot_viewport_source(
         &self,
         requests: &[super::ViewportCaptureRequest],
         maximum_capture_bytes: usize,
     ) -> Result<std::sync::Arc<dyn HotHistoryViewportSource>, TerminalReplayError>;
     /// Offers every retained hot row to a find, newest first.
-    #[cfg(feature = "ghostty-core")]
     fn scan_hot_rows_for_find(
         &self,
         scan: &mut super::history_find::FindScan,
     ) -> Result<super::ghostty_core::HotFindScan, TerminalReplayError>;
-    #[cfg(feature = "ghostty-core")]
     fn history_transfer_source(&mut self) -> &mut dyn TerminalHistoryTransferSource;
-    #[cfg(feature = "ghostty-core")]
     fn seal_primary_screen_as_history(&mut self) -> Result<(), TerminalReplayError>;
     #[cfg(test)]
     fn application_cursor(&self) -> bool;

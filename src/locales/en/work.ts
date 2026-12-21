@@ -150,4 +150,10 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.about.account": "Account",
 	"work.side.about.runsOn": "Runs on",
 	"work.side.about.worksFor": "Works for",
+	"work.side.about.stop": "Stop",
+	"work.side.about.stopWorkingQuestion": "Stop {name}? Its current turn ends. The conversation and folder stay, and Resume starts it again.",
+	"work.side.about.stopFailed": "Could not stop this agent.",
+	"work.side.about.resumeFailed": "Could not resume this agent.",
+	"work.side.about.chooseComputerQuestion": "More than one computer has {name}. Which computer should this apply to?",
+	"work.side.about.duplicateTarget": "More than one entry matches this agent on the same computer. Refresh or reselect it in Work before changing it.",
 };
