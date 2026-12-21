@@ -88,7 +88,8 @@ export function useFirstStartFacts(
 						workspace.person,
 						kept.facts,
 					);
-					let through = answer.messages.at(-1)?.seq ?? kept.through;
+					let through =
+						answer.messages[answer.messages.length - 1]?.seq ?? kept.through;
 					if (answer.more && !facts.replied) {
 						// Bound an old or busy transcript; skipped history stays unknown.
 						const latest = await workspace.client.query(
@@ -107,7 +108,8 @@ export function useFirstStartFacts(
 								workspace.person,
 								facts,
 							);
-							through = latest.messages.at(-1)?.seq ?? through;
+							through =
+								latest.messages[latest.messages.length - 1]?.seq ?? through;
 						}
 					}
 					kept.facts = facts;
