@@ -59,6 +59,7 @@ mod checkpoint_bindings;
 mod checkpoints;
 mod child_result_notices;
 mod child_result_policies;
+mod child_result_refused;
 mod client_link_consents;
 mod client_link_delivery;
 mod client_outbox;

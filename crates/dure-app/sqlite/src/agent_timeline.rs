@@ -3264,7 +3264,7 @@ async fn complete_turn_effect_on(
         crate::agent_queued_steer::requeue_refused_on(
             connection,
             &binding,
-            &receipt.intent,
+            &receipt,
             completion.updated_at_ms,
         )
         .await?;
