@@ -14,11 +14,13 @@ import { agentActivityTimes } from "@/lib/spaces/unopenedAgentPresentation";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import {
+	agentKey,
 	type ListAgent,
 	type WorkConversationList,
 	type WorkConversationRow,
 	workConversationList,
 } from "@/lib/work/conversationList";
+import type { StartedNewAgent } from "@/lib/work/newAgentDraft";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -101,11 +103,12 @@ export function readWorkConversationList(
 	);
 }
 
-/** The row of the agent New has just started, which the list puts first. */
+/** The key of the row of the agent New has just started, which the list puts
+ * first: the key its row has (agentKey). */
 export function startedRowKey(
-	started: { profile: string; agentId: string } | null | undefined,
+	started: Pick<StartedNewAgent, "profile" | "agentId"> | null | undefined,
 ): string | undefined {
-	return started ? `${started.profile}\n${started.agentId}` : undefined;
+	return started ? agentKey(started.profile, started.agentId) : undefined;
 }
 
 /** The name a row shows, as the stores hold it now. */

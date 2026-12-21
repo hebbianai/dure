@@ -38,6 +38,7 @@ import { directConversations, watchDirectConversations } from "@/lib/team/direct
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { workPreviewOn } from "@/lib/work/workPreview";
 import { readWorkConversationList, readWorkRowName } from "@/lib/work/workRows";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
@@ -236,6 +237,8 @@ function readMenuBarList(): MenuBarList {
 		conversationPresentationRevision(),
 		direct.getState(),
 		unreadFrom,
+		// The agent New just started, which Work lists first.
+		useWorkNewStore.getState().started,
 		currentLang(),
 	];
 	if (!listed || inputs.some((input, index) => input !== listed?.inputs[index])) {
@@ -301,6 +304,9 @@ function followMenuBarList(changed: () => void): () => void {
 			if (state.displayStates !== previous.displayStates || state.recoveryWaits !== previous.recoveryWaits) {
 				changed();
 			}
+		}),
+		useWorkNewStore.subscribe((state, previous) => {
+			if (state.started !== previous.started) changed();
 		}),
 		subscribeConversationPresentation(changed),
 		directConversations().subscribe(changed),
