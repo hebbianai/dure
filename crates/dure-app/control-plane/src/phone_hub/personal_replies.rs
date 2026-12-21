@@ -7,7 +7,7 @@ use agent_orchestration::domain::SenderOrigin;
 use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnStageEvidenceV1};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::ConversationKind;
-use dure_team::host::{Answer, Query};
+use dure_team::host::{Answer, Command, Query};
 use dure_team::id::{AgentRef, ClientId, HomeId};
 use sha2::{Digest, Sha256};
 
@@ -134,13 +134,6 @@ pub(crate) async fn answer(
     if !answers_a_work_message(state, agent, turn).await? {
         return Ok(false);
     }
-    let Some(text) = turn
-        .response
-        .as_deref()
-        .filter(|text| !text.trim().is_empty())
-    else {
-        return Ok(false);
-    };
     let agent_ref = AgentRef::new(agent.as_str()).map_err(unavailable)?;
     let candidates = opened
         .reply_candidates(home.clone(), agent_ref.clone())
@@ -226,6 +219,29 @@ pub(crate) async fn answer(
         }
     }
     let Some(received) = received else {
+        return Ok(false);
+    };
+    // Acceptance can still mean waiting inside the provider. A completed
+    // turn proves these inputs were taken; keep that fact in the agent's
+    // existing read mark, even when the turn supplied no final text.
+    let Decided::Done(_) = opened
+        .run(
+            home,
+            Who::Agent(agent_ref.clone()),
+            Command::MarkRead {
+                conversation: conversation.clone(),
+                seq: received,
+            },
+        )
+        .await?
+    else {
+        return Ok(false);
+    };
+    let Some(text) = turn
+        .response
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+    else {
         return Ok(false);
     };
     let client_id = client_id(agent.as_str(), &turn.key, received);
