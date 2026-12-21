@@ -41,7 +41,9 @@ pub use cleanup::{
     close_abandoned_create, close_exact_create, close_retired_create, closed_retired_chain,
     closed_retired_chain_receipt, resolve_create_origin,
 };
-pub use conversation_continuation::{ConversationContinuationClaim, claim_continued_conversation};
+pub use conversation_continuation::{
+    ConversationContinuationClaim, claim_continued_conversation, claim_first_observed_conversation,
+};
 use conversation_handoff::ManagedConversationWriterHandoff;
 pub use conversation_handoff::{
     ConversationWriterHandoffPreparation, ConversationWriterHandoffRelease,
@@ -91,6 +93,11 @@ const CONTINUED_CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 2;
 /// only while that handoff is pending; older runtimes refuse the whole shard
 /// meanwhile rather than rewrite it without the handoff.
 const HANDOFF_CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 3;
+/// A claim whose owner's create named no conversation: its Host observed the
+/// conversation first, and the owner's record keeps that observation. Older
+/// runtimes refuse the whole shard rather than read the claim against a
+/// record that, to them, names no conversation.
+const OBSERVED_CONVERSATION_WRITER_SCHEMA_VERSION: u16 = 4;
 /// What a runtime says of conversation writer records a newer one wrote.
 const MANAGED_CONVERSATION_WRITER_NEWER: &str = "hmux_managed_conversation_writer_newer: a newer Hmux on this computer recorded who writes this conversation; update Dure here to continue it";
 const PROVIDER_RELEASE_GUARD_SCHEMA_VERSION: u16 = 1;
@@ -857,8 +864,23 @@ struct ManagedCreateLedgerRecord {
     created_unix_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     authority: Option<ManagedCreateLedgerAuthorityV3>,
+    /// The first conversation the Host observed in a session whose create
+    /// named none. Set once and never replaced. Every shipped reader ignores
+    /// it; one that rewrites the record drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed_conversation_identity: Option<ProviderConversationIdentitySeed>,
     #[serde(flatten)]
     state: ManagedCreateLedgerRecordState,
+}
+
+impl ManagedCreateLedgerRecord {
+    /// The conversation this record's writer claim is about: the one its
+    /// create named, or else the one its Host observed first.
+    fn claimed_conversation(&self) -> Option<&ProviderConversationIdentitySeed> {
+        self.conversation_identity
+            .as_ref()
+            .or(self.observed_conversation_identity.as_ref())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -937,19 +959,39 @@ struct ManagedConversationWriterClaim {
     /// The one create the owner hands this conversation to, while pending.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     handoff: Option<ManagedConversationWriterHandoff>,
+    /// The owner's create named no conversation. Its record keeps the one its
+    /// Host observed first, which is `owner_conversation`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    observed: bool,
 }
 
 impl ManagedConversationWriterClaim {
-    /// The conversation the owner's create record names.
+    /// The conversation the owner's create record names, or for an observed
+    /// claim, the one its Host observed first.
     fn owner_conversation(&self) -> &ProviderConversationIdentitySeed {
         self.continued_from
             .as_ref()
             .unwrap_or(&self.conversation_identity)
     }
 
+    /// Whether `record` is still this claim's owner record as to its
+    /// conversation. An observed claim needs only a record whose create named
+    /// none: the observation there orders the source (see
+    /// `conversation_writer_after`), and an older runtime that rewrote the
+    /// record dropped it without changing the owner.
+    fn owner_record_names_conversation(&self, record: &ManagedCreateLedgerRecord) -> bool {
+        if self.observed {
+            record.conversation_identity.is_none()
+        } else {
+            record.conversation_identity.as_ref() == Some(self.owner_conversation())
+        }
+    }
+
     /// The schema version this claim's optional parts require.
     fn required_schema_version(&self) -> u16 {
-        if self.handoff.is_some() {
+        if self.observed {
+            OBSERVED_CONVERSATION_WRITER_SCHEMA_VERSION
+        } else if self.handoff.is_some() {
             HANDOFF_CONVERSATION_WRITER_SCHEMA_VERSION
         } else if self.continued_from.is_some() {
             CONTINUED_CONVERSATION_WRITER_SCHEMA_VERSION
@@ -3373,6 +3415,7 @@ pub fn claim_unborn_successor_cleanup(
         request_digest: expected.request_digest.clone(),
         conversation_identity: None,
         conversation_writer_released: false,
+        observed_conversation_identity: None,
         canonical_rehost_recipe: None,
         created_unix_ms: unix_time_ms(),
         authority: None,
@@ -3822,6 +3865,7 @@ where
             request_digest: successor_canonical_request_digest(successor).to_string(),
             conversation_identity,
             conversation_writer_released: false,
+            observed_conversation_identity: None,
             canonical_rehost_recipe,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {
@@ -4582,6 +4626,22 @@ impl ManagedCreateLedgerReservation {
         let current = shard.records.get(&self.record_key).ok_or_else(|| {
             "hmux_managed_create_ledger_invalid: reserved record disappeared".to_string()
         })?;
+        // The Host records the conversation it observed first while this
+        // create still advances its record. That observation is kept, never a
+        // conflict.
+        let mut next = next;
+        if self.record.observed_conversation_identity.is_none()
+            && let Some(observed) = current.observed_conversation_identity.as_ref()
+        {
+            let mut reserved = self.record.clone();
+            reserved.observed_conversation_identity = Some(observed.clone());
+            if &reserved == current {
+                self.record = reserved;
+                if next.observed_conversation_identity.is_none() {
+                    next.observed_conversation_identity = Some(observed.clone());
+                }
+            }
+        }
         if current == &next {
             self.record = next;
             return Ok(());
@@ -5168,6 +5228,7 @@ impl ManagedConversationWriterAdmission {
             owner,
             continued_from: None,
             handoff: None,
+            observed: false,
         };
         self.write_claim(claim)
     }
@@ -5255,8 +5316,7 @@ fn ensure_successor_conversation_writer_available(
     {
         return Err(handoff.refusal(claim, released_claim.is_some()));
     }
-    if (claim.owner == source_owner
-        && source_record.conversation_identity.as_ref() == Some(claim.owner_conversation()))
+    if (claim.owner == source_owner && claim.owner_record_names_conversation(source_record))
         || claim.owner == target_owner
     {
         return Ok(());
@@ -5410,7 +5470,7 @@ fn conversation_writer_claim_matches_owner_record(
         && record.session_id == claim.owner.session_id
         && record.idempotency_key == claim.owner.idempotency_key
         && record.request_digest == claim.owner.request_digest
-        && record.conversation_identity.as_ref() == Some(claim.owner_conversation()))
+        && claim.owner_record_names_conversation(record))
 }
 
 fn conversation_writer_owner_is_released(
@@ -5436,7 +5496,7 @@ fn conversation_writer_owner_is_released(
         || record.session_id != claim.owner.session_id
         || record.idempotency_key != claim.owner.idempotency_key
         || record.request_digest != claim.owner.request_digest
-        || record.conversation_identity.as_ref() != Some(claim.owner_conversation())
+        || !claim.owner_record_names_conversation(&record)
     {
         return Err(
             "hmux_managed_create_ledger_invalid: conversation writer owner changed".to_string(),
@@ -5548,10 +5608,11 @@ pub fn conversation_writer_holder(
 /// [`conversation_writer_holder`], an owner that exited without a successor
 /// still counts: no session wrote the conversation after it.
 ///
-/// Only a source whose own create claimed this conversation is ordered by
-/// the claim. A create without a conversation identity never claims the one
-/// it later writes, so for it, and when no create ever claimed the
-/// conversation, the answer is `None`.
+/// Only a source that claimed this conversation is ordered by the claim: its
+/// create named it, or its create named none and its Host observed this one
+/// first. For any other source, and when nobody ever claimed the
+/// conversation, the answer is `None`. So is it for a source whose record an
+/// older runtime rewrote without its observation.
 pub fn conversation_writer_after(
     discovery_root: &Path,
     identity: &ProviderConversationIdentitySeed,
@@ -5573,7 +5634,7 @@ pub fn conversation_writer_after(
         shard
             .records
             .get(&source_key)
-            .is_some_and(|record| record.conversation_identity.as_ref() == Some(identity))
+            .is_some_and(|record| record.claimed_conversation() == Some(identity))
     };
     if !source_claimed_it {
         return Ok(None);
@@ -5645,7 +5706,7 @@ fn validate_conversation_writer_shard(
         || shard
             .claims
             .values()
-            .any(|claim| claim.schema_version > HANDOFF_CONVERSATION_WRITER_SCHEMA_VERSION)
+            .any(|claim| claim.schema_version > OBSERVED_CONVERSATION_WRITER_SCHEMA_VERSION)
     {
         return Err(MANAGED_CONVERSATION_WRITER_NEWER.to_string());
     }
@@ -6170,7 +6231,13 @@ fn validate_record(
             );
         }
     }
-    if let Some(identity) = &record.conversation_identity {
+    for identity in [
+        &record.conversation_identity,
+        &record.observed_conversation_identity,
+    ]
+    .into_iter()
+    .flatten()
+    {
         identity
             .validate()
             .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;

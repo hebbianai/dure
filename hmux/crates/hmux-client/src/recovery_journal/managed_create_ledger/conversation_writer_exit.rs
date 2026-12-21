@@ -38,8 +38,7 @@ pub(super) fn completed_conversation_writer_has_exited(
         || receipt.session_id() != record.session_id
         || receipt.discovery_root() != discovery_root
         || record
-            .conversation_identity
-            .as_ref()
+            .claimed_conversation()
             .is_some_and(|identity| identity.provider_id() != receipt.provider_id())
     {
         return Err(

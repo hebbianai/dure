@@ -5,6 +5,7 @@ mod create_record;
 mod generation_evidence;
 mod launch_release;
 mod legacy_successor_index;
+mod observed_conversation;
 mod pending_cleanup;
 mod predecessor_coverage;
 mod retired_cleanup;
@@ -160,6 +161,7 @@ fn write_retained_v2_generation(
             request_digest: digest.to_string(),
             conversation_identity: None,
             conversation_writer_released: false,
+            observed_conversation_identity: None,
             canonical_rehost_recipe: None,
             created_unix_ms: unix_time_ms(),
             authority: None,
@@ -300,6 +302,7 @@ fn write_legacy_successor_shard_over_old_record_budget(
                 request_digest: request_digest(1),
                 conversation_identity: None,
                 conversation_writer_released: false,
+                observed_conversation_identity: None,
                 canonical_rehost_recipe: None,
                 created_unix_ms: unix_time_ms(),
                 authority: None,
