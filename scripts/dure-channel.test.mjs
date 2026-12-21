@@ -388,6 +388,18 @@ describe("dure channel", () => {
       expect(sent(answers.requestBackend, 3).body.command).toEqual({ do: "mark_read", conversation: "conv-notes", seq: 3 });
     });
 
+    it("names an agent the app doesn't list by its short ID, and --json by its whole ID (#2924)", async () => {
+      const unlisted = `agent-${"970661a0".repeat(4)}`;
+      const read = async (json) => {
+        const answers = backend(page([[notes, 0]]), messages(message(3, "prn-away", "anyone?")),
+          agents([unlisted, "prn-away"]), done);
+        expect(await runChannelCommand(["read", "notes", "3", ...json], { ...answers, environment: {}, loadRegistry })).toBe(0);
+        return answers.output.mock.calls[0][0];
+      };
+      expect((await read([])).split("\n").at(-1)).toBe("→ 3  970661a0: anyone?");
+      expect(JSON.parse(await read(["--json"])).messages[0].author).toMatchObject({ name: unlisted });
+    });
+
     it("says there is no such message, and marks nothing", async () => {
       const answers = backend(page([[notes, 0]]), messages(message(10, "prn-person", "later")));
       expect(await runChannelCommand(["read", "notes", "9"], { ...answers, environment: {}, loadRegistry })).toBe(2);

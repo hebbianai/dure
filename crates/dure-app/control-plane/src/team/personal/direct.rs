@@ -102,6 +102,8 @@ impl Opened {
             mentions: Vec::new(),
             attachments,
             client_id,
+            ask: None,
+            answers: None,
             signed: None,
         };
         Ok(match self.run(home, Who::Agent(agent), post).await? {
@@ -153,6 +155,8 @@ impl Opened {
             mentions: Vec::new(),
             attachments,
             client_id: client_id.clone(),
+            ask: None,
+            answers: None,
             signed: None,
         };
         let delivery_id = dure_team::id::DeliveryId::new(client_id.as_str())

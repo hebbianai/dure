@@ -51,6 +51,8 @@ fn post(notes: &ResourceId, thread: Option<u64>, body: &str, mentions: &[&Princi
         mentions: mentions.iter().map(|it| (*it).clone()).collect(),
         attachments: Vec::new(),
         client_id: ClientId::new(format!("c-{}", body.len())).expect("a client id"),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }

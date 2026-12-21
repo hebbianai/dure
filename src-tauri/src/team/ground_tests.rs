@@ -71,6 +71,8 @@ fn said(at: &Conversation, client: &str) -> Command {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: ClientId::new(client).unwrap(),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
