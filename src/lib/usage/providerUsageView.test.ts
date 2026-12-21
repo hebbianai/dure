@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import type {
-	AntigravityUsageSnapshot,
+	AccountUsageCheck,
 	ClaudeCollectorState,
 	ClaudeUsageSnapshot,
 	CodexUsageSnapshot,
@@ -647,28 +647,33 @@ describe("the Antigravity usage view", () => {
 		window: string,
 		usedPercent: number,
 		resetsAt: number | null,
-	) => ({ id: window, name: "Quota", group, window, usedPercent, resetsAt });
-	const check = (
-		over: Partial<AntigravityUsageSnapshot> = {},
-	): AntigravityUsageSnapshot => ({
+	) => ({ group, window, usedPercent, resetsAt });
+	const check = (over: Partial<AccountUsageCheck> = {}): AccountUsageCheck => ({
 		credentialId: "acc-g",
 		capturedAt: NOW - 120,
 		attemptedAt: NOW - 120,
 		error: null,
-		buckets: [
+		...over,
+	});
+	// The quotas, as the backend's reader serves the check's.
+	const quotas = servedLogin("acc-g", {
+		capturedAt: NOW - 120,
+		groupWindows: [
 			quota("Gemini Models", "weekly", 72, NOW + 2 * 86_400),
 			quota("Gemini Models", "5h", 20, NOW + 3_600),
 			quota("Claude and GPT models", "5h", 0, null),
 			quota("Claude and GPT models", "weekly", 100, NOW + 86_400),
 		],
-		...over,
 	});
 	const antigravity = (
-		snapshots: AntigravityUsageSnapshot[],
+		snapshots: AccountUsageCheck[],
 		account: { id: string } | null = { id: "acc-g" },
 	) =>
 		usageSurface("antigravity").view({
-			u5: report({ antigravityAccountSnapshots: snapshots }),
+			u5: report({
+				antigravityAccountSnapshots: snapshots,
+				antigravityLogins: [quotas],
+			}),
 			u24: null,
 			working: 1,
 			nowSec: NOW,
@@ -715,7 +720,7 @@ describe("the Antigravity usage view", () => {
 		],
 		[
 			"a check that never succeeded",
-			check({ capturedAt: null, error: "antigravity_usage_timeout", buckets: [] }),
+			check({ capturedAt: null, error: "antigravity_usage_timeout" }),
 			t("usage.status.checkFailed"),
 		],
 		[
