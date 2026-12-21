@@ -5375,6 +5375,7 @@ describe("페어링한 컴퓨터", () => {
     // Earlier app cases reload modules; spy on the instances this app will use.
     const [{ personalCommands }, { watchCommands }] = await Promise.all([import("./personalCommands"), import("./watchCommands")]);
     hubRows = [hubRow()];
+    hubNewOffered = true; // A computer that offers New serves the person's conversations too.
     const talk = (id: string, name: string, seq: number, unread: number, text: string) => ({ conversation: `conversation-${id}`, kind: "dm",
       with: [{ principal: `principal-${id}`, kind: "agent", agentId: id, name }],
       newest: { seq, atMs: Date.now(), author: `principal-${id}`, text, files: 0 }, unread, lastReadSeq: seq - unread });
@@ -5388,6 +5389,10 @@ describe("페어링한 컴퓨터", () => {
     });
     try {
       const root = await launch();
+      // A computer tells a watch it took to read, and again at each change.
+      const changed = () => { for (const notice of notices) notice("changed"); };
+      await vi.waitFor(() => expect(notices).not.toHaveLength(0));
+      changed();
       await vi.waitFor(() => expect(root.textContent).toContain("atlas lead"));
       [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("wiring"))?.click();
       await settle();
@@ -5395,7 +5400,7 @@ describe("페어링한 컴퓨터", () => {
       expect(root.querySelector(".incoming")).toBeNull();
 
       items = [items[0]!, talk("atlas", "atlas lead", 2, 1, "Should the importer skip rows without a date?")];
-      for (const notice of notices) notice("changed");
+      changed();
       await vi.waitFor(() => expect(root.querySelector(".session > .session__header + .incoming")?.textContent).toContain("atlas lead"));
       expect(root.querySelector(".incoming__words")?.textContent).toBe("Should the importer skip rows without a date?");
       pick(root, ".incoming__open").click();
