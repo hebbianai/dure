@@ -305,6 +305,21 @@ describe("the team client store over a fake host", () => {
 		});
 	});
 
+	it("asks who is in once about an author the people never name, however often it writes", async () => {
+		const { host, store, held } = await started();
+		const query = vi.spyOn(host.client, "query");
+		const peopleReads = () => query.mock.calls.filter(([, asked]) => asked.read === "people").length;
+		const post = (clientId: string) =>
+			host.act("org-studio", "prn-ghost", { do: "post", conversation: "cnv-design", body: "hi", mentions: [], clientId });
+		post("g-1");
+		await vi.waitFor(() => expect(peopleReads()).toBe(1));
+		post("g-2");
+		await vi.waitFor(() => expect(held()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(4));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(peopleReads()).toBe(1);
+		store.stop();
+	});
+
 	it("asks again for who is in while the host is busy", async () => {
 		const { host, store, held } = await started({ retryMs: 1 });
 		const passOn = host.client.query.bind(host.client);

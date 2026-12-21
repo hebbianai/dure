@@ -281,7 +281,7 @@ describe("applyWatched", () => {
 		expect(followUps(held, [{ event: "members" }, { event: "members" }])).toEqual({ conversations: false, people: true, roots: [] });
 	});
 
-	it("asks for the people again once an event names someone they don't, as an agent let in by its first message", () => {
+	it("asks for the people again once an event names someone they don't, once each until a gap", () => {
 		const held = workspace();
 		const dm = { id: "d", kind: "dm", visibility: "private", parties: ["mina", "agent"], lastSeq: 1 } as const;
 		expect(followUps(held, [{ event: "conversation", conversation: dm }]).people).toBe(true);
@@ -292,6 +292,13 @@ describe("applyWatched", () => {
 		expect(followUps(held, [{ event: "conversation", conversation: known }]).people).toBe(false);
 		expect(followUps(held, [{ event: "entered", conversation: "c", principal: "ray" }]).people).toBe(false);
 		expect(followUps(held, [{ event: "posted", message: message(3) }]).people).toBe(false);
+		// Once each: one the people never name costs one read, not one a batch.
+		const ghost = { event: "posted", message: message(3, { author: "agent" }) } as const;
+		const asked = applyWatched(held, watched([ghost]));
+		expect(followUps(asked, [{ event: "posted", message: message(4, { author: "agent" }) }]).people).toBe(false);
+		expect(followUps(asked, [{ event: "posted", message: message(4, { author: "zoe" }) }]).people).toBe(true);
+		// A gap reads everything again; after it, they are asked about anew.
+		expect(followUps(applyWatched(asked, watched([], true)), [ghost]).people).toBe(true);
 	});
 
 	it("asks for the list again when the person enters or leaves, passes over what it does not know, and marks a gap stale", () => {
