@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { currentLang, setLang } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import { resolveAgentState } from "@/lib/agents/agentStateModel";
 import { agentNow, unansweredSinceMs, workedFor } from "./agentNow";
@@ -111,12 +112,22 @@ describe("agentNow", () => {
 });
 
 describe("workedFor", () => {
+	const minute = 60_000;
+	const shown = currentLang();
+	afterEach(() => setLang(shown));
+
+	it("says the time in the reader's language", () => {
+		setLang("ko");
+		expect(workedFor(0, 10 * minute)).toBe("10분");
+		expect(workedFor(0, 65 * minute)).toBe("1시간 5분");
+	});
+
 	it("is the line's time without its seconds, and nothing in the first minute or with no start", () => {
-		const minute = 60_000;
+		setLang("en");
 		expect(workedFor(0, 59_000)).toBe("");
-		expect(workedFor(0, minute)).toBe("1m");
-		expect(workedFor(0, 9 * minute + 59_000)).toBe("9m");
-		expect(workedFor(0, 65 * minute)).toBe("1h 05m");
+		expect(workedFor(0, minute)).toBe("1 min");
+		expect(workedFor(0, 9 * minute + 59_000)).toBe("9 min");
+		expect(workedFor(0, 65 * minute)).toBe("1 hr 5 min");
 		expect(workedFor(undefined, 65 * minute)).toBe("");
 		// A clock that reads before the start shows nothing, never a negative time.
 		expect(workedFor(minute, 0)).toBe("");
