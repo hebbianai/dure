@@ -11,3 +11,15 @@ export function usePaneRecoveryRunning(paneId: string | undefined): boolean {
 	);
 	return health?.recovery === "running";
 }
+
+/** The cause left behind when an out-of-pane recovery (such as Resume from
+ * Spaces for a never-created session) failed. */
+export function usePaneRecoveryFailure(
+	paneId: string | undefined,
+): string | undefined {
+	const desktopId = useWorkspaceRuntimeDesktopId();
+	const health = useHmuxPaneHealthPresentation(
+		hmuxPaneHealthId(desktopId, paneId ?? ""),
+	);
+	return health?.recovery === "failed" ? health.reason : undefined;
+}

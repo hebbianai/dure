@@ -812,10 +812,10 @@ describe("native conversation refresh and pending prompt", () => {
 				);
 				return this;
 			},
-			/** The program says nothing is queued any more. */
+			/** The Host reports the turn at rest. */
 			rests(turnCompletedCount = snapshot?.turnCompletedCount) {
 				waiting = nativeAgentChatPendingReleased(waiting, turnCompletedCount, {
-					queueEmptySinceMs: 2_000,
+					idleSinceMs: 2_000,
 				});
 				return this;
 			},
@@ -1128,7 +1128,7 @@ describe("native conversation refresh and pending prompt", () => {
 		expect(sent().reads(read([], "4")).live()).toEqual([]);
 	});
 
-	it("releases at the program's rest only what stands in its queue", () => {
+	it("releases at Host rest only what stood in the turn queue", () => {
 		const queued = pending({ whileWorking: true });
 		const unconfirmed = pending({ whileWorking: true, unconfirmed: true });
 		const started = pending();
@@ -1144,18 +1144,17 @@ describe("native conversation refresh and pending prompt", () => {
 				prompt.turnCompletedCountBefore,
 			]);
 		// The turn it was queued into may not have reached this view yet.
-		expect(released({ queueEmptySinceMs: 999 })).toEqual([
+		expect(released({ idleSinceMs: 999 })).toEqual([
 			[false, "2"],
 			[false, "2"],
 			[false, "2"],
 		]);
-		expect(released({ queueEmptySinceMs: 1_000 })).toEqual([
+		expect(released({ idleSinceMs: 1_000 })).toEqual([
 			[true, "7"],
 			[false, "2"],
 			[false, "2"],
 		]);
-		// Background work keeps the program from saying it rests: the grace is
-		// for every prompt.
+		// The grace releases every prompt.
 		expect(released("grace")).toEqual([
 			[true, "7"],
 			[true, "7"],
@@ -1164,7 +1163,7 @@ describe("native conversation refresh and pending prompt", () => {
 		const unchanged = [{ ...queued, released: true }];
 		expect(
 			nativeAgentChatPendingReleased(unchanged, undefined, {
-				queueEmptySinceMs: 2_000,
+				idleSinceMs: 2_000,
 			}),
 		).toBe(unchanged);
 	});
