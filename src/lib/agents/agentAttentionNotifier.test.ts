@@ -589,12 +589,13 @@ describe("agent messages (dure notify)", () => {
       eventId: "notify:w.2",
       target: { kind: "work", ...kept, windowLabel: "main" },
     });
-    // A turn that finished keeps its pane's route alone.
-    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentDone: true, suppressWhenVisible: false });
+    // An alert that is no message keeps its pane's route alone. A finished
+    // turn was that alert, and raises none since #3124.
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentExited: true, suppressWhenVisible: false });
     mocks.mountedDockviewEntries.mockReturnValue([["desktop-a", mountedPane("agent:agent-a")]]);
-    await notifyAgentEvent("agent-a", "done", "Turn finished", { eventId: "turn:w.3" });
-    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Turn finished", {
-      eventId: "turn:w.3",
+    await notifyAgentEvent("agent-a", "exited", "Session ended", { eventId: "exit:w.3" });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Session ended", {
+      eventId: "exit:w.3",
       target: { kind: "pane", desktopId: "desktop-a", panelId: "agent:agent-a", windowLabel: "main" },
     });
   });

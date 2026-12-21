@@ -13,6 +13,7 @@ import {
 	type ObservedProviderExit,
 	observedProviderExit,
 } from "@/lib/agents/chat/observedRuntimeFacts";
+import { resumeLoginRefusal } from "@/lib/agents/ownLoginCause";
 import type { DureAgentConversationClient } from "@/lib/ipc/dureAgentConversation";
 import {
 	DureBackendRequestError,
@@ -95,7 +96,11 @@ export interface AgentChatSessionPort {
 function refusalOf(error: unknown): AgentChatRefusal {
 	const message = agentChatErrorMessage(error);
 	return error instanceof DureBackendRequestError
-		? { code: error.code, message }
+		? {
+				code: error.code,
+				message:
+					resumeLoginRefusal(error.code, error.details?.reasonCode) ?? message,
+			}
 		: { code: message, message };
 }
 

@@ -7,6 +7,7 @@
 
 use std::sync::{Mutex, Weak};
 
+use dure_team::ask::{Answers, AskAnswer, AskField, AskResponse, FieldValue, Question};
 use dure_team::conversation::{DeliveryState, Sender};
 use dure_team::home::{Held, HomeChange, Origin, TeamOrigin, Turn};
 use dure_team::host::{Command, Deliver, Settlement};
@@ -136,6 +137,8 @@ impl Mentioned {
             mentions,
             attachments: Vec::new(),
             client_id: client(id),
+            ask: None,
+            answers: None,
             signed: None,
         };
         let posted = command(&self.state, None, &post).await.unwrap();
@@ -952,6 +955,8 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: client("c-direct"),
+        ask: None,
+        answers: None,
         signed: None,
     };
     command(&mentioned.state, None, &post).await.unwrap();
@@ -984,6 +989,218 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
     assert!(dure_provider_profile::transcript::inbox_wake::InboxWake::read(handoff).is_some());
 }
 
+/// The person's direct conversation with the coordinator, and what each
+/// of the two says there.
+struct Direct<'a> {
+    mentioned: &'a Mentioned,
+    conversation: ResourceId,
+    turns: Turns,
+    route: Route,
+    sent: u32,
+}
+
+impl<'a> Direct<'a> {
+    async fn open(mentioned: &'a Mentioned) -> Self {
+        let open = Command::OpenDm {
+            with: mentioned.agent.clone(),
+            via: None,
+        };
+        let opened = command(&mentioned.state, None, &open).await.unwrap();
+        Self {
+            mentioned,
+            conversation: serde_json::from_value(opened["reply"]["id"].clone()).unwrap(),
+            turns: Turns::new(counted(4, false)),
+            route: Route::default(),
+            sent: 0,
+        }
+    }
+
+    /// A post there, the person's or the coordinator's own: its place.
+    async fn says(
+        &mut self,
+        agent: Option<&str>,
+        body: &str,
+        ask: Option<Question>,
+        answers: Option<Answers>,
+    ) -> u64 {
+        self.sent += 1;
+        let post = Command::Post {
+            conversation: self.conversation.clone(),
+            thread: None,
+            body: body.to_owned(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            client_id: client(&format!("c-direct-{}", self.sent)),
+            ask: ask.map(Box::new),
+            answers: answers.map(Box::new),
+            signed: None,
+        };
+        let posted = command(&self.mentioned.state, agent, &post).await.unwrap();
+        posted["reply"]["seq"].as_u64().expect("posted")
+    }
+
+    /// The person writes, in reply to the message at `to` when one is
+    /// named: what the coordinator reads of it.
+    async fn person_says(&mut self, body: &str, to: Option<u64>) -> String {
+        let answers = to.map(|seq| Answers { seq, value: None });
+        self.says(None, body, None, answers).await;
+        self.read().await
+    }
+
+    /// What the coordinator reads of the one message that waits for it.
+    async fn read(&mut self) -> String {
+        let pending = self.mentioned.waiting().await;
+        let [(delivery, _)] = pending.as_slice() else {
+            panic!("one delivery waits: {pending:?}");
+        };
+        let passed = self.mentioned.pass(&mut self.route, &self.turns).await;
+        assert!(passed.moved, "{passed:?}");
+        let message = self.mentioned.message_of(delivery).await;
+        let body = message["common"]["descriptionMarkdown"].as_str();
+        body.expect("its words").to_owned()
+    }
+}
+
+/// A reply says which message it answers: the agent reads that message's
+/// beginning in one line before the person's words, so that with several
+/// messages out it knows which one "yes" belongs to (#2651). A message
+/// that names none reads as before.
+#[tokio::test]
+async fn a_reply_tells_its_agent_which_message_it_answers() {
+    let mentioned = Mentioned::start().await;
+    let mut direct = Direct::open(&mentioned).await;
+    let agent = Some(AGENT);
+    direct
+        .says(agent, "The login work is split in three.", None, None)
+        .await;
+    let release = "The release can go out **tomorrow at 9:00 AM**\nor wait until Monday.";
+    let release = direct.says(agent, release, None, None).await;
+    assert_eq!(
+        mentioned.waiting().await,
+        Vec::new(),
+        "its own reach nobody"
+    );
+
+    let read = direct.person_says("Yes.", Some(release)).await;
+    let line = "In reply to your \"The release can go out **tomorrow at 9:00 AM** or wait until \
+                Monday.\":\n> Yes.\n";
+    assert!(read.contains(line), "{read}");
+    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(!read.contains("answers no question"), "{read}");
+
+    // One that names no message says nothing of one.
+    let own = direct
+        .says(None, "Who checks the help page?", None, None)
+        .await;
+    let plain = direct.read().await;
+    assert!(!plain.contains("In reply to"), "{plain}");
+    let claim = "It answers no question you asked and approves nothing.";
+    assert!(plain.contains(claim), "{plain}");
+
+    // The person's own message is theirs, not the agent's.
+    let read = direct.person_says("The docs one.", Some(own)).await;
+    let line = "In reply to their own \"Who checks the help page?\":\n> The docs one.\n";
+    assert!(read.contains(line), "{read}");
+
+    // One deleted before the reply reaches the agent is quoted no more.
+    direct
+        .says(
+            None,
+            "Go on.",
+            None,
+            Some(Answers {
+                seq: own,
+                value: None,
+            }),
+        )
+        .await;
+    let delete = Command::Delete {
+        conversation: direct.conversation.clone(),
+        seq: own,
+        signed: None,
+    };
+    command(&mentioned.state, None, &delete).await.unwrap();
+    let read = direct.read().await;
+    assert!(!read.contains("In reply to"), "{read}");
+    assert!(read.contains("> Go on.\n"), "{read}");
+    // It still answers one: nothing says that it answers none.
+    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(!read.contains("answers no question"), "{read}");
+
+    // Words that name nothing settle the agent's one open question, and
+    // say so to it.
+    let when = Some(Question::default());
+    direct
+        .says(agent, "When does the release go out?", when, None)
+        .await;
+    let read = direct.person_says("Tomorrow.", None).await;
+    let line = "In reply to your \"When does the release go out?\":\n> Tomorrow.\n";
+    assert!(read.contains(line), "{read}");
+    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(!read.contains("answers no question"), "{read}");
+}
+
+/// The line is Dure's, so what looks like a secret is taken out of it
+/// whoever wrote the message, the person too. What the person gave on a
+/// question's card is never repeated at all: a value given there is said
+/// once, to the agent that asked.
+#[tokio::test]
+async fn a_reply_never_repeats_a_secret_to_its_agent() {
+    const KEY: &str = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+    let mentioned = Mentioned::start().await;
+    let mut direct = Direct::open(&mentioned).await;
+
+    // In the person's own words: theirs to send, not Dure's to repeat.
+    let key = format!("The key is {KEY}");
+    let key = direct.says(None, &key, None, None).await;
+    let sent = direct.read().await;
+    assert!(sent.contains(KEY), "their words go as written: {sent}");
+    let read = direct.person_says("Use that one.", Some(key)).await;
+    let line = "In reply to their own \"The key is [redacted]\":\n> Use that one.\n";
+    assert!(read.contains(line), "{read}");
+    assert!(!read.contains("ghp_"), "{read}");
+
+    // In a field of a question's card, whatever the value looks like.
+    let form = Question {
+        response: Some(AskResponse::Fields {
+            fields: vec![AskField {
+                id: "host".to_owned(),
+                label: "Which host?".to_owned(),
+                value: None,
+            }],
+        }),
+        ..Question::default()
+    };
+    let asked = direct
+        .says(Some(AGENT), "Where does it run?", Some(form), None)
+        .await;
+    let given = Answers {
+        seq: asked,
+        value: Some(AskAnswer::Fields {
+            values: vec![FieldValue {
+                id: "host".to_owned(),
+                value: "hunter2-staging".to_owned(),
+            }],
+        }),
+    };
+    let answer = direct.says(None, "", None, Some(given)).await;
+    let read = direct.read().await;
+    // The answer names its question, and reaches the agent that asked.
+    assert!(
+        read.contains("In reply to your \"Where does it run?\":\n> Which host?: hunter2-staging\n"),
+        "{read}"
+    );
+    assert!(!read.contains("answers no question"), "{read}");
+    let read = direct
+        .person_says("Not that one after all.", Some(answer))
+        .await;
+    assert!(!read.contains("hunter2"), "{read}");
+    assert!(!read.contains("In reply to"), "{read}");
+    assert!(read.contains("> Not that one after all.\n"), "{read}");
+    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(!read.contains("answers no question"), "{read}");
+}
+
 /// A file the person sends their agent reaches it as a path on this
 /// computer, with its bytes there, under the name it was sent by. Given
 /// again, it is put there once.
@@ -1008,6 +1225,8 @@ async fn a_file_the_person_sends_reaches_its_agent_as_a_path() {
         mentions: Vec::new(),
         attachments: vec![file.clone()],
         client_id: client("c-direct"),
+        ask: None,
+        answers: None,
         signed: None,
     };
     let posted = command(&mentioned.state, None, &post).await.unwrap();
@@ -1081,6 +1300,8 @@ async fn a_file_that_cant_be_put_here_holds_back_no_words() {
         mentions: vec![mentioned.agent.clone()],
         attachments: vec![file.clone()],
         client_id: client("c-plan"),
+        ask: None,
+        answers: None,
         signed: None,
     };
     command(&mentioned.state, None, &post).await.unwrap();

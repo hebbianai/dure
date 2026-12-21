@@ -32,6 +32,8 @@ fn post(thread: Option<u64>, mentions: Vec<PrincipalId>) -> Command {
         mentions,
         attachments: Vec::new(),
         client_id: client_id(),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
