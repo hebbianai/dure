@@ -4,6 +4,8 @@ import * as exact from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import * as backend from "@/lib/ipc/dureBackend";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { durableAppStorage, useStore } from "@/store";
+import { noChoices } from "@/lib/work/workSections";
+import { useWorkListChoices } from "@/lib/work/workListStore";
 import { managedAgentFixture } from "@/test/agentFixtures";
 import { startCliServer } from "./cliServer";
 
@@ -130,6 +132,45 @@ it("preserves no-enter through the actual cli:request listener and completes a d
 	expect(
 		Object.values(useStore.getState().chatDrafts["entry-chat"])[0].text,
 	).toBe("한글 초안");
+});
+
+it("claims Work changes once, updates the row menu's state and leaves the agent and pane alone", async () => {
+	stops.push(await startCliServer());
+	const before = useStore.getState();
+	const listener = mocks.listeners.get("cli:request");
+	const move = () => listener?.({
+		event: "cli:request",
+		id: 1,
+		payload: {
+			reqId: "move-row",
+			action: "work.list",
+			params: { schemaVersion: 1, operation: "move", id: "entry-chat", section: "Release" },
+		},
+	});
+	try {
+		mocks.claim.mockResolvedValueOnce(false);
+		await move();
+		expect(mocks.complete).not.toHaveBeenCalled();
+		expect(useWorkListChoices.getState().sections).toEqual({});
+		await move();
+		expect(mocks.complete).toHaveBeenCalledExactlyOnceWith(
+			"move-row",
+			{
+				ok: true,
+				work: {
+					schemaVersion: 1, operation: "move",
+					rows: [expect.objectContaining({ agentId: "entry-chat", profile: "local", section: "Release" })],
+				},
+			},
+			"work.list",
+		);
+		expect(useWorkListChoices.getState().sections).toEqual({ "local\nentry-chat": "Release" });
+		expect(useStore.getState().agents).toBe(before.agents);
+		expect(useStore.getState().layouts).toBe(before.layouts);
+		expect(mocks.send).not.toHaveBeenCalled();
+	} finally {
+		useWorkListChoices.setState(noChoices);
+	}
 });
 
 async function backgroundRun(backendProfileId = "local") {
