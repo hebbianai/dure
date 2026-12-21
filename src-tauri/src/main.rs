@@ -6,6 +6,8 @@ mod agent_registry;
 #[cfg(windows)]
 mod app_channel;
 #[cfg(windows)]
+mod app_update;
+#[cfg(windows)]
 mod worktree_release;
 #[cfg(windows)]
 mod app_home;
@@ -57,6 +59,8 @@ mod managed_create_resolution;
 #[cfg(windows)]
 #[path = "hmux/managed_provider_launch.rs"]
 mod managed_provider_launch;
+#[cfg(windows)]
+mod menu_bar;
 #[cfg(windows)]
 mod native_title_bar;
 #[cfg(windows)]

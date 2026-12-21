@@ -811,6 +811,8 @@ struct ServiceState {
     credential_aware_workflow_launcher:
         Arc<dyn workflow_launch::CredentialAwareWorkflowSessionLauncher>,
     workflow_prompt_deliverer: Arc<dyn WorkflowPromptDeliverer>,
+    /// Messages typed into terminals that have no inbox (#1925).
+    typed_messages: agent_inbox::TypedMessages,
     workflow_prompt_activity_observer: Arc<dyn WorkflowPromptActivityObserver>,
     workspace_acquirer: Arc<dyn workspace_git::WorkspaceAcquirer>,
     pull_requests: pull_requests::PullRequestService,
@@ -4044,12 +4046,31 @@ async fn dispatch_context_target(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
 ) -> Result<InteractionTarget, BackendDispatchError> {
+    match dispatch_of_session(state, session).await? {
+        SessionDispatch::Bound(target) => Ok(target),
+        SessionDispatch::Unassigned => Err(session_dispatch_unassigned()),
+    }
+}
+
+/// What binds a live Session generation.
+enum SessionDispatch {
+    /// The Dispatch whose inbox it reads.
+    Bound(InteractionTarget),
+    /// No Dispatch: [`session_dispatch_unassigned`].
+    Unassigned,
+}
+
+/// The Dispatch that binds this live Session generation, if any.
+async fn dispatch_of_session(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> Result<SessionDispatch, BackendDispatchError> {
     let error = match state
         .store
         .orchestration_target_for_exact_session(session)
         .await
     {
-        Ok(target) => return Ok(target),
+        Ok(target) => return Ok(SessionDispatch::Bound(target)),
         Err(error) => error,
     };
     if !matches!(&error, DomainStoreErrorV1::IdentityConflict { .. }) {
@@ -4073,9 +4094,9 @@ async fn dispatch_context_target(
             .orchestration_target_for_exact_session(session)
             .await
         {
-            return Ok(target);
+            return Ok(SessionDispatch::Bound(target));
         }
-        return Err(session_dispatch_unassigned());
+        return Ok(SessionDispatch::Unassigned);
     }
     Err(orchestration_store_error(error)
         .with_disposition(BackendFailureDispositionV1::StaleGeneration))
@@ -4131,8 +4152,9 @@ async fn wait_for_pending_native_transition_publish(
 
 /// Hmux observed this Session generation as live, but no Dispatch binds it,
 /// so it has no durable inbox yet. Only the Session's own context lookup can
-/// enroll it; a message to it cannot be delivered until then. Exact-session
-/// methods report this as terminal.
+/// enroll it; no message opens in its inbox until then, and what this backend
+/// writes to its agent is typed instead ([`agent_inbox::AgentInbox`], #1925).
+/// Exact-session methods report this as terminal.
 fn session_dispatch_unassigned() -> BackendDispatchError {
     BackendDispatchError {
         code: "orchestration_generation_conflict".into(),
@@ -4425,6 +4447,9 @@ async fn dispatch_authorized(
                 .iter()
                 .any(|capability| {
                     capability == agent_start::CAPABILITY
+                        || (capability == "agent_spawn.cloud_antigravity.v1"
+                            && request.body["providerId"] == "antigravity"
+                            && request.body["worktree"]["kind"] == "cloud")
                         || (capability == "agent_spawn.cloud_claude.v1"
                             && request.body["providerId"] == "claude"
                             && request.body["worktree"]["kind"] == "cloud")

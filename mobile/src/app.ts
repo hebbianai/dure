@@ -2,8 +2,9 @@ import { notificationPermission, sendLocalNotification } from "./notificationDel
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
 import { alertActions } from "./pushActivation";
-import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation } from "./lastConversation";
-import { projectWork, type WorkSearch } from "./workList";
+import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation, shownConversation } from "./lastConversation";
+import { projectWork, type WorkSearch, workItems } from "./workList";
+import { createIncomingBanner } from "./incomingBanner";
 import { countListBack } from "./listBack";
 import { swipeOpensList } from "./swipeToList";
 import { preserveHomeScroll } from "./homeScroll";
@@ -14,7 +15,6 @@ import {
   failures,
 } from "./census";
 import { createSessionCensus } from "./sessionCensus";
-import { SWITCHER_VIEW_OPTIONS } from "./sessionSwitcher";
 import { createNativeBack } from "./nativeBack";
 import {
   type HubSessions,
@@ -136,12 +136,12 @@ import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
-import { type NeedsYouCard, projectHome } from "./homeProjection";
+import type { NeedsYouCard } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RowFilter } from "./sessionRows";
 import { attachPullToRefresh } from "./pullToRefresh";
-import { type SheetComputer, renderComputersSheet } from "./computersSheetView";
+import { hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
 import { behindKey, type ConversationBehind, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
@@ -892,8 +892,12 @@ export function startApp(root: HTMLElement): () => void {
   const home = createHomeListing(() => state, (hubId) => {
     publishHome({}, true, homeVisible());
     chatOnly.told(hubId);
+    incoming.heard();
   });
   const homeListing = home.current;
+  /** A message from another conversation, over the one open (`incomingBanner.ts`). */
+  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
+    open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
 
@@ -907,7 +911,7 @@ export function startApp(root: HTMLElement): () => void {
   function writeState(next: Partial<State>): void {
     state = { ...state, ...next };
     // Every write of what home lists or of the screen passes here, with or without a redraw,
-    // so this is where the phone notes who came to rest and which result the person sees.
+    // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) home.landed();
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
@@ -1561,6 +1565,7 @@ export function startApp(root: HTMLElement): () => void {
     // to matter once a drawer opening became a scroll rather than a resize,
     // because then a render is how a drawer opens. Put back before the fit, so
     // the fit can still take somebody at the bottom back to the bottom.
+    incoming.place();
     if (keeping) {
       queueMicrotask(() => {
         if (!transcriptNode?.isConnected) return;
@@ -2044,7 +2049,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** A back to the Work list counts what waits besides the conversation `open`; a swipe right opens it unless the list shows beside or a drawer is open. */
   const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
-  const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing(), Date.now()).list, conversationOf(open)) : 0);
+  const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing()).list, conversationOf(open)) : 0);
   const swipeToList = (to: Screen, back: () => void) => (toList(to) ? () => { if (!listBeside() && (state.screen.kind !== "terminal" || state.panel === "none")) back(); } : undefined);
 
   /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):
@@ -2327,25 +2332,9 @@ export function startApp(root: HTMLElement): () => void {
     writeState({ attachFailures: withAttachFailure(state.attachFailures, sessionId, detail, Date.now()) });
   }
 
-  /** The paired computers and this phone's SSH hosts, and whether each answers now. */
-  function computerStates(): SheetComputer[] {
-    return [
-      ...sortHubs(state.hubs).map((hub) => ({ id: hub.id, label: hubListLabel(hub), connected: !!state.hubSessions[hub.id]?.reachable })),
-      ...state.servers.map((server) => ({ id: server.id, label: server.label, connected: !hostDown(server.id) })),
-    ];
-  }
-
-  /** An SSH host is down when its own check failed, or the census asked it and it listed nothing. The census
-   * never asks one a paired computer lists: that one answers through the computer. */
-  function hostDown(id: string): boolean {
-    const check = state.hostChecks[id];
-    const report = state.reports?.find((candidate) => candidate.server_id === id);
-    return check ? !check.reachable : report !== undefined && report.outcome.state !== "listed";
-  }
-
   /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
   function computersSheet(): HTMLElement {
-    return renderComputersSheet(computerStates(), {
+    return renderComputersSheet(sheetComputers(state), {
       dismiss: nativeBack.bind(() => setState({ computersSheet: false })),
       pair: () => leaveForHomeAction(() => { setState({ computersSheet: false }); void startScan(); }),
       // The form, not 설정's list: the row promises a new connection. Back leads to the list the sheet was over.
@@ -2397,7 +2386,7 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
-    const computers = computerStates();
+    const computers = sheetComputers(state);
     const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
@@ -3550,7 +3539,7 @@ export function startApp(root: HTMLElement): () => void {
     return renderHostListScreen(
       {
         hosts: state.servers.map((server) => ({
-          id: server.id, label: server.label, endpoint: formatEndpoint(server), disconnected: hostDown(server.id),
+          id: server.id, label: server.label, endpoint: formatEndpoint(server), disconnected: hostDown(state, server.id),
         })),
       },
       {
@@ -3833,11 +3822,8 @@ export function startApp(root: HTMLElement): () => void {
         return;
       }
       setState({ startingServer: undefined });
-      await openSession(
-        { kind: "ssh", id: serverId, label: draft.label || draft.host },
-        outcome.session,
-        { kind: "form", draft, returnTo: { kind: "servers" } },
-      );
+      // The new session stands on the Work list, and back goes there, as from every terminal (#3089).
+      await openSession({ kind: "ssh", id: serverId, label: draft.label || draft.host }, outcome.session, { kind: "sessions" });
     } catch (error) {
       setState({ startingServer: undefined, banner: describeError(error) });
     }
@@ -4119,9 +4105,6 @@ export function startApp(root: HTMLElement): () => void {
         tray: keyTray.groupKeys(state.tray),
         armed: state.armed,
         history: state.commands,
-        siblings: siblingSessions(session.session_id),
-        viewOptions: SWITCHER_VIEW_OPTIONS,
-        nowMs: Date.now(),
         opening: state.opening,
         haptics: state.settings.haptics,
         ...(screenState.view === undefined ? {} : { view: screenState.view }),
@@ -4161,22 +4144,6 @@ export function startApp(root: HTMLElement): () => void {
           if (canInput()) sendLine(text);
         },
         togglePanel: (panel) => openTrayPanel(state.panel === panel ? "none" : panel),
-        openSession: (row) => {
-          const origin: SessionSource =
-            row.source.kind === "ssh"
-              ? {
-                  kind: "ssh",
-                  id: row.source.serverId,
-                  label: row.source.serverLabel,
-                }
-              : {
-                  kind: "hub",
-                  id: row.source.hubId,
-                  label: row.source.session.box_label.trim() || row.source.hubLabel,
-                  boxId: row.source.session.box_id,
-                };
-          void openSession(origin, row.source.session, returnTo);
-        },
         openSourceControl: () => {
           // 이 줄이 어느 목록에서 왔는지가 아니라, 이 세션을 아는 컴퓨터가
           // 누구인지로 정한다.
@@ -4290,25 +4257,6 @@ export function startApp(root: HTMLElement): () => void {
     if (state.panel === "history") render();
   }
 
-  /**
-   * The other sessions this phone could open, grouped as the sidebar groups
-   * them. The one being looked at stays in the list — a switcher that hides
-   * where you are reads as one that lost it.
-   */
-  function siblingSessions(currentId: string) {
-    return projectedHome().groups.map(group => ({
-      key: group.key,
-      label: group.label,
-      rows: [...group.rows, ...group.folds.flatMap(fold => fold.rows)].filter(
-        ({row}) => row.sessionId === currentId || sourceOpenable(row.source),
-      ),
-    })).filter(group => group.rows.length > 0);
-  }
-
-  /** Home as it is drawn now, for the surfaces that act on what it shows. */
-  function projectedHome() {
-    return projectHome(homeListing(), SWITCHER_VIEW_OPTIONS, Date.now());
-  }
 
   /** The approval sheet, as every surface that answers an approval asks it. */
   function newApprovalGate(): ApprovalGate {
@@ -4605,6 +4553,7 @@ export function startApp(root: HTMLElement): () => void {
     connectionEpoch += 1;
     sessionCensus.dispose();
     home.dispose();
+    incoming.dispose();
     seenResults.dispose();
     window.removeEventListener("resize", refit);
     window.visualViewport?.removeEventListener("resize", refit);

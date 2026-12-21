@@ -103,6 +103,101 @@ async fn a_provider_that_refuses_for_long_is_replaced_even_in_a_turn() {
     assert!(replaced(&fixture).await);
 }
 
+/// What the conversation loop tells `fixture`'s Agent now of a turn its
+/// runtime's replacement cut off: the input that tells it (#3099).
+async fn cut_turn_told(fixture: &Fixture) -> Option<String> {
+    let current = fixture
+        .manager
+        .conversation_service
+        .binding(&fixture.binding.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::agent_conversation::continuation::cut_turn::cut_to_tell(
+        &fixture.manager.store,
+        &current,
+        crate::now_ms().unwrap(),
+    )
+    .await
+    .unwrap()
+    .map(|cut| cut.input_id)
+}
+
+/// A backend update whose Codex could not resume its thread cut the turn
+/// it ran (#3099). Its replacement is recovery's and moves the Agent through
+/// no runtime transition, so the agent is told of the cut, once.
+#[tokio::test]
+async fn a_turn_a_backend_update_cut_is_told_once() {
+    let fixture = refusing_chat(true).await;
+    attach(&fixture).await.unwrap_err();
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(15 * 60)).await;
+    tokio::time::resume();
+    let _ = attach(&fixture).await;
+    assert!(replaced(&fixture).await);
+
+    let (transitions, _) = fixture
+        .manager
+        .store
+        .recent_agent_runtime_transitions()
+        .await
+        .unwrap();
+    assert!(
+        transitions
+            .iter()
+            .all(|transition| transition.intent.source.agent_id != fixture.binding.agent_id),
+        "{transitions:?}"
+    );
+    let told = cut_turn_told(&fixture)
+        .await
+        .expect("the turn the update cut is told of");
+    assert_eq!(
+        cut_turn_told(&fixture).await,
+        Some(told),
+        "the same cut is told under the same ID, so only once"
+    );
+}
+
+/// A Resume after the person's Stop, and a move to another account or
+/// project, replace the runtime too, which closes the turn running in it as
+/// cut off. They go through a runtime transition the store records: what the
+/// person or the agent chose, so the agent is not told to go on (#3099).
+#[tokio::test]
+async fn a_turn_a_runtime_transition_cut_is_not_told() {
+    let fixture = refusing_chat(true).await;
+    // A transition changes what runs: here the model, as a switch does.
+    let settings = crate::provider_turn_settings::ProviderTurnSettings {
+        permission_mode: fixture.selection.permission_mode.clone(),
+        model: Some(dure_app::AgentSpawnModelSelectionV1::parse("gpt-5.6-sol").unwrap()),
+        effort: None,
+    };
+    super::conformance_support::admit(&fixture.manager.store, &fixture.binding, &settings, 1).await;
+    // The transition's target replaces the runtime, as its apply does.
+    fixture
+        .manager
+        .conversation_service
+        .replace_runtime(&dure_app::AgentRuntimeReplacementV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: fixture.binding.interaction_session_id.clone(),
+            expected_binding_revision: fixture.binding.binding_revision,
+            source: fixture.binding.runtime.clone(),
+            source_execution_profile: fixture.binding.execution_profile.clone(),
+            target: dure_app::AgentProviderRuntimeFenceV1 {
+                runtime_generation: "transition-target".into(),
+                provider_epoch: "transition-target-epoch".into(),
+            },
+            target_execution_profile: fixture.binding.execution_profile.clone(),
+            provider_conversation_ref: fixture.binding.provider_conversation_ref.clone(),
+            replaced_at_ms: crate::now_ms().unwrap(),
+            target_provider_id: None,
+        })
+        .await
+        .unwrap();
+    assert!(replaced(&fixture).await);
+
+    assert_eq!(cut_turn_told(&fixture).await, None);
+}
+
 /// A Chat whose new runtimes keep failing to start, as one whose history no
 /// new runtime could read, got another every few minutes for good while its
 /// header said Working (#3099). The third in a row ends its session instead,

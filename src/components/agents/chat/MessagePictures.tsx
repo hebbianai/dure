@@ -171,23 +171,45 @@ function StepButton({ side, onClick }: { side: "previous" | "next"; onClick(): v
 
 /** A text file's first 64 KB: Markdown as its conversation renders a
  * message, code in the read-only editor, other text as monospace lines. */
-function TextViewerBody({ file, text }: { file: ViewedText; text: ShownText }) {
+export function TextViewerBody({
+	file,
+	text,
+	className = "px-14 pt-12 pb-4",
+	wrap = true,
+}: {
+	file: Pick<ViewedText, "label" | "preview" | "markdown">;
+	text: ShownText;
+	className?: string;
+	/** Whether code and plain-text lines wrap (`false` scrolls horizontally). */
+	wrap?: boolean;
+}) {
 	const plain = (
-		<pre className="m-0 font-mono text-[0.8125rem] leading-5 break-words whitespace-pre-wrap text-foreground">
+		<pre
+			className={
+				wrap
+					? "m-0 font-mono text-[0.8125rem] leading-5 break-words whitespace-pre-wrap text-foreground"
+					: "m-0 font-mono text-[0.8125rem] leading-5 whitespace-pre text-foreground [tab-size:4]"
+			}
+		>
 			{text.text}
 		</pre>
 	);
 	return (
-		<div data-slot="text-viewer" className="flex h-full min-h-0 flex-col px-14 pt-12 pb-4">
+		<div data-slot="text-viewer" className={`flex h-full min-h-0 flex-col ${className}`}>
 			{file.preview === "code" ? (
 				<div className="min-h-0 flex-1 overflow-hidden rounded-md border border-border">
 					<Suspense fallback={<div className="h-full overflow-auto p-3">{plain}</div>}>
-						<LazyCodeEditor value={text.text} fileName={file.label} readOnly />
+						<LazyCodeEditor
+							value={text.text}
+							fileName={file.label}
+							readOnly
+							wordWrap={wrap}
+						/>
 					</Suspense>
 				</div>
 			) : (
 				<div className="min-h-0 flex-1 overflow-auto">
-					<div className="mx-auto max-w-3xl pb-6">
+					<div className={file.preview === "markdown" || wrap ? "mx-auto max-w-3xl pb-6" : "min-w-max pb-6"}>
 						{file.preview === "markdown" ? file.markdown(text.text) : plain}
 					</div>
 				</div>

@@ -4,7 +4,7 @@ import {
 	appAccountChoices,
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
-import { claudeLogin } from "@/test/claudeLoginUsageFixture";
+import { servedLogin } from "@/test/loginUsageFixture";
 import type { AccountProfile, Agent } from "@/types";
 import {
 	type SessionAccountReadings,
@@ -53,7 +53,7 @@ function agent(overrides: Partial<Agent> = {}): Agent {
 }
 
 const nowSec = 1_000;
-const work = claudeLogin("acct-work", {
+const work = servedLogin("acct-work", {
 	capturedAt: nowSec,
 	fiveHour: { usedPercent: 100, resetsAt: nowSec + 5_400 },
 	weekly: { usedPercent: 40, resetsAt: null },
@@ -161,7 +161,7 @@ describe("sessionAccountChoices", () => {
 	 * key. One the account has not used, or whose reset has passed, says
 	 * nothing about which account to pick. */
 	it("sends each separate limit in use with its reset", () => {
-		const spareLogin = claudeLogin("acct-spare", {
+		const spareLogin = servedLogin("acct-spare", {
 			capturedAt: nowSec,
 			fiveHour: { usedPercent: 20, resetsAt: nowSec + 3_600 },
 			weekly: { usedPercent: 40, resetsAt: nowSec + 3 * 86_400 },
@@ -198,9 +198,7 @@ describe("sessionAccountChoices", () => {
 	});
 
 	it("sends an Antigravity account's tightest quota alone, as the desktop menu shows it", () => {
-		const bucket = (group: string, window: string, usedPercent: number) => ({
-			id: `${group}-${window}`,
-			name: "Quota",
+		const quota = (group: string, window: string, usedPercent: number) => ({
 			group,
 			window,
 			usedPercent,
@@ -219,18 +217,15 @@ describe("sessionAccountChoices", () => {
 				...unread,
 				usage: {
 					...report,
-					antigravityAccountSnapshots: [
-						{
-							credentialId: "acct-agy",
+					antigravityLogins: [
+						servedLogin("acct-agy", {
 							capturedAt: nowSec,
-							attemptedAt: nowSec,
-							error: null,
-							buckets: [
-								bucket("Gemini Models", "5h", 23),
-								bucket("Claude and GPT models", "5h", 64),
-								bucket("Claude and GPT models", "weekly", 8),
+							groupWindows: [
+								quota("Gemini Models", "5h", 23),
+								quota("Claude and GPT models", "5h", 64),
+								quota("Claude and GPT models", "weekly", 8),
 							],
-						},
+						}),
 					],
 				},
 				nowSec,
@@ -294,6 +289,9 @@ describe("sessionAccountChoices", () => {
 							modelWeekly: [],
 							otherWindows: [],
 							groupWindows: [],
+							quotaGroups: [],
+							separateLimits: [],
+							credits: null,
 							resetWindows: [],
 						},
 					},

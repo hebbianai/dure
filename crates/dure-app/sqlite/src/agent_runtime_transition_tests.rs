@@ -29,6 +29,7 @@ mod provider_move;
 mod queued_input;
 mod recorded_session_agents;
 mod request_replay;
+mod target_registration_fold;
 mod workspace_move;
 
 fn database_path(temp_dir: &TempDir) -> std::path::PathBuf {

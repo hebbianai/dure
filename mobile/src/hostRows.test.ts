@@ -163,7 +163,6 @@ describe("a full Host's own hub's rows", () => {
           held,
           layout: { placements: {}, desktop_order: [HOST.label] },
         },
-        Date.now(),
       );
       expect(rows).toHaveLength(1);
       expect([rows[0].hostId, rows[0].hostLabel, rows[0].desktopName]).toEqual([
@@ -186,7 +185,6 @@ describe("a full Host's own hub's rows", () => {
         ],
         layout: noLayout,
       },
-      Date.now(),
     );
     const laptopRow = rows.find((row) => row.row.source.kind === "hub" && !row.row.source.holder);
     expect(laptopRow?.displayState).toBeUndefined();
@@ -281,7 +279,7 @@ describe("a computer's rows on a full Host's account", () => {
     desktop_order: ["Work"],
   };
   const listed = (hubs: HubSessions[], census: CensusRow[] = [], seats = layout) =>
-    homeRows({ census, hubs, held, layout: seats }, Date.now()).rows.map((view) => ({
+    homeRows({ census, hubs, held, layout: seats }).rows.map((view) => ({
       from: view.row.source.kind === "hub" ? view.row.source.hubId : view.row.source.serverId,
       key: view.row.key,
       in: view.desktopName,
@@ -347,14 +345,18 @@ describe("a computer's rows on a full Host's account", () => {
     expect(listed([laptop([chat()]), own], [], seats)).toHaveLength(2);
   });
 
-  /** Hidden here means hidden on the computer's word alone: a row no computer
-   *  placed is not brought back by the Host, unless the Host lists it too. */
-  it("bring no row home did not list before", () => {
+  /** Every row stands, placed or not (#3089). One no computer placed sits in
+   *  its Host's group only where the Host lists it too, and once. */
+  it("bring a row no computer placed home, in the Host's group where the Host lists it", () => {
     const unplaced: HubLayout = { placements: {}, desktop_order: ["Work"] };
     const computer = laptop([onBox("s-new")]);
-    expect(listed([computer], [], unplaced)).toEqual([]);
+    const alone = listed([computer], [], unplaced);
+    expect(alone).toHaveLength(1);
+    expect(alone[0].from).toBe("SHA256:laptop");
+    expect(alone[0].in).toBeUndefined();
     const away = listed([computer, host(false, [session("s-new")])], [], unplaced);
     expect(away).toMatchObject([{ from: "SHA256:laptop", in: HOST.label, on: HOST.label }]);
+    expect(away).toHaveLength(1);
   });
 
   /** One row, from whichever side can say what the agent does, the Host
@@ -365,7 +367,7 @@ describe("a computer's rows on a full Host's account", () => {
     const said = (displayState: State) => (displayState ? { presentation: { displayState } } : {});
     const shown = (own: Partial<HubProbeSession>, computers: State, reachable = true) => {
       const hubs = [laptop([onBox("s-1", said(computers))]), host(reachable, [session("s-1", own)])];
-      const { rows } = homeRows({ census: [], hubs, held, layout }, Date.now());
+      const { rows } = homeRows({ census: [], hubs, held, layout });
       expect(rows).toHaveLength(1);
       const { source, key } = rows[0].row;
       expect(key).toBe(heldRowKey(HOST, "s-1"));
@@ -411,7 +413,7 @@ describe("a computer's rows on a full Host's account", () => {
               ...(turn ? computers.reverse() : computers),
               host(reachable, [session("s-1", own ? { presentation: { displayState: own } } : {})]),
             ];
-            const { rows } = homeRows({ census: [], hubs, held: { ...held, boxes }, layout }, Date.now());
+            const { rows } = homeRows({ census: [], hubs, held: { ...held, boxes }, layout });
             expect(rows).toHaveLength(1);
             expect(rows[0].row.source).toMatchObject({ hubId: "SHA256:b" });
             expect(needsYou(rows)).toHaveLength(1);
@@ -424,7 +426,7 @@ describe("a computer's rows on a full Host's account", () => {
     const presentation = { displayState: "working", pinned: true, projectId: "p-7", projectName: "Dure" } as const;
     const computer = laptop([onBox("s-1", { presentation })]);
     const placed = (hubs: HubSessions[]) => {
-      const { rows } = homeRows({ census: [], hubs, held, layout }, Date.now());
+      const { rows } = homeRows({ census: [], hubs, held, layout });
       return rows.map(({ pinned, projectId, projectName }) => ({ pinned, projectId, projectName }));
     };
     const own = session("s-1", { presentation: { displayState: "working", projectId: "other" } });
@@ -456,14 +458,12 @@ describe("a computer's rows on a full Host's account", () => {
           layout: { placements: {}, desktop_order: [] },
           arranged: createHostArrangements(memory).current(),
         },
-        Date.now(),
       ).rows[0];
     expect(started("s-1")).toMatchObject({ pinned: true, projectId: "p-7" });
     expect(started("s-2").pinned).toBeUndefined();
     // The same session id elsewhere is another agent: nothing is lent it.
     const { rows } = homeRows(
       { census: [], hubs: [laptop([session("s-1")])], held, layout, arranged: createHostArrangements(memory).current() },
-      Date.now(),
     );
     expect(rows[0].pinned).toBeUndefined();
     // Unpinned on the computer, it is unpinned here from then on.
@@ -522,7 +522,6 @@ describe("a computer's rows on a full Host's account", () => {
     for (const hubs of [[a, b], [b, a]]) {
       const { rows } = homeRows(
         { census: [], hubs: [...hubs, host(true, [session("s-1")])], held: { ...held, boxes }, layout },
-        Date.now(),
       );
       expect(rows.map((view) => [view.pinned, view.row.title])).toEqual([[true, "A's"]]);
     }
@@ -629,7 +628,6 @@ describe("a computer's rows on a full Host's account", () => {
     const twice: HeldAccounts = { ...held, hubs: new Map([...held.hubs, ["SHA256:host-again", HOST]]) };
     const { rows } = homeRows(
       { census: [], hubs: [laptop([onBox("s-1")]), host(false, [session("s-1")]), again], held: twice, layout },
-      Date.now(),
     );
     expect(rows.map((view) => view.row.source.kind === "hub" && view.row.source.hubId)).toEqual([
       "SHA256:host-again",
