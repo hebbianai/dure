@@ -21,9 +21,9 @@ use dure_provider_profile::usage_check::claude::{
     self as claude_check, Unreachable, UsageHttp, UsageHttpAnswer, UsageHttpBody, LOGIN_EXPIRED,
     SERVICE_UNREACHABLE,
 };
+use dure_provider_profile::usage_check::collector::{AccountUsageReader, RenewalRun, UsageAccount};
 use hmux_client::{ProviderStateEnvironment, TerminalEnvironment};
 
-use crate::account_usage_collector::{AccountUsageReader, RenewalRun, UsageAccount};
 use crate::login_identity::{
     credential_file_stamp, read_claude_stored_login, StoredLoginStamp, StoredLoginUnreadable,
 };

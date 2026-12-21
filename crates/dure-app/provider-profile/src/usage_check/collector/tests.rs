@@ -1,0 +1,858 @@
+use super::*;
+use crate::usage_check::{
+    ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
+};
+
+/// A Dure home in a test folder, kept owner-only as a host keeps its own.
+struct TestHome(PathBuf);
+
+impl UsageHome for TestHome {
+    fn root(&self) -> Result<PathBuf, String> {
+        Ok(self.0.clone())
+    }
+
+    fn keep_private(&self, root: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(root)?;
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
+    }
+}
+
+fn in_home<R: AccountUsageReader>(root: &Path) -> ProviderAccounts<R> {
+    ProviderAccounts::new(Arc::new(TestHome(root.to_path_buf())))
+}
+
+/// A reader shaped like the desktop's Claude reader: its reading, its cache
+/// file and the failure it names when the service cannot be reached. It
+/// reads nothing: these tests record each result themselves.
+struct ClaudeShaped;
+
+impl AccountUsageReader for ClaudeShaped {
+    const PROVIDER: &'static str = "claude";
+    const CACHE_FILE_NAME: &'static str = "claude-usage-snapshots.json";
+    const HOME_UNAVAILABLE: &'static str = "claude_usage_home_unavailable";
+    const CREDENTIAL_UNAVAILABLE: &'static str = "claude_usage_credential_unavailable";
+    const UNREACHABLE: &'static [&'static str] = &["claude_usage_unreachable"];
+    type Reading = ClaudeUsageReading;
+    type Context = ();
+    type Login = ();
+    type Renewal = ();
+
+    fn default_directory(home: &Path) -> PathBuf {
+        home.join(".claude")
+    }
+
+    async fn prepare(_home: &Path) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    async fn login<'a>(_account: &'a UsageAccount, _directory: &'a Path) {}
+
+    async fn read<'a>(
+        _context: &'a (),
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        _directory: &'a Path,
+    ) -> Result<ClaudeUsageReading, &'static str> {
+        Err("claude_usage_unavailable")
+    }
+}
+
+#[tokio::test]
+async fn concurrent_refresh_joins_the_running_collection_result() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = in_home::<ClaudeShaped>(root.path());
+    let mut running = accounts.refresh.lock().await;
+    *running = Round::Unreachable;
+    let joined = accounts.refresh();
+    tokio::pin!(joined);
+    tokio::select! {
+        biased;
+        _ = &mut joined => panic!("refresh must wait for the running collection"),
+        _ = tokio::task::yield_now() => {}
+    }
+    drop(running);
+    // An extra pass over the empty catalog would find nothing to read.
+    assert_eq!(joined.await, Round::Unreachable);
+    assert_eq!(accounts.refresh().await, Round::Read);
+}
+
+/// A round that could not reach the service runs again in a minute,
+/// never backing off to an hour, and leaves the backoff of other
+/// failures where it was (#1939).
+#[test]
+fn a_round_that_could_not_reach_the_service_runs_again_in_a_minute() {
+    let mut schedule = Schedule::default();
+    for _ in 0..UNREACHABLE_RETRIES {
+        assert_eq!(
+            schedule.after(Round::Unreachable, false, 0),
+            UNREACHABLE_RETRY
+        );
+    }
+    // An outage past the retries waits the poll interval.
+    assert_eq!(schedule.after(Round::Unreachable, false, 0), POLL_INTERVAL);
+    assert_eq!(schedule.after(Round::Unreachable, false, 0), POLL_INTERVAL);
+    assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 2);
+    assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 4);
+    assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 4);
+    // A new outage retries soon again, and the backoff stays.
+    assert_eq!(
+        schedule.after(Round::Unreachable, false, 0),
+        UNREACHABLE_RETRY
+    );
+    assert_eq!(schedule.after(Round::Failed, false, 0), POLL_INTERVAL * 4);
+    // A reading by any provider ends the backoff.
+    assert_eq!(schedule.after(Round::Failed, true, 0), POLL_INTERVAL);
+    assert_eq!(schedule.after(Round::Read, true, 0), POLL_INTERVAL);
+}
+
+#[test]
+fn jitter_spreads_each_wait_without_shortening_it() {
+    let mut schedule = Schedule::default();
+    assert_eq!(
+        schedule.after(Round::Read, true, 60),
+        POLL_INTERVAL + MAX_POLL_JITTER
+    );
+    assert_eq!(schedule.after(Round::Read, true, 61), POLL_INTERVAL);
+    assert_eq!(
+        schedule.after(Round::Unreachable, false, 15),
+        UNREACHABLE_RETRY + MAX_RETRY_JITTER
+    );
+    assert_eq!(
+        schedule.after(Round::Unreachable, false, 16),
+        UNREACHABLE_RETRY
+    );
+}
+
+fn reading(used: f64) -> ClaudeUsageReading {
+    ClaudeUsageReading {
+        windows: vec![ClaudeUsageWindow {
+            id: "seven_day_fable".into(),
+            kind: ClaudeUsageWindowKind::ModelWeekly,
+            model: Some("Fable".into()),
+            used_percent: used,
+            resets_at: Some(500),
+        }],
+        extra_usage: Some(ClaudeExtraUsage {
+            is_enabled: true,
+            used_percent: Some(25.0),
+        }),
+    }
+}
+
+/// The owner keeps each Claude account's last success through later
+/// failed checks, persists it owner-only, and reloads it after a restart.
+#[test]
+fn claude_readings_survive_failures_and_restarts() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("claude-usage-snapshots.json");
+    let accounts = in_home::<ClaudeShaped>(root.path());
+    let account = UsageAccount {
+        credential_id: Some("acc-a".into()),
+        directory: Some(root.path().join("claude-a")),
+    };
+    let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account.clone())]);
+    assert_eq!(accounts.sync(catalog.clone()), (true, Ok(())));
+    assert_eq!(accounts.sync(catalog.clone()), (false, Ok(())));
+
+    accounts.record_result(&account, 100, Ok(reading(100.0)));
+    accounts.record_result(&account, 200, Err("claude_usage_login_expired"));
+    let snapshot = accounts.snapshots().pop().unwrap();
+    assert_eq!(snapshot.credential_id.as_deref(), Some("acc-a"));
+    assert_eq!(snapshot.captured_at, Some(100));
+    assert_eq!(snapshot.attempted_at, Some(200));
+    assert_eq!(
+        snapshot.error.as_deref(),
+        Some("claude_usage_login_expired")
+    );
+    assert_eq!(snapshot.reading, reading(100.0));
+
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    assert_eq!(stored["schemaVersion"], 1);
+    assert_eq!(stored["snapshots"][0]["profileDirectoryName"], "claude-a");
+    assert_eq!(stored["snapshots"][0]["windows"][0]["kind"], "modelWeekly");
+    assert_eq!(stored["snapshots"][0]["windows"][0]["usedPercent"], 100.0);
+    assert_eq!(stored["snapshots"][0]["extraUsage"]["isEnabled"], true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&cache).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    let restarted = in_home::<ClaudeShaped>(root.path());
+    assert_eq!(restarted.snapshots(), vec![snapshot]);
+    // A result for a directory the catalog no longer holds is dropped,
+    // and removing the account drops its reading.
+    restarted.sync(catalog).1.unwrap();
+    restarted.record_result(
+        &UsageAccount {
+            directory: Some(root.path().join("moved")),
+            ..account
+        },
+        300,
+        Ok(reading(1.0)),
+    );
+    assert_eq!(restarted.snapshots()[0].captured_at, Some(100));
+    restarted.sync(BTreeMap::new()).1.unwrap();
+    assert!(restarted.snapshots().is_empty());
+}
+
+/// Readings are behind the schedule when no account was checked yet or
+/// the newest check is older than one round's interval; an empty
+/// catalog never is.
+#[test]
+fn readings_are_behind_when_the_newest_check_is_older_than_a_round() {
+    let root = tempfile::tempdir().unwrap();
+    let accounts = in_home::<ClaudeShaped>(root.path());
+    assert!(!accounts.behind(10_000));
+    let account = |id: &str| UsageAccount {
+        credential_id: Some(id.into()),
+        directory: Some(root.path().join(id)),
+    };
+    let (a, b) = (account("acc-a"), account("acc-b"));
+    let catalog = [&a, &b].map(|account| {
+        let key = credential_key(account.credential_id.as_deref());
+        (key, account.clone())
+    });
+    accounts.sync(BTreeMap::from(catalog)).1.unwrap();
+    assert!(accounts.behind(10_000));
+
+    let within = CHECKED_WITHIN.as_secs();
+    accounts.record_result(&a, 1_000, Ok(reading(10.0)));
+    accounts.record_result(&b, 2_000, Err("claude_usage_unreachable"));
+    // The newest check, failed or not, counts.
+    assert!(!accounts.behind(2_000 + within));
+    assert!(accounts.behind(2_000 + within + 1));
+}
+#[test]
+fn explicit_default_named_credential_does_not_alias_the_implicit_default() {
+    assert_ne!(credential_key(None), credential_key(Some("default")));
+}
+
+#[test]
+fn failure_keeps_the_last_success_reading() {
+    let mut snapshot = AccountUsageSnapshot {
+        credential_id: Some("acc-a".into()),
+        profile_directory_name: None,
+        captured_at: Some(100),
+        attempted_at: Some(100),
+        error: None,
+        renewal: None,
+        reading: reading(30.0),
+    };
+    apply_check(&mut snapshot, 200, Err("claude_usage_unavailable"));
+    assert_eq!(snapshot.captured_at, Some(100));
+    assert_eq!(snapshot.attempted_at, Some(200));
+    assert_eq!(snapshot.reading, reading(30.0));
+    apply_check(&mut snapshot, 300, Ok(reading(40.0)));
+    assert_eq!(snapshot.captured_at, Some(300));
+    assert_eq!(snapshot.error, None);
+    assert_eq!(snapshot.reading, reading(40.0));
+}
+
+/// A reader whose login is the `login` file in the account's directory
+/// and whose reading names the login it read when it started. Each read
+/// waits for the test to let it return.
+struct GatedUsage;
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+struct GatedReading {
+    login: String,
+}
+
+struct Gate {
+    reading: tokio::sync::Notify,
+    finish: tokio::sync::Semaphore,
+}
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self {
+            reading: tokio::sync::Notify::new(),
+            finish: tokio::sync::Semaphore::new(0),
+        }
+    }
+}
+
+impl AccountUsageReader for GatedUsage {
+    const PROVIDER: &'static str = "gated";
+    const CACHE_FILE_NAME: &'static str = "gated-usage-snapshots.json";
+    const HOME_UNAVAILABLE: &'static str = "gated_usage_home_unavailable";
+    const CREDENTIAL_UNAVAILABLE: &'static str = "gated_usage_credential_unavailable";
+    type Reading = GatedReading;
+    type Context = Gate;
+    type Login = Option<String>;
+    type Renewal = ();
+
+    fn default_directory(home: &Path) -> PathBuf {
+        home.join(".gated")
+    }
+
+    async fn prepare(_home: &Path) -> Result<Gate, &'static str> {
+        Ok(Gate::default())
+    }
+
+    async fn login<'a>(_account: &'a UsageAccount, directory: &'a Path) -> Option<String> {
+        std::fs::read_to_string(directory.join("login")).ok()
+    }
+
+    async fn read<'a>(
+        gate: &'a Gate,
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> Result<GatedReading, &'static str> {
+        let login = std::fs::read_to_string(directory.join("login"))
+            .map(|login| GatedReading { login })
+            .map_err(|_| "gated_usage_not_signed_in");
+        gate.reading.notify_one();
+        gate.finish.acquire().await.unwrap().forget();
+        login
+    }
+}
+
+/// A reader that cannot reach its service while the account's directory
+/// holds an `offline` file.
+struct OfflineUsage;
+
+impl AccountUsageReader for OfflineUsage {
+    const PROVIDER: &'static str = "offline";
+    const CACHE_FILE_NAME: &'static str = "offline-usage-snapshots.json";
+    const HOME_UNAVAILABLE: &'static str = "offline_usage_home_unavailable";
+    const CREDENTIAL_UNAVAILABLE: &'static str = "offline_usage_credential_unavailable";
+    const UNREACHABLE: &'static [&'static str] = &["offline_usage_unreachable"];
+    type Reading = GatedReading;
+    type Context = ();
+    type Login = ();
+    type Renewal = ();
+
+    fn default_directory(home: &Path) -> PathBuf {
+        home.join(".offline")
+    }
+
+    async fn prepare(_home: &Path) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    async fn login<'a>(_account: &'a UsageAccount, _directory: &'a Path) {}
+
+    async fn read<'a>(
+        _context: &'a (),
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> Result<GatedReading, &'static str> {
+        if directory.join("offline").exists() {
+            return Err("offline_usage_unreachable");
+        }
+        Ok(GatedReading::default())
+    }
+}
+
+/// A round whose check could not reach the service says so and leaves
+/// the provider failing; once the service answers, the round reads.
+#[tokio::test]
+async fn a_round_reports_a_check_that_could_not_reach_the_service() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("offline-a");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(directory.join("offline"), "").unwrap();
+    let accounts = in_home::<OfflineUsage>(root.path());
+    let account = UsageAccount {
+        credential_id: Some("acc-a".into()),
+        directory: Some(directory.clone()),
+    };
+    let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account)]);
+    accounts.sync(catalog).1.unwrap();
+
+    assert_eq!(accounts.refresh().await, Round::Unreachable);
+    assert!(accounts.signals.failing());
+    assert_eq!(
+        accounts.snapshots()[0].error.as_deref(),
+        Some("offline_usage_unreachable")
+    );
+    std::fs::remove_file(directory.join("offline")).unwrap();
+    assert_eq!(accounts.refresh().await, Round::Read);
+    assert!(!accounts.signals.failing());
+    assert_eq!(accounts.snapshots()[0].error, None);
+}
+
+/// A provider that reads again after reading nothing wakes the
+/// providers still failing, and only those, so they check now instead of
+/// at the end of their backoff.
+#[tokio::test]
+async fn reading_again_wakes_the_providers_still_failing() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("offline-a");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(directory.join("offline"), "").unwrap();
+    let accounts = in_home::<OfflineUsage>(root.path());
+    let account = UsageAccount {
+        credential_id: Some("acc-a".into()),
+        directory: Some(directory.clone()),
+    };
+    let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account)]);
+    accounts.sync(catalog).1.unwrap();
+    let failing = ScheduleSignals::default();
+    failing.failing.store(true, Ordering::Relaxed);
+    let reading = ScheduleSignals::default();
+    let providers = [&accounts.signals, &failing, &reading];
+    let run = accounts.run(&providers);
+    tokio::pin!(run);
+
+    let unreachable = async {
+        while !accounts.signals.failing() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        _ = &mut run => unreachable!(),
+        _ = unreachable => {}
+    }
+    // The network is back; wake the schedule instead of waiting a minute.
+    std::fs::remove_file(directory.join("offline")).unwrap();
+    accounts.signals.wake.notify_one();
+    tokio::select! {
+        _ = &mut run => unreachable!(),
+        woken = tokio::time::timeout(Duration::from_secs(10), failing.wake.notified()) => {
+            woken.expect("the failing provider is woken");
+        }
+    }
+    assert!(!accounts.signals.failing());
+    let woken = tokio::time::timeout(Duration::from_millis(50), reading.wake.notified());
+    assert!(woken.await.is_err(), "a provider that reads is left alone");
+    // Reading again after a reading wakes no one.
+    accounts.signals.wake.notify_one();
+    tokio::select! {
+        _ = &mut run => unreachable!(),
+        _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+    }
+    let woken = tokio::time::timeout(Duration::from_millis(50), failing.wake.notified());
+    assert!(woken.await.is_err(), "only a recovery wakes the others");
+}
+
+/// One Dure account whose directory holds `login`, if any, in the catalog
+/// of a gated provider with a reading recorded at 100.
+fn gated_account(root: &Path, login: Option<&str>) -> (ProviderAccounts<GatedUsage>, UsageAccount) {
+    let directory = root.join("gated-a");
+    std::fs::create_dir(&directory).unwrap();
+    if let Some(login) = login {
+        std::fs::write(directory.join("login"), login).unwrap();
+    }
+    let accounts = in_home::<GatedUsage>(root);
+    let account = UsageAccount {
+        credential_id: Some("acc-a".into()),
+        directory: Some(directory),
+    };
+    let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account.clone())]);
+    accounts.sync(catalog).1.unwrap();
+    let earlier = GatedReading {
+        login: "earlier account".into(),
+    };
+    accounts.record_result(&account, 100, Ok(earlier));
+    (accounts, account)
+}
+
+/// Drive a check until its read is waiting on the gate.
+async fn until_reading(
+    check: &mut (impl Future<Output = Option<Result<(), &'static str>>> + Unpin),
+    gate: &Gate,
+) {
+    tokio::select! {
+        _ = check => panic!("the read must wait for the gate"),
+        _ = gate.reading.notified() => {}
+    }
+}
+
+/// A usage read that started under one login and returns after the
+/// person signed in again, from another account or from signed out, is
+/// never recorded: the account is read again under the new login, and
+/// the snapshot holds the new login's state.
+#[tokio::test]
+async fn a_read_from_before_a_new_sign_in_never_lands_on_the_new_login() {
+    for old_login in [Some("old account"), None] {
+        let root = tempfile::tempdir().unwrap();
+        let (accounts, account) = gated_account(root.path(), old_login);
+        let gate = Gate::default();
+        let check = accounts.check(&gate, root.path(), &account);
+        tokio::pin!(check);
+        until_reading(&mut check, &gate).await;
+
+        let login = account.directory.as_ref().unwrap().join("login");
+        std::fs::write(login, "new account").unwrap();
+        gate.finish.add_permits(READS_PER_CHECK);
+        assert_eq!(check.await, Some(Ok(())), "{old_login:?}");
+
+        let snapshot = accounts.snapshots().pop().unwrap();
+        assert_eq!(snapshot.reading.login, "new account", "{old_login:?}");
+        assert_eq!(snapshot.error, None, "{old_login:?}");
+        assert!(snapshot.captured_at > Some(100), "{old_login:?}");
+    }
+}
+
+/// A reader whose login is expired while `expired` is in the account's
+/// directory, signed out while `signed-out` is, and in use by one of its
+/// programs while `in-use` is. Its renewal clears `expired` unless
+/// `stays-expired` is there too, and fails when `cannot-run` is.
+struct RenewingUsage;
+
+#[derive(Default)]
+struct Renewals(std::sync::atomic::AtomicUsize);
+
+impl Renewals {
+    fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+const RENEWING_EXPIRED: &str = "renewing_usage_login_expired";
+
+impl AccountUsageReader for RenewingUsage {
+    const PROVIDER: &'static str = "renewing";
+    const CACHE_FILE_NAME: &'static str = "renewing-usage-snapshots.json";
+    const HOME_UNAVAILABLE: &'static str = "renewing_usage_home_unavailable";
+    const CREDENTIAL_UNAVAILABLE: &'static str = "renewing_usage_credential_unavailable";
+    const UNREACHABLE: &'static [&'static str] = &["renewing_usage_unreachable"];
+    const RENEWABLE: Option<&'static str> = Some(RENEWING_EXPIRED);
+    type Reading = GatedReading;
+    type Context = Renewals;
+    type Login = ();
+    type Renewal = PathBuf;
+
+    fn default_directory(home: &Path) -> PathBuf {
+        home.join(".renewing")
+    }
+
+    async fn prepare(_home: &Path) -> Result<Renewals, &'static str> {
+        Ok(Renewals::default())
+    }
+
+    async fn login<'a>(_account: &'a UsageAccount, _directory: &'a Path) {}
+
+    async fn read<'a>(
+        _renewals: &'a Renewals,
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> Result<GatedReading, &'static str> {
+        if directory.join("offline").exists() {
+            return Err("renewing_usage_unreachable");
+        }
+        if directory.join("signed-out").exists() {
+            return Err("renewing_usage_not_signed_in");
+        }
+        if directory.join("expired").exists() {
+            return Err(RENEWING_EXPIRED);
+        }
+        Ok(GatedReading {
+            login: "renewed".into(),
+        })
+    }
+
+    async fn login_in_use<'a>(
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> bool {
+        directory.join("in-use").exists()
+    }
+
+    async fn prepare_renewal<'a>(
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> Result<PathBuf, &'static str> {
+        if directory.join("cannot-run").exists() {
+            return Err("renewing_usage_renewal_unavailable");
+        }
+        // A program that starts on the login while this one prepares.
+        if directory.join("starts-in-use").exists() {
+            std::fs::rename(directory.join("starts-in-use"), directory.join("in-use")).unwrap();
+        }
+        Ok(directory.to_path_buf())
+    }
+
+    async fn renew<'a>(
+        renewals: &'a Renewals,
+        prepared: PathBuf,
+        _directory: &'a Path,
+    ) -> RenewalRun {
+        let directory = prepared;
+        renewals.0.fetch_add(1, Ordering::SeqCst);
+        if !directory.join("stays-expired").exists() {
+            let _ = std::fs::remove_file(directory.join("expired"));
+        }
+        RenewalRun {
+            exit_code: Some(0),
+            error: None,
+        }
+    }
+}
+
+/// An expired login is renewed through the provider's own program and
+/// read again at once, at most once per `RENEWAL_INTERVAL` per account,
+/// a restart included, never while a program uses the login; any other
+/// failure is never renewed. Each renewal and how it went is kept with
+/// the account's snapshot.
+#[tokio::test]
+async fn an_expired_login_is_renewed_at_most_once_per_interval_and_read_again() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("renewing-a");
+    std::fs::create_dir(&directory).unwrap();
+    let account = UsageAccount {
+        credential_id: Some("acc-a".into()),
+        directory: Some(directory.clone()),
+    };
+    let catalog = BTreeMap::from([(credential_key(Some("acc-a")), account.clone())]);
+    let accounts = in_home::<RenewingUsage>(root.path());
+    accounts.sync(catalog.clone()).1.unwrap();
+    let renewals = Renewals::default();
+    let expire = || std::fs::write(directory.join("expired"), "").unwrap();
+    let snapshot = |accounts: &ProviderAccounts<RenewingUsage>| accounts.snapshots().pop().unwrap();
+
+    let outcome = |accounts: &ProviderAccounts<RenewingUsage>| {
+        let renewal = snapshot(accounts).renewal.unwrap();
+        (renewal.outcome, renewal.exit_code, renewal.error)
+    };
+
+    // While one of the provider's programs uses the login, no renewal
+    // runs and none is used up: the next pass tries again.
+    expire();
+    let in_use = directory.join("in-use");
+    std::fs::write(&in_use, "").unwrap();
+    assert_ne!(
+        accounts.check(&renewals, root.path(), &account).await,
+        Some(Ok(()))
+    );
+    assert_eq!(renewals.count(), 0);
+    assert_eq!(snapshot(&accounts).renewal, None);
+    std::fs::remove_file(&in_use).unwrap();
+
+    assert_eq!(
+        accounts.check(&renewals, root.path(), &account).await,
+        Some(Ok(()))
+    );
+    assert_eq!(renewals.count(), 1);
+    let renewed = snapshot(&accounts);
+    assert_eq!(renewed.error, None);
+    assert_eq!(renewed.reading.login, "renewed");
+    assert_eq!(
+        outcome(&accounts),
+        (LoginRenewalOutcome::Renewed, Some(0), None)
+    );
+    let requested = renewed.renewal.unwrap().requested_at;
+
+    // Expired again within the interval: the failure stands, no renewal.
+    expire();
+    assert_ne!(
+        accounts.check(&renewals, root.path(), &account).await,
+        Some(Ok(()))
+    );
+    assert_eq!(renewals.count(), 1);
+    assert_eq!(snapshot(&accounts).error.as_deref(), Some(RENEWING_EXPIRED));
+
+    // The time is kept with the snapshot across a restart.
+    let restarted = in_home::<RenewingUsage>(root.path());
+    restarted.sync(catalog).1.unwrap();
+    assert_eq!(
+        snapshot(&restarted)
+            .renewal
+            .map(|renewal| renewal.requested_at),
+        Some(requested)
+    );
+    assert_ne!(
+        restarted.check(&renewals, root.path(), &account).await,
+        Some(Ok(()))
+    );
+    assert_eq!(renewals.count(), 1);
+
+    let age_renewal = |accounts: &ProviderAccounts<RenewingUsage>| {
+        let mut inner = accounts.inner.lock().unwrap();
+        let snapshot = inner
+            .snapshots
+            .get_mut(&credential_key(Some("acc-a")))
+            .unwrap();
+        if let Some(renewal) = snapshot.renewal.as_mut() {
+            renewal.requested_at = requested - RENEWAL_INTERVAL.as_secs();
+        }
+    };
+    // Past the interval it is renewed again.
+    age_renewal(&restarted);
+    assert_eq!(
+        restarted.check(&renewals, root.path(), &account).await,
+        Some(Ok(()))
+    );
+    assert_eq!(renewals.count(), 2);
+
+    // A renewal that leaves the login expired leaves the failure.
+    expire();
+    std::fs::write(directory.join("stays-expired"), "").unwrap();
+    age_renewal(&restarted);
+    assert_ne!(
+        restarted.check(&renewals, root.path(), &account).await,
+        Some(Ok(()))
+    );
+    assert_eq!(renewals.count(), 3);
+    assert_eq!(
+        snapshot(&restarted).error.as_deref(),
+        Some(RENEWING_EXPIRED)
+    );
+    assert_eq!(
+        outcome(&restarted),
+        (LoginRenewalOutcome::StillExpired, Some(0), None)
+    );
+
+    // A program that starts on the login while the renewal prepares
+    // leaves it to a later pass, as if it had been running already.
+    let before = snapshot(&restarted).renewal;
+    age_renewal(&restarted);
+    let aged = snapshot(&restarted).renewal;
+    std::fs::write(directory.join("starts-in-use"), "").unwrap();
+    assert_ne!(
+        restarted.check(&renewals, root.path(), &account).await,
+        Some(Ok(()))
+    );
+    assert_eq!(renewals.count(), 3);
+    assert_eq!(snapshot(&restarted).renewal, aged);
+    assert_ne!(aged, before);
+    std::fs::remove_file(directory.join("in-use")).unwrap();
+
+    // A program that cannot run is a failed renewal, with why.
+    std::fs::write(directory.join("cannot-run"), "").unwrap();
+    age_renewal(&restarted);
+    assert_ne!(
+        restarted.check(&renewals, root.path(), &account).await,
+        Some(Ok(()))
+    );
+    assert_eq!(renewals.count(), 3);
+    assert_eq!(
+        outcome(&restarted),
+        (
+            LoginRenewalOutcome::Failed,
+            None,
+            Some("renewing_usage_renewal_unavailable".into())
+        )
+    );
+    let stored: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(root.path().join("renewing-usage-snapshots.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored["snapshots"][0]["renewal"]["outcome"], "failed");
+    assert_eq!(
+        stored["snapshots"][0]["renewal"]["error"],
+        "renewing_usage_renewal_unavailable"
+    );
+
+    // Another failure is never renewed.
+    std::fs::write(directory.join("signed-out"), "").unwrap();
+    age_renewal(&restarted);
+    assert_ne!(
+        restarted.check(&renewals, root.path(), &account).await,
+        Some(Ok(()))
+    );
+    assert_eq!(renewals.count(), 3);
+}
+
+/// While the service cannot be reached, an expired login waits for its
+/// renewal without using up the interval, since offline it could not
+/// renew. Once a check reads again, the login is renewed.
+#[tokio::test]
+async fn an_expired_login_waits_for_its_renewal_while_the_service_is_unreachable() {
+    let root = tempfile::tempdir().unwrap();
+    let account = |id: &str| {
+        let directory = root.path().join(id);
+        std::fs::create_dir(&directory).unwrap();
+        UsageAccount {
+            credential_id: Some(id.into()),
+            directory: Some(directory),
+        }
+    };
+    let (a, b) = (account("acc-a"), account("acc-b"));
+    let accounts = in_home::<RenewingUsage>(root.path());
+    let catalog = [&a, &b].map(|account| {
+        let key = credential_key(account.credential_id.as_deref());
+        (key, account.clone())
+    });
+    accounts.sync(BTreeMap::from(catalog)).1.unwrap();
+    let renewals = Renewals::default();
+    let a_directory = a.directory.clone().unwrap();
+
+    std::fs::write(a_directory.join("offline"), "").unwrap();
+    assert_eq!(
+        accounts.check(&renewals, root.path(), &a).await,
+        Some(Err("renewing_usage_unreachable"))
+    );
+    // A's token expires while the network is still down.
+    std::fs::remove_file(a_directory.join("offline")).unwrap();
+    std::fs::write(a_directory.join("expired"), "").unwrap();
+    assert_eq!(
+        accounts.check(&renewals, root.path(), &a).await,
+        Some(Err(RENEWING_EXPIRED))
+    );
+    assert_eq!(renewals.count(), 0);
+    let renewal = |accounts: &ProviderAccounts<RenewingUsage>| {
+        accounts
+            .snapshots()
+            .into_iter()
+            .find(|snapshot| snapshot.credential_id.as_deref() == Some("acc-a"))
+            .unwrap()
+            .renewal
+    };
+    assert_eq!(renewal(&accounts), None);
+
+    // The network is back: B reads, then A is renewed and read.
+    assert_eq!(
+        accounts.check(&renewals, root.path(), &b).await,
+        Some(Ok(()))
+    );
+    assert_eq!(
+        accounts.check(&renewals, root.path(), &a).await,
+        Some(Ok(()))
+    );
+    assert_eq!(renewals.count(), 1);
+    assert_eq!(
+        renewal(&accounts).map(|renewal| renewal.outcome),
+        Some(LoginRenewalOutcome::Renewed)
+    );
+}
+
+/// A renewal outcome a newer app records reads as `Other`, and the rest
+/// of the snapshot still loads.
+#[test]
+fn a_renewal_outcome_from_a_newer_app_still_loads() {
+    let snapshot: AccountUsageSnapshot<GatedReading> = serde_json::from_value(
+        serde_json::json!({"credentialId": "acc-a", "capturedAt": 1, "attemptedAt": 2,
+            "error": null, "login": "a",
+            "renewal": {"requestedAt": 3, "outcome": "deferred", "exitCode": 1}}),
+    )
+    .unwrap();
+    assert_eq!(
+        snapshot.renewal.map(|renewal| renewal.outcome),
+        Some(LoginRenewalOutcome::Other)
+    );
+    assert_eq!(snapshot.captured_at, Some(1));
+}
+
+/// A login that changes under every read leaves the snapshot as it was:
+/// neither reading is known to describe the login the account holds.
+#[tokio::test]
+async fn a_login_that_keeps_changing_leaves_the_snapshot_as_it_was() {
+    let root = tempfile::tempdir().unwrap();
+    let (accounts, account) = gated_account(root.path(), Some("first account"));
+    let before = accounts.snapshots();
+    let gate = Gate::default();
+    let check = accounts.check(&gate, root.path(), &account);
+    tokio::pin!(check);
+    let login = account.directory.as_ref().unwrap().join("login");
+    for next in ["second account", "third account"] {
+        until_reading(&mut check, &gate).await;
+        std::fs::write(&login, next).unwrap();
+        gate.finish.add_permits(1);
+    }
+    assert_eq!(check.await, None);
+    assert_eq!(accounts.snapshots(), before);
+}

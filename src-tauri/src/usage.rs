@@ -8,9 +8,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub use dure_provider_profile::usage_check::{
-    AccountUsageSnapshot, ClaudeUsageReading, LoginRenewal, LoginRenewalOutcome,
-};
+pub use dure_provider_profile::usage_check::collector::AccountLoginUsage;
+pub use dure_provider_profile::usage_check::{AccountUsageSnapshot, ClaudeUsageReading};
 
 use crate::session_credentials::{AttributionConfidence, ConversationCredential};
 use crate::usage_cache::{self, ClaudeRecord, FileStamp, ResumePlan, UsageScanCache};
@@ -122,21 +121,6 @@ pub struct AccountUsage {
     /// 계정은 영영 비어 보인다. 읽되 근거의 등급을 UI가 밝힌다.
     pub observed_only: bool,
     pub usage: ProviderUsage,
-}
-
-/// One account of the app's catalog with what this host recorded about its
-/// limits, read by the reader the backend observes logins with
-/// (`dure_provider_profile::login_usage`), so the app shows the numbers
-/// recovery and `dure recovery get` act on. Only limits: Claude's accounts
-/// share one transcript store (~/.claude/projects, linked into each account
-/// overlay), so tokens cannot be told apart by account.
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLoginUsage {
-    /// The registered account; `None` is the provider's default login.
-    pub credential_id: Option<String>,
-    /// `None` when nothing describes the account's use.
-    pub usage: Option<dure_provider_profile::login_usage::LoginUsageV1>,
 }
 
 #[derive(Serialize, Clone, Default)]
