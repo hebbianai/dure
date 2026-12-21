@@ -53,13 +53,15 @@ export function WorkConversationList({ className }: { className?: string }) {
 			? () => void changeWorkRow(row, change).catch(() => showErrorToast(t("work.row.saveFailed")))
 			: undefined;
 	};
-	const renderRow = (row: WorkRow, under = false) => {
+	// `headedPinned`: it stands under the heading that says it is pinned.
+	const renderRow = (row: WorkRow, under = false, headedPinned = false) => {
 		return (
 			<li key={row.key}>
 				<WorkRowMenu row={row} names={list.names} choices={list.choices} shortId={shortId}>
 					<WorkConversationRow
 						row={row}
 						under={under}
+						pinMark={!headedPinned}
 						markedUnread={rowChoices(row, list.choices).markedUnread}
 						selected={!newOpen && row.key === list.selected?.key}
 						onSelect={() => {
@@ -97,7 +99,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 									folded={headed && list.choices.folded[group.key] !== undefined}
 									all={all}
 									showAll={showAll}
-									renderRow={renderRow}
+									renderRow={(row, under) => renderRow(row, under, headed && group.pinned === true)}
 									dropOf={dropOn(group)}
 								/>
 							))}
@@ -153,6 +155,7 @@ function rowTime(atMs: number, nowMs: number): string {
 function WorkConversationRow({
 	row,
 	under,
+	pinMark,
 	markedUnread,
 	selected,
 	onSelect,
@@ -160,6 +163,8 @@ function WorkConversationRow({
 	row: WorkRow;
 	/** It stands under its lead, the row before it. */
 	under: boolean;
+	/** A pinned one shows its pin: not under the heading that says so. */
+	pinMark: boolean;
 	markedUnread: boolean;
 	selected: boolean;
 	onSelect(): void;
@@ -197,7 +202,7 @@ function WorkConversationRow({
 					<span className={cn("min-w-0 flex-1 truncate text-xs", waits ? "font-medium text-foreground" : "text-foreground/90")}>
 						{name}
 					</span>
-					{row.agent?.pinned && (
+					{pinMark && row.agent?.pinned !== undefined && (
 						<Pin aria-label={t("spaces.pane.pinned")} className="size-3 shrink-0 text-muted-foreground" />
 					)}
 					{row.direct?.notSent && (
