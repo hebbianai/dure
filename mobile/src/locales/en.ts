@@ -71,6 +71,8 @@ export const en: Record<string, string> = {
   "notifications.push.messageBody": "An agent sent you a message.",
   "notifications.push.commandMessageBody": "A command sent you a message.",
   "notifications.push.messageVia": "via {server}",
+  "notifications.push.summaryOne": "1 new message in Work",
+  "notifications.push.summaryMany": "{count} new messages in Work",
   "notifications.push.setupBody": "Dure alerts are on for this iPhone.",
   "notifications.push.description": "Receive approvals, finished turns and agents' messages even when Dure is closed. The paired computer must be running Dure.",
   "notifications.push.syncing": "Updating push notifications…",
