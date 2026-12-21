@@ -25,13 +25,10 @@ impl NewAgents {
 }
 impl AgentSpawnBackend for NewAgents {
     fn offered(&self) -> bool {
-        self.phones.backend().is_ok_and(|state| {
-            state
-                .descriptor
-                .capabilities
+        self.phones.backend().is_ok()
+            && crate::control_plane_capabilities()
                 .iter()
                 .any(|cap| cap == CAPABILITY)
-        })
     }
     fn request(
         &self,
@@ -49,9 +46,7 @@ impl AgentSpawnBackend for NewAgents {
         };
         self.phones
             .run_full(operation, within, asks, |state| async move {
-                if !state
-                    .descriptor
-                    .capabilities
+                if !crate::control_plane_capabilities()
                     .iter()
                     .any(|cap| cap == CAPABILITY)
                 {
@@ -242,7 +237,7 @@ async fn offer(
                 })?;
             // This locator stays inside the backend. The phone sees only the
             // registered reference and the public model projection below.
-            request["credentialProfile"] = json!({"referenceId":reference,"profileDirectoryName":profile.profile_directory_name});
+            request["credentialProfile"] = json!({"referenceId":reference,"profileDirectoryName":profile.profile_directory_name.as_str()});
         }
         {
             let catalog =

@@ -72,14 +72,18 @@ fn status() -> Value {
 }
 
 #[tokio::test]
-async fn an_older_backend_does_not_offer_new() {
-    let (_root, mut state, _, _) = fixture(vec![]).await;
-    state
-        .descriptor
-        .capabilities
-        .retain(|cap| cap != "agent_spawn.start.v1");
+async fn new_is_offered_by_the_running_backend_that_declares_its_capability() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    assert!(
+        control_plane_capabilities()
+            .iter()
+            .any(|cap| cap == "agent_spawn.start.v1")
+    );
     let state = Arc::new(state);
-    assert!(!test_support::new_agents(&state).offered());
+    let bridge = test_support::new_agents(&state);
+    assert!(bridge.offered());
+    drop(state);
+    assert!(!bridge.offered());
 }
 
 #[tokio::test]
