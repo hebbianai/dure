@@ -408,7 +408,7 @@ describe("same agent ID across local and remote hosts", () => {
 				selectionRevision: 4,
 				sessionId: "sess-remote-2",
 				workspaceId: "ws-remote",
-				launchIdempotencyKey: null,
+				launchIdempotencyKey: "launch-remote-2",
 				stopFence: stopFenceFixture({ terminalEpoch: "epoch-remote-2" }),
 				providerConversationRef: null,
 				launchSelection: {
