@@ -3,9 +3,14 @@ import {
 	useAgentUpdateAutomaticSwitch,
 	useAgentUpdateRows,
 	useAgentUpdateRun,
-	useInstalledDureVersion,
 	useOlderAgents,
+	useServerName,
+	useUncheckedServers,
 } from "@/components/agents/useAgentUpdate";
+import {
+	ServerSentence,
+	UncheckedServers,
+} from "@/components/agents/AgentUpdateServers";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -34,7 +39,7 @@ import {
 } from "@/lib/agents/agentUpdateText";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
-import { closeSettings } from "@/lib/settings/settingsBus";
+import { closeSettings, openSettingsPage } from "@/lib/settings/settingsBus";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 
@@ -54,6 +59,7 @@ function AgentUpdateListRow({
 	// on Update agents does, and carry them over.
 	const scheduled =
 		row.state.kind === "waiting" && row.state.reason === "scheduled_tasks";
+	const server = useServerName(row.hostId);
 	const item = useRef<HTMLLIElement>(null);
 	// In a long list, the agent the run stopped at may be out of sight.
 	useEffect(() => {
@@ -84,8 +90,28 @@ function AgentUpdateListRow({
 					<span className="text-sm font-medium break-words text-foreground">
 						{row.name}
 					</span>
-					<span className="text-xs text-muted-foreground tabular-nums">
-						{row.fromVersion} → {row.toVersion}
+					{/* On a server, the place comes first, on a line of its own
+					    under the name. That line breaks after its "·", and
+					    inside the name only when the name alone is wider than
+					    the row. */}
+					<span
+						className={cn(
+							"flex min-w-0 flex-wrap gap-x-1 text-xs text-muted-foreground",
+							server !== undefined && "basis-full",
+						)}
+					>
+						{server === undefined ? null : (
+							<span className="min-w-0">
+								<ServerSentence
+									messageKey="agents.update.rowServer"
+									server={server}
+								/>{" "}
+								·
+							</span>
+						)}
+						<span className="whitespace-nowrap tabular-nums">
+							{row.fromVersion} → {row.toVersion}
+						</span>
 					</span>
 				</span>
 				<span
@@ -156,10 +182,10 @@ function AgentUpdateAutomaticLine() {
  * Closing it leaves the run going. */
 export function AgentUpdateDialog() {
 	const run = useAgentUpdateRun();
-	const version = useInstalledDureVersion();
 	const older = useOlderAgents();
+	const unchecked = useUncheckedServers();
 	const rows = useAgentUpdateRows(run, older);
-	if (!run.dialogOpen || version === null) return null;
+	if (!run.dialogOpen) return null;
 	const running = isAgentUpdateRunning(run);
 	// Agents the run doesn't have, as beside one a pane handed over.
 	const outside = older.filter(
@@ -177,14 +203,35 @@ export function AgentUpdateDialog() {
 	// Waiting agents are updated when they rest, but not while the run stops.
 	const waits =
 		run.stoppedAt === null && rows.some((row) => row.state.kind === "waiting");
+
 	return (
 		<Dialog open onOpenChange={(open) => !open && closeAgentUpdate()}>
 			<DialogContent className="sm:max-w-lg">
 				<DialogHeader>
 					<DialogTitle>{t("agents.update.title")}</DialogTitle>
 					<DialogDescription role="status">
-						{agentUpdateStatusText(run, running, older.length, version)}
+						{agentUpdateStatusText(run, running, older)}
 					</DialogDescription>
+					{/* A server whose agents aren't listed: Settings › Backends
+					    says why. */}
+					{unchecked.length > 0 ? (
+						<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+							<p className="text-sm text-muted-foreground">
+								<UncheckedServers names={unchecked} />
+							</p>
+							<Button
+								type="button"
+								size="sm"
+								variant="outline"
+								onClick={() => {
+									closeAgentUpdate();
+									openSettingsPage("backends");
+								}}
+							>
+								{t("agents.update.show")}
+							</Button>
+						</div>
+					) : null}
 				</DialogHeader>
 				{rows.length > 0 ? (
 					<ul

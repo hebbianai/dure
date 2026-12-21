@@ -31,6 +31,8 @@ vi.mock("@/lib/agents/agentRuntimeStoreProjector", () => ({
 	projectAgentRuntimeTransition: mocks.project,
 }));
 
+import { DureAgentRuntimeChangeRefusal } from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -150,6 +152,65 @@ describe("admitted runtime actions", () => {
 			}),
 		);
 		expect(mocks.repair).not.toHaveBeenCalled();
+	});
+});
+
+describe("a change the backend refused, read once after it (#2662)", () => {
+	// The runtime at the revision the change was asked from (the intent's).
+	const asItWas = {
+		...result,
+		state: "stable",
+		selectionRevision: intent.sourceSelectionRevision,
+		interactionProfile: "native_cli",
+	};
+	const refused = (code: string) =>
+		new DureBackendRequestError(code, code, {
+			kind: "operation",
+			disposition: "retry_same",
+		});
+	/** Asks the change, which the backend answers with `answer`; the runtime
+	 * then reads as `after` (an Error for a read that fails). */
+	const toChat = (answer: Error, after: object) => {
+		mocks.transition.mockImplementation(async () => {
+			if (after instanceof Error) mocks.inspect.mockRejectedValue(after);
+			else mocks.inspect.mockResolvedValue(after);
+			throw answer;
+		});
+		return transitionAgentRuntime({
+			agentId: "agent-1",
+			targetInteractionProfile: "structured_protocol",
+		}).catch((error: unknown) => error);
+	};
+
+	it("says nothing changed, in the backend's own words, when the runtime reads as it was", async () => {
+		const answer = refused("provider_credential_profile_unavailable");
+		const error = await toChat(answer, asItWas);
+		expect(error).toBeInstanceOf(DureAgentRuntimeChangeRefusal);
+		expect(error).toMatchObject({
+			code: answer.code,
+			message: answer.message,
+			failure: answer.failure,
+		});
+		expect(mocks.transition).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		// A request lost on its way may still run.
+		["lost on its way", new Error("transport response lost"), asItWas],
+		[
+			"the backend did not give",
+			new DureBackendRequestError(
+				"agent_runtime_transition_transport_failed",
+				"The request was lost.",
+				{ kind: "transport" },
+			),
+			asItWas,
+		],
+		["still under way", refused("provider_credential_profile_unavailable"), admitted],
+		["read in vain", refused("provider_credential_profile_unavailable"), new Error("backend unavailable")],
+	])("keeps a refusal %s as it is", async (_, answer, after) => {
+		await expect(toChat(answer, after)).resolves.toBe(answer);
+		expect(mocks.transition).toHaveBeenCalledOnce();
 	});
 });
 
