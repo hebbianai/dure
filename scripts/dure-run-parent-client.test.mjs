@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { CLIENT_OUTBOX_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
+import { CLIENT_OUTBOX_CAPABILITY, CLIENT_OUTBOX_RECIPIENT_BEGINNING_CAPABILITY } from "../cli/lib/client-outbox-send.mjs";
 import { spawnParentRequestFields } from "../cli/lib/contracts/spawn-parent.mjs";
 import { CLIENT_LINK_CAPABILITY } from "../cli/lib/profile-messages-command.mjs";
 import { collectAgentRun } from "../cli/lib/agent-run.mjs";
@@ -249,6 +249,47 @@ describe("how an agent on a remote backend answers an agent of this computer (#2
     await expect(answerRoute(remoteA, CLIENT, { messagesFrom: async () => false })).resolves.toEqual({
       unsaid: "The message doesn't say how to answer it: messages from agents on remote-a are off on this computer, so " +
         "answers can't reach agent-coordinator until the person here runs dure profiles messages remote-a on." });
+  });
+
+  describe("short, as dure send 970661a0 <text>, only when both computers read the beginning of an Agent ID (#2924)", () => {
+    const sender = { clientId: "computer-0123456789", agentId: "agent-970661a0c0ffee00c0ffee00c0ffee00" };
+    const LONG = "To answer it, run `dure send --to-client agent-970661a0c0ffee00c0ffee00c0ffee00 " +
+      "--client computer-0123456789 <text>`.";
+    const BEGINNINGS = [CLIENT_OUTBOX_CAPABILITY, CLIENT_OUTBOX_RECIPIENT_BEGINNING_CAPABILITY];
+    const newB = () => backend({ capabilities: BEGINNINGS });
+    // This computer's backend as it serves this CLI now (local-backend-profile.mjs servedProfile).
+    const serving = (capabilities) => vi.fn(async () => ({ profile: { id: "local", expected: { capabilities } } }));
+    const on = async () => true;
+
+    it("says the short line when the other computer's dure and this computer's backend both read one", async () => {
+      await expect(answerRoute(newB(), sender, { messagesFrom: on, ownBackend: serving(BEGINNINGS) })).resolves.toEqual({
+        line: "Answer: `dure send 970661a0 <text>`" });
+    });
+
+    it("keeps the long line for an older dure on the other computer, and doesn't ask this computer's backend", async () => {
+      const ownBackend = serving(BEGINNINGS);
+      await expect(answerRoute(backend(), sender, { messagesFrom: on, ownBackend })).resolves.toEqual({ line: LONG });
+      expect(ownBackend).not.toHaveBeenCalled();
+    });
+
+    it("keeps the long line while this computer's backend is the release before this CLI's, or can't be read", async () => {
+      for (const ownBackend of [serving([CLIENT_OUTBOX_CAPABILITY]), async () => ({ error: new Error("down") })]) {
+        await expect(answerRoute(newB(), sender, { messagesFrom: on, ownBackend })).resolves.toEqual({ line: LONG });
+      }
+    });
+
+    it("keeps the long line for an Agent ID that has no short form, or is of another kind", async () => {
+      const ownBackend = serving(BEGINNINGS);
+      await expect(answerRoute(newB(), CLIENT, { messagesFrom: on, ownBackend })).resolves.toEqual({ line: ANSWER });
+      const other = { ...sender, agentId: "runtime-970661a0c0ffee00c0ffee00" };
+      await expect(answerRoute(newB(), other, { messagesFrom: on, ownBackend })).resolves.toEqual({
+        line: "To answer it, run `dure send --to-client runtime-970661a0c0ffee00c0ffee00 --client computer-0123456789 <text>`." });
+    });
+
+    it("says no line at all while messages from there are off", async () => {
+      await expect(answerRoute(newB(), sender, { messagesFrom: async () => false, ownBackend: serving(BEGINNINGS) }))
+        .resolves.toEqual({ unsaid: expect.stringContaining("messages from agents on remote-a are off") });
+    });
   });
 
   it("has nothing to say without a sender this computer names, or one --to-client can't take", async () => {

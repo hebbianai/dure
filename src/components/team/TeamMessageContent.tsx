@@ -1,7 +1,9 @@
 import { type CSSProperties, Fragment, memo, type ReactNode, useMemo } from "react";
 import { CopyableCodeBlock } from "@/components/common/MarkdownCodeBlock";
 import { MarkdownTableCell } from "@/components/common/MarkdownTableCell";
+import { type FileLinkOpener, MarkdownLink } from "@/components/common/SafeMarkdown";
 import { TeamExternalLink } from "@/components/team/TeamExternalLink";
+import { filePathOfCode, filePathsInWords } from "@/lib/files/markdownFilePaths";
 import {
 	type ContentBlock,
 	type ContentInline,
@@ -16,6 +18,8 @@ interface RenderContext {
 	 * by id; any other handle stays text. */
 	mention(handle: string): TeamPrincipal | undefined;
 	viewer: string;
+	/** Opens the files the words name; without it a path is its words. */
+	files?: FileLinkOpener;
 }
 
 type Renderers<Node extends { type: string }> = {
@@ -50,14 +54,30 @@ function blocks(nodes: readonly ContentBlock[], context: RenderContext): ReactNo
 /** One renderer per node of the typed tree. Nothing here takes HTML: a node
  * becomes an element with its text as text. */
 const INLINE: Renderers<ContentInline> = {
-	text: (node) => node.text,
+	// A path among the words opens its file, by the rule and with the link
+	// the agent's Chat uses (#2908).
+	text: (node, { files }) =>
+		files
+			? filePathsInWords(node.text).map(({ words, file }, index) => {
+					const open = file === undefined ? undefined : files(file);
+					return (
+						<Fragment key={`${index}`}>{open ? <MarkdownLink onOpen={open}>{words}</MarkdownLink> : words}</Fragment>
+					);
+				})
+			: node.text,
 	break: () => <br />,
-	code: (node) => <code>{node.text}</code>,
+	code: (node, { files }) => {
+		const file = files && filePathOfCode(node.text);
+		const open = file === undefined ? undefined : files?.(file);
+		const code = <code>{node.text}</code>;
+		return open ? <MarkdownLink onOpen={open}>{code}</MarkdownLink> : code;
+	},
 	strong: (node, context) => <strong>{inlines(node.children, context)}</strong>,
 	emphasis: (node, context) => <em>{inlines(node.children, context)}</em>,
 	strike: (node, context) => <del>{inlines(node.children, context)}</del>,
+	// A link's own words stay as written: one press opens one thing.
 	link: (node, context) => (
-		<TeamExternalLink href={node.href}>{inlines(node.children, context)}</TeamExternalLink>
+		<TeamExternalLink href={node.href}>{inlines(node.children, { ...context, files: undefined })}</TeamExternalLink>
 	),
 	mention: (node, context) => {
 		const principal = context.mention(node.handle);
@@ -146,25 +166,30 @@ const INHERIT_TYPE: CSSProperties = { fontSize: "inherit", lineHeight: "inherit"
 
 /** A message body as the one parser reads it (section 12): never HTML, links
  * only to the web or a mail address and opened outside the app, and a
- * mention marked only for a principal the message names. Its blocks wear
- * the agent chat's prose styles, so both read alike. */
+ * mention marked only for a principal the message names. With `files`, the
+ * paths it names open in Dure. Its blocks wear the agent chat's prose
+ * styles, so both read alike. */
 export const TeamMessageContent = memo(function TeamMessageContent({
 	body,
 	mentions,
 	viewer,
+	files,
 	className,
 }: {
 	body: string;
 	/** The principals the message mentions. */
 	mentions: readonly TeamPrincipal[];
 	viewer: string;
+	/** Opens the files the message names, where its author's files can be
+	 * read. */
+	files?: FileLinkOpener;
 	className?: string;
 }) {
 	const tree = useMemo(() => parseMessageContent(body), [body]);
 	const context = useMemo<RenderContext>(() => {
 		const byHandle = new Map(mentions.map((each) => [each.handle, each]));
-		return { mention: (handle) => byHandle.get(handle), viewer };
-	}, [mentions, viewer]);
+		return { mention: (handle) => byHandle.get(handle), viewer, files };
+	}, [mentions, viewer, files]);
 	return (
 		<div
 			data-selectable

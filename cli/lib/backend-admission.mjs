@@ -13,9 +13,9 @@ const STILL_REFUSED = Object.freeze({
 
 export const BACKEND_ADMISSION_REFUSALS = new Set(Object.keys(STILL_REFUSED));
 
-/** The pauses before each repeat of a refused read, about four seconds in all:
- * a busy backend frees a slot sooner, and one switching generations hands
- * over in that time. */
+/** The pauses before each repeat of a refused request, about four seconds in
+ * all: a busy backend frees a slot sooner, and one switching generations
+ * hands over in that time. */
 export const ADMISSION_RETRY_PAUSES_MS = [250, 1_000, 3_000];
 
 /** The last refusal, saying how long it lasted. The request never ran, so the
@@ -28,14 +28,15 @@ function stillRefused(error, refusal, pauses) {
     nextStep: `${STILL_REFUSED[refusal](seconds)}; run the same command again shortly` } });
 }
 
-/** The result of `read()`, asked again after each pause while the backend
+/** The result of `request()`, sent again after each pause while the backend
  * refuses it at admission. Any other failure is thrown as it is, and the last
- * refusal says how long it lasted. Only for a request that changes nothing,
- * which repeating cannot apply twice. */
-export async function readPastAdmission(read, { pauses = ADMISSION_RETRY_PAUSES_MS, pause = sleep } = {}) {
+ * refusal says how long it lasted. A refusal at admission ran nothing, so a
+ * request that changes something may be sent again as well, when its
+ * operation answers these codes only there and never after it acted. */
+export async function requestPastAdmission(request, { pauses = ADMISSION_RETRY_PAUSES_MS, pause = sleep } = {}) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await read();
+      return await request();
     } catch (error) {
       const refusal = backendRefusalCode(error);
       if (!BACKEND_ADMISSION_REFUSALS.has(refusal)) throw error;

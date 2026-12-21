@@ -2952,7 +2952,7 @@ describe("dure run and spawn CLI", () => {
     );
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("--project ID | --path PATH");
+    expect(result.stderr).toContain("--project PROJECT | --path PATH");
     expect(existsSync(remote.log)).toBe(false);
   });
 
@@ -3672,12 +3672,12 @@ describe("dure run and spawn CLI", () => {
     const help = runCli(root, ["help"]);
     expect(help.status, help.stderr).toBe(0);
     expect(help.stdout).toContain(
-      "dure spawn preview (--project <id> | --path <path>)",
+      "dure spawn preview (--project <project> | --path <path>)",
     );
     expect(help.stdout).toContain("dure spawn apply --operation-id <id>");
     expect(help.stdout).toContain("dure spawn status (--operation-id <id>");
     expect(help.stdout).toContain(
-      "dure run [--project <id> | --path <path>]",
+      "dure run [--project <project> | --path <path>]",
     );
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
   });

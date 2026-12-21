@@ -28,7 +28,6 @@ export const work: Record<string, string> = {
 	"work.detail.moveRight": "오른쪽으로 이동",
 	"work.detail.removed": "이 에이전트는 제거되었습니다.",
 	"work.conversation.label": "대화",
-	"work.conversation.none": "여기에 표시할 대화 기록이 없습니다.",
 	"work.backgroundWork.failed": "{n}개 실패",
 	"work.backgroundWork.stopped": "{n}개 중지됨",
 	"work.backgroundWork.done": "{n}개 완료",

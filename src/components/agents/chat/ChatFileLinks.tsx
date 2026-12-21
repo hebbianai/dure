@@ -23,12 +23,13 @@ export function NoChatFileLinks({ children }: { children: ReactNode }) {
 	);
 }
 
-/** Lets the conversation inside it open the files `agent` links. */
+/** Lets the conversation inside it open the files `agent` links; none
+ * where the app runs no agent for it. */
 export function ChatFileLinks({
 	agent,
 	children,
 }: {
-	agent: Agent;
+	agent: Agent | undefined;
 	children: ReactNode;
 }) {
 	return (

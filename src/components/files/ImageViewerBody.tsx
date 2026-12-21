@@ -75,10 +75,11 @@ export function ImageViewerBody({ src, name }: { src: string; name: string }) {
 				className={
 					zoomed
 						? "h-full overflow-auto"
-						: // In a dialog the fitted picture keeps 40px clear, so the
-							// dialog's corner close button and the zoom tray never
-							// cover it (#3104).
-							"flex h-full items-center justify-center overflow-hidden p-4 in-data-[slot=dialog-content]:p-10"
+						: // In a dialog the fitted picture keeps clear of the dialog's
+							// controls: 40px from the close button above and the zoom
+							// tray below (#3104), 56px from the margins that step to
+							// the next picture (#3114).
+							"flex h-full items-center justify-center overflow-hidden p-4 in-data-[slot=dialog-content]:px-14 in-data-[slot=dialog-content]:py-10"
 				}
 				onDoubleClick={() => setZoom((previous) => (previous === "fit" ? 1 : "fit"))}
 			>
