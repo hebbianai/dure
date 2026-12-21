@@ -6029,12 +6029,13 @@ describe("the foot's + and computers entry", () => {
     pick(root, ".work-foot__computers").click();
     await settle();
 
-    // The paired computer that answered, and the SSH host no census has listed yet.
-    const computers = [...root.querySelectorAll(".computers-sheet__computer")].map((item) => [
+    // The paired computer that answered, and an SSH host the census has not
+    // found down: as Settings says it, also when a computer lists it instead.
+    const computers = () => [...root.querySelectorAll(".computers-sheet__computer")].map((item) => [
       item.querySelector(".computers-sheet__label")?.textContent,
       item.querySelector(".computers-sheet__state")?.textContent,
     ]);
-    expect(computers).toEqual([["맥북", t("연결됨")], ["Loopback lab", t("연결 안 됨")]]);
+    expect(computers()).toEqual([["맥북", t("연결됨")], ["Loopback lab", t("연결됨")]]);
     const names = [...root.querySelectorAll(".computers-sheet__name")].map((node) => node.textContent);
     expect(names).toEqual([t("컴퓨터 연결"), t("SSH 호스트 추가")]);
     expect(root.querySelectorAll(".work-row__open").length).toBeGreaterThan(0);
@@ -6043,6 +6044,19 @@ describe("the foot's + and computers entry", () => {
     await settle();
 
     expect(root.querySelector(".sheet--computers")).toBeNull();
+  });
+
+  it("names a host the census found down, as the foot counts it", async () => {
+    hubRows = [hubRow()];
+    censusReports = [{ server_id: "lab", server_label: "Loopback lab", outcome: { state: "unreachable", code: "x", detail: "y" } }];
+    const root = await launch();
+    await vi.waitFor(() =>
+      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.someComputers", { n: 1, of: 2 })));
+    pick(root, ".work-foot__computers").click();
+    await settle();
+
+    const lab = root.querySelector('.computers-sheet__computer[data-id="lab"] .computers-sheet__state');
+    expect(lab?.textContent).toBe(t("연결 안 됨"));
   });
 
   it("Connect a computer opens the scanner", async () => {

@@ -885,14 +885,14 @@ body {
   line-height: 1.385;
 }
 
-/* ── The tray sheet: 추가 (3096:86354) and 보기 옵션 ─────────────────────────
+/* ── The tray sheet: the computers sheet and 보기 옵션 ──────────────────────
  *
  * The same scrim and the same panel as the source-control sheets — it is drawn
  * over the list it is about, for the same reason they are. What differs is
  * surface, radius and rhythm, so it takes a modifier rather than moving the
  * numbers the branch, commit and reviewer sheets are built on. Two sheets
  * over the Home list share it (2026-09-15 승연: the two read as different
- * formats), so the modifier is named for the surface, not for 추가.
+ * formats), so the modifier is named for the surface, not for one sheet.
  */
 .sheet--tray {
   background: rgba(0, 0, 0, 0.5);

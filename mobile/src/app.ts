@@ -2328,9 +2328,16 @@ export function startApp(root: HTMLElement): () => void {
   function computerStates(): SheetComputer[] {
     return [
       ...sortHubs(state.hubs).map((hub) => ({ id: hub.id, label: hubListLabel(hub), connected: !!state.hubSessions[hub.id]?.reachable })),
-      ...state.servers.map((server) => ({ id: server.id, label: server.label,
-        connected: !!state.reports?.some((report) => report.server_id === server.id && report.outcome.state === "listed") })),
+      ...state.servers.map((server) => ({ id: server.id, label: server.label, connected: !hostDown(server.id) })),
     ];
+  }
+
+  /** An SSH host is down when its own check failed, or the census asked it and it listed nothing. The census
+   * never asks one a paired computer lists: that one answers through the computer. */
+  function hostDown(id: string): boolean {
+    const check = state.hostChecks[id];
+    const report = state.reports?.find((candidate) => candidate.server_id === id);
+    return check ? !check.reachable : report !== undefined && report.outcome.state !== "listed";
   }
 
   /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
@@ -2354,7 +2361,7 @@ export function startApp(root: HTMLElement): () => void {
       : hubId && agentId ? state.hubSessions[hubId]?.sessions.find((row) => row.presentation?.agentId === agentId || row.session_id === agentId) : undefined;
     const presentation = (session as HubProbeSession | undefined)?.presentation;
     leaveForHomeAction(() => {
-      setState({ screen: { kind: "new" } });
+      setState({ screen: { kind: "new" }, banner: undefined });
       newAgent.open(hubId ? { hubId, projectId: presentation?.projectId, projectName: presentation?.projectName } : undefined);
     });
   }
@@ -3540,18 +3547,9 @@ export function startApp(root: HTMLElement): () => void {
   function renderServers(): HTMLElement {
     return renderHostListScreen(
       {
-        hosts: state.servers.map((server) => {
-          const report = state.reports?.find((candidate) => candidate.server_id === server.id);
-          const check = state.hostChecks[server.id];
-          return {
-            id: server.id,
-            label: server.label,
-            endpoint: formatEndpoint(server),
-            disconnected: check
-              ? !check.reachable
-              : report !== undefined && report.outcome.state !== "listed",
-          };
-        }),
+        hosts: state.servers.map((server) => ({
+          id: server.id, label: server.label, endpoint: formatEndpoint(server), disconnected: hostDown(server.id),
+        })),
       },
       {
         back: nativeBack.bind(() => setState({ screen: { kind: "settings" } })),
