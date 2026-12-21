@@ -1,3 +1,4 @@
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
@@ -49,6 +50,8 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 	const needsPerson = useNeedsPerson();
 	const displayStates = useAgentAttention((state) => state.displayStates);
 	const activityTimes = useAgentsActivityAt(agents);
+	const started = useWorkNewStore((state) => state.started);
+	const startedKey = started ? `${started.profile}\n${started.agentId}` : undefined;
 	const chosen = useWorkConversationStore((state) => state.selected);
 	const opening = useWorkConversationStore((state) => state.opening);
 	const list = useMemo(
@@ -68,8 +71,9 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 					};
 				}),
 				direct.rows,
+				startedKey,
 			),
-		[agents, relations, needsPerson, displayStates, activityTimes, direct.rows],
+		[agents, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey],
 	);
 	// One that search found stays the one that shows, though the list
 	// leaves it out.
