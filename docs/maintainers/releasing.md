@@ -275,13 +275,17 @@ regression. Each runs on `main` every night instead, in the
 
 | Skipped | Why | What each change still passes |
 | --- | --- | --- |
-| Interface, script, app core, relay and phone web tests on a Mac | hosted Macs are the scarcest runners, and these suites take two of their hours | the same suites on Linux, where tests that need macOS are skipped |
+| App core tests and the script tests that name macOS on a Mac, and every suite in the release's isolated environment | hosted Macs are the scarcest runners, and the whole regression takes about 50 minutes on ten machines | the same suites on Linux, where tests that need macOS are skipped |
 | The bounded process crate, the feedback service, the terminal-state protocol's own checks, Hmux's client as the phone links it, the syntax of the QA and media tools | no public check runs them | the suites of the programs that use them |
 | Hmux, desktop, sampler, shared protocol and phone Rust checks on a Mac | a change that affects them already ran them there | the same checks, in the merge queue |
 
-The nightly run takes the steps of `full` on the newest commit of `main`, once
-its [hosted macOS turn](ci.md#the-line-for-hosted-macos-runners) comes. It
-publishes nothing, and no merge and no Beta version waits for it. A night with a
+The nightly run takes the commands of `full` on the newest commit of `main`, in
+parts that run at the same time
+([`scripts/full-verification.mjs`](../../scripts/full-verification.mjs)): two
+on hosted Macs once its [hosted macOS turn](ci.md#the-line-for-hosted-macos-runners)
+comes, and eight on Linux. Every gate runs in one part, so a command added to a
+gate runs there without a change. It publishes nothing, and no merge and no Beta
+version waits for it. A night with a
 failed check opens an issue, and later nights comment on it; a night that ended
 before its checks did says so in an issue of its own. Fix a failure on `main`
 soon: the next version for Stable needs every one of these checks. To run it at
