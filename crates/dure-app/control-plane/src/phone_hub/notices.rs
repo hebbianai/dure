@@ -424,7 +424,11 @@ impl Notices {
 
     fn phone_wait(&self) -> Duration {
         #[cfg(test)]
-        if let Some(wait) = *self.phone_wait.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(wait) = *self
+            .phone_wait
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
             return wait;
         }
         PHONE_WAIT
@@ -1233,7 +1237,12 @@ impl PhoneHubService {
         let held = notice.unless_read.map(|at| {
             alerting.owner.note_held(&event_id, &registered);
             let reads = Arc::clone(&self.notices.desktop_reads);
-            unread_after(reads, at.conversation.clone(), at.seq, self.notices.phone_wait())
+            unread_after(
+                reads,
+                at.conversation.clone(),
+                at.seq,
+                self.notices.phone_wait(),
+            )
         });
         // A command's notice reaches the phones as the push service's own
         // sentence, with nothing for them to read: only an agent's is kept,

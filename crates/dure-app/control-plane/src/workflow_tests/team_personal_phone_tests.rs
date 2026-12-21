@@ -217,7 +217,10 @@ async fn only_a_desktops_read_holds_back_the_phones_push() {
     let read = backend.read_through(second);
     let on_phone = backend.write(&read, PhonePermission::always()).await;
     assert_eq!(on_phone.unwrap()["reply"]["reply"], "done");
-    assert!(unread.await, "read on a phone, and up to the one before on the desktop");
+    assert!(
+        unread.await,
+        "read on a phone, and up to the one before on the desktop"
+    );
 
     let third = backend.agent_says("Hello?", "c-agent-3").await;
     let unread = notices.hold_a_push(&backend.conversation, third);

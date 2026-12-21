@@ -2223,7 +2223,11 @@ async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
     tokio::time::sleep(wait).await;
     events.extend(push.take().into_iter().filter_map(|sent| sent.event));
     let notices: Vec<_> = events.iter().map(|event| &event["notice"]).collect();
-    assert_eq!(notices, [&json!(unread.notice())], "the read one is not sent");
+    assert_eq!(
+        notices,
+        [&json!(unread.notice())],
+        "the read one is not sent"
+    );
 }
 
 /// `queued` only when something can send it: a push service, a phone that
