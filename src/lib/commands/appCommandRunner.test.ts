@@ -35,6 +35,8 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { DEFAULT_TERMINAL_FONT_SIZE } from "@/lib/terminal/renderer/terminalFont";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 
+const NO_TEAM = { teamSpace: false } as const;
+
 // A new main window opens on Work; these cases act on the Spaces deck.
 beforeEach(() => useWindowSidebarStore.getState().setTab("spaces"));
 
@@ -45,7 +47,7 @@ afterEach(() => {
 
 describe("readAppCommandContext", () => {
 	it("reports no pane facts for a Space with no layout", () => {
-		expect(readAppCommandContext()).toMatchObject({
+		expect(readAppCommandContext(NO_TEAM)).toMatchObject({
 			hasActivePane: false,
 			canBalancePanes: false,
 			canUndoPaneMove: false,
@@ -58,7 +60,7 @@ describe("readAppCommandContext", () => {
 			groups: [{}, {}],
 			hasMaximizedGroup: () => false,
 		};
-		expect(readAppCommandContext()).toMatchObject({
+		expect(readAppCommandContext(NO_TEAM)).toMatchObject({
 			hasActivePane: true,
 			canBalancePanes: true,
 		});
@@ -68,14 +70,14 @@ describe("readAppCommandContext", () => {
 			groups: [{}, {}],
 			hasMaximizedGroup: () => true,
 		};
-		expect(readAppCommandContext().canBalancePanes).toBe(false);
+		expect(readAppCommandContext(NO_TEAM).canBalancePanes).toBe(false);
 
 		mocks.api = {
 			activePanel: {},
 			groups: [{}],
 			hasMaximizedGroup: () => false,
 		};
-		expect(readAppCommandContext().canBalancePanes).toBe(false);
+		expect(readAppCommandContext(NO_TEAM).canBalancePanes).toBe(false);
 	});
 });
 
@@ -97,13 +99,49 @@ describe("readAppCommandContext Spaces", () => {
 			spaceVisits: { "desk-b": 20, "desk-a": 10 },
 			uiPrefs: { ...DEFAULT_UI_PREFS, tabOrder: "recent" },
 		});
-		expect(readAppCommandContext()).toMatchObject({
+		expect(readAppCommandContext(NO_TEAM)).toMatchObject({
 			spaces: [
 				{ id: "desk-b", name: "B" },
 				{ id: "desk-a", name: "A" },
 			],
 			activeSpaceId: "desk-a",
 		});
+	});
+
+	it("lists the views this window can open, from the rail's one list", () => {
+		useStore.setState({
+			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "basic" },
+		});
+		const basic = readAppCommandContext(NO_TEAM).views;
+		// Basic folds Automations; Channels waits for the team space.
+		expect(basic).not.toContain("automations");
+		expect(basic).not.toContain("channels");
+		expect(basic).toContain("recovery");
+		useStore.setState({
+			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "pro" },
+		});
+		expect(readAppCommandContext({ teamSpace: true }).views).toEqual(
+			expect.arrayContaining(["automations", "channels"]),
+		);
+	});
+
+	it("names the view on screen only while the sidebar is open", () => {
+		const sidebar = useWindowSidebarStore.getState();
+		if (!sidebar.open) sidebar.toggle();
+		expect(readAppCommandContext(NO_TEAM).shownView).toBe("spaces");
+		useWindowSidebarStore.getState().toggle();
+		expect(readAppCommandContext(NO_TEAM).shownView).toBeNull();
+	});
+
+	it("names the view the window shows, not a saved one it cannot open", () => {
+		useStore.setState({
+			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "basic" },
+		});
+		useWindowSidebarStore.getState().showTab("automations");
+		// Basic shows Spaces for it, as the rail and the panel do; the saved
+		// tab stays for when Beta returns.
+		expect(readAppCommandContext(NO_TEAM).shownView).toBe("spaces");
+		expect(useWindowSidebarStore.getState().tab).toBe("automations");
 	});
 });
 
@@ -119,6 +157,18 @@ describe("runAppCommand", () => {
 		expect(fontSize()).toBe(DEFAULT_TERMINAL_FONT_SIZE - 1);
 		runAppCommand({ command: "font-reset" });
 		expect(fontSize()).toBe(DEFAULT_TERMINAL_FONT_SIZE);
+	});
+
+	it("opens a view by name and leaves the rail as it was", () => {
+		const sidebar = useWindowSidebarStore.getState();
+		if (sidebar.open) sidebar.toggle();
+		const marks = useStore.getState().uiPrefs.railViews;
+		runAppCommand({ command: "open-view", view: "recovery" });
+		expect(useWindowSidebarStore.getState()).toMatchObject({
+			tab: "recovery",
+			open: true,
+		});
+		expect(useStore.getState().uiPrefs.railViews).toBe(marks);
 	});
 
 	it("toggles the sidebar", () => {

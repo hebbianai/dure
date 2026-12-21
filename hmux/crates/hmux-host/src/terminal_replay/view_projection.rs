@@ -863,9 +863,6 @@ impl TerminalReplay {
                     ViewportIntentDisposition::NoChange
                 }
             }
-            viewport_intent::Intent::TerminalDefaultColors(_) => {
-                ViewportIntentDisposition::NoChange
-            }
             viewport_intent::Intent::FindInHistory(find) => {
                 self.apply_find(projection, find, intent.intent_seq)?
             }

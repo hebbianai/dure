@@ -48,7 +48,26 @@ jobs:
   plan:
     name: Select public checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # Up to 15 minutes of giving way on a pull request, then the plan.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 25 || 5 }}
+    # Pull request runs plan in three lanes, by the last digit of their number,
+    # one at a time in each and in the order they came: up to 100 per lane wait
+    # for their turn here without a machine. The one at the front of a lane gives
+    # way while main or release work waits for a hosted machine (the step below),
+    # so the runs behind it put nothing in front of that work in GitHub's line
+    # (#2866). Every other run plans in a group of its own, at once, and so does
+    # every run while the repository variable PULL_REQUESTS_GIVE_WAY is "off"
+    # (docs/maintainers/ci-switches.md).
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off' &&
+        format('pull-request-turn-{0}',
+        (endsWith(github.event.number, '0') || endsWith(github.event.number, '3') ||
+        endsWith(github.event.number, '6') || endsWith(github.event.number, '9')) && 'a' ||
+        (endsWith(github.event.number, '1') || endsWith(github.event.number, '4') ||
+        endsWith(github.event.number, '7')) && 'b' || 'c') ||
+        format('public-plan-{0}', github.run_id) }}
+      queue: max
     permissions:
       contents: read
       # Only the push base step reads earlier runs. It stays a step: a separate
@@ -85,6 +104,28 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # Waits while a job of main's merge queue, main or a release has waited a
+      # minute or more for a hosted Linux or Windows machine, until 15 minutes
+      # after the run started. It never fails the run, and goes on at once when
+      # GitHub can't be read (scripts/pull-request-turn.mjs).
+      - name: Give way to merges and releases
+        if: github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off'
+        continue-on-error: true
+        timeout-minutes: 19
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/pull-request-turn.mjs
+      # A merge queue run whose entry GitHub replaced or removed stops here, before
+      # its jobs take machines that the entries in the queue wait for (#2866). The
+      # plan fails, so every job below is skipped and the required result fails for
+      # a commit that nothing waits for. merge-queue-cleanup.yml cancels the runs of
+      # entries replaced later. When GitHub can't be read, the run goes on.
+      - name: Stop if GitHub replaced this merge queue entry
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_HEAD_SHA: ${{ github.sha }}
+        run: node scripts/public-ci.mjs replaced
       # Pushes and dispatches, also on a tag or another branch, check from the
       # newest earlier main commit that a successful run checked. When GitHub
       # can't be read, nothing counts as checked, so the base never moves past an
@@ -276,13 +317,13 @@ jobs:
         run: pnpm test:frontend-contracts
 
   scripts-vitest:
-    name: Script checks (vitest ${{ matrix.shard }})
+    name: Script checks (${{ matrix.project }})
     needs: [plan]
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        project: [scripts, scripts-slow]
     runs-on: ubuntu-24.04
     # The test step keeps the 15-minute bound and measures only the tests.
     # Setup steps have their own bounds inside this one.
@@ -327,11 +368,11 @@ jobs:
       # The split script jobs run test files directly, so parse every script
       # module here, including those no test imports.
       - name: Parse every script module
-        if: matrix.shard == 1
+        if: matrix.project == 'scripts'
         run: sh scripts/ci-script-test-user.sh run node scripts/run-changed-script-tests.mjs --syntax-only
-      - name: Run vitest script tests (shard ${{ matrix.shard }}/2)
+      - name: Run vitest script tests
         timeout-minutes: 15
-        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts --shard=${{ matrix.shard }}/2
+        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project ${{ matrix.project }}
 
   # The script tests that need an invocation of their own, in a few groups
   # (SCRIPT_TEST_GROUPS): each file runs by itself, one after the other, in an empty
@@ -398,11 +439,12 @@ jobs:
       - name: Verify mobile web source
         run: pnpm verify:push:mobile-web
 
-  # Pull request jobs on hosted macOS wait here while push, merge queue and
-  # dispatch runs need those runners first (#836). The matrix's other runners
-  # wait with them. A change that needs no hosted macOS job skips the turn, and
-  # other runs then know from its result that this one needs none (the name is
-  # TURN_JOB_NAME in scripts/lib/hosted-macos-line.mjs).
+  # Jobs on hosted macOS wait here: a pull request's while push, merge queue and
+  # dispatch runs need those runners first (#836), a merge queue entry's while the
+  # release asks for one first (#2866). The matrix's other runners wait with them.
+  # A change that needs no hosted macOS job skips the turn, and other runs then
+  # know from its result that this one needs none (the name is TURN_JOB_NAME in
+  # scripts/lib/hosted-macos-line.mjs).
   macos-turn:
     name: Hosted macOS turn
     needs: plan
@@ -793,13 +835,14 @@ jobs:
     name: App core checks (${{ matrix.part }})
     needs: plan
     if: ${{ needs.plan.outputs.run_app_tests == 'true' }}
-    # The tests of `pnpm app:verify`; app-lints runs the rest. Those that start and
-    # replace whole backends run one at a time and take half of the test time, so
-    # they have a part of their own: it selects the names the other tests skip.
+    # The tests of `pnpm app:verify`; app-lints runs the rest. The control plane's
+    # take most of the time, so they have parts of their own, cut by test program.
+    # One program, default_checkpoint, starts and replaces whole backends, one test at
+    # a time: it has three parts, of which one skips the names the other two select.
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, backend-tests]
+        part: [tests, control-plane, backends, backend-replacement, backend-links]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -809,14 +852,14 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        # Both parts build the same, so they share one copy.
+        # All parts but the first build the same package, so they share its copy.
         with:
           workspaces: |
             crates/dure-app
           shared-key: app-core
           # Only main's runs save it: a push refills it when main's copy no
           # longer fits (main-caches.mjs).
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'control-plane' }}
       - name: Fetch the pinned Node
         shell: bash
         run: bash scripts/fetch-pinned-node.sh
@@ -835,11 +878,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends openssh-server
           fi
       - name: Test app core
-        if: matrix.part == 'tests'
-        run: pnpm app:verify:tests
-      - name: Test app core's whole backends
-        if: matrix.part == 'backend-tests'
-        run: pnpm app:verify:backend-tests
+        run: pnpm app:verify:${{ matrix.part }}
 
   desktop:
     name: Desktop checks
@@ -1019,9 +1058,10 @@ jobs:
     # The jobs that compile, check types and lint. In the merge queue, once one of
     # them failed, the rest of the run only holds up the entries behind it: the
     # run is cancelled, and the required result below fails at once (#2866). A pull
-    # request's run goes on, so that its author sees everything that fails.
-    needs: [frontend-types, linux-lints, app-lints, windows]
-    if: ${{ github.event_name == 'merge_group' && failure() }}
+    # request's run goes on, so that its author sees everything that fails. A run
+    # whose plan stopped it has nothing left to cancel.
+    needs: [plan, frontend-types, linux-lints, app-lints, windows]
+    if: ${{ github.event_name == 'merge_group' && failure() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:

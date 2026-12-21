@@ -411,6 +411,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::workflow_graph::runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(agent_runtime_recovery::run(Arc::clone(&state)));
+        background_tasks.spawn(crate::chat_host_move::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::managed_rehost_recovery::run(Arc::clone(&state)));
         background_tasks.spawn(idle::run(Arc::clone(&state)));
         background_tasks.spawn(replacement::finish(Arc::clone(&state)));

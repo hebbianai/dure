@@ -8,7 +8,7 @@ import {
 	sharingUnsupported,
 } from "@/lib/agents/accountSwitchFailure";
 import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
@@ -168,6 +168,55 @@ describe("why an account switch did not happen (#2046)", () => {
 			),
 		).toBe(true);
 		expect(isSharingNotAgreed(new Error("something else"))).toBe(false);
+	});
+
+	it("names what the new account's folder holds and what to do, as a start does (#2733)", async () => {
+		const own = (entries: string) =>
+			`the account folder has its own ${entries} where Dure links the shared ones from the provider's home; move them out of the folder and try again`;
+		// From the backend's switch, which keeps the registry's code, and from
+		// a switch this computer prepares itself, which has the check's own.
+		for (const [error, names] of [
+			[
+				new DureBackendRequestError(
+					"provider_credential_profile_unavailable",
+					`credential_overlay_wrong_type: ${own("skills")}`,
+					{ kind: "operation", disposition: "retry_same" },
+				),
+				["skills"],
+			],
+			[
+				new Error(
+					`credential_overlay_wrong_target: ${own("sessions and history.jsonl")}`,
+				),
+				["sessions", "history.jsonl"],
+			],
+			[
+				new Error(
+					`credential_overlay_wrong_type: ${own("rules, skills and 3 more")}`,
+				),
+				[
+					"rules",
+					"skills",
+					t("agents.accountSwitch.moreEntries", { count: 3 }),
+				],
+			],
+		] as const) {
+			const said = unchanged(
+				t("agents.accountSwitch.accountFolder", { entries: listOf(names) }),
+			);
+			expect(await word(error)).toBe(error);
+			expect(accountSwitchFailureSentence(error)).toBe(said);
+			expect(credentialSwitchFailureDescription(error.message)).toBe(said);
+		}
+		// Any other check is left as it is.
+		expect(
+			accountSwitchFailureSentence(
+				new Error(
+					"credential_overlay_wrong_type: managed replacement destination must be a regular file",
+				),
+			),
+		).toBeUndefined();
+		expect(inspect).not.toHaveBeenCalled();
 	});
 
 	it("leaves every other failure as it is, and asks the backend nothing", async () => {
