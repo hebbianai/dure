@@ -133,18 +133,20 @@ describe("Home live activity", () => {
 			expect(lead.closest("li")?.querySelector(".work-row__unread, .work-approval__tag")).not.toBeNull();
 		},
 	);
-	it.each([
-		["connecting", "neutral", "common.connecting"],
-		["exited", "neutral", "common.exited"],
-	] as const)(
-		"reads the desktop's %s state for the badge, not the lifecycle",
-		(state, tone, label) => {
-			const mark = badge(draw(state));
-			expect(mark?.dataset.agentTone).toBe(tone);
-			expect(mark?.dataset.agentMotion).not.toBe("breathe");
-			expect(mark?.getAttribute("aria-label")).toBe(t(label));
-		},
-	);
+	it("reads the desktop's connecting state for the badge, not the lifecycle", () => {
+		const mark = badge(draw("connecting"));
+		expect(mark?.dataset.agentTone).toBe("neutral");
+		expect(mark?.dataset.agentMotion).not.toBe("breathe");
+		expect(mark?.getAttribute("aria-label")).toBe(t("common.connecting"));
+	});
+	it("reads the desktop's exited state for the badge, and says it on the row, naming it once", () => {
+		const lead = draw("exited");
+		const mark = badge(lead);
+		expect(mark?.dataset.agentTone).toBe("neutral");
+		expect(mark?.dataset.agentMotion).not.toBe("breathe");
+		expect(mark?.getAttribute("aria-hidden")).toBe("true");
+		expect(rowOf(lead)?.querySelector(".work-row__words")?.textContent).toBe(t("common.exited"));
+	});
 	it("says Status unavailable on the row when the desktop reports that, naming it once", () => {
 		const lead = draw("unknown");
 		const mark = badge(lead);
@@ -161,9 +163,11 @@ describe("Home live activity", () => {
 		expect(rowOf(draw("working"))?.textContent).not.toContain(t("common.working"));
 	});
 	it("marks a session its computer lists as exited with the table's exited mark, whatever was said before", () => {
-		const mark = badge(draw("working", true, undefined, { ready: false, lifecycle: "exited" }));
+		const lead = draw("working", true, undefined, { ready: false, lifecycle: "exited" });
+		const mark = badge(lead);
 		expect(mark?.dataset.agentFill).toBe("hollow");
-		expect(mark?.getAttribute("aria-label")).toBe(t("common.exited"));
+		expect(mark?.getAttribute("aria-hidden")).toBe("true");
+		expect(rowOf(lead)?.querySelector(".work-row__words")?.textContent).toBe(t("common.exited"));
 	});
 	it("shows a session that is not ready yet in its real state", () => {
 		const starting = badge(draw(undefined, true, undefined, { ready: false, lifecycle: "starting" }));

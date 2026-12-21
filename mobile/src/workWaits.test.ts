@@ -643,12 +643,19 @@ describe("what waits on the Work list", () => {
 		const sessions = [
 			session("broke", "error"),
 			session("gone", "exited", { ready: false, terminal_epoch: "epoch-gone", failure: exit("provider_exited") }),
+			session("ended", "exited", { ready: false, lifecycle: "exited" }),
 		];
 		draw(sessions);
-		// The list leaves the ended one out, as the desktop's does.
+		// The list leaves the ended ones out, as the desktop's does.
 		expect(row("gone")).toBeNull();
+		expect(row("ended")).toBeNull();
 		const { open, info } = draw(sessions, {}, { query: "" });
 		expect(row("gone").classList).not.toContain("work-row--waits");
+		// One that ended with no word of why still says what happened, in the
+		// word its hollow mark is named by, so the mark is not named again.
+		expect(words("ended")).toBe(t("common.exited"));
+		expect(row("ended").querySelector(".session-row__badge")?.getAttribute("aria-hidden")).toBe("true");
+		expect(words("gone")).toBe(t("home.needsYou.unexpectedExit"));
 		expect(words("broke")).toBe(t("home.needsYou.error"));
 		pressRow("broke");
 		expect(open.mock.calls[0][0].session.session_id).toBe("broke");

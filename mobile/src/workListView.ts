@@ -142,28 +142,39 @@ function unreadMark(item: WorkItem): HTMLElement {
 	return mark;
 }
 
+type Said =
+	| {
+			readonly text: string;
+			readonly message?: boolean;
+			readonly mono?: boolean;
+			/** The words name the row's state, so its mark is not named again. */
+			readonly namesState?: boolean;
+	  }
+	| readonly (string | Node)[];
+
 /** What the row says: that its conversation's agent works now, in its
  * mark's word, while nothing waits for the person; else the conversation's
  * newest words, or how many files they brought with none, else what it
- * waits for, else what its computer says the agent does. A computer that
- * says none of them gets the row without words. */
-function said(
-	item: WorkItem,
-): { readonly text: string; readonly message?: boolean; readonly mono?: boolean } | readonly (string | Node)[] | undefined {
+ * waits for; else, for an agent that ended, its mark's word, as the
+ * desktop names that mark, since a row always says what happened; else what
+ * its computer says the agent does. A computer that says none of them gets
+ * the row without words. */
+function said(item: WorkItem): Said | undefined {
 	if (item.talk && workItemWorks(item)) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	const newest = workItemWords(item);
 	if (newest !== undefined) return { text: newest, message: true };
 	const files = item.talk?.row.newest.files ?? 0;
 	if (files > 0) return { text: t(files === 1 ? "home.talks.files.one" : "home.talks.files.other", { n: files }) };
 	if (item.card) return drawParts(waitParts(item.card));
+	if (item.view && homeRowDisplayState(item.view) === "exited")
+		return { text: t(AGENT_STATUS_MARK.exited.labelKey), namesState: true };
 	const detail = item.view?.detail;
 	return detail ? { text: detail, mono: isMonoRowDetail(item.view?.detailSource) } : undefined;
 }
 
 /** The row's words line: what the agent's state says first, as the old row's
  * info line led with it (`rowStateWords`), then what the row says. */
-function words(item: WorkItem, state: readonly HTMLElement[]): HTMLElement | undefined {
-	const what = said(item);
+function words(what: Said | undefined, state: readonly HTMLElement[]): HTMLElement | undefined {
 	if (!what && state.length === 0) return undefined;
 	const node = element("span", "work-row__words");
 	if (state.length) {
@@ -227,7 +238,8 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	// Two rows of one name on two computers each say which, unless the time
 	// already names the server.
 	const where = model.shared?.has(name(item)) && !server(item) ? workItemComputer(item) : undefined;
-	const line = words(item, [
+	const what = said(item);
+	const line = words(what, [
 		...(where ? [element("span", "session-row__field", t("agents.row.runsOn", { location: where }))] : []),
 		...state.fields,
 	]);
@@ -237,7 +249,8 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 		if (waits) sub.append(unreadMark(item));
 		body.append(sub);
 	}
-	button.append(lead(item, opening, state.namesState), body);
+	const namesState = state.namesState || (what !== undefined && "namesState" in what && what.namesState === true);
+	button.append(lead(item, opening, namesState), body);
 	const go = press(item, actions);
 	if (go) button.addEventListener("click", go);
 	else button.disabled = true;
