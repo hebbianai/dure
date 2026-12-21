@@ -1,5 +1,5 @@
 // What Save and the "…" menu do for a message's picture or file (#3114),
-// through the app's own save dialog, writer, share sheet and Finder reveal.
+// through the app's own save dialog, writer, share sheet and file manager.
 import { save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { pictureFileName } from "@/lib/agents/chat/pictureViewer";
@@ -85,7 +85,8 @@ export async function readLocalFileBytes(path: string): Promise<string> {
 		: file.content;
 }
 
-/** Shows a file in Finder; only for one that is a file here. */
+/** Shows a file where it sits in the platform's file manager; only for one
+ * that is a file here. */
 export function revealMessageFile(path: string): Promise<void> {
 	return revealItemInDir(path);
 }

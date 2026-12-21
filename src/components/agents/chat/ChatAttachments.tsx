@@ -20,6 +20,7 @@ import {
 } from "@/lib/agents/chat/messageFileActions";
 import type { PresentedMessageFile } from "@/lib/agents/chat/messageImages";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
+import { revealLabel } from "@/lib/files/revealLabel";
 import { t } from "@/lib/i18n";
 import { showErrorToast } from "@/lib/toast";
 import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
@@ -95,10 +96,10 @@ interface MessageFile {
 	onOpen?: () => void;
 }
 
-/** A message's file as a chip with Save and a "…" menu (#3114): Reveal in
- * Finder for a file that is one here, Share… where the platform has a share
- * sheet. A right-click on the chip opens the same menu, in place of the
- * message's own. */
+/** A message's file as a chip with Save and a "…" menu (#3114): show it
+ * where it sits (Finder, Explorer or its folder) for a file that is one here,
+ * Share… where the platform has a share sheet. A right-click on the chip
+ * opens the same menu, in place of the message's own. */
 export function MessageFileChip({ file }: { file: MessageFile }) {
 	const mac = isMacPlatform();
 	const { path } = file;
@@ -106,13 +107,11 @@ export function MessageFileChip({ file }: { file: MessageFile }) {
 		file
 			.read()
 			.then((dataB64) => saveMessageFile(file.fileName, dataB64))
-			.catch(() => showErrorToast(t("agents.chat.file.saveFailed")));
+			.catch(() => showErrorToast(t("files.message.saveFailed")));
 	};
 	const items = [
 		{ key: "save", label: t("common.save"), run: save },
-		...(mac && path
-			? [{ key: "reveal", label: t("sidebar.fileTree.revealInFinder"), run: () => void revealMessageFile(path) }]
-			: []),
+		...(path ? [{ key: "reveal", label: revealLabel(), run: () => void revealMessageFile(path) }] : []),
 		...(mac ? [{ key: "share", label: t("common.share"), run: () => void shareMessageFile(file, file.read) }] : []),
 	];
 	const more = items.slice(1);
@@ -132,7 +131,7 @@ export function MessageFileChip({ file }: { file: MessageFile }) {
 								{more.length > 0 && (
 									<DropdownMenu>
 										<DropdownMenuTrigger asChild>
-											<IconButton title={t("agents.chat.file.more")} className="size-4">
+											<IconButton title={t("files.message.more")} className="size-4">
 												<Ellipsis aria-hidden="true" />
 											</IconButton>
 										</DropdownMenuTrigger>

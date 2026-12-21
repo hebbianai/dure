@@ -228,8 +228,6 @@ export const agents: Record<string, string> = {
 	"agents.chat.image.more": "더 보기",
 	"agents.chat.image.copy": "이미지 복사",
 	"agents.chat.image.saveFailed": "이미지를 저장하지 못했습니다",
-	"agents.chat.file.more": "더 보기",
-	"agents.chat.file.saveFailed": "파일을 저장하지 못했습니다",
 	"agents.chat.queuedHint": "지금 턴이 끝나면 전송됩니다",
 	"agents.chat.queuedUntilRunning": "이 세션이 다시 실행되면 전송됩니다",
 	"agents.chat.queuedRemove": "대기 메시지 삭제",
