@@ -2,6 +2,7 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { noChoices } from "@/lib/work/workSections";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -11,7 +12,7 @@ import { agentFixture } from "@/test/agentFixtures";
 const listed = vi.hoisted(() => ({ rows: [] as WorkRow[], every: [] as WorkRow[] }));
 vi.mock("@/components/work/useWorkConversations", async (original) => ({
 	...(await original<typeof import("@/components/work/useWorkConversations")>()),
-	useWorkConversations: () => ({ rows: listed.rows, shown: 1, every: listed.every, selected: undefined }),
+	useWorkConversations: () => ({ choices: noChoices, hidden: [], names: [], headings: new Map(), rows: listed.rows, shown: 1, every: listed.every, selected: undefined }),
 }));
 
 import { WorkConversationList } from "@/components/work/WorkConversationList";

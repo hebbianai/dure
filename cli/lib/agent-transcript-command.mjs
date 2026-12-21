@@ -6,7 +6,8 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentPlacement, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
-import { formatRunCandidates, resolveRunAgent } from "./run-agent-selection.mjs";
+import { resolveRunAgent } from "./run-agent-selection.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
 import { idFits, shortIds } from "./short-id.mjs";
 
 export const TRANSCRIPT_HELP = `dure transcript — copy-ready canonical conversation transcript
@@ -69,16 +70,18 @@ function listedAgentLine(agent, show) {
   return `  ${agent.project}/${agentDisplayName(agent)} (${show(agent.id)}${workspace ? ` workspace=${show(workspace)}` : ""})`;
 }
 
-/** listedAgentLine for each of `agents`. */
-function listedAgentLines(agents) {
-  const show = shortIds(agents.flatMap((agent) => [agent.id, agent.runtimeBinding?.workspaceId ?? []]));
+/** listedAgentLine for each of `agents`, whole where `short` is false, as
+ * with --json, which keeps whole IDs in the refusal it prints as text. */
+function listedAgentLines(agents, short) {
+  const show = short ? shortIds(agents.flatMap((agent) => [agent.id, agent.runtimeBinding?.workspaceId ?? []])) : (id) => id;
   return agents.map((agent) => listedAgentLine(agent, show)).join("\n");
 }
 
 /** The Agent a transcript query names in the app's Agent list, if any, or why
  * the list cannot tell. With `backendId` (--backend), only an Agent the list
- * places on that backend profile is a candidate. */
-export function listedTranscriptAgent(registry, query, { workspaceId, backendId } = {}) {
+ * places on that backend profile is a candidate. A refusal names Agents and
+ * workspaces by their beginnings, or whole unless `short`. */
+export function listedTranscriptAgent(registry, query, { workspaceId, backendId, short = true } = {}) {
   const named = matchingAgents(registry, query).filter(
     (agent) => backendId === undefined || agentPlacement(agent) === backendId,
   );
@@ -90,20 +93,20 @@ export function listedTranscriptAgent(registry, query, { workspaceId, backendId 
     return {
       error: `No agent '${query}' found in workspace '${workspaceId}'.\n` +
         `Found ${named.length} agent(s) with that name in other workspaces:\n` +
-        listedAgentLines(named),
+        listedAgentLines(named, short),
     };
   }
   if (matches.length > 1) {
     return {
       error: `'${query}' matches multiple Agents; use project/name, an Agent ID, or --workspace ID:\n` +
-        listedAgentLines(matches),
+        listedAgentLines(matches, short),
     };
   }
   return { agent: matches[0] };
 }
 
 /** The Agent a selector names on the backend, by the same rules as dure runs. */
-async function selectedAgentId({ selector, registry, workspaceId, backend, requestBackend }) {
+async function selectedAgentId({ selector, registry, workspaceId, backend, requestBackend, short }) {
   const resolved = await resolveRunAgent({
     selector,
     registry,
@@ -116,8 +119,8 @@ async function selectedAgentId({ selector, registry, workspaceId, backend, reque
   if (resolved.error) {
     const { code, message, candidates } = resolved.error;
     throw Object.assign(
-      // Transcript refuses in text alone, which shows IDs by their beginnings.
-      new Error([message ?? code, ...formatRunCandidates(candidates, { short: true, besides: [selector] })].join("\n")),
+      // Transcript refuses in text alone, by beginnings, or whole with --json.
+      new Error([message ?? code, ...formatRunCandidates(candidates, { short, besides: [selector] })].join("\n")),
       { code },
     );
   }
@@ -126,12 +129,14 @@ async function selectedAgentId({ selector, registry, workspaceId, backend, reque
 
 /** The transcript of the Agent `agentId` names exactly, or else of the one
  * `selector` names on the backend. `registry` is the app's Agent list, as
- * loadSessionClientProjection reads it. */
+ * loadSessionClientProjection reads it. A refusal names each candidate by
+ * the beginning of its ID, or whole unless `short`. */
 export async function collectBackendAgentTranscript({
   agentId,
   selector,
   registry,
   workspaceId,
+  short = true,
   backend,
   deadlineMs,
   entryLimit,
@@ -166,6 +171,7 @@ export async function collectBackendAgentTranscript({
       workspaceId,
       backend: { ...backend, transportOptions },
       requestBackend,
+      short,
     }));
   const inspected = await requestBackend(
     profile,
