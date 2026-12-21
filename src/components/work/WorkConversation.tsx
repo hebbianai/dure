@@ -1,4 +1,6 @@
 import { CHAT_ATTACHMENTS_UNAVAILABLE } from "@/lib/agents/chat/chatAttachmentTarget";
+import { claudeCloudSession } from "../../../cli/lib/contracts/claude-cloud.mjs";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
 import { cloudProvider } from "@/lib/work/cloudPlace";
 import { type ReactNode, useEffect, useState } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
@@ -112,6 +114,7 @@ function WorkChatConversation({
 	const session = useAgentChatSession(agent.id, profile);
 	const cloud =
 		session.page?.place?.kind === "cloud" && cloudProvider(agent.provider);
+	const hosted = claudeCloudSession(session.page?.place, session.page);
 	const lostThread = Boolean(
 		cloud &&
 			session.page &&
@@ -153,7 +156,19 @@ function WorkChatConversation({
 				<AgentChatPendingAnswer session={session} pending={pending} />
 			)}
 		>
-			{cloud && (
+			{hosted ? (
+				<div className="flex flex-wrap items-center gap-x-2 px-3 py-1 text-meta text-muted-foreground">
+					<span role="status">
+						{hosted.status === "working"
+							? t(hosted.delivery === "queued" ? "work.cloud.claudeQueued" : "work.cloud.claudeWorking")
+							: t(hosted.result ? "work.cloud.claudeResult" : "work.cloud.claudeSent")}
+					</span>
+					<button type="button" className="underline" onClick={() => void openExternalUrl(hosted.url)}>
+						{t("work.cloud.claudeOpen")}
+					</button>
+					<span>{t("work.cloud.claudeStop")}</span>
+				</div>
+			) : cloud && (
 				<p className="px-3 py-1 text-meta text-muted-foreground">
 					{t("work.cloud.runsOn", { name: cloud.name })}
 				</p>

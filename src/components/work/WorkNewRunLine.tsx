@@ -180,7 +180,7 @@ export function WorkNewRunLine({
 									})
 						}
 					/>
-					{choices.cloud && (
+					{choices.cloud && cloud?.environments && (
 						<CloudEnvironmentPicker
 							place={choices.cloud}
 							project={state.project?.name}

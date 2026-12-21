@@ -1957,7 +1957,8 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   }
   const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
   if (opts.cloud) {
-    if (providerId !== "codex") fail("--cloud currently supports Codex only.", 2);
+    if (!["codex", "claude"].includes(providerId)) fail("--cloud supports Codex and Claude. Use --provider codex or --provider claude.", 2);
+    if (providerId === "claude" && opts.environmentId !== undefined) fail("--env selects a Codex Cloud environment. Omit it for Claude.", 2);
     if (opts.environmentId !== undefined && !validCloudEnvironment(providerId, opts.environmentId)) {
       fail("Pass the complete published environment ID to --env or omit it for Default.", 2);
     }
@@ -3516,7 +3517,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Put agents under another agent of their project, or at the top level
   dure run [--project <project> | --path <path>] [--provider <id>] [--backend ID] <prompt>
                                       Start a backend Run; path defaults to cwd, --space ID|NAME
-                                      --cloud [--env ID] [--account ACCOUNT] runs on Codex Cloud
+                                      --cloud [--provider codex|claude] [--account ACCOUNT] runs a Cloud agent
                                       --worktree NAME selects a dedicated checkout. Local runs default to the project root
                                       --setup-command runs in the same pane before the provider
                                       Uses the current Space when run inside a pane; headless otherwise

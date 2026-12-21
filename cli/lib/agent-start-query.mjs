@@ -2,10 +2,11 @@ import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 
-export function startSupport(profile, worktree) {
+export function startSupport(profile, worktree, providerId) {
   const required = worktree.kind === "cloud"
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
+  if (worktree.kind === "cloud" && providerId === "claude") required.push("agent_spawn.cloud_claude.v1");
   if (required.every((capability) => profile.expected?.capabilities?.includes(capability))) return { required };
   return { unsupported: {
     code: "agent_spawn_start_unsupported",

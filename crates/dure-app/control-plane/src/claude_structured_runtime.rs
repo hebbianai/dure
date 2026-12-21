@@ -393,6 +393,7 @@ enum ClaudeFailedTargetDisposition {
     Stop,
 }
 
+pub(crate) mod cloud;
 mod workspace_move;
 
 type ClaudeRuntimeSlot = Arc<Mutex<Option<ActiveClaudeRuntime>>>;

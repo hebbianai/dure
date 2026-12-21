@@ -49,8 +49,12 @@ Local paths resolve from the current directory; SSH paths must be absolute on th
 For explicit --project or --path, register the project first with
 dure projects register <project-id> --path PATH, keeping the same --backend selection.
 Use dure projects register --help for flags.
---cloud runs a text-only Work agent on Codex Cloud with Codex CLI 0.179.0 or later.
-It starts from what's pushed to GitHub. Review changes in Codex. Use --account to select
+--cloud runs a text-only Work agent. The default is Codex Cloud with Codex CLI 0.179.0 or later.
+Use --provider claude for Claude Code in the cloud. Start from a trusted, clean checkout
+of the pushed GitHub main branch. Claude may upload repository history. Use dure read --json
+for the session link and any verified branch or PR. Follow-ups are queued. Open Claude to
+read replies or stop the remote session. Only Codex accepts --env.
+Codex starts from what's pushed to GitHub. Review changes in Codex. Use --account to select
 the login that owns the environment. Pass the complete published configuration ID, including
 its scope, to --env or omit it for Default. Follow up with dure send, dure read and dure runs.
 Local worktree, setup, permission, model, effort, terminal and inbox options do not apply.

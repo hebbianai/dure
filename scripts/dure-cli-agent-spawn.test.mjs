@@ -2039,9 +2039,10 @@ async function installClientControlFixture(
 }
 
 describe("dure run and spawn CLI", () => {
-  it.each([undefined, "scope~asenvcfg_sample"])("starts a Cloud chat through New with environment %s", async (environmentId) => {
+  it.each([["codex"], ["codex", "scope~asenvcfg_sample"], ["claude"]])("starts a %s Cloud chat through New with environment %s", async (providerId, environmentId) => {
     const root = temporaryRoot();
     const capabilities = ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"];
+    if (providerId === "claude") capabilities.push("agent_spawn.cloud_claude.v1");
     const { profile, socketPath } = managedLocalCatalog(root, [...capabilities, "account_recovery.v1"], { backendId: "fixture" });
     const backend = localBackendServer(profile, ({ operation, body }) => {
       if (operation === "provider_recovery.get") {
@@ -2062,6 +2063,7 @@ describe("dure run and spawn CLI", () => {
       await listen(backend.server, socketPath);
       const result = await runCliAsync(root, [
         "run", "--cloud", "--project", "dure", "--name", "worker", "--no-parent", "--json",
+        ...(providerId === "claude" ? ["--provider", "claude"] : []),
         ...(environmentId ? ["--account", "work", "--env", environmentId] : []), prompt,
       ], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
       expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -2070,7 +2072,10 @@ describe("dure run and spawn CLI", () => {
       expect(starts.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
       for (const { expected, body } of starts) {
         expect(expected.requiredCapabilities).toEqual(expect.arrayContaining(capabilities));
-        expect(body).toMatchObject({ providerId: "codex", note: prompt, name: "worker", executionProfile: environmentId
+        if (providerId === "claude") expect(JSON.parse(result.stdout).summary.cloud).toMatchObject({
+          delivery: "sent", provider: "claude", stop: "Open Claude to stop this cloud session.",
+        });
+        expect(body).toMatchObject({ providerId, note: prompt, name: "worker", executionProfile: environmentId
           ? { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" }
           : { kind: "provider_default" } });
         expect(body.worktree).toStrictEqual(environmentId ? { kind: "cloud", environmentId } : { kind: "cloud" });
@@ -2086,7 +2091,9 @@ describe("dure run and spawn CLI", () => {
       [["--cloud"], "Update the backend"],
       [["--env", "scope~asenvcfg_example"], "--env requires --cloud"],
       [["--cloud", "--env", "https://example.com"], "published environment ID"],
-      [["--cloud", "--provider", "claude"], "Codex only"],
+      [["--cloud", "--provider", "claude"], "Update the backend"],
+      [["--cloud", "--provider", "claude", "--env", "asenvcfg_demo"], "Omit it for Claude"],
+      [["--cloud", "--provider", "opencode"], "supports Codex and Claude"],
       [["--cloud", "--runtime", "terminal"], "Cloud agents use chat"],
       [["--cloud", "--worktree", "worker"], "Cloud agents use chat"],
       [["--cloud", "--skip-permissions"], "Cloud agents use chat"],

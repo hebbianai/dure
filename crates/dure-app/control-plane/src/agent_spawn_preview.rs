@@ -238,6 +238,11 @@ pub(crate) async fn preview_agent_spawn_at(
             .cloud_preflight()
             .await
             .map_err(|e| e.code)?;
+        if request.provider_id.as_str() == "claude" {
+            crate::claude_structured_runtime::cloud::checkout(project.root())
+                .await
+                .map_err(|error| error.code)?;
+        }
     }
     if !cloud
         && !state

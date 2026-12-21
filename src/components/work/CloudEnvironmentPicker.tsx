@@ -41,7 +41,8 @@ export function CloudEnvironmentPicker({
 	generation?: string;
 	onChange(place: CloudPlace): void;
 }) {
-	const cloud = cloudProvider(provider);
+	const adapter = cloudProvider(provider);
+	const cloud = adapter?.environments;
 	const [draft, setDraft] = useState<string>();
 	const [recent, setRecent] = useState<RecentEnvironment[]>([]);
 	useEffect(() => {
@@ -65,7 +66,7 @@ export function CloudEnvironmentPicker({
 		(place.environmentId
 			? (project ?? t("work.cloud.custom"))
 			: t("common.default"));
-	const valid = draft !== undefined && cloud.validId(draft);
+	const valid = draft !== undefined && adapter.validId(draft);
 	const choose = (id: string) => {
 		onChange(id ? { kind: "cloud", environmentId: id } : { kind: "cloud" });
 		setDraft(undefined);

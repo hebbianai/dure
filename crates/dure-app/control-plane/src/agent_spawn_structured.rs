@@ -71,7 +71,9 @@ impl StructuredAgentSessionLauncher for RegisteredStructuredAgentSessionLauncher
                 .map_err(|error| match error {
                     crate::agent_conversation_api::AgentConversationApiErrorV1::ProviderFailed(
                         error,
-                    ) if error.code.starts_with("cloud_") => {
+                    ) if error.code.starts_with("cloud_")
+                        || error.code == "agent_conversation_turn_unconfirmed" =>
+                    {
                         failure_with_detail(error.code, Some(error.detail))
                     }
                     _ => failure(error.code()),

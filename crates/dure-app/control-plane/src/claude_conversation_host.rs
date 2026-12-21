@@ -364,7 +364,7 @@ where
     client_generation: String,
     predecessors: AsyncMutex<PredecessorHosts>,
     routes: Arc<RwLock<RouteMap<S>>>,
-    runtime_registry: Arc<AgentConversationRuntimeRegistry>,
+    pub(crate) runtime_registry: Arc<AgentConversationRuntimeRegistry>,
     service: Arc<AgentConversationService<S>>,
     supervisor: Mutex<ClaudeSdkHostSupervisor>,
     moves: Arc<ClaudeQueryMoves>,

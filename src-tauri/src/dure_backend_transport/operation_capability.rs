@@ -17,6 +17,11 @@ const CLOUD: &str = "agent_spawn.cloud.v1";
 const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
         operations: &["agent_spawn.start", "agent_spawn.preview"],
+        applies: |body| body["providerId"] == "claude" && body["worktree"]["kind"] == "cloud",
+        capability: "agent_spawn.cloud_claude.v1",
+    },
+    BodyCapability {
+        operations: &["agent_spawn.start", "agent_spawn.preview"],
         applies: |body| {
             body.pointer("/worktree/kind")
                 .and_then(serde_json::Value::as_str)
@@ -525,6 +530,13 @@ mod tests {
     fn cloud_destinations_require_a_writer_at_launch() {
         use super::operation_body_capability;
         for operation in ["agent_spawn.start", "agent_spawn.preview"] {
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({"worktree":{"kind":"cloud"},"providerId":"claude"})
+                ),
+                Some("agent_spawn.cloud_claude.v1")
+            );
             assert_eq!(
                 operation_body_capability(operation, &serde_json::json!({"worktree":{"kind":"cloud"}})),
                 Some("agent_spawn.cloud.v1")
