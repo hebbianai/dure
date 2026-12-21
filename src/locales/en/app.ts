@@ -32,6 +32,7 @@ export const appEnglishTranslations: Record<string, string> = {
 	"app.menuBar.settings": "Settings…",
 	"app.menuBar.waiting": "Dure: {count} waiting for you",
 	"app.notifications.agentProcessExited": "The agent process has exited",
+	"app.quickMessage.chooseAgent": "Choose an agent",
 	"app.quickMessage.findAgent": "Find an agent",
 	"app.quickMessage.newAgent": "New agent…",
 	"app.quickMessage.noMatch": "No agent by that name",

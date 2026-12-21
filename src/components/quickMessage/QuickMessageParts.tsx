@@ -66,7 +66,7 @@ export function QuickMessageTo({
 						<span className="min-w-0 truncate">{recipient.name}</span>
 					</>
 				) : (
-					<span className="text-muted-foreground">{t("app.quickMessage.findAgent")}</span>
+					<span className="text-muted-foreground">{t("app.quickMessage.chooseAgent")}</span>
 				)}
 				<ChevronDown aria-hidden="true" className="size-3 shrink-0" />
 			</button>

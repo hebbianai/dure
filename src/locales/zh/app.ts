@@ -33,6 +33,7 @@ export const app: Record<string, string> = {
 	"app.menuBar.settings": "设置…",
 	"app.menuBar.waiting": "Dure：{count} 项在等你",
 	"app.notifications.agentProcessExited": "代理进程已退出",
+	"app.quickMessage.chooseAgent": "选择智能体",
 	"app.quickMessage.findAgent": "查找智能体",
 	"app.quickMessage.newAgent": "新智能体…",
 	"app.quickMessage.noMatch": "没有这个名字的智能体",
