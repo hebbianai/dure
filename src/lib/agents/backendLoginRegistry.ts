@@ -54,13 +54,6 @@ function entryKey({ profileId, provider, routeAuthority }: Place): string {
 
 const EMPTY: Entry = { loading: false, failed: false, observing: false };
 
-/** Forgets every read, so a test starts with none. */
-export function resetBackendLoginsForTest(): void {
-	useEntries.setState({}, true);
-	latest.clear();
-	inFlight.clear();
-}
-
 function patch(key: string, next: Partial<Entry>) {
 	useEntries.setState((entries) => ({
 		[key]: { ...(entries[key] ?? EMPTY), ...next },

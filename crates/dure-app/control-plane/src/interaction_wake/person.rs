@@ -40,13 +40,12 @@ pub(super) async fn include(
         if origin.organization != opened.organization.as_str() {
             continue;
         }
-        let conversation = ResourceId::new(&origin.conversation)
-            .map_err(|_| BackendDispatchError::from("personal_wake_conversation_invalid"))?;
-        let Some(person) = opened
-            .person_message(conversation, origin.seq)
-            .await
-            .map_err(|_| BackendDispatchError::from("personal_wake_message_unavailable"))?
-        else {
+        // The words are a preview: a message that can't be named or read is left out, and the wake still goes
+        // (the agent reads the inbox). It never stops the wake (#2877).
+        let Ok(conversation) = ResourceId::new(&origin.conversation) else {
+            continue;
+        };
+        let Ok(Some(person)) = opened.person_message(conversation, origin.seq).await else {
             continue;
         };
         let words = clean(&person.body);
