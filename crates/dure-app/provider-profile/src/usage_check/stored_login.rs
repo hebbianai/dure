@@ -27,10 +27,10 @@ pub enum StoredLoginStamp {
 
 /// The inode and its last status change, which a replace by rename or any
 /// rewrite moves even within one modification-time tick.
-#[cfg(unix)]
 pub type FileNode = (u64, i64, i64);
-#[cfg(not(unix))]
-pub type FileNode = ();
+
+/// The largest stored credential read: no login is larger.
+pub const MAX_CREDENTIAL_BYTES: usize = 4 * 1024 * 1024;
 
 /// A credential file's stamp, through a symlink as the provider reads it.
 pub fn credential_file_stamp(path: &Path) -> StoredLoginStamp {
@@ -39,13 +39,10 @@ pub fn credential_file_stamp(path: &Path) -> StoredLoginStamp {
         Err(error) if error.kind() == ErrorKind::NotFound => return StoredLoginStamp::Absent,
         Err(_) => return StoredLoginStamp::Unknown,
     };
-    #[cfg(unix)]
     let node = {
         use std::os::unix::fs::MetadataExt as _;
         (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
     };
-    #[cfg(not(unix))]
-    let node = ();
     StoredLoginStamp::File {
         len: metadata.len(),
         modified: metadata.modified().ok(),
@@ -61,24 +58,24 @@ pub struct StoredLoginUnreadable;
 /// than any login, or anything but a file, is unreadable.
 pub fn read_credential_file(path: &Path) -> Result<Option<Vec<u8>>, StoredLoginUnreadable> {
     use std::io::Read as _;
-    const MAX_CREDENTIAL_BYTES: u64 = 4 * 1024 * 1024;
+    let max_bytes = MAX_CREDENTIAL_BYTES as u64;
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(StoredLoginUnreadable),
     };
-    if !metadata.is_file() || metadata.len() > MAX_CREDENTIAL_BYTES {
+    if !metadata.is_file() || metadata.len() > max_bytes {
         return Err(StoredLoginUnreadable);
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_CREDENTIAL_BYTES).read_to_end(&mut bytes))
+        .and_then(|file| file.take(max_bytes).read_to_end(&mut bytes))
         .map_err(|_| StoredLoginUnreadable)?;
     Ok(Some(bytes))
 }
 
 /// The Claude login in a stored credential. No `Debug`: it holds the token.
-pub struct ClaudeOAuthLogin {
+pub(crate) struct ClaudeOAuthLogin {
     pub access_token: String,
     /// When the access token expires; Claude Code renews it on next use.
     pub expires_at_ms: Option<u64>,
@@ -87,7 +84,7 @@ pub struct ClaudeOAuthLogin {
 /// The `claudeAiOauth` login a stored credential holds, `Ok(None)` when it
 /// holds none. The same store keeps Claude Code's other sign-ins, such as MCP
 /// servers', so a stored item alone is not a Claude login.
-pub fn claude_oauth_login(
+pub(crate) fn claude_oauth_login(
     credential: &[u8],
 ) -> Result<Option<ClaudeOAuthLogin>, StoredLoginUnreadable> {
     let stored: serde_json::Value =
@@ -106,6 +103,11 @@ pub fn claude_oauth_login(
             access_token: token.to_owned(),
             expires_at_ms: oauth.get("expiresAt").and_then(serde_json::Value::as_u64),
         }))
+}
+
+/// Whether a stored credential holds a Claude login, told without its token.
+pub fn claude_login_present(credential: &[u8]) -> Result<bool, StoredLoginUnreadable> {
+    claude_oauth_login(credential).map(|login| login.is_some())
 }
 
 #[cfg(test)]

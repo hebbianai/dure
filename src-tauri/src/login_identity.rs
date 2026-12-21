@@ -13,7 +13,7 @@ use base64::Engine as _;
 pub(crate) use dure_provider_profile::claude_login::claude_keychain_service;
 use dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE;
 pub(crate) use dure_provider_profile::usage_check::{
-    claude_oauth_login, credential_file_stamp, read_credential_file, StoredLoginStamp,
+    claude_login_present, credential_file_stamp, read_credential_file, StoredLoginStamp,
     StoredLoginUnreadable,
 };
 use serde::Serialize;
@@ -110,7 +110,7 @@ fn read_claude_keychain_login(
     scoped_config_root: Option<&str>,
     keychain: Option<&Path>,
 ) -> Result<Option<Vec<u8>>, String> {
-    const MAX_CREDENTIAL_BYTES: usize = 4 * 1024 * 1024;
+    use dure_provider_profile::usage_check::MAX_CREDENTIAL_BYTES;
     let output =
         find_claude_keychain_item(scoped_config_root, keychain, &["-w"], MAX_CREDENTIAL_BYTES)
             .map_err(|_| {
@@ -194,9 +194,9 @@ fn claude_login_status(
     let Ok(stored) = read_claude_stored_login(directory, scoped_config_root, keychain) else {
         return LoginStatus::Unknown;
     };
-    match stored.as_deref().map(claude_oauth_login) {
-        None | Some(Ok(None)) => LoginStatus::Unauthenticated,
-        Some(Ok(Some(_))) => LoginStatus::Authenticated,
+    match stored.as_deref().map(claude_login_present) {
+        None | Some(Ok(false)) => LoginStatus::Unauthenticated,
+        Some(Ok(true)) => LoginStatus::Authenticated,
         Some(Err(StoredLoginUnreadable)) => LoginStatus::Unknown,
     }
 }

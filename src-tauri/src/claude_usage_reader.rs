@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE;
 use dure_provider_profile::usage_check::claude::{
-    self as usage, Unreachable, UsageHttp, UsageHttpAnswer, LOGIN_EXPIRED, SERVICE_UNREACHABLE,
-    USAGE_ENDPOINT,
+    self as claude_check, Unreachable, UsageHttp, UsageHttpAnswer, UsageHttpBody,
+    CREDENTIAL_UNREADABLE, LOGIN_EXPIRED, NOT_SIGNED_IN, SERVICE_UNREACHABLE,
 };
 use hmux_client::{ProviderStateEnvironment, TerminalEnvironment};
 
@@ -144,8 +144,8 @@ impl AccountUsageReader for ClaudeUsage {
         let credential =
             tauri::async_runtime::spawn_blocking(move || stored_login(&directory, scoped))
                 .await
-                .map_err(|_| "claude_usage_credential_unreadable")??;
-        usage::read_usage(client, USAGE_ENDPOINT, credential, now_ms()).await
+                .map_err(|_| CREDENTIAL_UNREADABLE)??;
+        claude_check::read_usage(client, credential, now_ms()).await
     }
 }
 
@@ -166,25 +166,32 @@ impl UsageHttp for DesktopHttp {
         }
         let mut response = request.send().await.map_err(|_| Unreachable)?;
         let status = response.status().as_u16();
+        let over_limit = UsageHttpAnswer {
+            status,
+            body: UsageHttpBody::OverLimit,
+        };
         if !response.status().is_success() {
-            return Ok(UsageHttpAnswer { status, body: None });
+            return Ok(UsageHttpAnswer {
+                status,
+                body: UsageHttpBody::Read(Vec::new()),
+            });
         }
         if response
             .content_length()
             .is_some_and(|length| length > max_bytes as u64)
         {
-            return Ok(UsageHttpAnswer { status, body: None });
+            return Ok(over_limit);
         }
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| Unreachable)? {
             if body.len() + chunk.len() > max_bytes {
-                return Ok(UsageHttpAnswer { status, body: None });
+                return Ok(over_limit);
             }
             body.extend_from_slice(&chunk);
         }
         Ok(UsageHttpAnswer {
             status,
-            body: Some(body),
+            body: UsageHttpBody::Read(body),
         })
     }
 }
@@ -201,8 +208,8 @@ fn stored_login(directory: &Path, scoped: bool) -> Result<Vec<u8>, &'static str>
         None
     };
     read_claude_stored_login(directory, root, None)
-        .map_err(|_| "claude_usage_credential_unreadable")?
-        .ok_or("claude_usage_not_signed_in")
+        .map_err(|_| CREDENTIAL_UNREADABLE)?
+        .ok_or(NOT_SIGNED_IN)
 }
 
 /// The stamp of every store `stored_login` reads, without the secret.
@@ -735,7 +742,7 @@ mod tests {
     async fn serve_once(
         listener: tokio::net::TcpListener,
         status: &'static str,
-        body: &'static str,
+        body: &str,
     ) -> String {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = Vec::new();
@@ -749,43 +756,72 @@ mod tests {
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        stream.write_all(response.as_bytes()).await.unwrap();
+        // A client that refuses a body as too large closes before reading it.
+        let _ = stream.write_all(response.as_bytes()).await;
         String::from_utf8(request).unwrap()
+    }
+
+    /// The desktop's client, sending the usage check's request to a local
+    /// server in place of the service.
+    struct ToLocal<'a>(&'a DesktopHttp, String);
+
+    impl UsageHttp for ToLocal<'_> {
+        async fn get<'a>(
+            &'a self,
+            url: &'a str,
+            bearer: &'a str,
+            headers: &'a [(&'a str, &'a str)],
+            max_bytes: usize,
+        ) -> Result<UsageHttpAnswer, Unreachable> {
+            assert_eq!(url, claude_check::USAGE_ENDPOINT);
+            self.0.get(&self.1, bearer, headers, max_bytes).await
+        }
+    }
+
+    fn signed_in() -> Vec<u8> {
+        br#"{"claudeAiOauth":{"accessToken":"fixture-token"}}"#.to_vec()
+    }
+
+    async fn read_from(
+        client: &DesktopHttp,
+        status: &'static str,
+        body: String,
+    ) -> (Result<ClaudeUsageReading, &'static str>, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/api/oauth/usage", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { serve_once(listener, status, &body).await });
+        let reading =
+            claude_check::read_usage(&ToLocal(client, endpoint), signed_in(), now_ms()).await;
+        (reading, server.await.unwrap())
     }
 
     #[tokio::test]
     async fn requests_usage_with_the_login_bearer_and_types_refusals() {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = DesktopHttp(reqwest::Client::builder().build().unwrap());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}/api/oauth/usage", listener.local_addr().unwrap());
-        let server = tokio::spawn(serve_once(
-            listener,
+        let (reading, request) = read_from(
+            &client,
             "200 OK",
-            r#"{"seven_day":{"utilization":5,"resets_at":null}}"#,
-        ));
-        let response = usage::request_usage(&client, &endpoint, "fixture-token")
-            .await
-            .unwrap();
-        let request = server.await.unwrap().to_ascii_lowercase();
+            r#"{"seven_day":{"utilization":5,"resets_at":null}}"#.to_owned(),
+        )
+        .await;
+        let request = request.to_ascii_lowercase();
         assert!(request.starts_with("get /api/oauth/usage http/1.1"));
         assert!(request.contains("authorization: bearer fixture-token\r\n"));
         assert!(request.contains("anthropic-beta: oauth-2025-04-20\r\n"));
-        assert_eq!(response["seven_day"]["utilization"], 5);
+        assert_eq!(reading.unwrap().windows[0].used_percent, 5.0);
 
         for (status, code) in [
             ("401 Unauthorized", "claude_usage_login_rejected"),
+            ("403 Forbidden", "claude_usage_rate_limited"),
             ("429 Too Many Requests", "claude_usage_rate_limited"),
             ("500 Internal Server Error", "claude_usage_unavailable"),
         ] {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let endpoint = format!("http://{}/api/oauth/usage", listener.local_addr().unwrap());
-            let server = tokio::spawn(serve_once(listener, status, "{}"));
-            assert_eq!(
-                usage::request_usage(&client, &endpoint, "fixture-token").await,
-                Err(code)
-            );
-            server.await.unwrap();
+            let (reading, _) = read_from(&client, status, "{}".to_owned()).await;
+            assert_eq!(reading, Err(code), "{status}");
         }
+        // A response larger than the check reads is refused before its body.
+        let (reading, _) = read_from(&client, "200 OK", " ".repeat(1024 * 1024 + 1)).await;
+        assert_eq!(reading, Err("claude_usage_response_too_large"));
     }
 }
