@@ -57,7 +57,7 @@ export function recordedStartupGate(receipt) {
 /** The commands that show a person an Agent's waiting terminal: in a terminal
  * of their own, or in a pane of the app's Space they choose. Neither answers
  * anything. Without its Session, only the app can show it. */
-export function waitingTerminalCommands({ agentId, sessionId, workspaceId, backendProfileId }) {
+function waitingTerminalCommands({ agentId, sessionId, workspaceId, backendProfileId }) {
   const backend = backendProfileId ? ["--backend", backendProfileId] : [];
   return [
     ...(sessionId && workspaceId
