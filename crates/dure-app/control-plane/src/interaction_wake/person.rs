@@ -41,8 +41,11 @@ pub(super) async fn include(
         if origin.organization != opened.organization.as_str() {
             continue;
         }
-        let conversation = ResourceId::new(&origin.conversation)
-            .map_err(|_| BackendDispatchError::from("personal_wake_conversation_invalid"))?;
+        // The words are a preview: leave out anything that cannot be named
+        // or read, so the wake still reaches the agent's inbox.
+        let Ok(conversation) = ResourceId::new(&origin.conversation) else {
+            continue;
+        };
         let people = if message
             .interaction
             .common()
@@ -63,8 +66,10 @@ pub(super) async fn include(
                 .person_message(conversation, origin.seq)
                 .await
                 .map(|person| person.into_iter().collect())
-        }
-        .map_err(|_| BackendDispatchError::from("personal_wake_message_unavailable"))?;
+        };
+        let Ok(people) = people else {
+            continue;
+        };
         for person in people {
             if !seen.insert((person.conversation.clone(), person.seq)) {
                 continue;
