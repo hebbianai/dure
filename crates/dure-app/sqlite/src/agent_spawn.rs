@@ -923,3 +923,67 @@ fn fold(
         reason: error.to_string(),
     })
 }
+
+impl SqliteDomainStore {
+    /// Only a cloud candidate needs journal replay on a timeline page read.
+    pub async fn agent_runs_in_cloud(&self, agent: &AgentIdV1) -> Result<bool, DomainStoreErrorV1> {
+        let candidate: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(SELECT 1 FROM agent_spawn_events
+                 WHERE agent_id = ?1 AND json_extract(body_json, '$.plan.request.worktree.kind') = 'cloud')"#,
+        ).bind(agent.as_str()).fetch_one(&self.pool).await.map_err(|error| map_sqlx("agent_runs_in_cloud", error))?;
+        Ok(candidate
+            && receipt_by_agent_id(&self.pool, agent)
+                .await?
+                .is_some_and(|receipt| {
+                    matches!(
+                        receipt.plan.request.worktree,
+                        dure_app::AgentSpawnWorktreePolicyV1::Cloud { .. }
+                    )
+                }))
+    }
+
+    /// Select one successful Run per environment, restricted to this exact login.
+    /// As with listing, the index selects candidates and the journal proves them.
+    pub async fn recent_cloud_runs(
+        &self,
+        provider: &dure_app::ProviderIdV1,
+        login: &dure_app::AgentExecutionProfileV1,
+    ) -> Result<Vec<AgentSpawnJournalReceiptV1>, DomainStoreErrorV1> {
+        let dure_app::AgentExecutionProfileV1::CredentialReference {
+            reference_id,
+            credential_generation: Some(generation),
+        } = login
+        else {
+            return Ok(vec![]);
+        };
+        let ids: Vec<String> = sqlx::query_scalar(
+            r#"SELECT operation_id FROM (
+                SELECT operation_id, created_at_ms,
+                    row_number() OVER (
+                        PARTITION BY json_extract(receipt_json, '$.plan.request.worktree.environmentId')
+                        ORDER BY created_at_ms DESC, operation_id DESC
+                    ) AS by_environment
+                FROM agent_spawn_receipts WHERE state = 'succeeded'
+                  AND json_extract(receipt_json, '$.plan.request.worktree.kind') = 'cloud'
+                  AND json_extract(receipt_json, '$.plan.request.worktree.environmentId') IS NOT NULL
+                  AND json_extract(receipt_json, '$.plan.request.providerId') = ?1
+                  AND json_extract(receipt_json, '$.plan.request.executionProfile.reference_id') = ?2
+                  AND json_extract(receipt_json, '$.plan.request.executionProfile.credential_generation') = ?3
+            ) WHERE by_environment = 1 ORDER BY created_at_ms DESC, operation_id DESC LIMIT 10"#,
+        ).bind(provider.as_str()).bind(reference_id).bind(generation)
+            .fetch_all(&self.pool).await.map_err(|error| map_sqlx("recent_cloud_runs", error))?;
+        let mut runs = Vec::with_capacity(ids.len());
+        for id in ids {
+            let id = OperationIdV1::new(id)
+                .map_err(|error| corrupt_identifier("agent_spawn_receipts.operation_id", error))?;
+            if let Some(run) = receipt(&self.pool, &id).await?
+                && run.state == AgentSpawnJournalStateV1::Succeeded
+                && &run.plan.request.provider_id == provider
+                && &run.plan.request.execution_profile == login
+            {
+                runs.push(run);
+            }
+        }
+        Ok(runs)
+    }
+}

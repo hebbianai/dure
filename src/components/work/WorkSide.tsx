@@ -1,7 +1,9 @@
 import { X } from "lucide-react";
-import { type KeyboardEvent, useId, useRef } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useRef } from "react";
+import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { IconButton } from "@/components/ui/icon-button";
 import { WorkSideAbout } from "@/components/work/WorkSideAbout";
+import { WorkSideTeam } from "@/components/work/WorkSideTeam";
 import { WorkSideWork } from "@/components/work/WorkSideWork";
 import { t } from "@/lib/i18n";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
@@ -9,34 +11,42 @@ import { cn } from "@/lib/utils";
 import {
 	resolveWorkSideTab,
 	stepWorkSideTab,
-	WORK_SIDE_TABS,
 	type WorkSideTab,
+	workSideTabs,
 } from "@/lib/work/workSideState";
 import type { Agent } from "@/types";
 
 const TAB_LABEL_KEY: Readonly<Record<WorkSideTab, string>> = {
 	work: "work.side.tab.work",
+	team: "work.side.tab.team",
+	review: "work.side.tab.review",
 	about: "work.side.tab.about",
 };
 
 /** The right side of a Work conversation (#2651): one header aligned with the
- * conversation's head, one close button, and the tabs for this agent's work
- * and details, replacing the old WorkDetail card beside the conversation. */
+ * conversation's head, one close button, and the tabs for this agent's work,
+ * team (when it manages others), and details, replacing the old WorkDetail
+ * card beside the conversation. */
 export function WorkSide({
 	agent,
+	review,
 	tab: remembered,
 	onSelectTab: selectTab,
 	onClose,
 }: {
 	agent: Agent;
+	review?: ReactNode;
 	tab: WorkSideTab;
 	onSelectTab: (tab: WorkSideTab) => void;
 	onClose: () => void;
 }) {
-	const available = WORK_SIDE_TABS;
+	const hasTeam = useAgentRelations().managedBy(agent.id).length > 0;
+	const available = workSideTabs({ hasTeam, hasReview: !!review });
 	const active = resolveWorkSideTab(remembered, available);
 	const baseId = useId();
-	const tabRefs = useRef<Partial<Record<WorkSideTab, HTMLButtonElement | null>>>({});
+	const tabRefs = useRef<Partial<Record<WorkSideTab, HTMLButtonElement | null>>>(
+		{},
+	);
 
 	const onAsideKeyDown = (event: KeyboardEvent<HTMLElement>) => {
 		if (!isUnclaimedEscape(event.nativeEvent)) return;
@@ -67,7 +77,7 @@ export function WorkSide({
 				<div
 					role="tablist"
 					aria-label={t("work.side.tabsLabel")}
-					className="flex min-w-0 items-center gap-1"
+					className="flex min-w-0 items-center gap-1 overflow-x-auto"
 				>
 					{available.map((tab) => {
 						const selected = tab === active;
@@ -113,6 +123,10 @@ export function WorkSide({
 			>
 				{active === "work" ? (
 					<WorkSideWork agent={agent} />
+				) : active === "review" ? (
+					review
+				) : active === "team" ? (
+					<WorkSideTeam agent={agent} />
 				) : (
 					<WorkSideAbout agent={agent} />
 				)}

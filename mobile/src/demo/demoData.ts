@@ -17,7 +17,6 @@ import type {
   HubLayout,
   HubProbeSession,
   HubRow,
-  LaunchOffer,
   ServerRow,
   SourceControlBranch,
   SourceControlCommit,
@@ -356,64 +355,6 @@ export function censusReport(server: ServerRow): ServerReport {
     outcome: { state: "listed", sessions: sshSessions(server.id) },
   };
 }
-
-// ── New agent ──────────────────────────────────────────────────────────────
-
-export const LAUNCH_OFFER: LaunchOffer = {
-  published: true,
-  targets: [
-    {
-      id: "main hebbian",
-      space_label: "Main",
-      folder_label: "HebbianIDE",
-      box_label: "",
-      path_hint: "~/Dev/HebbianIDE",
-      startable: true,
-      worktree_supported: true,
-    },
-    {
-      id: "main payments",
-      space_label: "Main",
-      folder_label: "Payments",
-      box_label: "",
-      path_hint: "~/Dev/Payments",
-      startable: true,
-      worktree_supported: true,
-    },
-    {
-      id: "main dure",
-      space_label: "Main",
-      folder_label: "Dure",
-      box_label: "",
-      path_hint: "~/Dev/Dure",
-      startable: true,
-      worktree_supported: true,
-    },
-    {
-      id: "main website",
-      space_label: "Main",
-      folder_label: "Website",
-      box_label: "",
-      path_hint: "~/Dev/Website",
-      startable: true,
-      worktree_supported: true,
-    },
-    {
-      id: "personal notes",
-      space_label: "Personal",
-      folder_label: "Notes",
-      box_label: "",
-      path_hint: "~/Notes",
-      startable: true,
-      worktree_supported: false,
-    },
-  ],
-  kinds: [
-    { id: "claude", label: "Claude Code", installed: true },
-    { id: "codex", label: "Codex", installed: true },
-    { id: "gemini", label: "Gemini", installed: false },
-  ],
-};
 
 export const FOLDER_ROOT = "/Users/seung";
 

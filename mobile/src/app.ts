@@ -2,10 +2,8 @@ import { notificationPermission, sendLocalNotification } from "./notificationDel
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
 import { alertActions } from "./pushActivation";
-import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
-import { withKey, withoutKey } from "@/lib/state/orderedKeys";
-import type { HomeMenuSection } from "./homeViewMenu";
-import { loadHomeViewOptions, saveHomeViewOptions } from "./homeViewPreferences";
+import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation } from "./lastConversation";
+import type { WorkSearch } from "./workList";
 import { preserveHomeScroll } from "./homeScroll";
 import {
   type RememberedListing,
@@ -14,6 +12,7 @@ import {
   failures,
 } from "./census";
 import { createSessionCensus } from "./sessionCensus";
+import { SWITCHER_VIEW_OPTIONS } from "./sessionSwitcher";
 import { createNativeBack } from "./nativeBack";
 import {
   type HubSessions,
@@ -46,15 +45,10 @@ import type { RecentListRow } from "@/lib/team/recentConversations";
 import {
   forgetQuestion, hubListLabel, hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
-import {
-  actionIdFor,
-  emptyForm,
-  type LaunchForm,
-  newActionId,
-  preselect,
-  retryKeepsActionId,
-  selectSpace as selectSpaceIn,
-} from "./launch";
+import { newActionId } from "./actionId";
+import { createNewAgentView } from "./newAgentView";
+import { NEW_CAPABILITY, readNew } from "./newAgent";
+import { personalCommands } from "./personalCommands";
 import {
   accountHub,
   accountName,
@@ -71,12 +65,6 @@ import {
   agentSettingRefusalText,
   agentSettingShown,
 } from "./agentSettings";
-import { renderLaunchScreen } from "./launchView";
-import {
-  createFolderBrowserFlow,
-  type FolderBrowserScreen,
-  type LaunchScreen,
-} from "./folderBrowserFlow";
 import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
@@ -147,12 +135,13 @@ import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, projectHome } from "./homeProjection";
-import { createFinalResponseReader } from "./finalResponses";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RowFilter } from "./sessionRows";
 import { attachPullToRefresh } from "./pullToRefresh";
-import { renderAddSheet } from "./addSheetView";
+import { type SheetComputer, renderComputersSheet } from "./computersSheetView";
+import { renderAgentChatScreen } from "./agentChatView";
+import { behindKey, type ConversationBehind, conversationBehind, drawerParts } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -167,8 +156,7 @@ import {
 } from "./sessionInfo";
 import { renderSessionInfoSheet } from "./sessionInfoView";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
-import { element, glyph } from "./dom";
-import iconPlusLarge from "./assets/icon-plus-lg.svg";
+import { element } from "./dom";
 import { openExternal } from "./openExternal";
 import { watchAppStore } from "./appStore";
 import { savePhoneUpdateDismissal } from "./phoneUpdate";
@@ -332,15 +320,7 @@ type Screen =
       patch: FilePatch;
       returnTo: Screen;
     }
-  /**
-   * "새 에이전트". Figma `dure-UI` 3172:81560.
-   *
-   * `actionId` 는 **한 번의 누름**의 이름이고, 화면 상태에 있어야 재시도가 같은
-   * 값을 다시 보낸다. 매번 새로 지으면 노트북에게는 사람이 여러 번 누른 것과
-   * 같아지고, 그 순간 에이전트가 둘 뜬다.
-   */
-  | LaunchScreen
-  | FolderBrowserScreen
+  | { kind: "new" }
   | { kind: "pair"; stage: PairStage; busy: boolean }
   | { kind: "settings"; reset?: "confirm" | "busy"; clearCommands?: "confirm" }
   /**
@@ -540,13 +520,13 @@ interface State {
   /** The tray this phone has saved. */
   tray: keyTray.KeyGroup;
   /**
-   * The 추가 sheet is open over the list. Figma 3096:86354.
+   * The computers sheet is open over the list.
    *
-   * Lives beside `banner` rather than inside `Screen` because the FAB that
-   * opens it is drawn over two screen kinds, and a sheet that belongs to one of
-   * them would vanish on the other while its own button stayed.
+   * Lives beside `banner` rather than inside `Screen` because the Work list's
+   * foot that opens it is drawn over two screen kinds, and a sheet that belongs
+   * to one of them would vanish on the other while its own button stayed.
    */
-  addSheet: boolean;
+  computersSheet: boolean;
   /**
    * The menu a long press opened, over one session row. Figma 3356:85254.
    *
@@ -578,16 +558,10 @@ interface State {
    * making.
    */
   attachFailures: AttachFailures;
-  /**
-   * The selected desktop tab. Presentation state, so it lives here and not in
-   * the hub protocol.
-   */
-  desktop?: string;
-  homeOptions?: SpacesViewOptions;
-  homeMenu?: HomeMenuSection;
-  /** The home folds, by key (`HomeFold.key`), the person opened while the
-   * app runs. Presentation state, like the selected tab. */
-  homeFoldsOpen?: readonly string[];
+  /** Search over the Work list, while it is open. Presentation state. */
+  workSearch?: WorkSearch;
+  /** The conversation last open (`lastConversation.ts`): home stands over it, and the app opens on it. */
+  lastConversation?: LastConversation;
   /**
    * The session this phone is attaching to right now.
    *
@@ -762,9 +736,10 @@ export function startApp(root: HTMLElement): () => void {
     commands: commandHistory.load(),
     panel: "none",
     tray: keyTray.load(),
-    addSheet: false,
+    computersSheet: false,
     attachFailures: {},
     homeApprovals: {},
+    lastConversation: loadLastConversation(),
   };
   let surface: StructuredTerminalSurface | undefined;
   const pushSync = createPushSync({
@@ -868,7 +843,8 @@ export function startApp(root: HTMLElement): () => void {
   let chatKey: string | undefined;
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
-    agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId) });
+    agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId),
+    asks: { listing: () => home.current(), answers: () => state.homeApprovals, open: actionsOpenSession, answer: answerHomeCard } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -899,6 +875,8 @@ export function startApp(root: HTMLElement): () => void {
   let connectionEpoch = 0;
 
   const view = element("div", "view");
+  /** Which conversation home was last drawn over (`behindKey`). */
+  let drawnBehind: string | undefined;
   root.replaceChildren(view);
 
   function setState(next: Partial<State>): void {
@@ -931,18 +909,50 @@ export function startApp(root: HTMLElement): () => void {
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) home.landed();
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
+    if (!("screen" in next)) return;
+    // Search closes with the list, and the conversation now open is the one the app opens on next time.
+    if (state.screen.kind !== "home" && state.screen.kind !== "sessions") state = { ...state, workSearch: undefined };
+    const open = conversationOf(state.screen);
+    if (open && !sameConversation(open, state.lastConversation)) {
+      state = { ...state, lastConversation: open };
+      saveLastConversation(open);
+    }
   }
 
-  const folderBrowserFlow = createFolderBrowserFlow({
+  const newAgent = createNewAgentView({
+    storage: localStorage,
+    computers: () => sortHubs(state.hubs).map((hub) => ({
+      id: hub.id, label: hubTitle(hub), reachable: !!state.hubSessions[hub.id]?.reachable && !state.hubErrors[hub.id],
+      offered: state.hubSessions[hub.id]?.agentSpawn?.capabilities.includes(NEW_CAPABILITY) === true,
+    })),
+    refresh: () => readHubs({ fresh: true }),
+    offer: ipc.hubAgentSpawnOffer, start: ipc.hubAgentSpawnStart, status: ipc.hubAgentSpawnStatus,
+    browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
+    opened: async (hubId, result) => {
+      await readHubs({ fresh: true });
+      const conversation = result.conversation?.conversation;
+      const receipt = result.receipt;
+      if (!conversation || !receipt) throw new Error("The new conversation is not committed");
+      const talk = await home.talk(hubId, conversation);
+      if (!talk) throw new Error("The new conversation could not be read yet");
+      home.started(hubId, conversation);
+      const named = { ...talk, row: { ...talk.row, with: talk.row.with.map((party) =>
+        party.agentId === receipt.plan.agentId ? { ...party, name: receipt.plan.request.agentName } : party) } };
+      setState({ screen: { kind: "talk", talk: named, returnTo: { kind: "home" } } });
+    },
+    moveToLead: async (hubId, agentId, note) => {
+      const answer = await personalCommands.hubPersonalCommand(hubId, { do: "open", agentId });
+      if (!("result" in answer)) throw new Error("The lead conversation could not be opened");
+      const conversation = (answer.result as { conversation?: string }).conversation;
+      if (!conversation) throw new Error("The lead conversation is missing");
+      const talk = await home.talk(hubId, conversation);
+      if (!talk) throw new Error("The lead conversation could not be read");
+      if (note && !chatOnly.putBack(hubId, conversation, { text: note })) throw new Error("The lead draft could not be saved");
+      setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } });
+    },
+    close: () => { newAgent.release(); setState({ screen: { kind: "home" } }); },
+    changed: () => { if (state.screen.kind === "new") setState({}); },
     back: nativeBack.bind,
-    browse: ipc.hubBrowseFolder,
-    create: ipc.hubCreateFolder,
-    offer: ipc.hubLaunchOffer,
-    show: (screen, clearBanner) =>
-      setState({ screen, ...(clearBanner ? { banner: undefined } : {}) }),
-    remember: (screen) => writeState({ screen }),
-    current: () => (state.screen.kind === "folder-browser" ? state.screen : undefined),
-    describeError,
   });
 
   /** A drawer that was asked for while the keyboard still held its space. */
@@ -1060,8 +1070,8 @@ export function startApp(root: HTMLElement): () => void {
   }
 
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" ||
-    Boolean(view.querySelector(".workspace__list")?.getClientRects().length)) && !state.addSheet &&
-    !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.homeMenu && !state.opening &&
+    Boolean(view.querySelector(".workspace__list")?.getClientRects().length)) && !state.computersSheet &&
+    !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.workSearch && !state.opening &&
     document.visibilityState !== "hidden";
   /**
    * Put what home lists into the state and redraw the list where it shows. A
@@ -1076,9 +1086,12 @@ export function startApp(root: HTMLElement): () => void {
     if (!visible) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
+    // Home whose conversation behind came or went with this listing (they arrive
+    // after the launch) is drawn whole: the part behind is inert, so no field is lost.
     const sidebar = view.querySelector<HTMLElement>(".workspace__list");
-    if (sidebar) {
-      preserveHomeScroll(sidebar, () => sidebar.replaceChildren(renderCensus(), ...launchFab()));
+    const home = state.screen.kind === "home" || state.screen.kind === "sessions";
+    if (sidebar && !(home && behindKey(state.lastConversation, behind()) !== drawnBehind)) {
+      preserveHomeScroll(sidebar, () => sidebar.replaceChildren(renderCensus()));
       bindHomeRefresh();
     } else preserveHomeScroll(view, render);
   }
@@ -1093,12 +1106,6 @@ export function startApp(root: HTMLElement): () => void {
   });
   const census = sessionCensus.refresh;
   const readHubs = sessionCensus.hubs;
-  /** The last answers of home's recently finished agents, read from their computers. */
-  const finalResponses = createFinalResponseReader({
-    computer: ipc,
-    // The answers live in the reader; a landed one redraws the list in place.
-    changed: () => publishHome({}, true, homeVisible()),
-  });
 
   /** 화면을 떠날 때 반드시 붙잡고 있던 SSH 세션을 놓는다. */
   async function leaveTerminal(attachmentId?: string): Promise<void> {
@@ -1217,16 +1224,21 @@ export function startApp(root: HTMLElement): () => void {
     const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
       ["home", "sessions", "terminal", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     let detail = view;
+    // The conversation home stands over as a drawer (#3089), drawn but not
+    // shown: its chat neither reads nor marks anything read.
+    let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined;
     if (hasWorkspace) {
       const home = state.screen.kind === "home" || state.screen.kind === "sessions";
-      const workspace = element("div", home ? "workspace" : "workspace workspace--detail");
+      const under = home ? behind() : undefined;
+      drawnBehind = behindKey(state.lastConversation, under);
+      const workspace = element("div", `workspace${home ? (under ? " workspace--drawer" : "") : " workspace--detail"}`);
       const sidebar = element("aside", "workspace__list");
       sidebar.setAttribute("aria-label", t("workspace.sessions"));
       // Git sheets used to cover the whole phone. Keep that navigation guard
       // while their fields/confirmation occupy only the detail column.
       sidebar.inert = state.screen.kind === "source-control" &&
         (state.screen.sheet !== undefined || state.screen.busy === true);
-      sidebar.append(renderCensus(), ...launchFab());
+      sidebar.append(renderCensus());
       detail = element("div", "workspace__detail");
       if (home) {
         const empty = element("section", "workspace__empty");
@@ -1235,16 +1247,22 @@ export function startApp(root: HTMLElement): () => void {
         detail.append(empty);
       }
       workspace.append(sidebar, detail);
+      if (under) {
+        chatBehind = under.chat && { ...under.chat, returnTo: { kind: "home" } };
+        const page = chatBehind
+          ? chatOnly.render(chatBehind, () => {})
+          : renderAgentChatScreen({ title: under.title, machine: under.machine }, { back: () => {}, chat: () => {} });
+        const parts = drawerParts(page, under.title, under.open);
+        detail.append(parts.behind);
+        workspace.append(parts.peek);
+      }
       view.append(workspace);
     }
 
     switch (state.screen.kind) {
       case "home":
       case "sessions": {
-        if (!hasWorkspace) {
-          view.append(renderCensus());
-          view.append(...launchFab());
-        }
+        if (!hasWorkspace) view.append(renderCensus());
         break;
       }
       case "source-control": {
@@ -1293,11 +1311,8 @@ export function startApp(root: HTMLElement): () => void {
         if (strip.added !== undefined) writeState({ screen: { ...strip, added: undefined } });
         break;
       }
-      case "launch":
-        view.append(renderLaunch(state.screen));
-        break;
-      case "folder-browser":
-        view.append(folderBrowserFlow.render(state.screen));
+      case "new":
+        view.append(newAgent.render());
         break;
       case "pair":
         view.append(renderPair(state.screen));
@@ -1490,13 +1505,14 @@ export function startApp(root: HTMLElement): () => void {
     // Asks for the conversation only while somebody can see it; a prompt it
     // holds is delivered whichever tab is up.
     chat?.setVisible(state.screen.kind === "terminal" && state.screen.view === "chat");
-    chatOnly.sync(state.screen.kind === "agent-chat" || state.screen.kind === "talk" ? state.screen : undefined);
+    const chatShown = state.screen.kind === "agent-chat" || state.screen.kind === "talk" ? state.screen : undefined;
+    chatOnly.sync(chatShown ?? chatBehind, chatBehind === undefined);
 
     if (state.screen.kind === "terminal" && state.panel !== "none") {
       nativeBack.bind(() => openTrayPanel("none"));
     }
     if (hasWorkspace) {
-      if (state.addSheet) view.append(addSheet());
+      if (state.computersSheet) view.append(computersSheet());
       if (state.rowMenu) {
         const menu = rowMenu(state.rowMenu);
         if (menu) view.append(menu);
@@ -1510,7 +1526,8 @@ export function startApp(root: HTMLElement): () => void {
         if (sheet) view.append(sheet);
       }
     }
-    if (state.homeMenu) nativeBack.bind(() => setState({ homeMenu: state.homeMenu === "root" ? undefined : "root" }));
+    if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
+      nativeBack.bind(() => setState({ workSearch: undefined }));
     nativeBack.commit();
 
     // The tree is built; what is new in it animates in (`enterMotion.ts`).
@@ -2014,25 +2031,12 @@ export function startApp(root: HTMLElement): () => void {
     );
   }
 
-  /**
-   * 목록 위에 떠 있는 "더하기".
-   *
-   * 헤더의 "+" 는 컴퓨터를 연결하는 자리로 남긴다. 세션을 하나 더 만드는 일을
-   * 거기 얹으면 같은 글자가 두 가지를 뜻하게 된다.
-   *
-   * 아무것도 없는 첫 화면에서는 그리지 않는다 — 그 화면은 짝짓기 하나만
-   * 말하고, 그 위에 뜬 버튼은 다른 길이 있다고 말하게 된다.
-   */
-  function launchFab(): HTMLElement[] {
-    if (state.servers.length === 0 && state.hubs.length === 0) return [];
-    const fab = element("button", "fab");
-    fab.type = "button";
-    // 3096:86268 drops the word. `aria-label` is now this button's only name,
-    // so it carries the one the pill used to show.
-    fab.setAttribute("aria-label", t("새로 만들기"));
-    fab.append(glyph(iconPlusLarge, 24));
-    fab.addEventListener("click", () => setState({ addSheet: true, banner: undefined }));
-    return [fab];
+  /** The conversation home stands over (`workDrawer.ts`). */
+  function behind(): ConversationBehind | undefined {
+    return conversationBehind(state.lastConversation, homeListing().said, listedRows(), {
+      openTalk,
+      openSession: actionsOpenSession,
+    });
   }
 
   /**
@@ -2321,219 +2325,46 @@ export function startApp(root: HTMLElement): () => void {
     writeState({ attachFailures: withAttachFailure(state.attachFailures, sessionId, detail, Date.now()) });
   }
 
-  /** Where 추가's two rows lead. The sheet itself is `addSheetView.ts`. */
-  function addSheet(): HTMLElement {
-    return renderAddSheet({
-      dismiss: nativeBack.bind(() => setState({ addSheet: false })),
-      startAgent: () => {
-        leaveForHomeAction(() => {
-          setState({ addSheet: false });
-          void openLaunch();
-        });
-      },
-      // The form, not the server list: the row promises a new connection, and
-      // 설정 would land the person one tap short of it.
+  /** The paired computers and this phone's SSH hosts, and whether each answers now. */
+  function computerStates(): SheetComputer[] {
+    return [
+      ...sortHubs(state.hubs).map((hub) => ({ id: hub.id, label: hubListLabel(hub), connected: !!state.hubSessions[hub.id]?.reachable })),
+      ...state.servers.map((server) => ({ id: server.id, label: server.label, connected: !hostDown(server.id) })),
+    ];
+  }
+
+  /** An SSH host is down when its own check failed, or the census asked it and it listed nothing. The census
+   * never asks one a paired computer lists: that one answers through the computer. */
+  function hostDown(id: string): boolean {
+    const check = state.hostChecks[id];
+    const report = state.reports?.find((candidate) => candidate.server_id === id);
+    return check ? !check.reachable : report !== undefined && report.outcome.state !== "listed";
+  }
+
+  /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
+  function computersSheet(): HTMLElement {
+    return renderComputersSheet(computerStates(), {
+      dismiss: nativeBack.bind(() => setState({ computersSheet: false })),
+      pair: () => leaveForHomeAction(() => { setState({ computersSheet: false }); void startScan(); }),
+      // The form, not 설정's list: the row promises a new connection. Back leads to the list the sheet was over.
       addHost: () => leaveForHomeAction(() =>
-        setState({
-          addSheet: false,
-          screen: {
-            kind: "ssh-host-add",
-            form: EMPTY_SSH_HOST_FORM,
-            // Back to the list the sheet was drawn over, not to 설정 — the
-            // person never opened 설정, and landing there reads as the app
-            // having wandered off.
-            returnTo: { kind: "home" },
-          },
-        })),
+        setState({ computersSheet: false, screen: { kind: "ssh-host-add", form: EMPTY_SSH_HOST_FORM, returnTo: { kind: "home" } } })),
     });
   }
 
-  /**
-   * "새 에이전트" 시트를 열고, 그 컴퓨터에게 고를 수 있는 것을 묻는다.
-   *
-   * 시트를 먼저 세우고 나서 묻는다. 답을 기다렸다가 세우면, 노트북이 느린 날
-   * 사람은 자기가 누른 것이 먹혔는지 알 수 없다.
-   */
-  async function openLaunch(hubId?: string): Promise<void> {
-    const hub = hubId
-      ? state.hubs.find((candidate) => candidate.id === hubId)
-      : sortHubs(state.hubs)[0];
-    if (!hub) {
-      setState({
-        screen: { kind: "home" },
-        banner: t("짝지은 컴퓨터가 없습니다"),
-      });
-      return;
-    }
-    const opened = {
-      kind: "launch" as const,
-      hubId: hub.id,
-      boxLabel: hubTitle(hub),
-      stage: { kind: "loading" as const },
-      form: emptyForm(),
-      menu: undefined,
-    };
-    setState({ screen: opened, banner: undefined });
-    try {
-      const offer = await ipc.hubLaunchOffer(hub.id);
-      // 그 사이 사람이 시트를 닫았거나 다른 컴퓨터를 골랐으면 버린다. 늦게 온
-      // 답이 지금 보고 있는 목록을 갈아 끼우면, 고르는 중이던 것이 사라진다.
-      if (state.screen.kind !== "launch" || state.screen.hubId !== hub.id) return;
-      setState({
-        screen: {
-          ...state.screen,
-          stage: { kind: "ready", offer },
-          form: { ...state.screen.form, ...preselect(offer) },
-        },
-      });
-    } catch (error) {
-      if (state.screen.kind !== "launch" || state.screen.hubId !== hub.id) return;
-      setState({
-        screen: {
-          ...state.screen,
-          stage: { kind: "failed", message: describeError(error) },
-        },
-      });
-    }
-  }
-
-  /**
-   * 띄워 달라고 보내고 답을 기다린다.
-   *
-   * `actionId` 를 화면 상태에 남긴 뒤에 보낸다. 답이 오는 길이 끊겨 사람이 다시
-   * 누를 때 같은 값이 다시 나가야, 노트북이 재시도인 줄 알아보고 에이전트를
-   * 하나만 띄운다.
-   */
-  async function startAgent(screen: Extract<Screen, { kind: "launch" }>): Promise<void> {
-    if (screen.stage.kind !== "ready") return;
-    const { targetId, kindId, useWorktree, branch, folderPath } = screen.form;
-    if (!targetId || !kindId) return;
-    const actionId = actionIdFor(screen.press, screen.form);
-    const sending = {
-      ...screen,
-      press: { ...screen.form, actionId, targetId, kindId },
-      stage: { kind: "starting" as const, offer: screen.stage.offer },
-    };
-    setState({ screen: sending, banner: undefined });
-    try {
-      const outcome = await ipc.hubStartAgent(
-        screen.hubId,
-        targetId,
-        kindId,
-        actionId,
-        useWorktree,
-        useWorktree ? branch : null,
-        folderPath,
-      );
-      if (state.screen.kind !== "launch" || state.screen.hubId !== screen.hubId) return;
-      setState({
-        screen: {
-          ...sending,
-          stage: { kind: "done", offer: sending.stage.offer, outcome },
-        },
-      });
-    } catch (error) {
-      if (state.screen.kind !== "launch" || state.screen.hubId !== screen.hubId) return;
-      // 보내지 못한 것은 거절이 아니다. 같은 `actionId` 를 들고 ready 로 돌아가,
-      // 다시 누르면 노트북이 같은 누름으로 알아본다.
-      setState({
-        screen: {
-          ...sending,
-          stage: { kind: "ready", offer: sending.stage.offer },
-        },
-        banner: describeError(error),
-      });
-    }
-  }
-
-  function renderLaunch(screen: Extract<Screen, { kind: "launch" }>): HTMLElement {
-    const offer =
-      screen.stage.kind === "loading" || screen.stage.kind === "failed"
-        ? undefined
-        : screen.stage.offer;
-    const edit = (form: LaunchForm) => setState({ screen: { ...screen, form } });
-    const actions = {
-        // 보내 놓고 나가는 것은 막지 않는다 — 사람이 기다릴 이유가 없다. 다만
-        // 답이 오면 이 화면이 없어서 아무 데도 못 그리므로, 나가면서 그렇게
-        // 말한다. 조용히 사라지면 뜬 것도 안 뜬 것도 모르게 된다.
-        close: nativeBack.bind(() =>
-          setState({
-            screen: { kind: "home" },
-            banner:
-              screen.stage.kind === "starting"
-                ? t("띄우는 중입니다. 곧 목록에 나타납니다")
-                : undefined,
-          })),
-        openMenu: (menu) => setState({ screen: { ...screen, menu } }),
-        selectSpace: (spaceLabel) => {
-          if (!offer) return;
-          setState({
-            screen: {
-              ...screen,
-              form: selectSpaceIn(offer, screen.form, spaceLabel),
-              menu: undefined,
-            },
-          });
-        },
-        selectFolder: (targetId) =>
-          setState({
-            screen: {
-              ...screen,
-              form: {
-                ...screen.form,
-                targetId,
-                folderPath: undefined,
-                folderLabel: undefined,
-                folderHint: undefined,
-              },
-              menu: undefined,
-            },
-          }),
-        selectKind: (kindId) => edit({ ...screen.form, kindId }),
-        toggleWorktree: (on) => edit({ ...screen.form, useWorktree: on }),
-        // 다시 그리지 **않고** 적는다. 한 글자마다 화면을 갈아 끼우면 입력
-        // 칸이 새 노드가 되어 포커스가 날아가고, 폰에서는 그것이 키보드가
-        // 닫히는 것으로 보인다(2026-09-04 사용자 보고). 이 값에 매달린 유일한
-        // 화면 요소인 시작 버튼은 `launchView` 가 그 자리에서 갱신한다.
-        editBranch: (branch) =>
-          writeState({ screen: { ...screen, form: { ...screen.form, branch } } }),
-        addFolder: () =>
-          folderBrowserFlow.open(
-            screen,
-            state.hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) })),
-          ),
-        // 상태를 **다시 읽는다**. 브랜치 칸은 다시 그리지 않고 쓰므로(위
-        // `editBranch`), 이 자리에 닫혀 있는 `screen` 은 마지막으로 그린
-        // 폼이다 — 그것을 보내면 방금 친 이름이 사라진다.
-        start: () => {
-          const live = state.screen;
-          void startAgent(live.kind === "launch" ? live : screen);
-        },
-        // 다시 고를 때는 대개 누름의 이름을 버린다 — 이제부터는 새 누름이고,
-        // 같은 이름으로 다시 보내면 노트북은 아까 띄운 그 에이전트를 돌려준다.
-        //
-        // 노트북이 "모르겠다" 고 한 경우만 이름을 지킨다. 그 요청은 이미 닿아서
-        // 에이전트가 뜨는 중일 수 있고, 그때 새 이름을 지으면 하나 더 뜬다.
-        again: () =>
-          setState({
-            screen: {
-              ...screen,
-              press:
-                screen.stage.kind === "done" && retryKeepsActionId(screen.stage.outcome.code)
-                  ? screen.press
-                  : undefined,
-              stage:
-                screen.stage.kind === "done"
-                  ? { kind: "ready", offer: screen.stage.offer }
-                  : screen.stage,
-            },
-          }),
-        open: (sessionId) => void openStartedAgent(screen.hubId, sessionId),
-    } satisfies Parameters<typeof renderLaunchScreen>[1];
-    if (screen.menu) nativeBack.bind(() => actions.openMenu(undefined));
-    return renderLaunchScreen({
-      stage: screen.stage, form: screen.form, menu: screen.menu, boxLabel: screen.boxLabel,
-    }, actions);
+  /** New, from the foot's +: on the computer and in the project of the agent open beside the list. */
+  function openNew(): void {
+    const from = state.screen;
+    const hubId = from.kind === "talk" ? from.talk.source.id
+      : (from.kind === "terminal" || from.kind === "agent-chat") && from.source.kind === "hub" ? from.source.id : undefined;
+    const agentId = from.kind === "talk" ? from.talk.row.with.find((party) => party.kind === "agent")?.agentId : undefined;
+    const session = from.kind === "terminal" || from.kind === "agent-chat" ? from.session
+      : hubId && agentId ? state.hubSessions[hubId]?.sessions.find((row) => row.presentation?.agentId === agentId || row.session_id === agentId) : undefined;
+    const presentation = (session as HubProbeSession | undefined)?.presentation;
+    leaveForHomeAction(() => {
+      setState({ screen: { kind: "new" }, banner: undefined });
+      newAgent.open(hubId ? { hubId, projectId: presentation?.projectId, projectName: presentation?.projectName } : undefined);
+    });
   }
 
   /** A plain report: up for the desktop's 2.5 seconds, then gone on its own. */
@@ -2542,37 +2373,6 @@ export function startApp(root: HTMLElement): () => void {
     window.setTimeout(() => {
       if (!disposed && state.report === text) setState({ report: undefined });
     }, REPORT_MS);
-  }
-
-  /**
-   * 방금 뜬 에이전트를 연다.
-   *
-   * 먼저 목록을 다시 읽는다. 노트북이 돌려준 세션 id 는 방금 생긴 것이라 이
-   * 폰의 목록에는 아직 없고, 없는 줄을 열려고 하면 "그 세션을 찾지 못했습니다"
-   * 가 된다 — 사실은 방금 잘 뜬 세션인데.
-   *
-   * 그래도 못 찾으면 목록으로 돌려보내고 그렇게 말한다. 세션 id 는 제공자에
-   * 따라 붙는 데 시간이 걸리고, 그동안 빈 터미널을 여는 것보다 낫다.
-   */
-  async function openStartedAgent(hubId: string, sessionId: string): Promise<void> {
-    setState({ screen: { kind: "home" } });
-    await readHubs({ fresh: true });
-    const hub = state.hubSessions[hubId];
-    const session = hub?.sessions.find((candidate) => candidate.session_id === sessionId);
-    if (!hub || !session) {
-      report(t("에이전트를 띄웠습니다. 곧 목록에 나타납니다"));
-      return;
-    }
-    await openSession(
-      {
-        kind: "hub",
-        id: hubId,
-        label: session.box_label.trim() || hub.hubLabel,
-        boxId: session.box_id,
-      },
-      session,
-      { kind: "home" },
-    );
   }
 
   function renderCensus(): HTMLElement {
@@ -2595,21 +2395,21 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
+    const computers = computerStates();
     const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
         ...homeListing(),
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
-        desktop: state.desktop,
-        viewOptions: state.homeOptions ?? loadHomeViewOptions(),
-        viewMenu: state.homeMenu,
         approvalAnswers: state.homeApprovals, keyAnswers: keyAnswering.answers(),
-        finishedAnswers: finalResponses.lines(),
-        seenResults: seenResults.current(), sentReadMarks: seenResults.readMarks(),
-        foldsOpen: state.homeFoldsOpen,
         opening: state.opening,
-        selectedSessionId: selectedTerminal(state.screen)?.session.session_id,
+        // The conversation beside the list in a wide window, or under it.
+        current: conversationOf(selectedTerminal(state.screen) ?? state.screen) ??
+          (state.screen.kind === "home" || state.screen.kind === "sessions" ? state.lastConversation : undefined),
+        search: state.workSearch,
+        // The paired computers and this phone's SSH hosts, and how many of them answer.
+        computers: { paired: computers.length, connected: computers.filter((each) => each.connected).length },
         unread,
         // Not having asked and having asked and found nothing are different
         // facts, and so is "no server answered". `census.ts` owns that
@@ -2625,23 +2425,21 @@ export function startApp(root: HTMLElement): () => void {
         open: actionsOpenSession,
         openTalk,
         openTerminal: (source) => actionsOpenSession(source, "terminal"),
-        selectDesktop: (label) => setState({ desktop: label }),
-        viewMenu: (homeMenu) => setState({ homeMenu }),
-        changeView: (homeOptions) => {
-          const previous = state.homeOptions ?? loadHomeViewOptions();
-          saveHomeViewOptions(homeOptions);
-          setState({ homeOptions, desktop: previous.groupBy === homeOptions.groupBy ? state.desktop : undefined });
-        },
         pair: () => leaveForHomeAction(() => void startScan()),
         settings: () => leaveForHomeAction(() => setState({ screen: { kind: "settings" } })),
+        computers: () => setState({ computersSheet: true, banner: undefined }),
+        startNew: openNew,
+        search: (workSearch) => {
+          const opening = workSearch !== undefined && state.workSearch === undefined;
+          setState({ workSearch });
+          // The field takes the keyboard as Search opens, not on each scope.
+          if (opening) queueMicrotask(() => view.querySelector<HTMLInputElement>(".work-search__input")?.focus());
+        },
+        typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(),
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerKey: keyAnswering.answer,
-        readFinished: (cards) => finalResponses.observe(cards),
-        dismissFinished: (card) => { seenResults.dismiss(card); setState({}); },
-        setFoldOpen: (fold, open) =>
-          setState({ homeFoldsOpen: (open ? withKey : withoutKey)(state.homeFoldsOpen ?? [], fold) }),
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },
       },
@@ -2655,7 +2453,6 @@ export function startApp(root: HTMLElement): () => void {
   const tapAlert = createAlertTaps({
     listing: homeListing,
     rows: listedRows,
-    needsYou: () => projectedHome().needsYou,
     readHubs: () => readHubs(),
     screen: () => (disposed ? undefined : state.screen),
     shows: ({ hub, sessionId }) => {
@@ -3750,18 +3547,9 @@ export function startApp(root: HTMLElement): () => void {
   function renderServers(): HTMLElement {
     return renderHostListScreen(
       {
-        hosts: state.servers.map((server) => {
-          const report = state.reports?.find((candidate) => candidate.server_id === server.id);
-          const check = state.hostChecks[server.id];
-          return {
-            id: server.id,
-            label: server.label,
-            endpoint: formatEndpoint(server),
-            disconnected: check
-              ? !check.reachable
-              : report !== undefined && report.outcome.state !== "listed",
-          };
-        }),
+        hosts: state.servers.map((server) => ({
+          id: server.id, label: server.label, endpoint: formatEndpoint(server), disconnected: hostDown(server.id),
+        })),
       },
       {
         back: nativeBack.bind(() => setState({ screen: { kind: "settings" } })),
@@ -4328,7 +4116,7 @@ export function startApp(root: HTMLElement): () => void {
         armed: state.armed,
         history: state.commands,
         siblings: siblingSessions(session.session_id),
-        viewOptions: state.homeOptions ?? loadHomeViewOptions(),
+        viewOptions: SWITCHER_VIEW_OPTIONS,
         nowMs: Date.now(),
         opening: state.opening,
         haptics: state.settings.haptics,
@@ -4519,7 +4307,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Home as it is drawn now, for the surfaces that act on what it shows. */
   function projectedHome() {
-    return projectHome(homeListing(), state.homeOptions ?? loadHomeViewOptions(), Date.now());
+    return projectHome(homeListing(), SWITCHER_VIEW_OPTIONS, Date.now());
   }
 
   /** The approval sheet, as every surface that answers an approval asks it. */
@@ -4789,6 +4577,14 @@ export function startApp(root: HTMLElement): () => void {
     await readHubs();
     if (disposed) return;
     void syncAlertActions();
+    try {
+      if (state.screen.kind === "home" && readNew(localStorage)?.attempt) {
+        setState({ screen: { kind: "new" } });
+        newAgent.open();
+      }
+    } catch {
+      // New itself shows a saved-note read failure when opened. Never erase it.
+    }
     // After the first read, so a tap that launched the app finds its row.
     // A shell that cannot listen leaves alerts opening the app as before.
     try {
@@ -4808,7 +4604,6 @@ export function startApp(root: HTMLElement): () => void {
     window.removeEventListener("online", reconnectLostTerminal);
     connectionEpoch += 1;
     sessionCensus.dispose();
-    finalResponses.dispose();
     home.dispose();
     seenResults.dispose();
     window.removeEventListener("resize", refit);

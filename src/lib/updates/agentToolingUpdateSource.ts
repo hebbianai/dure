@@ -30,12 +30,29 @@ export interface AgentToolingUpdateNoticeDependencies {
 	runCommand?: typeof runShell;
 }
 
-function actionReference(action: AgentToolingGuidanceAction): string {
+const INTEGRATION_PROVIDER_TITLES: Record<"claude" | "codex", string> = {
+	claude: "Claude",
+	codex: "Codex",
+};
+
+function joinDeferred(
+	parts: readonly DeferredText[],
+	separator: string,
+): DeferredText {
+	return parts.flatMap((part, index) =>
+		index === 0 ? [part] : [separator, part],
+	);
+}
+
+function actionReference(action: AgentToolingGuidanceAction): DeferredText {
 	if (action.target === "cli") return "Dure CLI";
 	if (action.target === "integration") {
-		return `${action.detail.provider} orchestration integration`;
+		return [
+			{ key: "settings.agentTooling.orchestrationIntegration" },
+			` · ${INTEGRATION_PROVIDER_TITLES[action.detail.provider]}`,
+		];
 	}
-	if (action.target === "skills") return "Dure skills";
+	if (action.target === "skills") return { key: "settings.agentTooling.skills" };
 	return action.dependency.label;
 }
 
@@ -98,19 +115,22 @@ function actionDetails(
 		];
 	}
 	if (action.target === "integration") {
-		return [
-			actionReference(action),
-			action.detail.installRoot,
-			action.detail.installRootRef ?? "-",
-			action.detail.version ?? "-",
-			action.detail.digest ?? "-",
-			action.detail.channel ?? "-",
-			action.detail.transportRef ?? "-",
-			action.detail.capabilities.join(", ") || "-",
-		].join(" · ");
+		return joinDeferred(
+			[
+				actionReference(action),
+				action.detail.installRoot,
+				action.detail.installRootRef ?? "-",
+				action.detail.version ?? "-",
+				action.detail.digest ?? "-",
+				action.detail.channel ?? "-",
+				action.detail.transportRef ?? "-",
+				action.detail.capabilities.join(", ") || "-",
+			],
+			" · ",
+		);
 	}
 	if (action.target === "skills") {
-		return `${actionReference(action)} · ${action.command}`;
+		return [actionReference(action), ` · ${action.command}`];
 	}
 	return `${action.dependency.label} · ${action.dependency.id}`;
 }
@@ -224,7 +244,7 @@ function reconcileAgentToolingUpdateNotice(
 		sourceRef: AGENT_TOOLING_UPDATE_SOURCE_REF,
 		revision: actionRevision(action, snapshot),
 		title: guidanceTitle(guidance),
-		description: guidance.actions.map(actionReference).join(" · "),
+		description: joinDeferred(guidance.actions.map(actionReference), " · "),
 		impact: guidanceImpact(action),
 		details: actionDetails(action, snapshot),
 		primaryAction,

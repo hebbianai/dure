@@ -1,4 +1,4 @@
-import { Bell, BellRing, Inbox, X } from "lucide-react";
+import { ArrowLeftRight, Bell, BellRing, Inbox, Info, X } from "lucide-react";
 import { Fragment, type RefObject, useRef } from "react";
 import {
 	ChatSystemRow,
@@ -9,8 +9,10 @@ import { ChatSenderLine } from "@/components/agents/chat/ChatSenderLine";
 import { useNoticeChildName } from "@/components/agents/chat/useNoticeChildName";
 import { IconButton } from "@/components/ui/icon-button";
 import type {
+	AgentAccountMoveNoticeV1,
 	AgentChildResultsNoticeV1,
 	AgentNoticeV1,
+	AgentOtherNoticeV1,
 	AgentRemoteMessageNoticeV1,
 } from "@/lib/agents/chat/agentConversationTypes";
 import {
@@ -18,6 +20,7 @@ import {
 	agentNoticeOutcomeKey,
 	agentNoticeTone,
 } from "@/lib/agents/chat/agentNotice";
+import { stoppedAtLimit } from "@/lib/agents/chat/turnFailureReason";
 import { listOf, t } from "@/lib/i18n";
 import {
 	framedMessagePreview,
@@ -95,11 +98,29 @@ function RemoteMessageLine({
 	);
 }
 
+/** What a notice of one sentence says: a move to another account, by why
+ * its turn had stopped and never by an account's name (#2790), and a kind
+ * this app doesn't know by the backend's own sentence. */
+function noticeSentence(notice: AgentAccountMoveNoticeV1 | AgentOtherNoticeV1) {
+	if (notice.kind === "other") return notice.summary;
+	return t(
+		stoppedAtLimit(notice.stoppedBy)
+			? "agents.chat.notice.accountMove.limit"
+			: "agents.chat.notice.accountMove.other",
+	);
+}
+
 /** The icon and colour of a notice: a filled bell when a child asks the
- * lead to act, and a message's inbox. */
+ * lead to act, a message's inbox, and a move's switch. */
 function noticeLook(notice: AgentNoticeV1) {
-	if (notice.kind === "remote_message")
-		return { attention: false, icon: Inbox };
+	switch (notice.kind) {
+		case "remote_message":
+			return { attention: false, icon: Inbox };
+		case "account_move":
+			return { attention: false, icon: ArrowLeftRight };
+		case "other":
+			return { attention: false, icon: Info };
+	}
 	const attention = agentNoticeTone(notice) === "attention";
 	return { attention, icon: attention ? BellRing : Bell };
 }
@@ -114,15 +135,22 @@ function NoticeLine({
 	markdown: string;
 	titleRef?: RefObject<HTMLSpanElement | null>;
 }) {
-	return notice.kind === "remote_message" ? (
-		<RemoteMessageLine
-			notice={notice}
-			markdown={markdown}
-			titleRef={titleRef}
-		/>
-	) : (
-		<NoticeTitle notice={notice} />
-	);
+	switch (notice.kind) {
+		case "remote_message":
+			return (
+				<RemoteMessageLine
+					notice={notice}
+					markdown={markdown}
+					titleRef={titleRef}
+				/>
+			);
+		case "child_results":
+			return <NoticeTitle notice={notice} />;
+		default:
+			return (
+				<span className="min-w-0 break-words">{noticeSentence(notice)}</span>
+			);
+	}
 }
 
 /** Dure's notice the agent read: one muted line in the agent's turn, never

@@ -11,8 +11,10 @@ import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavail
 import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-session.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
+import { successorNote } from "./agent-current-session.mjs";
 import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
 import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesFromBackend } from "./client-introduction.mjs";
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
@@ -22,7 +24,7 @@ import {
 import {
   ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, sendThroughBackend,
 } from "./send-unlisted-target.mjs";
-import { nameOrShortId, shortId } from "./short-id.mjs";
+import { nameOrShortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 const SEND_OPTIONS = {
@@ -109,8 +111,8 @@ or has the Agent dormant, restarting or in a chat (dure_send_target_unavailable)
 so and what to do next, such as the send that reaches its conversation with --backend. Otherwise (dure_send_session_exited or dure_send_session_unreachable)
 it names Agents the app's list records on the same conversation and Agents with similar
 names; it does not show whether any of them runs now.
-Put options before the message or before --. A separate own option after the
-message is refused even after --; quote it inside the message to send it as text.
+Options may follow the message before --. After --, a separate own option
+following message text is refused; put options before -- or quote them inside the message.
 Choose exactly one text source. Newlines and whitespace in file/stdin are preserved.
 Enter is sent by default; use --no-enter to insert without submitting.
 Terminal input never merges into text the user has typed but not submitted: text and
@@ -458,9 +460,12 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
     // --track to an inbox needs the same backend, so only a readable backend
     // leaves it open; a Chat agent's --track reads the same choice.
     if (isSendBackendUnavailable(error)) return { refusal: error };
+    // A backend that refused the read for now was asked again already (#3099).
+    const next = refusedForNow(error.cause) ? "Sending again won't deliver it twice."
+      : chat ? "Retry." : "Retry, or send with --track.";
     return { refusal: new SendFailure("dure_send_delivery_unreadable",
-      `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
-      (chat ? "Retry." : "Retry, or send with --track."), { cause: error.cause }) };
+      `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ${next}`,
+      { cause: error.cause }) };
   }
   if (delivery !== "inbox") return { inbox: false };
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
@@ -507,12 +512,7 @@ async function successorAfterRefusal(error, agent, opts, findSuccessor) {
     // The registered Session's own failure stays the answer.
   }
   if (!lookup?.current) return lookup;
-  const { sessionId, workspaceId } = lookup.current;
-  process.stderr.write(
-    `${agentDisplayName(agent)} now runs in Session ${shortId(sessionId)} ` +
-      `(workspace ${shortId(workspaceId)}); the app's agent registry still lists ` +
-      `${shortId(agent.sessionId)}. Sending to the current Session.\n`,
-  );
+  process.stderr.write(successorNote(agent, lookup.current, "Sending to the current Session."));
   return lookup;
 }
 
@@ -569,15 +569,10 @@ export async function runSendCommand(args, dependencies) {
     process.stdout.write(SEND_HELP);
     return;
   }
-  const classified = classifyMessageArgs(args, { options: SEND_OPTIONS,
-    leadingPositionals: args[0] === "--to-client" && args[1] === "--parent" ? 0 : 1 });
-  if (classified.outcome === "error") {
-    return reportSendFailure(invalidSendArguments(misplacedMessageOption(classified.token)), {
-      json: Boolean(dependencies.parseOptions(ownOptions(args)).json),
-      fail: (message) => dependencies.fail(message, 2),
-    });
-  }
   try {
+    checkMessageArgs(args, {
+      leadingPositionals: args[0] === "--to-client" && args[1] === "--parent" ? 0 : 1,
+    });
     return await sendCommand(args, dependencies);
   } catch (error) {
     // The option parser says whether JSON was asked for, as it does for a
@@ -585,7 +580,15 @@ export async function runSendCommand(args, dependencies) {
     // for a message to a computer, from what follows its own flags, which
     // the shared parser would read otherwise (`--parent` takes a value there).
     const json = Boolean(dependencies.parseOptions(ownOptions(args)).json);
-    return reportSendFailure(error, { json, fail: dependencies.fail });
+    const fail = error?.exitCode === 2 ? (message) => dependencies.fail(message, 2) : dependencies.fail;
+    return reportSendFailure(error, { json, fail });
+  }
+}
+
+function checkMessageArgs(args, settings) {
+  const classified = classifyMessageArgs(args, { options: SEND_OPTIONS, ...settings });
+  if (classified.outcome === "error") {
+    throw Object.assign(invalidSendArguments(misplacedMessageOption(classified.token)), { exitCode: 2 });
   }
 }
 
@@ -628,6 +631,7 @@ async function sendCommand(args, {
   const terminator = remaining.indexOf("--");
   const track = remaining.some((arg, index) => arg === "--track" && (terminator < 0 || index < terminator));
   const opts = parseOptions(remaining.filter((arg, index) => !(arg === "--track" && (terminator < 0 || index < terminator))));
+  checkMessageArgs(opts.rest, { literal: true, leadingPositionals: 1 });
   opts.draftGuard = guard.draftGuard;
   const terminalOnly = terminalOnlyOptions(opts, guard);
   // --backend names the backend whose Agent takes a tracked message.
@@ -817,6 +821,7 @@ async function runSendToClient({ toClient, clientId, remaining }, { parseOptions
     throw invalidSendArguments(`--to-client takes no ${unsupported.join(", ")}: the message is always kept for the computer, from the agent this runs in. Nothing was sent.`);
   }
   const opts = parseOptions(parsed.remaining);
+  checkMessageArgs(opts.rest, { literal: true });
   if (parsed.source !== undefined && opts.rest.length > 0) {
     throw invalidSendArguments("Choose exactly one input source: argv text, --file, or --stdin");
   }

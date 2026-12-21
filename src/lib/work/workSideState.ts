@@ -1,8 +1,25 @@
 /** Tabs shown in the right side of a Work conversation (#2651). */
-export type WorkSideTab = "work" | "about";
+export type WorkSideTab = "work" | "team" | "review" | "about";
 
-/** Canonical tab order for the right side. */
-export const WORK_SIDE_TABS: readonly WorkSideTab[] = ["work", "about"];
+/** All tabs supported by the right side in canonical order, used to validate
+ * remembered selections across reloads. */
+export const WORK_SIDE_TABS: readonly WorkSideTab[] = [
+	"work",
+	"team",
+	"review",
+	"about",
+];
+
+/** Offer only the views this conversation can open. */
+export function workSideTabs({
+	hasTeam,
+	hasReview = false,
+}: {
+	hasTeam: boolean;
+	hasReview?: boolean;
+}): readonly WorkSideTab[] {
+	return WORK_SIDE_TABS.filter((tab) => (tab !== "team" || hasTeam) && (tab !== "review" || hasReview));
+}
 
 /** Resolves a remembered tab against what this agent offers, falling back to
  * the first available tab when the remembered tab does not apply. */

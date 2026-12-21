@@ -1,0 +1,105 @@
+/**
+ * The Work list as a drawer over the conversation it was opened from (#3089):
+ * below 840px the conversation stays drawn under the list, slid aside, and
+ * its dimmed edge closes the list onto it (`workList.css`). Wider, the list
+ * is the sidebar and the conversation's place shows the empty detail.
+ */
+
+import { type RecentListRow, type RecentSource, recentList } from "@/lib/team/recentConversations";
+import { sourceOpenable, type UnifiedRow, type UnifiedSource } from "./allSessions";
+import { opensChatOnly } from "./chat";
+import { element } from "./dom";
+import { t } from "./i18n";
+import type { LastConversation } from "./lastConversation";
+import { type RemoteSession, sessionTitle } from "./sessions";
+
+/** The chat drawn under the list, as its screen names it, where one opens
+ * without attaching: a conversation, or a chat-owned agent's chat. */
+type BehindChat =
+	| { readonly kind: "talk"; readonly talk: RecentListRow }
+	| {
+			readonly kind: "agent-chat";
+			readonly source: { readonly kind: "hub"; readonly id: string; readonly label: string; readonly boxId: string };
+			readonly session: RemoteSession;
+	  };
+
+/** The conversation home stands over. */
+export interface ConversationBehind {
+	readonly title: string;
+	readonly machine: string;
+	/** Its chat; none for a terminal, whose header stands over an empty page. */
+	readonly chat?: BehindChat;
+	/** Closes the list onto it. */
+	readonly open: () => void;
+}
+
+/**
+ * The conversation the person last had open (`last`), as home stands over
+ * it, found among what the computers list: a conversation in `said`, or an
+ * agent's session in `rows` that opens. None once its computer no longer
+ * lists it, so the app opens on the list alone.
+ */
+export function conversationBehind(
+	last: LastConversation | undefined,
+	said: readonly RecentSource[] | undefined,
+	rows: readonly UnifiedRow[],
+	ways: { readonly openTalk: (talk: RecentListRow) => void; readonly openSession: (source: UnifiedSource) => void },
+): ConversationBehind | undefined {
+	if (!last) return undefined;
+	if ("talk" in last) {
+		const talk = recentList(said ?? []).find((each) => each.key === last.talk);
+		if (!talk) return undefined;
+		const party = talk.row.with.find((each) => each.kind === "agent");
+		return {
+			title: party?.name ?? t("talk.agent"),
+			machine: talk.source.label,
+			chat: { kind: "talk", talk },
+			open: () => ways.openTalk(talk),
+		};
+	}
+	const row = rows.find(
+		({ source, sessionId }) => source.kind === "hub" && source.hubId === last.hubId && sessionId === last.sessionId,
+	);
+	if (row?.source.kind !== "hub" || (!sourceOpenable(row.source) && !opensChatOnly(row.source.session)))
+		return undefined;
+	const { source } = row;
+	const machine = source.session.box_label.trim() || source.hubLabel;
+	const chat: BehindChat | undefined = opensChatOnly(source.session)
+		? {
+				kind: "agent-chat",
+				source: { kind: "hub", id: source.hubId, label: machine, boxId: source.session.box_id },
+				session: source.session,
+			}
+		: undefined;
+	return {
+		title: sessionTitle(source.session),
+		machine,
+		...(chat ? { chat } : {}),
+		open: () => ways.openSession(source),
+	};
+}
+
+/** What tells one conversation behind home from another, as drawn: home is
+ * drawn whole when it changes (`app.ts`). */
+export function behindKey(last: LastConversation | undefined, behind: ConversationBehind | undefined): string | undefined {
+	return behind && JSON.stringify([last, behind.title, behind.machine]);
+}
+
+/** The conversation under the list, inert, and the edge of it that opens it.
+ * `page` is the conversation's own screen; `name` is what it is called. */
+export function drawerParts(
+	page: HTMLElement,
+	name: string,
+	open: () => void,
+): { readonly behind: HTMLElement; readonly peek: HTMLElement } {
+	const behind = element("div", "workspace__behind");
+	behind.inert = true;
+	behind.setAttribute("aria-hidden", "true");
+	behind.append(page);
+	const peek = element("button", "workspace__peek");
+	peek.type = "button";
+	peek.setAttribute("aria-label", t("work.peek", { name }));
+	peek.append(element("span", "workspace__peek-grip"));
+	peek.addEventListener("click", open);
+	return { behind, peek };
+}

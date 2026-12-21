@@ -14,6 +14,7 @@ import {
   validSpawnParentClaim,
 } from "./contracts/spawn-parent.mjs";
 import { callerAsClient, identifyCaller } from "./client-introduction.mjs";
+import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 class RunParentError extends Error {
   constructor(code, message) {
@@ -158,6 +159,17 @@ export function resolveRunParent({
   return { parent: caller, source: caller.agentId !== undefined ? "caller_agent" : "caller_session" };
 }
 
+/** `options` with --parent SESSION --parent-workspace ID made whole as
+ * dure ls shows them, by their beginnings (wholeSessionPair, #2924), read in
+ * `list(keep)`, the census; a pair that fits several Sessions is refused. */
+async function wholeParentSession(options, list = (keep) => sessionCensus(keep, { backend: options.backend })) {
+  const { selector, workspaceId, noParent, backend, registry } = options;
+  if (noParent || backend?.error || selector === undefined || workspaceId === undefined) return options;
+  const pair = await wholeSessionPair({ sessionId: selector, workspaceId, registry, list });
+  if (pair.error) fail("run_parent_invalid", pair.error.message);
+  return { ...options, selector: pair.sessionId, workspaceId: pair.workspaceId };
+}
+
 /**
  * The parent a new Run records, as resolveRunParent decides it, or, for a
  * Run on a remote backend that this computer's agents may reach
@@ -168,8 +180,8 @@ export function resolveRunParent({
  * the Run. When this computer's backend can't name it, the Run records no
  * parent, as before.
  */
-export async function resolveRunParentAcrossBackends(options, { identify = identifyCaller } = {}) {
-  const resolved = resolveRunParent(options);
+export async function resolveRunParentAcrossBackends(options, { identify = identifyCaller, list } = {}) {
+  const resolved = resolveRunParent(await wholeParentSession(options, list));
   if (resolved.parent !== undefined || options.noParent || options.selector !== undefined) return resolved;
   const client = await callerAsClient(options.backend, { environment: options.environment ?? process.env, identify });
   return client ? { parent: client, source: "caller_client" } : resolved;

@@ -32,7 +32,7 @@ if [ -n "${CARGO_BUILD_TARGET:-}" ]; then
   target_root="$target_root/$target_triple"
 fi
 
-cargo build --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
+sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo build --locked --manifest-path hmux/Cargo.toml --package hmux-runtime
 
 hmux_runtime="$target_root/debug/hmux-runtime"
 if [ ! -x "$hmux_runtime" ]; then

@@ -1,4 +1,4 @@
-import { ActivityDot } from "@/components/agents/StatusBits";
+import { ActivityDot, activityLabel } from "@/components/agents/StatusBits";
 import {
 	type AgentManagerOption,
 	useAgentManagerOptions,
@@ -120,7 +120,8 @@ export function AgentManagerMenuItems({
 	);
 }
 
-/** One candidate: its state, its title, and muted, what tells it apart. */
+/** One candidate: its state, its title, and muted, its state in words and what
+ * tells it apart so needs-you and waiting never rely on colour alone. */
 function AgentManagerOptionItem({
 	option,
 	now,
@@ -129,16 +130,28 @@ function AgentManagerOptionItem({
 	now: number;
 }) {
 	const detail = option.detail;
+	const detailText = detail
+		? detail.kind === "where"
+			? detail.text
+			: formatRelativeAge(detail.at, now)
+		: undefined;
+	const meta = [
+		option.state ? activityLabel(option.state) : undefined,
+		detailText,
+	]
+		.filter(Boolean)
+		.join(" · ");
 	return (
 		<ContextMenuRadioItem value={option.agentId}>
 			<ActivityDot activity={option.state} decorative className="shrink-0" />
 			<span className="min-w-0 flex-1 truncate">{option.title}</span>
-			{detail && (
-				<span className="max-w-[45%] min-w-0 shrink truncate text-muted-foreground">
-					{detail.kind === "where"
-						? detail.text
-						: formatRelativeAge(detail.at, now)}
-				</span>
+			{meta && (
+				<>
+					{" "}
+					<span className="max-w-[50%] min-w-0 shrink truncate text-muted-foreground">
+						{meta}
+					</span>
+				</>
 			)}
 		</ContextMenuRadioItem>
 	);

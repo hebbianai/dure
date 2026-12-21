@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
+import { runtimeOf } from "./fixtures/send-backend.mjs";
 import { writeRegistry } from "./lib/dure-session-test-fixture.mjs";
 
 // Every ID Dure prints as text is short (#2924). The real CLI, answered by a
@@ -24,6 +25,26 @@ const WHOLE_ON_PURPOSE = [
   // Workflow run, task and dispatch IDs stay whole too, since the backend lists
   // none of them to find one by its beginning; no command scanned here prints
   // one, so none is left out yet.
+  //
+  // These stay whole as well; no command scanned here prints them:
+  // - dure runtime's transitions and their fences: switch, hibernate and wake
+  //   take whole Agent IDs, and --operation-id and --expected-operation-id
+  //   whole operations (the runtime test below leaves out get's first line).
+  // - dure hmux rehost: finish and publish take --from-session and --workspace
+  //   whole, and its receipts and next steps name what they take.
+  // - The hmux attach, upgrade and convert receipts: their Session goes on to
+  //   hmux convert --name and --existing-session, which take it whole.
+  // - Provider conversation IDs (--conversation, --conversation-id): the
+  //   provider's own, sent as they are.
+  // - Space and pane IDs, which are no hex IDs and are taken exactly, and the
+  //   client placement lines that name them with the Agent ID client unopened
+  //   takes whole.
+  // - The transcript's header: a copy-ready record, whose Agent ID the
+  //   transitions take and whose conversation ID --conversation-id takes.
+  // - dure projects register project-…, which makes the ID.
+  // - Every message --json also carries: the runtime, rehost and send
+  //   refusals, their candidate lists, a Run's first-run guidance, send-keys'
+  //   refusals and wait's next action.
 ];
 
 const hex = (seed, length) => seed.repeat(Math.ceil(length / seed.length)).slice(0, length);
@@ -288,5 +309,41 @@ describe("what text prints whole on purpose", () => {
     expect(printed[0].status, printed[0].text).toBe(0);
     expect(printed[0].text).toContain(`Next cursor: ${cursor}`);
     expect(longRuns(printed[0].text)).toEqual([]);
+  });
+});
+
+describe("dure runtime get takes the beginning text shows", () => {
+  // dure runtime names the Agent whole on its first line: switch, hibernate
+  // and wake take whole IDs, fenced by the revision and operation get shows.
+  const RUNTIME_FIRST_LINE = /^agent-[0-9a-f]{32}(?=: [a-z_]+)/u;
+  const OTHER = `agent-${hex("970661ff", 32)}`;
+  const RUNS = [STOPPED_RUN, { ...STOPPED_RUN, agentId: OTHER, operationId: `spawn-${hex("970661ff", 32)}` }];
+  const withRuntime = (commands) => withAnswers({
+    capabilities: ["agent_spawn.list", "agent_runtime.projection.inspect"],
+    resultOf: ({ operation, body }) => {
+      if (operation === "agent_spawn.list") {
+        return { schemaVersion: 1, nextCursor: null, runs: RUNS.filter((entry) =>
+          (body.selector === undefined || [entry.name, entry.agentId, entry.operationId].includes(body.selector)) &&
+          (body.after === undefined || entry.operationId > body.after)) };
+      }
+      if (operation === "agent_runtime.projection.inspect") {
+        return runtimeOf(body.agentId, { interactionProfile: "native_cli", sessionId: "session-1", workspaceId: "workspace-1" });
+      }
+      return undefined;
+    },
+  }, commands);
+
+  it("names the Agents a beginning fits by their beginnings, and reads the one it selects", async () => {
+    const { printed, requests } = await withRuntime([["runtime", "get", "970661"], ["runtime", "get", "970661a0"],
+      ["runtime", "get", "970661", "--json"]]);
+    expect(printed[0].status, printed[0].text).not.toBe(0);
+    expect(printed[0].text).toMatch(/\n {4}dure runtime get 970661a0 --backend \S+\n {2}worker\tapp\tsucceeded\n {4}dure runtime get 970661ff --backend /u);
+    expect(longRuns(printed[0].text)).toEqual([]);
+    expect(printed[1].status, printed[1].text).toBe(0);
+    expect(printed[1].text.startsWith(`${STOPPED}: stable`), printed[1].text).toBe(true);
+    expect(longRuns(printed[1].text.replace(RUNTIME_FIRST_LINE, ""))).toEqual([]);
+    expect(requests.filter(({ operation }) => operation === "agent_runtime.projection.inspect")
+      .map(({ body }) => body.agentId)).toEqual([STOPPED]);
+    expect(JSON.parse(printed[2].text).error.candidates.map(({ agentId }) => agentId)).toEqual([STOPPED, OTHER]);
   });
 });

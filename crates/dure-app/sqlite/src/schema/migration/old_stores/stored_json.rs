@@ -17,7 +17,7 @@ use agent_orchestration::domain::{
 };
 use agent_orchestration::ports::state::{DeliveryEntry, IdempotencyEntry};
 use dure_app::{
-    AgentExecutionProfileV1, AgentGoalRecordV1, AgentManagerChoiceRecordV1, AgentNoticeSenderV1,
+    AgentExecutionProfileV1, AgentGoalRecordV1, AgentManagerChoiceRecordV1,
     AgentPendingAnswerIntentV1, AgentPendingRequestV1, AgentQueuedTurnRecordV1,
     AgentRecoveryAttemptV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseRecordV1,
     AgentRuntimeRemovalV1, AgentRuntimeRequestOutcomeV1, AgentRuntimeSelectionV1,
@@ -46,6 +46,13 @@ fn definition_receipt(text: &str) -> Result<(), String> {
     read::<WorkflowRecord>(text).or_else(|record| {
         read::<WorkflowRun>(text).map_err(|run| format!("as a record: {record}; as a run: {run}"))
     })
+}
+
+/// A queued input's notice: the notice, or a remote message's sender.
+fn waiting_notice(text: &str) -> Result<(), String> {
+    crate::remote_message_notices::notice(text)
+        .map(drop)
+        .map_err(|error| error.to_string())
 }
 
 /// How this build reads the app store's JSON.
@@ -240,10 +247,7 @@ const READS: &[(&str, Read)] = &[
         read::<ProviderRecoveryPolicyV1>,
     ),
     ("pull_request_events.event_json", read::<PullRequestEventV1>),
-    (
-        "remote_message_notices.record_json",
-        read::<AgentNoticeSenderV1>,
-    ),
+    ("remote_message_notices.record_json", waiting_notice),
     (
         "schedule_mutation_receipts.result_json",
         read::<ScheduleRecordV1>,

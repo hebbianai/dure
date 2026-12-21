@@ -27,6 +27,32 @@ use crate::agent_runtime_close::{ensure_open_on, ensure_runtime_binding_write_on
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
 use crate::records::agent_from_row;
 
+/// Indexed lifecycle metadata stays derived from the authoritative timeline payload.
+pub(crate) const ADD_BODY_TYPE: &str = r#"
+ALTER TABLE agent_timeline_rows ADD COLUMN body_type TEXT
+GENERATED ALWAYS AS (CASE WHEN json_valid(body_json)
+    THEN json_extract(body_json, '$.type') END) VIRTUAL
+"#;
+
+pub(crate) const ADD_LIFECYCLE_STATE: &str = r#"
+ALTER TABLE agent_timeline_rows ADD COLUMN lifecycle_state TEXT
+GENERATED ALWAYS AS (CASE WHEN json_valid(body_json)
+    THEN json_extract(body_json, '$.state') END) VIRTUAL
+"#;
+
+pub(crate) const CREATE_LIFECYCLE_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS agent_timeline_rows_lifecycle
+ON agent_timeline_rows (interaction_session_id, timeline_epoch, lifecycle_state,
+    sequence, turn_id, client_message_id)
+WHERE body_type = 'lifecycle'
+"#;
+
+pub(crate) const CREATE_LIFECYCLE_SEQUENCE_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS agent_timeline_rows_lifecycle_sequence
+ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, lifecycle_state)
+WHERE body_type = 'lifecycle'
+"#;
+
 pub(crate) async fn create(
     pool: &SqlitePool,
     binding: &AgentInteractionBindingV1,
@@ -1187,6 +1213,77 @@ pub(crate) async fn record_provider_gap(
     Ok(result)
 }
 
+pub(crate) async fn backfill_assistant_message(
+    pool: &SqlitePool,
+    interaction_session_id: &AgentInteractionSessionIdV1,
+    timeline_epoch: &AgentTimelineEpochV1,
+    item_id: &AgentTimelineItemIdV1,
+    markdown: &str,
+) -> Result<Option<AgentTimelineCursorV1>, DomainStoreErrorV1> {
+    let replacement = AgentTimelineItemBodyV1::Message {
+        role: AgentTimelineMessageRoleV1::Assistant,
+        markdown: markdown.to_owned(),
+    };
+    replacement.validate()?;
+    let mut connection = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| map_sqlx("backfill_agent_timeline_assistant_message", error))?;
+    let Some(binding) = binding_on(&mut connection, interaction_session_id).await? else {
+        return Ok(None);
+    };
+    if binding.timeline_epoch != *timeline_epoch {
+        return Ok(None);
+    }
+    let Some(source) = sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT body_json FROM agent_timeline_rows
+        WHERE interaction_session_id = ?1
+          AND timeline_epoch = ?2
+          AND item_id = ?3
+        "#,
+    )
+    .bind(interaction_session_id.as_str())
+    .bind(timeline_epoch.as_str())
+    .bind(item_id.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("backfill_agent_timeline_assistant_message", error))?
+    else {
+        return Ok(None);
+    };
+    let existing: AgentTimelineItemBodyV1 = decode("agent_timeline_rows.body_json", &source)?;
+    match existing {
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::Assistant,
+            markdown: current,
+        } if current != markdown => {}
+        _ => return Ok(None),
+    }
+    sqlx::query(
+        r#"
+        UPDATE agent_timeline_rows
+        SET body_json = ?4
+        WHERE interaction_session_id = ?1
+          AND timeline_epoch = ?2
+          AND item_id = ?3
+        "#,
+    )
+    .bind(interaction_session_id.as_str())
+    .bind(timeline_epoch.as_str())
+    .bind(item_id.as_str())
+    .bind(encode("agent_timeline_item", &replacement)?)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("backfill_agent_timeline_assistant_message", error))?;
+    let cursor = timeline_cursor_on(&mut connection, &binding).await?;
+    connection
+        .commit()
+        .await
+        .map_err(|error| map_sqlx("backfill_agent_timeline_assistant_message", error))?;
+    Ok(Some(cursor))
+}
+
 pub(crate) async fn reconcile_history(
     pool: &SqlitePool,
     snapshot: &AgentHistorySnapshotV1,
@@ -2044,6 +2141,9 @@ pub(crate) async fn append_item_on(
     item: &AgentTimelineItemDraftV1,
 ) -> Result<bool, DomainStoreErrorV1> {
     item.validate()?;
+    if let AgentTimelineItemBodyV1::Notice { notice, .. } = &item.body {
+        notice.validate_written()?;
+    }
     if let Some(row) = sqlx::query(
         r#"
         SELECT timeline_epoch, sequence, item_id, turn_id, client_message_id,
@@ -2821,14 +2921,14 @@ pub(crate) async fn record_steer_intent(
     pool: &SqlitePool,
     intent: &AgentStartTurnIntentV1,
     origin: Option<dure_app::AgentInputOriginV1>,
-    from: Option<&dure_app::AgentNoticeSenderV1>,
+    notice: Option<&dure_app::AgentNoticeV1>,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     intent.validate()?;
     let mut connection = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
-    let result = record_steer_intent_on(&mut connection, intent, from).await?;
+    let result = record_steer_intent_on(&mut connection, intent, notice).await?;
     if result.newly_prepared {
         crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
     }
@@ -2844,7 +2944,7 @@ pub(crate) async fn record_steer_intent(
 pub(crate) async fn record_steer_intent_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
-    from: Option<&dure_app::AgentNoticeSenderV1>,
+    notice: Option<&dure_app::AgentNoticeV1>,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     if let Some(mut receipt) = turn_effect_on(
         connection,
@@ -2883,14 +2983,12 @@ pub(crate) async fn record_steer_intent_on(
             reason: "the steering target is no longer the active turn".into(),
         });
     }
-    let body = match from {
-        Some(from) => {
-            from.validate()?;
-            AgentTimelineItemBodyV1::Notice {
-                notice: dure_app::AgentNoticeV1::remote_message(from.clone()),
-                markdown: intent.input.clone(),
-            }
-        }
+    // The row is checked as any notice is when it is appended.
+    let body = match notice {
+        Some(notice) => AgentTimelineItemBodyV1::Notice {
+            notice: notice.clone(),
+            markdown: intent.input.clone(),
+        },
         None => crate::child_result_notices::input_body_on(connection, intent).await?,
     };
     let user = AgentTimelineItemDraftV1 {
@@ -3669,20 +3767,15 @@ async fn session_ready_after_on(
     .map_err(|error| map_sqlx("read_agent_session_ready", error))
 }
 
-pub(crate) async fn active_turn_for_session(
-    connection: &mut SqliteConnection,
-    binding: &AgentInteractionBindingV1,
-) -> Result<Option<AgentTimelineActiveTurnV1>, DomainStoreErrorV1> {
-    let row = sqlx::query(
-        r#"
+// Only lifecycle rows participate; two ready rows already end any turn.
+pub(crate) const ACTIVE_TURN_SQL: &str = r#"
         WITH latest_start AS (
             SELECT sequence, turn_id, client_message_id
             FROM agent_timeline_rows
             WHERE interaction_session_id = ?1
               AND timeline_epoch = ?2
-              AND json_valid(body_json) = 1
-              AND json_extract(body_json, '$.type') = 'lifecycle'
-              AND json_extract(body_json, '$.state') = 'turn_started'
+              AND body_type = 'lifecycle'
+              AND lifecycle_state = 'turn_started'
               AND turn_id IS NOT NULL
               AND client_message_id IS NOT NULL
             ORDER BY sequence DESC
@@ -3696,9 +3789,8 @@ pub(crate) async fn active_turn_for_session(
             WHERE terminal.interaction_session_id = ?1
               AND terminal.timeline_epoch = ?2
               AND terminal.sequence > started.sequence
-              AND json_valid(terminal.body_json) = 1
-              AND json_extract(terminal.body_json, '$.type') = 'lifecycle'
-              AND json_extract(terminal.body_json, '$.state') IN (
+              AND terminal.body_type = 'lifecycle'
+              AND terminal.lifecycle_state IN (
                   'turn_completed', 'turn_failed', 'turn_canceled'
               )
               AND (
@@ -3720,30 +3812,29 @@ pub(crate) async fn active_turn_for_session(
               WHERE stopped.interaction_session_id = ?1
                 AND stopped.timeline_epoch = ?2
                 AND stopped.sequence > started.sequence
-                AND json_valid(stopped.body_json) = 1
-                AND json_extract(stopped.body_json, '$.type') = 'lifecycle'
-                AND json_extract(stopped.body_json, '$.state') IN (
+                AND stopped.body_type = 'lifecycle'
+                AND stopped.lifecycle_state IN (
                     'session_failed', 'session_exited'
                 )
           )
           AND (
-              SELECT COUNT(*)
-              FROM agent_timeline_rows AS ready
-              WHERE ready.interaction_session_id = ?1
-                AND ready.timeline_epoch = ?2
-                AND ready.sequence > started.sequence
-                AND json_valid(ready.body_json) = 1
-                AND json_extract(ready.body_json, '$.type') = 'lifecycle'
-                AND json_extract(ready.body_json, '$.state') = 'session_ready'
+              SELECT COUNT(*) FROM (
+                  SELECT 1 FROM agent_timeline_rows AS ready
+                  WHERE ready.interaction_session_id = ?1
+                    AND ready.timeline_epoch = ?2
+                    AND ready.sequence > started.sequence
+                    AND ready.body_type = 'lifecycle'
+                    AND ready.lifecycle_state = 'session_ready'
+                  LIMIT 2
+              )
           ) <= CASE COALESCE((
-              SELECT json_extract(previous.body_json, '$.state')
-              FROM agent_timeline_rows AS previous
+              SELECT previous.lifecycle_state
+              FROM agent_timeline_rows AS previous INDEXED BY agent_timeline_rows_lifecycle_sequence
               WHERE previous.interaction_session_id = ?1
                 AND previous.timeline_epoch = ?2
                 AND previous.sequence < started.sequence
-                AND json_valid(previous.body_json) = 1
-                AND json_extract(previous.body_json, '$.type') = 'lifecycle'
-                AND json_extract(previous.body_json, '$.state') IN (
+                AND previous.body_type = 'lifecycle'
+                AND previous.lifecycle_state IN (
                     'session_ready', 'session_failed', 'session_exited'
                 )
               ORDER BY previous.sequence DESC
@@ -3752,13 +3843,18 @@ pub(crate) async fn active_turn_for_session(
               WHEN 'session_ready' THEN 0
               ELSE 1
           END
-        "#,
-    )
-    .bind(binding.interaction_session_id.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_agent_timeline_active_turn", error))?;
+        "#;
+
+pub(crate) async fn active_turn_for_session(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+) -> Result<Option<AgentTimelineActiveTurnV1>, DomainStoreErrorV1> {
+    let row = sqlx::query(ACTIVE_TURN_SQL)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_agent_timeline_active_turn", error))?;
     row.map(|row| {
         Ok(AgentTimelineActiveTurnV1 {
             turn_id: parse_id(

@@ -528,9 +528,10 @@ fn an_agent_without_a_chat_is_not_found() {
 }
 
 /// Dure's notices cross as the messages they are, with the notice beside
-/// them (#2012, #1799): a child's results by name and outcome token, and who a
-/// remote message is from. An older phone ignores the notice and shows the
-/// message as it did.
+/// them (#2012, #1799, #2790): a child's results by name and outcome token,
+/// who a remote message is from, an account move by why its turn had stopped,
+/// and a later kind by its summary. An older phone ignores the notice and
+/// shows the message as it did.
 #[test]
 fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
     let framed =
@@ -558,6 +559,25 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
                 "profileId": "build-box", "agentId": "agent-remote-1", "name": "claude-3",
             }},
         }, "markdown": framed})
+        ),
+        row(
+            6,
+            json!({"type": "notice", "notice": {
+            "kind": "account_move",
+            "parts": [],
+            "revision": "account-move",
+            "stoppedBy": "usage_limit",
+            "summary": "Moved to another account after a usage limit. The agent continues.",
+        }, "markdown": "Your previous turn stopped at a usage limit."})
+        ),
+        row(
+            7,
+            json!({"type": "notice", "notice": {
+            "kind": "a_later_kind",
+            "parts": [],
+            "revision": "later-1",
+            "summary": "Something a later Dure says.",
+        }, "markdown": "Later."})
         ),
     ]);
     // The remote message waits for a turn to take it up, as the person's
@@ -611,6 +631,22 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
                             name: Some("claude-3".to_string()),
                         }),
                     },
+                },
+            ),
+            message(
+                6,
+                "Your previous turn stopped at a usage limit.",
+                AgentChatItemNotice::AccountMove {
+                    stopped_by: Some("usage_limit".to_string()),
+                    summary: "Moved to another account after a usage limit. The agent continues."
+                        .to_string(),
+                },
+            ),
+            message(
+                7,
+                "Later.",
+                AgentChatItemNotice::Other {
+                    summary: "Something a later Dure says.".to_string(),
                 },
             ),
         ]

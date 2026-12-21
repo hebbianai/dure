@@ -378,7 +378,7 @@ it("restarts a confirmed running Agent between turns through its backend, and ne
   expect(nativeCalls()).toEqual([sourceLookup, hostLookup]);
   const text = await runCommand([...textArgs, "--confirm-restart"]);
   expect(text.code, text.stderr).toBe(0);
-  expect(text.stdout).toContain("agent-1: restart between turns completed (conversation conversation-1)");
+  expect(text.stdout).toContain("Renamed worker: restart between turns completed (conversation conversation-1)");
   // Its old session is gone: restarting that one now would only replace the new one.
   expect(text.stdout).not.toContain("Restart now");
   expect(JSON.parse(output.stdout).continuation.restartNow).toBeUndefined();
@@ -838,7 +838,7 @@ it.each([false, true])("relaunches a Chat Agent through the backend's recover wi
   const output = await runCommand([...previewArgs.filter((arg) => arg !== "--json"),
     ...(confirmed ? ["--confirm-restart"] : [])]);
   expect(output.code, output.stderr).toBe(0);
-  expect(output.stdout).toContain(confirmed ? "agent-1: recover completed (conversation conversation-1)" : "Preview: agent-1 (Chat runtime)");
+  expect(output.stdout).toContain(confirmed ? "Renamed worker: recover completed (conversation conversation-1)" : "Preview: Renamed worker (Chat runtime)");
   expect(output.stdout).toContain(confirmed ? "Its provider had ended. The backend relaunched it on the same conversation."
     : "Nothing was started or reserved.");
   expect(output.stdout).toContain("Recover: dure runs resume agent-1 --confirm-restart --backend fixture --json");
@@ -904,7 +904,7 @@ it.each([false, true])("restarts a stopped Agent through the backend transition 
   const output = await runCommand([...previewArgs.filter((arg) => arg !== "--json"),
     ...(confirmed ? ["--confirm-restart"] : [])]);
   expect(output.code, output.stderr).toBe(0);
-  expect(output.stdout).toContain(confirmed ? "agent-1: restart completed" : "Preview: agent-1 (stopped runtime)");
+  expect(output.stdout).toContain(confirmed ? "Renamed worker: restart completed" : "Preview: Renamed worker (stopped runtime)");
   expect(output.stdout).toContain("Restart: dure runtime switch agent-1 terminal --expected-revision 4");
   expect(calls.map((request) => request.operation)).toEqual([
     "agent_runtime.projection.inspect", ...(confirmed ? ["agent_runtime.transition"] : []),

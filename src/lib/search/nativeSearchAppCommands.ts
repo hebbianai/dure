@@ -16,6 +16,7 @@ import {
 import { t } from "@/lib/i18n";
 import type { NativeSearchItem } from "@/lib/search/nativeSearch";
 import {
+	platformShortcutLabels,
 	resolveShortcuts,
 	type ShortcutOverrides,
 } from "@/lib/settings/shortcutBindings";
@@ -74,7 +75,7 @@ function spaceCommandItems(
 			title: t(perSpace.title, { name: space.name }),
 			detail: t("search.appCommand.label"),
 			keywords: commandKeywords(command),
-			...withKeys(step ? [step] : undefined),
+			...withKeys(step ? [platformShortcutLabels(step)] : undefined),
 			action: {
 				type: "app-command",
 				command: command.id as SpaceCommandId,

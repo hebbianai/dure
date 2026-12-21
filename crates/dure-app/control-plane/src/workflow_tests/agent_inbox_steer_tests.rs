@@ -4,6 +4,12 @@ use dure_app::{AgentNoticeKindV1, AgentTimelineItemBodyV1, AgentTurnEffectStateV
 
 async fn send(chat: &Chat, remote: bool) {
     let sender = dure_app::AgentIdV1::new("agent-remote-1").unwrap();
+    let from = remote.then(|| {
+        agent_orchestration::domain::InteractionSender::remote(crate::client_link::remote_sender(
+            "build-box",
+            &dure_app::ClientOutboxSenderV1::of(sender, "builder"),
+        ))
+    });
     AgentInbox::Conversation(chat.conversation.binding.clone())
         .deliver(
             &chat.state,
@@ -14,16 +20,9 @@ async fn send(chat: &Chat, remote: bool) {
                 },
                 title: "Agent message".into(),
                 markdown: "yes".into(),
-                from: remote.then(|| {
-                    agent_orchestration::domain::InteractionSender::remote(
-                        crate::client_link::remote_sender(
-                            "build-box",
-                            &dure_app::ClientOutboxSenderV1::of(sender, "builder"),
-                        ),
-                    )
-                }),
+                chat_notice: from.as_ref().and_then(crate::agent_inbox::remote_notice),
+                from,
                 hearing: Hearing::OwnTurn,
-                chat_notice: remote,
             },
         )
         .await

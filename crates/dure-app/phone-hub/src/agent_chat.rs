@@ -1366,9 +1366,11 @@ fn write_failure(failure: &BackendFailure) -> HubAgentChatActionResult {
 mod tests;
 
 /// Dure's notice in the terms the phone words itself: what became of each
-/// child, by the name it was started under and its outcome's token, or who a
-/// remote message is from. None for a remote message without its sender,
-/// which the store never keeps.
+/// child, by the name it was started under and its outcome's token, who a
+/// remote message is from, or why an account move's turn had stopped; any
+/// other by its summary. None for a remote message without its sender,
+/// which the store never keeps, or a later notice without the summary a
+/// v10 read gives each.
 fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
     Some(match notice.kind {
         AgentNoticeKindV1::ChildResults => AgentChatItemNotice::ChildResults {
@@ -1397,5 +1399,12 @@ fn chat_notice(notice: &AgentNoticeV1) -> Option<AgentChatItemNotice> {
                 },
             }
         }
+        AgentNoticeKindV1::AccountMove => AgentChatItemNotice::AccountMove {
+            stopped_by: notice.stopped_by.map(|reason| reason.as_token().to_owned()),
+            summary: notice.summary.clone()?,
+        },
+        AgentNoticeKindV1::Unknown => AgentChatItemNotice::Other {
+            summary: notice.summary.clone()?,
+        },
     })
 }

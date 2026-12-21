@@ -43,8 +43,9 @@ export const MENU_GLASS_FILL_CLASS =
   "bg-glass-menu/(--glass-menu-alpha) backdrop-blur-[15px]"
 
 /** The pane's own opaque surface, over a menu's or dialog's glass: for the
- *  team space's decision surfaces and the menus beside its unread and
- *  waiting counts, where what sits behind must not read through
+ *  team space's decision surfaces, the menus beside its unread and waiting
+ *  counts, and menus opening over another floating surface (such as the usage
+ *  popover's account list) where what sits behind must not read through
  *  (design/SOUL.md section 4). The glass above stays every other menu's. */
 export const OPAQUE_SURFACE_CLASS = "bg-glass-pane backdrop-blur-none"
 

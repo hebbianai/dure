@@ -6,11 +6,10 @@
  */
 
 import type { RestSighting } from "@/lib/agents/agentIdle";
-import { recentList } from "@/lib/team/recentConversations";
-import { type HubSessions, heldAgentKey, mergeLayouts, type UnifiedSource } from "./allSessions";
+import { recentKey, recentList } from "@/lib/team/recentConversations";
+import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
 import { mergeSessions } from "./census";
-import { homeRows, nextHomeRests } from "./homeProjection";
-import { agentWay } from "./homeTalks";
+import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, nextHomeRests } from "./homeProjection";
 import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
@@ -18,6 +17,24 @@ import type { HubLayout, HubRow, ServerRow } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
 import { watchCommands } from "./watchCommands";
+
+/** The way from a conversation to its agent: its project, and its session,
+ * where home lists the agent and its session opens; and whether it works
+ * now, as its row's mark says. */
+export function agentWay(
+	rows: readonly HomeRow[],
+	agentId: string,
+	open: (source: UnifiedSource) => void,
+): { readonly project?: string; readonly open?: () => void; readonly works?: true } {
+	const view = rows.find((row) => markedAgentId(row) === agentId);
+	if (!view) return {};
+	const { source } = view.row;
+	return {
+		...(homeRowDisplayState(view) === "working" ? { works: true } : {}),
+		...(view.projectName ? { project: view.projectName } : {}),
+		...(sourceOpenable(source) ? { open: () => open(source) } : {}),
+	};
+}
 
 /** What of the app's state home's list is made of. */
 interface ListingState {
@@ -33,6 +50,7 @@ interface ListingState {
 /** @param said is told that a computer's agents said something, or that what
  * they said was read. */
 export function createHomeListing(state: () => ListingState, said: (hubId: string) => void) {
+	let firstTalk: string | undefined;
 	const arrangements = createHostArrangements();
 	const inbox = createPersonalInbox({
 		query: personalCommands.hubPersonalQuery,
@@ -59,16 +77,19 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
 			rests,
+			firstTalk,
 			said: oneOfEachAccount(inbox.sources(), held.hubs),
 		};
 	};
 	return {
 		current,
+		/** A newly started conversation leads Work until another New is sent. */
+		started: (hubId: string, conversation: string) => { firstTalk = recentKey(hubId, conversation); },
 		/** Every row home lists, as it is now. */
 		rows: () => homeRows(current(), Date.now()).rows,
 		/** The way from a conversation to its agent (`agentWay`). */
 		agentWay: (agentId: string, open: (source: UnifiedSource) => void) =>
-			agentWay(homeRows(current(), Date.now()).rows, agentId, open),
+			agentWay(homeRows(current(), Date.now(), true).rows, agentId, open),
 		/** The key of an agent on a full Host's account, by the hub and session
 		 * its screen came from (`heldAgentKey`). */
 		heldAgent: (hubId: string, sessionId: string) => heldAgentKey(current(), hubId, sessionId),

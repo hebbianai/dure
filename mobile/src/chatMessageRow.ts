@@ -6,11 +6,33 @@ import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
 import { element } from "./dom";
 import { fileChip } from "./fileChip";
 import { messageLang, t } from "./i18n";
+import { openExternal } from "./openExternal";
+
+/** A link in a message: a button that hands its address to the system
+ * browser, never an anchor the app's own view could follow. If the browser
+ * can't take it, the line after it says why, until the next tap. */
+function link(text: string, url: string): HTMLElement {
+  const button = element("button", "chat__link", text);
+  button.type = "button";
+  let failed: HTMLElement | undefined;
+  button.addEventListener("click", async () => {
+    failed?.remove();
+    failed = undefined;
+    const failure = await openExternal(url);
+    if (!failure) return;
+    failed = element("span", "chat__link-failed", t("링크를 열지 못했습니다: {message}", { message: failure }));
+    failed.setAttribute("role", "status");
+    button.after(failed);
+  });
+  return button;
+}
 
 function inline(spans: readonly ChatInline[]): Node[] {
   return spans.map((span) => {
     if (span.kind === "code") return element("code", "chat__inline-code", span.text);
     if (span.kind === "strong") return element("strong", undefined, span.text);
+    if (span.kind === "em") return element("em", undefined, span.text);
+    if (span.kind === "link") return link(span.text, span.url);
     return document.createTextNode(span.text);
   });
 }

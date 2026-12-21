@@ -13,7 +13,7 @@ import { MacosPermsPage } from "@/components/settings/MacosPermsPage";
 import { MobileConnectivityPage } from "@/components/settings/MobileConnectivityPage";
 import { NotificationsPage } from "@/components/settings/NotificationsPage";
 import { StatsPage } from "@/components/settings/StatsPage";
-import { X } from "lucide-react";
+import { ChevronLeft, X } from "lucide-react";
 import {
   Dialog,
   DialogClose,
@@ -64,6 +64,7 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
   }, []);
 
   const [query, setQuery] = useState("");
+  const [narrowNavOpen, setNarrowNavOpen] = useState(false);
   const [destination, show] = useState<Destination>({ route: initialPage });
   const { route, label, server } = destination;
   const previous = useRef(initialPage);
@@ -72,6 +73,7 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
     previous.current = initialPage;
     show({ route: initialPage });
     setQuery("");
+    setNarrowNavOpen(false);
   }, [initialPage]);
   const providers = useAvailableProviders();
   const { accounts } = useAccountsPageState();
@@ -92,6 +94,7 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
   function choose(item: typeof items[number]) {
     show({ route: item.target ?? item.id, label: searching ? item.label : undefined });
     setQuery("");
+    setNarrowNavOpen(false);
   }
 
   function move(index: number) {
@@ -148,13 +151,34 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
         className="block gap-0 overflow-hidden p-px"
       >
         <DialogTitle className="sr-only">{t("settings.dialog.title")}</DialogTitle>
-        <div className="flex h-full min-h-0 w-full">
+        <div
+          data-slot="settings-dialog-layout"
+          data-narrow-nav={narrowNavOpen ? "open" : "closed"}
+          className="flex h-full min-h-0 w-full"
+        >
 
-        <div className="flex w-[270px] shrink-0 flex-col pt-3">
-          <div className="flex h-6 items-center px-4">
+        <div
+          data-slot="settings-dialog-nav"
+          className={cn(
+            "flex-col pt-3 sm:flex sm:w-[270px] sm:shrink-0",
+            narrowNavOpen ? "flex w-full" : "hidden",
+          )}
+        >
+          <div className="flex h-6 items-center justify-between px-4">
             <span className="truncate text-xs font-semibold text-muted-foreground">
               {t("settings.dialog.title")}
             </span>
+            {narrowNavOpen && (
+              <DialogClose asChild>
+                <IconButton
+                  title={t("common.close")}
+                  showTooltip={false}
+                  className="sm:hidden"
+                >
+                  <X />
+                </IconButton>
+              </DialogClose>
+            )}
           </div>
           <div className="px-3 pt-2">
             <SearchField
@@ -218,7 +242,13 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
             )}
           </div>
         </div>
-        <div className="flex min-w-0 flex-1 flex-col rounded-l-[9px] bg-glass-hairline pl-px shadow-[var(--glass-shadow-sheet-edge)]">
+        <div
+          data-slot="settings-dialog-page"
+          className={cn(
+            "min-w-0 flex-1 flex-col sm:flex sm:rounded-l-[9px] sm:bg-glass-hairline sm:pl-px sm:shadow-[var(--glass-shadow-sheet-edge)]",
+            narrowNavOpen ? "hidden" : "flex",
+          )}
+        >
           {/* The page is the terminal's surface: the palette background at the
               user's surface alpha, exactly what a terminal pane paints. */}
           <div className="flex min-h-0 flex-1 flex-col rounded-[9px] bg-surface-terminal text-foreground">
@@ -226,8 +256,18 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
                 never compete with the page scrollbar for the right edge. */}
             <div
               data-slot="settings-dialog-header"
-              className="flex h-12 shrink-0 items-center justify-end px-3.5"
+              className="flex h-12 shrink-0 items-center justify-between px-3.5 sm:justify-end"
             >
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="gap-1 px-2 text-xs text-muted-foreground sm:hidden"
+                onClick={() => setNarrowNavOpen(true)}
+              >
+                <ChevronLeft aria-hidden="true" className="size-3.5" />
+                {t("settings.dialog.title")}
+              </Button>
               <DialogClose asChild>
                 <IconButton title={t("common.close")} showTooltip={false}>
                   <X />
@@ -236,7 +276,7 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
             </div>
             <div ref={content} tabIndex={-1}
               data-slot="settings-dialog-scroll-page"
-              className="mr-3 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto pt-4 pr-6 pb-11 pl-9 [mask-image:linear-gradient(to_bottom,transparent_0,black_16px)]"
+              className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-5 pt-2 pb-11 [mask-image:linear-gradient(to_bottom,transparent_0,black_16px)] sm:mr-3 sm:pt-4 sm:pr-6 sm:pl-9"
             >
               {label && mode === "basic" && betaSetting(label) && (
                 <div data-setting={label} className="flex items-center justify-between gap-3 text-sm">

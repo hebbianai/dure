@@ -53,6 +53,10 @@ pub const SUBSCRIBE_V8_CAPABILITY: &str = "agent_conversation.subscribe.v8";
 /// another backend as Dure's notice (#1799).
 pub const READ_V9_CAPABILITY: &str = "agent_conversation.read.v9";
 pub const SUBSCRIBE_V9_CAPABILITY: &str = "agent_conversation.subscribe.v9";
+/// Reads and subscriptions that show every notice typed, with its summary,
+/// which is what they show of a kind they don't know (#2790).
+pub const READ_V10_CAPABILITY: &str = "agent_conversation.read.v10";
+pub const SUBSCRIBE_V10_CAPABILITY: &str = "agent_conversation.subscribe.v10";
 
 /// Whether a request for `operation` that requires `required_capabilities`
 /// may carry the person's mark (`inputOrigin`): turn input the conversation
@@ -81,6 +85,7 @@ pub enum ReadForm {
     V7,
     V8,
     V9,
+    V10,
 }
 
 impl ReadForm {
@@ -90,7 +95,9 @@ impl ReadForm {
                 .iter()
                 .any(|capability| capability == read || capability == subscribe)
         };
-        if names(READ_V9_CAPABILITY, SUBSCRIBE_V9_CAPABILITY) {
+        if names(READ_V10_CAPABILITY, SUBSCRIBE_V10_CAPABILITY) {
+            Self::V10
+        } else if names(READ_V9_CAPABILITY, SUBSCRIBE_V9_CAPABILITY) {
             Self::V9
         } else if names(READ_V8_CAPABILITY, SUBSCRIBE_V8_CAPABILITY) {
             Self::V8
@@ -105,6 +112,7 @@ impl ReadForm {
             Self::V7 => 7,
             Self::V8 => 8,
             Self::V9 => 9,
+            Self::V10 => 10,
         }
     }
 
@@ -348,6 +356,14 @@ impl AgentConversationRuntimeRegistry {
         {
             return Err(AgentConversationApiErrorV1::NotFound);
         }
+        self.for_stop(binding)
+    }
+
+    /// A close blocks new input before asking the exact runtime to stop.
+    pub(crate) fn for_stop(
+        &self,
+        binding: &AgentInteractionBindingV1,
+    ) -> Result<Arc<dyn AgentProviderCommands>, AgentConversationApiErrorV1> {
         let runtimes = self
             .runtimes
             .read()
@@ -747,7 +763,7 @@ where
     pub(crate) async fn queue_input(
         &self,
         intent: &AgentStartTurnIntentV1,
-        from: Option<&dure_app::AgentNoticeSenderV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
         origin: Option<AgentInputOriginV1>,
     ) -> Result<(), AgentConversationApiErrorV1>
     where
@@ -759,7 +775,7 @@ where
         if self.intent_state(intent).await? != InputState::Undelivered {
             return Ok(());
         }
-        match self.service.enqueue_turn(intent, origin, from).await {
+        match self.service.enqueue_turn(intent, origin, notice).await {
             Ok(_) => Ok(()),
             // Queued meanwhile under the same ID.
             Err(AgentConversationErrorV1::Store(DomainStoreErrorV1::IdempotencyConflict {
@@ -787,29 +803,18 @@ where
     /// turn runs or the running one can't take it, into the queue that
     /// starts the next turn. `intent` is the turn it would start. Its input
     /// ID is the idempotency key: input already delivered is not delivered
-    /// again.
+    /// again. Input that is Dure's `notice` is kept as it, in the turn that
+    /// takes it or while it waits.
     pub(crate) async fn deliver_input(
         &self,
         intent: &AgentStartTurnIntentV1,
+        notice: Option<&dure_app::AgentNoticeV1>,
     ) -> Result<(), AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        self.deliver_input_from(intent, None).await
-    }
-
-    /// A backend link's message follows the same path, keeping its verified
-    /// sender both when a turn takes it and while it waits in the queue.
-    pub(crate) async fn deliver_input_from(
-        &self,
-        intent: &AgentStartTurnIntentV1,
-        from: Option<&dure_app::AgentNoticeSenderV1>,
-    ) -> Result<(), AgentConversationApiErrorV1>
-    where
-        S: dure_app::AgentQueuedTurnStore,
-    {
-        let steered = self.steer_input_from(intent, None, from).await?;
-        self.queue_unsteered_from(intent, steered, None, from)
+        let steered = self.steer_input_from(intent, None, notice).await?;
+        self.queue_unsteered(intent, steered, None, notice)
             .await
             .map(|_| ())
     }
@@ -830,11 +835,13 @@ where
         self.steer_input_from(intent, origin, None).await
     }
 
+    /// [`Self::steer_input`], with the turn's row kept as Dure's `notice`
+    /// when the input is one.
     async fn steer_input_from(
         &self,
         intent: &AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        from: Option<&dure_app::AgentNoticeSenderV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
     ) -> Result<InputState, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -852,7 +859,7 @@ where
             if let Ok(commands) = self.commands(&intent.interaction_session_id).await {
                 let _ = self
                     .service
-                    .steer_turn_from(commands.as_ref(), &steer, origin, from)
+                    .steer_turn_from(commands.as_ref(), &steer, origin, notice)
                     .await;
             }
         }
@@ -862,26 +869,13 @@ where
     /// Queues input that no running turn took ([`Self::steer_input`]
     /// says where it stands): under its own ID, or, after its provider
     /// refused the steer, which stays in the timeline without reaching the
-    /// agent, under a second one.
+    /// agent, under a second one. Input that is Dure's `notice` waits as it.
     pub(crate) async fn queue_unsteered(
         &self,
         intent: &AgentStartTurnIntentV1,
         steered: InputState,
         origin: Option<AgentInputOriginV1>,
-    ) -> Result<HeldInput, AgentConversationApiErrorV1>
-    where
-        S: dure_app::AgentQueuedTurnStore,
-    {
-        self.queue_unsteered_from(intent, steered, origin, None)
-            .await
-    }
-
-    async fn queue_unsteered_from(
-        &self,
-        intent: &AgentStartTurnIntentV1,
-        steered: InputState,
-        origin: Option<AgentInputOriginV1>,
-        from: Option<&dure_app::AgentNoticeSenderV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
     ) -> Result<HeldInput, AgentConversationApiErrorV1>
     where
         S: dure_app::AgentQueuedTurnStore,
@@ -897,7 +891,7 @@ where
             }
             state => return Ok(held(intent, state)),
         };
-        self.queue_input(&intent, from, origin).await?;
+        self.queue_input(&intent, notice, origin).await?;
         Ok(held(&intent, self.intent_state(&intent).await?))
     }
 
@@ -955,7 +949,8 @@ where
         Ok(match receipt {
             None => InputState::Undelivered,
             Some(dure_app::AgentInputReceiptV1::Turn { receipt })
-                if receipt.state == dure_app::AgentTurnEffectStateV1::Failed =>
+                if receipt.state == dure_app::AgentTurnEffectStateV1::Failed
+                    && !deliver_input::unconfirmed(&receipt) =>
             {
                 InputState::SteerRefused
             }
@@ -1211,6 +1206,27 @@ async fn stream_subscription(
     }
 }
 
+// The page and binding have strict schemas shared by older clients. Keep
+// this optional desktop hint beside the read, outside both contracts.
+pub(crate) async fn project_place(
+    state: &ServiceState,
+    result: &mut Value,
+) -> Result<(), AgentConversationApiErrorV1> {
+    if let Some(id) = result
+        .pointer("/read/page/binding/agentId")
+        .and_then(Value::as_str)
+        && let Ok(agent) = AgentIdV1::new(id)
+        && state
+            .store
+            .agent_runs_in_cloud(&agent)
+            .await
+            .map_err(|_| AgentConversationApiErrorV1::StoreFailed)?
+    {
+        result["place"] = json!({"kind":"cloud"});
+    }
+    Ok(())
+}
+
 pub(super) async fn handle_subscription(
     state: Arc<ServiceState>,
     reader: BufReader<UnixStream>,
@@ -1228,10 +1244,11 @@ pub(super) async fn handle_subscription(
                 .await
                 .map_err(agent_conversation_api_error)?;
             subscription.initial = form.shape(subscription.initial);
-            Ok((
-                json!({ "schemaVersion": 1, "read": subscription.initial }),
-                subscription,
-            ))
+            let mut result = json!({ "schemaVersion": 1, "read": subscription.initial });
+            project_place(&state, &mut result)
+                .await
+                .map_err(agent_conversation_api_error)?;
+            Ok((result, subscription))
         },
         stream_subscription,
     )
@@ -1279,15 +1296,19 @@ where
                 "details": { "disposition": "retry_same" }
             })),
             Ok(permit) => {
+                let started = std::time::Instant::now();
                 let opened =
                     timeout(REQUEST_DEADLINE, open(Arc::clone(&state), request.body)).await;
                 drop(permit);
                 match opened {
-                    Err(_) => error(json!({
-                        "code": "backend_request_deadline_exceeded",
-                        "message": "backend request deadline exceeded",
-                        "details": { "disposition": "retry_same" }
-                    })),
+                    Err(_) => {
+                        crate::log_request_deadline_exceeded(&request.operation, started.elapsed());
+                        error(json!({
+                            "code": "backend_request_deadline_exceeded",
+                            "message": "backend request deadline exceeded",
+                            "details": { "disposition": "retry_same" }
+                        }))
+                    }
                     Ok(Err(failure)) => error(backend_error_body(failure)),
                     Ok(Ok((result, opened))) => {
                         match Arc::clone(&state.subscription_slots).try_acquire_owned() {

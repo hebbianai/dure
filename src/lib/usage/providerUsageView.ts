@@ -184,7 +184,7 @@ function accountCheckSource(
 	const ago = usageDurationLabel(fmtAgo(check.capturedAt, nowSec)) ?? "—";
 	return check.error
 		? t("usage.source.accountCheckFailedKeepLast", { ago })
-		: t("usage.source.accountCheckCaptured", { ago });
+		: t("usage.source.checkedAgo", { ago });
 }
 
 // ── Claude ────────────────────────────────────────────────────────────────

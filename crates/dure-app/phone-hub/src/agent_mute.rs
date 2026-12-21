@@ -142,6 +142,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
         // Saying it twice offers it once.
         for _ in 0..2 {

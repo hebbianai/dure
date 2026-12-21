@@ -1259,12 +1259,15 @@ fn outgrown(index: usize) -> Vec<Value> {
 
 /// A failed turn tells the person, with the reason OpenCode gives: the
 /// conversation's outcome is an error that names the failed turn's row. The
-/// session's error and then the message's record the same end.
+/// session's error and then the message's record the same end. OpenCode
+/// names no limit error of its own, so a provider's out-of-credits (402) and
+/// rate-limit (429) statuses are the account's limits (#3246).
 #[tokio::test]
 async fn a_failed_turn_is_the_conversations_error() {
     for (error, reason) in [
         (api_error(400), "provider_error"),
         (api_error(401), "authentication_failed"),
+        (api_error(402), "usage_limit"),
         (api_error(429), "rate_limit"),
         (
             json!({"name": "ProviderAuthError", "data": {"providerID": "fixture", "message": "No key"}}),
