@@ -9,7 +9,7 @@ use dure_app::{AgentIdV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeSelectionV
 use serde::Serialize;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::{HibernateBodyV1, ObservedIdleV1, hibernate, idle_checkpoint, idle_policy};
+use super::{HibernateBodyV1, ObservedIdleV1, hibernate, idle_policy};
 use crate::ServiceState;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
 use crate::agent_runtime_transition_apply::{
@@ -18,10 +18,6 @@ use crate::agent_runtime_transition_apply::{
 
 const POLICY_ENV: &str = "DURE_SESSION_IDLE_AFTER_MS";
 const SCAN_INTERVAL: Duration = Duration::from_secs(15);
-
-// Selection, full native authority and semantic activity define one idle epoch.
-// Output high-water fences each stop attempt, but never resets the idle clock.
-type IdleSource = (i64, AgentRuntimeBindingAuthorityV1, u64);
 
 pub(crate) fn native_idle_attempt(
     body: &HibernateBodyV1,
@@ -79,7 +75,6 @@ struct AgentIdleObservation {
     observed_idle_ms: Option<u64>,
     reason_code: Option<String>,
     clock_source: Option<&'static str>,
-    restored_from_checkpoint: bool,
 }
 
 pub(crate) struct IdleRuntime {
@@ -328,7 +323,6 @@ impl IdleRuntime {
                 observed_idle_ms: None,
                 reason_code: Some(refusal.reason_code),
                 clock_source: Some("conversation"),
-                restored_from_checkpoint: false,
             });
         }
     }
@@ -407,7 +401,6 @@ impl IdleRuntime {
 }
 
 pub(crate) async fn run(state: Arc<ServiceState>) {
-    let mut windows: Option<Result<idle_checkpoint::Windows, String>> = None;
     let mut policy_revision = None;
     let mut cursor = None;
     let mut timer = tokio::time::interval(SCAN_INTERVAL);
@@ -416,7 +409,6 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
         timer.tick().await;
         let mut status = state.runtime_idle.observe_policy(&state).await;
         if policy_revision != status.policy_revision || status.after_ms.is_none() {
-            windows = None;
             cursor = None;
             policy_revision = status.policy_revision;
         }
@@ -428,23 +420,10 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
         status.reason_code = None;
         status.partial = false;
         if !state.is_mutation_authority() {
-            windows = None;
             cursor = None;
             status.reason_code = Some("runtime_idle_authority_unavailable".into());
             state.runtime_idle.publish(&state, status).await;
             continue;
-        }
-        let legacy = windows.get_or_insert_with(|| {
-            idle_checkpoint::Windows::load(
-                &state,
-                status.policy_revision.unwrap_or_default(),
-                status.after_ms.unwrap_or_default(),
-            )
-        });
-        if let Ok(legacy) = legacy
-            && let Err(error) = legacy.disarm(&state)
-        {
-            windows = Some(Err(error));
         }
         let candidates = match state
             .store
@@ -453,7 +432,6 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
         {
             Ok(candidates) => candidates,
             Err(_) => {
-                windows = None;
                 cursor = None;
                 status.reason_code = Some("runtime_idle_candidates_unavailable".into());
                 state.runtime_idle.publish(&state, status).await;
@@ -467,62 +445,17 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
             None
         };
         for agent_id in candidates {
-            let key = agent_id.as_str().to_owned();
-            let (source, body, native_age) = match capture(&state, &agent_id).await {
-                Ok(source) => source,
+            let (body, elapsed) = match capture(&state, &agent_id).await {
+                Ok(captured) => captured,
                 Err(reason) => {
-                    if let Some(Ok(windows)) = windows.as_mut() {
-                        windows.forget(&key);
-                    }
                     status.agents.push(AgentIdleObservation {
                         agent_id,
                         state: "protected",
                         observed_idle_ms: None,
                         reason_code: Some(reason),
                         clock_source: None,
-                        restored_from_checkpoint: false,
                     });
                     continue;
-                }
-            };
-            let mut restored = false;
-            let (elapsed, ready) = if let Some(elapsed) = native_age {
-                if let Some(Ok(windows)) = windows.as_mut() {
-                    windows.forget(&key);
-                }
-                (
-                    elapsed,
-                    native_idle_attempt(&body, status.policy_revision, after, elapsed)
-                        .map(|attempt| attempt.map(|attempt| (attempt, body))),
-                )
-            } else {
-                let observed = match windows.as_mut() {
-                    Some(Ok(windows)) => legacy_source_key(&source)
-                        .and_then(|source| windows.observe(&key, source, body)),
-                    Some(Err(error)) => Err(error.clone()),
-                    None => Err("runtime_idle_checkpoint_unavailable".into()),
-                };
-                match observed {
-                    Ok((elapsed, was_restored, ready)) => {
-                        restored = was_restored;
-                        let ready = ready
-                            .map(|body| {
-                                // The previous scan was disarmed before this probe.
-                                // Keep the record disarmed until the complete page is
-                                // inspected; do not re-publish unvalidated old entries.
-                                windows
-                                    .as_ref()
-                                    .and_then(|windows| windows.as_ref().ok())
-                                    .ok_or("runtime_idle_checkpoint_unavailable")?
-                                    .disarm(&state)?;
-                                crate::random_generation()
-                                    .map(|attempt| (format!("runtime-idle-{attempt}"), body))
-                                    .map_err(|_| "runtime_idle_authority_unavailable".to_owned())
-                            })
-                            .transpose();
-                        (elapsed, ready)
-                    }
-                    Err(reason) => (Duration::ZERO, Err(reason)),
                 }
             };
             let mut observation = AgentIdleObservation {
@@ -530,15 +463,10 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                 state: "observing",
                 observed_idle_ms: u64::try_from(elapsed.as_millis()).ok(),
                 reason_code: None,
-                clock_source: Some(if native_age.is_some() {
-                    "host"
-                } else {
-                    "backend_observed"
-                }),
-                restored_from_checkpoint: restored,
+                clock_source: Some("host"),
             };
-            let ready = match ready {
-                Ok(ready) => ready,
+            let attempt = match native_idle_attempt(&body, status.policy_revision, after, elapsed) {
+                Ok(attempt) => attempt,
                 Err(reason) => {
                     observation.state = "protected";
                     observation.observed_idle_ms = None;
@@ -546,17 +474,15 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
                     None
                 }
             };
-            if let Some((attempt, body)) = ready {
+            if let Some(attempt) = attempt {
                 observation.state = "protected";
                 let _admission = state.runtime_idle.admission.lock().await;
                 let current = state.runtime_idle.observe_policy(&state).await;
                 if !status.same_policy(&current) {
-                    windows = None;
                     cursor = None;
                     break;
                 }
-                // Native intervals reuse the journal's exact attempt. Legacy
-                // sampled intervals are consumed even when admission refuses.
+                // Each interval reuses the journal's exact attempt.
                 let result = if state.is_mutation_authority() {
                     hibernate(&state, &attempt, body).await
                 } else {
@@ -569,27 +495,19 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
             }
             status.agents.push(observation);
         }
-        if let Some(Ok(legacy)) = windows.as_ref()
-            && let Err(error) = legacy.save(&state)
-        {
-            status.reason_code = Some(error.clone());
-            windows = Some(Err(error));
-        }
         state.runtime_idle.publish(&state, status).await;
     }
 }
 
-/// Apply one fixed idle rule outside the user-facing policy. Only the Host's
-/// own clock qualifies, so a caller keeps no observation state of its own.
+/// Apply one fixed idle rule outside the user-facing policy. The Host keeps
+/// the idle clock, so a caller keeps no observation state of its own.
 pub(crate) async fn hibernate_if_host_idle(
     state: &ServiceState,
     agent_id: &AgentIdV1,
     policy_revision: u64,
     after: Duration,
 ) -> Result<(), String> {
-    let (_, body, Some(elapsed)) = capture(state, agent_id).await? else {
-        return Ok(());
-    };
+    let (body, elapsed) = capture(state, agent_id).await?;
     let Some(attempt) = native_idle_attempt(&body, Some(policy_revision), after, elapsed)? else {
         return Ok(());
     };
@@ -600,15 +518,6 @@ pub(crate) async fn hibernate_if_host_idle(
         .await
         .map(|_| ())
         .map_err(|error| error.code)
-}
-
-fn legacy_source_key(source: &IdleSource) -> Result<String, String> {
-    let encoded = serde_json::to_vec(
-        &serde_json::to_value(source).map_err(|_| "runtime_idle_source_unavailable")?,
-    )
-    .map_err(|_| "runtime_idle_source_unavailable")?;
-    runtime_operation_identity(b"dure-legacy-idle-observation/v1\0", &[&encoded])
-        .map(|(_, key)| key)
 }
 
 /// Take the Agent's operation lock within an idle scan's budget and read its
@@ -644,10 +553,12 @@ pub(crate) async fn lock_stable_source(
     Ok((guard, selection, authority))
 }
 
+/// The fenced hibernation of an Agent's stable native source, with how long
+/// its Host has seen that source idle.
 async fn capture(
     state: &ServiceState,
     agent_id: &AgentIdV1,
-) -> Result<(IdleSource, HibernateBodyV1, Option<Duration>), String> {
+) -> Result<(HibernateBodyV1, Duration), String> {
     let (_guard, mut selection, mut authority) = lock_stable_source(state, agent_id).await?;
     let AgentRuntimeBindingAuthorityV1::NativeCli { authority: native } = authority.as_mut() else {
         return Err("runtime_idle_source_unsupported".into());
@@ -709,13 +620,8 @@ async fn capture(
     let fence = inspection
         .managed_stop_quiescence_fence()
         .map_err(str::to_owned)?;
-    let native_age = Some(inspection.semantic_idle_age().map_err(str::to_owned)?);
+    let elapsed = inspection.semantic_idle_age().map_err(str::to_owned)?;
     Ok((
-        (
-            selection.revision,
-            authority.as_ref().clone(),
-            fence.runtime_revision(),
-        ),
         HibernateBodyV1 {
             schema_version: 1,
             agent_id: agent_id.clone(),
@@ -728,7 +634,7 @@ async fn capture(
                 observed_through_output_seq: fence.observed_through_output_seq(),
             }),
         },
-        native_age,
+        elapsed,
     ))
 }
 
@@ -786,6 +692,9 @@ mod tests {
         use dure_app::{
             AgentCheckpointBindingAuthorityV1, RuntimeKindIdV1, SessionBindingRecordV1,
         };
+        // Selection, full native authority and semantic activity: the
+        // fields of a body an attempt is scoped to.
+        type IdleSource = (i64, AgentRuntimeBindingAuthorityV1, u64);
         let agent = AgentIdV1::new("idle-agent").unwrap();
         let source = (
             3,
