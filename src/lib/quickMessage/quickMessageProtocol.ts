@@ -71,8 +71,11 @@ export interface QuickMessageState {
 	applied: { from: string; seq: number };
 }
 
-/** A file the box read in, with its bytes. */
-interface QuickFileAdded {
+/** A file the box read in, with its bytes, by the box's own id for it: the
+ * main window keeps that id, so the box shows the file at once and knows it
+ * again when the main window's draft has it. */
+export interface QuickFileAdded {
+	id: string;
 	fileName: string;
 	mediaType: string;
 	bytes: number;
@@ -88,7 +91,7 @@ export type QuickMessageIntent = { from: string } & (
 	| { kind: "choose"; seq: number; id: string }
 	| { kind: "write"; seq: number; to: string; body: string }
 	| { kind: "send"; seq: number; to: string; body: string }
-	| { kind: "attach"; to: string; files: QuickFileAdded[] }
+	| { kind: "attach"; seq: number; to: string; files: QuickFileAdded[] }
 	| { kind: "detach"; to: string; id: string }
 	| { kind: "unquote"; to: string }
 	| { kind: "dismiss"; to: string }
@@ -203,10 +206,9 @@ export function readQuickMessageState(value: unknown): QuickMessageState | undef
 
 function readAdded(value: unknown): QuickFileAdded | undefined {
 	const file = fields(value);
-	if (!file || !text(file.fileName) || !text(file.mediaType) || !count(file.bytes) || !text(file.dataB64)) {
-		return undefined;
-	}
-	return { fileName: file.fileName, mediaType: file.mediaType, bytes: file.bytes, dataB64: file.dataB64 };
+	if (!file || !text(file.id) || !text(file.fileName) || !text(file.mediaType) || !count(file.bytes)) return undefined;
+	if (!text(file.dataB64)) return undefined;
+	return { id: file.id, fileName: file.fileName, mediaType: file.mediaType, bytes: file.bytes, dataB64: file.dataB64 };
 }
 
 /** What the box asked, as the main window takes it, or nothing. */
@@ -228,7 +230,9 @@ export function readQuickMessageIntent(value: unknown): QuickMessageIntent | und
 				: undefined;
 		case "attach": {
 			const files = every(intent.files, readAdded);
-			return text(intent.to) && files ? { from, kind: "attach", to: intent.to, files } : undefined;
+			return count(intent.seq) && text(intent.to) && files
+				? { from, kind: "attach", seq: intent.seq, to: intent.to, files }
+				: undefined;
 		}
 		case "detach":
 			return text(intent.to) && text(intent.id) ? { from, kind: "detach", to: intent.to, id: intent.id } : undefined;

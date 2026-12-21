@@ -6,6 +6,7 @@ import { SearchField } from "@/components/ui/search-field";
 import { t } from "@/lib/i18n";
 import type { QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
+import { composingKey } from "@/lib/ui/imeComposition";
 import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
@@ -56,7 +57,8 @@ export function QuickMessagePicker({
 		else onPick(item.recipient);
 	};
 	const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-		if (event.nativeEvent.isComposing) return;
+		// Enter or Escape that ends an input method's composition is its own.
+		if (composingKey(event.nativeEvent)) return;
 		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
 			event.preventDefault();
 			const step = event.key === "ArrowDown" ? 1 : -1;

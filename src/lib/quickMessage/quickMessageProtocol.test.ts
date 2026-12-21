@@ -62,8 +62,9 @@ describe("readQuickMessageIntent", () => {
 		{
 			from: "box-1",
 			kind: "attach",
+			seq: 4,
 			to: "local\nlead",
-			files: [{ fileName: "a.txt", mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" }],
+			files: [{ id: "box-1:4:0", fileName: "a.txt", mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" }],
 		},
 		{ from: "box-1", kind: "detach", to: "local\nlead", id: "file-1" },
 		{ from: "box-1", kind: "unquote", to: "local\nlead" },
@@ -81,6 +82,20 @@ describe("readQuickMessageIntent", () => {
 			{ from: "box-1", kind: "send", seq: 1, to: "local\nlead" },
 			{ from: "box-1", kind: "write", seq: 1.5, to: "local\nlead", body: "" },
 			{ from: "box-1", kind: "attach", to: "local\nlead", files: [{ fileName: "a.txt" }] },
+			// A file the box names no id for, or an attach it did not number.
+			{
+				from: "box-1",
+				kind: "attach",
+				seq: 4,
+				to: "local\nlead",
+				files: [{ fileName: "a.txt", mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" }],
+			},
+			{
+				from: "box-1",
+				kind: "attach",
+				to: "local\nlead",
+				files: [{ id: "box-1:4:0", fileName: "a.txt", mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" }],
+			},
 			{ from: "box-1", kind: "post" },
 		]) {
 			expect(readQuickMessageIntent(bad)).toBeUndefined();

@@ -96,4 +96,28 @@ describe("sendComposerDraft", () => {
 		await sendComposerDraft(place, { conversation: CONVERSATION, messages: () => read, post });
 		expect(post.mock.calls[1]?.[1]).toMatchObject({ body: "Again", answers: undefined });
 	});
+
+	it("sends the draft as it is once what it waits for is in: a reply or a file taken away meanwhile stays away", async () => {
+		const kept = file("a.txt");
+		useComposerDrafts.getState().change(place, () => ({ body: "Yes", answers: { seq: 2 }, files: [kept, file("b.txt")] }));
+		const post = vi.fn(
+			async (_conversation: unknown, _draft: { answers?: number; files: readonly TeamDraftFile[] }) =>
+				({ taken: true }) as const,
+		);
+		const ready = vi.fn(async () => {
+			// What the quick message box (#3098) can still do while it waits.
+			useComposerDrafts.getState().change(place, ({ files }) => ({ answers: undefined, files: files.slice(0, 1) }));
+		});
+		await sendComposerDraft(place, { conversation: CONVERSATION, messages: () => [message(2, "Shall I?")], post, ready });
+		expect(post.mock.calls[0]?.[1]).toMatchObject({ answers: undefined, files: [kept] });
+	});
+
+	it("posts at once, the draft as it is, for a box with nothing to wait for", () => {
+		useComposerDrafts.getState().change(place, () => ({ body: "Ship it", files: [file("a.txt")] }));
+		const { post } = delayedPost();
+		void sendComposerDraft(place, { conversation: CONVERSATION, messages: () => [], post });
+		// No turn passed: Work's own boxes send just what they showed at Send.
+		expect(post).toHaveBeenCalledOnce();
+		expect(post.mock.calls[0]?.[1]).toMatchObject({ body: "Ship it", files: [{ fileName: "a.txt" }] });
+	});
 });

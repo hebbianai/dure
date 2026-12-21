@@ -6,6 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
+import { composingKey } from "@/lib/ui/imeComposition";
 import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
 
@@ -114,12 +115,7 @@ export function ChatComposerShell({
 								onKeyDown={(event) => {
 									onKeyDown?.(event);
 									if (event.defaultPrevented) return;
-									if (
-										event.key === "Enter" &&
-										!event.shiftKey &&
-										!event.nativeEvent.isComposing &&
-										event.nativeEvent.keyCode !== 229
-									) {
+									if (event.key === "Enter" && !event.shiftKey && !composingKey(event.nativeEvent)) {
 										event.preventDefault();
 										onSubmit();
 									}

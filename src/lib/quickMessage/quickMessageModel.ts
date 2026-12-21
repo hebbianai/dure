@@ -1,7 +1,14 @@
 // What the quick message box (#3098) offers and shows, read from Work's rows
 // and the main window's drafts. No store is read here: the host hands in
 // what it read.
-import type { QuickDraft, QuickQuote, QuickRecipient, QuickRecipientKind } from "@/lib/quickMessage/quickMessageProtocol";
+import { draftFilesToAdd } from "@/lib/files/externalFileDrop";
+import type {
+	QuickDraft,
+	QuickFileAdded,
+	QuickQuote,
+	QuickRecipient,
+	QuickRecipientKind,
+} from "@/lib/quickMessage/quickMessageProtocol";
 import { type ComposerDraft, type DraftPlace, draftPlace } from "@/lib/team/composerDrafts";
 import type { MessageQuote } from "@/lib/team/messageQuote";
 import { conversationKey, type TeamDraftFile, type TeamNotice } from "@/lib/team/teamModel";
@@ -121,4 +128,23 @@ export function quickDraft(
 		...(said ? { notice: said } : {}),
 		...(draft.answers && quote ? { quote } : {}),
 	};
+}
+
+/** The box's files as the draft takes them, under the draft's limits (which
+ * throw), each `named` by the box's own id unless the draft has one such. */
+export function quickFilesToAdd(
+	current: readonly TeamDraftFile[],
+	added: readonly QuickFileAdded[],
+	idOf: (file: TeamDraftFile) => string,
+): { files: TeamDraftFile[]; named: [TeamDraftFile, string][] } {
+	const files = draftFilesToAdd(
+		current,
+		added.map(({ fileName, mediaType, bytes, dataB64 }): TeamDraftFile => ({ fileName, mediaType, bytes, dataB64 })),
+	);
+	const used = new Set(current.map(idOf));
+	const named = files.flatMap((file, at): [TeamDraftFile, string][] => {
+		const id = added[at]?.id;
+		return id === undefined || used.has(id) ? [] : [[file, id]];
+	});
+	return { files, named };
 }

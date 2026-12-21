@@ -1,5 +1,5 @@
 import { Paperclip } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerSendButton, ChatComposerShell } from "@/components/agents/chat/ChatComposerShell";
@@ -7,24 +7,16 @@ import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { useAreaFileDrops } from "@/components/files/FileDropArea";
 import { QuickMessageQuote, QuickMessageTo } from "@/components/quickMessage/QuickMessageParts";
 import { QuickMessagePicker } from "@/components/quickMessage/QuickMessagePicker";
+import type { QuickMessageSession } from "@/components/quickMessage/useQuickMessageMirror";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
-import {
-	mirrorChoose,
-	mirrorSend,
-	mirrorState,
-	mirrorWaits,
-	mirrorWrite,
-	quickMirror,
-} from "@/lib/quickMessage/quickMessageMirror";
-import type { QuickMessageAsk, QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
+import { mirrorAwaitsSend, mirrorFiles, mirrorWaits } from "@/lib/quickMessage/quickMessageMirror";
+import type { QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
+import { composingKey } from "@/lib/ui/imeComposition";
 
-/** How long typing gathers before its words go to the main window. */
-const WRITE_MS = 100;
-
-/** A file chip: by the main window's id once it holds it, with its bytes
- * only on the way there. */
+/** A file chip: by its id once the box named it, with its bytes only on the
+ * way to the main window. */
 interface QuickChip {
 	id?: string;
 	fileName: string;
@@ -33,60 +25,22 @@ interface QuickChip {
 	dataB64?: string;
 }
 
-export interface QuickMessagePort {
-	tell(ask: QuickMessageAsk): void;
-	/** Hides the box: its words stay with the main window. */
-	hide(): void;
-}
-
 /** The quick message box (#3098): Work's box for one recipient, drawn in a
  * window of its own. The words are typed here at once and kept by the main
  * window, which sends them as Work's box does; this only shows its state
  * and tells it what the person did. */
 export function QuickMessageBox({
-	me,
-	state,
-	port,
+	session,
 	shown = 0,
 	opening = false,
 }: {
-	/** This run of the box. */
-	me: string;
-	/** What the main window said last; none until it answered. */
-	state: QuickMessageState | undefined;
-	port: QuickMessagePort;
+	session: QuickMessageSession;
 	/** Counts the times the box was shown: each takes the focus. */
 	shown?: number;
 	/** The main window has not answered for a while. */
 	opening?: boolean;
 }) {
-	const [mirror, setMirror] = useState(() => quickMirror(me));
-	const latest = useRef(mirror);
-	latest.current = mirror;
-	const update = (next: typeof mirror) => {
-		latest.current = next;
-		setMirror(next);
-	};
-	// Before the box is drawn with it: the list is not shown for a moment
-	// while the recipient is known.
-	useLayoutEffect(() => {
-		if (!state) return;
-		const next = mirrorState(latest.current, state);
-		if (!next) return;
-		latest.current = next;
-		setMirror(next);
-	}, [state]);
-
-	const pendingWrite = useRef<ReturnType<typeof setTimeout>>(undefined);
-	const flush = useCallback(() => {
-		if (pendingWrite.current === undefined) return;
-		clearTimeout(pendingWrite.current);
-		pendingWrite.current = undefined;
-		const { seq, to, body } = latest.current;
-		if (to !== null) port.tell({ kind: "write", seq, to, body });
-	}, [port]);
-	useEffect(() => flush, [flush]);
-
+	const { mirror, state } = session;
 	const [picking, setPicking] = useState(false);
 	const [attachError, setAttachError] = useState<string>();
 	const field = useRef<HTMLTextAreaElement>(null);
@@ -94,24 +48,27 @@ export function QuickMessageBox({
 	const recipient = state?.recipients.find((each) => each.id === mirror.to);
 	const draft = mirror.to !== null && state?.chosen === mirror.to ? state.draft : null;
 	const sending = draft?.sending === true;
+	// While the words are on their way, what goes with them stays as shown,
+	// and so does whom they go to.
+	const locked = sending || mirrorAwaitsSend(mirror);
 	const readOnly = !state || !recipient || mirrorWaits(mirror) || sending;
-	const chips: QuickChip[] = draft?.files ?? [];
-	const pickerShown = state !== undefined && (picking || mirror.to === null);
+	const chips: QuickChip[] = mirrorFiles(mirror, draft?.files ?? []);
+	const pickerShown = state !== undefined && !locked && (picking || mirror.to === null);
 
 	const attachments = usePromptAttachments<QuickChip>({
 		attachments: chips,
 		setAttachments: (next) => {
-			const to = latest.current.to;
 			const now = typeof next === "function" ? next(chips) : next;
-			if (to === null) return;
-			const added = now.filter((chip) => !chips.includes(chip));
-			const files = added.flatMap(({ dataB64, ...chip }) => (dataB64 === undefined ? [] : [{ ...chip, dataB64 }]));
-			if (files.length > 0) port.tell({ kind: "attach", to, files });
+			session.attach(
+				now.flatMap(({ dataB64, fileName, mediaType, bytes }, at) =>
+					dataB64 === undefined || chips.includes(now[at] as QuickChip) ? [] : [{ fileName, mediaType, bytes, dataB64 }],
+				),
+			);
 			for (const chip of chips) {
-				if (chip.id !== undefined && !now.includes(chip)) port.tell({ kind: "detach", to, id: chip.id });
+				if (chip.id !== undefined && !now.includes(chip)) session.detach(chip.id);
 			}
 		},
-		scope: recipient?.files ? recipient.id : null,
+		scope: recipient?.files && !locked ? recipient.id : null,
 		unavailable: recipient && !recipient.files ? t("team.notice.noFiles") : undefined,
 		onError: setAttachError,
 		onAttach: () => setAttachError(undefined),
@@ -119,7 +76,7 @@ export function QuickMessageBox({
 		keep: (payload, file) => ({ ...payload, mediaType: file.type, bytes: file.size }),
 	});
 	useAreaFileDrops(
-		recipient?.files
+		recipient?.files && !locked
 			? (dropped) => {
 					field.current?.focus();
 					attachments.take(dropped);
@@ -128,30 +85,20 @@ export function QuickMessageBox({
 	);
 
 	const send = () => {
-		const now = latest.current;
+		const now = session.latest();
 		if (readOnly || now.to === null) return;
 		// A file still being read goes with it: this comes back once it is in.
 		if (attachments.deferSubmit()) return;
-		if (!now.body.trim() && chips.length === 0) return;
-		clearTimeout(pendingWrite.current);
-		pendingWrite.current = undefined;
-		const next = mirrorSend(now);
-		update(next);
-		port.tell({ kind: "send", seq: next.seq, to: now.to, body: now.body });
-	};
-	const hide = () => {
-		flush();
-		port.hide();
+		// Files the box shows count, the main window's and its own on their way.
+		if (!now.body.trim() && (draft?.files.length ?? 0) + now.files.length === 0) return;
+		setPicking(false);
+		session.send();
 	};
 	const pick = (chosen: QuickRecipient) => {
-		flush();
-		if (chosen.kind === "opensInDure") return port.tell({ kind: "openInDure", id: chosen.id });
+		if (chosen.kind === "opensInDure") return session.tell({ kind: "openInDure", id: chosen.id });
 		setPicking(false);
 		setAttachError(undefined);
-		if (chosen.id === latest.current.to) return field.current?.focus();
-		const next = mirrorChoose(latest.current, chosen.id);
-		update(next);
-		port.tell({ kind: "choose", seq: next.seq, id: chosen.id });
+		if (chosen.id !== session.latest().to) session.choose(chosen.id);
 		field.current?.focus();
 	};
 
@@ -160,31 +107,25 @@ export function QuickMessageBox({
 	useEffect(() => {
 		if (shown > 0 && mirror.to !== null) field.current?.focus();
 	}, [shown, mirror.to]);
-	// Hidden, the words typed go at once. Esc anywhere the field or the list
-	// did not take it closes the list, then the box.
-	const closeList = !picking || mirror.to === null ? undefined : () => setPicking(false);
-	const keys = useRef({ hide, closeList });
-	keys.current = { hide, closeList };
+	// Esc anywhere the field or the list did not take it closes the list,
+	// then the box; one that ends an input method's composition is its own.
+	const keys = useRef({ hide: session.hide, closeList: undefined as (() => void) | undefined });
+	keys.current = { hide: session.hide, closeList: picking && mirror.to !== null ? () => setPicking(false) : undefined };
 	useEffect(() => {
-		const hidden = () => {
-			if (document.visibilityState === "hidden") flush();
-		};
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+			if (event.key !== "Escape" || event.defaultPrevented || composingKey(event)) return;
 			event.preventDefault();
 			const { hide, closeList } = keys.current;
 			if (closeList) closeList();
 			else hide();
 		};
-		document.addEventListener("visibilitychange", hidden);
 		window.addEventListener("keydown", onKeyDown);
-		return () => {
-			document.removeEventListener("visibilitychange", hidden);
-			window.removeEventListener("keydown", onKeyDown);
-		};
-	}, [flush]);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, []);
 
+	const to = mirror.to;
 	const quote = draft?.quote;
+	const named = recipient ? t("team.composer.placeholder", { name: recipient.name }) : t("team.composer.placeholderUnnamed");
 	return (
 		<div data-slot="quick-message" className="flex flex-col gap-1.5">
 			<ChatComposerShell
@@ -207,15 +148,12 @@ export function QuickMessageBox({
 								{attachError}
 							</ChatAlert>
 						)}
-						{draft?.notice && mirror.to !== null && (
+						{draft?.notice && to !== null && (
 							<ChatAlert
 								tone="warn"
 								role="alert"
 								className="mb-2"
-								dismiss={{
-									label: t("common.close"),
-									onClick: () => mirror.to !== null && port.tell({ kind: "dismiss", to: mirror.to }),
-								}}
+								dismiss={{ label: t("common.close"), onClick: () => session.tell({ kind: "dismiss", to }) }}
 							>
 								<TeamNoticeText notice={draft.notice} />
 							</ChatAlert>
@@ -226,52 +164,49 @@ export function QuickMessageBox({
 					<QuickMessageTo
 						recipient={recipient}
 						open={pickerShown}
-						disabled={!state}
-						onToggle={() => setPicking(!(pickerShown && mirror.to !== null))}
+						disabled={!state || locked}
+						onToggle={() => setPicking(!(pickerShown && to !== null))}
 					/>
 				}
 				header={
 					<>
-						{quote && mirror.to !== null && (
+						{quote && to !== null && (
 							<QuickMessageQuote
 								quote={quote}
-								onGo={() => mirror.to !== null && port.tell({ kind: "openInDure", id: mirror.to })}
-								onDrop={() => mirror.to !== null && port.tell({ kind: "unquote", to: mirror.to })}
+								onGo={() => session.tell({ kind: "openInDure", id: to })}
+								onDrop={locked ? undefined : () => session.tell({ kind: "unquote", to })}
 							/>
 						)}
-						<ChatComposerAttachments attachments={chips} onRemove={attachments.remove} />
+						<ChatComposerAttachments attachments={chips} onRemove={locked ? undefined : attachments.remove} />
 					</>
 				}
 				input={{
 					ref: field,
 					value: mirror.body,
-					placeholder: recipient
-						? t("team.composer.placeholder", { name: recipient.name })
-						: t("team.composer.placeholderUnnamed"),
-					"aria-label": recipient
-						? t("team.composer.placeholder", { name: recipient.name })
-						: t("team.composer.placeholderUnnamed"),
+					placeholder: named,
+					"aria-label": named,
 					// Read-only, not disabled, while it waits: the focus stays.
 					readOnly,
 					"aria-busy": sending || undefined,
 					onValueChange: (body) => {
-						if (readOnly) return;
-						update(mirrorWrite(latest.current, body));
-						clearTimeout(pendingWrite.current);
-						pendingWrite.current = setTimeout(flush, WRITE_MS);
+						if (!readOnly) session.write(body);
 					},
 					onKeyDown: (event) => {
 						// Tab goes to the list of whom to write to.
-						if (event.key === "Tab" && !event.shiftKey && state && !event.nativeEvent.isComposing) {
-							event.preventDefault();
-							setPicking(true);
-						}
+						if (event.key !== "Tab" || event.shiftKey || !state || locked) return;
+						if (composingKey(event.nativeEvent)) return;
+						event.preventDefault();
+						setPicking(true);
 					},
 					...attachments.inputProps,
 				}}
 				controls={
 					recipient?.files && (
-						<IconButton title={t("team.composer.attach")} onClick={() => fileInput.current?.click()}>
+						<IconButton
+							title={t("team.composer.attach")}
+							disabled={locked}
+							onClick={() => fileInput.current?.click()}
+						>
 							<Paperclip aria-hidden="true" />
 						</IconButton>
 					)
@@ -296,15 +231,12 @@ export function QuickMessageBox({
 			{pickerShown && state && (
 				<QuickMessagePicker
 					recipients={state.recipients}
-					chosen={mirror.to}
+					chosen={to}
 					focusKey={shown}
 					onPick={pick}
-					onNewAgent={() => {
-						flush();
-						port.tell({ kind: "newAgent" });
-					}}
+					onNewAgent={() => session.tell({ kind: "newAgent" })}
 					onClose={() => {
-						if (mirror.to === null) return hide();
+						if (to === null) return session.hide();
 						setPicking(false);
 						field.current?.focus();
 					}}

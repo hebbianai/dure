@@ -24,7 +24,9 @@ export interface ComposerSent {
  * post keeps its draft; one that went out, limited or not, clears it. So does
  * one that is kept: Send again would send the same words as another message.
  * A file added while it went stays. `ready` is waited for under the lock,
- * before the post: what the post needs to have read first. */
+ * before the post: what the post needs to have read first. What goes is the
+ * draft as it is once `ready` is done: a reply or a file taken away while it
+ * waited stays away. */
 export async function sendComposerDraft(
 	place: DraftPlace,
 	{
@@ -49,7 +51,7 @@ export async function sendComposerDraft(
 	if (!draft.body.trim() && draft.files.length === 0) return undefined;
 	change(place, () => ({ sending: true }));
 	if (ready) await ready();
-	const { body, chosen, files, answers } = draft;
+	const { body, chosen, files, answers } = draftAt(useComposerDrafts.getState(), place);
 	// The message replied to, while it is still there to be quoted: the box
 	// shows no other.
 	const quoted = answers && messageQuote(messages(), answers.seq);

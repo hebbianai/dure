@@ -1,8 +1,10 @@
 // The quick message box (#3098) over a made-up main window: the production
 // box with the state a main window would send it. Nothing is sent anywhere.
+import { useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { FileDropArea } from "@/components/files/FileDropArea";
 import { QuickMessageBox } from "@/components/quickMessage/QuickMessageBox";
+import { useQuickMessageMirror } from "@/components/quickMessage/useQuickMessageMirror";
 import type { QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import "@/index.css";
 
@@ -39,18 +41,25 @@ const state: QuickMessageState = {
 	applied: { from: "", seq: 0 },
 };
 
+/** The box as its window draws it, told `state` once. */
+function Box() {
+	const session = useQuickMessageMirror({
+		me: "qa-box",
+		tell: (ask) => console.info("[quick-message fixture]", ask.kind),
+		hide: () => {},
+	});
+	const { receive } = session;
+	useLayoutEffect(() => receive(state), [receive]);
+	return <QuickMessageBox session={session} shown={1} />;
+}
+
 createRoot(document.getElementById("root") as HTMLElement).render(
 	<div className="min-h-screen bg-muted text-foreground">
-		<FileDropArea>
-			<div className="p-3">
-				<QuickMessageBox
-					me="qa-box"
-					state={state}
-					port={{ tell: (ask) => console.info("[quick-message fixture]", ask.kind), hide: () => {} }}
-					shown={1}
-				/>
-			</div>
-		</FileDropArea>
+		<div className="p-3">
+			<FileDropArea>
+				<Box />
+			</FileDropArea>
+		</div>
 	</div>,
 );
 

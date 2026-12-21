@@ -43,6 +43,8 @@ const message = (seq: number, author: string, body: string): TeamMessage => ({
 	shownAs: "agent",
 });
 
+const file = (id: string, fileName: string) => ({ id, fileName, mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" });
+
 /** A host over fakes: the box's side is `tell`, what it was told `states`. */
 function rig() {
 	let targets: QuickTarget[] = [lead, ray, pi];
@@ -165,14 +167,17 @@ describe("installQuickMessageHost", () => {
 		expect(host.last().draft?.body).toBe("Typed in Work");
 	});
 
-	it("adds files with their bytes and takes one away by its id, the others kept", async () => {
+	it("adds files with their bytes by the box's ids, and takes one away by its id, the others kept", async () => {
 		const host = rig();
 		await host.tell({ kind: "opened" });
 		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
-		const file = (fileName: string) => ({ fileName, mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" });
-		await host.tell({ kind: "attach", to: lead.recipient.id, files: [file("a.txt"), file("b.txt")] });
+		await host.tell({ kind: "attach", seq: 2, to: lead.recipient.id, files: [file("box-1:2:0", "a.txt"), file("box-1:2:1", "b.txt")] });
 		const [a, b] = host.last().draft?.files ?? [];
-		expect([a?.fileName, b?.fileName]).toEqual(["a.txt", "b.txt"]);
+		expect([a, b].map((each) => [each?.id, each?.fileName])).toEqual([
+			["box-1:2:0", "a.txt"],
+			["box-1:2:1", "b.txt"],
+		]);
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 2 });
 		expect(JSON.stringify(host.last())).not.toContain("dGVzdA==");
 		await host.tell({ kind: "detach", to: lead.recipient.id, id: a?.id });
 		expect(host.last().draft?.files).toEqual([b]);
@@ -194,6 +199,74 @@ describe("installQuickMessageHost", () => {
 		await host.tell({ kind: "opened" });
 		expect(host.last()).toMatchObject({ chosen: lead.recipient.id, draft: { body: "" } });
 		expect(host.post).toHaveBeenCalledOnce();
+	});
+
+	it("leaves the box open on the one picked while an earlier Send went, when that Send is taken", async () => {
+		const host = rig();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		await host.tell({ kind: "send", seq: 2, to: lead.recipient.id, body: "Ship it" });
+		await vi.waitFor(() => expect(host.post).toHaveBeenCalledOnce());
+		await host.tell({ kind: "choose", seq: 3, id: ray.recipient.id });
+		await host.tell({ kind: "write", seq: 4, to: ray.recipient.id, body: "Hel" });
+		host.answer({ taken: true });
+		await vi.waitFor(() => expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).sending).toBe(false));
+		await host.flush();
+		expect(host.deps.hide).not.toHaveBeenCalled();
+		expect(host.last()).toMatchObject({ chosen: ray.recipient.id, draft: { body: "Hel" } });
+		await host.tell({ kind: "write", seq: 5, to: ray.recipient.id, body: "Hello" });
+		expect(draftAt(useComposerDrafts.getState(), RAY_PLACE).body).toBe("Hello");
+	});
+
+	it("takes a box that speaks for shown, though it never heard it open", async () => {
+		const host = rig();
+		// This window started after the box opened, or took it over.
+		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		expect(host.last()).toMatchObject({ chosen: lead.recipient.id, applied: { from: "box-1", seq: 1 } });
+		await host.tell({ kind: "write", seq: 2, to: lead.recipient.id, body: "Ship" });
+		expect(host.last()).toMatchObject({ draft: { body: "Ship" }, applied: { from: "box-1", seq: 2 } });
+		await host.tell({ kind: "closed" });
+		await host.tell({ kind: "write", seq: 3, to: lead.recipient.id, body: "Ship it" });
+		expect(host.last()).toMatchObject({ draft: { body: "Ship it" }, applied: { from: "box-1", seq: 3 } });
+	});
+
+	it("tells the box one state at a time, in order, and the latest after", async () => {
+		const host = rig();
+		const sent: (() => void)[] = [];
+		host.deps.publish.mockImplementation(
+			(state: QuickMessageState) =>
+				new Promise<void>((resolve) => {
+					host.states.push(state);
+					sent.push(resolve);
+				}),
+		);
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		useComposerDrafts.getState().change(LEAD_PLACE, () => ({ body: "Typed in Work" }));
+		await host.flush();
+		expect(host.states).toHaveLength(1);
+		sent.shift()?.();
+		await host.flush();
+		expect(host.states).toHaveLength(2);
+		expect(host.last()).toMatchObject({ rev: 2, chosen: lead.recipient.id, draft: { body: "Typed in Work" } });
+	});
+
+	it("changes neither files nor the reply of a draft on its way, so only what the box showed goes", async () => {
+		useComposerDrafts.getState().change(LEAD_PLACE, () => ({ answers: { seq: 4 } }));
+		const host = rig();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: lead.recipient.id });
+		await host.tell({ kind: "attach", seq: 2, to: lead.recipient.id, files: [file("box-1:2:0", "a.txt")] });
+		await host.tell({ kind: "send", seq: 3, to: lead.recipient.id, body: "Yes" });
+		await vi.waitFor(() => expect(host.post).toHaveBeenCalledOnce());
+		await host.tell({ kind: "detach", to: lead.recipient.id, id: "box-1:2:0" });
+		await host.tell({ kind: "unquote", to: lead.recipient.id });
+		await host.tell({ kind: "attach", seq: 4, to: lead.recipient.id, files: [file("box-1:4:0", "b.txt")] });
+		const draft = draftAt(useComposerDrafts.getState(), LEAD_PLACE);
+		expect(draft.files.map((each) => each.fileName)).toEqual(["a.txt"]);
+		expect(draft.answers).toEqual({ seq: 4 });
+		// The attach is answered: the box stops showing what the draft did not take.
+		expect(host.last().applied).toEqual({ from: "box-1", seq: 4 });
 	});
 
 	it("keeps the words of a refused post, with why, and the box open", async () => {

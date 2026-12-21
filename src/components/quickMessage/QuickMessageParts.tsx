@@ -60,7 +60,8 @@ export function QuickMessageQuote({
 	quote: QuickQuote;
 	/** Opens the conversation in Work. */
 	onGo(): void;
-	onDrop(): void;
+	/** Lets it go; none while the words are on their way. */
+	onDrop?: () => void;
 }) {
 	return (
 		<div data-slot="team-reply-to" className="mb-1 flex min-w-0 items-center gap-1.5 pl-1">
@@ -71,9 +72,11 @@ export function QuickMessageQuote({
 				onGo={onGo}
 				className="flex-1 border-l-0 pl-0"
 			/>
-			<IconButton title={t("team.composer.replyDrop")} className="size-5 shrink-0" onClick={onDrop}>
-				<X aria-hidden="true" />
-			</IconButton>
+			{onDrop && (
+				<IconButton title={t("team.composer.replyDrop")} className="size-5 shrink-0" onClick={onDrop}>
+					<X aria-hidden="true" />
+				</IconButton>
+			)}
 		</div>
 	);
 }
