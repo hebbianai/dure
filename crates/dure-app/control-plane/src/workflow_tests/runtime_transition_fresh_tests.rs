@@ -493,6 +493,7 @@ async fn exercise_no_recipe_native_source(
                 effort: None,
                 permission_mode: None,
             }),
+            target_provider_id: None,
         },
     )
     .await

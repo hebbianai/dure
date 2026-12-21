@@ -771,6 +771,7 @@ async fn native_failure_after_structured_retirement_moves_the_returned_tombstone
             share_conversations: false,
             target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
             target_launch_selection: None,
+            target_provider_id: None,
         }
     };
     let restore_native = replace(&operation_id, AgentInteractionProfileV1::NativeCli);
