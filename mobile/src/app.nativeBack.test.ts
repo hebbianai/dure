@@ -110,7 +110,10 @@ beforeEach(() => {
 	vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
 });
 afterEach(async () => {
+	// Let go of the terminal fields' caret polls, as app.test.ts does.
+	(document.activeElement as HTMLElement | null)?.blur();
 	dispose?.();
+	document.dispatchEvent(new Event("selectionchange"));
 	await vi.waitFor(() => expect(native.handler).toBeUndefined());
 	vi.restoreAllMocks();
 });

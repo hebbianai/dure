@@ -7,6 +7,7 @@ use std::path::Path;
 use dure_team::admission::{Counter, CounterKey, Limit, LimitPlace};
 use dure_team::audit::{AuditEntry, AuditRecord, Denial, Window};
 use dure_team::conversation::{Conversation, Delivery, Message, Range};
+use dure_team::decision::Decision;
 use dure_team::file::Upload;
 use dure_team::host::{Among, Disk, HostFacts, LogEntry, SearchCursor};
 use dure_team::id::{
@@ -556,6 +557,26 @@ impl HostFacts for Facts<'_> {
     fn upload_by_client(&self, uploader: &PrincipalId, client_id: &ClientId) -> Option<Upload> {
         let values = [uploader.as_str(), client_id.as_str()];
         self.found(sql::UPLOAD_BY_CLIENT.one(self.connection, values, row::upload))
+    }
+
+    fn decisions(&self, project: &str, limit: usize) -> Vec<Decision> {
+        let values = params![project, bound(limit)];
+        self.found(sql::DECISIONS.many(self.connection, values, row::decision))
+    }
+
+    fn decision(&self, number: u64) -> Option<Decision> {
+        let values = params![bound(number)];
+        self.found(sql::DECISION.one(self.connection, values, row::decision))
+    }
+
+    fn decision_from(&self, conversation: &ResourceId, seq: u64) -> Option<Decision> {
+        let values = params![conversation.as_str(), bound(seq)];
+        self.found(sql::DECISION_FROM.one(self.connection, values, row::decision))
+    }
+
+    fn last_decision(&self) -> u64 {
+        let last = self.found(sql::LAST_DECISION.number(self.connection, []));
+        u64::try_from(last).unwrap_or(0)
     }
 
     fn stored_kibibytes(&self, member: &PrincipalId) -> u32 {

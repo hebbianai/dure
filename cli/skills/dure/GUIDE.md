@@ -1722,6 +1722,15 @@ dure notify --option "Add the column now" --option "Wait for the backfill" "Whic
 dure notify --field "Day=Monday" --field "Time" "When should the release go out?"
 ```
 
+The person can keep an answer as decided for the project, for every agent of
+it. A question asked in a project with decisions you have not read is not
+sent: `dure notify` exits 3 and prints them, with the command that sends your
+question anyway. If one of them answers it, go on as decided and say so where
+you would have asked ("As you decided on Dec 20: start fresh."); otherwise run
+that command. A decision is never a permission: mark a question that asks leave
+to spend money, delete, publish, give access or sign in with `--permission`,
+which always goes out and is answered each time.
+
 Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are
 waiting on. Do not notify:

@@ -245,15 +245,15 @@ describe("the focus across a render", () => {
 		rows()[1].focus();
 		render(() => draw(root, ["two", "one"]));
 		expect(document.activeElement).toBe(rows()[0]);
-		// The same agent in the list and, after it, in the open session's switcher.
-		const switcher = () => {
+		// The same agent in the list and, after it, in a second list.
+		const second = () => {
 			const open = document.createElement("section");
 			open.innerHTML = '<button data-session-id="two">two</button>';
 			return open;
 		};
-		draw(switcher(), ["one", "two"]);
+		draw(second(), ["one", "two"]);
 		rows()[2].focus();
-		render(() => draw(switcher(), ["one", "two"]));
+		render(() => draw(second(), ["one", "two"]));
 		expect(document.activeElement).toBe(rows()[2]);
 	});
 
