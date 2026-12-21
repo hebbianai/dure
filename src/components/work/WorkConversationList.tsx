@@ -3,9 +3,11 @@ import { useMemo, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
+import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkNewRow } from "@/components/work/WorkNewRow";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
+import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
 import { useWorkFound } from "@/components/work/useWorkFound";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -21,8 +23,9 @@ import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { rowChoices } from "@/lib/work/workSections";
 
 /** The new Work screen's list (#2651): one row for each agent the person
- * works with, including pinned conversations. While they search, every agent
- * and conversation that matches, with nothing folded away. */
+ * works with, what waits for them first, the rest in groups: the person's
+ * sections, then each project. While they search, every agent and
+ * conversation that matches, with nothing folded away. */
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
 	const newOpen = useWorkNewStore((state) => state.open);
@@ -34,20 +37,17 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const found = useWorkFound(list);
 	const [showHidden, setShowHidden] = useState(false);
 	const shortId = useMemo(() => workShortIds(list.every), [list.every]);
-	const rows = found ?? (all ? list.rows : list.rows.slice(0, list.shown));
+	const rows = found ?? list.rows;
 	const hasHidden = !found && list.hidden.length > 0;
-	const renderRow = (row: WorkRow) => {
-		const heading = !found ? list.headings.get(row.key) : undefined;
+	// One project and no section of the person's is a plain list.
+	const headed = list.groups.length > 1 || list.groups.some((group) => group.section);
+	const renderRow = (row: WorkRow, under = false) => {
 		return (
 			<li key={row.key}>
-				{heading !== undefined && (
-					<h3 className="truncate px-2 pt-3 pb-1 text-meta font-medium text-muted-foreground" title={heading ?? undefined}>
-						{heading ?? t("work.row.ungrouped")}
-					</h3>
-				)}
 				<WorkRowMenu row={row} names={list.names} choices={list.choices} shortId={shortId}>
 					<WorkConversationRow
 						row={row}
+						under={under}
 						markedUnread={rowChoices(row, list.choices).markedUnread}
 						selected={!newOpen && row.key === list.selected?.key}
 						onSelect={() => {
@@ -70,17 +70,25 @@ export function WorkConversationList({ className }: { className?: string }) {
 				</p>
 			) : (
 				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pb-3">
-					<ul className="flex flex-col gap-px px-1.5">
-						{rows.map(renderRow)}
-					</ul>
-					{!found && !all && list.shown < list.rows.length && (
-						<button
-							type="button"
-							className="mx-1.5 mt-1 rounded-md px-2 py-1 text-left text-meta text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground"
-							onClick={showAll}
-						>
-							{t("work.conversations.showAll", { count: list.rows.length })}
-						</button>
+					{found ? (
+						<ul className="flex flex-col gap-px px-1.5">{found.map((row) => renderRow(row))}</ul>
+					) : (
+						<>
+							{list.urgent.length > 0 && (
+								<ul className="flex flex-col gap-px px-1.5">{list.urgent.map((row) => renderRow(row))}</ul>
+							)}
+							{list.groups.map((group) => (
+								<WorkListGroup
+									key={group.key}
+									group={group}
+									headed={headed}
+									folded={headed && list.choices.folded[group.key] !== undefined}
+									all={all}
+									showAll={showAll}
+									renderRow={renderRow}
+								/>
+							))}
+						</>
 					)}
 					{hasHidden && (
 						<>
@@ -93,7 +101,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 								<ChevronRight aria-hidden className={cn("size-3", showHidden && "rotate-90")} />
 								{t("work.row.hidden", { count: list.hidden.length })}
 							</button>
-							{showHidden && <ul className="flex flex-col gap-px px-1.5">{list.hidden.map(renderRow)}</ul>}
+							{showHidden && <ul className="flex flex-col gap-px px-1.5">{list.hidden.map((row) => renderRow(row))}</ul>}
 						</>
 					)}
 				</SidebarScrollArea>
@@ -117,16 +125,20 @@ function rowTime(atMs: number, nowMs: number): string {
 
 function WorkConversationRow({
 	row,
+	under,
 	markedUnread,
 	selected,
 	onSelect,
 }: {
 	row: WorkRow;
+	/** It stands under its lead, the row before it. */
+	under: boolean;
 	markedUnread: boolean;
 	selected: boolean;
 	onSelect(): void;
 }) {
 	const name = useRowName(row);
+	const opens = useOpenBesideRow(row, onSelect);
 	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
 	const words = rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
@@ -136,11 +148,13 @@ function WorkConversationRow({
 		<button
 			type="button"
 			aria-current={selected || undefined}
+			data-under={under || undefined}
 			className={cn(
-				"flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left",
+				"flex w-full min-w-0 items-start gap-2 rounded-md py-1.5 pr-2 text-left",
+				under ? "pl-6" : "pl-2",
 				selected ? "bg-glass-tint-selected" : "hover:bg-glass-tint-hover",
 			)}
-			onClick={onSelect}
+			{...opens}
 		>
 			{/* An agent this app doesn't list has no provider to show, and
 			    the same dot while it waits. */}
