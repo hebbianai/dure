@@ -97,6 +97,7 @@ export const team: Record<string, string> = {
 	"team.composer.attach": "附加文件",
 	"team.composer.mention": "提及某人",
 	"team.composer.mentionsLabel": "人员和代理",
+	"team.composer.filesLabel": "项目文件",
 	"team.composer.warning.ownerOnly": "{agent} 只接收其所有者的提及，因此不会收到这条消息。",
 	"team.composer.warning.noMentions": "{agent} 不接收提及，因此不会收到这条消息。",
 	"team.composer.warning.offline": "{agent} 没有在运行。如果它在 24 小时内启动，就会收到这条消息。",

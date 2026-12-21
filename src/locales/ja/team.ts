@@ -97,6 +97,7 @@ export const team: Record<string, string> = {
 	"team.composer.attach": "ファイルを添付",
 	"team.composer.mention": "メンション",
 	"team.composer.mentionsLabel": "人とエージェント",
+	"team.composer.filesLabel": "プロジェクトファイル",
 	"team.composer.warning.ownerOnly": "{agent} はオーナーからのメンションしか受けないため、このメッセージは届きません。",
 	"team.composer.warning.noMentions": "{agent} はメンションを受けないため、このメッセージは届きません。",
 	"team.composer.warning.offline": "{agent} は実行されていません。24 時間以内に起動すればこのメッセージを受け取ります。",
