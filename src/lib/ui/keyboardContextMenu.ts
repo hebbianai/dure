@@ -7,7 +7,7 @@ interface MenuKey {
 	readonly shiftKey: boolean;
 }
 
-export function isContextMenuKey(event: MenuKey): boolean {
+function isContextMenuKey(event: MenuKey): boolean {
 	return event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
 }
 
