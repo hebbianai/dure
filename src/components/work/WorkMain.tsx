@@ -1,21 +1,9 @@
 import { WorkNewComposer } from "./WorkNewComposer";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import {
-	type RefObject,
-	useEffect,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-} from "react";
+import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
-import {
-	WorkDetailColumn,
-	WorkDetailEmpty,
-} from "@/components/work/WorkDetail";
-import {
-	WorkConversationSource,
-	WorkDirectConversation,
-} from "@/components/work/WorkDirectConversation";
+import { WorkConversationColumns } from "@/components/work/WorkConversationColumns";
+import { WorkDetailColumn, WorkDetailEmpty } from "@/components/work/WorkDetail";
 import { WorkList } from "@/components/work/WorkList";
 import { useSelectedColumnInView } from "@/components/work/useSelectedColumnInView";
 import { useWorkConversations } from "@/components/work/useWorkConversations";
@@ -26,7 +14,6 @@ import {
 	type WorkDetailColumn as WorkDetailColumnPlace,
 	workDetailColumns,
 } from "@/lib/work/workViewState";
-import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkPreview } from "@/lib/work/workPreview";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 
@@ -42,21 +29,10 @@ export function WorkMain() {
 }
 
 /** The new Work screen's main area (#2651), while it is turned on (#2863):
- * the conversation of the row the list shows. */
+ * the conversation of the row the list shows, and those opened beside it. */
 function WorkConversationsMain() {
 	const { selected, waiting } = useWorkConversations();
 	const newOpen = useWorkNewStore((state) => state.open);
-	const chosen = useWorkConversationStore((state) => state.selected);
-	const opening = useWorkConversationStore((state) => state.opening);
-	const select = useWorkConversationStore((state) => state.select);
-	// What shows stays until the person picks another: read, it drops in the
-	// list and takes nothing else with it. A conversation an alert asked for
-	// becomes the one chosen once it shows, or once the list was read
-	// without it.
-	useEffect(() => {
-		if (selected && (selected.key !== chosen || opening)) select(selected.key);
-	}, [selected, chosen, opening, select]);
-	const profile = selected?.direct?.source.profile;
 	return (
 		<div
 			data-slot="work-main"
@@ -72,13 +48,7 @@ function WorkConversationsMain() {
 					/>
 				</section>
 			) : (
-				<WorkConversationSource key={profile ?? ""} profile={profile}>
-					<WorkDirectConversation
-						key={selected?.key}
-						row={selected}
-						reading={waiting}
-					/>
-				</WorkConversationSource>
+				<WorkConversationColumns />
 			)}
 			<WindowContentPainted />
 		</div>

@@ -101,9 +101,10 @@ Review changes in Codex.
 
 `--cloud --provider claude` uses Claude Code and the GitHub CLI on the backend.
 Start from a trusted, clean checkout of GitHub's main branch. Claude may upload
-history across all branches. Use a clone with only published commits. Ask for
-a push or PR to get a result in Work. `dure send`
-queues follow-ups. `dure read NAME --json` shows the session link and any
+history across all branches. Use a clone with only published commits. The backend
+passes the initial task on the Claude Code command line even with `--prompt-file`.
+Keep secrets out of the task. Ask for a push or PR to get a result in Work.
+`dure send` queues follow-ups. `dure read NAME --json` shows the session link and any
 observed branch or PR. Open Claude to read replies or stop the remote session.
 
 **Local Runs without `--worktree NAME` land in the project root**, a checkout

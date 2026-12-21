@@ -4,6 +4,7 @@ import { RUN_PROMPT_HELP } from "./run-prompt.mjs";
 import { RUN_LAUNCH_SELECTION_HELP } from "./run-launch-selection.mjs";
 
 export const RUN_MESSAGE_OPTIONS = {
+  "--prompt-file": 1,
   "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--name": 1, "--worktree": 1,
   "--base-commit": 1, "--branch": 1, "--setup-command": 1, "--account": 1, "--no-recovery": 0,
   "--cloud": 0, "--env": 1,
@@ -27,11 +28,11 @@ Usage:
            [--space ID|NAME] [--idempotency-key KEY] [--backend ID] [--json] [--verbose]
            [--lead [--merge-policy auto|review]]
            [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent]
-           [--notify all|attention|none] <prompt>
-  dure spawn [run options] [prompt]
+           [--notify all|attention|none] (<prompt> | --prompt-file PATH)
+  dure spawn [run options] [prompt | --prompt-file PATH]
   dure spawn --reuse --project PROJECT --name AGENT
              [--agent PROVIDER | --provider PROVIDER]
-             [--prompt TEXT] [--window-label LABEL]
+             [--prompt TEXT | --prompt-file PATH] [--window-label LABEL]
              [--idempotency-key KEY] [--json]
 
 Options may follow the prompt before --. After --, a separate own option
@@ -52,8 +53,10 @@ Use dure projects register --help for flags.
 --cloud runs a text-only Work agent. The default is Codex Cloud with Codex CLI 0.179.0 or later.
 Use --provider claude for Claude Code in the cloud. Start from a trusted, clean checkout
 of GitHub's main branch with only published commits. Claude may upload history from all
-branches. GitHub CLI must be able to read the repo. Use dure read NAME --json for the
-session link and any verified branch or PR. Follow-ups are queued. Open Claude to
+branches. GitHub CLI must be able to read the repo. Even with --prompt-file, the backend
+passes the initial task on the Claude Code command line. Keep secrets out of the task.
+Use dure read NAME --json for the session link and any verified branch or PR.
+Follow-ups are queued from standard input. Open Claude to
 read replies or stop the remote session. Only Codex accepts --env.
 Codex starts from what's pushed to GitHub. Review changes in Codex. Use --account to select
 the login that owns the environment. Pass the complete published configuration ID, including
@@ -94,7 +97,8 @@ Run from inside an agent's terminal pane on the local backend, the new Run recor
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's
 tool shell, it records that agent's ID (summary.parentAgent). --no-parent records none.
 --parent links another agent on the same backend by name, Agent ID or Session ID through
-the app's Agent list; with --parent-workspace it takes an exact Session ID. The backend
+the app's Agent list; with --parent-workspace it takes a Session and workspace as dure ls
+shows them, whole or by their first 6 or more characters. The backend
 records the parent Agent beside the Session its own records bind it to now, even when the
 app hasn't shown a rehost yet (an older backend records what the caller names). An explicit
 parent the backend can't record is refused before anything starts. The parent waits for

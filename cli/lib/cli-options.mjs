@@ -74,7 +74,15 @@ export function parseOpts(args, { run = false } = {}) {
       opts.nameSpecified = true;
       opts.name = args[++i];
     }
-    else if (a === "--prompt") opts.prompt = args[++i];
+    else if (a === "--prompt") {
+      if (run) opts.promptSpecified = true;
+      opts.prompt = args[++i];
+    }
+    else if (run && a === "--prompt-file") {
+      const path = args[++i];
+      // A repeated source or a missing path must never start an empty spawn.
+      opts.promptFile = opts.promptFile === undefined ? path ?? "" : "";
+    }
     else if (a === "--timeout") opts.timeout = parseInt(args[++i], 10) || 0;
     else if (a === "--timeout-ms") opts.timeoutMs = args[++i];
     else if (a === "--probe-budget-ms") opts.probeBudgetMs = args[++i];
