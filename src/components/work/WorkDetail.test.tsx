@@ -83,9 +83,9 @@ vi.mock("@/components/agents/chat/useAgentChatSession", () => ({
 	useAgentChatSession: (...args: unknown[]) => mocks.chatSession(...args),
 }));
 vi.mock("@/components/terminal/TerminalView", () => ({
-	TerminalView: () => {
-		mocks.terminal();
-		return null;
+	TerminalView: (props: { sessionId: string }) => {
+		mocks.terminal(props);
+		return <div data-testid="terminal">{props.sessionId}</div>;
 	},
 }));
 vi.mock("@/components/agents/chat/ChatMarkdown", () => ({
@@ -1291,11 +1291,7 @@ describe("Work detail", () => {
 		const conversation = screen.getByRole("region", {
 			name: t("work.conversation.label"),
 		});
-		expect(
-			await within(conversation).findByText(
-				t("agents.nativeChat.transcriptUnavailable"),
-			),
-		).toBeTruthy();
+		expect((await within(conversation).findByTestId("terminal")).textContent).toBe("s-d");
 
 		written = true;
 		await act(() => vi.advanceTimersByTimeAsync(1_000));
@@ -1303,6 +1299,7 @@ describe("Work detail", () => {
 		expect(
 			await within(conversation).findByText("Fix the flaky test"),
 		).toBeTruthy();
+		expect(within(conversation).queryByTestId("terminal")).toBeNull();
 		vi.useRealTimers();
 	});
 
@@ -1370,7 +1367,7 @@ describe("Work detail", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
-	it("offers no composer for a terminal agent that is not running or whose runtime is unknown", () => {
+	it("uses the bound terminal without offering a prompt while the runtime projection is missing or not running", () => {
 		for (const runtime of [
 			{ ...idleRuntime, lifecycle: "exited" as const },
 			{ ...idleRuntime, lifecycle: "starting" as const },
@@ -1386,15 +1383,13 @@ describe("Work detail", () => {
 			const conversation = screen.getByRole("region", {
 				name: t("work.conversation.label"),
 			});
-			expect(
-				within(conversation).getByText(t("work.conversation.none")),
-			).toBeTruthy();
+			expect(within(conversation).getByTestId("terminal").textContent).toBe("s-d");
 			expect(within(conversation).queryByRole("textbox")).toBeNull();
 			expect(
-				within(conversation).getByRole("button", {
+				within(conversation).queryByRole("button", {
 					name: t("terminal.largeView.open"),
 				}),
-			).toBeTruthy();
+			).toBeNull();
 			mounted.unmount();
 		}
 		expect(mocks.send).not.toHaveBeenCalled();
@@ -1584,7 +1579,7 @@ describe("Work detail", () => {
 		);
 	});
 
-	it("keeps a live agent's composer when its transcript can't be read", async () => {
+	it("shows the live terminal when a transcript read fails", async () => {
 		mocks.read.mockReset();
 		mocks.read.mockRejectedValue(
 			new Error("read provider transcript: Permission denied (os error 13)"),
@@ -1594,14 +1589,31 @@ describe("Work detail", () => {
 		const conversation = screen.getByRole("region", {
 			name: t("work.conversation.label"),
 		});
-		expect(await within(conversation).findByRole("alert")).toBeTruthy();
-		expect(
-			within(conversation).getByText(t("agents.nativeChat.transcriptUnavailable")),
-		).toBeTruthy();
-		expect(composerOf(conversation)).toBeTruthy();
+		expect((await within(conversation).findByTestId("terminal")).textContent).toBe("s-d");
+		expect(within(conversation).queryByRole("textbox")).toBeNull();
+		expect(mocks.open).not.toHaveBeenCalled();
 	});
 
-	it("says there is no conversation record only when an ended agent's history is gone", async () => {
+	it.each(["slow", "empty"])("uses the terminal for a %s first read", async (kind) => {
+		mocks.read.mockReturnValueOnce(kind === "slow"
+			? new Promise(() => {})
+			: Promise.resolve({ ...transcript, entries: [], finalResponse: null }));
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		expect((await screen.findByTestId("terminal")).textContent).toBe("s-d");
+		expect(mocks.read).toHaveBeenCalled();
+	});
+
+	it("does not use a saved conversation as proof that an unobserved session ended", () => {
+		useStore.setState({ agentActivity: {}, sessionAgentRuntimeState: {} });
+		useAgentAttention.setState({ displayStates: {} });
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		expect(screen.getByTestId("terminal").textContent).toBe("s-d");
+		expect(mocks.read).not.toHaveBeenCalled();
+	});
+
+	it("keeps recovery when an ended agent's history is gone and never reattaches it", async () => {
 		const show = async (error: Error) => {
 			mocks.read.mockReset();
 			mocks.read.mockRejectedValue(error);
@@ -1626,8 +1638,9 @@ describe("Work detail", () => {
 			new Error("provider conversation was not found"),
 		);
 		expect(
-			await within(gone.conversation).findByText(t("work.conversation.none")),
+			await within(gone.conversation).findByText(t("sessions.recovery.ended")),
 		).toBeTruthy();
+		expect(mocks.terminal).not.toHaveBeenCalled();
 		expect(within(gone.conversation).queryByRole("alert")).toBeNull();
 		gone.mounted.unmount();
 
@@ -1820,21 +1833,42 @@ describe("Work detail", () => {
 		).toBeNull();
 	});
 
-	it("says when there is no conversation record and offers the large window", () => {
+	it("shows the bound local terminal in place even without a Space pane", () => {
 		useWorkViewStore.getState().select("solo");
 		render(<WorkMain />);
 		const conversation = screen.getByRole("region", {
 			name: t("work.conversation.label"),
 		});
-		expect(within(conversation).getByText(t("work.conversation.none"))).toBeTruthy();
-		act(() =>
-			within(conversation)
-				.getByRole("button", { name: t("terminal.largeView.open") })
-				.click(),
-		);
-		// No pane holds it, so the large window takes over none.
-		expect(mocks.open).toHaveBeenCalledWith("solo", "Agent solo", undefined);
+		expect(within(conversation).getByTestId("terminal").textContent).toBe("s-solo");
+		expect(mocks.terminal).toHaveBeenCalledWith(expect.objectContaining({
+			sessionId: "s-solo",
+			surfaceId: "work-terminal:solo",
+			kind: "pty",
+			providerHint: "codex",
+			binding: managedBindingFixture({ sessionId: "s-solo" }),
+		}));
+		expect(mocks.open).not.toHaveBeenCalled();
 		expect(mocks.read).not.toHaveBeenCalled();
+	});
+
+	it("keeps the remote binding and never guesses a replacement if it stops matching", () => {
+		const binding = {
+			...managedBindingFixture({ sessionId: "s-remote" }),
+			source: "ssh" as const,
+			hostId: "build",
+			createIdempotencyKey: "create-remote",
+			commandBridgeNonce: "bridge",
+		};
+		const remote = agent("remote", { sessionKind: "ssh", provider: "pi", runtimeBinding: binding });
+		useStore.setState({ agents: [remote] });
+		useWorkViewStore.getState().select(remote.id);
+		render(<WorkMain />);
+		expect(mocks.terminal).toHaveBeenCalledWith(expect.objectContaining({
+			sessionId: binding.sessionId, binding, kind: "ssh", providerHint: "pi",
+		}));
+		mocks.terminal.mockClear();
+		act(() => useStore.setState({ agents: [{ ...remote, sessionId: "another" }] }));
+		expect(screen.queryByTestId("terminal")).toBeNull();
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
@@ -2140,11 +2174,13 @@ describe("pinned columns", () => {
 		);
 		expect(useWorkViewStore.getState().pinned).toEqual(["chatty", "a"]);
 		expect(columnKeys()).toEqual(["chatty", "a", "b"]);
-		// Each column holds only its own transcript read or session lease.
+		// Each terminal has its own surface. The Chat column uses only its lease.
 		expect(
 			new Set(mocks.chatSession.mock.calls.map(([agentId]) => agentId)),
 		).toEqual(new Set(["chatty"]));
-		expect(mocks.terminal).not.toHaveBeenCalled();
+		expect(new Set(mocks.terminal.mock.calls.map(([props]) => props.surfaceId))).toEqual(
+			new Set(["work-terminal:a", "work-terminal:b"]),
+		);
 	});
 
 	it("keeps a pinned agent that was removed until the person closes it", () => {
@@ -2445,9 +2481,14 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		useWorkConversationStore.setState({ selected: "local\nagy", all: false });
 		render(<WorkMain />);
 		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
-		expect(screen.queryByText(t("work.conversation.none"))).toBeNull();
+		expect(mocks.terminal).not.toHaveBeenCalled();
 		expect(screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent agy" }))).toBeTruthy();
 		// Its work is a click away, beside the conversation.
-		expect(screen.getByRole("button", { name: t("work.conversation.showWork") })).toBeTruthy();
+		const toggle = screen.getByRole("button", { name: t("work.conversation.showWork") });
+		fireEvent.click(toggle);
+		expect(screen.getByTestId("terminal").textContent).toBe("s-agy");
+		expect(mocks.open).not.toHaveBeenCalled();
+		fireEvent.click(toggle);
+		expect(screen.queryByTestId("terminal")).toBeNull();
 	});
 });
