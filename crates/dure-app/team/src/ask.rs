@@ -206,7 +206,14 @@ pub struct FieldValue {
 /// sees, which could hide one. None when nothing of the text shows.
 #[must_use]
 pub fn quoted(answered: &str) -> Option<String> {
-    let drawn: String = answered
+    one_line(answered).map(|line| beginning(&line, MAX_QUOTED))
+}
+
+/// `text` as one line, whole: what [`quoted`] cuts, for words that are
+/// kept as they were said (#2846). None when nothing of it shows.
+#[must_use]
+pub fn one_line(text: &str) -> Option<String> {
+    let drawn: String = text
         .chars()
         .filter(|&character| {
             character.is_whitespace() || !character.is_control() && !is_unseen(character)
@@ -214,7 +221,7 @@ pub fn quoted(answered: &str) -> Option<String> {
         .collect();
     let kept = redact(&drawn).text;
     let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!line.is_empty()).then(|| beginning(&line, MAX_QUOTED))
+    (!line.is_empty()).then_some(line)
 }
 
 impl Ask {

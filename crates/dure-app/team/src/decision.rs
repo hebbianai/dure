@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ask::quoted;
+use crate::ask::one_line;
 use crate::conversation::check_line;
 use crate::id::{PrincipalId, ResourceId};
 
@@ -35,9 +35,9 @@ pub struct Decision {
     ///
     /// [`Question::project`]: crate::ask::Question::project
     pub project: String,
-    /// The beginning of what was asked, on one line ([`quoted`]).
+    /// The beginning of what was asked, on one line ([`crate::ask::quoted`]).
     pub question: String,
-    /// What the person answered on its card, on one line.
+    /// What the person answered on its card, whole, on one line.
     pub answer: String,
     /// The agent that asked.
     pub asked_by: PrincipalId,
@@ -54,14 +54,16 @@ pub fn check_project(project: &str) -> Result<(), &'static str> {
 }
 
 /// The words of an answer on one line, each of its lines apart: the labels
-/// chosen, or each field with its value. None when nothing of it shows.
+/// chosen, or each field with its value. Whole, never cut as a preview is:
+/// agents act on it instead of asking, and a card's own limits bound it.
+/// None when nothing of it shows.
 pub(crate) fn answer_line(words: &str) -> Option<String> {
     let lines: Vec<&str> = words
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect();
-    quoted(&lines.join("; "))
+    one_line(&lines.join("; "))
 }
 
 #[cfg(test)]
@@ -75,6 +77,15 @@ mod tests {
             Some("Day: Monday; Time: 10:00")
         );
         assert_eq!(answer_line(" \n "), None);
+    }
+
+    #[test]
+    fn a_long_answer_is_kept_whole() {
+        let notes = "n".repeat(900);
+        let kept = answer_line(&format!("Notes: {notes}\nScope: staging only"));
+        let kept = kept.expect("an answer");
+        assert!(kept.ends_with("; Scope: staging only"), "{kept}");
+        assert!(kept.len() > crate::ask::MAX_QUOTED);
     }
 
     #[test]
