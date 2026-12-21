@@ -11,7 +11,8 @@
 // environment. Only the JavaScript gate is split by command: its interface tests,
 // which run in a browser of their own, and its static checks run on Linux; its
 // script tests, which start processes and touch the file system, run on the two
-// Macs in halves, as the release runs them on a Mac. Every other gate belongs to
+// Macs, as the release runs them on a Mac: its vitest projects and the files
+// that run alone, taken in turn. Every other gate belongs to
 // one part, so a command added to a gate runs without a change here. A part goes
 // on after a failure and ends red, so that one night names every failure.
 import { spawnSync } from "node:child_process";
@@ -131,16 +132,14 @@ export function javascriptCommands(scripts) {
   once(INTERFACE_TESTS);
   once(SCRIPT_TESTS);
   const invocations = scriptTestInvocations({ mode: "all", paths: [] });
-  const ownFile = ({ args }) => args.at(-1).endsWith(".test.mjs");
-  const whole = invocations.filter((invocation) => !ownFile(invocation));
-  if (whole.length !== 1) throw new Error("the script tests have more than one project run whole; split them anew");
+  const alone = ({ args }) => args.at(-1).endsWith(".test.mjs");
   return {
     rest: commands
       .filter((command) => command !== INTERFACE_TESTS)
       .flatMap((command) => (command === SCRIPT_TESTS ? [SCRIPT_SYNTAX] : [command])),
     interfaceTests: INTERFACE_TESTS,
-    scriptTests: whole[0],
-    separateScriptTests: invocations.filter(ownFile),
+    // Whole projects first, the longest runs, then the files that run alone.
+    scriptTests: [...invocations.filter((entry) => !alone(entry)), ...invocations.filter(alone)],
   };
 }
 
@@ -155,12 +154,8 @@ export function javascriptSelection(role, commands) {
     return [shell(`${commands.interfaceTests} --shard=${shard}/${of}`)];
   }
   if (role.scripts) {
-    const [shard, of] = role.scripts;
-    const { command, args } = commands.scriptTests;
-    return [
-      invoke({ command, args: [...args, `--shard=${shard}/${of}`] }),
-      ...commands.separateScriptTests.filter((_, index) => index % of === shard - 1).map(invoke),
-    ];
+    const [share, of] = role.scripts;
+    return commands.scriptTests.filter((_, index) => index % of === share - 1).map(invoke);
   }
   throw new Error(`unknown JavaScript role: ${JSON.stringify(role)}`);
 }

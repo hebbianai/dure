@@ -307,11 +307,10 @@ comes, and four on Linux. Every gate runs in one part, so a command added to a
 gate runs there without a change. The script tests start processes and use the
 file system, so they run on the Macs as in the release; the interface tests and
 the static checks run on Linux. It publishes nothing, and no merge and no Beta
-version waits for it. A night with a
-failed check opens an issue, and later nights comment on it; a night that ended
-before its checks did says so in an issue of its own. Fix a failure on `main`
-soon: the next version for Stable needs every one of these checks. To run it at
-another time:
+version waits for it. A night with a failed check opens an issue, and later
+nights comment on it; a night that ended before its checks did says so in an
+issue of its own. Fix a failure on `main` soon: the next version for Stable
+needs every one of these checks. To run it at another time:
 
 ```sh
 gh workflow run full-verification-of-main.yml --repo hebbianai/dure --ref main

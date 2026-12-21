@@ -12,7 +12,7 @@ import {
   javascriptSelection,
 } from "./full-verification.mjs";
 import { ALL_JAVASCRIPT_GATE_SCRIPT, PUSH_GATE_ORDER, pushGatePlan } from "./lib/push-gate-contract.mjs";
-import { SCRIPT_TEST_PROJECTS } from "./lib/script-test-projects.mjs";
+import { scriptTestInvocations } from "./run-changed-script-tests.mjs";
 
 const workflow = (file) => parse(readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), "utf8"));
 const nightly = workflow("full-verification-of-main.yml");
@@ -84,16 +84,14 @@ describe("the parts of the full verification", () => {
   it("run every script test once, on a Mac, as the release does", () => {
     const scriptRuns = selections.filter(({ entries }) => entries.some((entry) => entry.invocation));
     expect(scriptRuns.map(({ part }) => part.runner)).toEqual(["macos", "macos"]);
-    const invocations = scriptRuns.flatMap(({ entries }) => entries.map(({ invocation }) => invocation));
-    const wholes = invocations.filter(({ args }) => args.includes("--project") && args[args.indexOf("--project") + 1] === "scripts");
-    expect(wholes.map(({ args }) => args.slice(args.indexOf("--project")))).toEqual([
-      ["--project", "scripts", `--shard=1/${SCRIPT_SHARDS}`],
-      ["--project", "scripts", `--shard=2/${SCRIPT_SHARDS}`],
-    ]);
-    const separate = SCRIPT_TEST_PROJECTS.filter(({ separateInvocations }) => separateInvocations).flatMap(({ paths }) => paths);
-    expect(separate.length).toBeGreaterThan(0);
-    for (const file of separate) expect(invocations.filter(({ args }) => args.at(-1) === file), file).toHaveLength(1);
-    expect(invocations).toHaveLength(wholes.length + separate.length);
+    const key = ({ command, args }) => [command, ...args].join(" ");
+    const onMacs = scriptRuns.flatMap(({ entries }) => entries.map(({ invocation }) => key(invocation)));
+    const release = scriptTestInvocations({ mode: "all", paths: [] }).map(key);
+    expect(onMacs.sort()).toEqual(release.sort());
+    expect(new Set(onMacs).size).toBe(onMacs.length);
+    // Each Mac takes one of the projects that run whole, the longest runs.
+    const wholes = scriptRuns.map(({ entries }) => entries.filter(({ invocation }) => !invocation.args.at(-1).endsWith(".test.mjs")));
+    expect(wholes.map((entries) => entries.length)).toEqual([1, 1]);
   });
 
   it("find out when the gate no longer runs a suite once", () => {
