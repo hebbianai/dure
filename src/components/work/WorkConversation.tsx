@@ -54,6 +54,7 @@ export function WorkConversation({
 	paneId,
 	launchPaneId = paneId,
 	onOpenLargeWindow,
+	readOnly = false,
 }: {
 	agent: Agent;
 	/** The agent's pane in a Space of this window; absent when it has none. */
@@ -63,6 +64,9 @@ export function WorkConversation({
 	launchPaneId?: string;
 	/** Absent when the agent has no large window. */
 	onOpenLargeWindow?: () => void;
+	/** Read-only session view beside a direct conversation: omits the second
+	 * composer while keeping pending requests answerable where they appear. */
+	readOnly?: boolean;
 }) {
 	const target = agentSessionWindowTarget(agent);
 	return (
@@ -76,14 +80,16 @@ export function WorkConversation({
 					<WorkChatConversation
 						agent={agent}
 						profile={target.profile}
-						launchPaneId={launchPaneId}
+						launchPaneId={readOnly ? undefined : launchPaneId}
+						readOnly={readOnly}
 					/>
 				) : (
 					<WorkNativeConversation
 						agent={agent}
 						paneId={paneId}
-						launchPaneId={launchPaneId}
+						launchPaneId={readOnly ? undefined : launchPaneId}
 						onOpenLargeWindow={onOpenLargeWindow}
+						readOnly={readOnly}
 					/>
 				)}
 			</ChatFileLinks>
@@ -95,10 +101,12 @@ function WorkChatConversation({
 	agent,
 	profile,
 	launchPaneId,
+	readOnly,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	launchPaneId?: string;
+	readOnly: boolean;
 }) {
 	// The window's shared lease on the session: the pane, its large window
 	// and this column read and send through the same controller.
@@ -130,7 +138,7 @@ function WorkChatConversation({
 			session={session}
 			typography={{ fontSize, lineHeight }}
 			attachmentTarget={attachmentTarget}
-			offersModelPicker={launchSelection !== undefined}
+			offersModelPicker={!readOnly && launchSelection !== undefined}
 			renderPending={(pending) => (
 				<AgentChatPendingAnswer session={session} pending={pending} />
 			)}
@@ -139,14 +147,16 @@ function WorkChatConversation({
 				key={`${identity.backendProfileId}:${identity.agentId}:${identity.interactionSessionId}`}
 				session={session}
 			/>
-			<ChatComposer
-				session={session}
-				disabled={false}
-				attachmentTarget={attachmentTarget}
-				runtimeRepair={runtimeRepair}
-				launchSelection={launchSelection}
-				onOpenLaunchPane={() => revealAgent(agent.id)}
-			/>
+			{!readOnly && (
+				<ChatComposer
+					session={session}
+					disabled={false}
+					attachmentTarget={attachmentTarget}
+					runtimeRepair={runtimeRepair}
+					launchSelection={launchSelection}
+					onOpenLaunchPane={() => revealAgent(agent.id)}
+				/>
+			)}
 		</AgentChatTranscript>
 	);
 }
@@ -156,11 +166,13 @@ function WorkNativeConversation({
 	paneId,
 	launchPaneId,
 	onOpenLargeWindow,
+	readOnly,
 }: {
 	agent: Agent;
 	paneId?: string;
 	launchPaneId?: string;
 	onOpenLargeWindow?: () => void;
+	readOnly: boolean;
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
 	// view reads them.
@@ -195,6 +207,7 @@ function WorkNativeConversation({
 			paneId={paneId}
 			launchSelection={launchSelection}
 			onOpenLargeWindow={onOpenLargeWindow}
+			readOnly={readOnly}
 		/>
 	) : (
 		<>
@@ -214,6 +227,7 @@ function WorkNativeTranscript({
 	paneId,
 	launchSelection,
 	onOpenLargeWindow,
+	readOnly,
 }: {
 	agent: Agent;
 	record: NativeConversationRecordV1;
@@ -226,6 +240,7 @@ function WorkNativeTranscript({
 	 * them the composer offers the way to that pane. */
 	launchSelection?: AgentLaunchSelectionSurface;
 	onOpenLargeWindow?: () => void;
+	readOnly: boolean;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const live = record.kind === "live" ? record : undefined;
@@ -244,22 +259,24 @@ function WorkNativeTranscript({
 	const { fontSize, lineHeight } = useChatContentTypography();
 	// Under the transcript: a live session takes a prompt, also when its
 	// record can't be read. The terminal lives in the large window: what the
-	// composer cannot answer continues there.
+	// composer cannot answer continues there. Read-only omits the composer so
+	// the conversation's own box remains the one place to write.
 	const prompt = live ? (
 		<>
 			<WorkContinuedNote agent={agent} />
-			{held ?? (
-				<NativeAgentChatComposer
-					agent={agent}
-					runtime={live.runtime}
-					state={state}
-					chat={chat}
-					paneId={paneId}
-					launchSelection={launchSelection}
-					onOpenLaunchPane={() => revealAgent(agent.id)}
-					onContinueInTerminal={onOpenLargeWindow}
-				/>
-			)}
+			{held ??
+				(!readOnly && (
+					<NativeAgentChatComposer
+						agent={agent}
+						runtime={live.runtime}
+						state={state}
+						chat={chat}
+						paneId={paneId}
+						launchSelection={launchSelection}
+						onOpenLaunchPane={() => revealAgent(agent.id)}
+						onContinueInTerminal={onOpenLargeWindow}
+					/>
+				))}
 		</>
 	) : (
 		<WorkEndedSession agent={agent} paneId={paneId} />

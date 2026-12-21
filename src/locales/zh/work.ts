@@ -47,4 +47,12 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "查看其工作",
 	"work.conversation.nothingYet": "这里还没有内容。此智能体发给你的消息会显示在这里。",
 	"work.conversation.reading": "正在读取…",
+	"work.side.label": "智能体工作与详情",
+	"work.side.tabsLabel": "智能体视图",
+	"work.side.tab.work": "工作",
+	"work.side.tab.about": "关于",
+	"work.side.about.agent": "智能体",
+	"work.side.about.account": "账户",
+	"work.side.about.runsOn": "运行于",
+	"work.side.about.worksFor": "隶属于",
 };

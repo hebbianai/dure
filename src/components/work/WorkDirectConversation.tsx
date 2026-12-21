@@ -1,13 +1,16 @@
 import { PanelRight } from "lucide-react";
 import {
 	type ReactNode,
+	type RefObject,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
 	useMemo,
+	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { flushSync } from "react-dom";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
@@ -26,6 +29,7 @@ import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
+import { WorkSide } from "@/components/work/WorkSide";
 import {
 	useAgentProjectName,
 	useBackendAgents,
@@ -42,15 +46,22 @@ import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
-import { cn } from "@/lib/utils";
 import { grantedBetweenTwo, withAppAgents } from "@/lib/work/directConversationView";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 
 /** The new Work screen's main area (#2651): the person's conversation with
  * the agent of the row the list shows, and its work beside it when asked.
  * Until the agent wrote to the person, its work is what shows, with its
  * timeline and its box. */
 export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
-	const [workShown, setWorkShown] = useState(false);
+	const sideOpen = useWorkSideStore((state) => state.open);
+	const openSideTab = useWorkSideStore((state) => state.openTab);
+	const closeSide = useWorkSideStore((state) => state.close);
+	const headRef = useRef<HTMLElement>(null);
+	const closeSideAndFocusTrigger = useCallback(() => {
+		flushSync(() => closeSide());
+		headRef.current?.querySelector<HTMLButtonElement>('[data-slot="work-show-work"]')?.focus();
+	}, [closeSide]);
 	const dayStart = useLocalDayTick();
 	const name = useRowName(row);
 	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
@@ -63,20 +74,18 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 		);
 	}
 	return (
-		<WorkConversationArea openWork={agent ? () => setWorkShown(true) : undefined}>
+		<WorkConversationArea openWork={agent ? () => openSideTab("work") : undefined}>
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
 				<WorkConversationHead
 					row={row}
 					name={name}
-					workShown={workShown}
-					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
+					headRef={headRef}
+					onShowWork={agent && !sideOpen ? () => openSideTab("work") : undefined}
 				/>
 				{row.direct && <DirectConversationBody conversation={row.direct.conversation} name={name} />}
 			</section>
-			{agent && workShown && (
-				<div className="flex min-h-0 w-[min(28rem,45%)] shrink-0 border-l border-glass-hairline">
-					<AgentWork agentId={agent.id} dayStart={dayStart} />
-				</div>
+			{agent && sideOpen && (
+				<WorkSide agent={agent} onClose={closeSideAndFocusTrigger} />
 			)}
 		</WorkConversationArea>
 	);
@@ -93,28 +102,31 @@ function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number })
 function WorkConversationHead({
 	row,
 	name,
-	workShown,
-	onToggleWork,
+	headRef,
+	onShowWork,
 }: {
 	row: WorkRow;
 	name: string;
-	workShown: boolean;
-	onToggleWork?: () => void;
+	headRef: RefObject<HTMLElement | null>;
+	onShowWork?: () => void;
 }) {
 	const agent = row.agent?.app;
 	const project = useAgentProjectName(agent);
 	return (
-		<header className="flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4">
+		<header
+			ref={headRef}
+			className="flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4"
+		>
 			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">{name}</h1>
 			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
-			{onToggleWork && (
+			{onShowWork && (
 				<ToolbarControl
+					data-slot="work-show-work"
 					label={t("work.conversation.showWork")}
 					icon={<PanelRight aria-hidden="true" className="size-3.5" />}
 					status={t("work.conversation.showWork")}
-					aria-pressed={workShown}
-					className={cn("ml-auto text-meta", workShown && "bg-glass-tint-selected text-foreground")}
-					onClick={onToggleWork}
+					className="ml-auto text-meta"
+					onClick={onShowWork}
 				/>
 			)}
 		</header>

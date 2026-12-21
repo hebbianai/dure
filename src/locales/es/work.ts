@@ -47,4 +47,12 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "Ver su trabajo",
 	"work.conversation.nothingYet": "Aún no hay nada. Lo que este agente te diga aparece aquí.",
 	"work.conversation.reading": "Leyendo…",
+	"work.side.label": "Trabajo y detalles del agente",
+	"work.side.tabsLabel": "Vistas del agente",
+	"work.side.tab.work": "Trabajo",
+	"work.side.tab.about": "Acerca de",
+	"work.side.about.agent": "Agente",
+	"work.side.about.account": "Cuenta",
+	"work.side.about.runsOn": "Se ejecuta en",
+	"work.side.about.worksFor": "Trabaja para",
 };

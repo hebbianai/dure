@@ -47,4 +47,12 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "作業を表示",
 	"work.conversation.nothingYet": "まだ何もありません。このエージェントからのメッセージはここに表示されます。",
 	"work.conversation.reading": "読み込み中…",
+	"work.side.label": "エージェントの作業と詳細",
+	"work.side.tabsLabel": "エージェントの表示",
+	"work.side.tab.work": "作業",
+	"work.side.tab.about": "概要",
+	"work.side.about.agent": "エージェント",
+	"work.side.about.account": "アカウント",
+	"work.side.about.runsOn": "実行先",
+	"work.side.about.worksFor": "担当先",
 };

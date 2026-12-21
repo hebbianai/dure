@@ -48,4 +48,12 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversation.showWork": "Show its work",
 	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",
 	"work.conversation.reading": "Reading…",
+	"work.side.label": "Agent work and details",
+	"work.side.tabsLabel": "Agent views",
+	"work.side.tab.work": "Work",
+	"work.side.tab.about": "About",
+	"work.side.about.agent": "Agent",
+	"work.side.about.account": "Account",
+	"work.side.about.runsOn": "Runs on",
+	"work.side.about.worksFor": "Works for",
 };

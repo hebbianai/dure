@@ -47,4 +47,12 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "작업 보기",
 	"work.conversation.nothingYet": "아직 아무것도 없습니다. 이 에이전트가 하는 말이 여기에 표시됩니다.",
 	"work.conversation.reading": "읽는 중…",
+	"work.side.label": "에이전트 작업 및 정보",
+	"work.side.tabsLabel": "에이전트 보기",
+	"work.side.tab.work": "작업",
+	"work.side.tab.about": "정보",
+	"work.side.about.agent": "에이전트",
+	"work.side.about.account": "계정",
+	"work.side.about.runsOn": "실행 위치",
+	"work.side.about.worksFor": "담당",
 };
