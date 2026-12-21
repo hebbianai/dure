@@ -13,6 +13,7 @@ import type { FirstStartFacts } from "@/lib/onboarding/firstStartHints";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 
 const state = vi.hoisted(() => ({
+	hydrated: true,
 	facts: {
 		read: true,
 		hasAgents: false,
@@ -25,7 +26,7 @@ const state = vi.hoisted(() => ({
 	settings: vi.fn(),
 }));
 vi.mock("@/components/agents/useAgentIndex", () => ({
-	useAgentRegistryHydrated: () => true,
+	useAgentRegistryHydrated: () => state.hydrated,
 }));
 vi.mock("@/components/work/useFirstStartFacts", () => ({
 	useFirstStartFacts: () => state.facts,
@@ -101,6 +102,7 @@ const row: DirectConversation = {
 };
 
 beforeEach(() => {
+	state.hydrated = true;
 	state.facts = { read: true, hasAgents: false, started: false, rows: [] };
 	state.selected = undefined;
 	state.newRequested.mockClear();
@@ -139,6 +141,26 @@ afterEach(() => {
 });
 
 describe("one nonblocking first-start card", () => {
+	it("does not initialize history before preferences have hydrated", async () => {
+		state.hydrated = false;
+		useStore.setState({
+			uiPrefs: {
+				...initial.uiPrefs,
+				onboardingDismissed: false,
+				firstStartHintsSeen: undefined,
+			},
+		});
+		const mounted = render(<Fixture />);
+		expect(useStore.getState().uiPrefs.firstStartHintsSeen).toBeUndefined();
+		state.hydrated = true;
+		mounted.rerender(<Fixture />);
+		expect(
+			await screen.findByRole("button", {
+				name: t("onboarding.firstSteps.new.action"),
+			}),
+		).toBeTruthy();
+	});
+
 	it("offers New from another view, retires on action, and never returns after remount", async () => {
 		const mounted = render(<Fixture />);
 		fireEvent.click(
