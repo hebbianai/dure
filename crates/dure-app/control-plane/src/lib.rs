@@ -4,6 +4,7 @@
 #[cfg(not(unix))]
 compile_error!("dure-control-plane builds only for Unix targets");
 
+pub mod acp_connection_driver;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
 pub mod agent_conversation;
@@ -16,6 +17,7 @@ mod agent_dispatch_stop_apply;
 mod agent_final_response;
 mod agent_manager;
 mod agent_mute;
+mod agent_name;
 mod agent_operation_lock;
 mod agent_read;
 mod agent_runtime_api;
@@ -146,6 +148,7 @@ mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
 mod start_gate;
+mod stdio_connection_driver;
 mod storage_api;
 mod storage_pressure;
 mod storage_warning;
@@ -1094,6 +1097,20 @@ impl From<String> for BackendDispatchError {
 impl From<&str> for BackendDispatchError {
     fn from(message: &str) -> Self {
         message.to_string().into()
+    }
+}
+
+/// A login a switch would launch on and can't prepare, refused before
+/// anything changed. The code stays the registry's, which recovery and
+/// clients classify; the message is the check a start names, when there is
+/// one, so the refusal says what to fix (#2733).
+impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for BackendDispatchError {
+    fn from(failure: provider_credential_profile::ProviderCredentialLaunchFailureV1) -> Self {
+        let refused = Self::from(failure.error.code());
+        match failure.public_check() {
+            Some(check) => refused.with_message(check),
+            None => refused,
+        }
     }
 }
 
@@ -4252,6 +4269,9 @@ async fn dispatch_authorized(
         }
         agent_mute::SET_OPERATION => {
             boxed_operation(|| agent_mute::set(state, &request.body)).await
+        }
+        agent_name::SET_OPERATION => {
+            boxed_operation(|| agent_name::set(state, &request.body)).await
         }
         agent_read::MARKS_OPERATION => {
             boxed_operation(|| agent_read::marks(state, &request.body)).await

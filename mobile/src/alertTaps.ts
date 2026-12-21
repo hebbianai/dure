@@ -1,0 +1,104 @@
+/**
+ * What a tap on a phone alert does, and a press on its actions while the
+ * answer needs the app: it opens the alert's agent, the conversation its
+ * message is in, or the approval sheet. What the alert names is looked for in
+ * what home lists (`pushActivation.ts`), and once more after a fresh read.
+ */
+
+import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
+import type { RecentListRow } from "@/lib/team/recentConversations";
+import type { ListingInput, UnifiedRow, UnifiedSource } from "./allSessions";
+import type { NeedsYouCard } from "./homeProjection";
+import { t } from "./i18n";
+import type { Unsent } from "./personalKept";
+import { activatedApproval, activatedRow, type PushActivation, saidTheWhole } from "./pushActivation";
+
+/** What of the app a tap reads and moves. */
+interface AlertTapsApp {
+	readonly listing: () => ListingInput;
+	readonly rows: () => readonly UnifiedRow[];
+	readonly needsYou: () => readonly NeedsYouCard[];
+	/** Reads every computer's listing again. */
+	readonly readHubs: () => Promise<unknown>;
+	/** The screen that is up: another one means that the person moved on. */
+	readonly screen: () => unknown;
+	/** The agent's own screen is up already. */
+	readonly shows: (activation: PushActivation) => boolean;
+	readonly openAgent: (source: UnifiedSource) => void;
+	/** The conversation as its computer lists it, or none. */
+	readonly talk: (hubId: string, conversation: string) => Promise<RecentListRow | undefined>;
+	readonly openTalk: (talk: RecentListRow) => void;
+	/** Puts an answer that was not sent back into its conversation's field. */
+	readonly putBack: (hubId: string, conversation: string, unsent: Unsent) => void;
+	/** Answers through the card, past the approval sheet. */
+	readonly answer: (card: NeedsYouCard, choice: AgentApprovalChoice) => Promise<void>;
+	readonly say: (banner: string) => void;
+}
+
+/** @returns what the app does with each tap. It does nothing once the app is
+ * gone, which `screen` says by `undefined`. */
+export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation) => Promise<void> {
+	/** Taps so far. */
+	let taps = 0;
+
+	/** What `find` finds now, or else after one fresh read. `undefined` where the
+	 * person moved on meanwhile, `null` where there is none. */
+	async function look<T>(find: () => T | undefined | Promise<T | undefined>): Promise<T | null | undefined> {
+		const screen = app.screen();
+		const here = () => screen !== undefined && app.screen() === screen;
+		let found = await find();
+		if (found === undefined && here()) {
+			await app.readHubs();
+			if (here()) found = await find();
+		}
+		return here() ? (found ?? null) : undefined;
+	}
+
+	/**
+	 * Its agent opens as a tap on its row would. One no paired computer lists
+	 * leaves the phone where it is, with the reason.
+	 */
+	async function openAgent(activation: PushActivation): Promise<void> {
+		if (app.shows(activation)) return;
+		const row = await look(() => activatedRow(app.rows(), activation, app.listing()));
+		if (row) app.openAgent(row.source);
+		else if (row === null) app.say(t("notifications.push.open.unavailable"));
+	}
+
+	/**
+	 * The conversation opens as a tap on its row would, with an answer that did
+	 * not get there in its field, unless another alert was tapped meanwhile. The
+	 * agent opens instead where its computer lists no such conversation.
+	 */
+	async function openTalk(activation: PushActivation, talk: NonNullable<PushActivation["talk"]>): Promise<void> {
+		const { hub } = activation;
+		const tap = taps;
+		if (talk.unsent) app.putBack(hub, talk.conversation, talk.unsent);
+		const row = await look(() => app.talk(hub, talk.conversation));
+		if (tap !== taps) return;
+		if (row) app.openTalk(row);
+		else if (row === null) await openAgent(activation);
+	}
+
+	/**
+	 * Allow once or Deny pressed on an alert while approvals need Face ID: the
+	 * app opened, and the answer goes through that approval's Needs you card,
+	 * past the same sheet. One that was answered or replaced meanwhile is not
+	 * answered, and the phone says so. Allow once on an alert that did not say
+	 * the whole request opens the agent instead, as a tap does.
+	 */
+	async function answer(activation: PushActivation, press: NonNullable<PushActivation["answer"]>): Promise<void> {
+		const card = await look(() => activatedApproval(app.needsYou(), activation, app.listing()));
+		if (card === undefined) return;
+		if (!card?.approval) app.say(t("notifications.push.answer.gone"));
+		else if (press.choice === "approve" && !saidTheWhole(press, card.approval.request)) await openAgent(activation);
+		else await app.answer(card, press.choice);
+	}
+
+	return async (activation) => {
+		taps += 1;
+		if (activation.answer) await answer(activation, activation.answer);
+		else if (activation.talk) await openTalk(activation, activation.talk);
+		else await openAgent(activation);
+	};
+}

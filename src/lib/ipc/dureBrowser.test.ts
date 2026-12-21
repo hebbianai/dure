@@ -571,6 +571,21 @@ describe("Browser desktop authority", () => {
 		).rejects.toMatchObject({ code: "browser_desktop_response_invalid" });
 	});
 
+	it("keeps the media reading with its frame and accepts older Hosts without one", async () => {
+		const captured = {
+			page,
+			mimeType: "image/jpeg",
+			base64: "aW1hZ2U=",
+			viewport: { width: 640, height: 360, pixel_ratio: 1 },
+			media: { unplayable: true, sound: false },
+		};
+		const invoke = vi.fn().mockResolvedValue(reply(captured));
+		const client = createDureBrowserClient(route, invoke);
+		expect(await client.frame(page)).toEqual(captured);
+		invoke.mockResolvedValue(reply({ ...captured, media: undefined }));
+		expect((await client.frame(page)).media).toBeUndefined();
+	});
+
 	it("keeps an absent receipt distinguishable from a completed input", async () => {
 		const missing = {
 			schemaVersion: 1,
