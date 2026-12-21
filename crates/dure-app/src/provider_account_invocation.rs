@@ -35,9 +35,11 @@ pub struct ProviderAccountInvocationV1 {
     /// What the provider must also see for the account's login to stay in
     /// its folder.
     environment: &'static [(&'static str, &'static str)],
-    /// Where in the provider's folder its login files are, by name prefix.
+    /// Where in the provider's folder its login files are, by name prefix, and
+    /// the exact file names that must all be present for a login to be usable.
     login_directory: &'static str,
     login_file_prefix: &'static str,
+    required_login_files: &'static [&'static str],
     sign_in: &'static [&'static str],
     sign_out: &'static [&'static str],
     /// Exits 0 when the folder holds a login, 1 when it does not.
@@ -60,6 +62,10 @@ pub const ANTIGRAVITY_ACCOUNT_INVOCATION_V1: ProviderAccountInvocationV1 =
         environment: &[("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")],
         login_directory: "antigravity-cli",
         login_file_prefix: "antigravity-oauth-token",
+        required_login_files: &[
+            "antigravity-oauth-token-unified",
+            "antigravity-oauth-token-unified-session",
+        ],
         sign_in: &["login", "--no-browser"],
         sign_out: &["logout"],
         status: &["login", "--status"],
@@ -208,9 +214,19 @@ impl ProviderAccountInvocationV1 {
     }
 
     /// Whether `account` holds a login, judged by its files' names alone:
-    /// nothing is read.
+    /// nothing is read. When the provider requires a fixed set of login files
+    /// (such as agy's unified token and unified-session pair, #2645), every
+    /// required file must be present.
     pub fn holds_login(&self, account: &Path) -> std::io::Result<bool> {
-        Ok(!self.login_files(account)?.is_empty())
+        let files = self.login_files(account)?;
+        if self.required_login_files.is_empty() {
+            return Ok(!files.is_empty());
+        }
+        Ok(self.required_login_files.iter().all(|required| {
+            files
+                .iter()
+                .any(|path| path.file_name().and_then(|name| name.to_str()) == Some(*required))
+        }))
     }
 
     fn login_directories(&self, account: &Path) -> [PathBuf; 2] {
@@ -546,6 +562,19 @@ mod tests {
     #[test]
     fn an_account_holds_a_login_when_its_login_files_are_there() {
         assert!(antigravity().holds_login(signed_in(0o600).path()).unwrap());
+        // Missing either half of agy's unified login pair reads as signed out (#2645).
+        for missing in [
+            "antigravity-oauth-token-unified-session",
+            "antigravity-oauth-token-unified",
+        ] {
+            let partial = signed_in(0o600);
+            std::fs::remove_file(partial.path().join(".gemini/antigravity-cli").join(missing))
+                .unwrap();
+            assert!(
+                !antigravity().holds_login(partial.path()).unwrap(),
+                "missing {missing}"
+            );
+        }
         let empty = ScratchDir::new();
         assert!(!antigravity().holds_login(empty.path()).unwrap());
         std::fs::create_dir_all(empty.path().join(".gemini/antigravity-cli")).unwrap();

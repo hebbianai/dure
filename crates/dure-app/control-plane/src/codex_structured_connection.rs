@@ -189,7 +189,18 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         let history = bridge
             .reconcile_history(response, reply.incoming_before)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|error| {
+                // A hung or failing app-server RPC during history paging counts
+                // as a failed launch so an unresponsive Codex is stopped and
+                // replaced instead of retried forever (#2977). A local store or
+                // projection failure keeps the running provider.
+                if error.code.starts_with("codex_app_server_") {
+                    launch_failed()
+                        .with_detail(Some(format!("reconcile_history: {}", error.detail)))
+                } else {
+                    unavailable()
+                }
+            })?;
         attach_progress::reached(AttachStep::ActiveTurn);
         bridge
             .hydrate_active_turn(history.newest_turn())
@@ -321,6 +332,126 @@ pub(crate) fn signed_out() -> Error {
         ErrorKind::CredentialUnavailable,
         "codex_app_server_credential_unavailable",
     )
+}
+
+const TARGET_LOGIN_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const MAX_TARGET_LOGIN_PROBE_BYTES: u64 = 1024 * 1024;
+
+/// Runs Codex App Server's own `account/read` login check against a switch's
+/// target credential environment before the running Chat is stopped (#2816).
+/// Refuses (retaining the source) when Codex confirms the target is signed out
+/// or running on a different home; inconclusive probe errors fall through to
+/// the normal target launch path.
+pub(crate) async fn confirm_target_login(
+    executable: &Path,
+    environment: &hmux_client::ProviderStateEnvironment,
+    expected_home: Option<&Path>,
+) -> Result<(), Error> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let mut command = tokio::process::Command::new(executable);
+    command
+        .args(["app-server", "-c", "features.plugins=false"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    crate::provider_executable::apply_provider_environment(&mut command, environment);
+    let Ok(mut child) = command.spawn() else {
+        return Ok(());
+    };
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return Ok(());
+    };
+
+    let probe = async {
+        let mut reader = BufReader::new(stdout.take(MAX_TARGET_LOGIN_PROBE_BYTES + 1));
+        let mut remaining = MAX_TARGET_LOGIN_PROBE_BYTES;
+        let init = serde_json::json!({
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "clientInfo": {
+                    "name": "dure",
+                    "title": "Dure",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "capabilities": {
+                    "experimentalApi": false,
+                    "requestAttestation": false,
+                },
+            },
+        });
+        let mut payload = init.to_string();
+        payload.push('\n');
+        if stdin.write_all(payload.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            return Ok(());
+        }
+        let mut initialized_seen = false;
+        loop {
+            let mut line = Vec::new();
+            let Ok(size) = reader.read_until(b'\n', &mut line).await else {
+                return Ok(());
+            };
+            if size == 0 {
+                return Ok(());
+            }
+            let Some(next_remaining) = remaining.checked_sub(size as u64) else {
+                return Ok(());
+            };
+            remaining = next_remaining;
+            let Ok(message) = serde_json::from_slice::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if !initialized_seen && message.get("id") == Some(&serde_json::json!(1)) {
+                let Some(result) = message.get("result") else {
+                    return Ok(());
+                };
+                if expected_home.is_some_and(|expected| {
+                    result
+                        .get("codexHome")
+                        .and_then(serde_json::Value::as_str)
+                        .map(Path::new)
+                        != Some(expected)
+                }) {
+                    return Err(runs_on_another_home().retaining_source());
+                }
+                initialized_seen = true;
+                let follow_up = format!(
+                    "{}\n{}\n",
+                    serde_json::json!({ "method": "initialized", "params": {} }),
+                    serde_json::json!({
+                        "id": 2,
+                        "method": "account/read",
+                        "params": { "refreshToken": false },
+                    }),
+                );
+                if stdin.write_all(follow_up.as_bytes()).await.is_err()
+                    || stdin.flush().await.is_err()
+                {
+                    return Ok(());
+                }
+            } else if initialized_seen && message.get("id") == Some(&serde_json::json!(2)) {
+                let Some(account) = message.get("result") else {
+                    return Ok(());
+                };
+                if !dure_provider_adapter::codex_account_confirmed(account) {
+                    return Err(signed_out().retaining_source());
+                }
+                return Ok(());
+            }
+        }
+    };
+
+    let result = tokio::time::timeout(TARGET_LOGIN_PROBE_TIMEOUT, probe)
+        .await
+        .unwrap_or(Ok(()));
+    drop(stdin);
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+    result
 }
 
 /// An attach whose app-server sent more before its replies than it holds
@@ -1095,6 +1226,162 @@ mod tests {
         );
         attached.handler.abort();
         server.abort();
+    }
+
+    /// A Codex that answers `thread/resume` but never answers
+    /// `thread/turns/list` fails the attach with `LaunchFailed`, so the
+    /// manager stops and replaces it instead of retrying forever (#2977).
+    #[tokio::test]
+    async fn a_codex_that_never_answers_thread_turns_list_fails_launch() {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("hung-turns-list.sock");
+        let cwd = temporary.path().to_string_lossy().into_owned();
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let (turns_requested, turns_received) = tokio::sync::oneshot::channel::<()>();
+        let mut turns_requested = Some(turns_requested);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(source))) = socket.next().await {
+                let request: Value = serde_json::from_str(&source).unwrap();
+                let Some(id) = request.get("id") else {
+                    continue;
+                };
+                let reply = match request["method"].as_str() {
+                    Some("initialize") => json!({ "id": id, "result": {} }),
+                    Some("account/read") => {
+                        json!({ "id": id, "result": { "account": { "type": "apiKey" } } })
+                    }
+                    Some("config/read") => json!({ "id": id, "result": { "config": {} } }),
+                    Some("thread/resume") => json!({
+                        "id": id,
+                        "result": {
+                            "thread": { "id": "thread-history", "turns": [] },
+                            "cwd": cwd,
+                            "turnsBackwardsCursor": "provider-turn-1",
+                        },
+                    }),
+                    // Never answer thread/turns/list.
+                    Some("thread/turns/list") => {
+                        if let Some(notify) = turns_requested.take() {
+                            let _ = notify.send(());
+                        }
+                        continue;
+                    }
+                    _ => json!({
+                        "id": id,
+                        "error": { "code": -32601, "message": "unavailable" },
+                    }),
+                };
+                if socket
+                    .send(Message::Text(reply.to_string().into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let advance = async {
+            turns_received.await.expect("thread/turns/list requested");
+            tokio::time::pause();
+            tokio::time::advance(std::time::Duration::from_secs(91)).await;
+            tokio::time::resume();
+        };
+        let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
+        let (failed, ()) = tokio::join!(
+            attach(
+                &binding,
+                &socket_path,
+                temporary.path(),
+                AttachLogin::Serves {
+                    home: None,
+                    running: true,
+                },
+                &settings,
+                Arc::clone(&service),
+            ),
+            advance,
+        );
+        let failed = failed.err().unwrap();
+        server.abort();
+        assert_eq!(failed.kind, ErrorKind::LaunchFailed, "{failed:?}");
+        assert_eq!(failed.code, "managed_provider_launch_failed");
+        assert!(
+            failed
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("reconcile_history")),
+            "{failed:?}"
+        );
+    }
+
+    /// A target login probe refuses (retaining the source) when Codex says the
+    /// target login is signed out or running on a different home, and passes
+    /// when Codex confirms a usable login (#2816).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn confirm_target_login_refuses_signed_out_and_wrong_home_retaining_source() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let write_probe = |name: &str, init_result: &str, account_result: &str| {
+            let script_path = temp.path().join(name);
+            let script = format!(
+                "#!/bin/sh\n\
+                 [ \"$1\" = \"app-server\" ] || exit 64\n\
+                 IFS= read -r _init\n\
+                 printf '{{\"id\":1,\"result\":{init_result}}}\\n'\n\
+                 IFS= read -r _notif\n\
+                 IFS= read -r _acct\n\
+                 printf '{{\"id\":2,\"result\":{account_result}}}\\n'\n"
+            );
+            let tmp = temp.path().join(format!("{name}.tmp"));
+            std::fs::write(&tmp, script).unwrap();
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::rename(&tmp, &script_path).unwrap();
+            script_path
+        };
+
+        let target_home = temp.path().join("codex-target");
+        let env = hmux_client::ProviderStateEnvironment::new(std::collections::BTreeMap::from([(
+            "CODEX_HOME".to_owned(),
+            target_home.to_string_lossy().into_owned(),
+        )]))
+        .unwrap();
+
+        let signed_out_exe = write_probe(
+            "codex-signed-out",
+            &format!(r#"{{"codexHome":"{}"}}"#, target_home.display()),
+            r#"{"account":null,"requiresOpenaiAuth":true}"#,
+        );
+        let err = confirm_target_login(&signed_out_exe, &env, Some(&target_home))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::CredentialUnavailable);
+        assert_eq!(err.code, "codex_app_server_credential_unavailable");
+        assert!(err.retains_source());
+
+        let wrong_home_exe = write_probe(
+            "codex-wrong-home",
+            r#"{"codexHome":"/other/home"}"#,
+            r#"{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}"#,
+        );
+        let err = confirm_target_login(&wrong_home_exe, &env, Some(&target_home))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::CredentialStale);
+        assert_eq!(err.code, "codex_app_server_credential_stale");
+        assert!(err.retains_source());
+
+        let signed_in_exe = write_probe(
+            "codex-signed-in",
+            &format!(r#"{{"codexHome":"{}"}}"#, target_home.display()),
+            r#"{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}"#,
+        );
+        confirm_target_login(&signed_in_exe, &env, Some(&target_home))
+            .await
+            .unwrap();
     }
 
     #[test]

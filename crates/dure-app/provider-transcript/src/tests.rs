@@ -1291,6 +1291,66 @@ fn a_claude_message_ends_after_the_last_record_that_carries_it() {
     assert!(claude_message_end_cursor(root.path(), "missing", "u-0", 0).is_err());
 }
 
+#[test]
+fn claude_assistant_message_texts_reads_all_text_blocks_of_a_reply_in_order() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let path = project.join("conversation.jsonl");
+    let lines = [
+        serde_json::json!({
+            "type": "user",
+            "uuid": "u-0",
+            "message": { "role": "user", "content": "count" },
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "uuid": "r-1",
+            "message": {
+                "id": "msg_01full",
+                "role": "assistant",
+                "content": [{ "type": "text", "text": "w1 w2 w3 w4 w5" }],
+            },
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "isSidechain": true,
+            "uuid": "r-side",
+            "message": {
+                "id": "msg_01full",
+                "role": "assistant",
+                "content": [{ "type": "text", "text": "sidechain ignored" }],
+            },
+        }),
+        serde_json::json!({
+            "type": "assistant",
+            "uuid": "r-2",
+            "message": {
+                "id": "msg_01full",
+                "role": "assistant",
+                "content": [{ "type": "text", "text": "second block" }],
+            },
+        }),
+    ];
+    let body = lines
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(&path, body).unwrap();
+
+    assert_eq!(
+        claude_assistant_message_texts(root.path(), "conversation", "msg_01full"),
+        Ok(vec!["w1 w2 w3 w4 w5".to_owned(), "second block".to_owned()])
+    );
+    assert_eq!(
+        claude_assistant_message_texts(root.path(), "conversation", "msg_missing"),
+        Ok(Vec::new())
+    );
+    assert!(claude_assistant_message_texts(root.path(), "conversation", "").is_err());
+}
+
 fn offset(read: &ProviderConversationActivity) -> Option<u64> {
     read.newer_cursor.as_ref().map(|cursor| cursor.offset)
 }

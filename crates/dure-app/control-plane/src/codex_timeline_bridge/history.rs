@@ -273,6 +273,16 @@ where
                 // items.
                 Ok(Some(newest_items_before)) => snapshot_before = newest_items_before,
                 Ok(None) => {}
+                // A timed-out or closed socket cannot fall back to another
+                // request; propagate the transport failure directly (#2977).
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "request_timeout" | "connection_closed" | "connection_detached"
+                    ) =>
+                {
+                    return Err(provider_client_error(error));
+                }
                 // A server that pages turns without listing their items:
                 // the page with them, as before.
                 Err(_) => {

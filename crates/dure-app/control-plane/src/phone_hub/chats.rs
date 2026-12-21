@@ -116,13 +116,14 @@ impl BackendChats {
         if !asks.may_go_on() {
             return Err(BackendDispatchError::terminal("phone_not_paired").with_message(ENDED));
         }
+        let started = std::time::Instant::now();
         let outcome = self.runtime.block_on(request_execution::execute(
             policy,
             permit,
             std::future::pending(),
             work,
         ));
-        execution_result(outcome)
+        execution_result(operation, started.elapsed(), outcome)
     }
 
     /// Changes told by `follow`, which runs until it ends or nobody listens.
@@ -152,7 +153,9 @@ impl BackendChats {
 /// message, and one in a terminal is listed by its session.
 async fn on_chat(backend: &ServiceState, agent_id: &AgentIdV1) -> Result<bool, String> {
     Ok(match chat_runtime(&backend.store, agent_id).await? {
-        Some(ChatRuntime::Running(_) | ChatRuntime::Changing(_)) => true,
+        Some(
+            ChatRuntime::Running(_) | ChatRuntime::Changing(_) | ChatRuntime::RepairRequired(_),
+        ) => true,
         Some(ChatRuntime::Stopped(_)) | None => false,
     })
 }

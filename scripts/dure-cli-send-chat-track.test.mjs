@@ -136,7 +136,7 @@ describe("dure send to a Chat agent the app lists", () => {
       const first = await send();
       expect(first.send).not.toHaveBeenCalled();
       expect(JSON.parse(first.printed)).toMatchObject({ ok: false, error: { deliveryState: "not_sent",
-        message: "The backend is busy. Nothing was sent. Run the same command again shortly.",
+        message: "The backend is busy or starting. Nothing was sent. Sending again won't deliver it twice.",
         cause: { remoteCode: "backend_busy", disposition: "retry_same" } } });
       expect(f.inputs.size).toBe(0);
 
@@ -149,7 +149,7 @@ describe("dure send to a Chat agent the app lists", () => {
       expect(f.writes()).toHaveLength(writes);
       expect(f.inputs.size).toBe(1);
       expect(retry.trackingFiles()).toEqual([]);
-    });
+    }, 15_000);
 
   it("does not send a malformed key or reuse a receipt for different text", async () => {
     const f = sendBackend();

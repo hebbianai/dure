@@ -498,8 +498,11 @@ mod tests {
             Err("antigravity_usage_not_signed_in")
         );
         let token = login.join("antigravity-oauth-token-unified");
+        let session = login.join("antigravity-oauth-token-unified-session");
         std::fs::write(&token, b"fixture").unwrap();
+        std::fs::write(&session, b"").unwrap();
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             read_account(&resolved(), home.path(), &account),
             Err("antigravity_usage_login_exposed")

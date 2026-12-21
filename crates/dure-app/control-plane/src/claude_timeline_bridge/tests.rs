@@ -2800,3 +2800,152 @@ async fn a_moving_query_ends_without_a_row() {
         assert!(bridge.query_exited());
     }
 }
+
+/// When a backend handover drops streamed words past the Host's replay bound
+/// (`provider_replay_gap`), finishing the turn backfills the assistant's
+/// answer from Claude's own JSONL transcript so the finished message is whole
+/// (#2565).
+#[tokio::test]
+async fn a_replay_gap_during_handover_is_backfilled_from_the_claude_transcript_on_turn_end() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture_with_provider_ref(&temp_dir.path().join("domain.sqlite"), None).await;
+    let transcript_home = temp_dir.path().join("claude-home");
+    let project_dir = transcript_home.join("projects/workspace-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let full_answer = "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10";
+    let transcript_path = project_dir.join("claude-session-gap.jsonl");
+    let transcript_body = format!(
+        "{}\n{}\n",
+        json!({
+            "type": "user",
+            "uuid": "user-1",
+            "message": { "role": "user", "content": "count to ten" },
+        }),
+        json!({
+            "type": "assistant",
+            "uuid": "asst-1",
+            "message": {
+                "id": "msg_gap_1",
+                "role": "assistant",
+                "content": [{ "type": "text", "text": full_answer }],
+            },
+        }),
+    );
+    std::fs::write(&transcript_path, transcript_body).unwrap();
+
+    let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+    // First backend receives the session init, turn start, and the prefix
+    // before handover (sequences 1..=3).
+    let before_handover = FakeTransport::new(
+        Arc::clone(&store),
+        [json!({
+            "events": [
+                {
+                    "sequence": 1,
+                    "kind": "provider_session_initialized",
+                    "payload": { "providerSessionId": "claude-session-gap" }
+                },
+                {
+                    "sequence": 2,
+                    "kind": "turn_started",
+                    "payload": { "clientMessageId": "turn-gap-1" }
+                },
+                {
+                    "sequence": 3,
+                    "kind": "assistant_delta",
+                    "payload": {
+                        "providerMessageId": "msg_gap_1",
+                        "blockIndex": 0,
+                        "text": "w1 w2 "
+                    }
+                }
+            ],
+            "gap": null,
+            "hasMore": false,
+            "latestSequence": 3,
+            "nextAfterSequence": 3
+        })],
+        [json!({ "observedThroughSequence": 3, "requests": [] })],
+    );
+    let first_bridge = ClaudeTimelineBridge::new(
+        Arc::clone(&service),
+        before_handover,
+        AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+        identity(),
+    )
+    .unwrap()
+    .with_transcript_home(Some(transcript_home.clone()));
+    first_bridge.reconcile().await.unwrap();
+
+    // New backend takes over after the Host dropped sequences 4..=9
+    // ("w3 w4 w5 w6 w7 w8 "), receiving the tail, completion, and turn end.
+    let after_handover = FakeTransport::new(
+        Arc::clone(&store),
+        [json!({
+            "events": [
+                {
+                    "sequence": 10,
+                    "kind": "assistant_delta",
+                    "payload": {
+                        "providerMessageId": "msg_gap_1",
+                        "blockIndex": 0,
+                        "text": "w9 w10"
+                    }
+                },
+                {
+                    "sequence": 11,
+                    "kind": "assistant_message_completed",
+                    "payload": {
+                        "providerMessageId": "msg_gap_1",
+                        "blockCount": 1,
+                        "parentToolUseId": null,
+                        "providerSessionId": "claude-session-gap"
+                    }
+                },
+                {
+                    "sequence": 12,
+                    "kind": "turn_completed",
+                    "payload": {
+                        "clientMessageId": "turn-gap-1",
+                        "result": null
+                    }
+                }
+            ],
+            "gap": {
+                "requestedAfter": 3,
+                "droppedThrough": 9
+            },
+            "hasMore": false,
+            "latestSequence": 12,
+            "nextAfterSequence": 12
+        })],
+        [json!({ "observedThroughSequence": 12, "requests": [] })],
+    );
+    let second_bridge = ClaudeTimelineBridge::new(
+        Arc::clone(&service),
+        after_handover,
+        AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+        identity(),
+    )
+    .unwrap()
+    .with_transcript_home(Some(transcript_home));
+    second_bridge.reconcile().await.unwrap();
+
+    let page = tail(&store).await;
+    assert!(page.rows.iter().any(|row| matches!(
+        &row.item.body,
+        AgentTimelineItemBodyV1::HistoryBoundary { reason, .. } if reason == "provider_replay_gap"
+    )));
+    let assistant_messages: Vec<String> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                markdown,
+            } => Some(markdown.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(assistant_messages, vec![full_answer.to_owned()]);
+}

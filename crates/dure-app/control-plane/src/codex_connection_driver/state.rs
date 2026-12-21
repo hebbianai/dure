@@ -40,7 +40,7 @@ impl ThreadAttachIntent {
 pub(super) enum ClientRequestKind {
     Passthrough,
     ThreadLaunch(ThreadAttachIntent),
-    ThreadRefresh { base_result: Value },
+    ThreadRefresh { base_result: Value, paged: bool },
     TurnStart { thread_id: String },
 }
 
@@ -52,15 +52,26 @@ pub(super) struct AttachedThread {
 }
 
 impl AttachedThread {
-    /// The `thread/read` that refreshes this thread for a new connection. It
-    /// carries the turns the way the launch reply did: a reply that left them
-    /// to pages is refreshed without them, since its client pages the history
-    /// back from the newest turn and a long thread never fits one message.
-    pub(super) fn refresh_params(&self) -> Value {
-        json!({
-            "threadId": self.thread_id,
-            "includeTurns": !crate::codex_app_server_protocol::thread_turns_paged(&self.result),
-        })
+    /// The `thread/read` that refreshes this thread for a new connection, and
+    /// whether the refreshed reply leaves its turns to pages. A thread started
+    /// by this driver (`thread/start`) or resumed with its turns left to pages
+    /// is refreshed without turns unless the incoming attach explicitly asked
+    /// for a whole-thread `thread/resume` (Codex 0.129–0.150 fallback), so a
+    /// long driver-started thread never fails past the 64 MiB message bound
+    /// (#2518).
+    pub(super) fn refresh_params(&self, intent: &ThreadAttachIntent) -> (Value, bool) {
+        let wants_whole = intent.method == "thread/resume"
+            && intent.params.get("excludeTurns") != Some(&Value::Bool(true));
+        let paged = !wants_whole
+            && (self.launch.method == "thread/start"
+                || crate::codex_app_server_protocol::thread_turns_paged(&self.result));
+        (
+            json!({
+                "threadId": self.thread_id,
+                "includeTurns": !paged,
+            }),
+            paged,
+        )
     }
 }
 
@@ -349,15 +360,21 @@ pub(super) fn complete_client_request(
                     result: result.clone(),
                 });
             }
-            ClientRequestKind::ThreadRefresh { mut base_result } => {
+            ClientRequestKind::ThreadRefresh {
+                mut base_result,
+                paged,
+            } => {
                 let thread = result
                     .get("thread")
                     .cloned()
                     .ok_or_else(|| CodexConnectionDriverError::new("thread_attach_invalid"))?;
-                base_result
+                let object = base_result
                     .as_object_mut()
-                    .ok_or_else(|| CodexConnectionDriverError::new("thread_attach_invalid"))?
-                    .insert("thread".into(), thread);
+                    .ok_or_else(|| CodexConnectionDriverError::new("thread_attach_invalid"))?;
+                object.insert("thread".into(), thread);
+                if paged && !object.contains_key("turnsBackwardsCursor") {
+                    object.insert("turnsBackwardsCursor".into(), Value::Null);
+                }
                 response
                     .as_object_mut()
                     .ok_or_else(|| CodexConnectionDriverError::new("upstream_message_invalid"))?
@@ -472,7 +489,10 @@ mod tests {
             .route_client_request(
                 2,
                 &mut read,
-                ClientRequestKind::ThreadRefresh { base_result },
+                ClientRequestKind::ThreadRefresh {
+                    base_result,
+                    paged: false,
+                },
             )
             .unwrap();
         let (_, response) = complete_client_request(
@@ -489,6 +509,97 @@ mod tests {
     }
 
     #[test]
+    fn a_driver_started_thread_refreshes_without_turns_and_marks_turns_paged() {
+        let mut state = DriverState::new(json!({}));
+        let launch = ThreadAttachIntent {
+            method: "thread/start".into(),
+            params: json!({ "cwd": "/workspace" }),
+        };
+        let mut request = json!({ "id": 41, "method": "thread/start", "params": launch.params });
+        state
+            .route_client_request(
+                1,
+                &mut request,
+                ClientRequestKind::ThreadLaunch(launch.clone()),
+            )
+            .unwrap();
+        complete_client_request(
+            &mut state,
+            &json!({
+                "id": request["id"],
+                "result": {
+                    "cwd": "/workspace",
+                    "thread": { "id": "thread-1", "turns": [] },
+                },
+            }),
+        )
+        .unwrap()
+        .unwrap();
+        observe_thread_materialized(
+            &mut state,
+            &json!({ "method": "turn/started", "params": { "threadId": "thread-1" } }),
+        );
+        let attached = state.attached_thread.as_ref().unwrap();
+        let paged_resume = ThreadAttachIntent {
+            method: "thread/resume".into(),
+            params: json!({ "threadId": "thread-1", "excludeTurns": true }),
+        };
+        assert_eq!(
+            attached.refresh_params(&paged_resume),
+            (
+                json!({ "threadId": "thread-1", "includeTurns": false }),
+                true,
+            )
+        );
+        assert_eq!(
+            attached.refresh_params(&launch),
+            (
+                json!({ "threadId": "thread-1", "includeTurns": false }),
+                true,
+            )
+        );
+        // An explicit whole-thread resume (Codex 0.129–0.150 fallback) still
+        // requests turns whole.
+        let whole_resume = ThreadAttachIntent {
+            method: "thread/resume".into(),
+            params: json!({ "threadId": "thread-1" }),
+        };
+        assert_eq!(
+            attached.refresh_params(&whole_resume),
+            (
+                json!({ "threadId": "thread-1", "includeTurns": true }),
+                false,
+            )
+        );
+
+        let base_result = attached.result.clone();
+        let mut read = json!({ "id": 42, "method": "thread/read", "params": {} });
+        state
+            .route_client_request(
+                2,
+                &mut read,
+                ClientRequestKind::ThreadRefresh {
+                    base_result,
+                    paged: true,
+                },
+            )
+            .unwrap();
+        let (_, response) = complete_client_request(
+            &mut state,
+            &json!({
+                "id": read["id"],
+                "result": { "thread": { "id": "thread-1", "name": "Started", "turns": [] } },
+            }),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(response["result"]["thread"]["name"], "Started");
+        assert!(crate::codex_app_server_protocol::thread_turns_paged(
+            &response["result"]
+        ));
+    }
+
+    #[test]
     fn a_launch_that_left_its_turns_to_pages_refreshes_without_them() {
         let mut state = DriverState::new(json!({}));
         let launch = ThreadAttachIntent {
@@ -497,7 +608,11 @@ mod tests {
         };
         let mut request = json!({ "id": 7, "method": "thread/resume", "params": launch.params });
         state
-            .route_client_request(1, &mut request, ClientRequestKind::ThreadLaunch(launch))
+            .route_client_request(
+                1,
+                &mut request,
+                ClientRequestKind::ThreadLaunch(launch.clone()),
+            )
             .unwrap();
         complete_client_request(
             &mut state,
@@ -514,8 +629,11 @@ mod tests {
         .unwrap();
         let attached = state.attached_thread.as_ref().unwrap();
         assert_eq!(
-            attached.refresh_params(),
-            json!({ "threadId": "thread-1", "includeTurns": false })
+            attached.refresh_params(&launch),
+            (
+                json!({ "threadId": "thread-1", "includeTurns": false }),
+                true,
+            )
         );
 
         let base_result = attached.result.clone();
@@ -524,7 +642,10 @@ mod tests {
             .route_client_request(
                 2,
                 &mut read,
-                ClientRequestKind::ThreadRefresh { base_result },
+                ClientRequestKind::ThreadRefresh {
+                    base_result,
+                    paged: true,
+                },
             )
             .unwrap();
         let (_, response) = complete_client_request(
@@ -545,17 +666,17 @@ mod tests {
         // A server without turn pages answered the whole thread, so a
         // refresh reads it whole again.
         let whole = AttachedThread {
-            launch: ThreadAttachIntent {
-                method: "thread/resume".into(),
-                params: json!({ "threadId": "thread-1", "excludeTurns": true }),
-            },
+            launch: launch.clone(),
             thread_id: "thread-1".into(),
             result: json!({ "thread": { "id": "thread-1", "turns": [{ "id": "turn-1" }] } }),
             materialized: true,
         };
         assert_eq!(
-            whole.refresh_params(),
-            json!({ "threadId": "thread-1", "includeTurns": true })
+            whole.refresh_params(&launch),
+            (
+                json!({ "threadId": "thread-1", "includeTurns": true }),
+                false,
+            )
         );
     }
 

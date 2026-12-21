@@ -1426,6 +1426,63 @@ pub fn claude_message_end_cursor(
     .map_err(read_error)
 }
 
+/// The complete assistant text blocks recorded for `provider_message_id` in a
+/// Claude conversation's JSONL transcript, in chronological order. Used to
+/// backfill an answer whose live stream lost fragments across a Host replay
+/// gap during backend handover (#2565).
+pub fn claude_assistant_message_texts(
+    claude_projects: &Path,
+    conversation_id: &str,
+    provider_message_id: &str,
+) -> Result<Vec<String>, String> {
+    let message_id = !provider_message_id.is_empty()
+        && provider_message_id.len() <= 256
+        && provider_message_id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "._:+-_".contains(character));
+    if !safe_id(conversation_id) || !message_id {
+        return Err("provider conversation id is invalid".to_string());
+    }
+    let path = find_claude_conversation(claude_projects, conversation_id)
+        .map(|(_, path)| path)
+        .ok_or_else(|| "provider conversation was not found".to_string())?;
+    let content = bounded_suffix(&path, MAX_SESSION_SETTINGS_SOURCE_BYTES)
+        .ok_or_else(|| "read provider transcript".to_string())?;
+    let mut texts = Vec::new();
+    for line in content.lines() {
+        if !line.contains(provider_message_id) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("assistant")
+            || value
+                .get("isSidechain")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            || value.pointer("/message/id").and_then(Value::as_str) != Some(provider_message_id)
+        {
+            continue;
+        }
+        match value.pointer("/message/content") {
+            Some(Value::String(text)) if !text.is_empty() => texts.push(text.clone()),
+            Some(Value::Array(blocks)) => {
+                for block in blocks {
+                    if block.get("type").and_then(Value::as_str) == Some("text")
+                        && let Some(text) = block.get("text").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        texts.push(text.to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(texts)
+}
+
 /// The model and reasoning effort a conversation's latest main-thread turn
 /// ran with, exactly as its provider recorded them.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
