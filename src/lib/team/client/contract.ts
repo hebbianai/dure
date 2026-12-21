@@ -793,8 +793,8 @@ function readEvents(
 }
 
 /** A host's own watch page (`{ answer: "watched", with }`), where nobody
- * signs: what it tells, with each message shown as `mark` says, and where
- * to go on from. */
+ * signs: what it tells, with each message shown as `mark` says, where
+ * messages were that this app could not read, and where to go on from. */
 export function readHostWatched(
 	value: unknown,
 	mark: TeamMark,
@@ -803,10 +803,12 @@ export function readHostWatched(
 	const body = record(doc?.with);
 	if (doc?.answer !== "watched" || !body || !Array.isArray(body.events) || !text(body.cursor))
 		return UNREADABLE;
+	const missing = each(body.missing, readMissing);
 	return {
 		watched: {
 			gap: body.gap === true,
 			events: readEvents(body.events, (item) => readMarked(item, mark)),
+			...(missing.length ? { missing } : {}),
 		},
 		cursor: body.cursor,
 		more: body.more === true,

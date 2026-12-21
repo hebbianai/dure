@@ -15,7 +15,8 @@
 //!   does not know.
 //! - **In:** an answer is read as the core's types ([`heard`]) and made fit
 //!   to show ([`Foreign`]). Of a status and a refusal only names are left,
-//!   for which a window has this app's words.
+//!   for which a window has this app's words. A message this build cannot
+//!   read costs a window that message alone ([`page_said`]).
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -24,18 +25,18 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use dure_phone_hub::host::LOCAL_PROFILE;
-use dure_team::conversation::{ConversationKind, Range};
+use dure_team::conversation::{ConversationKind, Message, Range};
 use dure_team::file::{check_file, Attachment, Received, MAX_PART_BYTES};
 use dure_team::foreign::{is_file, Foreign};
 use dure_team::frame::Cursor;
 use dure_team::home::HomeRefusal;
-use dure_team::host::{Answer, Command, Query, Refusal, Reply, MAX_PAGE_ITEMS};
+use dure_team::host::{Answer, Command, Event, Query, Refusal, Reply, MAX_PAGE_ITEMS};
 use dure_team::id::{AgentRef, AttachmentId, ClientId, OrgId, PrincipalId, ResourceId};
 
 use super::backend_hub::{ask, PhoneHubRequests, ProfileBackend};
 use super::personal::{failed, PersonalOperation};
 use crate::dure_backend_transport::{knows_profile, now_ms};
-use crate::team::commands::{is_name, shown, strictly, TeamError};
+use crate::team::commands::{is_name, shown, strictly, ShownMissing, TeamError};
 
 /// The backend a window asks: its profile, and who the person is in a
 /// server's workspace, once its status said so.
@@ -347,8 +348,10 @@ fn came_to(
             json!({ "personal": personal })
         }
         PersonalOperation::Query | PersonalOperation::Watch => {
-            let Answered { answer } = said(answer)?;
-            json!({ "answer": shown_page(operation, answer, reader)? })
+            let (Answered { answer }, passed_over) = page_said(answer)?;
+            let mut given = json!({ "answer": shown_page(operation, answer, reader)? });
+            passed_over.mark(operation, &mut given);
+            given
         }
         PersonalOperation::Command => {
             let Replied { reply } = said(answer)?;
@@ -381,6 +384,109 @@ fn came_to(
 /// A server's answer read as a `T`.
 fn said<'a, T: Deserialize<'a>>(answer: &'a Value) -> Result<T, TeamError> {
     T::deserialize(answer).map_err(|_| TeamError::host_error())
+}
+
+/// A page, as [`said`] reads it. One that cannot be read whole is read
+/// without each message or event this build cannot read: a server of a newer
+/// release may say what this build has no form for, and then a window is
+/// shown the rest, and where each message was.
+fn page_said(answer: &Value) -> Result<(Answered, PassedOver), TeamError> {
+    if let Ok(whole) = said(answer) {
+        return Ok((whole, PassedOver::default()));
+    }
+    let mut answer = answer.clone();
+    let passed_over = PassedOver::take_from(&mut answer);
+    Ok((said(&answer)?, passed_over))
+}
+
+/// What of a page this build could not read, and passed over.
+#[derive(Default)]
+struct PassedOver {
+    /// Where messages were.
+    messages: Vec<ShownMissing>,
+    /// A watch told of something else, or of a message that does not say
+    /// where it is: its window reads again.
+    other: bool,
+}
+
+/// Where a message is, as one this build cannot read may still say.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MessagePlace {
+    conversation: ResourceId,
+    seq: u64,
+    #[serde(default)]
+    thread_root: Option<u64>,
+}
+
+impl PassedOver {
+    /// Takes out of a page of messages, or of a watch's, each one this build
+    /// cannot read. A watch's page that passed over anything but a message
+    /// is a gap; of a page of messages, one that does not say where it is
+    /// is only left out.
+    fn take_from(answer: &mut Value) -> Self {
+        let mut passed_over = Self::default();
+        let (items, reads): (&str, fn(&Value) -> bool) =
+            match answer.pointer("/answer/answer").and_then(Value::as_str) {
+                Some("messages") => ("messages", |item| Message::deserialize(item).is_ok()),
+                Some("watched") => ("events", |item| Event::deserialize(item).is_ok()),
+                _ => return passed_over,
+            };
+        let Some(with) = answer
+            .pointer_mut("/answer/with")
+            .and_then(Value::as_object_mut)
+        else {
+            return passed_over;
+        };
+        if let Some(Value::Array(list)) = with.get_mut(items) {
+            list.retain(|item| {
+                let read = reads(item);
+                if !read {
+                    passed_over.pass(items, item);
+                }
+                read
+            });
+        }
+        if passed_over.other && items == "events" {
+            with.insert("gap".to_owned(), Value::Bool(true));
+        }
+        passed_over
+    }
+
+    /// Notes `item` of a page's `items` as passed over.
+    fn pass(&mut self, items: &str, item: &Value) {
+        let event = item.get("event").and_then(Value::as_str);
+        let is_message =
+            items == "messages" || matches!(event, Some("posted" | "edited" | "deleted"));
+        match MessagePlace::deserialize(item) {
+            Ok(place) if is_message => self.messages.push(ShownMissing {
+                conversation: place.conversation,
+                thread: place.thread_root,
+                seq: place.seq,
+            }),
+            _ => self.other = true,
+        }
+    }
+
+    /// Tells a window where the messages were, as it is told of those this
+    /// app could not check: of a page of messages, the newest one's number;
+    /// of a watch's, each.
+    fn mark(self, operation: PersonalOperation, given: &mut Value) {
+        let missing = match operation {
+            PersonalOperation::Watch if !self.messages.is_empty() => json!(self.messages),
+            PersonalOperation::Query => match self.messages.iter().map(|at| at.seq).max() {
+                Some(newest) => json!(newest),
+                None => return,
+            },
+            _ => return,
+        };
+        if let Some(with) = given
+            .pointer_mut("/answer/with")
+            .and_then(Value::as_object_mut)
+        {
+            with.insert("missing".to_owned(), missing);
+        }
+    }
 }
 
 /// What a server's status says that this app goes by. A window says what is
@@ -1036,6 +1142,83 @@ mod tests {
         assert_eq!(shown["createdAtMs"], NOW);
     }
 
+    /// The message `seq`, or one of a form this build does not have, as a
+    /// server of a newer release may write.
+    fn message_at(seq: u64, is_read: bool) -> Value {
+        let mut message = message(NOW, "Done.");
+        message["seq"] = json!(seq);
+        if !is_read {
+            message["mentions"] = json!("everyone");
+        }
+        message
+    }
+
+    fn posted(mut message: Value) -> Value {
+        message["event"] = json!("posted");
+        message
+    }
+
+    /// A message this build cannot read costs a window that message alone:
+    /// the rest is shown, and the window marks where it was, as it marks
+    /// one this app could not check.
+    #[test]
+    fn a_message_this_build_cannot_read_is_marked_where_it_was() {
+        let messages = vec![
+            message_at(1, true),
+            message_at(3, false),
+            message_at(2, false),
+        ];
+        let shown = hear(PersonalOperation::Query, page(messages)).expect("it reads");
+        let with = &shown["answer"]["with"];
+        assert_eq!(with["messages"].as_array().map(Vec::len), Some(1));
+        assert_eq!(with["messages"][0]["seq"], 1);
+        assert_eq!(with["missing"], 3, "the newest of them");
+
+        let mut nowhere = message_at(2, false);
+        nowhere["seq"] = json!("first");
+        let shown = hear(
+            PersonalOperation::Query,
+            page(vec![message_at(1, true), nowhere]),
+        )
+        .expect("it reads");
+        let with = &shown["answer"]["with"];
+        assert_eq!(with["messages"][0]["seq"], 1);
+        assert_eq!(with.get("missing"), None, "nowhere to mark it");
+
+        let mut reply = message_at(2, false);
+        reply["threadRoot"] = json!(1);
+        let events = vec![posted(message_at(1, true)), posted(reply)];
+        let shown = hear(PersonalOperation::Watch, watched(events)).expect("it reads");
+        let with = &shown["answer"]["with"];
+        assert_eq!(with["events"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            with["missing"],
+            json!([{ "conversation": "cnv-1", "thread": 1, "seq": 2 }])
+        );
+        assert_eq!(with["gap"], false);
+    }
+
+    /// Of anything else a watch told that this build cannot read, and of a
+    /// message that does not say where it is, the window is told to read
+    /// again, and goes on past it.
+    #[test]
+    fn a_watch_that_told_what_this_build_cannot_read_is_read_again() {
+        let reacted = json!({
+            "event": "reacted", "conversation": "cnv-1", "seq": 1, "reactions": "many",
+        });
+        let mut nowhere = posted(message_at(2, false));
+        nowhere["conversation"] = json!(7);
+        for unread in [reacted, nowhere] {
+            let events = vec![unread.clone(), posted(message_at(1, true))];
+            let shown = hear(PersonalOperation::Watch, watched(events)).expect("it reads");
+            let with = &shown["answer"]["with"];
+            assert_eq!(with["gap"], true, "{unread}");
+            assert_eq!(with["events"].as_array().map(Vec::len), Some(1));
+            assert_eq!(with.get("missing"), None);
+            assert_eq!(with["cursor"], "k2");
+        }
+    }
+
     /// Where the next page starts goes back as that server wrote it.
     #[test]
     fn every_row_of_the_list_is_made_fit_to_show() {
@@ -1074,13 +1257,10 @@ mod tests {
 
     #[test]
     fn an_answer_that_is_not_what_was_asked_is_not_shown() {
-        let mut unread = message(NOW, "Done.");
-        unread["seq"] = json!("first");
         let mut both = page(vec![]);
         both["refused"] = json!({ "refused": "unsupported" });
         let done = json!({ "schemaVersion": 1, "reply": { "reply": "done" } });
         for (operation, answer) in [
-            (PersonalOperation::Query, page(vec![unread])),
             (
                 PersonalOperation::Query,
                 page(vec![message(NOW, "Done."); MAX_PAGE_ITEMS + 1]),
