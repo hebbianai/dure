@@ -112,7 +112,8 @@ vi.mock("@/lib/ipc/dureWorkflow", () => ({
 vi.mock("@/lib/ipc/dureProviderCredentialProfile", () => ({
 	registerDureProviderCredentialProfile: mocks.registerCredential,
 }));
-vi.mock("@/lib/ipc/dureBackend", () => ({
+vi.mock("@/lib/ipc/dureBackend", async (original) => ({
+	...(await original<object>()),
 	resolveSelectedDureBackendRouteAuthority: mocks.resolveRouteAuthority,
 }));
 vi.mock("@/lib/sessions/managed/managedAgentRehostCommit", () => ({

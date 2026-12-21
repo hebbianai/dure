@@ -14,16 +14,32 @@ import {
   planExplicitHmuxPaneDeparture,
   planExplicitRemoteHmuxPaneDeparture,
 } from "@/lib/hmux/hmuxPaneRetirement";
+import { pinKeyOfPane } from "@/lib/agents/agentPin";
+import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
 import { shouldConfirmPaneClose } from "@/lib/workspace/pane/panePin";
 import { t } from "@/lib/i18n";
 import type { HmuxPaneDepartureReceipt } from "@/lib/ipc";
 import { isTerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
 import { useStore, DEFAULT_UI_PREFS } from "@/store";
 
+/** The key the pin of a pane about to close is kept under: its agent's while
+ *  its parameters name one of the app's agents, the pane's own otherwise. */
+export function paneClosePinKey(
+  desktopId: string | undefined,
+  paneId: string,
+  params: unknown,
+): string {
+  const agentId = agentIdFromPaneParameters(params);
+  const agent = agentId === undefined
+    ? undefined
+    : useStore.getState().agents.find((each) => each.id === agentId);
+  return pinKeyOfPane(desktopId, paneId, agent);
+}
+
 export interface ClosablePane {
   /** panel id (표시·로그용) */
   id: string;
-  /** 고정 기록 키 — panePinKey(desktopId, paneId) */
+  /** The key its pin is kept under: `paneClosePinKey`. */
   pinKey: string;
   title?: string;
   /** dockview panel params — Hmux 명시적 departure 계획에 쓴다. */

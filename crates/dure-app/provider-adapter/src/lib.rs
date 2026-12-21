@@ -271,7 +271,7 @@ const ADAPTERS: &[NativeProviderAdapter] = &[
         prompt_delivery: PromptDelivery::Positional,
         default_arguments: &[],
         auto_edit_arguments: None,
-        plan_arguments: None,
+        plan_arguments: Some(&["--mode", "plan"]),
         skip_permissions_argument: Some("--force"),
         model_argument: Some(LaunchFlag::Always("--model")),
         effort_argument: None,

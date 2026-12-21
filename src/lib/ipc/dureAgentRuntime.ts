@@ -121,14 +121,29 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 		return keptForWriter(this.requestError);
 	}
 
-	/** The session was busy: refused before admission, or kept by a stop
-	 * that found it busy (#2662). A later idle moment can admit the same
-	 * change; a session kept for another cause can't be waited out. */
-	get sourceBusy(): boolean {
-		return isSourceBusyRefusal(
-			this.requestError.code,
-			this.requestError.details?.reasonCode,
+	/** A later idle moment can admit the same change: the session was busy,
+	 * refused before admission or kept by a stop that found it busy, or the
+	 * stop kept it without naming a cause, as when it changed between the
+	 * look and the stop (#2662, #2877). A session kept for a cause it names
+	 * can't be waited out. */
+	get waitable(): boolean {
+		const { code, details } = this.requestError;
+		return (
+			isSourceBusyRefusal(code, details?.reasonCode) ||
+			(code === "agent_runtime_source_retained" &&
+				typeof details?.reasonCode !== "string")
 		);
+	}
+}
+
+/** The backend refused a change, and a read of the runtime after it found
+ * the revision the change was asked from: nothing stopped or changed, and the
+ * same change can be asked again (#2662, #2877). The code, message and
+ * details are the backend's. */
+export class DureAgentRuntimeChangeRefusal extends DureBackendRequestError {
+	constructor(refusal: DureBackendRequestError) {
+		super(refusal.code, refusal.message, refusal.failure, refusal.details);
+		this.name = "DureAgentRuntimeChangeRefusal";
 	}
 }
 

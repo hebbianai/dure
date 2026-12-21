@@ -10,7 +10,8 @@ use dure_team::admission::LimitPlace;
 use dure_team::conversation::{Range, Visibility};
 use dure_team::file::Received;
 use dure_team::host::{
-    Answer, Command, Event, Logged, Query, Refusal, Reply, Settlement, Watched, goes_on_frozen,
+    Answer, AskTo, Command, Event, Logged, Query, Refusal, Reply, Settlement, Watched,
+    goes_on_frozen,
 };
 use dure_team::id::{AgentRef, ClientId, DeliveryId, LimitKind};
 use dure_team::identity::LogEntry;
@@ -136,6 +137,8 @@ fn every_command(team: &mut Team) -> Vec<Command> {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: id("c-post"),
+            ask: None,
+            answers: None,
             signed: None,
         },
         Command::Upload {
@@ -160,6 +163,11 @@ fn every_command(team: &mut Team) -> Vec<Command> {
             signed: None,
         },
         take_down(&team.host, &general(), 1),
+        Command::SetAsk {
+            conversation: general(),
+            seq: 1,
+            to: AskTo::Withdrawn,
+        },
         Command::React {
             conversation: general(),
             seq: 1,
@@ -203,7 +211,7 @@ fn every_command(team: &mut Team) -> Vec<Command> {
     commands
 }
 
-const KINDS: usize = 35;
+const KINDS: usize = 36;
 
 /// Which kind of command it is, by a match with nothing caught by default: a
 /// command the core gains does not compile here until [`every_command`]
@@ -246,6 +254,7 @@ fn kind(command: &Command) -> usize {
         Command::SetLimit { .. } => 32,
         Command::SetRetention { .. } => 33,
         Command::Unsupported => 34,
+        Command::SetAsk { .. } => 35,
     }
 }
 
@@ -426,6 +435,8 @@ fn revoked_comes_before_frozen() {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: ClientId::new("c-late").expect("an id"),
+        ask: None,
+        answers: None,
         signed: None,
     };
     let sent = team.run("theo", &post);

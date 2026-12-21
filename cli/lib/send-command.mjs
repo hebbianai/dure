@@ -12,14 +12,16 @@ import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { backendProfileQueryContext } from "./backend-query-context.mjs";
+import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
 import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesFromBackend } from "./client-introduction.mjs";
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
-import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
+import {
+  extractToClient, formatToClient, sendToClient as sendToClientOutbox, sendToLinkedComputer,
+} from "./client-outbox-send.mjs";
 import {
   ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, sendThroughBackend,
 } from "./send-unlisted-target.mjs";
-import { nameOrShortId } from "./short-id.mjs";
+import { nameOrShortId, shortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
@@ -54,7 +56,8 @@ Options:
   --to-client --parent   Leave it for the agent of a computer that started this one
   --to-client --via P ID Leave it for a computer to relay to Agent ID on its profile P
   --client ID            Another computer than the one whose agent started this one, or one
-                         of several that take messages from this backend
+                         of several that take messages from this backend, by its ID or the
+                         first 6 or more characters of it
   --window-label LABEL   Select the app window for terminal input or a Chat draft
   --idempotency-key KEY   Reuse a key for the same message in a Chat or through the app broker
   -h, --help             Show this help before specifying a recipient
@@ -185,11 +188,13 @@ as with --track. From an agent of this computer to an Agent on a remote backend 
 agents may message this computer's agents, named with --backend or placed there by the
 app's list, the header names the sender as dure send --to-client reaches it there,
 '<Agent ID> on client <computer ID>', and the message ends with the line that answers it
-from there: "To answer it, run \`dure send --to-client <Agent ID> --client <computer ID>
-<text>\`." When this computer's backend says that messages from agents there are off, the
-line is left out, and the sender is told on stderr that answers can't reach it until the
-person here runs dure profiles messages <ID> on; a line that would take the message over
-64 KiB is left out too, and stderr quotes it. Once that backend took the message, this
+from there: "Answer: \`dure send <first 8 characters of the Agent ID> <text>\`" when dure
+there and this computer's backend both find an agent by that beginning, else "To answer it,
+run \`dure send --to-client <Agent ID> --client <computer ID> <text>\`." When this
+computer's backend says that messages from agents there are off, the line is left out,
+and the sender is told on stderr that answers can't reach it until the person here runs
+dure profiles messages <ID> on; a line that would take the message over 64 KiB is left
+out too, and stderr quotes it. Once that backend took the message, this
 computer records that the agent wrote there, so that while the person here consents with
 scope introduced (dure profiles messages), answers from that backend reach it. --replaces
 works only on this computer's own backend.
@@ -202,6 +207,7 @@ the agent this command runs in, so it works only inside an agent of this backend
 that an agent of a computer started here (dure run --backend there) sends to that computer,
 and --to-client --parent sends to that agent itself, by its Agent ID. Otherwise the message
 goes to the one computer that reads this backend, and with several, --client names one.
+Without --to-client, an Agent ID or its beginning that names nothing here goes the same way.
 --to-client --via PROFILE AGENT_ID leaves it for that computer to relay to the agent with
 that Agent ID on another backend it reaches by PROFILE (names there aren't looked up). When a
 computer that doesn't relay reads, this backend settles it unsupported. Nothing is written
@@ -401,7 +407,7 @@ export function formatDelivery(agent, input, opts) {
     })}\n`;
   }
   if (input?.receipt?.kind === "durable_message") {
-    return `Message accepted: ${input.receipt.interactionId}\n${deferred ? `${deferred.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
+    return `Message accepted.\n${deferred ? `${deferred.message}\n` : ""}Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n`;
   }
   if (input?.receipt?.kind === "structured_chat") {
     const woke = input.receipt.woke ? " after waking it" : "";
@@ -494,9 +500,9 @@ async function successorAfterRefusal(error, agent, opts, findSuccessor) {
   if (!lookup?.current) return lookup;
   const { sessionId, workspaceId } = lookup.current;
   process.stderr.write(
-    `${agentDisplayName(agent)} now runs in Session ${sessionId} ` +
-      `(workspace ${workspaceId}); the app's agent registry still lists ` +
-      `${agent.sessionId}. Sending to the current Session.\n`,
+    `${agentDisplayName(agent)} now runs in Session ${shortId(sessionId)} ` +
+      `(workspace ${shortId(workspaceId)}); the app's agent registry still lists ` +
+      `${shortId(agent.sessionId)}. Sending to the current Session.\n`,
   );
   return lookup;
 }
@@ -594,6 +600,7 @@ async function sendCommand(args, {
   resolveAgent = (registry, query) => sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }),
   namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
   identify = identifyCaller, introduce = introduceCaller, messagesFrom = messagesFromBackend, callerBackend,
+  ownBackend = appBackendContext,
 }) {
   const target = await fromInput(() => extractToClient(args));
   if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient });
@@ -638,9 +645,15 @@ async function sendCommand(args, {
   let found = null;
   if (typeof listed === "string") {
     const backend = await backendOf(listed);
-    found = await findUnlistedTarget(listed, opts, {
-      backend, requestBackend, environment: elsewhere(backend) ? {} : environment,
-    });
+    const caller = elsewhere(backend) ? {} : environment;
+    found = await findUnlistedTarget(listed, opts, { backend, requestBackend, environment: caller });
+    // An Agent ID or its beginning that names nothing here may name the agent
+    // of the computer whose message came here, as its answer line does (#2924).
+    const plain = !tracked && !opts.workspace && sender === undefined && replaceKey === undefined && !terminalOnly.length;
+    const left = found.notAgent && plain
+      ? await sendToLinkedComputer(listed, text, { backend, environment: caller, request: requestBackend, sendToClient })
+      : undefined;
+    if (left) return void process.stdout.write(formatToClient(left.to, left.receipt, { json: opts.json }));
   }
   const selected = found ?? await listedSendTarget(listed, { enter: opts.enter,
     findListed: async (entry) => findListedChatAgent(entry, { backend: await backendOf(entry), requestBackend }) });
@@ -693,7 +706,7 @@ async function sendCommand(args, {
   // The message ends with the send that answers the sender from there, as
   // the header names it, unless no answer could reach the sender now or the
   // line doesn't fit in the message.
-  const answer = withAnswerLine(text, await answerRoute(backend, client, { messagesFrom }),
+  const answer = withAnswerLine(text, await answerRoute(backend, client, { messagesFrom, ownBackend }),
     inbox ? (body) => body : (body) => `${header} ${body}`);
   text = answer.text;
   // A tracked message also names its sender as data: the backend resolves the

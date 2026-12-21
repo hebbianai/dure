@@ -10,6 +10,8 @@ export interface PresentedMessageImage extends MessageImageV1 {
 	key: string;
 	/** The file the composer attached, by name. */
 	fileName?: string;
+	/** Its file on this computer: an attachment the composer saved here. */
+	path?: string;
 }
 
 /** The images a provider transcript entry references, as a message body
@@ -75,6 +77,7 @@ export function presentUserMessage(
 			(image, position) => ({
 				...image,
 				key: `${position}:${JSON.stringify(image.source)}`,
+				...(image.source.kind === "chat_attachment" ? { path: image.source.path } : {}),
 			}),
 		),
 		files: attachments

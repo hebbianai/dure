@@ -55,6 +55,10 @@ impl HostBudget {
         let Some(rate_limit) = rate_limit else {
             return;
         };
+        if rate_limit.limit == 0 {
+            self.refused(ForgeUnavailable::NotAuthenticated.into(), now_ms);
+            return;
+        }
         self.reset_at_ms = host_time(&rate_limit.reset_at).filter(|reset| *reset > now_ms);
         if rate_limit.remaining == 0 {
             self.hold = Some((
@@ -213,6 +217,26 @@ mod tests {
         unknown.refused(ForgeRefusal::RateLimited, NOW);
         assert!(unknown.held(NOW + 15 * 60_000 - 1).is_some());
         assert!(unknown.held(NOW + 15 * 60_000).is_none());
+    }
+
+    #[test]
+    fn a_zero_limit_is_signed_out_without_adopting_its_reset() {
+        let mut budget = HostBudget::default();
+        budget.answered(
+            Some(&ForgeRateLimit {
+                limit: 0,
+                remaining: 0,
+                reset_at: "2026-12-06T01:00:00Z".into(),
+            }),
+            NOW,
+        );
+        assert_eq!(
+            budget.held(NOW),
+            Some(ForgeUnavailable::NotAuthenticated.into())
+        );
+        assert_eq!(after_answer(true, &budget, NOW), NOW + 5 * MINUTE_MS);
+        assert_eq!(budget.held(NOW + 5 * MINUTE_MS), None);
+        assert_eq!(budget.reset_at_ms, None);
     }
 
     #[test]

@@ -15,6 +15,11 @@ const ONLY_HERE: &str = "agent_manager.servers.v1";
 /// In order: the first that applies wins.
 const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
+        operations: &["agent_spawn.status"],
+        applies: |body| body.get("includeStart").and_then(serde_json::Value::as_bool) == Some(true),
+        capability: "agent_spawn.start.v1",
+    },
+    BodyCapability {
         operations: &["agent_manager.links", "agent_manager.choose"],
         applies: |body| body.get("profileId").is_some(),
         capability: ONLY_HERE,

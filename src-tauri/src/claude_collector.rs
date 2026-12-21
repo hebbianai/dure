@@ -19,9 +19,10 @@ use serde::Serialize;
 const COLLECTOR_MARKER: &str = "/claude-statusline-collector";
 /// The script's file in the app root.
 const SCRIPT_FILE: &str = "claude-statusline-collector.py";
-/// Where the script keeps each profile's latest reading, by profile key, in
-/// the app root. The script names the same folder.
-const PROFILE_READINGS_DIR: &str = "usage/claude-rate-limits";
+/// The script keeps each profile's latest reading, by profile key, where
+/// the usage reader reads it
+/// (`dure_provider_profile::login_usage::CLAUDE_STATUS_LINE_READINGS`), and
+/// names that folder itself.
 /// The latest reading of whichever profile reported last, in the app root.
 /// The script names the same file.
 const LATEST_READING_FILE: &str = "claude-rate-limits.json";
@@ -123,11 +124,6 @@ fn settings_path(home: &Path) -> PathBuf {
 
 fn script_path(app_root: &Path) -> PathBuf {
     app_root.join(SCRIPT_FILE)
-}
-
-/// Each profile's latest reading, as `<profile key>.json`.
-pub(crate) fn profile_readings_dir(app_root: &Path) -> PathBuf {
-    app_root.join(PROFILE_READINGS_DIR)
 }
 
 /// The latest reading of whichever profile reported last.
@@ -659,7 +655,8 @@ mod tests {
         run_script(&app_root, &home, None);
         run_script(&app_root, &home, Some(&profile));
 
-        let readings = profile_readings_dir(&app_root);
+        let readings =
+            app_root.join(dure_provider_profile::login_usage::CLAUDE_STATUS_LINE_READINGS);
         for reading in [
             readings.join("default.json"),
             readings.join("claude-work.json"),

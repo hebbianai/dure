@@ -185,6 +185,8 @@ fn kept_post(organization: &Organization, command: &Command, seq: u64) -> Messag
         attachments: Vec::new(),
         device: Some(joined.device.clone()),
         sent_at_ms: Some(signed.sent_at_ms),
+        ask: None,
+        answers: None,
         signed: Some(SignedAs {
             log: signed.log,
             signature: dure_team::identity::MessageSignature {
@@ -203,6 +205,8 @@ fn post_command(body: &str, thread: Option<u64>) -> Command {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: ClientId::new("c-9").unwrap(),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }

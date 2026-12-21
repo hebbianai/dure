@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildsGhosttyProof, builtOnlyOnAppleSilicon } from "./ensure-ghostty-vt-proof.mjs";
+import { buildsGhosttyProof, notBuiltHere } from "./ensure-ghostty-vt-proof.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import {
   stageCheckoutHelperArtifact,
@@ -106,8 +106,8 @@ export function supplyLinuxDesktop({
   supplyHelper = supplyCheckoutHelperArtifact,
   verifyStatic = verifyStaticBinary,
 } = {}) {
-  if (!buildsGhosttyProof({ platform, arch })) {
-    throw new Error(builtOnlyOnAppleSilicon({ subject: "the Linux desktop supply", platform, arch }));
+  if (!LINUX_ARCHITECTURES.every((linux) => buildsGhosttyProof({ platform, arch, target: muslTarget(linux) }))) {
+    throw new Error(notBuiltHere({ subject: "the Linux desktop supply", platform, arch }));
   }
   const sourceCommit = cleanCommit(root);
   fs.mkdirSync(output);

@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
-import { type ListAgent, RESTING_SHOWN, workConversationList } from "@/lib/work/conversationList";
+import {
+	type ListAgent,
+	RESTING_SHOWN,
+	findWorkConversations,
+	rowMarkState,
+	shownWorkRow,
+	workConversationList,
+} from "@/lib/work/conversationList";
 
 const agent = (id: string, more: Partial<ListAgent> = {}): ListAgent => ({
 	id,
@@ -171,5 +178,131 @@ describe("workConversationList", () => {
 		expect(list.rows).toHaveLength(RESTING_SHOWN + 7);
 		expect(list.shown).toBe(RESTING_SHOWN + 2);
 		expect(workConversationList([agent("only")], []).shown).toBe(1);
+	});
+});
+
+describe("rowMarkState", () => {
+	it("is the session's own state while nothing waits for the person", () => {
+		for (const state of ["working", "waiting", "exited", "unknown", undefined] as const) {
+			expect(rowMarkState(false, state)).toBe(state);
+		}
+	});
+
+	it("asks for the person while the row waits, whatever its session does", () => {
+		for (const state of ["working", "waiting", "connecting", "exited", "unknown", undefined] as const) {
+			expect(rowMarkState(true, state)).toBe("input");
+		}
+	});
+
+	it("keeps the sign of a session that asks itself or failed", () => {
+		for (const state of ["input", "blocked", "signedOut", "error"] as const) {
+			expect(rowMarkState(true, state)).toBe(state);
+		}
+	});
+});
+
+describe("search over the Work list", () => {
+	const agents = [
+		agent("lead", { leads: true }),
+		agent("worker", { managed: true }),
+		agent("gone", { session: "ended" }),
+		agent("spoke"),
+	];
+	const directs = [direct("spoke", 300, { newest: { seq: 1, atMs: 300, author: "p-spoke", text: "The migration passed.", files: 0 } })];
+	const list = workConversationList(agents, directs);
+	const names: Record<string, { name: string; project: string }> = {
+		lead: { name: "Release lead", project: "dure" },
+		worker: { name: "QA runner", project: "dure" },
+		gone: { name: "Old bench", project: "bench" },
+		spoke: { name: "Token migration", project: "auth" },
+	};
+	const found = (query: string) =>
+		findWorkConversations(list.every, query, (row) => names[row.agent?.id ?? ""] ?? {}).map((row) => row.agent?.id);
+
+	it("keeps managed and ended agents out of the list and within reach of search", () => {
+		expect(keys(list)).toEqual(["local\nspoke", "local\nlead"]);
+		expect(list.every.map((row) => row.key)).toEqual(["local\nspoke", "local\nlead", "local\nworker", "local\ngone"]);
+		expect(found("qa run")).toEqual(["worker"]);
+		expect(found("old")).toEqual(["gone"]);
+	});
+
+	it("finds by name, by project and by the newest words, whatever the case", () => {
+		expect(found("RELEASE")).toEqual(["lead"]);
+		expect(found("dure")).toEqual(["lead", "worker"]);
+		expect(found("migration passed")).toEqual(["spoke"]);
+		expect(found("nothing like it")).toEqual([]);
+	});
+
+	it("finds every row while there is nothing to search for", () => {
+		expect(found("  ")).toHaveLength(4);
+	});
+
+	it("finds a conversation whose agent the app doesn't list by the name it has there", () => {
+		const elsewhere = workConversationList(
+			[],
+			[direct("far", 10, { with: [{ principal: "p-far", kind: "agent", agentId: "far", name: "Staging deploy" }] })],
+		);
+		expect(findWorkConversations(elsewhere.every, "staging", () => ({}))).toHaveLength(1);
+	});
+
+	it("is the list itself when it leaves nobody out", () => {
+		const whole = workConversationList([agent("a")], []);
+		expect(whole.every).toBe(whole.rows);
+	});
+
+	it("keeps showing a chosen row the list leaves out, and shows the list's first with none chosen", () => {
+		const shown = (of: typeof list, chosen: string | null) =>
+			shownWorkRow(of, { chosen, opening: null, organizationOf: () => undefined, reading: false }).row?.key;
+		expect(shown(list, "local\nworker")).toBe("local\nworker");
+		expect(shown(list, null)).toBe("local\nspoke");
+		// Agents the list leaves out show nothing by themselves.
+		const managedOnly = workConversationList([agent("worker", { managed: true })], []);
+		expect(managedOnly.rows).toEqual([]);
+		expect(shown(managedOnly, null)).toBeUndefined();
+	});
+});
+
+describe("shownWorkRow", () => {
+	const organizationOf = (profile: string) => ({ local: "org-local", "server-a": "org-server" })[profile];
+	const list = workConversationList(
+		[agent("lead"), agent("worker", { managed: true })],
+		[direct("lead", 300), direct("worker", 100, { profile: "server-a" })],
+	);
+	const shown = (
+		chosen: string | null,
+		place: { organization: string; conversation: string } | null,
+		{ reading = false, fresh = false } = {},
+	) => {
+		const opening = place && { ...place, fresh };
+		const { row, waiting } = shownWorkRow(list, { chosen, opening, organizationOf, reading });
+		return { key: row?.key, waiting };
+	};
+
+	it("shows the row chosen, or the first", () => {
+		expect(shown(null, null)).toEqual({ key: "local\nlead", waiting: false });
+		expect(shown("server-a\nworker", null)).toEqual({ key: "server-a\nworker", waiting: false });
+		expect(shown("gone", null)).toEqual({ key: "local\nlead", waiting: false });
+	});
+
+	it("shows the conversation an alert asks for, by its backend's workspace and its id there", () => {
+		expect(shown("local\nlead", { organization: "org-server", conversation: "dm-worker" })).toEqual({
+			key: "server-a\nworker",
+			waiting: false,
+		});
+		// The same id in another workspace is another conversation.
+		expect(shown("local\nlead", { organization: "org-local", conversation: "dm-worker" }).key).toBe("local\nlead");
+	});
+
+	it("chooses nothing in its place while it may still come, and gives up once it can't", () => {
+		const elsewhere = { organization: "org-server", conversation: "dm-new" };
+		// A backend is still read, or a list read before reads again.
+		expect(shown("local\nlead", elsewhere, { reading: true })).toEqual({ key: undefined, waiting: true });
+		expect(shown("local\nlead", elsewhere, { fresh: true })).toEqual({ key: undefined, waiting: true });
+		expect(shown("local\nlead", elsewhere)).toEqual({ key: "local\nlead", waiting: false });
+		// Found, it shows while the others are still read.
+		expect(shown(null, { organization: "org-local", conversation: "dm-lead" }, { reading: true, fresh: true })).toEqual({
+			key: "local\nlead",
+			waiting: false,
+		});
 	});
 });

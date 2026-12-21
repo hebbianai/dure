@@ -1,6 +1,8 @@
 import { appBackendContext } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { CLIENT_OUTBOX_CAPABILITY, toClientAnswerLine } from "./client-outbox-send.mjs";
+import {
+  CLIENT_OUTBOX_CAPABILITY, CLIENT_OUTBOX_RECIPIENT_BEGINNING_CAPABILITY, toClientAnswerLine,
+} from "./client-outbox-send.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
@@ -51,21 +53,34 @@ export async function messagesFromBackend(profileId, local = {}) {
   return Array.isArray(result?.consents) ? messagesOn(profileId, result.consents) : undefined;
 }
 
+/** Whether the backend `profile` reaches finds a recipient by the beginning
+ * of its Agent ID (#2924). */
+const readsBeginnings = (profile) =>
+  (profile?.expected?.capabilities ?? []).includes(CLIENT_OUTBOX_RECIPIENT_BEGINNING_CAPABILITY);
+
 /** How an agent on `backend` answers `client`, the agent of this computer
  * that sends to it (callerAsClient): `{ line }`, the line the message ends
  * with, or `{ unsaid }`, what the sender is told instead when this
  * computer's backend says that no message from there reaches its agents
  * now, so that no line points at a send that can't arrive. When it can't
- * say, the line stays. Without a client, nothing. */
-export async function answerRoute(backend, client, { messagesFrom = messagesFromBackend } = {}) {
+ * say, the line stays. Without a client, nothing. The line is short only
+ * when both sides read the beginning of an Agent ID (#2924): `backend`'s
+ * dure, as its profile expects it, and this computer's backend as it serves
+ * this CLI now (`ownBackend`), which until an app update activates it may be
+ * the release before this CLI's (#2671). */
+export async function answerRoute(backend, client, {
+  messagesFrom = messagesFromBackend, ownBackend = appBackendContext,
+} = {}) {
   if (!client) return {};
   const profileId = backend.profile.id;
-  if (await messagesFrom(profileId) === false) {
+  const [messages, short] = await Promise.all([messagesFrom(profileId),
+    readsBeginnings(backend.profile) && ownBackend().then((local) => !local.error && readsBeginnings(local.profile))]);
+  if (messages === false) {
     return { unsaid: `The message doesn't say how to answer it: messages from agents on ${profileId} are off on ` +
       `this computer, so answers can't reach ${client.agentId} until the person here runs ` +
       `${dureCommandLine(["profiles", "messages", profileId, "on"])}.` };
   }
-  const line = toClientAnswerLine(client);
+  const line = toClientAnswerLine(client, { short });
   return line ? { line } : {};
 }
 
