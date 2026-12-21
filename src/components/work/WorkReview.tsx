@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { FileDiff } from "lucide-react";
 import { LoadingStatus } from "@/components/common/PanelStatus";
 import { Button } from "@/components/ui/button";
-import type { WorkRow } from "@/components/work/useWorkConversations";
+import { useWorkAgentProject, type WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
 import { type AgentDiffStat, agentDiffStat } from "@/lib/ipc/diffReview";
 import { statTotals } from "@/lib/scm/diff/diffReview";
@@ -12,7 +12,6 @@ import { composerControls } from "@/lib/team/grantedControls";
 import type { TeamListedConversation } from "@/lib/team/teamModel";
 import { reviewLine, workReviewSource } from "@/lib/work/workReview";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
-import { useStore } from "@/store";
 
 const Review = lazy(() => import("@/components/scm/DiffPanel").then(({ DiffReview }) => ({ default: DiffReview })));
 
@@ -26,7 +25,7 @@ function summary(stat: AgentDiffStat) {
  * starts on demand. While open the panel supplies its own snapshot's counts. */
 export function useWorkReview(row: WorkRow, listed: TeamListedConversation | undefined, open: boolean) {
 	const agent = row.agent?.app;
-	const project = useStore((s) => s.projects.find((p) => p.id === agent?.projectId));
+	const project = useWorkAgentProject(agent);
 	const source = workReviewSource(agent, project, row.direct);
 	const path = listed && !source?.hostId ? source?.cwd : undefined;
 	const key = JSON.stringify([row.key, listed?.key, source?.hostId, source?.cwd, source?.sessionId]);
