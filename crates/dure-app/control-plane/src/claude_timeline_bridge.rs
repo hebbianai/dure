@@ -39,6 +39,32 @@ const MAX_HISTORY_BYTES: usize = 4 * 1024 * 1024;
 /// attachment already reconciled and acknowledged.
 const HISTORY_RELEASED: &str = "remote_history_page_released";
 
+/// The Queries a backend is moving from an older build's host to its own,
+/// by runtime generation (#2553): a restart on the same conversation, which
+/// the conversation is not to show. Kept in memory for the move's length.
+#[derive(Default)]
+pub(crate) struct ClaudeQueryMoves(std::sync::Mutex<std::collections::BTreeSet<String>>);
+
+impl ClaudeQueryMoves {
+    pub(crate) fn begin(&self, runtime_generation: &str) {
+        if let Ok(mut moving) = self.0.lock() {
+            moving.insert(runtime_generation.to_owned());
+        }
+    }
+
+    pub(crate) fn end(&self, runtime_generation: &str) {
+        if let Ok(mut moving) = self.0.lock() {
+            moving.remove(runtime_generation);
+        }
+    }
+
+    pub(crate) fn contains(&self, runtime_generation: &str) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|moving| moving.contains(runtime_generation))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaudeTimelineBridgeError {
     reason: String,
@@ -87,6 +113,7 @@ impl ClaudeDch1Transport for ClaudeDch1Client {
 pub struct ClaudeTimelineBridge<S, T> {
     /// Told each Claude conversation this bridge commits for its Query.
     conversation_observer: Option<Arc<dyn ProviderConversationObserver>>,
+    moves: Option<Arc<ClaudeQueryMoves>>,
     /// Set once this bridge committed its Query's exit: the host no longer
     /// runs the Query, so no input sent through this bridge can reach Claude.
     exited: AtomicBool,
@@ -116,6 +143,7 @@ where
             .map_err(|error| ClaudeTimelineBridgeError::new(error.reason()))?;
         Ok(Self {
             conversation_observer: None,
+            moves: None,
             exited: AtomicBool::new(false),
             history_released: AtomicBool::new(false),
             identity,
@@ -131,6 +159,12 @@ where
     #[must_use]
     pub fn with_transcript_home(mut self, home: Option<PathBuf>) -> Self {
         self.transcript_home = home;
+        self
+    }
+
+    /// The Queries moving to this build's host, whose end writes no row.
+    pub(crate) fn with_moves(mut self, moves: Arc<ClaudeQueryMoves>) -> Self {
+        self.moves = Some(moves);
         self
     }
 
@@ -530,12 +564,23 @@ where
         &self,
         event: &ClaudeDch1ProviderEvent,
     ) -> Result<(), ClaudeTimelineBridgeError> {
-        let commit = map_event(
+        let mut commit = map_event(
             &self.interaction_session_id,
             &self.identity,
             event,
             now_ms()?,
         )?;
+        // A Query that moves to this build's host ends without a word: the
+        // conversation goes on there at once, so no row says its session
+        // ended, and the next launch's start adds none either (#2553).
+        if event.kind == "query_exited"
+            && self
+                .moves
+                .as_ref()
+                .is_some_and(|moves| moves.contains(&self.identity.runtime_generation))
+        {
+            commit.mutations.clear();
+        }
         self.service
             .commit_provider_event(&commit)
             .await
