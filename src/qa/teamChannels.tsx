@@ -396,6 +396,8 @@ export function fixtureActions(
 		},
 		// The fixture lists everyone at once: there is never more to show.
 		showMoreMembers: async () => TAKEN,
+		// And holds every message.
+		showEarlier: async () => ({ taken: true, came: false }),
 		tryAllAgain: async () => {
 			update((snapshot) => ({ ...snapshot, unsent: new Map() }));
 			return { taken: true };
