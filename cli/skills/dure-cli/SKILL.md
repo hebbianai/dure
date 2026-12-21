@@ -92,7 +92,13 @@ backend's sessions are unobserved, not gone. Page one backend with
 ```sh
 dure run --cloud --project my-project --account work "Fix #890, test and open a PR"
 dure run --path /repo --provider codex --worktree fix-890 "…"
+dure run --path /repo --provider codex --worktree fix-890 --prompt-file brief.md
 ```
+
+Use `--prompt-file PATH` (or `--prompt-file -` / `-` for stdin) to keep the
+brief off Dure’s command line. See the Claude Cloud exception below. An agent
+started by another agent opens no Space pane by default and appears in Work
+under its lead. Pass `--space` to open one. Closing a pane never stops its agent.
 
 `--cloud` defaults to Codex Cloud and starts from what's pushed to GitHub. Choose the account
 that owns the environment and pass its complete published ID with `--env ID`,
@@ -669,6 +675,12 @@ send it again.
 Host `agentRuntimeState.progress`: the last provider activity, tool/thinking phase,
 and `progress_unconfirmed` after five quiet minutes of thinking. This is attention,
 not an exit or failure. Old Hosts and unsupported providers omit this evidence.
+`agentRuntimeState.backgroundWork` (only `true` beside `activity: "working"`) means
+the provider's turn ended and its prompt accepts a message, while background work it
+started still runs (`turnCompletedCount` only rises on a `Done` stop, not on a turn
+that ended with background work). `agentRuntimeState.programStatus` (`state`, optional
+`blockedKind`, `app`, `message`) is the running program's own OSC 7501 status report,
+not a Host fact, and its `message` is program-chosen text kept out of the human table.
 Read/acknowledgement remains durable; native turn history is bounded to the latest
 32 wake receipts in the current provider observation source and Host generation.
 Neither this observation nor its absence authorizes interruption.

@@ -12,7 +12,8 @@ const LONGER_TEXT = "Put longer text in a file on the computer the agent runs on
 
 /** How long a prompt may be and what --lead makes of it, for dure run --help. */
 export const RUN_PROMPT_HELP = `--prompt-file PATH reads the prompt from a local UTF-8 file, even with --backend.
-Use --prompt-file - for piped input until EOF. Both keep the prompt off the command line.
+Use --prompt-file - or a lone - for piped input until EOF. Use -- - for a literal dash.
+File and stdin input keep the prompt off the command line.
 Choose one source. Do not also pass prompt text or --prompt.
 A prompt holds at most ${grouped(MAX_RUN_PROMPT_BYTES)} bytes (16 KiB); with --lead, the brief Dure adds counts too.
 ${LONGER_TEXT}

@@ -4,7 +4,6 @@ import { RUN_PROMPT_HELP } from "./run-prompt.mjs";
 import { RUN_LAUNCH_SELECTION_HELP } from "./run-launch-selection.mjs";
 
 export const RUN_MESSAGE_OPTIONS = {
-  "--prompt-file": 1,
   "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--name": 1, "--worktree": 1,
   "--base-commit": 1, "--branch": 1, "--setup-command": 1, "--account": 1, "--no-recovery": 0,
   "--cloud": 0, "--env": 1,
@@ -12,6 +11,7 @@ export const RUN_MESSAGE_OPTIONS = {
   "--permission-override": 1, "--skip-permissions": 0, "--space": 1, "--idempotency-key": 1,
   "--backend": 1, "--json": 0, "--verbose": 0, "--lead": 0, "--merge-policy": 1,
   "--parent": 1, "--parent-workspace": 1, "--no-parent": 0, "--notify": 1, "--deadline-ms": 1,
+  "--prompt-file": 1,
   "--credential-reference": 1, "--credential-generation": 1, "--no-worktree": 0, "--help": 0, "-h": 0,
 };
 
@@ -28,8 +28,8 @@ Usage:
            [--space ID|NAME] [--idempotency-key KEY] [--backend ID] [--json] [--verbose]
            [--lead [--merge-policy auto|review]]
            [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent]
-           [--notify all|attention|none] (<prompt> | --prompt-file PATH)
-  dure spawn [run options] [prompt | --prompt-file PATH]
+           [--notify all|attention|none] (<prompt> | --prompt-file PATH | -)
+  dure spawn [run options] [prompt | --prompt-file PATH | -]
   dure spawn --reuse --project PROJECT --name AGENT
              [--agent PROVIDER | --provider PROVIDER]
              [--prompt TEXT | --prompt-file PATH] [--window-label LABEL]
@@ -67,7 +67,7 @@ A branch that already exists is refused before anything starts.
 --name NAME names the agent, and the app titles its pane and rows with that name ahead of the
 provider's title; --worktree NAME without --name names it the same. Without either, Dure makes a
 short kebab-case name from the note, unique among live agents on that backend.
-When --space is omitted inside an exact Hmux pane, the new pane opens in the same Space.
+An agent started by another agent opens no pane and appears in Work under its lead; pass --space to open one. Closing a pane never stops its agent. When a person omits --space inside a plain Hmux terminal pane, the new pane opens in that Space.
 ${RUN_HEADLESS_HELP}
 --runtime chat|terminal chooses the interface wherever the command runs, overriding those defaults.
 chat stops before anything starts when the host has no chat runtime for the provider (it cannot

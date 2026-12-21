@@ -415,19 +415,21 @@ Generated worktrees inside a checkout are excluded through Git's local
 `info/exclude`, shared by interactive and scheduled Runs. This preserves tracked
 ignore files and the index; files already tracked before the fix stay tracked.
 
-Pane placement is a separate client-only result. Inside an exact Hmux pane,
-omitting `--space` opens the new Agent in the same Space. The client prefers
+Pane placement is a separate client-only result. When a person runs the command
+in a plain Hmux terminal pane, omitting `--space` opens the Agent in the same Space. The client prefers
 splitting the invoking pane right or below, targeting at least 480×300 px per
 pane. If neither split fits, it chooses another fitting pane. A full Space uses
 the best available split; this does not create another Space or rearrange the
 existing layout. Explicit split directions and drop positions are respected.
-A worker started from its lead's pane joins the lead's worker column, a grid
+A worker explicitly placed in its lead's Space joins the lead's worker column, a grid
 beside the lead. Once one more worker would make those cells smaller than
 about 220×160 px, `dure run` gives the new worker no pane: it exits 0 with
 `presentation.state: background` and `reason: worker_column_full`, the worker
 keeps running, and the lead's pane header counts it as "+N workers", which
 opens the lead's workers in Work. `dure runs open` still places it.
-Outside a provable pane, the Run remains headless. A headless Run uses the
+An agent started by another agent opens no Space pane by default and appears in
+Work under its lead. Pass `--space` to open a pane. Closing a pane never stops
+its agent. Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and
 wait for its next finished turn with `dure wait <agent-id>`, not `dure read`. A local Run the connected app adopts stays a terminal
