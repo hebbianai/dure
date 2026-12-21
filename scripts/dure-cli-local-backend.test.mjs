@@ -91,9 +91,9 @@ function catalog(root) {
           },
           capabilities: [
             "agent_checkpoint.binding.ensure",
-            "agent_checkpoint.observe",
-            "agent_checkpoint.read",
-            "agent_checkpoint.write",
+            "agent_runtime.hibernate",
+            "agent_runtime.inspect",
+            "agent_runtime.stop",
             "client_view.authority.read",
             "client_view.generation.advance",
             "client_view.read",
@@ -114,7 +114,7 @@ function catalog(root) {
         user: "runner",
         endpointPort: 4317,
         auth: identityFileAuth("remote"),
-        capabilities: ["agent_checkpoint.read", "agent_checkpoint.write"],
+        capabilities: ["agent_runtime.inspect", "agent_runtime.stop"],
       }),
     ],
   };
