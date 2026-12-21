@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::{
-    GlobalShortcut, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState,
+    Code, GlobalShortcut, GlobalShortcutExt, Modifiers, Shortcut, ShortcutEvent, ShortcutState,
 };
 
 use super::{lock, press, QuickMessage, QuickMessageShortcut};
@@ -35,11 +35,34 @@ pub(super) fn wanted(accelerator: Option<&str>, holds_none: bool) -> Result<Want
             "quick_message_shortcut_invalid: {text} needs Control, Alt or Command"
         ));
     }
+    if media_key(shortcut.key) {
+        return Err(format!(
+            "quick_message_shortcut_invalid: {text} holds a media key"
+        ));
+    }
     Ok(if holds_none {
         Wanted::Unsupported
     } else {
         Wanted::Hold(shortcut)
     })
+}
+
+/// A media key is no shortcut here. macOS holds the others through the
+/// system's own hot keys, which ask the person for nothing; it can hear a
+/// media key only by tapping every event of the session, and that needs the
+/// Accessibility permission. So the app never asks for one, wherever it runs.
+fn media_key(key: Code) -> bool {
+    matches!(
+        key,
+        Code::MediaPlay
+            | Code::MediaPause
+            | Code::MediaPlayPause
+            | Code::MediaStop
+            | Code::MediaTrackNext
+            | Code::MediaTrackPrevious
+            | Code::MediaFastForward
+            | Code::MediaRewind
+    )
 }
 
 /// Whether this is a Wayland session, where no app may hold a system-wide
@@ -172,6 +195,14 @@ mod tests {
             "A",
             "Shift+A",
             "F5",
+            // A media key, which macOS could hear only with the person's
+            // Accessibility permission.
+            "Control+MediaPlayPause",
+            "Alt+MediaTrackNext",
+            "CommandOrControl+MediaTrackPrevious",
+            "Control+MediaPlay",
+            "Control+MediaPause",
+            "Control+MediaStop",
         ] {
             for wayland in [false, true] {
                 let refused = wanted(Some(text), wayland).unwrap_err();
