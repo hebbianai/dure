@@ -360,6 +360,57 @@ async fn newest(directory: &Path, rows: &Rows, steps: &[Ran]) -> Result<Builder,
     Ok(builder)
 }
 
+#[tokio::test]
+async fn active_turn_reads_a_store_migrated_from_v89() {
+    let rows = Rows::read();
+    let steps = steps::record().await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut builder = Builder::new(directory.path(), &rows).await.unwrap();
+    for step in steps.iter().take_while(|step| step.to <= 89) {
+        builder.take(&rows, step).await.unwrap();
+    }
+    assert_eq!(builder.version, 89);
+    // The new sample is an ordinary lifecycle payload that v89 could write.
+    sqlx::raw_sql(AssertSqlSafe(rows.sql(90).unwrap()))
+        .execute(&mut builder.connection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_timeline_rows \
+         (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms) \
+         VALUES ('agent_interaction_sessions.interaction_session_id', \
+         'agent_timeline_rows.timeline_epoch', 3, 'invalid-payload', '{', 1699999980002)",
+    )
+    .execute(&mut builder.connection)
+    .await
+    .unwrap();
+    builder.connection.close().await.unwrap();
+
+    let (store, heard) = steps::listen(SqliteDomainStore::open(
+        directory.path().join("built.sqlite"),
+    ))
+    .await;
+    let store = store.unwrap();
+    assert!(
+        heard
+            .steps
+            .iter()
+            .any(|step| step.from == 89 && step.to == 90)
+    );
+    let active = sqlx::query(crate::agent_timeline::ACTIVE_TURN_SQL)
+        .bind("agent_interaction_sessions.interaction_session_id")
+        .bind("agent_timeline_rows.timeline_epoch")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(active.get::<String, _>("turn_id"), "indexed-turn");
+    assert_eq!(
+        active.get::<String, _>("client_message_id"),
+        "indexed-input"
+    );
+    store.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_older_store_opens_with_its_rows_as_they_were() {
     let rows = Arc::new(Rows::read());

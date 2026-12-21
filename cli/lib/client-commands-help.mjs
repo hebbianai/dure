@@ -246,7 +246,6 @@ Use exact source and destination Space IDs from client observe. Repeating the sa
 recovery as the UI Refresh and Resume session controls, including closed-source recovery.
 When a terminal offers reconnect, pane act retries the same session attachment without restarting its provider.
 A pending result acknowledges the request; read pane state again to confirm attachment.
-When Chat offers resend_last_message, pane act invokes the same retained-message recovery as its button.
 Inspect pane state first; reuse the same --idempotency-key after an uncertain action response.
 Only an explicit error.execution=not_started refusal permits a new key after the stated recovery.
 For pane_not_found, reopen the existing pane and confirm pane state first; the previous key keeps its refusal.

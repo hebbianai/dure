@@ -65,7 +65,7 @@ pub use join::{
 pub use log::{Happened, LogEntry};
 pub use notify::{Chosen, Notice, announce};
 pub use page::{MAX_PAGE_BYTES, MAX_PAGE_ITEMS};
-pub use query::{Answer, MessagePage, Query, answer};
+pub use query::{Answer, MessagePage, MessageReceipt, MessageStatus, Query, answer};
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
 pub use recent::{Newest, Party, RECENT_TEXT_CHARACTERS, Recent, RecentCursor, RecentPage};
 pub use retention::swept;

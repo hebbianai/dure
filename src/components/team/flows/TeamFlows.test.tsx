@@ -114,6 +114,7 @@ function channelActions(): TeamChannelsActions {
 		showEarlier: vi.fn(async () => ({ taken: true as const, came: false })),
 		writeAnyway: vi.fn(),
 		readAttachment: vi.fn(async () => ({ mime: "image/png", dataB64: "" })),
+		readAttachmentHead: vi.fn(async () => ({ bytes: new Uint8Array(), whole: true })),
 		openAttachment: vi.fn(),
 		createChannel: vi.fn(async () => ({
 			taken: true as const,

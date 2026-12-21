@@ -496,7 +496,8 @@ const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 /// as a turn's start or end gives, nothing proves its prompt is ready: the
 /// Host would refuse the prompt, and typing could answer such a question. The
 /// wake waits for the agent's next turn without a prompt attempt; the message
-/// stays in the inbox (#1925).
+/// stays in the inbox (#1925). Cursor's session-start hook reports identity
+/// only; its first activity report likewise proves it passed startup (#3110).
 const FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
 
 /// Whether a wake to an observed `provider_id` session must wait for its
@@ -505,7 +506,7 @@ const FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
 /// cancelled, at a limit or on an error, its report proves the prompt was
 /// past any startup question.
 fn awaits_first_turn(provider_id: &str, provider_reported: bool) -> bool {
-    provider_id == "antigravity" && !provider_reported
+    matches!(provider_id, "antigravity" | "cursor") && !provider_reported
 }
 
 /// The Host held the wake: the provider is stopped at a usage or rate limit
@@ -696,11 +697,12 @@ mod tests {
     }
 
     #[test]
-    fn an_antigravity_wake_waits_for_the_first_turn_its_process_finishes() {
-        // Restarted or just started: nothing reported from this process yet.
-        assert!(awaits_first_turn("antigravity", false));
-        // Any report, however its turn ended, proves the prompt was reached.
-        assert!(!awaits_first_turn("antigravity", true));
+    fn a_wake_without_a_ready_prompt_waits_for_its_process_to_report() {
+        for provider in ["antigravity", "cursor"] {
+            // A session-start identity alone does not prove prompt readiness.
+            assert!(awaits_first_turn(provider, false));
+            assert!(!awaits_first_turn(provider, true));
+        }
         // Other providers report their prompt themselves.
         assert!(!awaits_first_turn("claude", false));
         assert!(!awaits_first_turn("codex", false));

@@ -51,6 +51,28 @@ describe("Dure's notice beside a chat message", () => {
     }
   });
 
+  it("reads a move to another account by why it stopped, and a kind it doesn't know by its summary", () => {
+    const summary = "Moved to another account after a usage limit. The agent continues.";
+    expect(chatItemNotice({ kind: "account_move", stopped_by: "usage_limit", summary })).toEqual({
+      kind: "account_move",
+      stoppedBy: "usage_limit",
+    });
+    // A reason the phone doesn't know reads as the move without one.
+    expect(chatItemNotice({ kind: "account_move", stopped_by: "a_later_reason", summary })).toEqual({
+      kind: "account_move",
+    });
+    for (const notice of [
+      { kind: "other", summary: "A poll closed." },
+      { kind: "poll_results", votes: 3, summary: "A poll closed." },
+      { kind: "account_move", stopped_by: "usage_limit", extra: 1, summary: "A poll closed." },
+    ]) {
+      expect(chatItemNotice(notice)).toEqual({ kind: "other", summary: "A poll closed." });
+    }
+    for (const summary of ["", "Two\nlines.", "x".repeat(513)]) {
+      expect(chatItemNotice({ kind: "poll_results", summary })).toBeUndefined();
+    }
+  });
+
   it("bounds a sender as the app does: nonempty, at most 256 bytes", () => {
     const sender = (fields: Record<string, unknown>) =>
       chatItemNotice({ kind: "remote_message", sender: { label: "an agent on build-box", remote: { ...remote, ...fields } } });

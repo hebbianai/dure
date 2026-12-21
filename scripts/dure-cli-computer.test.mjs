@@ -49,6 +49,8 @@ cp.spawnSync = (command, args) => {
   if (args[0] === "-l") {
     let activePid = fixture.frontmostPid ?? 7;
     let postedCount = 0;
+    let seconds = 0;
+    let lockAttempts = 0;
     const record = (kind, value) => fs.appendFileSync(${JSON.stringify(inputPath)}, JSON.stringify({ kind, ...value }) + "\\n");
     const apps = fixture.desktop?.apps ?? [];
     // As JXA: a filter answers for all its matches, and index 0 is the first.
@@ -64,15 +66,27 @@ cp.spawnSync = (command, args) => {
       return { 0: first, unixId: () => matches.map((app) => app.unixId) };
     };
     const events = {
-      applicationProcesses: { whose: (selector) => fixture.desktop
-        ? matching(selector)
-        : { unixId: () => { record("resolve", selector); return [42]; } } },
+      applicationProcesses: { whose: (selector) => {
+        if (fixture.desktop) return matching(selector);
+        if (selector.unixId) {
+          const menuBarItems = { byName: (menu) => ({ menus: [{ menuItems: { byName: (item) => ({
+            click() { record("menu", { pid: selector.unixId, menu, item }); },
+          }) } }] }) };
+          return [{ menuBars: [{ menuBarItems }] }];
+        }
+        return { unixId: () => { record("resolve", selector); return fixture.pids ?? [42]; } };
+      } },
       keystroke: () => { throw new Error("Global input is forbidden"); },
       keyCode: () => { throw new Error("Global input is forbidden"); },
     };
     const array = (values) => ({ count: values.length, objectAtIndex: (i) => values[i] });
     const app = { AXWindows: fixture.windows ?? [], AXManualAccessibility: false };
     const native = Object.assign((text) => fixture.windows ? text : ({ dataUsingEncoding: () => ({ bytes: text }) }), {
+      NSFileManager: { defaultManager: { createDirectoryAtPathWithIntermediateDirectoriesAttributesError() {} } },
+      open: (directory) => { if (fixture.trackLock) record("lock", { directory }); return 3; },
+      flock: () => ++lockAttempts <= (fixture.busy ?? 0) ? -1 : 0,
+      close: () => { if (fixture.trackLock) record("release", {}); return 0; },
+      CGEventSourceSecondsSinceLastEventType: () => fixture.typing ? 0 : (fixture.idle ?? 60) + seconds,
       AXIsProcessTrusted: () => fixture.trusted !== false,
       AXUIElementCreateApplication: (pid) => { record("ax", { pid }); return app; },
       AXValueGetValue: (value, type, bytes) => { bytes.values = [value[0], 0, value[1]]; return true; },
@@ -164,8 +178,8 @@ cp.spawnSync = (command, args) => {
       },
       responsibility_get_pid_responsible_for_pid: (pid) => (fixture.responsible ?? {})[pid] ?? pid,
       NSWorkspace: { sharedWorkspace: { frontmostApplication: { get processIdentifier() { return activePid; } } } },
-      NSProcessInfo: { processInfo: { systemUptime: 0 } },
-      NSRunLoop: { currentRunLoop: { runUntilDate: (seconds) => record("wait", { seconds }) } },
+      NSProcessInfo: { processInfo: { get systemUptime() { return seconds; } } },
+      NSRunLoop: { currentRunLoop: { runUntilDate: (delay) => { seconds += delay; record("wait", { seconds: delay }); } } },
       NSDate: { dateWithTimeIntervalSinceNow: (seconds) => seconds },
       TISCopyCurrentASCIICapableKeyboardLayoutInputSource: () => ({}),
       TISGetInputSourceProperty: () => ({}),
@@ -202,12 +216,6 @@ cp.spawnSync = (command, args) => {
     } catch (error) {
       return { status: 1, stdout: "", stderr: "execution error: " + error + "\\n" };
     }
-  }
-  if (String(args[1]).includes("get unix id of every process")) {
-    return { status: 0, stdout: (fixture.menuPids ?? "42") + "\\n", stderr: "" };
-  }
-  if (String(args[1]).includes("get bundle identifier of")) {
-    return { status: 0, stdout: (fixture.menuBundle ?? "com.apple.Notes") + "\\n", stderr: "" };
   }
   return { status: 0, stdout: "", stderr: "" };
 };
@@ -389,34 +397,35 @@ describe("dure computer input", () => {
   ])("accepts menu arguments: %j", (...args) => {
     const result = run(["computer", ...args]);
     expect(result).toMatchObject({ status: 0, stderr: "" });
-    expect(result.calls.map(({ command }) => command)).toEqual(["osascript", "osascript", "osascript"]);
-    expect(result.calls[0].args[1]).toContain('unix id of every process whose name is "Notes"');
-    expect(result.calls[1].args[1]).toContain("bundle identifier of first process whose unix id is 42");
-    expect(result.calls[2].args[1]).toContain('first process whose unix id is 42 to click menu item "New Note" of menu "File"');
+    expect(result.calls.map(({ command }) => command)).toEqual(["osascript"]);
+    expect(result.inputs.filter(({ kind }) => kind !== "wait")).toEqual([
+      { kind: "resolve", name: "Notes" },
+      { kind: "menu", pid: 42, menu: "File", item: "New Note" },
+    ]);
   });
 
   it.each([
-    ["", "computer_app_not_running"],
-    ["42, 43", "computer_app_ambiguous"],
-  ])("clicks no menu unless one process has the name (%j)", (menuPids, code) => {
-    const result = run(["computer", "menu", "Notes", "File", "New Note"], { menuPids });
+    [[], "computer_app_not_running"],
+    [[42, 43], "computer_app_ambiguous"],
+  ])("clicks no menu unless one process has the name (%j)", (pids, code) => {
+    const result = run(["computer", "menu", "Notes", "File", "New Note"], { pids });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(code);
-    expect(result.calls.some(({ args }) => String(args[1]).includes("click menu item"))).toBe(false);
+    expect(result.inputs.some(({ kind }) => kind === "menu")).toBe(false);
   });
 
   it("clicks the menu of an app with no bundle identifier", () => {
-    const result = run(["computer", "menu", "Tool", "File", "Open"], { menuBundle: "missing value" });
+    const result = run(["computer", "menu", "Tool", "File", "Open"], { bundles: { 42: null } });
     expect(result).toMatchObject({ status: 0, stderr: "" });
-    expect(result.calls.at(-1).args[1]).toContain("click menu item");
+    expect(result.inputs).toContainEqual({ kind: "menu", pid: 42, menu: "File", item: "Open" });
   });
 
   it.each(["io.hebbian.ade", "io.hebbian.ade.dev.a1b2"])("clicks no menu of Dure's own app (%s)", (menuBundle) => {
-    const result = run(["computer", "menu", "Dure", "File", "New Window"], { menuBundle });
+    const result = run(["computer", "menu", "Dure", "File", "New Window"], { bundles: { 42: menuBundle } });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("computer_target_refused");
-    expect(result.calls).toHaveLength(2);
-    expect(result.calls.some(({ args }) => String(args[1]).includes("click menu item"))).toBe(false);
+    expect(result.calls).toHaveLength(1);
+    expect(result.inputs.some(({ kind }) => kind === "menu")).toBe(false);
   });
 
   it.each([
@@ -739,6 +748,43 @@ const axWindow = (...children) => ({ AXRole: "AXWindow", hash: 1, AXChildren: ch
 const toggle = { AXRole: "AXCheckBox", AXTitle: "Show", AXEnabled: true, AXValue: 0, hash: 2 };
 const field = { AXRole: "AXTextField", AXDescription: "Name", AXEnabled: true, AXValue: "before", hash: 3 };
 const controls = { windows: [axWindow(toggle, field)] };
+
+describe("dure computer input coordination", () => {
+  it.each([
+    ["press", "--pid", "42", "Show"], ["fill", "--app", "Notes", "Name", "after"],
+    ["key", "Notes", "return"], ["type", "--pid", "42", "hello"], ["menu", "Notes", "File", "New Note"],
+    ["tree", "--app", "Notes", "--full"],
+  ])("waits for the PID lock and a typing pause before %s", (...args) => {
+    const ax = ["press", "fill", "tree"].includes(args[0]) ? controls : {};
+    const result = run(["computer", ...args], { ...ax, busy: 2, trackLock: true, frontmostPid: 42, idle: 1 });
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    const order = result.inputs.map(({ kind }) => kind);
+    const firstAction = order.findIndex((kind) => ["press", "set", "posted", "menu"].includes(kind));
+    expect(firstAction).toBeGreaterThan(order.indexOf("lock"));
+    expect(result.inputs.find(({ kind }) => kind === "lock").directory).toMatch(/computer-input\/42$/);
+    expect(result.inputs.slice(0, firstAction).reduce((sum, input) => sum + (input.seconds ?? 0), 0)).toBeGreaterThanOrEqual(1);
+    expect(order.at(-1)).toBe("release");
+  });
+
+  it("lets a person type elsewhere while acting on a different app", () => {
+    const result = run(["computer", "press", "--pid", "42", "Show"], { ...controls, typing: true, frontmostPid: 7 });
+    expect(result.status).toBe(0);
+    expect(result.inputs.some(({ seconds }) => seconds === 0.1)).toBe(false);
+  });
+
+  it.each([{ busy: 500 }, { typing: true }])("leaves a busy app untouched and releases the descriptor", (fixture) => {
+    const result = run(["computer", "fill", "--app", "Notes", "Name", "after"],
+      { ...controls, trackLock: true, frontmostPid: 42, ...fixture });
+    expect(result.status).toBe(1);
+    expect(result.inputs.filter(({ kind }) => ["posted", "set", "activate", "release"].includes(kind))).toEqual([{ kind: "release" }]);
+  });
+
+  it("never locks or waits to read a tree", () => {
+    const result = run(["computer", "tree", "--pid", "42"], { ...controls, trackLock: true, frontmostPid: 42, typing: true });
+    expect(result.status).toBe(0);
+    expect(result.inputs.some(({ kind }) => kind === "lock")).toBe(false);
+  });
+});
 
 describe("dure computer tree", () => {
   it("reads just the first window without writing, escaping data and skipping protected values", () => {

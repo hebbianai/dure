@@ -197,7 +197,7 @@ export function useWorkView(): WorkView {
 					key: agent.id,
 					state: displayStates[agent.id],
 					lifecycle: lifecycles[agent.id],
-					activityAt: activityTimes.get(agent.id),
+					activityAt: activityTimes.get(agent),
 				},
 				agentRests[agent.id],
 			);

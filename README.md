@@ -60,7 +60,7 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # What an agent runs when it has something for you:
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [Run a team with a lead agent →](https://docs.dureai.dev/en/lead-agent-team) · [CLI runs and schedules](https://docs.dureai.dev/en/cli-and-automation) · [Messages and decisions](https://docs.dureai.dev/en/orchestration)
@@ -107,7 +107,7 @@ Dure is free and open source under Apache-2.0. It runs the coding-agent CLIs you
 
 Use your installed coding-agent CLIs and existing provider accounts. Model access, subscriptions and usage charges stay with your providers.
 
-Claude Code, Codex, OpenCode and Pi have structured-chat integrations where the installed runtime supports them. Terminal, history, resume and account features vary by provider. [Check provider capabilities →](https://docs.dureai.dev/en/providers)
+Claude Code, Codex, OpenCode, Pi and Antigravity have structured-chat integrations where the installed runtime supports them. Terminal, history, resume and account features vary by provider. [Check provider capabilities →](https://docs.dureai.dev/en/providers)
 
 ## Install and platform status
 

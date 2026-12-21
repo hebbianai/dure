@@ -39,12 +39,20 @@ impl Opened {
         seq: u64,
     ) -> Result<Option<Message>, PersonalError> {
         let person = self.person.clone();
-        self.look(move |facts| {
-            facts
-                .message(&conversation, seq)
-                .filter(|message| message.author == person && message.deleted_at_ms.is_none())
-        })
-        .await
+        let place = conversation.clone();
+        let message = self
+            .look(move |facts| {
+                facts
+                    .message(&place, seq)
+                    .filter(|message| message.author == person && message.deleted_at_ms.is_none())
+            })
+            .await?;
+        if let Some(status) = self.reply_status(conversation).await?
+            && seq <= status.answered
+        {
+            return Ok(None);
+        }
+        Ok(message)
     }
 
     /// Makes `agent`, one of this backend's agents here now, known with no
