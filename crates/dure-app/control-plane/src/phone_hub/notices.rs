@@ -195,6 +195,7 @@ pub(crate) struct Sender {
     /// The key the phone lists it under: its id on chat, its bound session
     /// in a terminal.
     pub(crate) key: String,
+    /// What the person knows it by ([`super::PhoneHubService::agent_name`]).
     pub(crate) name: String,
     pub(crate) project: Option<String>,
     pub(crate) provider: Option<String>,
@@ -1094,9 +1095,9 @@ pub(crate) async fn resolve(state: &ServiceState, claim: &CallerAgentClaimV1) ->
     let project = super::unplaced::project_name(state, &agent.workspace_id).await;
     Some(Sender {
         key,
-        name: agent.display_name,
         project: (!project.is_empty()).then_some(project),
         provider: Some(agent.provider_id.as_str().to_string()),
+        name: state.phone_hub.agent_name(agent),
         agent_id,
     })
 }

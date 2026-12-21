@@ -346,6 +346,12 @@ and status-check requirements; force-push, deletion and linear-history rules
 remain in the separate branch-protection ruleset. The existing administrator
 `komojini` retains the previously configured full ruleset bypass.
 
+They don't use it while the queue works: [nothing merges around the
+queue](../../CONTRIBUTING.md#checks-and-review), urgent fixes included. A direct
+push or merge starts the checks of every entry being checked again. Only when
+GitHub's queue itself is down does a maintainer merge directly, and says why on
+#2866.
+
 Every push to `main` starts a run of the same checks. A maintainer's direct push
 gets every check its range waits for. For commits the merge queue put there, the
 run confirms that the queue checked each of them on top of a checked commit and

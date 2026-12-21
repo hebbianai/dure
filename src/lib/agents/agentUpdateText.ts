@@ -1,9 +1,11 @@
 import {
+	type AgentUpdateCandidate,
 	type AgentUpdateCounts,
 	type AgentUpdateRowState,
 	type AgentUpdateStopCause,
 	type AgentUpdateWaitReason,
 	agentUpdateCounts,
+	oneRelease,
 } from "@/lib/agents/agentUpdate";
 import type { AgentUpdateRunState } from "@/lib/agents/agentUpdateRun";
 import { sentences, t } from "@/lib/i18n";
@@ -129,13 +131,12 @@ export function agentUpdateProgressText({
 }
 
 /** The line under the list's title, where things stand: what an update
- * does before a run; how far it is; where it stopped; or that it's done.
- * `olderCount` is how many agents run an older Dure now. */
+ * does before a run, while some agents run an older Dure (`older`); how far
+ * it is; where it stopped; or that the agents listed are up to date. */
 export function agentUpdateStatusText(
 	run: Pick<AgentUpdateRunState, "rows" | "stoppedAt">,
 	running: boolean,
-	olderCount: number,
-	version: string,
+	older: readonly Pick<AgentUpdateCandidate, "toVersion">[],
 ): string {
 	const stopped = run.rows.find((row) => row.agentId === run.stoppedAt);
 	if (stopped?.state.kind === "start_failed") {
@@ -143,8 +144,16 @@ export function agentUpdateStatusText(
 	}
 	const counts = agentUpdateCounts(run.rows.map((row) => row.state));
 	if (running) return agentUpdateProgressText(counts);
-	if (olderCount > 0) return t("agents.update.line", { version });
-	return counts.updated < counts.total
-		? agentUpdateProgressText(counts)
-		: t("agents.update.doneLine", { version });
+	if (older.length > 0) {
+		const version = oneRelease(older);
+		return version === null
+			? t("agents.update.lineReleases")
+			: t("agents.update.line", { version });
+	}
+	if (counts.updated < counts.total) return agentUpdateProgressText(counts);
+	// The list speaks only of its own agents, so it can name their release.
+	const doneVersion = oneRelease(run.rows);
+	return doneVersion === null
+		? t("agents.update.doneLineReleases")
+		: t("agents.update.doneLine", { version: doneVersion });
 }
