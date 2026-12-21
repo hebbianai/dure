@@ -194,21 +194,38 @@ impl Workspace {
             .expect("it asks")
     }
 
-    /// A secret's question, open, as the host keeps one: no agent asks one
-    /// before a client draws its card.
+    /// A secret's question, as `dure secret run` asks it through the
+    /// backend that will hold the value.
     fn asks_secret(&mut self, body: &str) -> u64 {
-        let asked = self.asks(body, Question::default());
-        self.host.apply(vec![Change::SetAsk {
+        let agent = self.agent();
+        let asked = self.held(&agent, body, Some(secret()), None);
+        asked.expect("it asks for a secret")
+    }
+
+    /// A post of the backend that holds its agents' secrets (#2843).
+    fn held(
+        &mut self,
+        caller: &Caller,
+        body: &str,
+        ask: Option<Question>,
+        answers: Option<Answers>,
+    ) -> Result<u64, Refusal> {
+        self.sent += 1;
+        let post = Command::Post {
             conversation: self.dm.clone(),
-            seq: asked,
-            ask: Box::new(Ask {
-                question: secret(),
-                state: AskState::Open,
-                settled_by: None,
-                settled_at_ms: None,
-            }),
-        }]);
-        asked
+            thread: None,
+            body: body.to_string(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            client_id: ClientId::new(format!("c-{}", self.sent)).expect("a client id"),
+            ask: ask.map(Box::new),
+            answers: answers.map(Box::new),
+            signed: None,
+        };
+        match self.host.run_held(&self.policy, caller, &post)? {
+            Reply::Posted { seq, .. } => Ok(seq),
+            other => panic!("posted: {other:?}"),
+        }
     }
 
     fn set_ask(&mut self, caller: &Caller, seq: u64, to: AskTo) -> Result<Reply, Refusal> {
@@ -371,10 +388,10 @@ fn a_secret_is_never_answered_in_words() {
     assert_eq!(stands(&ws, asked), (AskState::Answered, Some(answer)));
 }
 
-/// That a secret was given comes with the value's path (#2843): until then
-/// nobody says it, not the person and not their backend.
+/// That a secret was given is said by the backend that holds it (#2843),
+/// never by a client, and the backend says nothing else that way.
 #[test]
-fn nobody_says_a_secret_was_given_yet() {
+fn only_the_backend_that_holds_it_says_a_secret_was_given() {
     let mut ws = workspace();
     let asked = ws.asks_secret("I need the deploy key.");
     let given = Answers {
@@ -382,11 +399,40 @@ fn nobody_says_a_secret_was_given_yet() {
         value: Some(AskAnswer::Secret { given: true }),
     };
     let person = ws.person();
-    let refused = ws.post(&person, "", None, Some(given));
-    assert_eq!(
-        refused,
-        Err(Refusal::InvalidAnswer("given_by_backend".into()))
-    );
+    let refused = ws.post(&person, "", None, Some(given.clone()));
+    let by_dure = Err(Refusal::InvalidAnswer("by_dure_secret_run".into()));
+    assert_eq!(refused, by_dure);
+    assert_eq!(stands(&ws, asked), (AskState::Open, None));
+
+    let declined = Answers {
+        seq: asked,
+        value: Some(AskAnswer::Secret { given: false }),
+    };
+    let not_held = Err(Refusal::InvalidAnswer("not_held".into()));
+    assert_eq!(ws.held(&person, "", None, Some(declined)), not_held);
+    let agent = ws.agent();
+    let as_agent = ws.held(&agent, "", None, Some(given.clone()));
+    assert_eq!(as_agent, Err(Refusal::PersonOnly));
+
+    let answer = ws.held(&person, "", None, Some(given)).expect("given");
+    assert_eq!(ws.message(answer).body, "Deploy key: given, once");
+    assert_eq!(stands(&ws, asked), (AskState::Answered, Some(answer)));
+}
+
+/// A secret's card comes from `dure secret run` alone: asked any other way,
+/// a client that can't draw it would invite the value as words (#2843).
+#[test]
+fn only_the_backend_that_holds_it_asks_for_a_secret() {
+    let mut ws = workspace();
+    let agent = ws.agent();
+    let by_dure = Err(Refusal::InvalidAsk("by_dure_secret_run".into()));
+    assert_eq!(ws.post(&agent, "?", Some(secret()), None), by_dure);
+    let not_held = Err(Refusal::InvalidAsk("not_held".into()));
+    assert_eq!(ws.held(&agent, "?", Some(choice()), None), not_held);
+    let person = ws.person();
+    let not_here = Err(Refusal::InvalidAsk("not_here".into()));
+    assert_eq!(ws.held(&person, "?", Some(secret()), None), not_here);
+    let asked = ws.held(&agent, "?", Some(secret()), None).expect("asked");
     assert_eq!(stands(&ws, asked), (AskState::Open, None));
 }
 
@@ -471,7 +517,7 @@ fn what_cannot_be_asked_is_refused_with_why() {
         (password, "asks_for_secret"),
         (key, "key_in_command"),
         (default, "no_default_yet"),
-        (secret(), "no_secret_card_yet"),
+        (secret(), "by_dure_secret_run"),
     ] {
         let asked = ws.post(&agent, "?", Some(question), None);
         assert_eq!(asked, Err(Refusal::InvalidAsk(why.into())), "{why}");

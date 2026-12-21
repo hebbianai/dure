@@ -740,6 +740,9 @@ async fn execute_prepared_stage(
                         launch_idempotency_key,
                         session,
                     } = launch_receipt;
+                    // The agent's own Host, for who may fetch what the
+                    // person gives its commands (#2843).
+                    launcher.give_started_host(receipt.plan.agent_id.as_str(), &session);
                     // The provider is already running. Its session-start hook
                     // opens the Session's durable inbox only once an Agent
                     // binds the Session, so the binding is recorded before

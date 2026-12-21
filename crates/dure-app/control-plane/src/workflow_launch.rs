@@ -22,7 +22,7 @@ use dure_app::{
 use hmux_client::{
     FreshAgentPromptDelivery, LocalSessionCatalog, LocalSessionObserver,
     ManagedCreateAdvanceResolution, ManagedCreateFailureDisposition, ManagedSessionCreator,
-    ObserverAttachOptions, ObserverEvent, PresentationCheckpointPredecessor,
+    ObserverAttachOptions, ObserverEvent, PresentationCheckpointPredecessor, ProcessDescriptor,
     ProviderConversationIdentitySeed, ProviderStateEnvironment, SessionClass, SessionDescriptor,
     SessionFence, SessionLifecycle, SessionSelector, TerminalSurfaceAttachment,
 };
@@ -38,6 +38,7 @@ const LAUNCH_PROMPT_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(30);
 const MANAGED_CREATE_PENDING_CODE: &str = "hmux_managed_create_pending";
 
 mod checkout;
+pub(crate) mod started_hosts;
 pub(crate) use checkout::launch_independent;
 mod managed_create;
 pub(crate) use managed_create::managed_create_request;
@@ -46,6 +47,8 @@ pub(crate) use managed_create::managed_create_request;
 pub(crate) struct HmuxWorkflowSessionLauncher {
     runtime_executable: PathBuf,
     discovery_root: PathBuf,
+    /// The Host of each session its runtime started, in memory only.
+    started: Arc<started_hosts::StartedHosts>,
 }
 
 /// Ephemeral provider-state material stays in the control-plane adapter and
@@ -58,6 +61,21 @@ pub(crate) trait CredentialAwareWorkflowSessionLauncher: Send + Sync {
         provider_state_environment: ProviderStateEnvironment,
         presentation_predecessor: Option<PresentationCheckpointPredecessor>,
     ) -> WorkflowSessionLaunchFutureV1;
+
+    /// `agent` runs in `session` now, just launched (#2843): it has the
+    /// Host this launcher's runtime started for it, and no other. A launcher
+    /// that starts no Host keeps nothing.
+    fn give_started_host(&self, _agent: &str, _session: &WorkflowSessionGenerationV1) {}
+
+    /// The Host of `agent`'s session `generation`, when this launcher's
+    /// runtime started it for the agent: none for any other.
+    fn started_host(
+        &self,
+        _agent: &str,
+        _generation: &started_hosts::Generation,
+    ) -> Option<ProcessDescriptor> {
+        None
+    }
 
     /// Tell the Host that the provider just launched into `session` stops at
     /// a first-run prompt before it reads any input, so its agent runtime
@@ -153,7 +171,13 @@ impl HmuxWorkflowSessionLauncher {
         Self {
             runtime_executable,
             discovery_root,
+            started: Arc::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn started_hosts(&self) -> &started_hosts::StartedHosts {
+        &self.started
     }
 
     fn launch_with_environment(
@@ -164,6 +188,7 @@ impl HmuxWorkflowSessionLauncher {
     ) -> WorkflowSessionLaunchFutureV1 {
         let runtime_executable = self.runtime_executable.clone();
         let discovery_root = self.discovery_root.clone();
+        let started = Arc::clone(&self.started);
         Box::pin(async move {
             request
                 .validate()
@@ -186,18 +211,25 @@ impl HmuxWorkflowSessionLauncher {
                         | ManagedCreateAdvanceResolution::Advanced(created),
                     ) => {
                         let descriptor = created.session().descriptor();
+                        let session = WorkflowSessionGenerationV1 {
+                            session_id: descriptor.session_id.clone(),
+                            workspace_id: descriptor.workspace_id.clone(),
+                            provider_id: request.provider_id,
+                            runner_principal: descriptor.runner_principal.clone(),
+                            runner_instance: descriptor.runner_instance.clone(),
+                            channel_epoch: descriptor.channel_epoch.clone(),
+                            host_instance_id: descriptor.host_instance_id.clone(),
+                            terminal_epoch: descriptor.terminal_epoch.clone(),
+                        };
+                        // Only a Host the runtime started now, never one a
+                        // ledger names.
+                        if let Some(host) = created.spawned_host() {
+                            let generation = started_hosts::Generation::of(&session);
+                            started.started(generation, host.clone());
+                        }
                         Ok(WorkflowSessionLaunchReceiptV1 {
                             launch_idempotency_key: created.receipt().idempotency_key().to_owned(),
-                            session: WorkflowSessionGenerationV1 {
-                                session_id: descriptor.session_id.clone(),
-                                workspace_id: descriptor.workspace_id.clone(),
-                                provider_id: request.provider_id,
-                                runner_principal: descriptor.runner_principal.clone(),
-                                runner_instance: descriptor.runner_instance.clone(),
-                                channel_epoch: descriptor.channel_epoch.clone(),
-                                host_instance_id: descriptor.host_instance_id.clone(),
-                                terminal_epoch: descriptor.terminal_epoch.clone(),
-                            },
+                            session,
                         })
                     }
                     Ok(ManagedCreateAdvanceResolution::Pending) => {
@@ -231,6 +263,19 @@ impl CredentialAwareWorkflowSessionLauncher for HmuxWorkflowSessionLauncher {
             provider_state_environment,
             presentation_predecessor,
         )
+    }
+
+    fn give_started_host(&self, agent: &str, session: &WorkflowSessionGenerationV1) {
+        self.started
+            .give(agent, &started_hosts::Generation::of(session));
+    }
+
+    fn started_host(
+        &self,
+        agent: &str,
+        generation: &started_hosts::Generation,
+    ) -> Option<ProcessDescriptor> {
+        self.started.of(agent, generation)
     }
 
     fn report_startup_gate(
