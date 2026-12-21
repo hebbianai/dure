@@ -18,6 +18,8 @@ const MESSAGE_KEYS = {
 	reader_failed: "scm.gitRead.readerFailed",
 	not_versioned: "scm.gitRead.notVersioned",
 	directory_missing: "scm.gitRead.directoryMissing",
+	worktree_replaced: "scm.gitRead.worktreeReplaced",
+	base_commit_missing: "scm.gitRead.baseCommitMissing",
 } as const;
 
 export type GitReadFailure = keyof typeof MESSAGE_KEYS;

@@ -50,5 +50,5 @@ export function useGitAvailability(hostId: string | null, enabled = true) {
 			: enabled && observation?.check === check
 				? observation.value
 				: { status: "checking" };
-	return { state, recheck, hostName: host?.name };
+	return { state, recheck, hostName: host?.name, hostId };
 }

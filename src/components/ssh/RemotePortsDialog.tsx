@@ -60,6 +60,7 @@ export function RemotePortsDialog({
 				{listing.status === "failed" && (
 					<SshFailure
 						error={listing.error}
+						hostId={host.id}
 						onRetry={() => void ports.refresh()}
 						busy={ports.refreshing}
 						leaveDialog={onClose}
