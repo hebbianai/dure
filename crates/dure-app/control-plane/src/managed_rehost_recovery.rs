@@ -58,9 +58,10 @@ use dure_app::{AgentIdV1, AgentSpawnParentV1, OperationIdV1, ProviderIdV1};
 use dure_app_sqlite::SqliteDomainStore;
 use futures_util::future::BoxFuture;
 use hmux_client::recovery_journal::{
-    CompletedManagedRehostOperation, ManagedRehostExpiry, ManagedRehostExpiryCause,
-    ManagedRehostResolutionLookup, PendingManagedRehostOperation, expire_pending_managed_rehost,
-    managed_rehost_operations, resolve_managed_rehost_current,
+    CompletedManagedRehostOperation, ManagedRehostEdge, ManagedRehostExpiry,
+    ManagedRehostExpiryCause, ManagedRehostResolutionLookup, PendingManagedRehostOperation,
+    expire_pending_managed_rehost, managed_rehost_edges, managed_rehost_operations,
+    resolve_managed_rehost_current,
 };
 use hmux_client::{ManagedSessionRehoster, refused_for_conversation_writer};
 use hmux_runtime_contract::{
@@ -136,8 +137,7 @@ pub(crate) struct RehostSource<'a> {
     pub(crate) session_id: &'a str,
     pub(crate) workspace_id: &'a str,
     pub(crate) conversation: Option<&'a ProviderConversationIdentitySeed>,
-    /// The sessions its source was rehosted from, nearest first, as far as
-    /// the journal still records them.
+    /// The sessions its source was rehosted from, nearest first.
     pub(crate) predecessors: &'a [AgentSpawnParentV1],
 }
 
@@ -615,19 +615,40 @@ pub(crate) async fn sweep(
             .map_err(|error| error.to_string())??
     };
     let mut report = SweepReport::default();
-    let created_by = replacements(&operations.completed);
+    // Read only when an operation is old enough to ask about: it is a cold
+    // scan of every edge this machine's rehosts ever made.
+    let edges = if operations
+        .pending
+        .iter()
+        .any(|operation| operation.age(now_unix_ms) >= minimum_age)
+    {
+        let root = discovery_root.clone();
+        tokio::task::spawn_blocking(move || managed_rehost_edges(&root))
+            .await
+            .map_err(|error| error.to_string())?
+    } else {
+        Ok(Vec::new())
+    };
+    let created_by = edges.as_deref().map(replacements);
     for operation in operations.pending {
         if operation.age(now_unix_ms) < minimum_age {
             report.deferred += 1;
             continue;
         }
-        let predecessors = predecessors(&created_by, &operation);
-        let went_on = records
-            .went_on(RehostSource {
-                predecessors: &predecessors,
-                ..RehostSource::from(&operation)
-            })
-            .await;
+        // Without its lineage the store can't tell a predecessor's binding
+        // from another session's: the runtime alone decides then.
+        let went_on = match &created_by {
+            Ok(created_by) => {
+                let predecessors = predecessors(created_by, &operation);
+                records
+                    .went_on(RehostSource {
+                        predecessors: &predecessors,
+                        ..RehostSource::from(&operation)
+                    })
+                    .await
+            }
+            Err(error) => Err(format!("its lineage is unreadable: {error}")),
+        };
         match went_on {
             Ok(false) => {}
             Ok(true) => {
@@ -711,19 +732,17 @@ pub(crate) async fn sweep(
 }
 
 /// The source of the completed rehost that created each session.
-fn replacements(
-    completed: &[CompletedManagedRehostOperation],
-) -> HashMap<(&str, &str), AgentSpawnParentV1> {
-    completed
+fn replacements(edges: &[ManagedRehostEdge]) -> HashMap<(&str, &str), AgentSpawnParentV1> {
+    edges
         .iter()
-        .map(|operation| {
+        .map(|edge| {
             let target = (
-                operation.target_session_id.as_str(),
-                operation.target_workspace_id.as_str(),
+                edge.target_session_id.as_str(),
+                edge.target_workspace_id.as_str(),
             );
             let source = AgentSpawnParentV1 {
-                session_id: operation.source_session_id.clone(),
-                workspace_id: operation.source_workspace_id.clone(),
+                session_id: edge.source_session_id.clone(),
+                workspace_id: edge.source_workspace_id.clone(),
             };
             (target, source)
         })
@@ -731,8 +750,8 @@ fn replacements(
 }
 
 /// The sessions a pending operation's source was rehosted from, nearest
-/// first. Each journal record names one edge, so the walk ends within as many
-/// steps, also on a cycle.
+/// first. Each edge is one step, so the walk ends within as many steps, also
+/// on a cycle.
 fn predecessors(
     created_by: &HashMap<(&str, &str), AgentSpawnParentV1>,
     operation: &PendingManagedRehostOperation,

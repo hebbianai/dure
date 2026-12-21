@@ -14,6 +14,8 @@ use hmux_client::{
     ManagedRehostRequest, ManagedStopOutcome, ManagedStopReceipt, PermissionMode,
 };
 
+use sha2::{Digest, Sha256};
+
 use super::native_session_lookup_tests::seed_agent;
 use super::*;
 use crate::managed_rehost_recovery::{
@@ -111,8 +113,8 @@ fn strand(root: &Path, (session, workspace): (&str, &str)) {
 }
 
 /// A rehost of `source` into `target` in the same workspace that ran to its
-/// receipts, while nobody published it.
-fn complete(root: &Path, (session, workspace): (&str, &str), target: &str) {
+/// receipts, while nobody published it. Returns its journal record's path.
+fn complete(root: &Path, (session, workspace): (&str, &str), target: &str) -> PathBuf {
     let number = OPERATIONS.fetch_add(1, Ordering::SeqCst);
     let operation = format!("recovery4_{number:016x}_{}", "0".repeat(64));
     let request = ManagedRehostRequest::new(
@@ -191,6 +193,11 @@ fn complete(root: &Path, (session, workspace): (&str, &str), target: &str) {
             operation_checkpoint: Some(checkpoint),
         })
         .unwrap();
+    let recovery_id = format!("{MANAGED_REHOST_RECOVERY_ID_PREFIX}{operation}");
+    root.join(".recovery").join(format!(
+        "operation_{}.json",
+        &format!("{:x}", Sha256::digest(recovery_id.as_bytes()))[..32]
+    ))
 }
 
 #[tokio::test]
@@ -242,33 +249,44 @@ async fn a_reservation_for_an_older_record_never_runs_once_the_writer_is_gone() 
 
 #[tokio::test]
 async fn a_rehost_of_a_session_an_unpublished_rehost_created_runs_for_the_agent_bound_before_it() {
-    let (_root, state, launcher, _prompt_deliverer) = fixture(Vec::new()).await;
-    bind(&state, "agent-older", OLDER, 10).await;
-    let journal = state.hmux_identity.discovery_root.clone();
-    // The app ended after the older session's rehost completed and before it
-    // published it; the rehost of the session that one created then lost its
-    // client too.
-    complete(&journal, OLDER, MIDDLE.0);
-    strand(&journal, MIDDLE);
-    let resumer = Arc::new(WriterGone::default());
-    let publisher: &ServiceState = &state;
+    // Also once journal GC retired that completed rehost: the successor index
+    // keeps its edge.
+    for retired in [false, true] {
+        let (_root, state, launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+        bind(&state, "agent-older", OLDER, 10).await;
+        let journal = state.hmux_identity.discovery_root.clone();
+        // The app ended after the older session's rehost completed and before
+        // it published it; the rehost of the session that one created then
+        // lost its client too.
+        let record = complete(&journal, OLDER, MIDDLE.0);
+        if retired {
+            std::fs::remove_file(record).unwrap();
+        }
+        strand(&journal, MIDDLE);
+        let resumer = Arc::new(WriterGone::default());
+        let publisher: &ServiceState = &state;
 
-    let report = sweep(
-        journal.clone(),
-        Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
-        state.store.as_ref(),
-        publisher,
-        &mut CompletedRehosts::default(),
-        Duration::ZERO,
-    )
-    .await
-    .unwrap();
+        let report = sweep(
+            journal.clone(),
+            Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
+            state.store.as_ref(),
+            publisher,
+            &mut CompletedRehosts::default(),
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
 
-    // Its conversation went on nowhere else: the Agent still bound to the
-    // older session holds it through the session its rehost created.
-    assert_eq!(*resumer.resumed.lock().unwrap(), [MIDDLE.0]);
-    assert_eq!((report.resumed, report.ended), (1, 0));
-    assert!(launcher.requests().is_empty());
+        // Its conversation went on nowhere else: the Agent still bound to the
+        // older session holds it through the session its rehost created.
+        assert_eq!(
+            *resumer.resumed.lock().unwrap(),
+            [MIDDLE.0],
+            "retired={retired}"
+        );
+        assert_eq!((report.resumed, report.ended), (1, 0), "retired={retired}");
+        assert!(launcher.requests().is_empty());
+    }
 }
 
 #[tokio::test]

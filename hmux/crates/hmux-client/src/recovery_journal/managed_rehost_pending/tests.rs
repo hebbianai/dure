@@ -477,8 +477,6 @@ fn a_rehost_that_ran_to_its_receipt_is_listed_as_completed() {
     assert_eq!(completed.operation_id, OPERATION_ID);
     assert_eq!(completed.source_session_id, SOURCE_SESSION);
     assert_eq!(completed.source_workspace_id, WORKSPACE);
-    assert_eq!(completed.target_session_id, REPLACEMENT);
-    assert_eq!(completed.target_workspace_id, WORKSPACE);
     assert_eq!(
         completed
             .conversation
@@ -500,6 +498,27 @@ fn a_rehost_that_ran_to_its_receipt_is_listed_as_completed() {
     assert_eq!(
         legacy.age(legacy.created_unix_ms + 2_000),
         Duration::from_secs(2)
+    );
+}
+
+#[test]
+fn a_completion_the_index_has_not_seen_yet_is_an_edge() {
+    let root = private_root();
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
+    // Pending, it made no edge yet.
+    drop(strand(root.path()));
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
+
+    let root = private_root();
+    write_completed(root.path(), unix_time_ms());
+    assert_eq!(
+        managed_rehost_edges(root.path()).unwrap(),
+        [ManagedRehostEdge {
+            source_session_id: SOURCE_SESSION.into(),
+            source_workspace_id: WORKSPACE.into(),
+            target_session_id: REPLACEMENT.into(),
+            target_workspace_id: WORKSPACE.into(),
+        }]
     );
 }
 

@@ -774,17 +774,12 @@ async fn an_empty_or_missing_journal_is_a_quiet_sweep() {
 
 #[test]
 fn a_pending_operation_counts_the_sessions_its_source_was_rehosted_from() {
-    let completed =
-        |(source, source_workspace): (&str, &str), target: &str| CompletedManagedRehostOperation {
-            operation_id: format!("{source}-to-{target}"),
-            source_session_id: source.into(),
-            source_workspace_id: source_workspace.into(),
-            target_session_id: target.into(),
-            target_workspace_id: WORKSPACE.into(),
-            created_unix_ms: 0,
-            completed_unix_ms: None,
-            conversation: None,
-        };
+    let completed = |(source, source_workspace): (&str, &str), target: &str| ManagedRehostEdge {
+        source_session_id: source.into(),
+        source_workspace_id: source_workspace.into(),
+        target_session_id: target.into(),
+        target_workspace_id: WORKSPACE.into(),
+    };
     let pending = |source: &str| PendingManagedRehostOperation {
         operation_id: OPERATION_ID.into(),
         source_session_id: source.into(),
