@@ -45,7 +45,8 @@ export function createScrollEndFollow() {
 		follow() {
 			following = true;
 		},
-		/** An explicit jump away from the end (e.g., jumping to an older message). */
+		/** An explicit jump away from the end, to a row the person asked for:
+		 * the report of that write alone would keep following. */
 		unfollow() {
 			following = false;
 		},

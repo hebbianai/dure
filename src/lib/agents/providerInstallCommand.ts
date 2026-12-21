@@ -72,6 +72,7 @@ export const INSTALLABLE_PROVIDER_IDS = [
 	"codex",
 	"kimi",
 	"gemini",
+	"cursor",
 	"pi",
 	"hermes",
 	"qwen-code",
@@ -157,6 +158,14 @@ const COMMANDS: Partial<Record<Provider, ProviderInstallCommands>> = {
 	gemini: {
 		npmPackage: "@google/gemini-cli",
 		verificationPlatforms: { windows: "where.exe /Q gemini" },
+	},
+	cursor: {
+		posixScript: { url: "https://cursor.com/install", shell: "bash" },
+		platforms: {},
+		verificationPlatforms: {
+			macos: '"$HOME/.local/bin/cursor-agent" --version',
+			linux: '"$HOME/.local/bin/cursor-agent" --version',
+		},
 	},
 	pi: { npmPackage: "@earendil-works/pi-coding-agent" },
 	hermes: {

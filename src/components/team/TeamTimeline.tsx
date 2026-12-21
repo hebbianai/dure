@@ -1,9 +1,12 @@
 import { CircleSlash } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
+import { MessagePictures } from "@/components/agents/chat/MessagePictures";
+import { teamPictures } from "@/components/team/TeamAttachments";
+import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
@@ -13,7 +16,8 @@ import type { ConversationKey } from "@/lib/team/teamModel";
 import { dayLabel } from "@/lib/team/teamTime";
 import type { TimelineRow } from "@/lib/team/timelineRows";
 
-const JUMP_HIGHLIGHT_MS = 1800;
+/** How long the message the person went to stays marked. */
+export const JUMP_MARK_MS = 1800;
 
 /** A line across the timeline with its words at the start: a day, how many
  * replies follow a thread's root, or where the reader's unread messages
@@ -76,27 +80,32 @@ export function TeamTimeline({
 }) {
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
+	// The message the person asked to see (`goToMessage`), while it is among
+	// the rows: brought on screen once, and marked for a moment.
 	const messageJump = useChannelsView((state) => state.messageJump);
 	const clearMessageJump = useChannelsView((state) => state.clearMessageJump);
 	const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
-
 	const showRow = useMemo(() => {
 		if (!messageJump || messageJump.conversation !== conversation) return undefined;
 		const key = `message:${messageJump.seq}`;
-		return rows.some((row) => row.key === key)
-			? { key, token: messageJump.id }
-			: undefined;
+		return rows.some((row) => row.key === key) ? { key, token: messageJump.id } : undefined;
 	}, [messageJump, conversation, rows]);
-
 	useEffect(() => {
 		if (!showRow) return;
 		setHighlightedKey(showRow.key);
 		clearMessageJump(showRow.token);
-		const timer = setTimeout(() => {
-			setHighlightedKey((current) => (current === showRow.key ? null : current));
-		}, JUMP_HIGHLIGHT_MS);
-		return () => clearTimeout(timer);
 	}, [showRow, clearMessageJump]);
+	// Its own effect: taking the request above ends that one, and would end
+	// this timer with it.
+	useEffect(() => {
+		if (highlightedKey === null) return;
+		const timer = setTimeout(() => setHighlightedKey(null), JUMP_MARK_MS);
+		return () => clearTimeout(timer);
+	}, [highlightedKey]);
+	// The keyboard and a screen reader go on from the message too. It is
+	// focused as its row comes to be, which for a far one is after the
+	// scroll, and without a scroll of the browser's own.
+	const focusMarked = useCallback((row: HTMLDivElement | null) => row?.focus({ preventScroll: true }), []);
 	const items = useMemo<ChatTimelineContent[]>(() => {
 		return rows.map((row): ChatTimelineContent => {
 			if (row.kind === "day") {
@@ -151,11 +160,13 @@ export function TeamTimeline({
 				keepMounted: row.message.ask?.response !== undefined && row.message.ask.state === "open",
 				content: (
 					<div
+						ref={highlighted ? focusMarked : undefined}
+						tabIndex={-1}
 						data-highlighted={highlighted ? "true" : undefined}
 						className={
 							highlighted
-								? "rounded-md bg-glass-tint-selected/70 transition-colors"
-								: "transition-colors"
+								? "rounded-md bg-glass-tint-selected/70 outline-none transition-colors"
+								: "outline-none transition-colors"
 						}
 					>
 						<TeamMessageRow
@@ -171,7 +182,7 @@ export function TeamTimeline({
 				),
 			};
 		});
-	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, highlightedKey]);
+	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, highlightedKey, focusMarked]);
 	const shown = useMemo(() => {
 		if (!extra) return items;
 		const row = { key: extra.key, content: extra.content };
@@ -179,13 +190,25 @@ export function TeamTimeline({
 		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq);
 		return at < 0 ? items : [...items.slice(0, at), row, ...items.slice(at)];
 	}, [items, rows, extra]);
+	const { actions } = useTeamChannels();
+	const pictures = useMemo(
+		() =>
+			teamPictures(
+				actions,
+				conversation,
+				rows.flatMap((row) => (row.kind === "message" ? [row.message] : [])),
+			),
+		[actions, conversation, rows],
+	);
 	return (
-		<AgentChatVirtualTimeline
-			items={shown}
-			layout="start"
-			rowsAtEnd={rowsAtEnd}
-			onAtEndChange={onLatestShown}
-			showRow={showRow}
-		/>
+		<MessagePictures pictures={pictures}>
+			<AgentChatVirtualTimeline
+				items={shown}
+				layout="start"
+				rowsAtEnd={rowsAtEnd}
+				onAtEndChange={onLatestShown}
+				showRow={showRow}
+			/>
+		</MessagePictures>
 	);
 }

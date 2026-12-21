@@ -1,6 +1,7 @@
 import {
 	observeRuntimeChange,
 	observeRuntimeConvergence,
+	sendOnceMoreForANewLogin,
 } from "@/lib/agents/agentRuntimeConvergence";
 import {
 	type AgentRuntimeCredentialAction,
@@ -89,8 +90,17 @@ export interface AgentRuntimeTransitionObserver {
 
 /** Executes one explicit runtime mutation against the backend-owned revision.
  * Every UI surface calls this action and observes the one atomic store
- * projection written from its backend receipt. */
-export async function transitionAgentRuntime(
+ * projection written from its backend receipt. A change that names a login
+ * prepares it anew when sent once more. */
+export const transitionAgentRuntime = (
+	request: AgentRuntimeTransitionRequest,
+	observer?: AgentRuntimeTransitionObserver,
+) =>
+	request.credentialAction
+		? sendOnceMoreForANewLogin(() => transitionOnce(request, observer))
+		: transitionOnce(request, observer);
+
+async function transitionOnce(
 	{
 		agentId,
 		targetInteractionProfile,

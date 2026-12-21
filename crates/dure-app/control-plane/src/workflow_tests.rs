@@ -3822,6 +3822,29 @@ async fn initialize_structured_source_on_account(
     model: Option<&str>,
     execution_profile: AgentExecutionProfileV1,
 ) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
+    initialize_structured_source_as(
+        state,
+        agent_id,
+        provider_id,
+        provider_conversation_ref,
+        model,
+        execution_profile,
+        "interaction-retained",
+    )
+    .await
+}
+
+/// A Chat source whose binding is the interaction session `interaction`, so
+/// that several agents of one fixture each have their own.
+async fn initialize_structured_source_as(
+    state: &ServiceState,
+    agent_id: AgentIdV1,
+    provider_id: ProviderIdV1,
+    provider_conversation_ref: Option<&str>,
+    model: Option<&str>,
+    execution_profile: AgentExecutionProfileV1,
+    interaction: &str,
+) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
     let source = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent_id.clone(),
@@ -3842,7 +3865,7 @@ async fn initialize_structured_source_on_account(
         .unwrap();
     let binding = AgentInteractionBindingV1 {
         schema_version: 1,
-        interaction_session_id: AgentInteractionSessionIdV1::new("interaction-retained").unwrap(),
+        interaction_session_id: AgentInteractionSessionIdV1::new(interaction).unwrap(),
         agent_id: agent_id.clone(),
         provider_id: provider_id.clone(),
         execution_profile,

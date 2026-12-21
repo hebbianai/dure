@@ -57,7 +57,7 @@ pub(crate) struct ClaudeUsage;
 
 impl AccountUsageReader for ClaudeUsage {
     const PROVIDER: &'static str = "claude";
-    const CACHE_FILE_NAME: &'static str = "claude-usage-snapshots.json";
+    const CACHE_FILE_NAME: &'static str = dure_provider_profile::login_usage::CLAUDE_USAGE_CHECK;
     const HOME_UNAVAILABLE: &'static str = "claude_usage_home_unavailable";
     const CREDENTIAL_UNAVAILABLE: &'static str = "claude_usage_credential_unavailable";
     const UNREACHABLE: &'static [&'static str] = &[SERVICE_UNREACHABLE];

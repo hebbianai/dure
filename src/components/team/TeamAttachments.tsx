@@ -1,7 +1,6 @@
 import {
 	createContext,
 	type ReactNode,
-	useCallback,
 	useContext,
 	useMemo,
 	useState,
@@ -10,11 +9,18 @@ import { AttachmentChip } from "@/components/agents/chat/ChatAttachments";
 import {
 	ChatMessageImages,
 	type ShownMessageImage,
+	viewedPicture,
 } from "@/components/agents/chat/ChatMessageImages";
+import type { ViewedPicture } from "@/components/agents/chat/MessagePictures";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { t } from "@/lib/i18n";
 import { fileKindLabel, inlineImage, showsInline } from "@/lib/team/attachmentKind";
-import type { ConversationKey, TeamAttachment, TeamMessage } from "@/lib/team/teamModel";
+import type {
+	ConversationKey,
+	TeamAttachment,
+	TeamChannelsActions,
+	TeamMessage,
+} from "@/lib/team/teamModel";
 import { formatBytes } from "@/lib/usage/systemResources";
 
 const NONE: readonly TeamAttachment[] = [];
@@ -48,6 +54,39 @@ interface ShownAttachment extends ShownMessageImage {
 	attachment: TeamAttachment;
 }
 
+/** The files of `message` that show as pictures. */
+function shownAttachments(message: TeamMessage): ShownAttachment[] {
+	return (message.attachments ?? NONE).filter(showsInline).map((attachment) => ({
+		key: attachment.id,
+		fileName: attachment.name,
+		attachment,
+	}));
+}
+
+/** Reads a picture of message `seq`, once its bytes prove it is one. */
+function pictureReader(actions: TeamChannelsActions, conversation: ConversationKey, seq: number) {
+	return async ({ attachment }: ShownAttachment) => {
+		const { dataB64 } = await actions.readAttachment(conversation, attachment, seq);
+		const image = inlineImage(attachment, dataB64);
+		if (!image) throw new Error("team_attachment_not_an_image");
+		return image;
+	};
+}
+
+/** Every picture `messages` show, in their order, as the viewer steps
+ * through them (#3114). */
+export function teamPictures(
+	actions: TeamChannelsActions,
+	conversation: ConversationKey,
+	messages: readonly TeamMessage[],
+): ViewedPicture[] {
+	return messages.flatMap((message) => {
+		if (message.deletedAtMs !== undefined) return [];
+		const read = pictureReader(actions, conversation, message.seq);
+		return shownAttachments(message).map((image) => viewedPicture(image, read));
+	});
+}
+
 /** A message's files: PNG, JPEG, GIF and WebP as thumbnails that open in the
  * image viewer, once their bytes prove what they are; every other file as a
  * chip with its kind and size, which the source opens. */
@@ -55,28 +94,9 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 	const { actions } = useTeamChannels();
 	const previewInSide = useContext(TeamAttachmentPreviewContext);
 	const attachments = message.attachments ?? NONE;
-	const images = useMemo<ShownAttachment[]>(
-		() =>
-			attachments
-				.filter(showsInline)
-				.map((attachment) => ({
-					key: attachment.id,
-					fileName: attachment.name,
-					attachment,
-				})),
-		[attachments],
-	);
-	const read = useCallback(
-		async ({ attachment }: ShownAttachment) => {
-			const { dataB64 } = await actions.readAttachment(
-				conversation,
-				attachment,
-				message.seq,
-			);
-			const image = inlineImage(attachment, dataB64);
-			if (!image) throw new Error("team_attachment_not_an_image");
-			return image;
-		},
+	const images = useMemo(() => shownAttachments(message), [message]);
+	const read = useMemo(
+		() => pictureReader(actions, conversation, message.seq),
 		[actions, conversation, message.seq],
 	);
 	const [opening, setOpening] = useState<ReadonlySet<string>>(new Set());
@@ -111,8 +131,6 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 		const size = formatBytes(attachment.bytes);
 		return kind ? `${kind} · ${size}` : size;
 	};
-	const files = attachments.filter((attachment) => !showsInline(attachment));
-	if (attachments.length === 0) return null;
 	const onSelectImage = useMemo(
 		() =>
 			previewInSide
@@ -125,6 +143,8 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 				: undefined,
 		[previewInSide, conversation, message.seq],
 	);
+	const files = attachments.filter((attachment) => !showsInline(attachment));
+	if (attachments.length === 0) return null;
 	return (
 		<div className="flex flex-col gap-1.5">
 			{images.length > 0 && (

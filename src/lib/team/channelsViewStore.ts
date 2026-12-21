@@ -12,8 +12,9 @@ export type ChannelsPanel =
 	| { kind: "members"; conversation: ConversationKey }
 	| null;
 
-/** A one-shot request to scroll a conversation's timeline to a message row and
- * briefly highlight it (shared by Files preview and message replies, #2651). */
+/** A message the person asked to see (#2651): its conversation's timeline
+ * brings it on screen and marks it for a moment. Another one each time it
+ * is asked, so the same message can be gone to again. */
 interface TeamMessageJump {
 	readonly conversation: ConversationKey;
 	readonly seq: number;
@@ -51,7 +52,7 @@ interface ChannelsViewState {
 	 * several the last one counts (`unmoved`). */
 	choices: number;
 	panel: ChannelsPanel;
-	/** Pending scroll-to-message request for a conversation timeline. */
+	/** The message asked for last, until a timeline that holds it shows it. */
 	messageJump: TeamMessageJump | null;
 	/** Where the new-channel field is open in the sidebar: another one each
 	 * time it is opened. */
@@ -62,7 +63,12 @@ interface ChannelsViewState {
 	 * and still waits gives way to it. */
 	ask(): void;
 	openPanel(panel: ChannelsPanel): void;
+	/** Asks the timeline of `conversation` for its message `seq`. One that
+	 * no timeline holds is let go as a choice is (`CHOICE_WAITS_MS`): it
+	 * moves no one later. */
 	goToMessage(conversation: ConversationKey, seq: number): void;
+	/** The timeline showed the request `id`: it is done with, and not one
+	 * made since. */
 	clearMessageJump(id: number): void;
 	setCreatingChannel(organization: OrganizationId | null): void;
 	/** The channel asked for in `field` is made: it closes, and not one
@@ -101,7 +107,9 @@ export const useChannelsView = create<ChannelsViewState>((set) => {
 		openPanel: (panel) => set({ panel }),
 		goToMessage: (conversation, seq) => {
 			nextJumpId += 1;
-			set({ messageJump: { conversation, seq, id: nextJumpId } });
+			const jump = { conversation, seq, id: nextJumpId };
+			set({ messageJump: jump });
+			setTimeout(() => set((state) => (state.messageJump === jump ? { messageJump: null } : state)), CHOICE_WAITS_MS);
 		},
 		clearMessageJump: (id) =>
 			set((state) =>

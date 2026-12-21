@@ -94,8 +94,9 @@ export function AgentChatVirtualTimeline({
 	/** Told whether the newest row is on screen, the same test that hides
 	 * the scroll-to-latest button, whenever that changes. */
 	onAtEndChange?: (atEnd: boolean) => void;
-	/** Brings the matching row key into view when its token changes. Does
-	 * nothing when the key is not among the loaded items. */
+	/** Brings the row of this key on screen, once for each token, and stops
+	 * following the end for it. A key that is not among the items does
+	 * nothing. */
 	showRow?: { readonly key: string; readonly token: number };
 }) {
 	const [disclosures] = useState(() => new Map<string, Map<string, boolean>>());
