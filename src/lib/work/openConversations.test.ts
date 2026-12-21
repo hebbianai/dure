@@ -8,7 +8,7 @@ import {
 	withShown,
 } from "./openConversations";
 
-const of = (selected: string | null, ...open: string[]): OpenConversations => ({ open, selected });
+const of = (selected: string | null, ...columns: string[]): OpenConversations => ({ columns, selected });
 
 describe("the conversations open side by side (#2651)", () => {
 	it("shows a clicked row in the selected one's place", () => {

@@ -36,7 +36,7 @@ export function useOpenBesideDrop(
 				})
 				.sort((a, b) => a.start - b.start),
 		);
-	const opens = (key: string, at: number) => opensElsewhere({ open: shown, selected: null }, key, at);
+	const opens = (key: string, at: number) => opensElsewhere({ columns: shown, selected: null }, key, at);
 	return {
 		place,
 		onDragOver(event: DragEvent<HTMLElement>) {
@@ -71,8 +71,8 @@ export function useOpenBesideDrop(
 			// Before the conversation that stands there, wherever the window
 			// keeps it among the open ones.
 			const before = shown[at];
-			const { open, openBeside } = useWorkConversationStore.getState();
-			const beforeAt = before === undefined ? -1 : open.indexOf(before);
+			const { columns, openBeside } = useWorkConversationStore.getState();
+			const beforeAt = before === undefined ? -1 : columns.indexOf(before);
 			openBeside(key, beforeAt === -1 ? undefined : beforeAt);
 		},
 	};

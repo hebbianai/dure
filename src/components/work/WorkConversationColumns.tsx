@@ -21,7 +21,7 @@ const profileOf = (row: WorkRow) => row.direct?.source.profile;
 export function WorkConversationColumns() {
 	const { selected, every } = useWorkConversations();
 	const chosen = useWorkConversationStore((state) => state.selected);
-	const open = useWorkConversationStore((state) => state.open);
+	const open = useWorkConversationStore((state) => state.columns);
 	const select = useWorkConversationStore((state) => state.select);
 	const close = useWorkConversationStore((state) => state.close);
 	// What shows stays until the person picks another: read, it drops in the
@@ -33,7 +33,7 @@ export function WorkConversationColumns() {
 	const columns = useMemo(() => {
 		if (!selected) return [];
 		// As the store holds them once the row that shows is the chosen one.
-		const keys = withShown({ open, selected: chosen }, selected.key).open;
+		const keys = withShown({ columns: open, selected: chosen }, selected.key).columns;
 		return keys.flatMap((key) => rows.get(key) ?? []);
 	}, [rows, open, chosen, selected]);
 	const scroller = useRef<HTMLDivElement>(null);

@@ -122,7 +122,7 @@ describe("the conversations of the new Work screen side by side (#2651)", () => 
 		render(<WorkConversationColumns />);
 		expect(standing()).toEqual(["a"]);
 		expect(screen.queryByRole("button")).toBeNull();
-		expect(store().open).toEqual(["a"]);
+		expect(store().columns).toEqual(["a"]);
 	});
 
 	it("shows a clicked row in the selected one's place, and one opened beside at the right end", () => {
@@ -257,6 +257,6 @@ describe("a row of the list dragged into the main area (#2651)", () => {
 		expect(marked()).toBeNull();
 		expect(dragAt("drop", 700, files)).toBe(false);
 		expect(standing()).toEqual(["a"]);
-		expect(store().open).toEqual(["a"]);
+		expect(store().columns).toEqual(["a"]);
 	});
 });
