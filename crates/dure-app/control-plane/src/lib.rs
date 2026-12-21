@@ -4,6 +4,7 @@
 #[cfg(not(unix))]
 compile_error!("dure-control-plane builds only for Unix targets");
 
+pub mod acp_connection_driver;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
 pub mod agent_conversation;
@@ -40,6 +41,7 @@ mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
+mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 mod agent_goal;
 mod agent_inbox;
@@ -147,6 +149,7 @@ mod replacement;
 mod service_lifecycle;
 mod session_chat_runtime;
 mod start_gate;
+mod stdio_connection_driver;
 mod storage_api;
 mod storage_pressure;
 mod storage_warning;
@@ -1095,6 +1098,20 @@ impl From<String> for BackendDispatchError {
 impl From<&str> for BackendDispatchError {
     fn from(message: &str) -> Self {
         message.to_string().into()
+    }
+}
+
+/// A login a switch would launch on and can't prepare, refused before
+/// anything changed. The code stays the registry's, which recovery and
+/// clients classify; the message is the check a start names, when there is
+/// one, so the refusal says what to fix (#2733).
+impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for BackendDispatchError {
+    fn from(failure: provider_credential_profile::ProviderCredentialLaunchFailureV1) -> Self {
+        let refused = Self::from(failure.error.code());
+        match failure.public_check() {
+            Some(check) => refused.with_message(check),
+            None => refused,
+        }
     }
 }
 
@@ -4756,7 +4773,31 @@ fn backend_observation(descriptor: &ServiceDescriptor) -> Value {
     })
 }
 
+/// The longest `message` of a refusal that the app's and the CLI's readers
+/// take. They call a longer one, or one with a control character, a malformed
+/// response, and the refusal it carries is lost (#2653).
+const MAX_ERROR_MESSAGE_BYTES: usize = 512;
+
+/// `message` on one line and within [`MAX_ERROR_MESSAGE_BYTES`]: a provider's
+/// own text can be longer, or span lines.
+fn wire_error_message(message: &str, code: &str) -> String {
+    let line = message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>();
+    let line = line.trim();
+    if line.is_empty() {
+        return code.to_owned();
+    }
+    if line.len() <= MAX_ERROR_MESSAGE_BYTES {
+        return line.to_owned();
+    }
+    let (kept, _) = agent_final_response::cut(line, MAX_ERROR_MESSAGE_BYTES - '…'.len_utf8());
+    format!("{kept}…")
+}
+
 fn backend_error_body(error: BackendDispatchError) -> Value {
+    let message = wire_error_message(&error.message, &error.code);
     let mut details = match error.details {
         Some(Value::Object(details)) => details,
         Some(value) => {
@@ -4769,7 +4810,7 @@ fn backend_error_body(error: BackendDispatchError) -> Value {
     details.insert("disposition".into(), json!(error.disposition));
     json!({
         "code": error.code,
-        "message": error.message,
+        "message": message,
         "details": Value::Object(details),
     })
 }

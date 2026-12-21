@@ -3,9 +3,11 @@
 // An SSH project's agents run on that server's backend, and agents on other
 // backends stay out of version 1, so they are never offered here.
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
+import { agentTitle } from "@/lib/agents/agentTitle";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { KnownAgent } from "@/lib/team/client/personalTeamClient";
 import type { TeamAgentLiveState } from "@/lib/team/teamModel";
+import type { AppState } from "@/store";
 import type { Agent, AgentActivity, Project } from "@/types";
 
 /** One agent of this backend, with what its row shows. */
@@ -32,7 +34,8 @@ export function liveState(activity: AgentActivity | undefined): TeamAgentLiveSta
 	return activity ? LIVE[activity] : undefined;
 }
 
-export interface LocalAgentFacts {
+/** With the titles that name each agent (`agentTitle`). */
+export interface LocalAgentFacts extends Pick<AppState, "sessionTitle" | "sessionCwd"> {
 	agents: readonly Agent[];
 	projects: readonly Pick<Project, "id" | "kind">[];
 	agentActivity: Readonly<Partial<Record<string, AgentActivity>>>;
@@ -40,8 +43,12 @@ export interface LocalAgentFacts {
 	relations: Pick<AgentRelations, "managedBy">;
 }
 
-/** The agents of this computer's projects, as the app holds them now. */
-export function localAgents({ agents, projects, agentActivity, relations }: LocalAgentFacts): LocalAgent[] {
+/** The agents of this computer's projects, as the app holds them now, each
+ * named as its pane names it. Its handle stays made of the name Dure or the
+ * person gave it: messages keep the handles they mention, and a title
+ * changes. */
+export function localAgents(facts: LocalAgentFacts): LocalAgent[] {
+	const { agents, projects, agentActivity, relations } = facts;
 	const here = new Set(projects.filter((project) => project.kind === "local").map((project) => project.id));
 	return agents
 		.filter((agent) => here.has(agent.projectId))
@@ -50,7 +57,8 @@ export function localAgents({ agents, projects, agentActivity, relations }: Loca
 			const state = liveState(activity);
 			return {
 				id: agent.id,
-				name: agentDisplayName(agent),
+				name: agentTitle(agent, facts),
+				handle: agentDisplayName(agent),
 				provider: agent.provider,
 				...(state ? { state } : {}),
 				running: activity !== undefined && activity !== "exited",

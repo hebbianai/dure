@@ -192,6 +192,8 @@ describe("dure notify", () => {
     expect(help.stdout).toContain("On a\nserver or SSH host it reaches the person");
     expect(help.stdout).toContain("paired phones get it too when\ntheir notifications are set to All");
     expect(help.stdout).not.toContain("issues/1297");
+    // A command the person pastes goes in a code block (#3014).
+    expect(help.stdout).toContain("fenced code block (```sh on its own line, the command,\nthen ```), which gets a copy button");
     const result = await run(["Disk almost full"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("no Dure backend that takes messages");
@@ -366,12 +368,25 @@ describe("dure notify through this host's backend", () => {
 
   it("prints the backend's receipt as the app's, with ok", async () => {
     const answered = { schemaVersion: 1, status: "not_delivered", notice: "n.3", agent: null,
-      desktop: { status: "not_sent", reason: "no_answer" }, phone: { status: "not_sent", reason: "off" } };
+      desktop: { status: "unconfirmed", reason: "no_answer" }, phone: { status: "not_sent", reason: "off" } };
     const silent = withBackend({ answer: () => ({ result: answered }), app: APP });
     expect(await silent.run(["hi", "--json"])).toBe(1);
     expect(JSON.parse(silent.output.stdout)).toEqual({ ok: true, ...answered });
     // Told, but no app answered in time: it is not asked again.
     expect(silent.appRequests).toEqual([]);
+  });
+
+  it("does not say a message was not sent when an app was told and has not answered", async () => {
+    const told = { schemaVersion: 1, notice: "cnv-1:9", agent: null,
+      desktop: { status: "unconfirmed", reason: "no_answer" }, phone: { status: "not_sent", reason: "off" } };
+    const command = withBackend({ answer: () => ({ result: { ...told, status: "not_delivered" } }), app: APP });
+    expect(await command.run(["hi"])).toBe(1);
+    expect(command.output.stdout).toBe("Sent from a command: desktop unconfirmed (no_answer), phone not sent (off).\n");
+    const agent = withBackend({ answer: () => ({ result: { ...told, status: "kept", alerted: false,
+      agent: { id: "agent-1", name: "Builder" }, kept: { organizationId: "org-1", conversation: "cnv-1", seq: 9 } } }), app: APP });
+    expect(await agent.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(agent.output.stdout).toBe("Kept for the person from Builder: desktop unconfirmed (no_answer), phone not sent (off).\n");
+    expect([...command.appRequests, ...agent.appRequests]).toEqual([]);
   });
 
   it("keeps the backend's phone part when the app fails or is outdated", async () => {

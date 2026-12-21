@@ -28,10 +28,9 @@ use crate::permission::PhonePermission;
 use crate::roundtrip::ROUND_TRIP_DEADLINE;
 use hmux_client::transport::TransportInterrupt;
 use hmux_ssh_transport::{
-    AcceptedKeys, CatalogError, GatewayLogin, HostKeyPolicy, NotLocated, OpenSsh, SavedAlias,
-    SavedHost, SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute, StillWanted,
-    Untrusted, end_connections, host_key_algorithms_for, list_sessions_over_ssh,
-    list_sessions_with_facts_over_ssh,
+    AcceptedKeys, GatewayLogin, HostKeyPolicy, NotLocated, OpenSsh, SavedAlias, SavedHost,
+    SshAuthentication, SshEndpoint, SshExecConfig, SshExecDialer, SshRoute, StillWanted, Untrusted,
+    end_connections, host_key_algorithms_for, list_sessions_with_facts_over_ssh,
 };
 use std::collections::HashMap;
 use std::fmt;
@@ -356,16 +355,10 @@ impl OwnBoxes {
 impl RemoteBoxes for OwnBoxes {
     fn catalog(&self, host: &RemoteHost, within: Duration) -> Result<ListedBox, String> {
         let until = Instant::now() + within;
-        let left = || until.saturating_duration_since(Instant::now());
         let config = self.config(host, None).map_err(|why| why.to_string())?;
         let accepted = config.host_key.accepted().clone();
-        let listed = match list_sessions_with_facts_over_ssh(config.clone(), left()) {
-            Err(error) if error.is_unsupported_protocol_version() => {
-                list_sessions_over_ssh(config, left())
-            }
-            listed => listed,
-        };
-        let sessions = listed.map_err(|error: CatalogError| {
+        let left = until.saturating_duration_since(Instant::now());
+        let sessions = list_sessions_with_facts_over_ssh(config, left).map_err(|error| {
             Unreached::failed(error.code(), accepted.fingerprint().is_some()).to_string()
         })?;
         Ok(ListedBox::from(

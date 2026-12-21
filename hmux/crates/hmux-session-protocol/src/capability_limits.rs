@@ -23,9 +23,9 @@ pub const MAX_ACCEPTED_CAPABILITIES_V1: usize = 256;
 /// readers are the oldest in use.
 pub const MAX_ADVERTISED_CAPABILITIES_V1: usize = 64;
 
-/// Capabilities Hosts once listed and no longer do. A client that predates a
-/// retirement may still ask for the name, so a retired name never comes back
-/// with another meaning.
+/// Capabilities no Host lists any more, and one that released clients ask for
+/// and no Host ever listed. A client that predates a retirement may still ask
+/// for the name, so a retired name never comes back with another meaning.
 pub const RETIRED_CAPABILITIES_V1: &[&str] = &[
     "terminal_control",
     "provider_exit_inspection",
@@ -36,6 +36,10 @@ pub const RETIRED_CAPABILITIES_V1: &[&str] = &[
     // A launcher's tagged first-run prompt report (#2171), which the Host's
     // own `first_run_prompt` wait replaced before any release relied on it.
     "agent_state_report_first_run_prompt_v1",
+    // Live updates of the colors a Host answers OSC 10/11 with (#2127). No
+    // Host ever listed it; sessions take these colors from their create
+    // request.
+    "terminal_default_colors_v1",
 ];
 
 const _: () = assert!(

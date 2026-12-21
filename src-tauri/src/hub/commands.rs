@@ -892,8 +892,15 @@ mod tests {
             receipt("n.1", "shown", None).body().unwrap()["desktop"],
             serde_json::json!({ "status": "shown" })
         );
+        // An agent's kept notice is named by its place in the conversation.
+        let kept = format!("cnv-{}:9", "a".repeat(32));
+        assert_eq!(
+            receipt(&kept, "shown", None).body().unwrap()["notice"],
+            serde_json::json!(kept)
+        );
         for refused in [
             receipt("n 1", "shown", None),
+            receipt("n.1", "cnv:9", None),
             receipt("n.1", "", None),
             receipt("n.1", "failed", Some("could not \n show")),
             receipt(&"n".repeat(65), "shown", None),
@@ -1868,8 +1875,8 @@ pub struct HubNoticeReceipt {
 }
 
 impl HubNoticeReceipt {
-    /// The receipt's body, when each field is a short token as the backend
-    /// names them.
+    /// The receipt's body, when its ids are ones a backend gives and the rest
+    /// are short tokens as the backend names them.
     fn body(&self) -> Option<serde_json::Value> {
         let token = |value: &str| {
             !value.is_empty()
@@ -1878,8 +1885,8 @@ impl HubNoticeReceipt {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
         };
-        let valid = token(&self.notice)
-            && token(&self.subscriber)
+        let valid = dure_hub_protocol::notice::is_notice_id(&self.notice)
+            && dure_hub_protocol::notice::is_notice_id(&self.subscriber)
             && token(&self.status)
             && self.reason.as_deref().is_none_or(token);
         valid.then(|| {
@@ -1974,13 +1981,12 @@ impl HubRelayedNotice {
     /// reads. The backend checks the text's characters. `told_by_host` are the
     /// phones that have it from the server, by device id.
     fn body(&self, told_by_host: &[String]) -> Option<serde_json::Value> {
-        let id = |value: &str| {
-            value.len() <= 64
-                && dure_hub_protocol::push::PushId::try_from(value.to_string()).is_ok()
-        };
         let server = shown_server_name(&self.server)?;
-        let valid = id(&self.notice)
-            && self.key.as_deref().is_none_or(id)
+        let valid = dure_hub_protocol::notice::is_notice_id(&self.notice)
+            && self
+                .key
+                .as_deref()
+                .is_none_or(dure_hub_protocol::notice::is_notice_id)
             && !self.text.is_empty()
             && self.text.len() <= MAX_NOTICE_TEXT_BYTES;
         valid.then(|| {

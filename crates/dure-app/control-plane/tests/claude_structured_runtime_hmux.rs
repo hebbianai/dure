@@ -800,6 +800,7 @@ async fn replacement_manager_reconciles_one_hmux_relay_and_replaces_one_credenti
             target_execution_profile: target_execution_profile.clone(),
             provider_conversation_ref: recovered.provider_conversation_ref.clone(),
             replaced_at_ms: recovered.updated_at_ms + 1,
+            target_provider_id: None,
         })
         .await
         .unwrap();

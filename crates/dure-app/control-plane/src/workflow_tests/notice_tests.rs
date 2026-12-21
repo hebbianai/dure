@@ -488,7 +488,7 @@ async fn an_app_answers_a_notice_under_the_subscriber_it_was_told() {
     receipt(&state, &id, &forged).await;
     assert_eq!(
         second.await.unwrap()["result"]["desktop"],
-        json!({ "status": "not_sent", "reason": "no_answer" })
+        json!({ "status": "unconfirmed", "reason": "no_answer" })
     );
     // An answer after the wait is taken, and nothing waits for it any longer.
     assert_eq!(state.phone_hub.notices.waiting(), 0);

@@ -9,7 +9,12 @@ const mocks = vi.hoisted(() => ({
 	ensure: vi.fn(),
 	host: undefined as SshHostConfig | undefined,
 	typed: vi.fn(),
+	connect: vi.fn(),
 }));
+vi.mock("@/lib/ipc/dureWorkspaceEnvironment", () => ({
+	listEnvironments: async () => ({ proAvailable: true, environments: [ENVIRONMENT] }),
+}));
+vi.mock("@/lib/environments/connectWorkspaceEnvironment", () => ({ connectWorkspaceEnvironment: mocks.connect }));
 vi.mock("@/lib/workspace/dock/typedCommandTerminal", () => ({ typedCommandTerminal: mocks.typed }));
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: mocks.invoke,
@@ -24,7 +29,10 @@ vi.mock("@/components/ssh/useSshHostDialogsState", () => ({
 import { FileTree } from "@/components/files/FileTree";
 import { GitAvailabilityNotice } from "@/components/scm/GitAvailabilityNotice";
 import { GitFailureNote } from "@/components/scm/GitFailureNote";
+import { EnvironmentsPage } from "@/components/settings/EnvironmentsPage";
 import { AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import type { WorkspaceEnvironment } from "@/lib/environments/workspaceEnvironmentContract";
 import { setLang } from "@/lib/i18n";
 import { actionError } from "@/lib/scm/desktopGit";
 import * as toasts from "@/lib/toast";
@@ -32,6 +40,11 @@ import { useStore } from "@/store";
 import type { SshHostConfig } from "@/types";
 
 const HOST = { id: "h", registrationGeneration: "g", name: "H", host: "h.test", port: 22, user: "dev", auth: "auto" } as SshHostConfig;
+const ENVIRONMENT = {
+	id: `env-${"a".repeat(64)}`, revision: 2, name: "task-42", projectPath: "/repo", recipeId: "vm", recipeName: "VM",
+	status: "running", error: null, createdAtMs: 1, updatedAtMs: 2, canSuspend: false,
+	connection: { host: "h.test", port: 22, user: "dev", keyPath: null, projectRoot: "/srv/app" },
+} as WorkspaceEnvironment;
 const COMMAND = "ssh -o StrictHostKeyChecking=ask -o BatchMode=no -l dev -- h.test";
 const TEXT = `remote_hmux_host_untrusted: h.test has no enrolled known_hosts key. Connect once with \`${COMMAND}\`, check and accept its host key, then try again`;
 const REASON = "This computer has no trusted key for “h.test”, so Dure didn't log in.";
@@ -141,6 +154,23 @@ it("the folder browser leaves for a terminal only where nothing is lost", async 
 	render(<AddRemoteProjectDialog hostId="h" onClose={vi.fn()} />);
 	await expectNotice();
 	expect(screen.queryByRole("button", { name: "Open in terminal" })).toBeNull();
+});
+
+it("a VM environment opened from Settings, which its key card needs out of the way", async () => {
+	mocks.connect.mockReset().mockRejectedValueOnce(TEXT).mockReturnValue(new Promise(() => {}));
+	const open = vi.fn();
+	mocks.typed.mockReturnValue(open);
+	const onClose = vi.fn();
+	render(<Dialog open><DialogContent><EnvironmentsPage onClose={onClose} /></DialogContent></Dialog>);
+	fireEvent.click(await screen.findByRole("button", { name: "Open workspace" }));
+	await expectNotice();
+	fireEvent.click(screen.getByRole("button", { name: "Open in terminal" }));
+	expect(onClose).toHaveBeenCalledOnce();
+	expect(open).toHaveBeenCalledOnce();
+	fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+	await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(2));
+	expect(mocks.connect).toHaveBeenLastCalledWith(ENVIRONMENT);
+	expect(screen.queryByText(REASON)).toBeNull();
 });
 
 it("a file dropped on the Files sidebar", async () => {

@@ -254,7 +254,9 @@ async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
     .await
     .unwrap();
     let initialized = async |endpoint: &Path| {
-        let (client, incoming) = JsonRpcSocketClient::connect(endpoint).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(endpoint, Default::default())
+            .await
+            .unwrap();
         client.request("initialize", json!({})).await.unwrap();
         client.notify("initialized", json!({})).await.unwrap();
         (client, incoming)

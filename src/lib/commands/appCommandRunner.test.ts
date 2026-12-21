@@ -31,9 +31,22 @@ import {
 	readAppCommandContext,
 	runAppCommand,
 } from "@/lib/commands/appCommandRunner";
+import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
+import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { DEFAULT_TERMINAL_FONT_SIZE } from "@/lib/terminal/renderer/terminalFont";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
+
+const NO_TEAM = { teamSpace: false, pluginViews: [] } as const;
+
+const GITHUB_VIEW = {
+	plugin: { manifest: { id: "dure.github" } },
+	contributionId: "dure.github.views",
+	container: { id: "dure.github.issues", title: { default: "GitHub" } },
+} as unknown as DurePluginViewContainer;
+const GITHUB_KEY = pluginSidebarContainerKey(GITHUB_VIEW);
+const keys = (context: { views: readonly { key: string }[] }) =>
+	context.views.map((view) => view.key);
 
 // A new main window opens on Work; these cases act on the Spaces deck.
 beforeEach(() => useWindowSidebarStore.getState().setTab("spaces"));
@@ -45,7 +58,7 @@ afterEach(() => {
 
 describe("readAppCommandContext", () => {
 	it("reports no pane facts for a Space with no layout", () => {
-		expect(readAppCommandContext()).toMatchObject({
+		expect(readAppCommandContext(NO_TEAM)).toMatchObject({
 			hasActivePane: false,
 			canBalancePanes: false,
 			canUndoPaneMove: false,
@@ -58,7 +71,7 @@ describe("readAppCommandContext", () => {
 			groups: [{}, {}],
 			hasMaximizedGroup: () => false,
 		};
-		expect(readAppCommandContext()).toMatchObject({
+		expect(readAppCommandContext(NO_TEAM)).toMatchObject({
 			hasActivePane: true,
 			canBalancePanes: true,
 		});
@@ -68,14 +81,14 @@ describe("readAppCommandContext", () => {
 			groups: [{}, {}],
 			hasMaximizedGroup: () => true,
 		};
-		expect(readAppCommandContext().canBalancePanes).toBe(false);
+		expect(readAppCommandContext(NO_TEAM).canBalancePanes).toBe(false);
 
 		mocks.api = {
 			activePanel: {},
 			groups: [{}],
 			hasMaximizedGroup: () => false,
 		};
-		expect(readAppCommandContext().canBalancePanes).toBe(false);
+		expect(readAppCommandContext(NO_TEAM).canBalancePanes).toBe(false);
 	});
 });
 
@@ -97,13 +110,60 @@ describe("readAppCommandContext Spaces", () => {
 			spaceVisits: { "desk-b": 20, "desk-a": 10 },
 			uiPrefs: { ...DEFAULT_UI_PREFS, tabOrder: "recent" },
 		});
-		expect(readAppCommandContext()).toMatchObject({
+		expect(readAppCommandContext(NO_TEAM)).toMatchObject({
 			spaces: [
 				{ id: "desk-b", name: "B" },
 				{ id: "desk-a", name: "A" },
 			],
 			activeSpaceId: "desk-a",
 		});
+	});
+
+	it("lists the views this window can open, from the rail's one list", () => {
+		useStore.setState({
+			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "basic" },
+		});
+		const basic = keys(readAppCommandContext(NO_TEAM));
+		// Basic folds Automations; Channels waits for the team space.
+		expect(basic).not.toContain("automations");
+		expect(basic).not.toContain("channels");
+		expect(basic).toContain("recovery");
+		useStore.setState({
+			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "pro" },
+		});
+		expect(keys(readAppCommandContext({ teamSpace: true, pluginViews: [] }))).toEqual(
+			expect.arrayContaining(["automations", "channels"]),
+		);
+	});
+
+	it("lists the plugin views the person can see after the rail's, by name", () => {
+		const context = readAppCommandContext({ teamSpace: false, pluginViews: [GITHUB_VIEW] });
+		expect(context.views[context.views.length - 1]).toEqual({
+			key: GITHUB_KEY,
+			name: "GitHub",
+			keywords: ["GitHub"],
+		});
+		useWindowSidebarStore.getState().openPluginView({ containerKey: GITHUB_KEY, viewId: null });
+		expect(readAppCommandContext(NO_TEAM).shownView).toBe(GITHUB_KEY);
+	});
+
+	it("names the view on screen only while the sidebar is open", () => {
+		const sidebar = useWindowSidebarStore.getState();
+		if (!sidebar.open) sidebar.toggle();
+		expect(readAppCommandContext(NO_TEAM).shownView).toBe("spaces");
+		useWindowSidebarStore.getState().toggle();
+		expect(readAppCommandContext(NO_TEAM).shownView).toBeNull();
+	});
+
+	it("names the view the window shows, not a saved one it cannot open", () => {
+		useStore.setState({
+			uiPrefs: { ...DEFAULT_UI_PREFS, interfaceMode: "basic" },
+		});
+		useWindowSidebarStore.getState().showTab("automations");
+		// Basic shows Spaces for it, as the rail and the panel do; the saved
+		// tab stays for when Beta returns.
+		expect(readAppCommandContext(NO_TEAM).shownView).toBe("spaces");
+		expect(useWindowSidebarStore.getState().tab).toBe("automations");
 	});
 });
 
@@ -119,6 +179,27 @@ describe("runAppCommand", () => {
 		expect(fontSize()).toBe(DEFAULT_TERMINAL_FONT_SIZE - 1);
 		runAppCommand({ command: "font-reset" });
 		expect(fontSize()).toBe(DEFAULT_TERMINAL_FONT_SIZE);
+	});
+
+	it("opens a view by name and leaves the rail as it was", () => {
+		const sidebar = useWindowSidebarStore.getState();
+		if (sidebar.open) sidebar.toggle();
+		const marks = useStore.getState().uiPrefs.railViews;
+		runAppCommand({ command: "open-view", view: "recovery" });
+		expect(useWindowSidebarStore.getState()).toMatchObject({
+			tab: "recovery",
+			open: true,
+		});
+		expect(useStore.getState().uiPrefs.railViews).toBe(marks);
+	});
+
+	it("opens a plugin's view by its key", () => {
+		runAppCommand({ command: "open-view", view: GITHUB_KEY });
+		expect(useWindowSidebarStore.getState()).toMatchObject({
+			tab: "plugin",
+			open: true,
+			pluginSelection: { containerKey: GITHUB_KEY, viewId: null },
+		});
 	});
 
 	it("toggles the sidebar", () => {

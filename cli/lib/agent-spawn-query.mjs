@@ -7,7 +7,7 @@ import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
-import { accountRefusal, spawnUnavailableText } from "./spawn-credential-refusal.mjs";
+import { accountRefusal } from "./spawn-credential-refusal.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { runPromptRefusal } from "./run-prompt.mjs";
 import { spawnParentRequestFields, validRecordedSpawnParents, validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
@@ -407,7 +407,7 @@ function validCanonicalLaunch(value) {
   );
 }
 
-function normalizedLaunch(value) {
+export function normalizedLaunch(value) {
   if (!record(value)) return null;
   const hasCanonical = value.launch !== undefined;
   const hasLegacySession = value.sessionId !== undefined;
@@ -1225,7 +1225,7 @@ function spawnFailureDetail(detail, request) {
       "then retry with the same idempotency key. Keep the same --backend selection for every command. " +
       "--path selects a containing registered project; it does not register one.";
   }
-  Object.assign(detail, projectRootRefusal(detail.remoteCode), accountRefusal(detail.remoteCode));
+  Object.assign(detail, projectRootRefusal(detail.remoteCode), accountRefusal(detail.remoteCode, detail.message));
   if (detail.remoteCode === "agent_spawn_worktree_branch_exists") {
     detail.disposition = "terminal";
     detail.message =
@@ -1520,36 +1520,4 @@ export function agentSpawnQueryExitCode(report) {
     return report.receipt?.state === "succeeded" ? 0 : 1;
   }
   return report.found ? 0 : 1;
-}
-
-export function formatAgentSpawnQuery(report) {
-  if (report.kind === "dure.agent_spawn.error") return spawnUnavailableText(report.error);
-  if (!report.found) return "Agent spawn receipt not found.";
-  const receipt = report.receipt;
-  const launch = normalizedLaunch(receipt.plan);
-  const lines = [
-    `operation\t${receipt.operationId}`,
-    `plan\t${receipt.plan.planToken}`,
-    `state\t${receipt.state}`,
-    `agent\t${receipt.plan.request.agentName}`,
-    `account\t${receipt.plan.request.executionProfile?.kind === "credential_reference" ? receipt.plan.request.executionProfile.reference_id : "provider_default"}`,
-    ...(receipt.plan.request.parent ? [`parent\t${receipt.plan.request.parent.sessionId}`] : []),
-    ...(receipt.plan.request.parentAgent ? [`parent_agent\t${receipt.plan.request.parentAgent.agentId}`] : []),
-    ...(receipt.plan.request.sendDelivery ? [`send_delivery\t${receipt.plan.request.sendDelivery}`] : []),
-  ];
-  lines.push(
-    launch?.interactionProfile === "native_cli"
-      ? `session\t${launch.sessionId}`
-      : "interaction\tstructured_protocol",
-  );
-  // A Run that stopped short says why: the gate the provider is stopped at
-  // and the failure the stage recorded, so nobody has to read the JSON.
-  const startupGate = receipt.completed.find((stage) => stage.stage === "runtime_launch")
-    ?.evidence.startup_gate;
-  if (startupGate) lines.push(`startup_gate\t${startupGate.kind}`);
-  if (receipt.recovery.stage) lines.push(`stage\t${receipt.recovery.stage}`);
-  if (receipt.recovery.error_code) lines.push(`error\t${receipt.recovery.error_code}`);
-  if (receipt.recovery.error_detail) lines.push(`detail\t${receipt.recovery.error_detail}`);
-  if (receipt.terminalCode) lines.push(`terminal\t${receipt.terminalCode}`);
-  return lines.join("\n");
 }
