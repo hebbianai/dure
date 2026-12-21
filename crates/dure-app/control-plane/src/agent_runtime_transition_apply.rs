@@ -54,6 +54,7 @@ mod replacement;
 mod session_settings;
 pub(super) mod source_background_work;
 mod successor_prompt;
+pub(crate) use provider_handover::step_summary;
 #[cfg(test)]
 pub(crate) use successor_prompt::inbox_message_ids;
 mod workspace;

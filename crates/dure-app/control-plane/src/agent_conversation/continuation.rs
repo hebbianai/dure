@@ -18,6 +18,8 @@ use crate::{
     ServiceState, agent_goal, agent_recovery, agent_runtime_recovery, host_pass, now_ms, phone_hub,
 };
 
+mod cut_turn;
+
 /// The wait before the first retry of owed work; each further failure in a
 /// row doubles it, up to `RETRY_MAX_MS`.
 const RETRY_MIN_MS: i64 = 1_000;
@@ -233,6 +235,11 @@ pub(crate) async fn advance(
     // and the next message finds a provider (#2583).
     if turn_left_without_provider(state, &binding).await? {
         agent_runtime_recovery::request_stable(state, agent_id).await;
+    } else if cut_turn::tell(state, &binding).await? {
+        // The relaunched conversation is told that its turn was cut off
+        // (#3099). That input is queued now: the step it wakes starts it,
+        // and a goal goes on after its turn.
+        return Ok(wake_at_ms);
     }
     match goal {
         Some(goal) => agent_goal::advance(state, goal)
