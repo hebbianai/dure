@@ -42,13 +42,13 @@ pub fn answer(
         let mut body = body.map_err(|_| {
             Failure::terminal("agent_spawn_request_invalid", "Invalid agent start request")
         })?;
-        if ask == Ask::Start {
-            if let Some(path) = body.pointer("/place/path").and_then(Value::as_str) {
-                let path = crate::folder_browser::resolve(home, path).map_err(|message| {
-                    Failure::terminal("backend_project_root_unavailable", &message)
-                })?;
-                body["place"]["path"] = Value::String(path);
-            }
+        if ask == Ask::Start
+            && let Some(path) = body.pointer("/place/path").and_then(Value::as_str)
+        {
+            let path = crate::folder_browser::resolve(home, path).map_err(|message| {
+                Failure::terminal("backend_project_root_unavailable", &message)
+            })?;
+            body["place"]["path"] = Value::String(path);
         }
         backend.request(
             ask,
