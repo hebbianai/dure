@@ -21,10 +21,6 @@
   justify-content: flex-start;
 }
 
-.talk__row--undelivered > .chat__meta {
-  color: var(--destructive);
-}
-
 /* An agent that was removed takes no message: that, and how old its messages
    are while the computer can't be reached. */
 .talk__closed {

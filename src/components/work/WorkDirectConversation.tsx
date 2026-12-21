@@ -24,6 +24,7 @@ import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
+import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
@@ -60,11 +61,7 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent;
 	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} profile={agent.profile} name={name} dayStart={dayStart} />;
-	return (
-		<ConversationArea row={row} name={name} dayStart={dayStart}>
-			{row.direct && <DirectConversationBody conversation={row.direct.conversation} name={name} />}
-		</ConversationArea>
-	);
+	return <ConversationArea row={row} name={name} dayStart={dayStart} />;
 }
 
 /** An agent that has not written to the person: its own box where its
@@ -99,8 +96,9 @@ function NotWrittenYet({
 	);
 }
 
-/** The conversation's place: its head, `children` under it, and the agent's
- * work beside it when asked. */
+/** The conversation's place: its head, the conversation under it (or
+ * `children` before there is one), and the agent's work beside it when
+ * asked. */
 function ConversationArea({
 	row,
 	name,
@@ -110,7 +108,7 @@ function ConversationArea({
 	row: WorkRow;
 	name: string;
 	dayStart: number;
-	children: ReactNode;
+	children?: ReactNode;
 }) {
 	const [workShown, setWorkShown] = useState(false);
 	const agent = row.agent?.app;
@@ -123,7 +121,16 @@ function ConversationArea({
 					workShown={workShown}
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
 				/>
-				{children}
+				{row.direct ? (
+					<DirectConversationBody
+						conversation={row.direct.conversation}
+						name={name}
+						// Its work beside shows what it asks: the conversation keeps the line.
+						asking={workShown ? undefined : agent}
+					/>
+				) : (
+					children
+				)}
 			</section>
 			{agent && workShown && (
 				<div className="flex min-h-0 w-[min(28rem,45%)] shrink-0 border-l border-glass-hairline">
@@ -242,7 +249,18 @@ function ClientSource({
 }
 
 /** The conversation once its workspace listed it. */
-function DirectConversationBody({ conversation, name }: { conversation: string; name: string }) {
+function DirectConversationBody({
+	conversation,
+	name,
+	asking,
+}: {
+	conversation: string;
+	name: string;
+	/** The app's agent whose requests the conversation shows on their card:
+	 * absent for one the app doesn't run, and while its work beside shows
+	 * them. */
+	asking?: Agent;
+}) {
 	const source = useOptionalTeamChannels();
 	if (!source) return <PaneEmptyState title={t("work.conversation.reading")} />;
 	const { snapshot } = source;
@@ -254,13 +272,21 @@ function DirectConversationBody({ conversation, name }: { conversation: string; 
 					.get(organization)
 					?.find((each) => each.key === conversationKey(organization, conversation));
 	return listed ? (
-		<DirectTimeline listed={listed} name={name} />
+		<DirectTimeline listed={listed} name={name} asking={asking} />
 	) : (
 		<PaneEmptyState title={t("work.conversation.reading")} />
 	);
 }
 
-function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name: string }) {
+function DirectTimeline({
+	listed,
+	name,
+	asking,
+}: {
+	listed: TeamListedConversation;
+	name: string;
+	asking?: Agent;
+}) {
 	const { snapshot, actions } = useTeamChannels();
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
@@ -302,7 +328,8 @@ function DirectTimeline({ listed, name }: { listed: TeamListedConversation; name
 					extra={steps}
 				/>
 			)}
-			<TeamAgentNow listed={listed} />
+			{/* What the agent asks, answered here, in place of the line that names its wait. */}
+			<WorkAgentAsks agent={asking} title={name} line={<TeamAgentNow listed={listed} />} />
 			<TeamComposer
 				key={String(key)}
 				conversation={key}
