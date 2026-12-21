@@ -704,8 +704,6 @@ export const settingsEnglishTranslations = {
 	"settings.providers.wiring.notWired": "Not wired",
 	"settings.accounts.recovery.errorCode": "Error code: {code}",
 	"settings.shortcuts.cmd.focusPaneRight": "Focus pane to the right",
-	"settings.shortcuts.cmd.focusPanePrevious": "Focus previous pane",
-	"settings.shortcuts.cmd.focusPaneNext": "Focus next pane",
 	"settings.shortcuts.cmd.goToNextUp": "Go to next agent waiting for you",
 	"settings.providers.notifySource.title": "Completion notification source",
 	"settings.appearance.title": "Appearance",

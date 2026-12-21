@@ -317,6 +317,37 @@ describe("dure storage", () => {
     expect((await run([], build)).text).toContain("remove it with dure remove agent-lead --backend build");
   });
 
+  // A hint must work when the person runs it (#2924, lead-agents).
+  it("names a stopped holder by 8 characters only where dure remove resolves them as here", async () => {
+    const part = "970661a0".repeat(4);
+    const id = `agent-${part}`;
+    const held = structuredClone(inspected);
+    held.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "in_use",
+      heldBy: { agents: [{ agentId: id, name: "lead", stopped: true }], more: 0 } });
+    const record = { agentId: id, operationId: `spawn-${part}`, name: "lead", providerId: "codex",
+      workspaceId: "workspace-1", projectId: "app", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1 };
+    const hint = async ({ state = "available", runs = [record] } = {}) => {
+      const fake = backend(held);
+      const answer = fake.requestBackend.getMockImplementation();
+      fake.requestBackend.mockImplementation(async (profile, request) => {
+        if (request.operation !== "agent_spawn.list") return answer(profile, request);
+        fake.requests.push(request);
+        return { result: { schemaVersion: 1, nextCursor: null,
+          runs: runs.filter(({ agentId }) => agentId === request.body.selector) } };
+      });
+      const { text } = await run([], { ...fake, loadRegistry: () => ({ state, agents: [] }) });
+      return { said: text.match(/remove it with (.+)$/mu)?.[1], asked: fake.requests.map(({ operation }) => operation) };
+    };
+    expect(await hint()).toEqual({ said: "dure remove 970661a0 --backend local",
+      asked: ["storage.inspect", "agent_spawn.list"] });
+    // No Run record, or the app's list read in part or not at all: the whole
+    // ID, which always works; the list is not asked for a record.
+    expect((await hint({ runs: [] })).said).toBe(`dure remove ${id} --backend local`);
+    for (const state of ["partial", "absent", "invalid"]) {
+      expect(await hint({ state })).toEqual({ said: `dure remove ${id} --backend local`, asked: ["storage.inspect"] });
+    }
+  });
+
   it("prints the backend's answer unchanged with --json", async () => {
     const { text } = await run(["--json"]);
     expect(JSON.parse(text)).toEqual(inspected);
@@ -581,7 +612,7 @@ describe("dure storage refusals", () => {
     const { status, errors } = await run([], fake);
     expect(status).toBe(2);
     expect(errors).toBe(
-      "This backend is too old for this dure storage (storage.v1). Update Dure on that host, then run `dure backend activate` there (its agents keep running; a Chat reply in progress can be lost).",
+      "This backend is too old for this dure storage (storage.v1). Update Dure on that host, then run `dure backend activate` there (its agents keep running, and Chats keep their turn and the commands they started).",
     );
   });
 

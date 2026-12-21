@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
 import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
+import { PROVIDERS } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	rows: [] as WorkRow[],
@@ -34,7 +35,10 @@ vi.mock("@/lib/agents/agentNotificationMute", () => ({
 		toggle: mocks.toggleMute,
 	}),
 }));
-vi.mock("@/lib/agents/agentInstalls", () => ({ useAvailableProviders: () => [] }));
+vi.mock("@/lib/agents/agentInstalls", () => ({
+	useAvailableProviders: () => ["codex"],
+	useVisibleProviders: () => ["codex"],
+}));
 vi.mock("@/lib/agents/fork", () => ({ forkAgent: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ message: vi.fn() }));
 vi.mock("@/components/agents/AgentRenameDialog", () => ({
@@ -98,6 +102,7 @@ describe("the menu of a Work row (#2965)", () => {
 			t("workspace.pane.pin"),
 			t("work.detail.showInSpace"),
 			t("agents.notifications.mute"),
+			`${t("agents.fork.toLabel", { label: PROVIDERS.codex.label })} · ${t("common.newConversation")}`,
 		]);
 		fireEvent.click(screen.getByRole("menuitem", { name: t("work.detail.showInSpace") }));
 		expect(mocks.revealAgent).toHaveBeenCalledWith("mine");
@@ -157,6 +162,7 @@ describe("the Work conversation title", () => {
 			t("workspace.pane.pin"),
 			t("work.conversation.copySessionId"),
 			t("agents.notifications.mute"),
+			`${t("agents.fork.toLabel", { label: PROVIDERS.codex.label })} · ${t("common.newConversation")}`,
 			t("common.deleteAgent"),
 		]);
 		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });

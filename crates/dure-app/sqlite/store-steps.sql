@@ -2386,3 +2386,18 @@ CREATE TABLE IF NOT EXISTS remote_manager_choices (
 -- step 88 -> 89 (oldest reader 53, oldest writer 53)
 ALTER TABLE agents ADD COLUMN given_name TEXT;
 ALTER TABLE agents ADD COLUMN named_by TEXT CHECK (named_by IN ('person', 'agent'));
+
+-- step 89 -> 90 (oldest reader 53, oldest writer 53)
+ALTER TABLE agent_timeline_rows ADD COLUMN body_type TEXT
+GENERATED ALWAYS AS (CASE WHEN json_valid(body_json)
+    THEN json_extract(body_json, '$.type') END) VIRTUAL;
+ALTER TABLE agent_timeline_rows ADD COLUMN lifecycle_state TEXT
+GENERATED ALWAYS AS (CASE WHEN json_valid(body_json)
+    THEN json_extract(body_json, '$.state') END) VIRTUAL;
+CREATE INDEX IF NOT EXISTS agent_timeline_rows_lifecycle
+ON agent_timeline_rows (interaction_session_id, timeline_epoch, lifecycle_state,
+    sequence, turn_id, client_message_id)
+WHERE body_type = 'lifecycle';
+CREATE INDEX IF NOT EXISTS agent_timeline_rows_lifecycle_sequence
+ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, lifecycle_state)
+WHERE body_type = 'lifecycle';

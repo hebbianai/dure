@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  backendReplacementLimits,
   backendUpdateAdvice,
   backendUpdateStep,
   rememberBackendRelease,
@@ -28,7 +29,7 @@ const CLIENT = JSON.parse(
   readFileSync(new URL("../cli/package.json", import.meta.url), "utf8"),
 ).version;
 // What a person with agents on that host has to know before running it (#2670).
-const EFFECT = "its agents keep running; a Chat reply in progress can be lost";
+const EFFECT = "its agents keep running, and Chats keep their turn and the commands they started";
 const GENERAL = `Update Dure on that host, then run \`dure backend activate\` there (${EFFECT})`;
 const GENERATION = `local-v1-${"a".repeat(32)}`;
 const roots = [];
@@ -138,7 +139,21 @@ describe("what a refusal says of the backend's release", () => {
 
 describe("the help of a command that replaces a backend", () => {
   it.each(["activate", "install", "update"])("says what dure backend %s does to the agents there", (name) => {
-    expect(formatSubcommandHelp(BACKEND_COMMANDS, name)).toContain(EFFECT);
+    const help = formatSubcommandHelp(BACKEND_COMMANDS, name);
+    expect(help).toContain(EFFECT);
+    // And what can still end (#3099).
+    expect(help).toContain(
+      `${EFFECT}. A Chat that can't be reattached keeps running for up to 15 minutes, then restarts, ` +
+        "and commands it started end then. A backend older than 0.2.147 ends its Chats' turns and the commands they started when it is replaced.",
+    );
+  });
+
+  it("names what an older backend ends when it is replaced only for a release before the handover", () => {
+    const older = "A backend older than 0.2.147 ends its Chats' turns and the commands they started when it is replaced.";
+    expect(backendReplacementLimits("0.2.146")).toContain(older);
+    expect(backendReplacementLimits("0.2.147")).not.toContain(older);
+    expect(backendReplacementLimits("0.3.4")).toHaveLength(1);
+    expect(backendReplacementLimits(null)).toHaveLength(1);
   });
 
   it("says nothing of it where the backend stays", () => {

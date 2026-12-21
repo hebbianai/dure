@@ -7,12 +7,13 @@ import { readThread, threadJson, threadText } from "./channel-read.mjs";
 import { agentDisplayName, matchingAgents } from "./client-registry.mjs";
 import { nameOrShortId } from "./short-id.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { unansweredByAgent, unansweredText } from "./personal-receipts.mjs";
 
 // `dure channel`: the channels of the person's personal workspace, on the
 // backend that runs their agents (#2651). A command from an agent's own shell
 // or terminal speaks as that agent; any other speaks as the person.
 
-const TEAM_CAPABILITY = "team.v1";
+export const TEAM_CAPABILITY = "team.v1";
 /** The most channels one page lists: the backend's own page bound. */
 const PAGE = 50;
 /** The most pages a name is looked for in. */
@@ -22,6 +23,7 @@ const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const CHANNEL_HELP = `dure channel — talk with your agents in your personal workspace (Beta)
 
   dure channel list [--backend ID] [--json]
+  dure channel unanswered [--backend ID] [--json]
   dure channel post CHANNEL [--reply-to N] [--mention AGENT]...
                     [--request-id KEY] [--backend ID] [--json] [--] TEXT...
   dure channel read CHANNEL N [--backend ID] [--json]
@@ -33,8 +35,8 @@ add agents in the app's Channels view.
 Run in an agent's own shell or terminal, a command speaks as that agent, which
 must have been added; anywhere else it speaks as you. list shows the channels
 the speaker reads. CHANNEL is a channel's name, with or without #, or its id.
-Put options before the message or before --. A separate own option after the
-message is refused even after --; quote it inside the message to send it as text.
+Options may follow the message before --. After --, a separate own option
+following message text is refused; put options before -- or quote them inside the message.
 Other dashes after -- stay text. --reply-to N
 posts in the thread of message N. --mention AGENT names an agent, found as every
 dure command finds it (its name, project/name or ID); it gets the message, also
@@ -45,6 +47,9 @@ read shows message N with its thread: the thread's first message, its newest
 replies and N, each cut short. It marks the channel read up to N for the
 speaker.
 
+unanswered lists your unanswered direct messages by agent, with Sent or Read
+from the same receipts the app shows. It says when its bounded read is partial.
+
 Exit status: 0 done, 2 refused or failed.`;
 
 function usage(message) {
@@ -53,6 +58,7 @@ function usage(message) {
 
 const VALUE_FLAGS = {
   list: new Set(["--backend"]),
+  unanswered: new Set(["--backend"]),
   post: new Set(["--backend", "--reply-to", "--request-id", "--mention"]),
   read: new Set(["--backend"]),
 };
@@ -107,8 +113,8 @@ export function parseChannelCommand(args) {
     positional.push(argument);
   }
   const parsed = { action, backend: options.backend, json: options.json === true };
-  if (action === "list") {
-    if (positional.length > 0) throw usage("dure channel list takes no channel.");
+  if (action === "list" || action === "unanswered") {
+    if (positional.length > 0) throw usage(`dure channel ${action} takes no channel.`);
     return parsed;
   }
   if (action === "read") {
@@ -193,6 +199,12 @@ export async function runChannelCommand(
       const answer = (await requestBackend(backend.profile, request, backend.transportOptions)).result;
       return Array.isArray(answer?.agents) ? answer.agents : [];
     };
+    if (command.action === "unanswered") {
+      const found = await unansweredByAgent(async query => decided(await ask(query)));
+      if (found.refused) return refused(found.refused, command, { output, errorOutput });
+      output(command.json ? JSON.stringify(found) : unansweredText(found));
+      return 0;
+    }
     if (command.action === "list") {
       const listed = await channels(ask);
       if (listed.refused) return refused(listed.refused, command, { output, errorOutput });
@@ -364,7 +376,7 @@ async function findChannel(ask, named) {
 }
 
 /** What the backend's answer came to: what was done, or a refusal. */
-function decided(result) {
+export function decided(result) {
   if (result?.refused) {
     return { refused: { code: result.refused.refused, why: result.refused.why } };
   }

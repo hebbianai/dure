@@ -1,4 +1,4 @@
-import { AppWindow, Bell, BellOff, ChevronDown, Copy, LayoutGrid, type LucideIcon, Pin, PinOff, Trash2 } from "lucide-react";
+import { AppWindow, Bell, BellOff, ChevronDown, Copy, Info, LayoutGrid, type LucideIcon, Pin, PinOff, Trash2 } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { useAgentRevealTargets } from "@/components/agents/useNextUp";
@@ -31,11 +31,19 @@ const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
 };
 
 /** The title is a button only when the app owns the agent's actions. */
-export function WorkConversationTitle({ row, name }: { row: WorkRow; name: string }) {
+export function WorkConversationTitle({
+	row,
+	name,
+	onOpenAbout,
+}: {
+	row: WorkRow;
+	name: string;
+	onOpenAbout?: () => void;
+}) {
 	return (
 		<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
 			{row.agent ? (
-				<WorkRowMenu row={row} title={name}>
+				<WorkRowMenu row={row} title={name} onOpenAbout={onOpenAbout}>
 					<button
 						type="button"
 						className="flex h-7 max-w-full items-center gap-1 rounded-full px-2 hover:bg-glass-tint-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-[state=open]:bg-glass-tint-selected"
@@ -63,7 +71,17 @@ function WorkWindowItem({ agentId, title }: { agentId: string; title: string }) 
 }
 
 /** The title opens a dropdown. List rows use right-click, Menu or Shift+F10. */
-export function WorkRowMenu({ row, children, title }: { row: WorkRow; children: ReactNode; title?: string }) {
+export function WorkRowMenu({
+	row,
+	children,
+	title,
+	onOpenAbout,
+}: {
+	row: WorkRow;
+	children: ReactNode;
+	title?: string;
+	onOpenAbout?: () => void;
+}) {
 	const dropdown = title !== undefined;
 	const Item = dropdown ? DropdownMenuItem : ContextMenuItem;
 	const agent = row.agent?.app;
@@ -109,6 +127,11 @@ export function WorkRowMenu({ row, children, title }: { row: WorkRow; children: 
 				presentFork={(forked) => select(workRowKeyOf(forked))}
 				more={
 					<>
+						{dropdown && onOpenAbout && (
+							<DropdownMenuItem onSelect={onOpenAbout}>
+								<Info /> {t("work.side.tab.about")}
+							</DropdownMenuItem>
+						)}
 						{entries}
 						{dropdown && agentSessionWindowTarget(agent) && (
 							<WorkWindowItem agentId={agent.id} title={title} />

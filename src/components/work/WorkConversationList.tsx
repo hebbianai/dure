@@ -1,3 +1,5 @@
+import { WorkNewRow } from "./WorkNewRow";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { Paperclip, Pin, TriangleAlert } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
@@ -15,10 +17,11 @@ import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
 /** The new Work screen's list (#2651): one row for each agent the person
- * works with, what waits for them first. While they search, every agent
+ * works with, including pinned conversations. While they search, every agent
  * and conversation that matches, with nothing folded away. */
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
+	const newOpen = useWorkNewStore((state) => state.open);
 	const all = useWorkConversationStore((state) => state.all);
 	const showAll = useWorkConversationStore((state) => state.showAll);
 	const select = useWorkConversationStore((state) => state.select);
@@ -29,6 +32,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 	return (
 		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
 			<WorkListHead />
+			<WorkNewRow />
 			{rows.length === 0 ? (
 				<p className="px-3 py-2 text-meta text-muted-foreground">
 					{t(found ? "work.conversations.noMatches" : "work.list.empty")}
@@ -41,8 +45,8 @@ export function WorkConversationList({ className }: { className?: string }) {
 								<WorkRowMenu row={row}>
 									<WorkConversationRow
 										row={row}
-										selected={row.key === list.selected?.key}
-										onSelect={() => select(row.key)}
+										selected={!newOpen && row.key === list.selected?.key}
+										onSelect={() => { useWorkNewStore.getState().close(); select(row.key); }}
 									/>
 								</WorkRowMenu>
 							</li>

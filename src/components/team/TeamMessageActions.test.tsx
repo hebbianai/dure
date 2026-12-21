@@ -7,6 +7,7 @@ import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { revealLabel } from "@/lib/files/revealLabel";
 import { t } from "@/lib/i18n";
 import {
 	conversationKey,
@@ -20,6 +21,16 @@ const clipboard = vi.hoisted(() => ({ writeText: vi.fn(async (_text: string) => 
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => clipboard);
 const toast = vi.hoisted(() => ({ showToast: vi.fn(), showErrorToast: vi.fn() }));
 vi.mock("@/lib/toast", () => toast);
+const files = vi.hoisted(() => ({ save: vi.fn(), saveFileAs: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ save: files.save }));
+vi.mock("@/lib/ipc/system", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/system")>()),
+	saveFileAs: files.saveFileAs,
+}));
+vi.mock("@/lib/workspace/desktop/desktopPlatform", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/workspace/desktop/desktopPlatform")>()),
+	isMacPlatform: () => true,
+}));
 
 afterEach(() => {
 	cleanup();
@@ -80,8 +91,8 @@ const message = (extra: Partial<TeamMessage> = {}): TeamMessage => ({
 	...extra,
 });
 
-function show(value: TeamMessage) {
-	const actions = { edit: vi.fn(async () => ({ taken: true })) } as unknown as TeamChannelsActions;
+function show(value: TeamMessage, extra: Partial<TeamChannelsActions> = {}) {
+	const actions = { edit: vi.fn(async () => ({ taken: true })), ...extra } as unknown as TeamChannelsActions;
 	render(
 		<TeamChannelsProvider source={{ snapshot: snapshot(), actions }}>
 			<TeamMessageRow
@@ -126,6 +137,38 @@ describe("copying a message", () => {
 		cleanup();
 		show(message({ body: "", deletedAtMs: 1 }));
 		expect(screen.queryByRole("button", { name: t("common.copy") })).toBeNull();
+	});
+});
+
+describe("a file a message carries", () => {
+	const report = { id: "f1", name: "report.zip", mediaType: "application/zip", bytes: 2048, sha256: "s" };
+	const readAttachment = vi.fn(async () => ({ mime: "application/zip", dataB64: "UEsDBA==" }));
+
+	it("saves its bytes where the save dialog points, under its own name", async () => {
+		files.save.mockResolvedValueOnce("/Users/mina/Desktop/report.zip");
+		show(message({ attachments: [report] }), { readAttachment });
+		await act(async () => {
+			fireEvent.click(screen.getByRole("button", { name: t("common.save") }));
+		});
+		expect(readAttachment).toHaveBeenCalledWith(C, report, 1);
+		expect(files.save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "report.zip" }));
+		expect(files.saveFileAs).toHaveBeenCalledWith("/Users/mina/Desktop/report.zip", "UEsDBA==");
+	});
+
+	it("opens its own menu on a right-click on its chip, and the message's beside it", () => {
+		const row = show(message({ attachments: [report] }), { readAttachment });
+		const chip = row.querySelector('[data-slot="message-file"]') as HTMLElement;
+		fireEvent.contextMenu(chip);
+		expect(menuItem(t("common.save"))).not.toBeNull();
+		expect(menuItem(t("common.share"))).not.toBeNull();
+		// Not a file here, so not in Finder.
+		expect(menuItem(revealLabel())).toBeNull();
+		expect(menuItem(t("common.copy"))).toBeNull();
+		fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+		cleanup();
+		fireEvent.contextMenu(show(message({ attachments: [report] }), { readAttachment }));
+		expect(menuItem(t("common.copy"))).not.toBeNull();
+		expect(menuItem(t("common.save"))).toBeNull();
 	});
 });
 
