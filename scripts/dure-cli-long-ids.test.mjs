@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
+import { writeRegistry } from "./lib/dure-session-test-fixture.mjs";
 
 // Every ID Dure prints as text is short (#2924). The real CLI, answered by a
 // backend whose IDs are as long as the store's, prints no run of 20 or more
@@ -17,6 +18,9 @@ const WHOLE_ON_PURPOSE = [
   // An operation ID, as the runs list's next-page cursor also is: --operation-id
   // and --cursor take the whole value.
   /\bspawn-[0-9a-f]{32}\b/gu,
+  // dure storage's hint names a stopped holder whole where it can't tell that
+  // dure remove resolves its 8 characters alike: a hint must work when run.
+  /dure remove agent-[0-9a-f]{32} --backend /gu,
   // Workflow run, task and dispatch IDs stay whole too, since the backend lists
   // none of them to find one by its beginning; no command scanned here prints
   // one, so none is left out yet.
@@ -84,10 +88,12 @@ function run(root, args, environment) {
 
 /** Runs each command, in `environment`, against a backend with
  * `capabilities` that answers each request with `resultOf(request)`, and
- * returns what each printed, as `{ args, status, text }`, and the requests. */
-async function withAnswers({ capabilities, resultOf, environment = {} }, commands) {
+ * returns what each printed, as `{ args, status, text }`, and the requests.
+ * With `agents`, the app's Agent list holds them, read in full. */
+async function withAnswers({ capabilities, resultOf, environment = {}, agents }, commands) {
   const root = mkdtempSync(join(tmpdir(), "dure-long-ids-"));
   roots.push(root);
+  if (agents) writeRegistry(root, agents, null);
   const { profile, socketPath } = managedLocalCatalog(root, capabilities, { backendId: "fixture" });
   const backend = localBackendServer(profile, (request) => {
     const result = resultOf(request);
@@ -107,15 +113,25 @@ async function withAnswers({ capabilities, resultOf, environment = {} }, command
   }
 }
 
-/** The commands' text against a backend that registers `projects`. */
-const withBackend = (projects, commands) => withAnswers({
-  capabilities: ["projects.list", "projects.show", "storage.v1", "storage.time_limit.v1"],
+/** The Run record of the stopped Agent that holds a worktree. */
+const STOPPED_RUN = { agentId: STOPPED, operationId: `spawn-${hex("970661a0", 32)}`, name: "worker", providerId: "codex",
+  workspaceId: "workspace-1", projectId: "app", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1 };
+
+/** The commands' text against a backend that registers `projects` and has
+ * the stopped holder's Run record; with `app`, the app's Agent list is read
+ * in full, so dure storage can name the holder by its 8 characters. */
+const withBackend = (projects, commands, { app = false } = {}) => withAnswers({
+  capabilities: ["projects.list", "projects.show", "storage.v1", "storage.time_limit.v1", "agent_spawn.list"],
   resultOf: ({ operation, body }) => {
     if (operation === "projects.list") return { schemaVersion: 1, complete: true, projects };
     if (operation === "projects.show") return { schemaVersion: 1, project: projects.find(({ id }) => id === body.projectId) };
     if (operation === "storage.inspect") return inspected(body.projectId, projects);
+    if (operation === "agent_spawn.list") {
+      return { schemaVersion: 1, nextCursor: null, runs: body.selector === STOPPED ? [STOPPED_RUN] : [] };
+    }
     return undefined;
   },
+  ...(app ? { agents: [] } : {}),
 }, commands);
 
 const longRuns = (text) => WHOLE_ON_PURPOSE.reduce((rest, pattern) => rest.replace(pattern, ""), text)
@@ -136,7 +152,7 @@ describe("text names every ID by its beginning, and --json keeps it whole", () =
   ];
 
   it("prints no long run of hex or of letters and digits", async () => {
-    const { printed } = await withBackend(PROJECTS, TEXT);
+    const { printed } = await withBackend(PROJECTS, TEXT, { app: true });
     for (const { args, status, text } of printed) {
       // The last two are refusals that name each project that fits.
       expect(status === 0 || args.includes("4cce08"), `${args.join(" ")}\n${text}`).toBe(true);
@@ -246,6 +262,13 @@ describe("dure send --to-client names computers, entries and agents by their beg
 });
 
 describe("what text prints whole on purpose", () => {
+  it("names a stopped holder whole where the app's Agent list can't be read", async () => {
+    const { printed } = await withBackend(PROJECTS, [["storage"]]);
+    expect(printed[0].status).toBe(0);
+    expect(printed[0].text).toContain(`dure remove ${STOPPED} --backend `);
+    expect(longRuns(printed[0].text)).toEqual([]);
+  });
+
   it("names the runs list's next page by its whole cursor, and its Runs by name", async () => {
     // A full page of 64 Runs, whose last operation ID is the next page's cursor.
     const runs = Array.from({ length: 64 }, (_, index) => {
