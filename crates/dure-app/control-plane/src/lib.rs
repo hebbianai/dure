@@ -5002,7 +5002,13 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         let dispatch_state = Arc::clone(&state);
                         let gone = request_execution::client_gone(reader.get_ref());
                         let started = std::time::Instant::now();
-                        let peer = if serve_secret { peer.clone() } else { None };
+                        // The same process still, now that its request is read:
+                        // on macOS the kernel names who last used its end (#2843).
+                        let peer = peer.clone().filter(|peer| {
+                            serve_secret
+                                && phone_hub::personal_secret::peer_of(reader.get_ref()).as_ref()
+                                    == Some(peer)
+                        });
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 // Served on this socket alone, where the
@@ -5061,6 +5067,7 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         written
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend response timed out"))??;
         if should_shutdown {
+            replacement::handover::wait_until_read(&mut reader, &answered).await;
             state.shutdown.notify_one();
             return Ok(());
         }

@@ -189,18 +189,52 @@ pub(crate) struct TestComputer {
 /// The process at the other end of this computer's socket as it connected:
 /// its ID and its start, so that a process given the same ID later is not
 /// taken for it.
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Peer(pub(crate) ProcessDescriptor);
 
-/// The process that connected over `stream`, as the kernel names it, read
-/// as it connects.
+/// The process that connected over `stream`, as the kernel names it. Where
+/// the kernel gives a pidfd of it, it is read through that: then one that
+/// has ended is none, whichever process has its pid now.
 pub(crate) fn peer_of(stream: &UnixStream) -> Option<Peer> {
     use std::os::fd::AsFd as _;
+    #[cfg(target_os = "linux")]
+    if let Ok(process) = pidfd_peer(stream) {
+        return process.map(Peer);
+    }
     let peer = hmux_local_platform::local_peer_identity::socket_peer_process;
     let process = peer(stream.as_fd()).ok()?;
     hmux_client::exact_local_process_generation(process)
         .ok()
         .map(Peer)
+}
+
+/// A kernel that gives no pidfd of a socket's peer, before Linux 6.5.
+#[cfg(target_os = "linux")]
+pub(crate) struct NoPidfd;
+
+/// The process at the other end of `stream`, read through a pidfd of it:
+/// none once it has ended, whichever process has its pid now.
+#[cfg(target_os = "linux")]
+pub(crate) fn pidfd_peer(stream: &UnixStream) -> Result<Option<ProcessDescriptor>, NoPidfd> {
+    use hmux_local_platform::local_peer_identity::{
+        PeerIdentityError, pidfd_process_id, socket_peer_pidfd,
+    };
+    use std::os::fd::AsFd as _;
+    let pidfd = match socket_peer_pidfd(stream.as_fd()) {
+        Ok(pidfd) => pidfd,
+        Err(PeerIdentityError::Os { source, .. })
+            if source.raw_os_error() == Some(libc::ENOPROTOOPT) =>
+        {
+            return Err(NoPidfd);
+        }
+        Err(_) => return Ok(None),
+    };
+    let Some(pid) = pidfd_process_id(pidfd.as_fd()) else {
+        return Ok(None);
+    };
+    let process = hmux_client::exact_local_process_generation(pid).ok();
+    // Still running once its start was read, so that start is its own.
+    Ok(process.filter(|_| pidfd_process_id(pidfd.as_fd()) == Some(pid)))
 }
 
 /// Whether this build serves [`OPERATION`]: it advertises it once Dure's

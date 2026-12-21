@@ -661,7 +661,10 @@ pub async fn prepare_with_agent_conversation_runtimes(
                 .ok()
                 .filter(|socket| *socket == current.socket_path);
             match served_at {
-                Some(socket) => replacement::handover::prove(&socket, current).await,
+                Some(socket) => {
+                    let own = &control_plane_identity.executable_path;
+                    replacement::handover::prove(&socket, current, own).await
+                }
                 None => None,
             }
         }

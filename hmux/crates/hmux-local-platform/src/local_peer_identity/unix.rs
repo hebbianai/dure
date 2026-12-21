@@ -150,6 +150,58 @@ pub fn socket_peer_audit_token(socket: BorrowedFd<'_>) -> Result<[u32; 8], PeerI
     Ok(token)
 }
 
+/// A pidfd of the process at the other end of a pathname socket of this
+/// user's (`SO_PEERPIDFD`, Linux 6.5 and later): the process the kernel
+/// recorded at `connect(2)`, the listener of a dialed socket. Unlike its pid,
+/// it never comes to name another process: see [`pidfd_process_id`]. An
+/// older kernel refuses with `ENOPROTOOPT`.
+#[cfg(target_os = "linux")]
+pub fn socket_peer_pidfd(
+    socket: BorrowedFd<'_>,
+) -> Result<std::os::fd::OwnedFd, PeerIdentityError> {
+    use std::os::fd::FromRawFd as _;
+    let fd = socket.as_raw_fd();
+    verify_same_user_pathname(fd)?;
+    let mut pidfd: libc::c_int = -1;
+    let mut length = libc::socklen_t::try_from(std::mem::size_of_val(&pidfd))
+        .expect("an int's size fits socklen_t");
+    // SAFETY: pidfd points to writable storage of the advertised size, length
+    // is initialized, and fd is borrowed from a live socket.
+    let result = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERPIDFD,
+            std::ptr::addr_of_mut!(pidfd).cast(),
+            &mut length,
+        )
+    };
+    if result != 0 {
+        return Err(PeerIdentityError::Os {
+            operation: "SO_PEERPIDFD",
+            source: io::Error::last_os_error(),
+        });
+    }
+    if usize::try_from(length).ok() != Some(std::mem::size_of_val(&pidfd)) || pidfd < 0 {
+        return Err(PeerIdentityError::InvalidKernelResponse {
+            operation: "SO_PEERPIDFD",
+        });
+    }
+    // SAFETY: the kernel created this descriptor for this call, close-on-exec
+    // as every pidfd is, and nothing else owns it.
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(pidfd) })
+}
+
+/// The pid, as this process sees pids, of the process `pidfd` refers to
+/// while it runs; none once it has ended, when the kernel reads it as -1.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn pidfd_process_id(pidfd: BorrowedFd<'_>) -> Option<u32> {
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", pidfd.as_raw_fd())).ok()?;
+    let pid = info.lines().find_map(|line| line.strip_prefix("Pid:"))?;
+    pid.trim().parse::<u32>().ok().filter(|pid| *pid > 0)
+}
+
 /// That `fd` is a pathname socket whose other end is this user's.
 fn verify_same_user_pathname(fd: RawFd) -> Result<(), PeerIdentityError> {
     if !address_has_pathname(fd, AddressSide::Local)?
@@ -479,6 +531,11 @@ mod tests {
                 socket_peer_process(dialed.as_fd()).unwrap(),
                 listener_process_id
             );
+            #[cfg(target_os = "linux")]
+            assert_eq!(
+                pidfd_process_id(socket_peer_pidfd(dialed.as_fd()).unwrap().as_fd()),
+                Some(listener_process_id)
+            );
             // The token's sixth word is the pid it names (`audit_token_to_pid`).
             #[cfg(target_os = "macos")]
             assert_eq!(
@@ -539,6 +596,17 @@ mod tests {
             socket_peer_process(left.as_fd()),
             Err(PeerIdentityError::NotAPathnameSocket)
         ));
+        // Its pidfd names it while it runs, and no process once it has ended,
+        // whichever one gets its pid next.
+        #[cfg(target_os = "linux")]
+        {
+            let pidfd = socket_peer_pidfd(accepted.as_fd()).unwrap();
+            assert_eq!(pidfd_process_id(pidfd.as_fd()), Some(peer));
+            let mut dialer = dialer;
+            let _ = dialer.0.kill();
+            dialer.0.wait().unwrap();
+            assert_eq!(pidfd_process_id(pidfd.as_fd()), None);
+        }
     }
 
     #[test]

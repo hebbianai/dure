@@ -10,53 +10,111 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use hmux_client::ProcessDescriptor;
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 use crate::ServiceDescriptor;
-use crate::phone_hub::personal_secret::{Peer, peer_of};
 use crate::workflow_launch::started_hosts::Carried;
 
-/// How long the backend being replaced has to take the connection.
+/// How long the backend being replaced has to take the connection, and to
+/// see it closed once its answer has been read.
 const PROOF_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Exactly which process is at the other end of a socket, as the kernel holds
+/// it, in a form no other process that later gets its pid can match: on Linux
+/// its pid and start, read through a pidfd of it; on macOS its audit token.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Exact(Kernel);
+
+#[cfg(target_os = "linux")]
+type Kernel = hmux_client::ProcessDescriptor;
+#[cfg(target_os = "macos")]
+type Kernel = [u32; 8];
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+type Kernel = std::convert::Infallible;
+
+impl Exact {
+    fn process_id(&self) -> u32 {
+        #[cfg(target_os = "linux")]
+        {
+            self.0.process_id
+        }
+        // The token's sixth word is its pid (`audit_token_to_pid`).
+        #[cfg(target_os = "macos")]
+        {
+            self.0[5]
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        match self.0 {}
+    }
+}
+
 /// The process serving `current`, the backend a staged one replaces, at
-/// `socket`, the path its generation is served at: the one the kernel
-/// names, with the pid `current` records, when it is a Dure backend. None
-/// for any other process.
-pub(crate) async fn prove(socket: &Path, current: &ServiceDescriptor) -> Option<ProcessDescriptor> {
+/// `socket`, the path its generation is served at: the listener the kernel
+/// names there, bound at that path itself, with the pid `current` records,
+/// when it is a Dure backend. `own_executable` is this backend's. None for
+/// any other process.
+pub(crate) async fn prove(
+    socket: &Path,
+    current: &ServiceDescriptor,
+    own_executable: &Path,
+) -> Option<Exact> {
+    prove_as(socket, current, &Backend::this_release(own_executable)?).await
+}
+
+async fn prove_as(socket: &Path, current: &ServiceDescriptor, backend: &Backend) -> Option<Exact> {
     let stream = tokio::time::timeout(PROOF_TIMEOUT, UnixStream::connect(socket))
         .await
         .ok()?
         .ok()?;
-    let Peer(process) = peer_of(&stream)?;
-    if process.process_id != current.process_id || !runs_dure_backend(&stream, &process, current) {
+    if !bound_at(&stream, socket) {
         return None;
     }
-    // That same process still, not a later one that has its pid.
-    answers(&stream, &process).then_some(process)
+    let process = exact_peer(&stream)?;
+    if process.process_id() != current.process_id || !backend.runs(&process, current) {
+        return None;
+    }
+    // That same process still, now that it has been checked.
+    (exact_peer(&stream).as_ref() == Some(&process)).then_some(process)
 }
 
 /// Sends `line` at `socket` and reads the answer, up to `most` bytes, and
 /// whether `proven` answered it: the kernel names that exact process at the
-/// other end before the request goes, and no other one has its pid once the
-/// answer is read. It may be gone by then: it stops once it has answered.
+/// other end before the request goes and again once the answer is read. On
+/// Linux that is the listener, whose socket no other process holds. On macOS
+/// it is the process that last used the other end, so a stopping backend
+/// keeps the connection until it has been read ([`wait_until_read`]), and one
+/// that has closed it proves nothing.
 pub(crate) async fn exchange(
     socket: &Path,
     line: &str,
-    proven: Option<&ProcessDescriptor>,
+    proven: Option<&Exact>,
     most: u64,
 ) -> io::Result<(Vec<u8>, bool)> {
     let mut stream = UnixStream::connect(socket).await?;
-    let proven = proven.filter(|process| answers(&stream, process));
+    let before = proven.is_some_and(|process| {
+        bound_at(&stream, socket) && exact_peer(&stream).as_ref() == Some(process)
+    });
     stream.write_all(line.as_bytes()).await?;
     let mut answer = Vec::new();
     (&mut stream).take(most).read_to_end(&mut answer).await?;
-    let proven =
-        proven.is_some_and(|process| peer_of(&stream).is_none_or(|Peer(now)| now == *process));
-    Ok((answer, proven))
+    let after = before && exact_peer(&stream).as_ref() == proven;
+    Ok((answer, after))
+}
+
+/// Once a backend has answered `backend.shutdown` with Hosts, it keeps the
+/// connection until the one replacing it has read them and closed it, at
+/// most a while: that one checks then that this process is still the one at
+/// the other end ([`exchange`]).
+pub(crate) async fn wait_until_read(client: &mut (impl AsyncRead + Unpin), answered: &Value) {
+    if answered["result"]["startedHosts"]
+        .as_array()
+        .is_some_and(|hosts| !hosts.is_empty())
+    {
+        let mut byte = [0_u8; 1];
+        let _ = tokio::time::timeout(PROOF_TIMEOUT, client.read(&mut byte)).await;
+    }
 }
 
 /// The Hosts a stopping backend's answer carries: none in an older one's
@@ -69,7 +127,8 @@ pub(crate) fn hosts_in(answer: &[u8]) -> Vec<Carried> {
     if answer["kind"] != crate::BACKEND_RESPONSE_KIND {
         return Vec::new();
     }
-    let Value::Array(entries) = answer["result"]["startedHosts"].take() else {
+    let Some(Value::Array(entries)) = answer.pointer_mut("/result/startedHosts").map(Value::take)
+    else {
         return Vec::new();
     };
     entries
@@ -78,65 +137,117 @@ pub(crate) fn hosts_in(answer: &[u8]) -> Vec<Carried> {
         .collect()
 }
 
-/// Whether `process`, that exact one, is at the other end of `stream`.
-fn answers(stream: &UnixStream, process: &ProcessDescriptor) -> bool {
-    peer_of(stream).is_some_and(|Peer(peer)| peer == *process)
+/// The listener at the other end of `stream` bound `path` itself: its socket
+/// wasn't moved or linked there from another path.
+fn bound_at(stream: &UnixStream, path: &Path) -> bool {
+    stream
+        .peer_addr()
+        .is_ok_and(|address| address.as_pathname() == Some(path))
 }
 
-/// The process runs the backend binary `current` records as installed for
-/// its generation, and that binary is still the one on disk. The kernel
-/// names one removed since it started "<path> (deleted)".
+/// On a kernel that gives no pidfd of a socket's peer, none.
 #[cfg(target_os = "linux")]
-fn runs_dure_backend(
-    _stream: &UnixStream,
-    process: &ProcessDescriptor,
-    current: &ServiceDescriptor,
-) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    let Some(installed) = current.control_plane_identity.as_ref() else {
-        return false;
-    };
-    let running = format!("/proc/{}/exe", process.process_id);
-    let Ok(link) = std::fs::read_link(&running) else {
-        return false;
-    };
-    if link != installed.executable_path || link.to_string_lossy().ends_with(" (deleted)") {
-        return false;
-    }
-    let installed_file = |path: &Path| {
-        std::fs::metadata(path).is_ok_and(|file| {
-            file.dev().to_string() == installed.executable_device
-                && file.ino().to_string() == installed.executable_inode
-        })
-    };
-    installed_file(Path::new(&running)) && installed_file(&installed.executable_path)
+fn exact_peer(stream: &UnixStream) -> Option<Exact> {
+    let process = crate::phone_hub::personal_secret::pidfd_peer(stream);
+    process.ok().flatten().map(Exact)
 }
 
-/// The process the connection's audit token names, that one only, is
-/// signed as a Dure release of this backend.
 #[cfg(target_os = "macos")]
-fn runs_dure_backend(
-    stream: &UnixStream,
-    process: &ProcessDescriptor,
-    _current: &ServiceDescriptor,
-) -> bool {
+fn exact_peer(stream: &UnixStream) -> Option<Exact> {
     use std::os::fd::AsFd as _;
     let token = hmux_local_platform::local_peer_identity::socket_peer_audit_token;
-    let Ok(token) = token(stream.as_fd()) else {
-        return false;
-    };
-    // The token's sixth word is the pid it names (`audit_token_to_pid`).
-    token[5] == process.process_id
-        && signature::dure().is_some_and(|requirement| signature::meets(&token, &requirement))
+    token(stream.as_fd()).ok().map(Exact)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn runs_dure_backend(
-    _stream: &UnixStream,
-    _process: &ProcessDescriptor,
-    _current: &ServiceDescriptor,
-) -> bool {
-    false
+fn exact_peer(_stream: &UnixStream) -> Option<Exact> {
+    None
+}
+
+/// What a Dure backend is, to this one: on Linux, a release's backend binary
+/// in the folder of releases this one's own is in.
+#[cfg(target_os = "linux")]
+struct Backend {
+    releases: std::path::PathBuf,
+    name: std::ffi::OsString,
+}
+
+#[cfg(target_os = "linux")]
+impl Backend {
+    fn this_release(own_executable: &Path) -> Option<Self> {
+        let own = std::fs::canonicalize(own_executable).ok()?;
+        Some(Self {
+            releases: own.parent()?.parent()?.to_path_buf(),
+            name: own.file_name()?.to_owned(),
+        })
+    }
+
+    /// `process` runs a release's backend from that folder, the binary
+    /// `current` records as installed for its generation, and that binary is
+    /// still the one on disk. The kernel names one removed since it started
+    /// "<path> (deleted)".
+    fn runs(&self, process: &Exact, current: &ServiceDescriptor) -> bool {
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::MetadataExt as _;
+        let Some(installed) = current.control_plane_identity.as_ref() else {
+            return false;
+        };
+        let running = format!("/proc/{}/exe", process.process_id());
+        let Ok(link) = std::fs::read_link(&running) else {
+            return false;
+        };
+        let release = link.file_name() == Some(self.name.as_os_str())
+            && link.parent().and_then(Path::parent) == Some(self.releases.as_path())
+            && !link.as_os_str().as_bytes().ends_with(b" (deleted)");
+        let installed_file = |path: &Path| {
+            std::fs::metadata(path).is_ok_and(|file| {
+                file.dev().to_string() == installed.executable_device
+                    && file.ino().to_string() == installed.executable_inode
+            })
+        };
+        release
+            && link == installed.executable_path
+            && installed_file(Path::new(&running))
+            && installed_file(&link)
+    }
+}
+
+/// What a Dure backend is, to this one: on macOS, signed as a Dure release.
+#[cfg(target_os = "macos")]
+struct Backend(security_framework::os::macos::code_signing::SecRequirement);
+
+#[cfg(target_os = "macos")]
+impl Backend {
+    /// A test serves itself, so it asks for its own signature.
+    fn this_release(_own_executable: &Path) -> Option<Self> {
+        #[cfg(not(test))]
+        {
+            crate::release_signature::RELEASE.parse().ok().map(Self)
+        }
+        #[cfg(test)]
+        {
+            signature::this_build().map(Self)
+        }
+    }
+
+    /// The process the audit token names, that one only, is signed so.
+    fn runs(&self, process: &Exact, _current: &ServiceDescriptor) -> bool {
+        signature::meets(&process.0, &self.0)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+struct Backend;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+impl Backend {
+    fn this_release(_own_executable: &Path) -> Option<Self> {
+        None
+    }
+
+    fn runs(&self, _process: &Exact, _current: &ServiceDescriptor) -> bool {
+        false
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -146,19 +257,6 @@ mod signature {
     use security_framework::os::macos::code_signing::{
         Flags, GuestAttributes, SecCode, SecRequirement,
     };
-
-    /// What the backend being replaced must be signed as: a Dure release.
-    /// A test serves itself, so it asks for its own signature.
-    pub(super) fn dure() -> Option<SecRequirement> {
-        #[cfg(not(test))]
-        {
-            crate::release_signature::RELEASE.parse().ok()
-        }
-        #[cfg(test)]
-        {
-            this_build()
-        }
-    }
 
     /// Whether the process `token` names, and no later one with its pid,
     /// is signed as `requirement` asks.
@@ -229,9 +327,18 @@ pub(crate) mod test_support {
     }
 
     /// A stand-in for the backend being replaced: this process, answering
-    /// each request at `socket` with `result`.
+    /// each request at `socket` with `result` as a stopping backend does.
     pub(crate) fn answering(socket: &Path, result: Value) -> tokio::task::JoinHandle<()> {
-        let listener = UnixListener::bind(socket).unwrap();
+        serving(UnixListener::bind(socket).unwrap(), result, true)
+    }
+
+    /// One answering from `listener`, which closes each connection at once
+    /// when `waits` is false.
+    pub(crate) fn serving(
+        listener: UnixListener,
+        result: Value,
+        waits: bool,
+    ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
@@ -241,6 +348,11 @@ pub(crate) mod test_support {
                 let _ = stream.read(&mut line).await;
                 let answer = json!({ "kind": crate::BACKEND_RESPONSE_KIND, "result": result });
                 let _ = stream.write_all(answer.to_string().as_bytes()).await;
+                // Else it closes the connection here, which ends the answer.
+                if waits {
+                    let _ = stream.shutdown().await;
+                    wait_until_read(&mut stream, &answer).await;
+                }
             }
         })
     }
@@ -248,13 +360,18 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::test_support::{answering, served_here};
+    use super::test_support::{answering, served_here, serving};
     use super::*;
     use crate::workflow_launch::started_hosts::{Generation, StartedHosts};
+    use hmux_client::ProcessDescriptor;
     use serde_json::json;
 
     fn this_process() -> ProcessDescriptor {
         hmux_client::exact_local_process_generation(std::process::id()).unwrap()
+    }
+
+    fn own_executable() -> std::path::PathBuf {
+        std::env::current_exe().unwrap()
     }
 
     fn generation() -> Generation {
@@ -269,14 +386,35 @@ mod tests {
         json!({ "schemaVersion": 1, "status": "stopping", "startedHosts": hosts.to_carry() })
     }
 
+    /// The same pid, used by another process.
+    fn another_use_of(process: &Exact) -> Exact {
+        let mut other = process.clone();
+        #[cfg(target_os = "linux")]
+        other.0.start_marker.push_str("-another-start");
+        // The token's eighth word says which use of its pid it is.
+        #[cfg(target_os = "macos")]
+        {
+            other.0[7] = other.0[7].wrapping_add(1);
+        }
+        other
+    }
+
     #[tokio::test]
     async fn the_backend_proven_at_staging_hands_over_the_hosts_its_agents_had() {
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("old.sock");
         let served = answering(&socket, given_to_lead(&this_process()));
 
-        let proven = prove(&socket, &served_here(root.path(), &socket)).await;
-        assert_eq!(proven, Some(this_process()));
+        let proven = prove(
+            &socket,
+            &served_here(root.path(), &socket),
+            &own_executable(),
+        )
+        .await;
+        assert_eq!(
+            proven.as_ref().map(Exact::process_id),
+            Some(std::process::id())
+        );
         let (answer, from_proven) = exchange(&socket, "{}\n", proven.as_ref(), 64 * 1024)
             .await
             .unwrap();
@@ -293,7 +431,12 @@ mod tests {
         let socket = root.path().join("old.sock");
         let served = answering(&socket, json!({ "schemaVersion": 1, "status": "stopping" }));
 
-        let proven = prove(&socket, &served_here(root.path(), &socket)).await;
+        let proven = prove(
+            &socket,
+            &served_here(root.path(), &socket),
+            &own_executable(),
+        )
+        .await;
         let (answer, from_proven) = exchange(&socket, "{}\n", proven.as_ref(), 64 * 1024)
             .await
             .unwrap();
@@ -301,6 +444,8 @@ mod tests {
         assert_eq!(hosts_in(&answer), Vec::new());
         assert_eq!(hosts_in(b"{\"kind\": \"dure.backend.error\"}"), Vec::new());
         assert_eq!(hosts_in(b"not json"), Vec::new());
+        let odd = json!({ "kind": crate::BACKEND_RESPONSE_KIND, "result": "stopping" });
+        assert_eq!(hosts_in(odd.to_string().as_bytes()), Vec::new());
 
         // An entry that can't be read is left out, and the others stay.
         let good = given_to_lead(&this_process())["startedHosts"][0].clone();
@@ -315,39 +460,101 @@ mod tests {
         served.abort();
     }
 
-    /// A process that isn't the one the descriptor names, or runs another
-    /// binary, is no proof; and an answer from another process than the
-    /// proven one carries nothing.
+    /// A process that isn't the one the descriptor names, or isn't a Dure
+    /// backend, or a socket bound at another path, is no proof; and an answer
+    /// from another process than the proven one carries nothing.
     #[tokio::test]
     async fn a_peer_that_was_not_proven_hands_over_nothing() {
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("old.sock");
         let served = answering(&socket, given_to_lead(&this_process()));
         let here = served_here(root.path(), &socket);
+        let proven = prove(&socket, &here, &own_executable()).await.unwrap();
 
         let mut another_process = here.clone();
         another_process.process_id += 1;
-        assert_eq!(prove(&socket, &another_process).await, None);
+        assert_eq!(
+            prove(&socket, &another_process, &own_executable()).await,
+            None
+        );
         #[cfg(target_os = "linux")]
         {
-            let mut another_binary = here.clone();
-            if let Some(installed) = another_binary.control_plane_identity.as_mut() {
-                installed.executable_path = "/bin/sh".into();
-            }
-            assert_eq!(prove(&socket, &another_binary).await, None);
+            let installed = |change: fn(&mut crate::LocalExecutableIdentity)| {
+                let mut other = here.clone();
+                change(other.control_plane_identity.as_mut().unwrap());
+                other
+            };
+            let another_binary = installed(|binary| binary.executable_path = "/bin/sh".into());
+            assert_eq!(
+                prove(&socket, &another_binary, &own_executable()).await,
+                None
+            );
+            let another_file = installed(|binary| binary.executable_inode.push('0'));
+            assert_eq!(prove(&socket, &another_file, &own_executable()).await, None);
+            let another_folder = Backend {
+                releases: "/opt/elsewhere".into(),
+                name: own_executable().file_name().unwrap().to_owned(),
+            };
+            assert_eq!(prove_as(&socket, &here, &another_folder).await, None);
         }
-        assert_eq!(prove(&root.path().join("nobody.sock"), &here).await, None);
+        #[cfg(target_os = "macos")]
+        {
+            let release = Backend(crate::release_signature::RELEASE.parse().unwrap());
+            assert_eq!(prove_as(&socket, &here, &release).await, None);
+        }
+        assert_eq!(
+            prove(&root.path().join("nobody.sock"), &here, &own_executable()).await,
+            None
+        );
 
-        let restarted = ProcessDescriptor {
-            process_id: std::process::id(),
-            start_marker: format!("{}-another-start", this_process().start_marker),
-        };
-        let (_, from_proven) = exchange(&socket, "{}\n", Some(&restarted), 64 * 1024)
+        // A socket bound elsewhere and moved to the path.
+        let elsewhere = root.path().join("elsewhere.sock");
+        let moved = root.path().join("moved.sock");
+        let listener = tokio::net::UnixListener::bind(&elsewhere).unwrap();
+        std::fs::rename(&elsewhere, &moved).unwrap();
+        let moved_served = serving(listener, given_to_lead(&this_process()), true);
+        assert_eq!(
+            prove(&moved, &served_here(root.path(), &moved), &own_executable()).await,
+            None
+        );
+        let (_, from_moved) = exchange(&moved, "{}\n", Some(&proven), 64 * 1024)
             .await
             .unwrap();
-        assert!(!from_proven);
+        assert!(!from_moved);
+        moved_served.abort();
+
+        let (_, from_another) =
+            exchange(&socket, "{}\n", Some(&another_use_of(&proven)), 64 * 1024)
+                .await
+                .unwrap();
+        assert!(!from_another);
         let (_, from_nobody) = exchange(&socket, "{}\n", None, 64 * 1024).await.unwrap();
         assert!(!from_nobody);
+        served.abort();
+    }
+
+    /// On macOS the kernel names whoever last used the other end, so the
+    /// stopping backend must still hold it once the answer is read.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn an_answer_whose_sender_had_gone_when_it_was_read_hands_over_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("old.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let served = serving(listener, given_to_lead(&this_process()), false);
+        let proven = prove(
+            &socket,
+            &served_here(root.path(), &socket),
+            &own_executable(),
+        )
+        .await;
+        assert!(proven.is_some());
+
+        let (answer, from_proven) = exchange(&socket, "{}\n", proven.as_ref(), 64 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(hosts_in(&answer).len(), 1);
+        assert!(!from_proven);
         served.abort();
     }
 
@@ -357,7 +564,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let first = root.path().join("first.sock");
         let served = answering(&first, given_to_lead(&this_process()));
-        let proven = prove(&first, &served_here(root.path(), &first)).await;
+        let proven = prove(&first, &served_here(root.path(), &first), &own_executable()).await;
         let (answer, _) = exchange(&first, "{}\n", proven.as_ref(), 64 * 1024)
             .await
             .unwrap();
@@ -370,7 +577,12 @@ mod tests {
             &second,
             json!({ "status": "stopping", "startedHosts": second_backend.to_carry() }),
         );
-        let proven = prove(&second, &served_here(root.path(), &second)).await;
+        let proven = prove(
+            &second,
+            &served_here(root.path(), &second),
+            &own_executable(),
+        )
+        .await;
         let (answer, from_proven) = exchange(&second, "{}\n", proven.as_ref(), 64 * 1024)
             .await
             .unwrap();
@@ -382,6 +594,29 @@ mod tests {
             Some(this_process())
         );
         served.abort();
+    }
+
+    /// A stopping backend waits for its answer to be read only when it
+    /// carries Hosts, and only a while.
+    #[tokio::test]
+    async fn a_stopping_backend_waits_for_its_hosts_to_be_read_at_most_a_while() {
+        let (mut client, _held) = tokio::io::duplex(64);
+        let started = std::time::Instant::now();
+        wait_until_read(&mut client, &json!({ "result": { "status": "stopping" } })).await;
+        wait_until_read(&mut client, &json!({ "result": { "startedHosts": [] } })).await;
+        assert!(started.elapsed() < PROOF_TIMEOUT / 2);
+
+        let hosts = json!({ "result": { "startedHosts": [{}] } });
+        let (mut client, closed) = tokio::io::duplex(64);
+        drop(closed);
+        wait_until_read(&mut client, &hosts).await;
+        assert!(started.elapsed() < PROOF_TIMEOUT / 2);
+
+        tokio::time::pause();
+        let (mut client, _held) = tokio::io::duplex(64);
+        let waiting = tokio::time::Instant::now();
+        wait_until_read(&mut client, &hosts).await;
+        assert!(waiting.elapsed() >= PROOF_TIMEOUT);
     }
 
     /// Only a Dure release's signature proves a backend: this test build

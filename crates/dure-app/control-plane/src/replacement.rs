@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use hmux_client::ProcessDescriptor;
 use serde_json::{Value, json};
 
 pub(crate) mod handover;
@@ -187,13 +186,13 @@ pub(crate) struct Replacement {
     progress: Mutex<Progress>,
     /// The backend this one replaces, as it was proven while this one was
     /// staged: the only process it takes Hosts from (`handover`).
-    replaced: OnceLock<ProcessDescriptor>,
+    replaced: OnceLock<handover::Exact>,
 }
 
 impl Replacement {
     /// How far a backend is, which proved at staging that the one it
     /// replaces is the process `replaced`, when it could.
-    pub(crate) fn of(replaced: Option<ProcessDescriptor>) -> Self {
+    pub(crate) fn of(replaced: Option<handover::Exact>) -> Self {
         let replacement = Self::default();
         if let Some(process) = replaced {
             let _ = replacement.replaced.set(process);
@@ -375,7 +374,7 @@ pub(crate) async fn ask_to_stop(
     current: &ServiceDescriptor,
     root: &Path,
     generation: &str,
-    proven: Option<&ProcessDescriptor>,
+    proven: Option<&handover::Exact>,
 ) -> (
     Option<String>,
     Vec<crate::workflow_launch::started_hosts::Carried>,

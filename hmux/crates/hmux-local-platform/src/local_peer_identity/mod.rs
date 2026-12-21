@@ -10,6 +10,8 @@ pub use unix::{
     UnixSocketPeerIdentity, current_user_identity, peer_identity_for_socket, socket_peer_process,
     verify_pathname_socket_listener, verify_pathname_socket_same_user,
 };
+#[cfg(target_os = "linux")]
+pub use unix::{pidfd_process_id, socket_peer_pidfd};
 #[cfg(windows)]
 pub use windows::{
     WindowsNamedPipePeerIdentity, current_user_identity, peer_identity_for_named_pipe,
