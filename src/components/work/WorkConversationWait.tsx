@@ -31,7 +31,7 @@ function words(wait: Exclude<ConversationWait, { is: "reading" }>): string {
 
 /** What a conversation of the backend `profile` waits for, and the way to
  * ask for it again. Without `profile`: a conversation no list holds yet. */
-export function useConversationWait(profile: string | undefined, onAgain?: () => void) {
+function useConversationWait(profile: string | undefined, onAgain?: () => void) {
 	const list = directConversations();
 	const { sources } = useSyncExternalStore(list.subscribe, list.getState);
 	const [tries, setTries] = useState(0);

@@ -32,7 +32,7 @@ const OPEN: WorkspaceStatus = { says: "open", workspace: { organization: "org-se
 
 const said = (seq: number, author: string, body: string) => ({
 	id: `m-${seq}`,
-	conversation: "cnv-web",
+	conversation: "cnv-docs",
 	seq,
 	author,
 	body,
@@ -72,10 +72,10 @@ function server() {
 						with: {
 							items: [
 								{
-									conversation: "cnv-web",
+									conversation: "cnv-docs",
 									kind: "dm",
-									with: [{ principal: "prn-web", kind: "agent", agentId: "agent-web", name: "web-lead" }],
-									newest: { seq: 1, atMs: 1_797_760_000_001, author: "prn-web", text: "Deployed.", files: 0 },
+									with: [{ principal: "prn-docs", kind: "agent", agentId: "agent-docs", name: "docs-site" }],
+									newest: { seq: 1, atMs: 1_797_760_000_001, author: "prn-docs", text: "Deployed.", files: 0 },
 									unread: 1,
 									lastReadSeq: 0,
 								},
@@ -86,7 +86,7 @@ function server() {
 			if (read === "timeline") {
 				if (there.silent) return new Promise(() => {});
 				return {
-					answer: { answer: "messages", with: { messages: [said(1, "prn-web", "Deployed the orders page.")], more: false } },
+					answer: { answer: "messages", with: { messages: [said(1, "prn-docs", "Deployed the install page.")], more: false } },
 				};
 			}
 			throw NOT_ALLOWED;
@@ -172,9 +172,9 @@ describe("a conversation with an agent on a server", () => {
 		show(rowOf(list));
 		await pass(2_000);
 		expect(messages()).toHaveLength(1);
-		expect(messages()[0]).toContain("Deployed the orders page.");
+		expect(messages()[0]).toContain("Deployed the install page.");
 		expect(reading()).toBeNull();
-		expect(screen.getByPlaceholderText(t("team.composer.placeholder", { name: "web-lead" }))).toBeTruthy();
+		expect(screen.getByPlaceholderText(t("team.composer.placeholder", { name: "docs-site" }))).toBeTruthy();
 		// Only what a server is asked was asked of it.
 		expect(new Set(there.asked)).toEqual(new Set(["recent", "timeline"]));
 		stop();
@@ -203,7 +203,7 @@ describe("a conversation with an agent on a server", () => {
 		there.down = false;
 		fireEvent.click(again());
 		await pass(3_000);
-		expect(messages()[0]).toContain("Deployed the orders page.");
+		expect(messages()[0]).toContain("Deployed the install page.");
 		expect(screen.queryByText(unreachable)).toBeNull();
 		stop();
 	});
@@ -218,13 +218,13 @@ describe("a conversation with an agent on a server", () => {
 		expect(messages()).toHaveLength(1);
 		there.away();
 		await pass(1_000);
-		expect(messages()[0]).toContain("Deployed the orders page.");
+		expect(messages()[0]).toContain("Deployed the install page.");
 		expect(screen.getByRole("status").textContent).toContain(unreachable);
 		// Back, and tried again: nothing is said of it any more.
 		there.down = false;
 		fireEvent.click(again());
 		await pass(3_000);
-		expect(messages()[0]).toContain("Deployed the orders page.");
+		expect(messages()[0]).toContain("Deployed the install page.");
 		expect(screen.queryByText(unreachable)).toBeNull();
 		stop();
 	});
@@ -245,7 +245,7 @@ describe("a conversation with an agent on a server", () => {
 		there.silent = false;
 		fireEvent.click(again());
 		await pass(2_000);
-		expect(messages()[0]).toContain("Deployed the orders page.");
+		expect(messages()[0]).toContain("Deployed the install page.");
 		stop();
 	});
 });
