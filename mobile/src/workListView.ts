@@ -23,7 +23,7 @@ import { bindPressHold } from "./pressHold";
 import { providerGlyph } from "./providerGlyph";
 import { compactTime } from "./relativeTime";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
-import type { LastConversation } from "./lastConversation";
+import { holdsConversation, type LastConversation } from "./lastConversation";
 import { drawParts } from "./textParts";
 import {
 	searchWork,
@@ -70,16 +70,6 @@ export interface WorkRowsActions extends WaitActions {
 	readonly hold?: (row: UnifiedRow, anchor: MenuAnchor) => void;
 }
 
-function isCurrent(item: WorkItem, current: CurrentConversation | undefined): boolean {
-	if (!current) return false;
-	if ("talk" in current) return item.talk?.key === current.talk;
-	const source = item.view?.row.source;
-	return (
-		source?.kind === "hub" &&
-		source.hubId === current.hubId &&
-		item.view?.row.sessionId === current.sessionId
-	);
-}
 
 /** The row's mark: its agent's provider, with the state riding on its corner
  * while nothing waits; a conversation with no agent listed wears the
@@ -196,7 +186,7 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	const waits = item.waits;
 	const item$ = element("li", waits ? "work-row work-row--waits" : "work-row");
 	item$.dataset.work = item.key;
-	const current = isCurrent(item, model.current);
+	const current = holdsConversation(item, model.current);
 	if (current) item$.classList.add("work-row--current");
 	const button = element("button", "work-row__open");
 	button.type = "button";

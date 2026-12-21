@@ -149,4 +149,10 @@ export const work: Record<string, string> = {
 	"work.side.about.account": "Compte",
 	"work.side.about.runsOn": "S’exécute sur",
 	"work.side.about.worksFor": "Travaille pour",
+	"work.side.about.stop": "Arrêter",
+	"work.side.about.stopWorkingQuestion": "Arrêter {name} ? Son tour en cours se termine. La conversation et le dossier restent, et Reprendre le relance.",
+	"work.side.about.stopFailed": "Impossible d’arrêter cet agent.",
+	"work.side.about.resumeFailed": "Impossible de reprendre cet agent.",
+	"work.side.about.chooseComputerQuestion": "Plusieurs ordinateurs ont {name}. Sur quel ordinateur l'appliquer ?",
+	"work.side.about.duplicateTarget": "Plusieurs entrées correspondent à cet agent sur le même ordinateur. Actualisez ou resélectionnez-le dans Travail avant de le modifier.",
 };

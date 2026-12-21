@@ -114,6 +114,36 @@ pub(crate) fn tool_instructions(agent_id: &AgentIdV1) -> String {
     )
 }
 
+/// Applies the goal's stop rule while its conversation has no provider, as
+/// the preparation of its next turn would once one runs: a provider that
+/// exited, a turn its runtime's replacement cut off, or a conversation whose
+/// new runtimes stopped starting stops the goal. True when it stopped. Before,
+/// only that preparation read it, so a provider that exited each time it
+/// started was relaunched for as long as the goal stayed active (#3306).
+async fn settle_stopped(
+    state: &ServiceState,
+    goal: &AgentGoalRecordV1,
+) -> Result<bool, &'static str> {
+    let settled = state
+        .store
+        .settle_stopped_agent_goal(
+            &goal.agent_id,
+            goal.revision,
+            now_ms().map_err(|_| "agent_goal_clock_unavailable")?,
+        )
+        .await
+        .map_err(|_| "agent_goal_store_failed")?;
+    if settled.is_none() {
+        return Ok(false);
+    }
+    state
+        .agent_conversations
+        .publish_goal_change(&goal.agent_id)
+        .await
+        .map_err(|error| error.code())?;
+    Ok(true)
+}
+
 fn continuation_input(goal: &AgentGoalRecordV1) -> String {
     format!(
         "Dure is continuing the explicit goal for agent {agent}, revision {revision}. This is an automatic continuation, not a new human message.\n\nUpper goal supplied by the user:\n{objective}\n\nContinue toward that goal using the current conversation and available tools. Inspect authoritative current work and newly discovered problems, choose the next useful action within the goal, and explain the choice and evidence in the conversation. Do not require a human to select every next task. Compatible directions from all teammates have equal standing; ask only about actual missing information or conflicting directions, and keep independent work moving. Existing permissions and decisions remain in effect. A failed tool action is a result to assess, not a reason to replay it blindly.\n\nUse agent_goal_get and agent_goal_put (or dure goal) to inspect and update this goal. Keep it active while useful work remains. Pause when the goal truly needs human input or a later observation; do not repeatedly ask the same question. Mark it complete only after verifying the full requested outcome. Goal updates require the latest revision so an older conclusion cannot replace a teammate's changed objective. Report actual progress and material limitations naturally; this control text does not need to be repeated.",
@@ -184,8 +214,11 @@ pub(crate) async fn advance(
         Ok(receipt) => receipt,
         // Runtime recovery owns runtime readiness. No turn has been admitted
         // when command lookup is unavailable; its completion wakes this loop.
+        // A goal its conversation stopped asks for no provider.
         Err(crate::agent_conversation_api::AgentConversationApiErrorV1::RuntimeUnavailable) => {
-            crate::agent_runtime_recovery::request_stable(state, &goal.agent_id).await;
+            if !settle_stopped(state, goal).await? {
+                crate::agent_runtime_recovery::request_stable(state, &goal.agent_id).await;
+            }
             return Ok(());
         }
         Err(error) => return Err(error.code()),

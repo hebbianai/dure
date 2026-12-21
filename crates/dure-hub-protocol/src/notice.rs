@@ -130,6 +130,9 @@ pub fn check_server_name(name: &str) -> Result<(), NoticeTextRefusal> {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubNoticeAnswer {
     pub hub_notice_version: u16,
+    /// A Work summary. Older phones show the English text in `status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_count: Option<u32>,
     #[serde(flatten)]
     pub status: NoticeStatus,
 }
@@ -175,6 +178,7 @@ impl HubNoticeAnswer {
     pub fn found(text: String, server: Option<String>, key: String) -> Self {
         Self {
             hub_notice_version: HUB_NOTICE_VERSION,
+            summary_count: None,
             status: NoticeStatus::Found {
                 text,
                 server,
@@ -187,6 +191,7 @@ impl HubNoticeAnswer {
     pub fn gone() -> Self {
         Self {
             hub_notice_version: HUB_NOTICE_VERSION,
+            summary_count: None,
             status: NoticeStatus::Gone,
         }
     }
@@ -337,9 +342,31 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_from_before_summaries_reads_the_english_text() {
+        // The original v1 reader flattens NoticeStatus into this envelope.
+        #[derive(Deserialize)]
+        struct OriginalAnswer {
+            hub_notice_version: u16,
+            #[serde(flatten)]
+            status: NoticeStatus,
+        }
+
+        let mut answer = HubNoticeAnswer::found("2 new messages in Work".into(), None, "a1".into());
+        answer.summary_count = Some(2);
+        let frame = encode(&answer).unwrap();
+        let bytes = frame::read_bytes(&mut frame.as_slice(), MAX_NOTICE_ANSWER_BYTES).unwrap();
+        let old: OriginalAnswer = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(old.hub_notice_version, 1);
+        assert!(old.status == answer.status);
+    }
+
+    #[test]
     fn a_notice_answer_round_trips_and_one_that_breaks_the_rules_is_refused() {
         let canary = "canary-7c4d";
+        let mut summary = HubNoticeAnswer::found(canary.into(), None, "agent-1".into());
+        summary.summary_count = Some(3);
         for answer in [
+            summary,
             HubNoticeAnswer::found(canary.into(), Some("build box".into()), "managed_1".into()),
             HubNoticeAnswer::found(canary.into(), None, "agent-1".into()),
             HubNoticeAnswer::gone(),
