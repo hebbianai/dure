@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { BackendProfileError } from "../cli/lib/backend-profiles.mjs";
 import { backendRequestFailure } from "../cli/lib/backend-request-failure.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
-import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
+import { ClaudeStructuredRuntimeBundleError } from "../cli/lib/claude-structured-runtime.mjs";
+import { LocalBackendError, bundleRuntimeError } from "../cli/lib/local-backend-error.mjs";
 
 describe("backend request failure projection", () => {
   it.each([
@@ -35,6 +36,31 @@ describe("backend request failure projection", () => {
       status: "cli_update_required",
       retryable: false,
       action,
+    });
+  });
+
+  it("projects a bundle other users can change with its own repair and the part refused (#3216)", () => {
+    const refusal = bundleRuntimeError(
+      new ClaudeStructuredRuntimeBundleError("entrypoint_invalid", { fault: "writable_by_others" }),
+    );
+    expect(backendRequestFailure(refusal)).toEqual({
+      code: "cli_bundle_writable",
+      message: "other users of this computer can change a file of this Dure CLI bundle, so the backend " +
+        "won't run it; run `dure install --global` to take that access away",
+      reason: "entrypoint_invalid",
+      status: "cli_update_required",
+      retryable: false,
+      action: { label: "Reinstall the Dure CLI", command: "dure install --global" },
+    });
+    // Any other refused part needs an update, and still says which part it is.
+    expect(
+      backendRequestFailure(
+        bundleRuntimeError(new ClaudeStructuredRuntimeBundleError("payload_incomplete")),
+      ),
+    ).toMatchObject({
+      code: "cli_update_required",
+      reason: "payload_incomplete",
+      action: { label: "Update Dure App", command: "dure install --global" },
     });
   });
 

@@ -15,11 +15,19 @@ const RELAY_COMMAND =
     : "dure-claude-process-relay";
 const VERSION = /^\d+\.\d+\.\d+$/u;
 
+/** A bundled runtime this CLI refuses. `reason` names the part refused;
+ * `fault`, when there is one, what is wrong with it that a repair other than
+ * an update fixes: "writable_by_others" for a file its group or other users
+ * can change. */
 export class ClaudeStructuredRuntimeBundleError extends Error {
-  constructor(reason, options = {}) {
-    super(`the bundled Claude structured runtime is invalid: ${reason}`, options);
+  constructor(reason, { fault, ...options } = {}) {
+    super(
+      `the bundled Claude structured runtime is invalid: ${reason}${fault ? ` (${fault})` : ""}`,
+      options,
+    );
     this.code = "claude_structured_runtime_bundle_invalid";
     this.reason = reason;
+    if (fault) this.fault = fault;
     this.name = "ClaudeStructuredRuntimeBundleError";
   }
 }
@@ -41,7 +49,9 @@ function readJson(pathname, reason) {
   return value;
 }
 
-function regularFile(pathname, { executable = false, reason }) {
+// `bundled`: the file is this CLI bundle's own, which a reinstall repairs, so
+// write access for other users is named as its fault.
+function regularFile(pathname, { executable = false, reason, bundled = true }) {
   let path;
   let stat;
   try {
@@ -56,10 +66,13 @@ function regularFile(pathname, { executable = false, reason }) {
     !stat.isFile() ||
     stat.size < 1n ||
     stat.size > 512n * 1024n * 1024n ||
-    (stat.mode & 0o022n) !== 0n ||
     (executable && (stat.mode & 0o111n) === 0n)
   ) {
     invalid(reason);
+  }
+  // Last, so that the fault names a file whose write access is all that is wrong.
+  if ((stat.mode & 0o022n) !== 0n) {
+    invalid(reason, bundled ? { fault: "writable_by_others" } : {});
   }
   return path;
 }
@@ -222,7 +235,9 @@ export function resolveBundledClaudeStructuredRuntime({
   if (!payload) return null;
   return Object.freeze({
     ...payload,
+    // The Node that runs this CLI, which may be the person's own, not the bundle's.
     nodeBin: regularFile(nodeExecutable, {
+      bundled: false,
       executable: true,
       reason: "node_invalid",
     }),

@@ -58,6 +58,9 @@ const MESSAGES = Object.freeze({
     "the local backend runs a newer Dure release than this CLI",
   cli_update_required:
     "update Dure App, then run `dure install --global` to refresh the verified CLI bundle",
+  cli_bundle_writable:
+    "other users of this computer can change a file of this Dure CLI bundle, so the backend won't run it; " +
+    "run `dure install --global` to take that access away",
   recovering: "the local backend is switching to a verified generation; retry this operation",
   local_backend_upgrade_rejected:
     "the owned local backend could not be upgraded safely",
@@ -85,14 +88,29 @@ export class LocalBackendError extends Error {
   /** `currentCli` names the current CLI of this one's channel when that is
    * another build (runtime-diagnostics.mjs `currentChannelLauncher`);
    * `releases` the `running` and `target` release of a refused downgrade;
-   * `previousRunning` that the process of a replaced backend still runs. */
-  constructor(code, { currentCli, releases, previousRunning, ...options } = {}) {
+   * `previousRunning` that the process of a replaced backend still runs;
+   * `reason` the token of the part this CLI refused, which names no path. */
+  constructor(code, { currentCli, releases, previousRunning, reason, ...options } = {}) {
     super(localBackendMessage(code, { currentCli, releases, previousRunning }), options);
     this.code = code;
     if (currentCli) this.currentCli = currentCli;
     if (previousRunning) this.previousRunning = true;
+    if (reason) this.reason = reason;
     this.name = "LocalBackendError";
   }
+}
+
+// The failure of each bundle fault that a repair other than an update fixes.
+const BUNDLE_FAULTS = Object.freeze({ writable_by_others: "cli_bundle_writable" });
+
+/** The failure of a CLI bundle whose Claude runtime it refused
+ * (claude-structured-runtime.mjs): an update replaces the bundle, unless what
+ * is wrong with it has a repair of its own. */
+export function bundleRuntimeError(error) {
+  return new LocalBackendError(BUNDLE_FAULTS[error.fault] ?? "cli_update_required", {
+    cause: error,
+    reason: error.reason,
+  });
 }
 
 function localBackendMessage(code, facts) {
@@ -116,6 +134,11 @@ const LIFECYCLE = Object.freeze({
   cli_older_than_backend: (error) => ({
     status: "cli_update_required", retryable: false, action: cliUpdateAction(error.currentCli),
   }),
+  cli_bundle_writable: () => ({
+    status: "cli_update_required",
+    retryable: false,
+    action: { label: "Reinstall the Dure CLI", command: "dure install --global" },
+  }),
 });
 
 export function localBackendErrorReport(error) {
@@ -132,6 +155,10 @@ export function localBackendErrorReport(error) {
       : "dure.local_backend.error",
     profile: null,
     ...boundary,
-    error: { code: typed.code, message: typed.message },
+    error: {
+      code: typed.code,
+      message: typed.message,
+      ...(typed.reason ? { reason: typed.reason } : {}),
+    },
   };
 }

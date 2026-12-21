@@ -1,3 +1,5 @@
+import { LocalBackendError } from "./local-backend-error.mjs";
+
 const API_VERSION = "dure.backend-reconcile/v1";
 
 function reconciliationReceipt(selection) {
@@ -32,6 +34,7 @@ function reconciliationError(error) {
           ? error.code
           : "backend_reconcile_failed",
       message: error instanceof Error ? error.message : String(error),
+      ...(error instanceof LocalBackendError && error.reason ? { reason: error.reason } : {}),
     },
   };
 }

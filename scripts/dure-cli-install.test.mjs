@@ -679,6 +679,96 @@ describe("Dure CLI installation", () => {
     ).toThrow(/immutable bundle digest does not match/i);
   });
 
+  it("installs no file other users can change, and reinstalling repairs a version that has one (#3216)", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-cli-owner-writes-"));
+    temporaryDirectories.push(root);
+    const fixtureRepository = copyInstallerFixture(root);
+    const installRoot = path.join(root, "share", "dure-cli");
+    const commandDirectory = path.join(root, "bin");
+    const controlPlane = path.join(root, "dure-control-plane");
+    writeControlPlaneFixture(controlPlane);
+    // A Git archive extracted under umask 002 gives every file group write access.
+    fs.chmodSync(
+      path.join(fixtureClaudeDriverRoot(fixtureRepository), "shared-sdk-host-entrypoint.mjs"),
+      0o664,
+    );
+    execFileSync(
+      "/bin/sh",
+      ["-c", 'umask 002 && exec "$@"', "sh", process.execPath, "scripts/install-dure-cli.mjs"],
+      {
+        cwd: fixtureRepository,
+        env: dureCliInstallerFixtureEnvironment(fixtureRepository, {
+          ...fixtureEnvironment,
+          HOME: root,
+          DURE_APP_CHANNEL: "stable",
+          DURE_CLI_INSTALL_DIR: commandDirectory,
+          DURE_CLI_INSTALL_ROOT: installRoot,
+          DURE_CONTROL_PLANE_BIN: controlPlane,
+          DURE_HMUX_BIN: controlPlane,
+          DURE_HMUX_RUNTIME_BIN: controlPlane,
+          DURE_HMUX_BUILD_ID: "hmux-test-v1",
+        }),
+        stdio: "pipe",
+      },
+    );
+    const versionRoot = fs.realpathSync(path.join(installRoot, "current"));
+    const writableByOthers = () =>
+      [".", ...fs.readdirSync(versionRoot, { recursive: true })].filter((name) => {
+        const stat = fs.lstatSync(path.join(versionRoot, name));
+        return !stat.isSymbolicLink() && (stat.mode & 0o022) !== 0;
+      });
+    expect(writableByOthers()).toEqual([]);
+
+    // A version installed by an earlier release kept its source's modes.
+    const entrypoint = path.join(
+      versionRoot, "bin", "provider-drivers", "claude", "shared-sdk-host-entrypoint.mjs",
+    );
+    fs.chmodSync(entrypoint, 0o664);
+    const reconcile = () => {
+      const result = spawnSync(
+        process.execPath,
+        [path.join(versionRoot, "bin", "dure.mjs"), "backend", "reconcile", "--json"],
+        {
+          encoding: "utf8",
+          env: {
+            ...fixtureEnvironment,
+            HOME: root,
+            DURE_HOME: path.join(root, ".dure"),
+            DURE_APP_CHANNEL: "stable",
+            DURE_HMUX_BIN: controlPlane,
+            DURE_HMUX_RUNTIME_BIN: controlPlane,
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(2);
+      return { text: result.stderr, report: JSON.parse(result.stderr) };
+    };
+    const refused = reconcile();
+    expect(refused.report).toEqual({
+      schemaVersion: 1,
+      apiVersion: "dure.backend-reconcile/v1",
+      kind: "dure.backend.reconcile_error",
+      error: {
+        code: "cli_bundle_writable",
+        message: expect.stringContaining("run `dure install --global` to take that access away"),
+        reason: "entrypoint_invalid",
+      },
+    });
+    expect(refused.text).not.toContain(root);
+    expect(refused.text).not.toContain(fs.realpathSync(root));
+
+    // `dure install --global` from that version promotes it in place.
+    const metadata = JSON.parse(fs.readFileSync(path.join(versionRoot, "install.json"), "utf8"));
+    promoteDureCli({ sourceVersionDirectory: versionRoot, installRoot, commandDirectory });
+    expect(writableByOthers()).toEqual([]);
+    expect(fs.statSync(entrypoint).mode & 0o777).toBe(0o644);
+    expect(artifactDigest(versionRoot)).toBe(metadata.bundle.artifactDigest);
+    // Past the bundle, the fixture control plane's empty preflight is what it refuses.
+    const accepted = reconcile().report;
+    expect(accepted.error.code).toBe("cli_update_required");
+    expect(accepted.error).not.toHaveProperty("reason");
+  });
+
   it("rejects package-manager invocation drift before materializing the Claude SDK", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-cli-corepack-drift-"));
     temporaryDirectories.push(root);

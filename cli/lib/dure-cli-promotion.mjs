@@ -53,21 +53,30 @@ function pathExists(pathname) {
   }
 }
 
-function restoreExecutableBits(sourcePath, targetPath) {
+// Group and other write access, which an installed version never keeps: the
+// backend refuses a provider file other users can change
+// (claude-structured-runtime.mjs), and a checkout or archive extracted under
+// umask 002 gives every file that access. Windows modes have no such bits.
+const OTHERS_WRITE = process.platform === "win32" ? 0 : 0o022;
+
+// Settles the modes of the installed version at `targetPath`: no group or other
+// write access, and the executable bits of `sourcePath`, which the artifact
+// identity includes and a copy can lose to the caller's umask.
+function settleInstalledModes(targetPath, sourcePath = targetPath) {
   const source = lstatSync(sourcePath);
   if (source.isSymbolicLink()) return;
+  const target = lstatSync(targetPath);
+  let mode = target.mode & ~OTHERS_WRITE;
   if (source.isDirectory()) {
     for (const entry of readdirSync(sourcePath)) {
-      restoreExecutableBits(join(sourcePath, entry), join(targetPath, entry));
+      settleInstalledModes(join(targetPath, entry), join(sourcePath, entry));
     }
-    return;
-  }
-  if (!source.isFile()) {
+  } else if (source.isFile()) {
+    mode = (mode & ~0o111) | executableBits(source.mode);
+  } else {
     throw new Error("Dure CLI payload contains an unsupported entry");
   }
-  const target = lstatSync(targetPath);
-  const desiredMode = (target.mode & ~0o111) | executableBits(source.mode);
-  if (desiredMode !== target.mode) chmodSync(targetPath, desiredMode);
+  if (mode !== target.mode) chmodSync(targetPath, mode);
 }
 
 // Existing installations prove ownership and their own immutable bytes. They
@@ -412,6 +421,8 @@ export function promoteDureCli({
           { cause: installedError },
         );
       }
+      // One installed before its modes were settled is repaired in place.
+      settleInstalledModes(versionDirectory);
     } else {
       temporaryRoot = mkdtempSync(join(canonicalInstallRoot, ".install-"));
       const stagedVersion = join(temporaryRoot, prepared.metadata.buildId);
@@ -419,9 +430,7 @@ export function promoteDureCli({
         recursive: true,
         verbatimSymlinks: true,
       });
-      // cpSync applies the caller's umask to new files. The artifact identity
-      // includes which files are executable, dependency entrypoints too.
-      restoreExecutableBits(prepared.source, stagedVersion);
+      settleInstalledModes(stagedVersion, prepared.source);
       renameSync(stagedVersion, versionDirectory);
       rmdirSync(temporaryRoot);
       temporaryRoot = undefined;
