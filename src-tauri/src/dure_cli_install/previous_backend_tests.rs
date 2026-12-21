@@ -258,6 +258,7 @@ fn a_window_gets_one_flat_record() {
             "backend": null,
             "end": "stillRunning",
             "startingCurrent": false,
+            "updatingData": false,
             "underWay": false,
         })
     );
@@ -409,4 +410,28 @@ async fn a_backend_that_became_ready_meanwhile_leaves_nothing_shown() {
         })
         .await;
     assert_eq!(previous.tracked().shown, ShownPreviousBackend::default());
+}
+
+#[test]
+fn updating_data_survives_empty_retries_and_clears_when_an_older_backend_blocks_startup() {
+    let mut tracked = Tracked::default();
+    tracked.shown.updating_data = true;
+    // A retry that finds no older backend keeps showing "Updating your data".
+    tracked.found(None, Some(1));
+    assert!(tracked.shown.updating_data);
+    assert!(!tracked.shown.older_backend_blocks_startup());
+
+    // Finding a hung older backend explains the wait by that older backend instead.
+    tracked.found(Some(hung()), Some(2));
+    assert!(!tracked.shown.updating_data);
+    assert!(tracked.shown.older_backend_blocks_startup());
+
+    // Once that older backend is gone and the new backend is starting, updating_data
+    // is no longer blocked and persists if an activation attempt times out.
+    tracked.shown.end = Some(End::Starting);
+    tracked.shown.updating_data = true;
+    assert!(!tracked.shown.older_backend_blocks_startup());
+    tracked.shown.activation_failed();
+    assert_eq!(tracked.shown.end, Some(End::NotStarted));
+    assert!(tracked.shown.updating_data);
 }

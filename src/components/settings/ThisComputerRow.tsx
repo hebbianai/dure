@@ -43,10 +43,11 @@ export function ThisComputerRow() {
 	// in any window, it is over, and doesn't come back by itself.
 	if (confirming !== null && confirming !== view?.endable) setConfirming(null);
 	const { backend, appVersion: app } = shown;
-	if (!view || !backend) return null;
-	const older = backend.release
+	if (!view) return null;
+	const older = backend?.release
 		? t("settings.backends.release", { version: backend.release })
 		: text("unnamed");
+	const busy = shown.underWay || view.line === "updatingData";
 	const look = () => {
 		setLooking(true);
 		// What it finds comes as a change; a look that failed leaves the rest.
@@ -68,16 +69,18 @@ export function ThisComputerRow() {
 						<span
 							aria-live="polite"
 							className={cn(
-								shown.underWay && "flex items-center gap-2",
+								busy && "flex items-center gap-2",
 								view.line === "end.failed" && "text-destructive",
 							)}
 						>
-							{shown.underWay && <DureLoader decorative />}
-							{text(view.line, {
-								older,
-								app,
-								check: text(`check.${view.failedCheck ?? "changed"}`),
-							})}
+							{busy && <DureLoader decorative />}
+							{view.line === "updatingData"
+								? t("common.backend.updatingData")
+								: text(view.line, {
+										older,
+										app,
+										check: text(`check.${view.failedCheck ?? "changed"}`),
+									})}
 						</span>
 					</span>
 				}
@@ -107,7 +110,7 @@ export function ThisComputerRow() {
 					)}
 				</span>
 			</SettingRow>
-			{open && view.details && (
+			{open && view.details && backend && (
 				<div
 					data-previous-backend-details
 					className="flex flex-col gap-3 rounded-md border border-border p-3"
@@ -125,7 +128,7 @@ export function ThisComputerRow() {
 					)}
 				</div>
 			)}
-			{confirming !== null && (
+			{confirming !== null && backend && (
 				<EndDialog
 					backend={backend}
 					onClose={() => setConfirming(null)}

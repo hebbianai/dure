@@ -22,7 +22,13 @@
  * - `delivery`: messages waiting for a step, approval, question or unknown reason;
  * - `unconfirmed`: a message whose arrival is unknown, with a manual way to send again;
  * - `empty`: nothing was read yet and the computer can't be reached.
- * - `receipts`: answered, read and sent messages beside a delivery wait.
+ * - `receipts`: answered, read and sent messages beside a delivery wait;
+ * - `asks-approval`: the agent asks for an approval the phone answers, above
+ *   the box (#3113); `asks-terminal`: one only its terminal answers;
+ *   `asks-question`: it waits for the person's answer; `asks-answered`: its
+ *   computer took the answer and the agent works again.
+ *
+ * `&works` has the agent work now.
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
@@ -32,6 +38,10 @@ import type { ComposerItem } from "../src/composerPictures";
 import { t } from "../src/i18n";
 import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/personalCommands";
 import { createTalkView } from "../src/talkView";
+import { talkAskCard } from "../src/talkAsk";
+import type { HubProbeSession } from "../src/ipc";
+import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
 import { fixtureText } from "@/qa/teamChannelsTexts";
@@ -254,16 +264,82 @@ const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
 	return reached({ result: { received: asked.offset + base64ToBytes(asked.data).length } });
 };
 
-const view = createTalkView({
-	row: {
-		conversation: "cnv",
-		kind: "dm",
-		with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: agentName, ...(gone ? { here: false } : {}) }],
-		newest: { seq, atMs: now, author: "agent", text: "", files: 0 },
-		unread: 1,
-		asking: 0,
-		lastReadSeq: scene === "question" || scene === "unreachable" ? 2 : seq,
+const row: TeamRecentConversation = {
+	conversation: "cnv",
+	kind: "dm",
+	with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: agentName, ...(gone ? { here: false } : {}) }],
+	newest: { seq, atMs: now, author: "agent", text: "", files: 0 },
+	unread: 1,
+	asking: 0,
+	lastReadSeq: scene === "question" || scene === "unreachable" ? 2 : seq,
+};
+
+/** The agent as its computer lists it in the `asks-` scenes: in which state,
+ * and whether the computer takes its approval's answer from the phone. */
+const ASKING: Record<string, readonly [string, boolean]> = {
+	"asks-approval": ["blocked", true],
+	"asks-terminal": ["blocked", false],
+	"asks-question": ["input", true],
+	"asks-answered": ["working", true],
+};
+const asking = scene in ASKING ? ASKING[scene] : undefined;
+const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubProbeSession => ({
+	session_id: "session-login",
+	session_name: agentName,
+	workspace_id: "qa",
+	session_class: "standalone",
+	lifecycle: "ready",
+	provider_id: "claude",
+	runner_principal: "qa",
+	runner_instance: "i",
+	channel_epoch: "e",
+	host_instance_id: "h",
+	terminal_epoch: "epoch-login",
+	capabilities: [],
+	ready: true,
+	box_id: "this-laptop",
+	box_label: computer,
+	approval_answer: answers,
+	presentation: {
+		displayState: displayState as never,
+		activityAt: now - 2 * MINUTE,
+		projectName: "dure",
+		kind: "agent",
+		provider: "claude",
+		agentId: "agent-login",
+		approval: {
+			attentionId: "attention-1",
+			request: {
+				toolName: "Bash",
+				summary: "pnpm vitest run src/auth/session.test.ts",
+				choices: ["approve", "approve_always", "deny"],
+				dialogName: "approve Bash: pnpm vitest run src/auth/session.test.ts",
+				whole: true,
+			},
+		},
 	},
+});
+const asks =
+	asking &&
+	(() =>
+		talkAskCard(
+			{
+				listing: () => ({
+					census: [],
+					hubs: [{ hubId: "laptop", hubLabel: computer, reachable: true, sessions: [listedAgent(asking)] }],
+					layout: { desktop_order: [], placements: {} },
+					said: [{ id: "laptop", label: computer, reachable: true, readAtMs: now, rows: [row] }],
+				}),
+				answers: () => ({}),
+				open: () => {},
+				answer: async () => {},
+			},
+			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
+		));
+
+const view = createTalkView({
+	row,
+	...(asks ? { asks } : {}),
 	computer,
 	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
 	command,
@@ -273,6 +349,8 @@ const view = createTalkView({
 	copyText: async () => true,
 	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
+// `&works` has its agent work now, as home's row for it says.
+view.agentWorks(query.has("works"));
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
 		{ title: agentName, machine: `dure · ${computer}` },

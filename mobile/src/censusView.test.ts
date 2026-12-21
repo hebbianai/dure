@@ -7,6 +7,7 @@
  * absences are the point of several of these tests.
  */
 
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { RecentSource } from "@/lib/team/recentConversations";
@@ -464,6 +465,20 @@ describe("the Work list", () => {
     expect(row.querySelector(".work-row__words")?.textContent).toBe("Two ways to fix it.");
   });
 
+  it("says a conversation's agent works now in place of its newest words, unless a message waits", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("busy", "working", 30), agent("asks", "working", 40), agent("rests", "waiting", 50)]),
+        said: inbox([said("busy", "On it.", 5), said("asks", "A or B?", 6, { unread: 1, lastReadSeq: 3 }), said("rests", "Done.", 7)]),
+      }),
+      noActions,
+    );
+    const words = (id: string) => rowOf(screen, id)?.querySelector(".work-row__words")?.textContent;
+    expect(words("busy")).toBe(t(AGENT_STATUS_MARK.working.labelKey));
+    expect(words("asks")).toBe("A or B?");
+    expect(words("rests")).toBe("Done.");
+  });
+
   it("says what a row without words does, or what it waits for, or nothing", () => {
     const screen = renderHomeScreen(
       model(onLaptop([
@@ -874,18 +889,20 @@ describe("the foot", () => {
     ).toBe(t("work.foot.someComputers", { n: 1, of: 2 }));
   });
 
-  it("opens Settings, and the add sheet from +", () => {
+  it("opens Settings, the computers sheet from the computers entry, and New from +", () => {
     const settings = vi.fn();
-    const add = vi.fn();
-    const screen = renderHomeScreen(model(ONE_DESKTOP), { ...noActions, settings, add });
+    const computers = vi.fn();
+    const startNew = vi.fn();
+    const screen = renderHomeScreen(model(ONE_DESKTOP), { ...noActions, settings, computers, startNew });
     const settingsButton = screen.querySelector<HTMLButtonElement>(".work-foot__settings");
-    expect(settingsButton?.querySelector(".work-foot__label")?.textContent).toBe(t("설정"));
+    expect(settingsButton?.getAttribute("aria-label")).toBe(t("설정"));
     settingsButton?.click();
-    expect(settings).toHaveBeenCalledOnce();
+    screen.querySelector<HTMLButtonElement>(".work-foot__computers")?.click();
     const plus = screen.querySelector<HTMLButtonElement>(".work-foot__add");
     expect(plus?.getAttribute("aria-label")).toBe(t("새로 만들기"));
     plus?.click();
-    expect(add).toHaveBeenCalledOnce();
+    // Each does what it says, and only that.
+    for (const action of [settings, computers, startNew]) expect(action).toHaveBeenCalledOnce();
   });
 });
 

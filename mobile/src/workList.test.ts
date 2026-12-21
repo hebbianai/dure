@@ -13,6 +13,7 @@ import {
 	workItemOpens,
 	workItems,
 	workItemWords,
+	workItemWorks,
 	workScopes,
 } from "./workList";
 
@@ -276,6 +277,30 @@ describe("a Work row", () => {
 		);
 		const words = Object.fromEntries(list.rest.map((item) => [workItemName(item), workItemWords(item)]));
 		expect(words).toEqual({ "Agent lines": "First line second line", "Agent files": undefined });
+	});
+
+	it("says its agent works now, unless something waits for the person", () => {
+		const list = listOf(
+			model(
+				[
+					hub("alpha", "Alpha Mac", [
+						agent("busy", "working"),
+						agent("asks", "working"),
+						agent("rests", "waiting"),
+						agent("alone", "working"),
+					]),
+				],
+				[
+					said("alpha", "Alpha Mac", [
+						talk("busy", 2, "On it."),
+						talk("asks", 1, "A or B?", { unread: 1 }),
+						talk("rests", 3, "Done."),
+					]),
+				],
+			),
+		);
+		const works = Object.fromEntries(workItems(list).map((item) => [workItemName(item), workItemWorks(item)]));
+		expect(works).toEqual({ "Agent busy": true, "Agent asks": false, "Agent rests": false, "Agent alone": true });
 	});
 
 	it("opens its conversation, else its agent's session where that opens now", () => {

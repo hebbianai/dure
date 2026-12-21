@@ -885,14 +885,14 @@ body {
   line-height: 1.385;
 }
 
-/* ── The tray sheet: 추가 (3096:86354) and 보기 옵션 ─────────────────────────
+/* ── The tray sheet: the computers sheet and 보기 옵션 ──────────────────────
  *
  * The same scrim and the same panel as the source-control sheets — it is drawn
  * over the list it is about, for the same reason they are. What differs is
  * surface, radius and rhythm, so it takes a modifier rather than moving the
  * numbers the branch, commit and reviewer sheets are built on. Two sheets
  * over the Home list share it (2026-09-15 승연: the two read as different
- * formats), so the modifier is named for the surface, not for 추가.
+ * formats), so the modifier is named for the surface, not for one sheet.
  */
 .sheet--tray {
   background: rgba(0, 0, 0, 0.5);
@@ -922,7 +922,54 @@ body {
   font-weight: 600;
 }
 
-.add-sheet__rows {
+/* The computers, each with whether it answers now. Not buttons: what can be
+   done with one is in Settings. */
+.computers-sheet__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.computers-sheet__computer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--border);
+}
+
+.computers-sheet__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+}
+
+.computers-sheet__dot--on {
+  background: var(--status-run);
+}
+
+.computers-sheet__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: calc(14 * var(--type));
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.computers-sheet__state {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: calc(13 * var(--type));
+}
+
+.computers-sheet__rows {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -931,7 +978,7 @@ body {
 /* No divider between the rows, despite the Figma layer being named `hairline`:
    the render has none, and one drawn here would be two rows pretending to be a
    list of many. */
-.add-sheet__row {
+.computers-sheet__row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -953,18 +1000,18 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-.add-sheet__row:active {
+.computers-sheet__row:active {
   background: var(--glass-chrome);
 }
 
-.add-sheet__lead {
+.computers-sheet__lead {
   display: flex;
   align-items: center;
   gap: 14px;
   min-width: 0;
 }
 
-.add-sheet__mark {
+.computers-sheet__mark {
   display: grid;
   place-items: center;
   flex: none;
@@ -975,7 +1022,7 @@ body {
   color: var(--foreground);
 }
 
-.add-sheet__text {
+.computers-sheet__text {
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -983,7 +1030,7 @@ body {
   min-width: 0;
 }
 
-.add-sheet__name {
+.computers-sheet__name {
   overflow: hidden;
   color: var(--foreground);
   font-size: calc(14 * var(--type));
@@ -994,13 +1041,13 @@ body {
 }
 
 /* Keep each action’s next step readable at narrow widths. */
-.add-sheet__note {
+.computers-sheet__note {
   color: var(--muted-foreground);
   font-size: calc(13 * var(--type));
   line-height: 1.3;
 }
 
-.add-sheet__chevron {
+.computers-sheet__chevron {
   flex: none;
   color: var(--muted-foreground);
 }

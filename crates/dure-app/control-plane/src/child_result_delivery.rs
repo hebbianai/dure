@@ -276,6 +276,13 @@ impl ChildResultDeliveries {
                 Due::These(due) => due.contains(&child.agent_id),
             } {
                 child.terminal = None;
+                // A backed-off uninspected terminal whose Host pass just
+                // finished (for example recording a missing Host record)
+                // should be re-observed promptly rather than sitting on its
+                // backoff timer (#2180).
+                if !child.paused && child.failures > 0 {
+                    child.retry_at_ms = 0;
+                }
             }
         }
     }
@@ -291,6 +298,18 @@ impl ChildResultDeliveries {
                     let reading = child.terminal.as_ref()?;
                     Some((child.agent_id.clone(), reading.inspection.clone()))
                 })
+                .collect(),
+        );
+        state.child_hosts.watch_uninspected(
+            self.children
+                .values()
+                .filter(|child| {
+                    !child.finished
+                        && !child.paused
+                        && child.terminal.is_none()
+                        && child.failures > 0
+                })
+                .map(|child| child.agent_id.clone())
                 .collect(),
         );
     }
@@ -699,6 +718,7 @@ async fn deliver_outcome(
             target: ChildNoticeTarget::Waiting(conversation.clone()),
             update: NoticeUpdate {
                 operation_id: operation_id.clone(),
+                heard_turn: child.heard_turn.clone(),
                 outcome: None,
             },
         })
@@ -844,6 +864,7 @@ async fn deliver_outcome(
         target: ChildNoticeTarget::Binding(Box::new(binding)),
         update: NoticeUpdate {
             operation_id: operation_id.clone(),
+            heard_turn: child.heard_turn.clone(),
             outcome: Some(NoticeOutcome {
                 earlier_input_id: input_id(operation_id, &parent, &observed.marker),
                 terminal_message_id: interaction_id(operation_id, &parent, &observed.marker),
@@ -992,6 +1013,21 @@ async fn observe_child(
         // about, and one between runtimes reports once it settles.
         ChildRuntime::Gone | ChildRuntime::Changing => return Ok(Observation::Unknown),
     };
+    // The Host pass recorded this exact Host generation gone (`not_found` or
+    // `exited`): treat it as exited instead of retrying forever (#2180). A
+    // resumed child gets a new generation that the absence does not name.
+    if state.host_absences.archives(&authority) {
+        let prior = held
+            .filter(|held| held.authority == authority)
+            .map(|held| held.inspection);
+        let result = terminal_source(&selection, &authority, prior.as_ref());
+        return Ok(Observation::Outcome(ObservedOutcome {
+            outcome: ChildOutcomeV1::Exited,
+            interface: AgentInterface::Terminal,
+            marker: format!("exited:{}", authority.terminal_epoch),
+            result,
+        }));
+    }
     let inspection = match held.filter(|held| held.authority == authority) {
         Some(held) => held.inspection,
         None => match inspect_terminal(state, &selection, &authority).await? {
@@ -1198,6 +1234,15 @@ async fn read_settlement(
         ),
         ChildRuntime::Gone | ChildRuntime::Changing => working,
         ChildRuntime::Terminal(selection, authority) => {
+            if state.host_absences.archives(&authority) {
+                return Ok((
+                    json!({
+                        "state": ChildOutcomeV1::Exited.code(),
+                        "turnCompletedCount": Value::Null,
+                    }),
+                    Some(format!("exited:{}", authority.terminal_epoch)),
+                ));
+            }
             // Another provider runs in the Session now.
             let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
                 return Ok(working);
