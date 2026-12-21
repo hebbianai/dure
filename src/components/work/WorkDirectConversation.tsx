@@ -41,6 +41,7 @@ import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkConversationAway, WorkConversationWait } from "@/components/work/WorkConversationWait";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
+import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import { useWorkColumnClose } from "@/components/work/workColumnClose";
@@ -133,6 +134,8 @@ function ConversationArea({
 	children?: ReactNode;
 }) {
 	const side = useWorkSideStore((state) => state.byRow.get(row.key));
+	const { listed, readAgain, ready } = useListedConversation(row.direct?.conversation);
+	const review = useWorkReview(row, ready ? listed : undefined, !!side?.open && side.tab === "review");
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const headRef = useRef<HTMLElement>(null);
@@ -156,13 +159,17 @@ function ConversationArea({
 				{row.direct ? (
 					// What the agent wrote opens the files it names, as its Chat does.
 					<ChatFileLinks agent={agent}>
-						<DirectConversationBody
-							profile={row.direct.source.profile}
-							conversation={row.direct.conversation}
-							name={name}
-							// The right side is read-only, so approvals and questions stay answerable here.
-							asking={agent}
-						/>
+						{listed ? (
+							<DirectTimeline
+								profile={row.direct.source.profile}
+								listed={listed}
+								name={name}
+								asking={agent}
+								reviewAction={review.action}
+							/>
+						) : (
+							<WorkConversationWait profile={row.direct.source.profile} onAgain={readAgain} />
+						)}
 					</ChatFileLinks>
 				) : (
 					children
@@ -173,6 +180,7 @@ function ConversationArea({
 					key={row.key}
 					agent={agent}
 					tab={side.tab}
+					review={review.panel}
 					onSelectTab={(tab) => openSideTab(row.key, tab)}
 					onClose={closeSideAndFocusTrigger}
 				/>
@@ -354,37 +362,17 @@ function ClientSource({
 }
 
 /** The conversation once its workspace listed it. */
-function DirectConversationBody({
-	profile,
-	conversation,
-	name,
-	asking,
-}: {
-	profile: string;
-	conversation: string;
-	name: string;
-	/** The app's agent whose requests the conversation shows on their card:
-	 * absent for one the app doesn't run, and while its work beside shows
-	 * them. */
-	asking?: Agent;
-}) {
+function useListedConversation(conversation?: string) {
 	const source = useOptionalTeamChannels();
 	const readAgain = useContext(ReadAgain);
 	// Its backend was not reached yet: there is no workspace to read.
-	if (!source) return <WorkConversationWait profile={profile} />;
+	if (!source || conversation === undefined) return {};
 	const { snapshot } = source;
 	const organization = snapshot.organizations[0]?.id;
-	const listed =
-		organization === undefined
-			? undefined
-			: snapshot.conversations
-					.get(organization)
-					?.find((each) => each.key === conversationKey(organization, conversation));
-	return listed ? (
-		<DirectTimeline profile={profile} listed={listed} name={name} asking={asking} />
-	) : (
-		<WorkConversationWait profile={profile} onAgain={readAgain} />
-	);
+	if (organization === undefined) return { readAgain };
+	const key = conversationKey(organization, conversation);
+	const listed = snapshot.conversations.get(organization)?.find((each) => each.key === key);
+	return { listed, readAgain, ready: snapshot.messages.has(key) };
 }
 
 function DirectTimeline({
@@ -392,11 +380,13 @@ function DirectTimeline({
 	listed,
 	name,
 	asking,
+	reviewAction,
 }: {
 	profile: string;
 	listed: TeamListedConversation;
 	name: string;
 	asking?: Agent;
+	reviewAction?: ReactNode;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const readAgain = useContext(ReadAgain);
@@ -465,6 +455,7 @@ function DirectTimeline({
 			{messages !== undefined && (
 				<>
 					<WorkConversationAway profile={profile} onAgain={readAgain} />
+					{reviewAction}
 					<TeamComposer
 						key={String(key)}
 						conversation={key}
