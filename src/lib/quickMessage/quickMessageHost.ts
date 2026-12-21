@@ -49,8 +49,11 @@ interface QuickMessageHostDeps {
 	/** The client a backend's workspace is reached by now. */
 	clientOf?: (profile: string) => unknown;
 	sendFirst?: typeof sendWriteFirstDraft;
+	/** Brings this window forward and opens a row in Work; done once it is
+	 * in front. */
 	openRow?: typeof openWorkRow;
-	/** Opens Work's New box in this window. */
+	/** Brings this window forward and opens Work's New box; done once it is
+	 * in front. */
 	newAgent?: () => Promise<void>;
 	/** Runs a publish later, so a burst of changes sends one state. */
 	defer?: (run: () => void) => void;
@@ -221,6 +224,16 @@ export function installQuickMessageHost({
 			console.warn("[quick-message] could not hide the box", error);
 		}
 	};
+	/** Dure comes forward first and the box hides after: a box hidden while
+	 * it has the focus gives the front back to the app it came over. */
+	const handOver = async (forward: () => Promise<void>, failed: string) => {
+		try {
+			await forward();
+		} catch (error) {
+			console.warn(`[quick-message] ${failed}`, error);
+		}
+		await hideBox();
+	};
 
 	/** Sends the chosen recipient's draft as Work's box does. */
 	const sendDraft = async (target: QuickTarget) => {
@@ -344,17 +357,19 @@ export function installQuickMessageHost({
 			case "openInDure": {
 				const target = read().find((each) => each.recipient.id === intent.id);
 				if (!target) return;
-				void hideBox();
-				openRow({
-					key: target.recipient.id,
-					...(target.conversation ? { place: target.conversation } : {}),
-					...(target.agentId === undefined ? {} : { agentId: target.agentId }),
-				}).catch((error) => console.warn("[quick-message] could not open the agent in Work", error));
+				void handOver(
+					() =>
+						openRow({
+							key: target.recipient.id,
+							...(target.conversation ? { place: target.conversation } : {}),
+							...(target.agentId === undefined ? {} : { agentId: target.agentId }),
+						}),
+					"could not open the agent in Work",
+				);
 				return;
 			}
 			case "newAgent":
-				void hideBox();
-				newAgent().catch((error) => console.warn("[quick-message] could not open New", error));
+				void handOver(newAgent, "could not open New");
 				return;
 		}
 	};
