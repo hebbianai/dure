@@ -18,7 +18,11 @@
 # measures that test and none of the setup before it.
 set -eu
 
-user=dure-source-checks
+user=${DURE_CI_TEST_USER:-dure-source-checks}
+case "$user" in
+  dure-source-checks | queue-test-[123]) ;;
+  *) echo "ci script test user: invalid isolated user" >&2; exit 1 ;;
+esac
 repository=/home/$user/source
 self=$repository/scripts/ci-script-test-user.sh
 
@@ -35,7 +39,7 @@ require_github_actions() {
 # Re-enters the user's copy of this script as the user. sudo resets the
 # environment; the runner's PATH keeps its pinned Node.
 as_test_user() {
-  sudo --user="$user" --set-home env PATH="$PATH" CI=true sh "$self" "$@"
+  sudo --user="$user" --set-home env PATH="$PATH" CI=true DURE_CI_TEST_USER="$user" sh "$self" "$@"
 }
 
 # The user's own Rust homes, from its repository copy.
@@ -61,11 +65,22 @@ case $action in
   prepare)
     require_github_actions prepare
     [ "$#" -eq 0 ] || fail "prepare takes no arguments"
-    sudo useradd --create-home --shell /bin/bash "$user"
-    sudo cp -a "${GITHUB_WORKSPACE:?}" "$repository"
-    sudo chown -R "$user:$user" "$repository"
-    sudo install --owner="$user" --group="$user" --mode=0755 \
-      "$(command -v rustup)" "/home/$user/rustup-init"
+    if [ "$user" = dure-source-checks ]; then
+      sudo useradd --create-home --shell /bin/bash "$user"
+      sudo cp -a "${GITHUB_WORKSPACE:?}" "$repository"
+      sudo chown -R "$user:$user" "$repository"
+      sudo install --owner="$user" --group="$user" --mode=0755 \
+        "$(command -v rustup)" "/home/$user/rustup-init"
+    else
+      # The machine administrator pre-creates this runner's paired user. The
+      # runner can sudo only to that user, never to root. Stream the checkout so
+      # the test user need not read the runner's home or registration files.
+      sudo --user="$user" mkdir -p "$repository"
+      tar -C "${GITHUB_WORKSPACE:?}" --exclude=node_modules --exclude=target -cf - . |
+        sudo --user="$user" tar -xf - -C "$repository"
+      sudo --user="$user" git -C "$repository" clean -ffdx -e node_modules -e target
+      sudo --user="$user" install --mode=0755 /usr/local/bin/rustup "/home/$user/rustup-init"
+    fi
     as_test_user provision-as-user
     ;;
   run | run-fresh)
@@ -82,7 +97,7 @@ case $action in
     echo "Ended what the test left running:"
     echo "$left"
     for attempt in 1 2 3 4 5 6 7 8 9 10; do
-      sudo pkill -KILL -u "$user" || true
+      sudo --user="$user" pkill -KILL -u "$user" || true
       ps -o pid= -u "$user" >/dev/null || exit 0
       sleep 0.5
     done

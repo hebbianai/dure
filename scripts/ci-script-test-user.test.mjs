@@ -45,6 +45,22 @@ afterEach(() => {
 });
 
 describe("isolated script test user", () => {
+  test("refuses an arbitrary sudo target before running anything", () => {
+    const result = runHelper(["prepare"], { GITHUB_ACTIONS: "true", DURE_CI_TEST_USER: "root" });
+    expect(result.status).toBe(1);
+    expect(result.sudoCalls).toEqual([]);
+  });
+
+  test("uses only the paired unprivileged account on a queue runner", () => {
+    const result = runHelper(["run", "true"], { GITHUB_ACTIONS: "true", DURE_CI_TEST_USER: "queue-test-2" });
+    expect(result.status).toBe(0);
+    expect(result.sudoCalls).toEqual([
+      "--user=queue-test-2", "--set-home", "env", `PATH=${result.PATH}`, "CI=true",
+      "DURE_CI_TEST_USER=queue-test-2", "sh", "/home/queue-test-2/source/scripts/ci-script-test-user.sh",
+      "run-as-user", "true",
+    ]);
+  });
+
   test.each([["prepare"], ["run", "true"], ["run-fresh", "true"], ["settle"]])(
     "refuses %s outside GitHub Actions without calling sudo",
     (action, ...command) => {
@@ -98,6 +114,7 @@ describe("isolated script test user", () => {
       "env",
       `PATH=${result.PATH}`,
       "CI=true",
+      "DURE_CI_TEST_USER=dure-source-checks",
       "sh",
       "/home/dure-source-checks/source/scripts/ci-script-test-user.sh",
       `${action}-as-user`,
@@ -162,7 +179,7 @@ describe("isolated script test user", () => {
       sudo: 'touch "$(dirname "$0")/ended"',
     });
     expect(gone).toMatchObject({ status: 0, stdout: "Ended what the test left running:\n  42 node leaked.mjs\n" });
-    expect(gone.sudoCalls).toEqual(["pkill -KILL -u dure-source-checks"]);
+    expect(gone.sudoCalls).toEqual(["--user=dure-source-checks pkill -KILL -u dure-source-checks"]);
     const stays = runAsUser(["settle"], { ps: 'echo "  42 node leaked.mjs"' });
     expect(stays).toMatchObject({ status: 1, stderr: "ci script test user: could not end it\n" });
     expect(stays.sudoCalls).toHaveLength(10);
