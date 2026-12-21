@@ -25,33 +25,64 @@ export const quickMessageHide = () => invoke<void>("quick_message_hide");
 /** Shows the box, as the person's shortcut does. From a full window. */
 export const quickMessageShow = () => invoke<void>("quick_message_show");
 
-/** Whether the native side holds the quick message shortcut: `off` when none
- * was asked for, `registered` while it holds the one asked for, `taken` when
+/** What the native side says of the quick message shortcut: `off` when it
+ * was asked to hold none, `registered` while it holds the key, `taken` when
  * another app holds it, `unsupported` when this desktop session lets no app
- * hold one. `invalid` is the native side's refusal of text that is no
- * shortcut it can hold, and `failed` any other failure. */
-export type QuickMessageShortcutState = "off" | "registered" | "taken" | "unsupported" | "invalid" | "failed";
+ * hold one, and `invalid` when it refused the text as no shortcut it can
+ * hold. */
+export type QuickMessageShortcutAnswer = "off" | "registered" | "taken" | "unsupported" | "invalid";
 
-const SHORTCUT_ANSWERS: ReadonlySet<string> = new Set(["off", "registered", "taken", "unsupported"]);
-/** How the native side's refusal of the text itself begins. */
-const SHORTCUT_REFUSED_AS_TEXT = "quick_message_shortcut_invalid:";
+/** The shortcut text the native side was last asked to hold, and its answer.
+ * Before any ask: none, `off`. */
+export interface QuickMessageShortcutState {
+	accelerator: string | null;
+	answer: QuickMessageShortcutAnswer;
+}
 
-/** Asks the native side to hold `accelerator` system-wide (null: hold none)
- * and reads its answer here. It never throws: a refusal and a failure are
- * answers too. From a full window; asking again for the shortcut already held
- * changes nothing, so any full window may ask. */
-export async function quickMessageShortcutSet(accelerator: string | null): Promise<QuickMessageShortcutState> {
-	let answer: unknown;
+/** The native side to every window, after each ask settles. */
+const QUICK_MESSAGE_SHORTCUT_EVENT = "quick-message:shortcut";
+const SHORTCUT_ANSWERS: ReadonlySet<string> = new Set(["off", "registered", "taken", "unsupported", "invalid"]);
+
+function readShortcutState(payload: unknown): QuickMessageShortcutState | null {
+	if (typeof payload !== "object" || payload === null) return null;
+	const { accelerator, answer } = payload as Record<string, unknown>;
+	if (!(accelerator === null || typeof accelerator === "string")) return null;
+	if (typeof answer !== "string" || !SHORTCUT_ANSWERS.has(answer)) return null;
+	return { accelerator, answer: answer as QuickMessageShortcutAnswer };
+}
+
+/** Asks the native side to hold `accelerator` system-wide (null: hold none).
+ * It settles once the native side has answered, and never throws: what it
+ * holds comes to every window as its state (onQuickMessageShortcutState).
+ * From a full window. */
+export async function quickMessageShortcutSet(accelerator: string | null): Promise<void> {
 	try {
-		answer = await invoke<unknown>("quick_message_shortcut_set", { accelerator });
+		await invoke<unknown>("quick_message_shortcut_set", { accelerator });
 	} catch (error) {
 		console.warn("[quick-message] the shortcut was not held", error);
-		const text = typeof error === "string" ? error : error instanceof Error ? error.message : "";
-		return text.startsWith(SHORTCUT_REFUSED_AS_TEXT) ? "invalid" : "failed";
 	}
-	if (typeof answer === "string" && SHORTCUT_ANSWERS.has(answer)) return answer as QuickMessageShortcutState;
-	console.warn("[quick-message] the shortcut's answer reads as none", answer);
-	return "failed";
+}
+
+/** What the native side holds now, or null when it says nothing that reads.
+ * From a full window. */
+export async function quickMessageShortcutState(): Promise<QuickMessageShortcutState | null> {
+	try {
+		const state = readShortcutState(await invoke<unknown>("quick_message_shortcut_state"));
+		if (!state) console.warn("[quick-message] the shortcut's state reads as none");
+		return state;
+	} catch (error) {
+		console.warn("[quick-message] could not read the shortcut's state", error);
+		return null;
+	}
+}
+
+/** Calls `heard` with each state the native side announces, until the
+ * returned promise's function is called. */
+export function onQuickMessageShortcutState(heard: (state: QuickMessageShortcutState) => void): Promise<() => void> {
+	return listenWhenReady<unknown>(QUICK_MESSAGE_SHORTCUT_EVENT, ({ payload }) => {
+		const state = readShortcutState(payload);
+		if (state) heard(state);
+	});
 }
 
 /** The box's height in logical pixels, as its content needs: the native side

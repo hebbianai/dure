@@ -24,7 +24,7 @@ import {
 } from "@/lib/menuBar/menuBarModel";
 import { drawMenuBarPicture, type MenuBarPicture } from "@/lib/menuBar/menuBarPictures";
 import { disposableListener } from "@/lib/platform/disposableListener";
-import { heldQuickMessageShortcut, useQuickMessageShortcutAnswer } from "@/lib/quickMessage/quickMessageShortcut";
+import { followHeldQuickMessageShortcut, heldQuickMessageShortcut } from "@/lib/quickMessage/quickMessageShortcut";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { openWorkRow } from "@/lib/work/openWorkRow";
@@ -56,7 +56,8 @@ interface MenuBarItemDeps {
 	/** Calls `changed` whenever what `read` reads may have changed, and keeps
 	 * it current, until the returned function is called. */
 	follow?: (changed: () => void) => () => void;
-	/** The quick message shortcut while it is held, and its changes. */
+	/** The saved quick message shortcut while the native side says it holds
+	 * it, and its changes. */
 	held?: () => string | null;
 	followHeld?: (changed: () => void) => () => void;
 	look?: MenuBarLook;
@@ -83,7 +84,7 @@ export function installMenuBarItem({
 	read = readMenuBarList,
 	follow = followWorkListedRows,
 	held = heldQuickMessageShortcut,
-	followHeld = (changed) => useQuickMessageShortcutAnswer.subscribe(changed),
+	followHeld = followHeldQuickMessageShortcut,
 	look = windowLook,
 	followLanguage = followAppLanguage,
 	copy = menuBarCopy,

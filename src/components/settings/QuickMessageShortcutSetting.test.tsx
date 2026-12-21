@@ -1,36 +1,49 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QuickMessageShortcutState } from "@/lib/ipc/quickMessage";
 
 const mocks = vi.hoisted(() => ({
-	set: vi.fn(async (_accelerator: string | null): Promise<QuickMessageShortcutState> => "registered"),
+	set: vi.fn(async (_accelerator: string | null) => undefined),
+	/** Whether a native side is there; the retry test turns it on. */
+	tauri: false,
 }));
 
-// The native side stands in here: each test says what it answers.
-vi.mock("@/lib/quickMessage/quickMessageShortcut", async (importOriginal) => {
-	const real = await importOriginal<typeof import("@/lib/quickMessage/quickMessageShortcut")>();
-	return {
-		...real,
-		applyQuickMessageShortcut: (accelerator: string | null) =>
-			real.applyQuickMessageShortcut(accelerator, { available: () => true, set: mocks.set }),
-	};
-});
+// The native side stands in here: it says what it holds through the state
+// each test sets, and its asks are counted.
+vi.mock("@/lib/ipc/quickMessage", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/quickMessage")>()),
+	quickMessageShortcutSet: mocks.set,
+}));
+vi.mock("@/lib/ipc/core", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/lib/ipc/core")>()),
+	isTauri: () => mocks.tauri,
+}));
 
 import { QuickMessageShortcutSetting } from "@/components/settings/QuickMessageShortcutSetting";
 import { ShortcutsPage } from "@/components/settings/ShortcutsPage";
 import { t } from "@/lib/i18n";
-import { applyQuickMessageShortcut, useQuickMessageShortcutAnswer } from "@/lib/quickMessage/quickMessageShortcut";
+import { useQuickMessageShortcutState } from "@/lib/quickMessage/quickMessageShortcut";
 import { isShortcutCaptureActive } from "@/lib/settings/shortcutBindings";
 import { useStore } from "@/store";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 
+const K = "Control+Alt+KeyK";
+/** What the native side says it holds, as this window heard it. */
+const native = (state: QuickMessageShortcutState | null) =>
+	act(() => {
+		useQuickMessageShortcutState.setState({ native: state, followed: true });
+	});
+
+beforeEach(() => {
+	useQuickMessageShortcutState.setState({ native: null, followed: true });
+});
+
 afterEach(() => {
 	cleanup();
-	mocks.set.mockReset();
-	mocks.set.mockImplementation(async () => "registered");
+	mocks.set.mockClear();
+	mocks.tauri = false;
 	useStore.setState({ quickMessageShortcut: null, shortcutOverrides: {} });
-	useQuickMessageShortcutAnswer.setState({ last: null });
 });
 
 /** The settings row named `name`, by the name Settings search finds it by. */
@@ -45,9 +58,11 @@ const quickRow = () => settingRow(t("app.quickMessage.title"));
 const recorder = () => within(quickRow()).getAllByRole("button")[0];
 const keyCaps = () => [...quickRow().querySelectorAll("kbd")].map((each) => each.textContent);
 
-const press = (code: string, mods: Partial<Record<"ctrlKey" | "altKey" | "shiftKey" | "metaKey", boolean>> = {}) =>
+type Mods = Partial<Record<"ctrlKey" | "altKey" | "shiftKey" | "metaKey", boolean>> & { key?: string };
+const press = (code: string, mods: Mods = {}) =>
 	act(async () => {
-		fireEvent.keyDown(window, { code, ...mods });
+		const key = /^Key[A-Z]$/.test(code) ? code.slice(3).toLowerCase() : "";
+		fireEvent.keyDown(window, { code, key, ...mods });
 	});
 
 const STATUS_LINES = [
@@ -58,7 +73,7 @@ const STATUS_LINES = [
 const statusLines = () => STATUS_LINES.filter((key) => screen.queryByText(t(key)) !== null);
 
 describe("QuickMessageShortcutSetting", () => {
-	it("records a key with Control, Alt or Command and asks the native side to hold it", async () => {
+	it("records a key with Control, Alt or Command and saves it, asking nothing itself", async () => {
 		render(<QuickMessageShortcutSetting />);
 		expect(within(quickRow()).getByText(t("settings.shortcuts.quickMessage.notSet"))).toBeTruthy();
 		expect(screen.getByText(t("settings.shortcuts.quickMessage.desc"))).toBeTruthy();
@@ -81,12 +96,38 @@ describe("QuickMessageShortcutSetting", () => {
 		expect(isShortcutCaptureActive()).toBe(true);
 		expect(mocks.set).not.toHaveBeenCalled();
 
+		mocks.tauri = true;
 		await press("KeyK", { ctrlKey: true, altKey: true });
 		expect(isShortcutCaptureActive()).toBe(false);
-		expect(useStore.getState().quickMessageShortcut).toBe("Control+Alt+KeyK");
-		expect(mocks.set.mock.calls).toEqual([["Control+Alt+KeyK"]]);
+		expect(useStore.getState().quickMessageShortcut).toBe(K);
+		// The alerting window's follower asks, one ask at a time.
+		expect(mocks.set).not.toHaveBeenCalled();
 		expect(keyCaps()).toEqual(["Ctrl", "Alt", "K"]);
 		expect(statusLines()).toEqual([]);
+	});
+
+	it("records a letter on Linux by the letter it types", async () => {
+		render(<QuickMessageShortcutSetting />);
+		fireEvent.click(recorder());
+		// QWERTZ: the key in the US layout's Y place types z.
+		await press("KeyY", { ctrlKey: true, altKey: true, key: "z" });
+		expect(useStore.getState().quickMessageShortcut).toBe("Control+Alt+KeyZ");
+		expect(keyCaps()).toEqual(["Ctrl", "Alt", "Z"]);
+	});
+
+	it("asks again for the saved key recorded again while it isn't held", async () => {
+		useStore.setState({ quickMessageShortcut: K });
+		await native({ accelerator: K, answer: "taken" });
+		mocks.tauri = true;
+		render(<QuickMessageShortcutSetting />);
+		fireEvent.click(recorder());
+		await press("KeyK", { ctrlKey: true, altKey: true });
+		expect(mocks.set.mock.calls).toEqual([[K]]);
+		// Held: recording it again asks nothing.
+		await native({ accelerator: K, answer: "registered" });
+		fireEvent.click(recorder());
+		await press("KeyK", { ctrlKey: true, altKey: true });
+		expect(mocks.set).toHaveBeenCalledOnce();
 	});
 
 	it("ends recording at Escape, a press elsewhere or the window going to the back, and keeps the key", async () => {
@@ -115,15 +156,15 @@ describe("QuickMessageShortcutSetting", () => {
 		expect(mocks.set).not.toHaveBeenCalled();
 	});
 
-	it("clears the key and asks the native side to let it go", async () => {
-		useStore.setState({ quickMessageShortcut: "Control+Alt+KeyK" });
-		mocks.set.mockImplementation(async () => "off");
+	it("clears the key, asking nothing itself", async () => {
+		useStore.setState({ quickMessageShortcut: K });
+		mocks.tauri = true;
 		render(<QuickMessageShortcutSetting />);
 		await act(async () => {
 			fireEvent.click(within(quickRow()).getByRole("button", { name: t("settings.shortcuts.unassign") }));
 		});
 		expect(useStore.getState().quickMessageShortcut).toBeNull();
-		expect(mocks.set.mock.calls).toEqual([[null]]);
+		expect(mocks.set).not.toHaveBeenCalled();
 		expect(within(quickRow()).getByText(t("settings.shortcuts.quickMessage.notSet"))).toBeTruthy();
 		expect(within(quickRow()).queryByRole("button", { name: t("settings.shortcuts.unassign") })).toBeNull();
 		expect(statusLines()).toEqual([]);
@@ -133,22 +174,28 @@ describe("QuickMessageShortcutSetting", () => {
 		["taken", ["settings.shortcuts.quickMessage.taken"]],
 		["unsupported", ["settings.shortcuts.quickMessage.unsupported"]],
 		["invalid", ["settings.shortcuts.quickMessage.notHeld"]],
-		["failed", ["settings.shortcuts.quickMessage.notHeld"]],
 		["registered", []],
 		["off", []],
-	] as const)("says what the native side's %s answer means, once", async (answer, lines) => {
-		useStore.setState({ quickMessageShortcut: "Control+Alt+KeyK" });
+	] as const)("says what the native side's %s answer for the saved key means, once", async (answer, lines) => {
+		useStore.setState({ quickMessageShortcut: K });
 		render(<QuickMessageShortcutSetting />);
-		mocks.set.mockImplementation(async () => answer);
-		await act(() => applyQuickMessageShortcut("Control+Alt+KeyK"));
+		// Whichever window asked: this one only reads what the native side says.
+		await native({ accelerator: K, answer });
 		expect(statusLines()).toEqual(lines);
 	});
 
-	it("says nothing of an answer about another key", async () => {
-		useStore.setState({ quickMessageShortcut: "Control+Alt+KeyK" });
+	it("claims nothing while the native side hasn't answered for the saved key", async () => {
+		useStore.setState({ quickMessageShortcut: K });
 		render(<QuickMessageShortcutSetting />);
-		mocks.set.mockImplementation(async () => "taken");
-		await act(() => applyQuickMessageShortcut("Control+Alt+KeyJ"));
+		expect(statusLines()).toEqual([]);
+		await native({ accelerator: "Control+Alt+KeyJ", answer: "taken" });
+		expect(statusLines()).toEqual([]);
+		expect(keyCaps()).toEqual(["Ctrl", "Alt", "K"]);
+		await native({ accelerator: K, answer: "taken" });
+		expect(statusLines()).toEqual(["settings.shortcuts.quickMessage.taken"]);
+		// The person records another key: the old answer is no claim about it.
+		fireEvent.click(recorder());
+		await press("KeyM", { ctrlKey: true, altKey: true });
 		expect(statusLines()).toEqual([]);
 	});
 

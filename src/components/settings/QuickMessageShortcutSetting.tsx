@@ -10,13 +10,14 @@ import { IconButton } from "@/components/ui/icon-button";
 import { ShortcutKeys } from "@/components/ui/kbd";
 import { Titled } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
-import type { QuickMessageShortcutState } from "@/lib/ipc/quickMessage";
+import type { QuickMessageShortcutAnswer } from "@/lib/ipc/quickMessage";
 import { readSystemShortcut, systemModifierCaps, systemShortcutCaps } from "@/lib/quickMessage/systemShortcut";
 import { setShortcutCaptureActive } from "@/lib/settings/shortcutBindings";
 import { cn } from "@/lib/utils";
 
-/** The line under the row for the native side's answer, if it needs one. */
-function answerLine(state: QuickMessageShortcutState | null): { text: string; failed: boolean } | null {
+/** The line under the row for the native side's answer about the saved key,
+ * if it needs one. */
+function answerLine(state: QuickMessageShortcutAnswer | null): { text: string; failed: boolean } | null {
 	switch (state) {
 		case "taken":
 			return { text: t("settings.shortcuts.quickMessage.taken"), failed: true };
@@ -24,7 +25,6 @@ function answerLine(state: QuickMessageShortcutState | null): { text: string; fa
 			// Nothing the person did, and nothing to fix here.
 			return { text: t("settings.shortcuts.quickMessage.unsupported"), failed: false };
 		case "invalid":
-		case "failed":
 			return { text: t("settings.shortcuts.quickMessage.notHeld"), failed: true };
 		default:
 			return null;

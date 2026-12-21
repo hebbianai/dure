@@ -20,11 +20,12 @@ vi.mock("@/lib/ipc/quickMessage", async (importOriginal) => ({
 import { installMenuBarItem } from "@/lib/menuBar/menuBarItem";
 import { type MenuBarConversation, type MenuBarCopy, menuBarCopy } from "@/lib/menuBar/menuBarModel";
 import { type MenuBarPicture, pictureKey } from "@/lib/menuBar/menuBarPictures";
-import { applyQuickMessageShortcut } from "@/lib/quickMessage/quickMessageShortcut";
+import { useQuickMessageShortcutState } from "@/lib/quickMessage/quickMessageShortcut";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { useStore } from "@/store";
 
 interface List {
 	rows: MenuBarConversation[];
@@ -54,7 +55,8 @@ function install({
 	available?: boolean;
 	answer?: () => Promise<"shown" | "unavailable">;
 	side?: number;
-	/** Reads the held shortcut where the app keeps it, not from `facts`. */
+	/** Reads the held shortcut from the saved key and what the native side
+	 * says it holds, not from `facts`. */
 	heldFromApp?: boolean;
 } = {}) {
 	const sent: MenuBarNativeModel[] = [];
@@ -187,24 +189,34 @@ describe("installMenuBarItem", () => {
 		item.stop();
 	});
 
-	it("reads the shortcut the native side last said it holds", async () => {
-		const native = { available: () => true };
-		await applyQuickMessageShortcut(null, { ...native, set: async () => "off" });
+	it("shows the saved key while the native side says it holds that key, and sends again as that changes", async () => {
+		const K = "Control+Alt+KeyK";
+		const native = (accelerator: string | null, answer: "off" | "registered" | "taken") =>
+			useQuickMessageShortcutState.setState({ native: { accelerator, answer }, followed: true });
+		useStore.setState({ quickMessageShortcut: null });
+		native(null, "off");
 		const item = install({ heldFromApp: true });
 		await settle();
-		await applyQuickMessageShortcut("Control+Alt+KeyK", { ...native, set: async () => "registered" });
+		// Saved, and not held yet: the row claims nothing.
+		useStore.getState().setQuickMessageShortcut(K);
 		await settle();
-		// A key another app holds is no key of this menu's.
-		await applyQuickMessageShortcut("Control+Alt+KeyJ", { ...native, set: async () => "taken" });
+		native(K, "registered");
+		await settle();
+		native(K, "taken");
+		await settle();
+		// Another key saved while K is held: K is no key of this menu's.
+		native(K, "registered");
+		await settle();
+		useStore.getState().setQuickMessageShortcut("Control+Alt+KeyJ");
 		await settle();
 		item.stop();
-		await applyQuickMessageShortcut(null, { ...native, set: async () => "off" });
-		await settle();
+		useStore.setState({ quickMessageShortcut: null });
+		native(null, "off");
 		const accelerators = item.sent.map((model) => {
 			const found = model.items.find((each) => each.kind === "item" && each.id === "quick-message");
 			return found?.kind === "item" ? found.accelerator : "missing";
 		});
-		expect(accelerators).toEqual([undefined, "Control+Alt+KeyK", undefined]);
+		expect(accelerators).toEqual([undefined, K, undefined, K, undefined]);
 	});
 
 	it("draws the avatars again for the other menu look", async () => {

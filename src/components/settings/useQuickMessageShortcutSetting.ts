@@ -1,32 +1,30 @@
-// QuickMessageShortcutSetting's store wiring (#3098): the saved key, the
-// native side's last answer about it in this window, and whether it is also
-// one of the app's own shortcuts.
-import { useCallback, useMemo } from "react";
-import { applyQuickMessageShortcut, useQuickMessageShortcutAnswer } from "@/lib/quickMessage/quickMessageShortcut";
+// QuickMessageShortcutSetting's store wiring (#3098): the saved key, what the
+// native side says about it, and whether it is also one of the app's own
+// shortcuts.
+import { useEffect, useMemo } from "react";
+import {
+	chooseQuickMessageShortcut,
+	followQuickMessageShortcutState,
+	savedShortcutAnswer,
+	useQuickMessageShortcutState,
+} from "@/lib/quickMessage/quickMessageShortcut";
 import { conflictsWithAppShortcut } from "@/lib/quickMessage/systemShortcut";
 import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { useStore } from "@/store";
 
 export function useQuickMessageShortcutSetting() {
 	const accelerator = useStore((s) => s.quickMessageShortcut);
-	const save = useStore((s) => s.setQuickMessageShortcut);
 	const overrides = useStore((s) => s.shortcutOverrides);
-	const last = useQuickMessageShortcutAnswer((s) => s.last);
+	const native = useQuickMessageShortcutState((s) => s.native);
 	const platform = useMemo(() => detectDesktopPlatform(), []);
+	// Settings may be in any full window: each reads what the native side holds.
+	useEffect(() => followQuickMessageShortcutState(), []);
 	const conflict = useMemo(
 		() => accelerator !== null && conflictsWithAppShortcut(accelerator, overrides, platform),
 		[accelerator, overrides, platform],
 	);
-	/** Saves the person's key (null: none) and asks the native side here too,
-	 * so the row shows its answer whichever full window Settings is in. */
-	const choose = useCallback(
-		(next: string | null) => {
-			save(next);
-			void applyQuickMessageShortcut(next);
-		},
-		[save],
-	);
-	// An answer about another key says nothing of this one.
-	const state = last && last.accelerator === accelerator ? last.state : null;
-	return { accelerator, state, conflict, platform, choose };
+	// Null while the native side hasn't answered for the saved key: the row
+	// then claims nothing.
+	const state = savedShortcutAnswer(accelerator, native);
+	return { accelerator, state, conflict, platform, choose: chooseQuickMessageShortcut };
 }
