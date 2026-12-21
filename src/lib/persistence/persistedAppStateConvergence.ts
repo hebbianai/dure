@@ -10,6 +10,7 @@ import {
 	type DurableFieldValue,
 	type DurableStateConvergence,
 } from "@/lib/persistence/durableWriteCoordinator";
+import { agentPinKey, pinnedAgents } from "@/lib/agents/agentPin";
 import type { PersistedAppState } from "@/lib/persistence/persistedAppState";
 import {
 	type PaneLayoutConvergenceContext,
@@ -699,6 +700,12 @@ function deletionProvenPanePinKeys(
 		...remote.spaces.map((space) => space.id),
 	]);
 	const removed = new Set<string>();
+	// A removed agent's own pin goes with it, as its panes' pins do.
+	for (const source of [base, local, remote]) {
+		for (const { profile, agentId } of pinnedAgents(source?.pinnedPanes ?? {})) {
+			if (removedAgentIds.includes(agentId)) removed.add(agentPinKey(profile, agentId));
+		}
+	}
 	for (const spaceId of spaceIds) {
 		for (const agentId of removedAgentIds) {
 			const key = panePinKey(spaceId, `agent:${agentId}`);

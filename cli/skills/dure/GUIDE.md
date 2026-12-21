@@ -92,7 +92,7 @@ build output before anyone deletes anything:
 
 ```sh
 dure storage                       # free space, then build output per worktree, largest first
-dure storage --project ID --all    # every worktree of one registered project
+dure storage --project app --all   # every worktree of one project, by its name or ID
 dure storage reclaim               # list finished worktrees Dure created; removes nothing
 dure storage reclaim --yes         # remove them; branches and commits are kept
 ```
@@ -109,7 +109,8 @@ removed. `--json` returns the backend's full answer.
 Measuring reads every build-output folder, so on a large host give the command
 up to 3 minutes. When the time runs out it shows what it measured and prints the
 command that measures each remaining project alone; `--json` lists what is left
-under `unmeasured`. `dure projects list` shows the IDs `--project` takes.
+under `unmeasured`. `--project` takes a project's name or ID, or the first 6 or
+more characters of an ID that `dure projects list` shows short.
 
 When a volume holding registered projects runs low, or its free space falls
 fast, the backend sends one Message per episode to the lead of each live Run
@@ -350,7 +351,9 @@ that capability reports nothing to a chat parent; use `dure wait --children`
 there.
 
 `--project` and `--path` are mutually exclusive. Both select an existing backend
-registration. `--path` selects the deepest registered project containing that
+registration. `--project` takes the project's name when exactly one project has
+it, its ID, or the first 6 or more characters of an ID that `dure projects list`
+shows short; a name or beginning that fits several projects is refused with each one. `--path` selects the deepest registered project containing that
 directory; it does not register a project or change the Run's working directory
 to a child folder. With no selector, the current directory selects the project.
 An unregistered path fails before a Run is created. Check `dure projects list`,
@@ -494,7 +497,8 @@ there, and introduces that agent to that backend once it took the message. It
 ends with the send that answers it from there: `dure send SENDER_SHORT_ID TEXT`,
 the first 8 characters of the sender's Agent ID, which there goes as
 `dure send --to-client` without `--client` does (several computers that read
-that backend are named for `--client`); or, where Dure on either side is older,
+that backend are named for `--client`, which takes the first 6 or more
+characters of a computer's ID); or, where Dure on either side is older,
 `dure send --to-client SENDER_ID --client COMPUTER_ID TEXT`. The line is left
 out while messages from that backend are off on this computer or when it would
 take the message over 64 KiB, which `dure send` tells you instead. An
@@ -533,7 +537,10 @@ Automatic account recovery moves an agent only within its account's organization
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
 instead. An agent on a registered account that is not on the recovery list also
-stays there. `dure runs recovery NAME on|off` changes either later.
+stays there. `dure runs recovery NAME on|off` changes either later. While
+recovery switches accounts, `dure recovery get` marks each account the list
+leaves out `not on the recovery list`, and `dure runs switch-account` says so
+when it moves an agent to one.
 
 ## Switch an existing Agent's account
 
@@ -725,7 +732,7 @@ places its pane.
 
 Resume, Refresh and runtime/account switching keep the Agent's original project
 and working folder. Recovery still rejects `--project`, `--path` and `--cwd`.
-Use `dure runs move AGENT --project REGISTERED_ID --json` to preview moving an
+Use `dure runs move AGENT --project PROJECT --json` to preview moving an
 idle or stopped Claude or Codex conversation on its owning backend. Review the
 exact source, destination, conversation and credential reference, then use the returned Apply
 command with its `--move-plan` and `--confirm-restart`. Retain the exact plan and
@@ -1647,9 +1654,10 @@ host's Dure backend, which keeps an agent's message for the person as a direct
 message in their personal workspace, where they can read and answer it. Their
 answer reaches you as a message after your turn; answer it with `dure notify`
 again. The Dure app also shows it as a desktop notification titled with your
-name and project (clicking it opens your pane, on macOS), and the person's
-paired phone gets it too when its notifications are set to All. Run outside an
-agent's pane, it is titled "Message from a command" and is shown but not kept.
+name and project (clicking it opens your conversation with them in Work, on
+macOS), and the person's paired phone gets it too when its notifications are
+set to All. Run outside an agent's pane, it is titled "Message from a command"
+and is shown but not kept.
 
 ```sh
 dure notify "Release v1.4 is published"
@@ -1697,9 +1705,15 @@ refused with exit 2. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour, and while 256 senders have each sent within the hour, a
 new sender waits; past that the message is neither kept nor shown, and its
 receipt carries `retryAfterMs`. A computer shows at most 6 at once, then 1 a
-minute, and 100 a day; past that, an agent's message is still kept, without a
-notification. So is one from a muted agent, or while notifications are off: do
-not retry or route around a mute. The command exits 0 when the message was kept
+minute, and 100 a UTC day, for all its senders together; past that, an agent's
+message is still kept, without a notification, and its receipt's
+`computerLimit` names the limit (`pace` or `day`), its `most` and
+`againInMs` until notifications go again: do not send it again. Your first 3
+messages after the person wrote to you answer them, and the limits of the
+computer that runs you do not hold back their notifications; on a server, the
+phone part still counts against the person's computer's limits. A message from a muted agent, or while
+notifications are off, is kept without one too: do not retry or route around a
+mute. The command exits 0 when the message was kept
 or shown, and 1 when neither. `--json` prints the receipt: `status`
 (`delivered`, `kept` for kept with no notification known of, `not_delivered` or
 `rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with

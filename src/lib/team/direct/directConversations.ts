@@ -82,6 +82,8 @@ interface DirectWorkspace extends PersonalWorkspaceFacts {
 	client: TeamClient;
 	/** The way for files; absent while that backend keeps none. */
 	files?: WorkspaceFiles;
+	/** That backend keeps which message a message answers. */
+	answers?: true;
 }
 
 export interface DirectConversationsOptions {
@@ -153,13 +155,14 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		become(as);
 	};
 	/** The client of the workspace the backend says it has. */
-	const enter = ({ workspace: facts, files }: Extract<WorkspaceStatus, { says: "open" }>): DirectWorkspace => {
+	const enter = ({ workspace: facts, files, answers }: Extract<WorkspaceStatus, { says: "open" }>): DirectWorkspace => {
 		const { organization, person } = facts;
 		const calls = options.calls(profile, person);
 		const filesNow = files ? createWorkspaceFiles(calls) : undefined;
 		if (workspace?.organization === organization && workspace.person === person) {
-			// One that was updated may keep files since.
+			// One that was updated may keep files since, and answers.
 			workspace.files = filesNow;
+			workspace.answers = answers;
 			return workspace;
 		}
 		// Another workspace than before: nothing read of that one is in it.
@@ -177,7 +180,7 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			visible: () => visibility.visible(),
 			onVisible: (seen) => visibility.onChange(seen),
 		});
-		workspace = { organization, person, client, files: filesNow };
+		workspace = { organization, person, client, files: filesNow, answers };
 		return workspace;
 	};
 	const open = async () => {

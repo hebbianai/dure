@@ -1,3 +1,4 @@
+import { withAgentPinCarried } from "@/lib/agents/agentPin";
 import { projectAgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import type { AgentRuntimeActionProjectionV1 } from "@/lib/agents/agentRuntimeProfileSwitch";
@@ -56,6 +57,10 @@ export function agentRuntimeTransitionStatePatch(
 	const agents = state.agents.map((agent) =>
 		agent.id === selected.id ? selected : agent,
 	);
+	// A transition to another backend takes the agent's pin along: the pin is
+	// kept under the backend that runs the agent (agentPin).
+	const pinnedPanes = withAgentPinCarried(state.pinnedPanes, current, selected);
+	const carriedPin = pinnedPanes === state.pinnedPanes ? {} : { pinnedPanes };
 	const agentRuntimeLaunchPresentation =
 		launchPresentation === state.agentRuntimeLaunchPresentation[current.id]
 			? state.agentRuntimeLaunchPresentation
@@ -97,6 +102,7 @@ export function agentRuntimeTransitionStatePatch(
 	if (transition.interactionProfile !== "native_cli") {
 		return {
 			agents,
+			...carriedPin,
 			agentRuntimeLaunchPresentation,
 			agentRuntimeRepair,
 			...retiredProjection,
@@ -110,6 +116,7 @@ export function agentRuntimeTransitionStatePatch(
 	sessionCwd[transition.sessionId] = projected.worktreePath;
 	return {
 		agents,
+		...carriedPin,
 		agentRuntimeLaunchPresentation,
 		agentRuntimeRepair,
 		...retiredProjection,
