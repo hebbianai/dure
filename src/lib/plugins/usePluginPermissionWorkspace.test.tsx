@@ -1,18 +1,16 @@
 // @vitest-environment jsdom
 
-import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ActivityRail } from "@/components/sidebar/ActivityRail";
-import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
-import { useStore } from "@/store";
 import {
 	publishPluginPermissionSnapshot,
 	refreshPluginPermissionWorkspace,
 	resetPluginPermissionWorkspaceResourcesForTests,
 	usePluginPermissionWorkspace,
+	usePluginsEnabled,
 } from "@/lib/plugins/usePluginPermissionWorkspace";
 import type { DurePluginPermissionSnapshot } from "@/lib/ipc/plugins";
-import { pluginPermissionReviewFixture } from "@/test/pluginPermissionFixtures";
+import { pluginPermissionSnapshotFixture } from "@/test/pluginPermissionFixtures";
 
 const mocks = vi.hoisted(() => ({
 	get: vi.fn(),
@@ -33,46 +31,12 @@ function permission(
 	decision: DurePluginPermissionSnapshot["decision"] = "approve",
 	workspaceIdentity = `sha256:${"b".repeat(64)}`,
 ): DurePluginPermissionSnapshot {
-	const approved = decision === "approve";
-	return {
-		plan: {
-			schema_version: 2,
-			identity: {
-				plugin_id: input.pluginId,
-				publisher: "dure",
-				version: "0.2.0",
-			},
-			authority: {
-				authority: "dure.release",
-				catalog_snapshot_sha256: `sha256:${"a".repeat(64)}`,
-			},
-			workspace_identity: workspaceIdentity,
-			catalog_selection: {
-				source_id: "dure.bundled",
-				candidate_id: "dure.beads.bundled",
-			},
-			applied_policy_digest: `sha256:${"c".repeat(64)}`,
-			negotiated_host_api_version: 2,
-			activation: [],
-			contributions: [],
-			ignored_optional_contributions: [],
-			agent_integrations: [],
-			ignored_optional_agent_integrations: [],
-			permissions: [],
-			digest: `sha256:${"d".repeat(64)}`,
-		},
-		review: pluginPermissionReviewFixture(
-			`sha256:${"d".repeat(64)}`,
-			`sha256:${"d".repeat(64)}`,
-		),
-		record_revision: recordRevision,
-		decision_revision: approved ? "1" : "2",
-		enablement_epoch: recordRevision,
+	return pluginPermissionSnapshotFixture(
+		input.pluginId,
+		recordRevision,
 		decision,
-		reviewed_plan_digest: `sha256:${"d".repeat(64)}`,
-		plan_comparison: "matches_reviewed_plan",
-		enabled: approved,
-	};
+		workspaceIdentity,
+	);
 }
 
 beforeEach(() => {
@@ -91,31 +55,29 @@ afterEach(() => {
 	mocks.listeners.length = 0;
 });
 
-describe("usePluginPermissionWorkspace", () => {
-	it("updates contributed rail buttons from native permission events without a reload", async () => {
-		const initialFocus = useStore.getState().focusCtx;
-		useStore.setState({ focusCtx: { cwd: input.workspaceRoot, source: "local", label: "repo" } });
-		mocks.get.mockResolvedValue({ ...permission("1"), enabled: false });
-		const contribution = {
-			plugin: { manifest: { id: input.pluginId } },
-			contributionId: "dure.beads.views",
-			container: { id: "issues", title: { default: "Beads" }, icon: "list_todo" },
-		} as DurePluginViewContainer;
-		const view = render(<ActivityRail onOpenSettings={vi.fn()} pluginContainers={[contribution]} />);
-		try {
-			await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(1));
-			expect(screen.queryByRole("button", { name: "Beads" })).toBeNull();
-			act(() => mocks.listeners[0](permission("2")));
-			expect(await screen.findByRole("button", { name: "Beads" })).toBeTruthy();
-			act(() => mocks.listeners[0]({ ...permission("3"), enabled: false }));
-			expect(screen.queryByRole("button", { name: "Beads" })).toBeNull();
-			expect(mocks.get).toHaveBeenCalledTimes(1);
-		} finally {
-			view.unmount();
-			useStore.setState({ focusCtx: initialFocus });
-		}
+describe("usePluginsEnabled (#2847)", () => {
+	it("tells which of several plugins are on for one workspace, and none without one", async () => {
+		const off = { ...permission("1"), enabled: false };
+		const other = {
+			...off,
+			plan: { ...off.plan, identity: { ...off.plan.identity, plugin_id: "dure.other" } },
+		};
+		mocks.get.mockImplementation(async ({ plugin_id }: { plugin_id: string }) =>
+			plugin_id === "dure.other" ? other : permission("1"),
+		);
+		const { result, rerender } = renderHook(
+			({ root }: { root: string | null }) =>
+				usePluginsEnabled(["dure.other", input.pluginId], root),
+			{ initialProps: { root: input.workspaceRoot as string | null } },
+		);
+		await waitFor(() => expect([...result.current]).toEqual([input.pluginId]));
+		expect(mocks.get).toHaveBeenCalledTimes(2);
+		rerender({ root: null });
+		expect(result.current.size).toBe(0);
 	});
+});
 
+describe("usePluginPermissionWorkspace", () => {
 	it("keeps a newer native event above delayed get and mutation responses", async () => {
 		let resolveGet!: (snapshot: DurePluginPermissionSnapshot) => void;
 		mocks.get.mockReturnValue(
