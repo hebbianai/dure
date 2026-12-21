@@ -87,6 +87,7 @@ export const team: Record<string, string> = {
 	"team.decisions.empty": "Rien n’est encore décidé pour {project}. Sous une question à laquelle vous avez répondu, « Faire ainsi désormais » retient votre réponse.",
 	"team.decisions.asked": "{agent} · {day}",
 	"team.decisions.remove": "Retirer",
+	"team.decisions.removed": "Retiré",
 	"team.decisions.count": "Décidé : {n}",
 	"team.members.title": "Membres",
 	"team.members.show": "Membres : {count}",

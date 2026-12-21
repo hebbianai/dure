@@ -1,10 +1,11 @@
 // What the person decided for a project (#2846) in a Work conversation, over
 // the canned backend of `pnpm ui:capture`: the line under a question the
 // person answered on its card, and the list of what was decided, opened from
-// the project's name in the conversation's head. `?scene=` picks what shows:
-// `offer` (the default) is the line before a keep; `kept` is it after one;
-// `left` is a keep that let the oldest of a full list go; `empty`, `few` and
-// `many` are the list with none, three and twenty decisions.
+// how many stand, beside the project's name in the conversation's head.
+// `?scene=` picks what shows: `offer` (the default) is the line before a keep,
+// with nothing decided; `kept` is it after one; `left` is a keep that let the
+// oldest of a full list go; `few` and `many` are the list with three and
+// twenty decisions; `removed` is the list once one was taken away.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -98,13 +99,13 @@ function decided(count: number): TeamDecision[] {
 	}));
 }
 
-let list: TeamDecision[] = decided(scene === "few" ? 3 : scene === "many" || scene === "left" ? 20 : 0);
+let list: TeamDecision[] = decided(scene === "few" || scene === "removed" ? 3 : scene === "many" || scene === "left" ? 20 : 0);
 /** This computer's backend's decisions, as `team.personal_query` and
  * `team.personal_command` answer them. */
 const decisions = createProjectDecisions({
 	query: async () => ({ schemaVersion: 1, answer: { answer: "decisions", with: list } }),
 	command: async (change) => {
-		const asked = change as { do: string; number?: number; conversation?: string; seq?: number };
+		const asked = change as { do: string; number?: number };
 		if (asked.do === "remove_decision") {
 			list = list.filter((each) => each.number !== asked.number);
 			return { schemaVersion: 1, reply: { reply: "done" } };
@@ -224,19 +225,30 @@ await store.start();
 store.show(ORG, CONVERSATION);
 await new Promise((done) => setTimeout(done, 50));
 
-/** Clicks the first button whose words are `name` once it is there. */
-function useClicks(name: string | undefined) {
+/** Clicks each of `selectors` in turn, each once it is there. */
+function useClicks(selectors: readonly string[]) {
 	useEffect(() => {
-		if (!name) return;
+		let at = 0;
 		const timer = setInterval(() => {
-			const button = [...document.querySelectorAll("button")].find((each) => each.textContent?.startsWith(name));
+			const selector = selectors[at];
+			if (selector === undefined) return clearInterval(timer);
+			const button = document.querySelector<HTMLElement>(selector);
 			if (!button) return;
-			clearInterval(timer);
+			at += 1;
 			button.click();
-		}, 20);
+		}, 40);
 		return () => clearInterval(timer);
-	}, [name]);
+	}, [selectors]);
 }
+
+const CLICKS: Record<string, readonly string[]> = {
+	kept: ['[data-slot="team-keep-decided"] button'],
+	left: ['[data-slot="team-keep-decided"] button'],
+	few: ['[data-slot="team-decided-count"]'],
+	many: ['[data-slot="team-decided-count"]'],
+	removed: ['[data-slot="team-decided-count"]', '[data-slot="team-decided-row"]:nth-child(2) button'],
+};
+const clicks = CLICKS[scene] ?? [];
 
 function WorkDecisionsFixture() {
 	const state = useSyncExternalStore(
@@ -247,13 +259,7 @@ function WorkDecisionsFixture() {
 	const appAgents = useMemo(() => new Map([[agent.id, { provider: agent.provider, title: agent.name }]]), []);
 	const snapshot = useMemo(() => withAppAgents(channelsSnapshot(state, ORG, false), appAgents), [state, appAgents]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
-	useClicks(
-		scene === "kept" || scene === "left"
-			? "Do it this way from now on"
-			: scene === "empty" || scene === "few" || scene === "many"
-				? "dure"
-				: undefined,
-	);
+	useClicks(clicks);
 	return (
 		<TooltipProvider>
 			<div className="flex h-screen w-screen bg-background p-3">

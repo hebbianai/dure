@@ -66,17 +66,64 @@ describe("what the person decided for a project", () => {
 		expect(calls.query).toHaveBeenLastCalledWith({ read: "decisions", project: "/work/notes" });
 	});
 
-	it("is what the newest read says: an older one that ends after it says nothing", async () => {
+	it("is what the newest read says: an older one says nothing, and ends with the newest", async () => {
 		const ends: ((value: unknown) => void)[] = [];
 		const query = vi.fn(() => new Promise<unknown>((resolve) => ends.push(resolve)));
 		const decisions = createProjectDecisions({ query, command: vi.fn() });
 		const older = decisions.read(PROJECT);
 		const newer = decisions.read(PROJECT);
-		ends[1]?.(answered([decision(1), decision(2)]));
-		await newer;
+		let olderEnded = false;
+		void older.then(() => {
+			olderEnded = true;
+		});
 		ends[0]?.(answered([decision(1)]));
+		await new Promise((done) => setTimeout(done, 0));
+		expect(olderEnded).toBe(false);
+		expect(decisions.held(PROJECT)).toBeUndefined();
+		ends[1]?.(answered([decision(1), decision(2)]));
 		await older;
 		expect(decisions.held(PROJECT)?.decisions).toEqual([decision(1), decision(2)]);
+		await newer;
+		// One that ends after the newest says nothing either.
+		const late = decisions.read(PROJECT);
+		const last = decisions.read(PROJECT);
+		ends[3]?.(answered([decision(3)]));
+		await last;
+		ends[2]?.(answered([]));
+		await late;
+		expect(decisions.held(PROJECT)?.decisions).toEqual([decision(3)]);
+	});
+
+	it("says a keep was taken only once the list holds it, when two keep at once", async () => {
+		let list: TeamDecision[] = [];
+		const ends: (() => void)[] = [];
+		const query = vi.fn(() => {
+			const now = list;
+			return new Promise<unknown>((resolve) => ends.push(() => resolve(answered(now))));
+		});
+		const command = vi.fn(async (change: unknown) => {
+			const { seq } = change as { seq: number };
+			const number = list.length + 1;
+			list = [...list, decision(number, { seq })];
+			return { schemaVersion: 1, reply: { reply: "decided", number } };
+		});
+		const decisions = createProjectDecisions({ query, command });
+		const first = decisions.keep("dm-1", 4, PROJECT);
+		await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
+		const second = decisions.keep("dm-1", 6, PROJECT);
+		await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2));
+		// The first read, from before the second keep, ends first.
+		ends[0]?.();
+		let firstEnded = false;
+		void first.then(() => {
+			firstEnded = true;
+		});
+		await new Promise((done) => setTimeout(done, 0));
+		expect(firstEnded).toBe(false);
+		ends[1]?.();
+		await first;
+		expect(decisions.held(PROJECT)?.decisions?.map((each) => each.seq)).toEqual([4, 6]);
+		await second;
 	});
 
 	it("keeps the list it had when a read fails, and says why", async () => {

@@ -30,7 +30,7 @@ import {
 import { TeamAgentNow } from "@/components/team/TeamAgentNow";
 import { TeamAttachmentPreviewProvider } from "@/components/team/TeamAttachments";
 import { TeamComposer } from "@/components/team/TeamComposer";
-import { TeamDecidedHead, TeamDecisionsProvider, useDecisionsOffered } from "@/components/team/TeamDecisions";
+import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamDecisions";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
@@ -237,8 +237,8 @@ function WorkConversationHead({
 }: {
 	row: WorkRow;
 	name: string;
-	/** The project its newest question was asked for: what was decided for
-	 * it opens from the project's name. */
+	/** The project its newest question was asked for: how many decisions
+	 * stand for it follows the project's name, and opens them. */
 	decided?: string;
 	headRef: RefObject<HTMLElement | null>;
 	onOpenAbout?: () => void;
@@ -249,18 +249,14 @@ function WorkConversationHead({
 	const project = useAgentProjectName(agent);
 	const close = useWorkColumnClose();
 	const working = useAgentManagedSummary(agent?.id ?? "")?.working ?? 0;
-	const offersDecisions = useDecisionsOffered();
 	return (
 		<header
 			ref={headRef}
 			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline px-2"
 		>
 			<WorkConversationTitle row={row} name={name} onOpenAbout={onOpenAbout} />
-			{decided && offersDecisions ? (
-				<TeamDecidedHead project={decided} label={project} />
-			) : (
-				project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>
-			)}
+			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
+			{decided && <TeamDecidedCount project={decided} />}
 			{(working > 0 || agent || onShowWork) && (
 				<div className="ml-auto flex shrink-0 items-center gap-2">
 					{working > 0 && onOpenTeam && (

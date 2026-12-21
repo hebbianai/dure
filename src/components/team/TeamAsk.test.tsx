@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TeamAsk } from "@/components/team/TeamAsk";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
-import { TeamDecisionsProvider } from "@/components/team/TeamDecisions";
+import { TeamDecidedCount, TeamDecisionsProvider } from "@/components/team/TeamDecisions";
 import { t } from "@/lib/i18n";
 import { createProjectDecisions, type ProjectDecisions, type TeamDecision } from "@/lib/team/projectDecisions";
 import { type TeamAsk as Ask, type TeamChannelsActions, type TeamMessage, conversationKey } from "@/lib/team/teamModel";
@@ -197,14 +197,14 @@ const decided = (number: number, extra: Partial<TeamDecision> = {}): TeamDecisio
 });
 
 /** A backend whose list for the project starts as `list`: a keep adds the
- * question at seq 3 under the next number, and lets `left` go. */
+ * question it names under the next number, and lets `left` go. */
 function backend(list: TeamDecision[], left?: TeamDecision) {
 	const query = vi.fn(async () => ({ schemaVersion: 1, answer: { answer: "decisions", with: list } }));
 	const command = vi.fn(async (change: unknown) => {
-		const asked = change as { do: string; number?: number };
+		const asked = change as { do: string; number?: number; seq?: number };
 		if (asked.do === "keep_decision") {
 			const number = Math.max(0, ...list.map((each) => each.number)) + 1;
-			list = [...list.filter((each) => each !== left), decided(number)];
+			list = [...list.filter((each) => each !== left), decided(number, { seq: asked.seq })];
 			return { schemaVersion: 1, reply: { reply: "decided", number, ...(left ? { left } : {}) } };
 		}
 		list = list.filter((each) => each.number !== asked.number);
@@ -236,12 +236,59 @@ describe("keeping an answer for the project (#2846)", () => {
 		expect(screen.queryByRole("button", { name: t("team.decisions.undo") })).toBeNull();
 	});
 
-	it("names the oldest decision a full list let go", async () => {
+	it("names the oldest decision a full list let go, and still does after Undo: it stays gone", async () => {
 		const oldest = decided(1, { question: "Store notes: English only?", seq: 9 });
 		const { decisions } = backend([oldest], oldest);
 		shows(answeredYes(), [yes], { taken: true }, decisions);
 		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.keep") }));
-		await screen.findByText(t("team.decisions.left", { question: "Store notes: English only?" }));
+		const left = t("team.decisions.left", { question: "Store notes: English only?" });
+		await screen.findByText(left);
+		fireEvent.click(button(t("team.decisions.undo")));
+		await screen.findByRole("button", { name: t("team.decisions.keep") });
+		expect(screen.getByText(left)).toBeDefined();
+	});
+
+	it("offers nothing until the project's list was read: a kept answer never offers itself first", async () => {
+		const query = vi.fn(() => new Promise<unknown>(() => {}));
+		shows(answeredYes(), [yes], { taken: true }, createProjectDecisions({ query, command: vi.fn() }));
+		await waitFor(() => expect(query).toHaveBeenCalled());
+		expect(screen.queryByRole("button", { name: t("team.decisions.keep") })).toBeNull();
+	});
+
+	it("keeps the list open when its own decision is taken away there, and offers it again once closed", async () => {
+		const { decisions } = backend([]);
+		const onContextMenu = vi.fn();
+		const source = {
+			snapshot: {
+				viewer,
+				organizations: [{ id: "o", name: "Me", personal: true, granted: [] }],
+				conversations: new Map(),
+				directory: new Map(),
+				messages: new Map([[key, [answeredYes(), yes]]]),
+			},
+			actions: { answer: vi.fn() },
+		} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
+		render(
+			// The message the card is on, with its own menu.
+			<div onContextMenu={onContextMenu}>
+				<TeamChannelsProvider source={source}>
+					<TeamDecisionsProvider decisions={decisions}>
+						<TeamAsk conversation={key} message={answeredYes()} />
+					</TeamDecisionsProvider>
+				</TeamChannelsProvider>
+			</div>,
+		);
+		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.keep") }));
+		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.kept", { project: "dure" }) }));
+		const list = await screen.findByRole("dialog", { name: t("team.decisions.title", { project: "dure" }) });
+		// A right click in the list is not one on the message.
+		fireEvent.contextMenu(list);
+		expect(onContextMenu).not.toHaveBeenCalled();
+		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.remove") }));
+		await screen.findByText(t("team.decisions.removed"));
+		expect(list.isConnected).toBe(true);
+		fireEvent.keyDown(list, { key: "Escape" });
+		await screen.findByRole("button", { name: t("team.decisions.keep") });
 	});
 
 	it("lists what was decided from the line, and takes one away there", async () => {
@@ -261,8 +308,45 @@ describe("keeping an answer for the project (#2846)", () => {
 		expect(rows[1]?.textContent).toContain("Start fresh");
 		const removes = screen.getAllByRole("button", { name: t("team.decisions.remove") });
 		fireEvent.click(removes[1] as HTMLElement);
-		await waitFor(() => expect(list.querySelectorAll('[data-slot="team-decided-row"]')).toHaveLength(1));
+		// Taken away, it says so in its place, with the way to keep it again.
+		const removed = await waitFor(() => {
+			const found = list.querySelector('[data-slot="team-decided-removed"]');
+			expect(found?.textContent).toContain(t("team.decisions.removed"));
+			return found as HTMLElement;
+		});
+		expect(list.querySelectorAll('[data-slot="team-decided-row"]')).toHaveLength(1);
 		expect(calls.command).toHaveBeenLastCalledWith({ do: "remove_decision", number: 1 });
+		fireEvent.click(removed.querySelector("button") as HTMLElement);
+		await waitFor(() => expect(list.querySelectorAll('[data-slot="team-decided-row"]')).toHaveLength(2));
+		expect(calls.command).toHaveBeenLastCalledWith({ do: "keep_decision", conversation: "dm-1", seq: 9 });
+		expect(list.querySelector('[data-slot="team-decided-removed"]')).toBeNull();
+	});
+
+	it("counts what stands in the head, only while one does, and keeps the list open past its last ×", async () => {
+		const empty = backend([]);
+		const { container } = render(
+			<TeamDecisionsProvider decisions={empty.decisions}>
+				<TeamDecidedCount project={PROJECT} />
+			</TeamDecisionsProvider>,
+		);
+		await waitFor(() => expect(empty.calls.query).toHaveBeenCalled());
+		expect(container.textContent).toBe("");
+		cleanup();
+		const { calls, decisions } = backend([decided(4)]);
+		render(
+			<TeamDecisionsProvider decisions={decisions}>
+				<TeamDecidedCount project={PROJECT} />
+			</TeamDecisionsProvider>,
+		);
+		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.count", { n: 1 }) }));
+		const list = await screen.findByRole("dialog", { name: t("team.decisions.title", { project: "dure" }) });
+		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.remove") }));
+		await waitFor(() => expect(calls.command).toHaveBeenLastCalledWith({ do: "remove_decision", number: 4 }));
+		await screen.findByText(t("team.decisions.removed"));
+		expect(list.isConnected).toBe(true);
+		// Closed, nothing stands, and nothing is shown.
+		fireEvent.keyDown(list, { key: "Escape" });
+		await waitFor(() => expect(screen.queryByRole("button", { name: t("team.decisions.count", { n: 0 }) })).toBeNull());
 	});
 
 	it("offers nothing for leave, for an answer in words, for the person's own question, or where nothing is kept", async () => {

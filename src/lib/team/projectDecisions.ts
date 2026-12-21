@@ -47,7 +47,8 @@ export interface ProjectDecisions {
 	held(project: string): HeldDecisions | undefined;
 	/** Reads the project's list once, for a view that shows it. */
 	ensure(project: string): void;
-	/** Reads the project's list again: what the newest read says stands. */
+	/** Reads the project's list again: what the newest read says stands,
+	 * and a read another one started after ends with that one. */
 	read(project: string): Promise<void>;
 	/** Keeps what the person answered on the card of the question at `seq`
 	 * for its project, and reads the list again before it says so. Kept
@@ -85,26 +86,32 @@ function readDone(value: unknown): object | TeamRefused {
 
 export function createProjectDecisions(calls: Pick<PersonalCalls, "query" | "command">): ProjectDecisions {
 	const held = new Map<string, HeldDecisions>();
-	/** The newest read of each project: an older one that ends after it
-	 * says nothing. */
-	const reads = new Map<string, number>();
+	/** The newest read of each project: an older one says nothing, and
+	 * ends when the newest does, so whoever waits on it sees what stands. */
+	const reads = new Map<string, { ticket: number; run: Promise<void> }>();
 	const listeners = new Set<() => void>();
 	const tell = () => {
 		for (const listener of listeners) listener();
 	};
-	const read = async (project: string) => {
-		const ticket = (reads.get(project) ?? 0) + 1;
-		reads.set(project, ticket);
-		const answer = await reached(
-			() => calls.query({ read: "decisions", project }),
-			(doc) => readDecisions(doc.answer),
-		);
-		if (reads.get(project) !== ticket) return;
-		held.set(
-			project,
-			"refused" in answer ? { decisions: held.get(project)?.decisions, notice: answer.refused } : { decisions: answer },
-		);
-		tell();
+	const read = (project: string): Promise<void> => {
+		const ticket = (reads.get(project)?.ticket ?? 0) + 1;
+		const run = (async () => {
+			const answer = await reached(
+				() => calls.query({ read: "decisions", project }),
+				(doc) => readDecisions(doc.answer),
+			);
+			const newest = reads.get(project);
+			if (newest && newest.ticket !== ticket) return newest.run;
+			held.set(
+				project,
+				"refused" in answer
+					? { decisions: held.get(project)?.decisions, notice: answer.refused }
+					: { decisions: answer },
+			);
+			tell();
+		})();
+		reads.set(project, { ticket, run });
+		return run;
 	};
 	return {
 		subscribe(listener) {

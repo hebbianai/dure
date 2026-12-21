@@ -105,8 +105,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-decisions": {
     page: "scripts/qa/work-decisions.fixture.html",
     viewport: { width: 900, height: 640 },
-    scenes: ["offer", "kept", "left", "empty", "few", "many"],
-    about: "What the person decided for a project: the line under an answered question, and the list from the conversation's head",
+    scenes: ["offer", "kept", "left", "few", "many", "removed"],
+    about: "What the person decided for a project: the line under an answered question, and the list from the count in the conversation's head",
   },
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",

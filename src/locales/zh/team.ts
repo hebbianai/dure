@@ -87,6 +87,7 @@ export const team: Record<string, string> = {
 	"team.decisions.empty": "{project} 还没有已决定的事项。在你回答过的问题下，点“以后都这样做”即可记下你的回答。",
 	"team.decisions.asked": "{agent} · {day}",
 	"team.decisions.remove": "移除",
+	"team.decisions.removed": "已移除",
 	"team.decisions.count": "已决定 {n} 项",
 	"team.members.title": "成员",
 	"team.members.show": "成员: {count}",

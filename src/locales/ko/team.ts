@@ -87,6 +87,7 @@ export const team: Record<string, string> = {
 	"team.decisions.empty": "{project}에서 정한 것이 아직 없습니다. 답한 질문 아래의 “앞으로도 이렇게 하기”로 답을 남길 수 있습니다.",
 	"team.decisions.asked": "{agent} · {day}",
 	"team.decisions.remove": "삭제",
+	"team.decisions.removed": "삭제함",
 	"team.decisions.count": "정한 것 {n}개",
 	"team.members.title": "멤버",
 	"team.members.show": "멤버: {count}",

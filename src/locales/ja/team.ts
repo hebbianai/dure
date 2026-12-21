@@ -87,6 +87,7 @@ export const team: Record<string, string> = {
 	"team.decisions.empty": "{project} で決めたことはまだありません。回答した質問の下の「今後もこの方法で」で回答を残せます。",
 	"team.decisions.asked": "{agent} · {day}",
 	"team.decisions.remove": "削除",
+	"team.decisions.removed": "削除しました",
 	"team.decisions.count": "決定 {n} 件",
 	"team.members.title": "メンバー",
 	"team.members.show": "メンバー: {count}",
