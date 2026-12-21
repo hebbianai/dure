@@ -42,6 +42,7 @@ export const work: Record<string, string> = {
 	"work.preview.off": "新しい作業画面をオフにしました。",
 	"work.conversations.search": "エージェントを検索",
 	"work.conversations.noMatches": "一致するエージェントがありません",
+	"work.conversations.openBeside": "横に並べて開く",
 	"work.conversations.showAll": "すべて表示 · {count}",
 	"work.conversations.yours": "あなた: {text}",
 	"work.conversations.files": "ファイルあり",

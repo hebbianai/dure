@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { WorkConversationSource, WorkDirectConversation } from "@/components/work/WorkDirectConversation";
+import { useOpenBesideDrop } from "@/components/work/useOpenBesideDrop";
 import { useSelectedColumnInView } from "@/components/work/useSelectedColumnInView";
 import { useWorkConversations, type WorkRow } from "@/components/work/useWorkConversations";
 import { WorkColumnClose } from "@/components/work/workColumnClose";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { withShown } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -13,7 +15,9 @@ const profileOf = (row: WorkRow) => row.direct?.source.profile;
 /** The new Work screen's conversations (#2651): the one the list shows, and
  * those opened beside it, each with its own head and its own box. They keep
  * the person's order, share the width and scroll sideways where they don't
- * fit. A click or a key in one makes it the one a row of the list replaces. */
+ * fit. A click or a key in one makes it the one a row of the list replaces.
+ * A row of the list dragged here opens where it is dropped: at the right
+ * end or between two, in the place marked while it hovers. */
 export function WorkConversationColumns() {
 	const { selected, every } = useWorkConversations();
 	const chosen = useWorkConversationStore((state) => state.selected);
@@ -25,14 +29,16 @@ export function WorkConversationColumns() {
 	useEffect(() => {
 		if (selected && (selected.key !== chosen || !open.includes(selected.key))) select(selected.key);
 	}, [selected, chosen, open, select]);
+	const rows = useMemo(() => new Map(every.map((row) => [row.key, row])), [every]);
 	const columns = useMemo(() => {
 		if (!selected) return [];
 		// As the store holds them once the row that shows is the chosen one.
 		const keys = withShown({ open, selected: chosen }, selected.key).open;
-		const rows = new Map(every.map((row) => [row.key, row]));
 		return keys.flatMap((key) => rows.get(key) ?? []);
-	}, [every, open, chosen, selected]);
+	}, [rows, open, chosen, selected]);
 	const scroller = useRef<HTMLDivElement>(null);
+	const shown = useMemo(() => columns.map((row) => row.key), [columns]);
+	const drop = useOpenBesideDrop(scroller, shown, (key) => rows.has(key));
 	useSelectedColumnInView(scroller, selected?.key ?? null, columns);
 	// Focus doesn't drop out of the window with a closed one's button: the
 	// one selected in its place takes it.
@@ -48,10 +54,19 @@ export function WorkConversationColumns() {
 	});
 	if (columns.length === 0) return <WorkDirectConversation row={undefined} />;
 	const alone = columns.length === 1;
+	// The place marked takes a conversation's room, as the dropped row will.
+	const wide = alone && drop.place === null;
 	// One source for each backend, however many of its conversations show.
 	const profiles = [...new Set(columns.map(profileOf))];
 	return (
-		<div ref={scroller} data-slot="work-columns" className="flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden">
+		<div
+			ref={scroller}
+			data-slot="work-columns"
+			className="flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden"
+			onDragOver={drop.onDragOver}
+			onDragLeave={drop.onDragLeave}
+			onDrop={drop.onDrop}
+		>
 			{profiles.map((profile) => (
 				<WorkConversationSource key={profile ?? ""} profile={profile}>
 					{columns.map((row, place) =>
@@ -61,11 +76,12 @@ export function WorkConversationColumns() {
 								data-slot="work-column"
 								data-work-column={row.key}
 								tabIndex={-1}
-								// Its place among all of them, whichever source it stands in.
-								style={{ order: place }}
+								// Its place among all of them, whichever source it stands
+								// in; the odd places between are the mark's.
+								style={{ order: place * 2 }}
 								className={cn(
 									"flex min-h-0 flex-1 outline-none",
-									alone ? "min-w-0" : "min-w-[22rem]",
+									wide ? "min-w-0" : "min-w-[22rem]",
 									place > 0 && "border-l border-glass-hairline",
 								)}
 								onPointerDownCapture={alone ? undefined : () => select(row.key)}
@@ -88,6 +104,18 @@ export function WorkConversationColumns() {
 					)}
 				</WorkConversationSource>
 			))}
+			{drop.place !== null && (
+				// Under the drag, never in its way: what hovers stays over the area.
+				<div
+					data-slot="work-open-beside"
+					style={{ order: drop.place * 2 - 1 }}
+					className="pointer-events-none flex min-w-[22rem] flex-1 items-center justify-center bg-glass-tint-hover inset-ring-1 inset-ring-ring/30"
+				>
+					<span className="rounded-md bg-glass-pane px-2.5 py-1 text-xs font-medium text-foreground shadow-sm">
+						{t("work.conversations.openBeside")}
+					</span>
+				</div>
+			)}
 		</div>
 	);
 }

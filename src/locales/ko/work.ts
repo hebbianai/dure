@@ -42,6 +42,7 @@ export const work: Record<string, string> = {
 	"work.preview.off": "새 작업 화면을 껐습니다.",
 	"work.conversations.search": "에이전트 검색",
 	"work.conversations.noMatches": "일치하는 에이전트가 없습니다",
+	"work.conversations.openBeside": "옆에 열기",
 	"work.conversations.showAll": "모두 보기 · {count}",
 	"work.conversations.yours": "나: {text}",
 	"work.conversations.files": "파일 있음",

@@ -42,6 +42,7 @@ export const work: Record<string, string> = {
 	"work.preview.off": "Le nouvel écran Travail est désactivé.",
 	"work.conversations.search": "Rechercher des agents",
 	"work.conversations.noMatches": "Aucun agent correspondant",
+	"work.conversations.openBeside": "Ouvrir à côté",
 	"work.conversations.showAll": "Tout afficher · {count}",
 	"work.conversations.yours": "Vous : {text}",
 	"work.conversations.files": "Contient des fichiers",
