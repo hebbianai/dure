@@ -210,6 +210,8 @@ export async function readReleaseAssetRange({
  * Download one asset of release `v<version>` into `directory` and verify it.
  * Resolves `{ file, name, size, sha256 }` only for bytes that match the
  * release's recorded digest and carry Dure's updater signature for `name`.
+ * `onStart({ size })` hears the asset's recorded size once the release names
+ * it, before anything of it is downloaded.
  */
 export async function downloadVerifiedReleaseAsset({
   version,
@@ -218,8 +220,10 @@ export async function downloadVerifiedReleaseAsset({
   fetchImpl = fetch,
   publicKey = DURE_UPDATER_PUBLIC_KEY,
   repository = RELEASE_REPOSITORY,
+  onStart = () => {},
 }) {
   const asset = await publishedAsset(fetchImpl, repository, version, name);
+  onStart({ size: asset.size });
   const { digest } = asset;
   const signatureResponse = await request(
     fetchImpl,
