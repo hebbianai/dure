@@ -6,7 +6,7 @@ import iconScan from "./assets/icon-scan.svg";
 import iconServer from "./assets/icon-server.svg";
 import type { ServerReport } from "./census";
 import { element, glyph, sheetShell } from "./dom";
-import { hubListLabel, sortHubs } from "./hubs";
+import { HUB_SILENT, hubListLabel, sortHubs } from "./hubs";
 import { t } from "./i18n";
 import type { HubRow, ServerRow } from "./ipc";
 
@@ -16,12 +16,15 @@ export interface SheetComputer {
   readonly label: string;
   /** It answers now. */
   readonly connected: boolean;
+  /** Closed cleanly without answering this phone (`HubClientError::Silent`). */
+  readonly silent?: boolean;
 }
 
 /** What the sheet reads of the app's state. */
 export interface ComputersState {
   readonly hubs: readonly HubRow[];
   readonly hubSessions: Readonly<Record<string, { readonly reachable: boolean } | undefined>>;
+  readonly hubErrors?: Readonly<Record<string, string>>;
   readonly servers: readonly ServerRow[];
   readonly hostChecks: Readonly<Record<string, { readonly reachable: boolean } | undefined>>;
   readonly reports?: readonly ServerReport[];
@@ -30,7 +33,11 @@ export interface ComputersState {
 /** The paired computers and this phone's SSH hosts, and whether each answers now. */
 export function sheetComputers(state: ComputersState): SheetComputer[] {
   return [
-    ...sortHubs(state.hubs).map((hub) => ({ id: hub.id, label: hubListLabel(hub), connected: !!state.hubSessions[hub.id]?.reachable })),
+    ...sortHubs(state.hubs).map((hub) => {
+      const connected = !!state.hubSessions[hub.id]?.reachable;
+      const silent = !connected && state.hubErrors?.[hub.id] === HUB_SILENT;
+      return { id: hub.id, label: hubListLabel(hub), connected, ...(silent ? { silent: true } : {}) };
+    }),
     ...state.servers.map((server) => ({ id: server.id, label: server.label, connected: !hostDown(state, server.id) })),
   ];
 }
@@ -64,7 +71,11 @@ export function renderComputersSheet(
       item.append(
         element("span", `computers-sheet__dot${computer.connected ? " computers-sheet__dot--on" : ""}`),
         element("span", "computers-sheet__label", computer.label),
-        element("span", "computers-sheet__state", t(computer.connected ? "연결됨" : "연결 안 됨")),
+        element(
+          "span",
+          "computers-sheet__state",
+          t(computer.connected ? "연결됨" : computer.silent ? "computers.state.notAnswering" : "연결 안 됨"),
+        ),
       );
       list.append(item);
     }

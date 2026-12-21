@@ -376,3 +376,53 @@ it("hands a box back when the computer answers but no longer lists sessions on i
   await settle();
   expect(native.takeSessionCensus).toHaveBeenCalledTimes(2);
 });
+
+it("keeps the pairing and retries on schedule on Silent and ConnectionLost, while Refused reconciles and drops it", async () => {
+  state = { ...state, hubs: [hubs[0]] };
+  await census.refresh();
+  expect(state.hubSessions.fast.reachable).toBe(true);
+  expect(state.hubErrors.fast).toBe("");
+
+  // Silent: keeps the hub, marks remembered sessions unreachable, records hub_silent,
+  // does not reconcile or show the removed banner, and retries after 2s.
+  native.hubOpen.mockRejectedValue({ code: "hub_silent" });
+  await census.hubs();
+  await settle();
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(state.hubs).toEqual([hubs[0]]);
+  expect(state.hubSessions.fast.reachable).toBe(false);
+  expect(state.hubErrors.fast).toBe("hub_silent");
+  expect(state.banner).toBeUndefined();
+
+  const callsAfterSilent = native.hubOpen.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(2_000);
+  await settle();
+  expect(native.hubOpen.mock.calls.length).toBeGreaterThan(callsAfterSilent);
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(state.hubs).toEqual([hubs[0]]);
+
+  // ConnectionLost / unreachable: keeps the hub, records error, does not reconcile,
+  // and retries on the usual 2s schedule.
+  for (const code of ["hub_unreachable", "hub_connection_lost"]) {
+    native.hubOpen.mockRejectedValue({ code });
+    await census.hubs();
+    await settle();
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(state.hubs).toEqual([hubs[0]]);
+    expect(state.hubSessions.fast.reachable).toBe(false);
+    expect(state.hubErrors.fast).toBe(code);
+    expect(state.banner).toBeUndefined();
+  }
+
+  // Explicit Refused: reconciles and clears the revoked pairing with the removed banner.
+  native.hubOpen.mockRejectedValueOnce({ code: "hub_refused" });
+  reconcile.mockImplementationOnce(async (accept) => {
+    accept({ hubs: [], hubLayouts: {} });
+  });
+  await census.hubs();
+  await settle();
+  expect(reconcile).toHaveBeenCalledTimes(1);
+  expect(state.hubs).toEqual([]);
+  expect(state.hubSessions).toEqual({});
+  expect(state.banner).toBeTruthy();
+});

@@ -1546,12 +1546,21 @@ pub(crate) mod tests {
     #[test]
     fn every_failure_before_the_last_picture_is_out_was_not_sent() {
         let half_ack = ack()[..3].to_vec();
-        // A clean close before the ack is how a computer says it removed
-        // this phone, as for every other question.
-        let cases: [(&str, Vec<u8>, End, &str); 4] = [
+        let refusal = dure_hub_protocol::frame::encode_bytes(
+            br#"{"frame":"refused","document":{"refused":"revoked"}}"#,
+            dure_hub_protocol::frame::MAX_HELLO_BYTES,
+        )
+        .unwrap();
+        let cases: [(&str, Vec<u8>, End, &str); 5] = [
             (
                 "closed before the ack",
                 Vec::new(),
+                End::Closed,
+                "hub_silent",
+            ),
+            (
+                "refused before the ack",
+                refusal,
                 End::Closed,
                 "hub_refused",
             ),

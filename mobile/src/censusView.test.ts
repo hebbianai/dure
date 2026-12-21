@@ -1232,3 +1232,66 @@ describe("phone update line", () => {
     expect(opened).toEqual(["https://apps.apple.com/app/id6813029287"]);
   });
 });
+
+describe("not-answering computer notice", () => {
+  it("says when one, two, or more paired computers closed without answering this phone", () => {
+    const noticeText = (silent: { hubId: string; hubLabel: string }[]) =>
+      renderHomeScreen(
+        model({ census: [], hubs: [], unread: { awaiting: [], outdated: [], silent } }),
+        noActions,
+      ).querySelector(".not-answering-computer")?.textContent;
+
+    expect(noticeText([])).toBeUndefined();
+    expect(noticeText([{ hubId: "h1", hubLabel: "Studio" }])).toBe(
+      t("home.notAnswering.one", { computer: "Studio" }),
+    );
+    expect(
+      noticeText([
+        { hubId: "h1", hubLabel: "Studio" },
+        { hubId: "h2", hubLabel: "Laptop" },
+      ]),
+    ).toBe(t("home.notAnswering.two", { first: "Studio", second: "Laptop" }));
+    expect(
+      noticeText([
+        { hubId: "h1", hubLabel: "Studio" },
+        { hubId: "h2", hubLabel: "Laptop" },
+        { hubId: "h3", hubLabel: "Mini" },
+      ]),
+    ).toBe(t("home.notAnswering.many", { computer: "Studio", others: 2 }));
+  });
+
+  it("does not claim there are no sessions running while the only paired computer is silent", () => {
+    const screen = renderHomeScreen(
+      model({
+        census: [],
+        hubs: [],
+        unread: { awaiting: [], outdated: [], silent: [{ hubId: "h1", hubLabel: "Studio" }] },
+      }),
+      noActions,
+    );
+
+    expect(screen.querySelector(".not-answering-computer")?.textContent).toBe(
+      t("home.notAnswering.one", { computer: "Studio" }),
+    );
+    expect(screen.querySelector(".home__empty-title")?.textContent).toBe(t("표시할 세션 없음"));
+    expect(screen.querySelector(".home__empty-body")?.textContent).toBe(t("home.awaiting.body"));
+    expect(screen.querySelector(".home__empty")?.textContent).not.toContain(
+      t("+를 눌러 에이전트를 시작하세요."),
+    );
+  });
+
+  it("keeps the notice visible above remembered sessions from a silent computer", () => {
+    const screen = renderHomeScreen(
+      model({
+        hubs: [{ hubId: "h1", hubLabel: "Studio", reachable: false, sessions: [hubSession("s-1")] }],
+        unread: { awaiting: [], outdated: [], silent: [{ hubId: "h1", hubLabel: "Studio" }] },
+      }),
+      noActions,
+    );
+
+    expect(screen.querySelector(".not-answering-computer")?.textContent).toBe(
+      t("home.notAnswering.one", { computer: "Studio" }),
+    );
+    expect(screen.querySelectorAll(".work-row")).toHaveLength(1);
+  });
+});

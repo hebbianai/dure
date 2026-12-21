@@ -22,6 +22,16 @@ pub(crate) struct PairingStores {
     pub push: PathBuf,
 }
 
+/// Whether a hub open failure code is an explicit refusal from the hub that
+/// authorizes dropping what that computer granted (#3343).
+///
+/// `hub_silent` (a clean TLS close before any frame) and connection-lost /
+/// unreachable failures never drop stored grants: a reset or rolled-back hub
+/// closes silently without having revoked this phone.
+pub(crate) fn is_explicit_refusal(code: &str) -> bool {
+    code == crate::hub_client::HubClientError::Refused.code()
+}
+
 /// Drops what computer `hub_id` gave this phone, because that computer removed
 /// the phone: it refused `refused_token`. Called under the device reset guard.
 ///
@@ -362,5 +372,41 @@ mod tests {
         take_back_grant(&stores, LAPTOP, TOKEN).unwrap();
         assert!(servers_left(&stores, &servers).is_empty());
         assert!(hubs_left(&stores).is_empty());
+    }
+
+    /// #3343: a silent close (`hub_silent`) or a dropped connection
+    /// (`hub_unreachable`) never drops the stored grant; only an explicit
+    /// refusal (`hub_refused`) does.
+    #[test]
+    fn only_an_explicit_refusal_takes_back_a_computers_grant() {
+        use crate::hub_client::HubClientError;
+
+        let root = tempfile::tempdir().unwrap();
+        let servers: [Server; 2] = [("laptop-box", true, &[LAPTOP]), ("typed", false, &[])];
+        let stores = phone(root.path(), &[LAPTOP], &servers);
+
+        for non_refusal in [
+            HubClientError::Silent,
+            HubClientError::Unreachable("connection reset".into()),
+            HubClientError::ComputerOffline,
+        ] {
+            assert!(
+                !is_explicit_refusal(non_refusal.code()),
+                "{}",
+                non_refusal.code()
+            );
+            if is_explicit_refusal(non_refusal.code()) {
+                take_back_grant(&stores, LAPTOP, TOKEN).unwrap();
+            }
+            assert_eq!(servers_left(&stores, &servers), ["laptop-box", "typed"]);
+            assert_eq!(hubs_left(&stores), [LAPTOP]);
+            assert!(keeps_pairing_key(&stores));
+        }
+
+        assert!(is_explicit_refusal(HubClientError::Refused.code()));
+        take_back_grant(&stores, LAPTOP, TOKEN).unwrap();
+        assert_eq!(servers_left(&stores, &servers), ["typed"]);
+        assert!(hubs_left(&stores).is_empty());
+        assert!(!keeps_pairing_key(&stores));
     }
 }

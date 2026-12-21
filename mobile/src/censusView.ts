@@ -15,7 +15,7 @@ import iconDureMark from "./assets/icon-dure-mark.svg";
 import { element, fadeWhileScrollable, glyph, loader } from "./dom";
 import { t } from "./i18n";
 import { silentComputers } from "./homeProjection";
-import { renderSilentComputerNotice } from "./homeSessionRow";
+import { renderNotAnsweringNotice, renderSilentComputerNotice } from "./homeSessionRow";
 import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
 import type { KeyAskCard } from "./homeKeyAsk";
 import type { HomeKeyAskAnswers } from "./homeKeyAskAnswer";
@@ -69,7 +69,7 @@ export interface CensusModel {
    */
   readonly emptyMessage: string;
   /** The paired computers whose sessions are not listed (`unreadHubs`). */
-  readonly unread?: Pick<UnreadHubs, "awaiting" | "outdated">;
+  readonly unread?: Pick<UnreadHubs, "awaiting" | "outdated"> & Partial<Pick<UnreadHubs, "silent">>;
   /** This phone's answers to the rows' approvals, by `needsYouKey`. */
   readonly approvalAnswers?: Readonly<Record<string, ApprovalAnswer>>;
   /** Home's answers to server keys, each under its card (`keyAskKey`). */
@@ -205,6 +205,10 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   // A computer that sends no agent's state is said once, above the rows,
   // and its rows keep their mark.
   for (const computer of silentComputers(projected.rows)) body.append(renderSilentComputerNotice(computer));
+  // Paired computers that closed cleanly without answering this phone (#3343):
+  // their pairing stays and Home keeps retrying.
+  const notAnsweringNotice = renderNotAnsweringNotice(model.unread?.silent ?? []);
+  if (notAnsweringNotice) body.append(notAnsweringNotice);
   // Then the paired computers that have features this version can't show:
   // it is about this phone, not about these rows.
   const update = renderPhoneUpdateLine(model.hubs, model.unread?.outdated ?? [], actions);
@@ -228,15 +232,25 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   const listed = workItems(list).length;
   if (!search && listed === 0) {
     const unread = !model.census.length && model.hubs.every((hub) => hub.sessions.length === 0);
-    // Sessions on a computer this version can't read may be running. With no
-    // other computer, an agent started there wouldn't show either.
+    // Sessions on a computer this version can't read or one that isn't
+    // answering this phone may be running. With no other computer, an agent
+    // started there wouldn't show either.
     const outdated = new Set(model.unread?.outdated.map((hub) => hub.hubId));
+    const silent = new Set(model.unread?.silent?.map((hub) => hub.hubId));
     const unreadable = unread && outdated.size > 0;
-    const startable = !unreadable || model.hubs.some((hub) => !outdated.has(hub.hubId));
+    const notAnswering = unread && silent.size > 0;
+    const startable =
+      (!unreadable && !notAnswering) ||
+      model.hubs.some((hub) => !outdated.has(hub.hubId) && !silent.has(hub.hubId));
+    const note = unreadable
+      ? t("home.phoneUpdate.empty")
+      : notAnswering
+        ? t("home.awaiting.body")
+        : undefined;
     body.append(
       unread && model.unread?.awaiting.length
         ? awaitingBody(model, model.unread.awaiting)
-        : emptyBody(model, unreadable ? t("home.phoneUpdate.empty") : undefined, startable),
+        : emptyBody(model, note, startable),
     );
   }
   screen.append(body);

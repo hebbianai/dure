@@ -1238,12 +1238,11 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
         })? {
         Ok(probe) => probe,
         Err(refusal) => {
-            // 컴퓨터가 이 기기를 취소했다. 이것만은 네트워크 실패가 아니라
-            // 답이다 — 저쪽은 이 기기를 모른다고 말했고, 그 말이 사실이면 그
-            // 컴퓨터가 준 것들은 전부 죽은 자물쇠다. 지우지 않으면 폰은 열리지
-            // 않는 서버 목록을 계속 들고 있고, 사용자가 보는 것은 "지웠는데도
-            // 남아 있는 화면" 이다.
-            if refusal.code == hub_client::HubClientError::Refused.code() {
+            // Only an explicit refusal frame from the pinned hub removes what
+            // that computer granted (#3343). A silent close (`hub_silent`, e.g.
+            // a reset or rolled-back hub) and a dropped connection keep the
+            // stored grant intact.
+            if unpair::is_explicit_refusal(&refusal.code) {
                 let _guard = device_reset::mutation_guard(generation)?;
                 unpair::take_back_grant(&pairing_stores(&app)?, &id, &asked_with)?;
             }

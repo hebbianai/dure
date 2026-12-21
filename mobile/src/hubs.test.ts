@@ -69,8 +69,13 @@ describe("unreadHubs", () => {
   const answered = { "SHA256:a": { sessions: [] } };
 
   it("names the paired computers that have not listed their sessions yet", () => {
-    expect(unreadHubs(hubs, answered, {})).toEqual({ awaiting: ["lab", "studio"], lost: false, outdated: [] });
-    expect(unreadHubs([], {}, {})).toEqual({ awaiting: [], lost: false, outdated: [] });
+    expect(unreadHubs(hubs, answered, {})).toEqual({
+      awaiting: ["lab", "studio"],
+      lost: false,
+      outdated: [],
+      silent: [],
+    });
+    expect(unreadHubs([], {}, {})).toEqual({ awaiting: [], lost: false, outdated: [], silent: [] });
   });
 
   /** Waiting for one of these would promise an answer that never comes. */
@@ -80,6 +85,7 @@ describe("unreadHubs", () => {
         awaiting: ["studio"],
         lost: true,
         outdated: [],
+        silent: [],
       });
     }
     expect(unreadHubs(hubs, answered, { "SHA256:b": "hub_computer_offline" }).lost).toBe(false);
@@ -102,6 +108,32 @@ describe("unreadHubs", () => {
         { hubId: "SHA256:a", hubLabel: "answered" },
         { hubId: "SHA256:b", hubLabel: "lab" },
       ],
+      silent: [],
+    });
+  });
+
+  /**
+   * #3343: a clean close without an answer (`hub_silent`) is neither a refusal
+   * nor a generic unreachable wait — Home names it as not answering this phone
+   * whether or not it listed before, while keeping the pairing.
+   */
+  it("names a computer that closed silently as not answering this phone", () => {
+    const silent = { "SHA256:b": "hub_silent", "SHA256:a": "hub_silent" };
+
+    expect(unreadHubs(hubs, answered, silent)).toEqual({
+      awaiting: ["studio"],
+      lost: false,
+      outdated: [],
+      silent: [
+        { hubId: "SHA256:a", hubLabel: "answered" },
+        { hubId: "SHA256:b", hubLabel: "lab" },
+      ],
+    });
+    expect(unreadHubs(hubs, answered, { "SHA256:b": "hub_connection_lost" })).toEqual({
+      awaiting: ["lab", "studio"],
+      lost: false,
+      outdated: [],
+      silent: [],
     });
   });
 });
@@ -109,12 +141,13 @@ describe("unreadHubs", () => {
 describe("lastHubFailure", () => {
   /** A read that never reached the computer says nothing new about its list. */
   it("keeps a list this version can't read until the computer lists or answers otherwise", () => {
-    for (const unreached of ["hub_unreachable", "hub_computer_offline"]) {
+    for (const unreached of ["hub_unreachable", "hub_computer_offline", "hub_connection_lost"]) {
       expect(lastHubFailure("hub_phone_outdated", unreached)).toBe("hub_phone_outdated");
       expect(lastHubFailure(undefined, unreached)).toBe(unreached);
     }
     expect(lastHubFailure("hub_phone_outdated", "")).toBe("");
     expect(lastHubFailure("hub_phone_outdated", "hub_not_this_machine")).toBe("hub_not_this_machine");
+    expect(lastHubFailure("hub_phone_outdated", "hub_silent")).toBe("hub_silent");
     expect(lastHubFailure("hub_unreachable", "hub_phone_outdated")).toBe("hub_phone_outdated");
   });
 });

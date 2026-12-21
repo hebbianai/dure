@@ -68,7 +68,14 @@ pub enum HubClientError {
     NotThisMachine(String),
     /// 붙긴 했는데 상대가 이 판을 말하지 않거나 프레임이 깨졌다.
     Protocol(String),
-    /// 허브가 이 기기를 받아들이지 않고 끊었다.
+    /// The pinned hub closed the session cleanly before writing any frame.
+    ///
+    /// This is not a refusal: a hub that was reset or rolled back to an older
+    /// copy closes the same way, so nothing may be deleted because of it.
+    Silent,
+    /// The pinned hub answered with an explicit refusal frame inside the
+    /// session (e.g. a revoked device). The only answer that authorizes
+    /// dropping what that computer granted this phone.
     Refused,
     /// The computer did not take a one-time pairing code. It does not say why
     /// (`dure_hub_protocol::redemption`), and for the person every reason has
@@ -104,6 +111,7 @@ impl std::fmt::Display for HubClientError {
                 "페어링한 그 컴퓨터가 아닙니다. 연결을 끊었습니다: {detail}"
             ),
             Self::Protocol(detail) => write!(formatter, "{detail}"),
+            Self::Silent => formatter.write_str("This computer is not answering this phone"),
             Self::Refused => write!(
                 formatter,
                 "이 기기가 컴퓨터에서 취소되었거나 등록되어 있지 않습니다. 다시 \
@@ -140,6 +148,7 @@ impl HubClientError {
             Self::Unreachable(_) => "hub_unreachable",
             Self::NotThisMachine(_) => "hub_not_this_machine",
             Self::Protocol(_) => "hub_protocol",
+            Self::Silent => "hub_silent",
             Self::Refused => "hub_refused",
             Self::OfferSpent => "hub_offer_spent",
             Self::ComputerOffline => "hub_computer_offline",
@@ -152,14 +161,13 @@ impl HubClientError {
 impl From<HelloError> for HubClientError {
     fn from(error: HelloError) -> Self {
         match error {
-            // A clean close before any answer is the hub's TLS `close_notify`
-            // (`end_unaccepted` in its listener), sent with no reason. For a
-            // device token it comes only for a token the hub removed, and only
-            // because this phone's greeting asks (`removal_notice`). For a
-            // one-time code it means the code is spent (`redeem_offer`). Every
-            // other refusal ends the connection without it, which reads as
-            // `Truncated` below.
-            HelloError::Frame(FrameError::Closed) => Self::Refused,
+            // A clean close before any answer (`close_notify`) is not a
+            // refusal: a hub that was reset or rolled back closes the same
+            // way, so nothing may be deleted because of it (#3343). Only an
+            // explicit refusal frame from the pinned hub reads as `Refused`.
+            // For a one-time pairing code, `redeem_offer` maps `Silent` to
+            // `OfferSpent`.
+            HelloError::Frame(FrameError::Closed) => Self::Silent,
             // 시간 초과와 중간 끊김은 거절이 아니다. 여기를 `Refused` 로 뭉치면,
             // 핸드셰이크 직후 와이파이를 벗어난 사용자에게 "이 기기가
             // 취소되었습니다. 다시 페어링하세요" 라고 말하게 된다 — 재페어링은
@@ -436,7 +444,34 @@ pub fn handshake_for<S: Read + Write>(
         // 인사에서 끊긴다면 등록되지 않은 기기라는 뜻이 아니라 — 허브는 인사를
         // *읽고* 나서 끊는다 — 네트워크가 사라진 것이다.
         .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
-    Ok(hello::read_ack(stream)?)
+    read_ack_or_refusal(stream)
+}
+
+/// Read the hub's first frame after a greeting: an acknowledgement, an explicit
+/// refusal frame (`{"frame": "refused", ...}`), or a silent/lost close.
+pub(crate) fn read_ack_or_refusal<S: Read>(stream: &mut S) -> Result<HubHelloAck, HubClientError> {
+    let payload = frame::read_bytes(stream, frame::MAX_HELLO_BYTES).map_err(HelloError::from)?;
+    if is_refusal_frame(&payload) {
+        return Err(HubClientError::Refused);
+    }
+    let framed = frame::encode_bytes(&payload, frame::MAX_HELLO_BYTES)
+        .map_err(|error| HubClientError::Protocol(error.to_string()))?;
+    Ok(hello::read_ack(&mut framed.as_slice())?)
+}
+
+/// Whether a frame from the pinned hub is an explicit refusal frame
+/// (`{"frame": "refused", ...}`), matching `crates/dure-hub-client`.
+fn is_refusal_frame(payload: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        frame: String,
+    }
+    if payload.trim_ascii_start().first() != Some(&b'{') {
+        return false;
+    }
+    serde_json::from_slice::<Named>(payload)
+        .ok()
+        .is_some_and(|named| named.frame == "refused")
 }
 
 /// 목록 한 덩이.
@@ -797,8 +832,8 @@ pub fn redeem_offer(
         known_as,
     };
     handshake_for(&mut tls, secret, request).map_err(|error| match error {
-        // A clean close, which only the computer can send.
-        HubClientError::Refused => HubClientError::OfferSpent,
+        // A clean close (or explicit refusal), which only the computer can send.
+        HubClientError::Silent | HubClientError::Refused => HubClientError::OfferSpent,
         other => other,
     })?;
     redemption::read(&mut tls).map_err(|error| match error {
@@ -1057,24 +1092,107 @@ mod tests {
         assert!(sent.removal_notice && sent.tells_held_hosts);
     }
 
-    /// A hub that removed this phone closes cleanly before any answer and says
-    /// no more. Read as a broken format, that close would send the person to
-    /// look at the network.
+    /// A pinned hub that closes cleanly before writing any frame is silent,
+    /// not a refusal (#3343): a reset or rolled-back hub does the same, so
+    /// nothing may be deleted because of it.
     #[test]
-    fn a_hub_that_closes_without_answering_reads_as_a_refusal() {
+    fn a_hub_that_closes_without_answering_is_silent_not_a_refusal() {
         let mut stream = Duplex::new(Vec::new());
 
         let outcome = handshake(&mut stream, "token-1");
 
         assert!(
+            matches!(outcome, Err(HubClientError::Silent)),
+            "{outcome:?}"
+        );
+        assert_eq!(HubClientError::Silent.code(), "hub_silent");
+    }
+
+    /// Only an explicit refusal frame (`{"frame": "refused", ...}`) inside the
+    /// pinned session is a refusal. Other JSON shapes are protocol errors, and
+    /// a refusal cut short mid-frame is unreachable / connection lost.
+    #[test]
+    fn only_an_explicit_refusal_frame_reads_as_a_refusal() {
+        let refusal = br#"{"frame":"refused","document":{"refused":"revoked"}}"#;
+        let mut stream = Duplex::new(frame::encode_bytes(refusal, frame::MAX_HELLO_BYTES).unwrap());
+        let outcome = handshake(&mut stream, "token-1");
+        assert!(
             matches!(outcome, Err(HubClientError::Refused)),
             "{outcome:?}"
         );
-        assert_eq!(
-            HubClientError::Refused.code(),
-            "hub_refused",
-            "화면이 분기하는 값"
+        assert_eq!(HubClientError::Refused.code(), "hub_refused");
+
+        for other in [
+            br#"{"frame":"answer","document":{"refused":"revoked"}}"#.as_slice(),
+            br#"{"refused":"revoked"}"#,
+            br#"["refused"]"#,
+            br#""refused""#,
+        ] {
+            let mut stream =
+                Duplex::new(frame::encode_bytes(other, frame::MAX_HELLO_BYTES).unwrap());
+            let outcome = handshake(&mut stream, "token-1");
+            assert!(
+                matches!(outcome, Err(HubClientError::Protocol(_))),
+                "{other:?}: {outcome:?}"
+            );
+        }
+
+        let mut truncated = frame::encode_bytes(refusal, frame::MAX_HELLO_BYTES).unwrap();
+        truncated.pop();
+        let mut stream = Duplex::new(truncated);
+        let outcome = handshake(&mut stream, "token-1");
+        assert!(
+            matches!(outcome, Err(HubClientError::Unreachable(_))),
+            "{outcome:?}"
         );
+        assert_eq!(outcome.unwrap_err().code(), "hub_unreachable");
+    }
+
+    /// A connection drop or reset before the ack is lost/unreachable, never a
+    /// refusal or a silent close.
+    #[test]
+    fn a_connection_lost_before_the_ack_is_unreachable_not_a_refusal() {
+        struct FailingRead {
+            incoming: Cursor<Vec<u8>>,
+            end: io::ErrorKind,
+        }
+        impl Read for FailingRead {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let n = self.incoming.read(buffer)?;
+                if n == 0 {
+                    Err(self.end.into())
+                } else {
+                    Ok(n)
+                }
+            }
+        }
+        impl Write for FailingRead {
+            fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+                Ok(buffer.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let part = hello::encode_ack("device-1", "phone").unwrap()[..7].to_vec();
+        for (incoming, end) in [
+            (Vec::new(), io::ErrorKind::UnexpectedEof),
+            (Vec::new(), io::ErrorKind::ConnectionReset),
+            (part.clone(), io::ErrorKind::UnexpectedEof),
+            (part, io::ErrorKind::ConnectionReset),
+        ] {
+            let mut stream = FailingRead {
+                incoming: Cursor::new(incoming),
+                end,
+            };
+            let outcome = handshake(&mut stream, "token-1");
+            assert!(
+                matches!(outcome, Err(HubClientError::Unreachable(_))),
+                "{end:?}: {outcome:?}"
+            );
+            assert_eq!(outcome.unwrap_err().code(), "hub_unreachable");
+        }
     }
 
     #[test]

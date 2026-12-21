@@ -355,7 +355,13 @@ vi.mock("@tauri-apps/api/core", () => ({
         return hubProbeAnswer();
       case "hub_open":
         // 노트북이 꺼져 있는 상태. 이 폰은 그 컴퓨터의 로컬 세션을 못 본다.
-        if (hubUnreachable) return Promise.reject(hubOpenError);
+        if (hubUnreachable) {
+          if ((hubOpenError as { code?: string } | undefined)?.code === "hub_refused") {
+            const id = String((args as { id?: string } | undefined)?.id ?? "");
+            hubRows = hubRows.filter((row) => row.id !== id);
+          }
+          return Promise.reject(hubOpenError);
+        }
         // 느린 연결을 흉내낸다. 참이면 `releaseHubOpen()`을 부를 때까지 답이
         // 오지 않는다 — 실제로 12초까지 걸리는 호출이다.
         if (!holdHubOpen) {
@@ -5655,6 +5661,88 @@ describe("페어링한 컴퓨터", () => {
 
     expect(root.textContent ?? "").not.toContain("Waiting for");
     expect(root.querySelector(".home__empty-body")?.textContent).toContain(t("연결하지 못했습니다"));
+  });
+
+  /**
+   * #3343: Silent keeps the pairing, shows the computer as not answering this
+   * phone on Home and in the Computers sheet, and keeps retrying until it
+   * answers again.
+   */
+  it("keeps the pairing and shows a silent hub as not answering this phone while retrying", async () => {
+    hubRows = [hubRow()];
+    hubUnreachable = true;
+    hubOpenError = { code: "hub_silent", message: "This computer is not answering this phone" };
+    const root = await launch();
+
+    expect(hubRows).toHaveLength(1);
+    expect(root.querySelector(".not-answering-computer")?.textContent).toBe(
+      t("home.notAnswering.one", { computer: "맥북" }),
+    );
+    expect(root.querySelector(".toast")?.textContent ?? "").not.toContain(
+      t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다"),
+    );
+
+    pick(root, ".work-foot__computers").click();
+    await settle();
+    const state = root.querySelector(
+      `.computers-sheet__computer[data-id="${CSS.escape(HUB_ID)}"] .computers-sheet__state`,
+    );
+    expect(state?.textContent).toBe(t("computers.state.notAnswering"));
+    root.querySelector<HTMLElement>(".sheet--computers")?.click();
+    await settle();
+
+    // Once the computer answers again, the notice clears and the computer is connected.
+    hubUnreachable = false;
+    pick(root, ".home__refresh").click();
+    await settle();
+    expect(root.querySelector(".not-answering-computer")).toBeNull();
+    expect(root.querySelectorAll(".work-row__open").length).toBeGreaterThan(0);
+  });
+
+  /**
+   * #3343: ConnectionLost / unreachable keeps the pairing and shows waiting /
+   * disconnected without dropping the computer or showing a silent notice.
+   */
+  it("keeps the pairing and shows unreachable or connection-lost hubs as waiting and disconnected", async () => {
+    for (const code of ["hub_unreachable", "hub_connection_lost"]) {
+      hubRows = [hubRow()];
+      hubUnreachable = true;
+      hubOpenError = { code, message: "connection lost" };
+      const root = await launch();
+
+      expect(hubRows).toHaveLength(1);
+      expect(root.querySelector(".not-answering-computer")).toBeNull();
+      expect(root.querySelector(".home__empty-title")?.textContent).toBe(
+        t("home.awaiting.one", { computer: "맥북" }),
+      );
+      expect(root.querySelector(".toast")?.textContent ?? "").not.toContain(
+        t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다"),
+      );
+
+      pick(root, ".work-foot__computers").click();
+      await settle();
+      const state = root.querySelector(
+        `.computers-sheet__computer[data-id="${CSS.escape(HUB_ID)}"] .computers-sheet__state`,
+      );
+      expect(state?.textContent).toBe(t("연결 안 됨"));
+    }
+  });
+
+  /**
+   * #3343: only an explicit refusal (`hub_refused`) reconciles and drops the
+   * revoked computer, showing the removal notice.
+   */
+  it("drops the computer and shows the removal notice on an explicit refusal", async () => {
+    hubRows = [hubRow()];
+    hubUnreachable = true;
+    hubOpenError = { code: "hub_refused", message: "device revoked" };
+    const root = await launch();
+
+    expect(hubRows).toEqual([]);
+    expect(root.querySelector(".not-answering-computer")).toBeNull();
+    expect(root.querySelector(".toast")?.textContent).toContain(
+      t("이 기기가 컴퓨터에서 삭제되어 연결을 정리했습니다"),
+    );
   });
 
   /**

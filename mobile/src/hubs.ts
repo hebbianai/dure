@@ -111,8 +111,19 @@ const LOST: ReadonlySet<string> = new Set([
  */
 export const PHONE_OUTDATED = "hub_phone_outdated";
 
+/**
+ * The pinned hub closed cleanly before writing any frame (`HubClientError::
+ * Silent`, #3343). This is not a refusal — a reset or rolled-back computer
+ * does the same — so the phone keeps its pairing and keeps trying.
+ */
+export const HUB_SILENT = "hub_silent";
+
 /** Failures that say nothing of the computer itself: the read never reached it. */
-const UNREACHED: ReadonlySet<string> = new Set(["hub_unreachable", "hub_computer_offline"]);
+const UNREACHED: ReadonlySet<string> = new Set([
+  "hub_unreachable",
+  "hub_computer_offline",
+  "hub_connection_lost",
+]);
 
 /**
  * A computer's last failure, by code, after a read that failed with `failure`
@@ -136,6 +147,12 @@ export interface UnreadHubs {
    * or not (`phoneUpdate.ts`).
    */
   readonly outdated: readonly { readonly hubId: string; readonly hubLabel: string }[];
+  /**
+   * Those whose last read ended with a clean close before any answer
+   * (`HUB_SILENT`), listed before or not: the pairing stays and Home retries
+   * on the usual schedule while saying the computer isn't answering this phone.
+   */
+  readonly silent: readonly { readonly hubId: string; readonly hubLabel: string }[];
 }
 
 /**
@@ -153,11 +170,19 @@ export function unreadHubs(
   const unread = sorted.filter((hub) => !(hub.id in answered));
   return {
     awaiting: unread
-      .filter((hub) => !LOST.has(errors[hub.id]) && errors[hub.id] !== PHONE_OUTDATED)
+      .filter(
+        (hub) =>
+          !LOST.has(errors[hub.id]) &&
+          errors[hub.id] !== PHONE_OUTDATED &&
+          errors[hub.id] !== HUB_SILENT,
+      )
       .map(hubTitle),
     lost: unread.some((hub) => LOST.has(errors[hub.id])),
     outdated: sorted
       .filter((hub) => errors[hub.id] === PHONE_OUTDATED)
+      .map((hub) => ({ hubId: hub.id, hubLabel: hubTitle(hub) })),
+    silent: sorted
+      .filter((hub) => errors[hub.id] === HUB_SILENT)
       .map((hub) => ({ hubId: hub.id, hubLabel: hubTitle(hub) })),
   };
 }

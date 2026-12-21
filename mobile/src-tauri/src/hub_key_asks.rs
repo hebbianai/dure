@@ -7,7 +7,6 @@
 use crate::hub_client::HubClientError;
 use crate::hub_conversation::{client_error, with_stream};
 use crate::CommandError;
-use dure_hub_protocol::frame::FrameError;
 use dure_hub_protocol::hello::{self, HubRequest};
 use dure_hub_protocol::ssh_key_ask::{
     self, HubSshKeyAnswerResult, SshKeyAnswer, SshKeyAnswerOutcome,
@@ -96,10 +95,10 @@ fn key_answer_on_stream<S: Read + Write>(
         .write_all(&framed)
         .and_then(|()| stream.flush())
         .map_err(|error| client_error(&HubClientError::Unreachable(error.to_string())))?;
-    match hello::read_ack(stream) {
+    match crate::hub_client::read_ack_or_refusal(stream) {
         Ok(_) => {}
-        Err(removed @ hello::HelloError::Frame(FrameError::Closed)) => {
-            return Err(client_error(&HubClientError::from(removed)));
+        Err(error @ (HubClientError::Silent | HubClientError::Refused)) => {
+            return Err(client_error(&error));
         }
         Err(_) => return Ok(unheard()),
     }
@@ -197,9 +196,8 @@ mod tests {
         assert_eq!(lost.outcome, SshKeyAnswerOutcome::Unknown);
     }
 
-    /// A clean close before the ack is a computer that removed this phone:
-    /// it acted on nothing, and the phone hears so. A stream that just ends
-    /// may have come after it acted.
+    /// A clean close or explicit refusal before the ack means the computer
+    /// acted on nothing; a stream that just ends may have come after it acted.
     #[test]
     fn a_removed_phone_hears_so_and_a_lost_ack_is_unknown() {
         let request = key_answer_request(serde_json::from_value(json!({
@@ -209,8 +207,20 @@ mod tests {
             answer: Cursor::new(Vec::new()),
             written: Vec::new(),
         };
-        let removed =
+        let silent =
             key_answer_on_stream(&mut closed, &"A".repeat(43), request.clone()).unwrap_err();
+        assert_eq!(silent.code, client_error(&HubClientError::Silent).code);
+        let refusal = dure_hub_protocol::frame::encode_bytes(
+            br#"{"frame":"refused","document":{"refused":"revoked"}}"#,
+            dure_hub_protocol::frame::MAX_HELLO_BYTES,
+        )
+        .unwrap();
+        let mut refused = Scripted {
+            answer: Cursor::new(refusal),
+            written: Vec::new(),
+        };
+        let removed =
+            key_answer_on_stream(&mut refused, &"A".repeat(43), request.clone()).unwrap_err();
         assert_eq!(removed.code, client_error(&HubClientError::Refused).code);
         let mut cut = Scripted {
             answer: Cursor::new(vec![0, 0]),

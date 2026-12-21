@@ -370,3 +370,103 @@ fn a_notice_that_is_not_answered_in_time_is_not_read() {
         ask_through_relay,
     );
 }
+
+/// What a fake TLS hub does right after reading the phone's greeting.
+enum GreetingResponse {
+    /// Clean TLS `close_notify` with no frame written (a reset or rolled-back hub).
+    Silent,
+    /// An explicit refusal frame inside the pinned TLS session.
+    Refused(Vec<u8>),
+    /// Connection dropped without TLS `close_notify`.
+    ConnectionLost,
+}
+
+fn start_greeting_hub(response: GreetingResponse) -> FakeHub {
+    let certified =
+        rcgen::generate_simple_self_signed(vec!["hub.invalid".to_string()]).expect("certificate");
+    let certificate_der = CertificateDer::from(certified.cert.der().to_vec());
+    let fingerprint = fingerprint::of_der(&certificate_der);
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+        certified.signing_key.serialize_der(),
+    ));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![certificate_der], key)
+    .expect("server config");
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let endpoint = listener.local_addr().expect("address").to_string();
+
+    let served = thread::spawn(move || {
+        let (stream, _) = listener.accept().ok()?;
+        let connection = rustls::ServerConnection::new(Arc::new(config)).ok()?;
+        let mut tls = rustls::StreamOwned::new(connection, stream);
+        let received = hello::read_hello(&mut tls).ok()?;
+        match response {
+            GreetingResponse::Silent => {
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+            GreetingResponse::Refused(frame_bytes) => {
+                tls.write_all(&frame_bytes).ok()?;
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+            GreetingResponse::ConnectionLost => {
+                // Dropping the TLS stream without sending `close_notify` ends
+                // the connection abruptly, as a dropped relay or network does.
+            }
+        }
+        Some(received.token)
+    });
+
+    FakeHub {
+        endpoint,
+        fingerprint,
+        served,
+    }
+}
+
+/// #3343: over real pinned TLS, a silent close (`close_notify` with no frame),
+/// an explicit refusal frame, and a dropped connection map to distinct error
+/// codes so only an explicit refusal can ever drop stored grants.
+#[test]
+fn silent_close_explicit_refusal_and_connection_lost_stay_distinct_over_tls() {
+    let silent = start_greeting_hub(GreetingResponse::Silent);
+    let silent_err = fetch_from_fake_hub(&silent.endpoint, &silent.fingerprint, "token-1")
+        .expect_err("silent close fails");
+    assert!(
+        matches!(silent_err, HubClientError::Silent),
+        "expected Silent, got {silent_err:?}"
+    );
+    assert_eq!(silent_err.code(), "hub_silent");
+    assert_eq!(silent.served.join().unwrap().as_deref(), Some("token-1"));
+
+    let refusal_frame = dure_hub_protocol::frame::encode_bytes(
+        br#"{"frame":"refused","document":{"refused":"revoked"}}"#,
+        dure_hub_protocol::frame::MAX_HELLO_BYTES,
+    )
+    .expect("encodes refusal");
+    let refused = start_greeting_hub(GreetingResponse::Refused(refusal_frame));
+    let refused_err = fetch_from_fake_hub(&refused.endpoint, &refused.fingerprint, "token-1")
+        .expect_err("explicit refusal fails");
+    assert!(
+        matches!(refused_err, HubClientError::Refused),
+        "expected Refused, got {refused_err:?}"
+    );
+    assert_eq!(refused_err.code(), "hub_refused");
+    assert_eq!(refused.served.join().unwrap().as_deref(), Some("token-1"));
+
+    let lost = start_greeting_hub(GreetingResponse::ConnectionLost);
+    let lost_err = fetch_from_fake_hub(&lost.endpoint, &lost.fingerprint, "token-1")
+        .expect_err("dropped connection fails");
+    assert!(
+        matches!(lost_err, HubClientError::Unreachable(_)),
+        "expected Unreachable on dropped TLS connection, got {lost_err:?}"
+    );
+    assert_eq!(lost_err.code(), "hub_unreachable");
+    assert_eq!(lost.served.join().unwrap().as_deref(), Some("token-1"));
+}
