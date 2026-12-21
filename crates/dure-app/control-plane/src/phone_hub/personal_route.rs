@@ -707,8 +707,11 @@ fn message(
             seq = mention.seq,
             thread = item.thread,
         ),
+        // The person waits on the answer and sees nothing until it comes
+        // (#2967): a long one first says what it checks.
         (None, Author::Person) => "To answer the user, run `dure notify -- <text>`: it is kept \
-             in this conversation and the user is told."
+             in this conversation and the user is told. If the answer takes longer than about a \
+             minute, first say in one line what you are going to check."
             .to_owned(),
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };

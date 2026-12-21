@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { isAbsolute } from "node:path";
-import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
@@ -17,7 +17,6 @@ import { record } from "./contracts/wire-validation.mjs";
 export const DELEGATE_ONCE_CONTRIBUTION_ID = "dure.core.delegate-once";
 /** Starting a worker launches a provider and delivers its prompt; the backend
  * finishes that journaled effect within its 180 s workflow deadline. */
-const DEFAULT_WORKFLOW_DELEGATE_DEADLINE_MS = 185_000;
 export const MAX_TASK_INSTRUCTIONS_BYTES = 16 * 1024;
 
 const BINDING_DEADLINE_MS = 20_000;
@@ -272,7 +271,7 @@ export async function delegateWorkflowTask({
   environment = process.env,
   backend,
   registry,
-  deadlineMs = DEFAULT_WORKFLOW_DELEGATE_DEADLINE_MS,
+  deadlineMs = BACKEND_WORKFLOW_DEADLINE_MS,
   now,
   random,
   collectSession = collectSessionQuery,
