@@ -1,4 +1,5 @@
 import { t } from "@/lib/i18n";
+import backendIdentity from "../../../cli/lib/control-plane-build-identity.json";
 import { createDureBackendRequester } from "@/lib/ipc/dureBackend";
 import type { Provider } from "@/types";
 import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
@@ -10,11 +11,36 @@ interface CloudProvider {
 	review(): string;
 	checkoutRequired?(): string;
 	environments?: { setup: string; settings: string };
+	requiresProject?: boolean;
+	writerCapability?: string;
 	validId(id: string): boolean;
 	failure(code: string): string | undefined;
 }
 
 const adapters: Partial<Record<Provider, CloudProvider>> = {
+	antigravity: {
+		name: "Antigravity Remote",
+		reviewIn: "Antigravity",
+		review: () => t("work.cloud.remoteReview"),
+		checkoutRequired: () => t("work.cloud.remoteFolder"),
+		requiresProject: true,
+		writerCapability: "agent_spawn.cloud_antigravity.v1",
+		validId: (id) => validCloudEnvironment("antigravity", id),
+		failure(code) {
+			switch (code) {
+				case "cloud_remote_login":
+					return t("work.cloud.remoteLogin");
+				case "cloud_environment_invalid":
+					return t("work.cloud.remoteId");
+				case "cloud_remote_cli":
+					return t("work.cloud.remoteInstall");
+				case "cloud_owner_required":
+					return t("work.cloud.remote.waiting_owner");
+				case "agent_conversation_turn_unconfirmed":
+					return t("work.cloud.remote.unconfirmed");
+			}
+		},
+	},
 	claude: {
 		name: "Claude Cloud",
 		review: () => t("work.cloud.claudeReview"),
@@ -79,6 +105,17 @@ export function cloudProvider(provider: Provider) {
 	return adapters[provider];
 }
 
+// Readers still recognize an existing Run when this build cannot start one.
+export function cloudWriter(
+	provider: Provider,
+	capabilities: readonly string[] = backendIdentity.identity.capabilities,
+) {
+	const adapter = cloudProvider(provider);
+	if (adapter?.writerCapability && !capabilities.includes(adapter.writerCapability))
+		return;
+	return adapter;
+}
+
 export interface CloudPlace {
 	kind: "cloud";
 	environmentId?: string;
@@ -89,9 +126,15 @@ export function cloudProblem(
 	place: CloudPlace | undefined,
 	fileCount: number,
 	hasFolder: boolean,
+	accountId?: string | null,
 ) {
 	if (!place) return;
 	const cloud = cloudProvider(provider);
+	if (cloud?.requiresProject) {
+		if (!accountId) return t("work.cloud.remoteLogin");
+		if (!place.environmentId || !cloud.validId(place.environmentId))
+			return t("work.cloud.remoteId");
+	}
 	if (
 		!cloud ||
 		(place.environmentId !== undefined && !cloud.validId(place.environmentId))

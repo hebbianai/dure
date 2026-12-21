@@ -1,12 +1,35 @@
+import { validCloudEnvironment } from "./contracts/agent-spawn-worktree.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { exactKeysWithOptional } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+
+export function cloudRunProblem(providerId, opts) {
+  if (!opts.cloud) return;
+  if (providerId === "antigravity") {
+    if (!validCloudEnvironment(providerId, opts.environmentId)) return "Pass the exact remote project ID to --env.";
+    if (!opts.account) return "Choose the remote project’s login with --account.";
+  } else if (providerId === "claude") {
+    if (opts.environmentId !== undefined) return "--env selects a Codex Cloud environment. Omit it for Claude.";
+  } else if (providerId === "codex") {
+    if (opts.environmentId !== undefined && !validCloudEnvironment(providerId, opts.environmentId)) {
+      return "Pass the complete published environment ID to --env or omit it for Default.";
+    }
+  } else {
+    return "--cloud supports Codex and Claude. Use --provider codex or --provider claude.";
+  }
+  if (opts.worktreeSpecified || opts.setupCommand !== undefined || opts.runtime === "terminal" ||
+      opts.sendDelivery !== undefined || opts.permissionOverride !== undefined || opts.skipPermissions ||
+      opts.model !== undefined || opts.effort !== undefined) {
+    return "Cloud agents use chat. Remove worktree, setup, permission, model, effort, terminal and inbox options.";
+  }
+}
 
 export function startSupport(profile, worktree, providerId) {
   const required = worktree.kind === "cloud"
     ? ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"]
     : ["agent_spawn.start.v1"];
   if (worktree.kind === "cloud" && providerId === "claude") required.push("agent_spawn.cloud_claude.v1");
+  if (worktree.kind === "cloud" && providerId === "antigravity") required.push("agent_spawn.cloud_antigravity.v1");
   if (required.every((capability) => profile.expected?.capabilities?.includes(capability))) return { required };
   return { unsupported: {
     code: "agent_spawn_start_unsupported",

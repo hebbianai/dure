@@ -113,7 +113,7 @@ beforeEach(() => {
 });
 
 describe("New's shared start adapter", () => {
-	it.each([["codex", undefined], ["codex", "ws~asenvcfg_qa"], ["claude", undefined]] as const)(
+	it.each([["codex", undefined], ["codex", "ws~asenvcfg_qa"], ["claude", undefined], ["antigravity", "project_A"]] as const)(
 		"sends one %s cloud start and verifies its receipt (%s)",
 		async (provider, environmentId) => {
 			const cloud = { kind: "cloud" as const, environmentId };
@@ -140,7 +140,7 @@ describe("New's shared start adapter", () => {
 			const sent = request({ cloud, provider, folderPath: "/repo", accountId: "codex-personal" });
 			const result = await startNewAgent(sent);
 			expect(result.place).toBe(
-				t("work.cloud.runsOn", { name: provider === "claude" ? "Claude Cloud" : "Codex Cloud" }),
+				t("work.cloud.runsOn", { name: { claude: "Claude Cloud", codex: "Codex Cloud", antigravity: "Antigravity Remote" }[provider] }),
 			);
 			expect(fixture.request).toHaveBeenCalledExactlyOnceWith(
 				"agent_spawn.start",

@@ -17,6 +17,11 @@ const CLOUD: &str = "agent_spawn.cloud.v1";
 const BODY_CAPABILITIES: &[BodyCapability] = &[
     BodyCapability {
         operations: &["agent_spawn.start", "agent_spawn.preview"],
+        applies: |body| body["providerId"] == "antigravity" && body["worktree"]["kind"] == "cloud",
+        capability: "agent_spawn.cloud_antigravity.v1",
+    },
+    BodyCapability {
+        operations: &["agent_spawn.start", "agent_spawn.preview"],
         applies: |body| body["providerId"] == "claude" && body["worktree"]["kind"] == "cloud",
         capability: "agent_spawn.cloud_claude.v1",
     },
@@ -536,6 +541,13 @@ mod tests {
                     &serde_json::json!({"worktree":{"kind":"cloud"},"providerId":"claude"})
                 ),
                 Some("agent_spawn.cloud_claude.v1")
+            );
+            assert_eq!(
+                operation_body_capability(
+                    operation,
+                    &serde_json::json!({"worktree":{"kind":"cloud"},"providerId":"antigravity"})
+                ),
+                Some("agent_spawn.cloud_antigravity.v1")
             );
             assert_eq!(
                 operation_body_capability(operation, &serde_json::json!({"worktree":{"kind":"cloud"}})),
