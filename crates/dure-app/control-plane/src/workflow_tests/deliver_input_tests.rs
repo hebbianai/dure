@@ -745,6 +745,8 @@ async fn work_reads_the_actual_message_hold_and_clears_it_after_delivery() {
             Some(reason) => assert_eq!(shown[0]["limit"], reason, "{read}"),
         }
         assert!(chat.provider.heard().is_empty());
+        let mut changed = Box::pin(crate::phone_hub::personal_delivery::changed(&chat.state));
+        assert!(tokio::time::timeout(Duration::from_millis(10), changed.as_mut()).await.is_err());
         if question.is_some() {
             let answer = chat.conversation.answer("request-1");
             chat.conversation.commit(&chat.state, vec![answer]).await;
@@ -754,6 +756,9 @@ async fn work_reads_the_actual_message_hold_and_clears_it_after_delivery() {
         }
         chat.provider.lacks_steering.store(false, Ordering::SeqCst);
         chat.state.agent_conversations.start_queued_turn(&chat.conversation.binding).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), changed).await.unwrap().unwrap();
+        let quiet = crate::phone_hub::personal_delivery::changed(&chat.state);
+        assert!(tokio::time::timeout(Duration::from_millis(10), quiet).await.is_err());
         let read = personal::query(&chat.state, None, &personal::latest(&notes)).await.unwrap();
         assert!(read["answer"]["with"]["messages"][0]["notDelivered"].is_null(), "{read}");
         assert_eq!(chat.provider.heard().len(), 1);
