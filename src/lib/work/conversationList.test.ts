@@ -65,17 +65,21 @@ describe("workConversationList", () => {
 		expect(list.rows.map((row) => row.waits)).toEqual([true, true, false, false, false, false]);
 	});
 
-	it("keeps pins above waiting rows, an ended one among them", () => {
+	it("keeps a pinned agent whose session ended, and moves no row for its pin", () => {
 		const list = workConversationList(
 			[
-				agent("waiting", { needsPerson: true }),
-				agent("ended", { pinned: true, session: "ended" }),
-				agent("both", { pinned: true, needsPerson: true }),
 				agent("resting"),
+				agent("ended", { pinned: 0, session: "ended" }),
+				agent("gone", { session: "ended" }),
+				agent("waiting", { needsPerson: true }),
+				agent("both", { pinned: 1, needsPerson: true }),
 			],
 			[],
 		);
-		expect(keys(list)).toEqual(["local\nboth", "local\nended", "local\nwaiting", "local\nresting"]);
+		// What waits first, as without pins: the pinned ones get their own
+		// group where the list is organized.
+		expect(keys(list)).toEqual(["local\nwaiting", "local\nboth", "local\nresting", "local\nended"]);
+		expect(list.every.map((row) => row.key)).toContain("local\ngone");
 	});
 
 	it("counts an unread word as waiting", () => {

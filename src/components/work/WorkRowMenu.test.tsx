@@ -136,7 +136,7 @@ describe("the menu of a Work row (#2965)", () => {
 		expect(mocks.pin).toHaveBeenCalledExactlyOnceWith(current, true);
 		list.unmount();
 		if (!current.agent) throw new Error("Missing agent");
-		const pinned = { ...current, agent: { ...current.agent, pinned: true } };
+		const pinned = { ...current, agent: { ...current.agent, pinned: 0 } };
 		render(<WorkConversationTitle row={pinned} name="Dure lead" />);
 		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "Enter" });
 		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.unpin") }));

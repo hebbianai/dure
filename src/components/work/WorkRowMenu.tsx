@@ -121,7 +121,7 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 		appAgent: agent !== undefined,
 		inHeader: dropdown,
 		hasSessionId: Boolean(sessionId),
-		pinned: row.agent?.pinned,
+		pinned: row.agent?.pinned !== undefined,
 		notificationsMuted: notifications.muted,
 		hasWindow: !!agent && !!agentSessionWindowTarget(agent),
 		unread: row.direct && (row.direct.unread > 0 || markedUnread),
