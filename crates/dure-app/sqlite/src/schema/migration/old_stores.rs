@@ -391,7 +391,12 @@ async fn active_turn_reads_a_store_migrated_from_v89() {
     ))
     .await;
     let store = store.unwrap();
-    assert!(heard.steps.iter().any(|step| step.from == 89 && step.to == 90));
+    assert!(
+        heard
+            .steps
+            .iter()
+            .any(|step| step.from == 89 && step.to == 90)
+    );
     let active = sqlx::query(crate::agent_timeline::ACTIVE_TURN_SQL)
         .bind("agent_interaction_sessions.interaction_session_id")
         .bind("agent_timeline_rows.timeline_epoch")
@@ -399,7 +404,10 @@ async fn active_turn_reads_a_store_migrated_from_v89() {
         .await
         .unwrap();
     assert_eq!(active.get::<String, _>("turn_id"), "indexed-turn");
-    assert_eq!(active.get::<String, _>("client_message_id"), "indexed-input");
+    assert_eq!(
+        active.get::<String, _>("client_message_id"),
+        "indexed-input"
+    );
     store.close().await;
 }
 

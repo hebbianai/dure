@@ -41,14 +41,14 @@ GENERATED ALWAYS AS (CASE WHEN json_valid(body_json)
 "#;
 
 pub(crate) const CREATE_LIFECYCLE_INDEX: &str = r#"
-CREATE INDEX agent_timeline_rows_lifecycle
+CREATE INDEX IF NOT EXISTS agent_timeline_rows_lifecycle
 ON agent_timeline_rows (interaction_session_id, timeline_epoch, lifecycle_state,
     sequence, turn_id, client_message_id)
 WHERE body_type = 'lifecycle'
 "#;
 
 pub(crate) const CREATE_LIFECYCLE_SEQUENCE_INDEX: &str = r#"
-CREATE INDEX agent_timeline_rows_lifecycle_sequence
+CREATE INDEX IF NOT EXISTS agent_timeline_rows_lifecycle_sequence
 ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, lifecycle_state)
 WHERE body_type = 'lifecycle'
 "#;
