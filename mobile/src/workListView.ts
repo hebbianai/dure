@@ -32,6 +32,7 @@ import {
 	workItemName,
 	workItemOpens,
 	workItemWords,
+	workItemWorks,
 	type WorkList,
 	type WorkScope,
 	type WorkSearch,
@@ -129,13 +130,15 @@ function unreadMark(item: WorkItem): HTMLElement {
 	return mark;
 }
 
-/** What the row says: its conversation's newest words, or how many files
- * they brought with none, else what it waits for, else what its computer
- * says the agent does. A computer that says none of them gets the row
- * without words. */
+/** What the row says: that its conversation's agent works now, in its
+ * mark's word, while nothing waits for the person; else the conversation's
+ * newest words, or how many files they brought with none, else what it
+ * waits for, else what its computer says the agent does. A computer that
+ * says none of them gets the row without words. */
 function said(
 	item: WorkItem,
 ): { readonly text: string; readonly message?: boolean; readonly mono?: boolean } | readonly (string | Node)[] | undefined {
+	if (item.talk && workItemWorks(item)) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	const newest = workItemWords(item);
 	if (newest !== undefined) return { text: newest, message: true };
 	const files = item.talk?.row.newest.files ?? 0;
