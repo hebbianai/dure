@@ -308,6 +308,23 @@ impl TeamStore {
         .await
     }
 
+    /// The newest message of one author in an authorized conversation.
+    /// The existing conversation/sequence index walks backwards to it.
+    pub async fn last_message_by(
+        &self,
+        conversation: ResourceId,
+        author: dure_team::id::PrincipalId,
+    ) -> Result<Option<dure_team::conversation::Message>, StoreError> {
+        self.with(move |organization| {
+            sql::LAST_MESSAGE_BY.one(
+                &organization.connection,
+                [conversation.as_str(), author.as_str()],
+                row::message,
+            )
+        })
+        .await
+    }
+
     /// [`Self::serve_home`] for a request that brings a file's bytes: the
     /// core's upload of `file`, as [`Staged::received`] tells it. When the
     /// rules keep the file, its bytes are in their place before its row is

@@ -44,7 +44,7 @@ import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSou
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
-import { followDeliveryWait, hasDeliveryWait } from "@/lib/team/deliveryWait";
+import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation } from "@/lib/team/teamModel";
@@ -324,7 +324,7 @@ function DirectTimeline({
 	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
-	const waiting = hasDeliveryWait(messages ?? []);
+	const waiting = hasDeliveryWait(messages ?? []) || hasUnansweredReceipt(messages ?? []);
 	useEffect(() => {
 		if (!waiting || !actions.refreshMessages) return;
 		return followDeliveryWait(() => actions.refreshMessages!(key), () => document.visibilityState !== "hidden");

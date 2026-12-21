@@ -1,4 +1,4 @@
-import { followDeliveryWait, hasDeliveryWait } from "@/lib/team/deliveryWait";
+import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
  * `dure notify`, the person's answers, and what became of each.
@@ -181,7 +181,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let disposed = false;
 	let stopDeliveryWait: (() => void) | undefined;
 	function followWait(): void {
-		const waiting = visible && !disposed && hasDeliveryWait(pages?.messages ?? []);
+		const waiting = visible && !disposed && (hasDeliveryWait(pages?.messages ?? []) || hasUnansweredReceipt(pages?.messages ?? []));
 		if (!waiting) {
 			stopDeliveryWait?.();
 			stopDeliveryWait = undefined;
@@ -277,6 +277,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				}),
 			}),
 		);
+		if (!others.has(message.author) && message.deletedAtMs === undefined) {
+			parts.push({ text: t(`talk.receipt.${message.receipt ?? "sent"}`) });
+		}
 		if (last)
 			parts.push({
 				text: formatMomentIn(
@@ -413,7 +416,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const taken = posted;
 		// An older loaded page can still show a wait after newer messages arrive.
 		// Follow that page, one bounded read at a time.
-		const waiting = deliveryWait && pages?.messages.find((message) => hasDeliveryWait([message]));
+		const waiting = deliveryWait && pages?.messages.find((message) => hasDeliveryWait([message]) || hasUnansweredReceipt([message]));
 		const range = waiting ? { after: waiting.seq - 1 } : "latest";
 		const read = await ask(range);
 		if (disposed) return;

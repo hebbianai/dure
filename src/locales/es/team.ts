@@ -402,4 +402,7 @@ export const team: Record<string, string> = {
 	"team.alert.summary": "{count} mensajes nuevos en {conversations} conversaciones",
 	"team.alert.summaryMore": "{count} más",
 	"team.rail.unread": "{count} sin leer",
+	"team.message.receipt.sent": "Enviado",
+	"team.message.receipt.read": "Leído",
+	"team.message.receipt.answered": "Respondido",
 };

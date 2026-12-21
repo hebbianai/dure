@@ -6,6 +6,11 @@ export function hasDeliveryWait(messages: readonly TeamMessage[]): boolean {
 	return messages.some((message) => message.notDelivered?.some(({ reason }) => WAITING.has(reason)));
 }
 
+/** A visible personal message still waits for its backend receipt to move. */
+export function hasUnansweredReceipt(messages: readonly TeamMessage[]): boolean {
+	return messages.some((message) => message.deletedAtMs === undefined && (message.receipt === "sent" || message.receipt === "read"));
+}
+
 /** A queue can drain between watches. Re-read only the displayed page while
  * its wait line remains, without overlapping requests or reading hidden views. */
 export function followDeliveryWait(read: () => Promise<unknown>, visible: () => boolean): () => void {

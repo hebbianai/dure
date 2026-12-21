@@ -151,8 +151,39 @@ async fn a_restarted_turn_answers_its_received_stretch_once_and_leaves_a_late_me
         [late]
     );
     let opened = mentioned.opened().await;
-    assert!(opened.person_message(conversation.clone(), first).await.unwrap().is_none());
-    assert!(opened.person_message(conversation, late).await.unwrap().is_some());
+    assert!(
+        opened
+            .person_message(conversation.clone(), first)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        opened
+            .person_message(conversation.clone(), late)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let page = super::super::team_personal_tests::query(
+        &mentioned.state,
+        None,
+        &Query::Messages {
+            conversation,
+            range: Range::Latest,
+            limit: 200,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        page["answer"]["with"]["receipts"],
+        json!([
+            { "seq": first, "status": "answered" },
+            { "seq": second, "status": "answered" },
+            { "seq": late, "status": "sent" },
+        ])
+    );
 }
 
 #[tokio::test]
@@ -202,14 +233,63 @@ async fn an_empty_final_response_posts_nothing() {
 }
 
 #[tokio::test]
+async fn a_personal_receipt_is_read_only_after_the_agent_observes_its_message() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "question", "A question").await;
+    let receipts = || async {
+        super::super::team_personal_tests::query(
+            &mentioned.state,
+            None,
+            &Query::Messages {
+                conversation: conversation.clone(),
+                range: Range::Latest,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap()["answer"]["with"]["receipts"]
+            .clone()
+    };
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    mentioned
+        .pass(&mut Route::default(), &Turns::new(counted(0, false)))
+        .await;
+    // Handing the wake to a terminal does not claim the model read it.
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    let opened = mentioned.opened().await;
+    let deliveries = opened
+        .message_deliveries(conversation.clone(), vec![seq])
+        .await
+        .unwrap();
+    let ids = mention_ids(&opened.organization, &deliveries[0].id);
+    parent_message(&mentioned.state, &mentioned.context, &ids.interaction_id).await;
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "read" }]));
+}
+
+#[tokio::test]
 async fn a_chat_input_the_provider_did_not_take_does_not_get_an_answer() {
     let mentioned = Mentioned::start().await;
     let conversation = direct(&mentioned).await;
-    let seq = post(&mentioned, &conversation, None, "refused", "A queued question").await;
+    let seq = post(
+        &mentioned,
+        &conversation,
+        None,
+        "refused",
+        "A queued question",
+    )
+    .await;
     let mut turn = completed(&mentioned, &conversation, vec![seq], "provider-turn-1").await;
     turn.inputs[0].taken = false;
     assert!(!reply(&mentioned, &turn).await);
-    assert_eq!(messages(&mentioned, &conversation).await.as_array().unwrap().len(), 1);
+    assert_eq!(
+        messages(&mentioned, &conversation)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -282,7 +362,10 @@ async fn chat_reads_the_completed_turns_start_and_steered_inputs_across_a_new_tu
         .unwrap();
     assert_eq!(turn.chat_turn_id.unwrap().as_str(), "turn-1");
     assert!(turn.inputs_complete);
-    assert!(turn.inputs.iter().all(|input| !input.taken), "timeline rows alone do not prove acceptance");
+    assert!(
+        turn.inputs.iter().all(|input| !input.taken),
+        "timeline rows alone do not prove acceptance"
+    );
     assert_eq!(turn.response.as_deref(), Some("The first answer"));
     assert_eq!(
         turn.inputs

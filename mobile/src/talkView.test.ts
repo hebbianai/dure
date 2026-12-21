@@ -90,6 +90,16 @@ describe("talkView", () => {
 		await settle();
 	};
 
+	it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }] }])("renders an old or newer receipt page: %j", async ({ receipts }) => {
+		query.mockResolvedValue({ result: { answer: { answer: "messages", with: {
+			messages: [mine(1, "My question")], more: false, ...(receipts ? { receipts } : {}),
+		} } } });
+		open();
+		await settle();
+		expect(words()).toContain("My question");
+		expect(host.textContent).toContain(t("talk.receipt.sent"));
+	});
+
 	beforeEach(() => {
 		names = 0;
 		left = undefined;

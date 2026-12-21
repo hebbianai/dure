@@ -26,6 +26,35 @@ pub(crate) fn answered_through(message: &Message) -> u64 {
 }
 
 impl Opened {
+    /// A personal direct conversation's agent and its latest answer cutoff.
+    pub(crate) async fn reply_status(
+        &self,
+        conversation: ResourceId,
+    ) -> Result<Option<(AgentRef, u64)>, PersonalError> {
+        let person = self.person.clone();
+        let place = conversation.clone();
+        let agent = self
+            .look(move |facts| {
+                let parties = facts.conversation(&place)?.parties?;
+                if !parties.contains(&person) {
+                    return None;
+                }
+                let principal = parties.into_iter().find(|party| *party != person)?;
+                let (_, agent) = facts.agent_home(&principal)?;
+                Some((principal, agent))
+            })
+            .await?;
+        let Some((principal, agent)) = agent else {
+            return Ok(None);
+        };
+        let last = self
+            .store
+            .last_message_by(conversation, principal)
+            .await
+            .map_err(PersonalError::Store)?;
+        Ok(Some((agent, last.as_ref().map_or(0, answered_through))))
+    }
+
     /// Recent personal inputs for correlating exact provider input IDs with
     /// kept delivery IDs. The caller never treats an unbounded history as
     /// read merely because it was delivered.
@@ -35,21 +64,23 @@ impl Opened {
         agent: AgentRef,
     ) -> Result<Vec<dure_team::conversation::Message>, PersonalError> {
         let person = self.person.clone();
+        let owner = person.clone();
+        let conversation = self
+            .look(move |facts| {
+                let principal = facts.agent_principal(&home, &agent)?;
+                facts.dm_between(&[owner, principal])
+            })
+            .await?;
+        let Some(conversation) = conversation else {
+            return Ok(Vec::new());
+        };
+        let answered = self
+            .reply_status(conversation.clone())
+            .await?
+            .map_or(0, |(_, seq)| seq);
         self.look(move |facts| {
-            let Some(principal) = facts.agent_principal(&home, &agent) else {
-                return Vec::new();
-            };
-            let Some(conversation) = facts.dm_between(&[person.clone(), principal.clone()]) else {
-                return Vec::new();
-            };
-            let messages = facts.messages(&conversation, Among::All, Range::Latest, 200);
-            let answered = messages
-                .iter()
-                .filter(|message| message.author == principal)
-                .map(answered_through)
-                .max()
-                .unwrap_or(0);
-            messages
+            facts
+                .messages(&conversation, Among::All, Range::Latest, 200)
                 .into_iter()
                 .filter(|message| {
                     message.author == person

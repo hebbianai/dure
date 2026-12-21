@@ -30,27 +30,20 @@ impl Opened {
         seq: u64,
     ) -> Result<Option<Message>, PersonalError> {
         let person = self.person.clone();
-        self.look(move |facts| {
-            let message = facts
-                .message(&conversation, seq)
-                .filter(|message| message.author == person && message.deleted_at_ms.is_none())?;
-            if let Some(parties) = facts
-                .conversation(&conversation)
-                .and_then(|row| row.parties)
-                && let Some(agent) = parties.iter().find(|party| *party != &person)
-                && facts.agent_home(agent).is_some()
-                && facts
-                    .messages(&conversation, Among::All, Range::Latest, 200)
-                    .iter()
-                    .any(|reply| {
-                        reply.author == *agent && super::replies::answered_through(reply) >= seq
-                    })
-            {
-                return None;
-            }
-            Some(message)
-        })
-        .await
+        let place = conversation.clone();
+        let message = self
+            .look(move |facts| {
+                facts
+                    .message(&place, seq)
+                    .filter(|message| message.author == person && message.deleted_at_ms.is_none())
+            })
+            .await?;
+        if let Some((_, answered)) = self.reply_status(conversation).await?
+            && seq <= answered
+        {
+            return Ok(None);
+        }
+        Ok(message)
     }
 
     /// Makes `agent`, one of this backend's agents here now, known with no

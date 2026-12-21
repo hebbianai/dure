@@ -335,6 +335,8 @@ export interface TeamMessage {
 	body: string;
 	mentions: readonly PrincipalId[];
 	clientId: string;
+	/** A personal page's projection of the backend's existing receipts. */
+	receipt?: "sent" | "read" | "answered";
 	createdAtMs: number;
 	editedAtMs?: number;
 	deletedAtMs?: number;

@@ -324,6 +324,11 @@ export function TeamMessageRow({
 				)}
 				{thread && <ThreadLine thread={thread} onOpen={(opener) => onOpenThread(seq, opener)} />}
 				<NotDeliveredLines message={message} />
+				{!deleted && message.author === viewer && organization?.personal && place?.kind === "dm" && (
+					<p className="mt-1 text-[11px] text-muted-foreground" role="status">
+						{t(`team.message.receipt.${message.receipt ?? "sent"}`)}
+					</p>
+				)}
 				{mode === "confirmDelete" && controls.remove && (
 					<InlineConfirmRow
 						question={t("team.message.deleteQuestion")}
