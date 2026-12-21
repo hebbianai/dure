@@ -94,10 +94,11 @@ impl AccountUsageCollector {
         }
     }
 
-    /// Put every provider's latest account readings on each of `reports`.
-    /// Each account's limits are read from the app home's files once for all
-    /// of them, off the async runtime.
-    pub(crate) async fn attach_snapshots(&self, reports: &mut [&mut UsageReport]) {
+    /// Put every provider's accounts, read as the backend reads them, on each
+    /// of `reports`: their limits and how their latest check went. They are
+    /// read from the app home's files once for all of them, off the async
+    /// runtime.
+    pub(crate) async fn attach_logins(&self, reports: &mut [&mut UsageReport]) {
         let shared = Arc::clone(&self.shared);
         let (claude_logins, codex_logins, antigravity_logins) =
             tokio::task::spawn_blocking(move || {
@@ -111,12 +112,9 @@ impl AccountUsageCollector {
             .await
             .unwrap_or_default();
         for report in reports.iter_mut() {
-            report.codex_account_snapshots = self.shared.codex.snapshots();
-            report.claude_account_snapshots = self.shared.claude.snapshots();
             report.claude_logins = claude_logins.clone();
             report.codex_logins = codex_logins.clone();
             report.antigravity_logins = antigravity_logins.clone();
-            report.antigravity_account_snapshots = self.shared.antigravity.snapshots();
         }
     }
 
@@ -330,7 +328,7 @@ mod tests {
         std::fs::write(readings.join("default.json"), status_line(10.0)).unwrap();
 
         let mut report = UsageReport::default();
-        collector.attach_snapshots(&mut [&mut report]).await;
+        collector.attach_logins(&mut [&mut report]).await;
         let wire = serde_json::to_value(&report).unwrap();
         let logins = wire["claudeLogins"].as_array().unwrap();
         assert_eq!(logins.len(), 2);
@@ -343,6 +341,7 @@ mod tests {
         };
         let work = login(serde_json::json!("acc-work"));
         assert_eq!(work["capturedAtMs"], (now - 60) * 1000);
+        assert_eq!(work["source"], "statusLine");
         assert_eq!(work["fiveHour"]["usedPercent"], 45.0);
         assert_eq!(work["weekly"]["usedPercent"], 55.0);
         assert_eq!(work["lastCheck"]["checkedAtMs"], (now - 600) * 1000);
@@ -390,7 +389,7 @@ mod tests {
         );
 
         let mut report = UsageReport::default();
-        collector.attach_snapshots(&mut [&mut report]).await;
+        collector.attach_logins(&mut [&mut report]).await;
         let wire = serde_json::to_value(&report).unwrap();
         let usage = &wire["codexLogins"][0]["usage"];
         assert_eq!(wire["codexLogins"][0]["credentialId"], "acc-codex");
@@ -442,7 +441,7 @@ mod tests {
         );
 
         let mut report = UsageReport::default();
-        collector.attach_snapshots(&mut [&mut report]).await;
+        collector.attach_logins(&mut [&mut report]).await;
         let wire = serde_json::to_value(&report).unwrap();
         let usage = &wire["antigravityLogins"][0]["usage"];
         assert_eq!(wire["antigravityLogins"][0]["credentialId"], "acc-agy");
@@ -459,10 +458,11 @@ mod tests {
         );
     }
 
-    /// A usage report carries every provider's account readings, each window
-    /// typed, in the shape the desktop reads.
+    /// The report serves each account's check through its login, read as the
+    /// backend reads it: which reading the limits are and how the latest
+    /// attempt went. The check's own entries are not served.
     #[tokio::test]
-    async fn a_usage_report_carries_every_providers_account_readings() {
+    async fn a_usage_report_serves_each_check_through_its_login() {
         let root = tempfile::tempdir().unwrap();
         let collector = collector_in(root.path());
         let account = UsageAccount {
@@ -477,28 +477,23 @@ mod tests {
             .record_result(&account, 100, Ok(reading(100.0)));
 
         let mut report = UsageReport::default();
-        collector.attach_snapshots(&mut [&mut report]).await;
+        collector.attach_logins(&mut [&mut report]).await;
         let wire = serde_json::to_value(&report).unwrap();
+        assert_eq!(wire["claudeLogins"][0]["credentialId"], "acc-a");
+        let usage = &wire["claudeLogins"][0]["usage"];
+        assert_eq!(usage["capturedAtMs"], 100_000);
+        assert_eq!(usage["source"], "check");
         assert_eq!(
-            wire["claudeAccountSnapshots"],
-            serde_json::json!([{
-                "credentialId": "acc-a",
-                "profileDirectoryName": "claude-a",
-                "capturedAt": 100,
-                "attemptedAt": 100,
-                "error": null,
-                "windows": [{
-                    "id": "seven_day_fable",
-                    "kind": "modelWeekly",
-                    "model": "Fable",
-                    "usedPercent": 100.0,
-                    "resetsAt": 500,
-                }],
-                "extraUsage": {"isEnabled": true, "usedPercent": 25.0},
-            }])
+            usage["lastCheck"],
+            serde_json::json!({"checkedAtMs": 100_000, "error": null})
         );
-        assert_eq!(wire["codexAccountSnapshots"], serde_json::json!([]));
-        assert_eq!(wire["antigravityAccountSnapshots"], serde_json::json!([]));
+        for key in [
+            "claudeAccountSnapshots",
+            "codexAccountSnapshots",
+            "antigravityAccountSnapshots",
+        ] {
+            assert!(wire.get(key).is_none(), "{key}");
+        }
     }
 
     /// A manual Claude refresh checks the Claude accounts, not Codex's.

@@ -124,6 +124,16 @@ pub struct UsageCreditsV1 {
     pub balance: Option<f64>,
 }
 
+/// Which reading the 5-hour and weekly windows come from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UsageSourceV1 {
+    /// The app's account usage check.
+    Check,
+    /// An active Claude session's statusLine, read after the check.
+    StatusLine,
+}
+
 /// The app's latest usage check, which may have failed since the reading.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,6 +163,9 @@ pub struct LoginRenewalV1 {
 pub struct LoginUsageV1 {
     /// When the reading behind the 5-hour and weekly windows was captured.
     pub captured_at_ms: Option<i64>,
+    /// Which reading that is; left out when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<UsageSourceV1>,
     /// The fullest 5-hour and weekly windows over every model.
     pub five_hour: Option<UsageWindowV1>,
     pub weekly: Option<UsageWindowV1>,
@@ -474,6 +487,7 @@ fn claude_status_line(cache: &Value, observed_at_ms: i64) -> Option<LoginUsageV1
     };
     Some(LoginUsageV1 {
         captured_at_ms: Some(captured_at_ms),
+        source: Some(UsageSourceV1::StatusLine),
         five_hour: window("five_hour"),
         weekly: window("seven_day"),
         reset_windows: [
@@ -497,6 +511,7 @@ fn with_newer_status_line(check: LoginUsageV1, line: Option<LoginUsageV1>) -> Lo
     match line {
         Some(line) if line.captured_at_ms > check.captured_at_ms => LoginUsageV1 {
             captured_at_ms: line.captured_at_ms,
+            source: line.source,
             reset_windows: line
                 .reset_windows
                 .into_iter()
@@ -723,6 +738,7 @@ fn claude_check(
     };
     LoginUsageV1 {
         captured_at_ms: Some(captured_at_ms),
+        source: Some(UsageSourceV1::Check),
         five_hour: fuller(of_kind("fiveHour").map(|(_, current)| current)),
         weekly: fuller(of_kind("weekly").map(|(_, current)| current)),
         model_weekly: of_kind("modelWeekly")
@@ -832,6 +848,7 @@ fn codex_check(
     LoginUsageReading {
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
+            source: snapshot.map(|_| UsageSourceV1::Check),
             five_hour,
             weekly,
             separate_limits,
@@ -898,6 +915,7 @@ fn antigravity_check(
     LoginUsageReading {
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
+            source: snapshot.map(|_| UsageSourceV1::Check),
             group_windows,
             quota_groups,
             last_check: usage_check(attempt),

@@ -85,22 +85,26 @@ fn the_newer_reading_gives_the_windows_over_every_model_and_a_tie_goes_to_the_ch
     check(Some(NOW_S - 100));
     let newer_check = read();
     assert_eq!(newer_check.captured_at_ms, Some((NOW_S - 100) * 1000));
+    assert_eq!(newer_check.source, Some(UsageSourceV1::Check));
     assert_eq!(five_hour(&newer_check), Some(12.0));
 
     check(Some(NOW_S - 300));
     let tie = read();
     assert_eq!(tie.captured_at_ms, Some((NOW_S - 300) * 1000));
+    assert_eq!(tie.source, Some(UsageSourceV1::Check));
     assert_eq!(five_hour(&tie), Some(12.0));
 
     check(Some(NOW_S - 400));
     let newer_line = read();
     assert_eq!(newer_line.captured_at_ms, Some((NOW_S - 300) * 1000));
+    assert_eq!(newer_line.source, Some(UsageSourceV1::StatusLine));
     assert_eq!(five_hour(&newer_line), Some(70.0));
     assert_eq!(newer_line.model_weekly.len(), 1);
 
     check(None);
     let never_checked = read();
     assert_eq!(never_checked.captured_at_ms, Some((NOW_S - 300) * 1000));
+    assert_eq!(never_checked.source, Some(UsageSourceV1::StatusLine));
     assert_eq!(five_hour(&never_checked), Some(70.0));
     assert_eq!(
         never_checked.last_check.map(|check| check.checked_at_ms),
@@ -202,6 +206,8 @@ fn codex_serves_each_limit_beside_its_general_one_by_its_identifier() {
         })
     };
     assert_eq!(usage.five_hour, window(10.0, NOW_S + 60));
+    assert_eq!(usage.source, Some(UsageSourceV1::Check));
+    assert_eq!(serde_json::to_value(&usage).unwrap()["source"], "check");
     assert_eq!(
         usage.separate_limits,
         [
@@ -231,9 +237,11 @@ fn codex_serves_each_limit_beside_its_general_one_by_its_identifier() {
             "weekly": {"usedPercent": 5.0, "resetsAtMs": (NOW_S + 600) * 1000,
                 "capturedAtMs": captured * 1000}})
     );
-    // Other providers' logins, which have none, are served as before.
+    // A login nothing read, and other providers' logins, which have no
+    // separate limits, are served as before.
     let none = serde_json::to_value(LoginUsageV1::default()).unwrap();
     assert!(none.get("separateLimits").is_none());
+    assert!(none.get("source").is_none());
 }
 
 #[test]
