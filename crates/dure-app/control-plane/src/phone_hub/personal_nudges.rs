@@ -201,7 +201,7 @@ pub(crate) async fn give_at(
                 ))),
                 // A system reminder never lifts a pause the person chose.
                 hearing: Hearing::OwnTurn,
-                chat_notice: false,
+                chat_notice: None,
             },
         )
         .await
