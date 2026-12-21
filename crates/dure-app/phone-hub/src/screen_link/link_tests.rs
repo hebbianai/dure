@@ -852,6 +852,26 @@ fn without_a_screen_that_answers_the_kind_the_question_is_undeliverable_at_once(
     assert!(asked.elapsed() < SOON, "{:?}", asked.elapsed());
 }
 
+/// An app newer than this hub serves kinds it never asks for, such as one a
+/// later hub adds: it is taken all the same, and answers what this hub asks.
+/// The hub keeps the names it is told and asks only those it knows, as it did
+/// before `server-messages` (#3203).
+#[test]
+fn a_screen_that_serves_kinds_this_hub_does_not_know_is_taken_and_asked_the_rest() {
+    let hub = Hub::hosting();
+    let (widths, _) = channel();
+    let (_screen, _) = hub.attach(Arc::new(Answering {
+        serves: vec!["a-later-kind".into(), Probe::PREFIX.into()],
+        answer: |stream| {
+            screen::answer_round_trip(stream, |question, _, _| {
+                Probe(question["q"].as_str().unwrap().to_string())
+            });
+        },
+        widths: Mutex::new(widths),
+    }));
+    assert_eq!(hub.ask("status"), Probe("status".into()));
+}
+
 /// Nothing was handed over, so the phone may ask again.
 #[test]
 fn a_screen_that_does_not_dial_was_not_asked() {

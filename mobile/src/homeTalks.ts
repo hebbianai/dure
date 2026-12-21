@@ -25,6 +25,7 @@ import iconMessage from "./assets/icon-message-square.svg";
 import { agentDot, element, glyph, groupHeading, withMessageLang } from "./dom";
 import { type HomeRow, homeRowDisplayState, markedAgentId } from "./homeProjection";
 import { t } from "./i18n";
+import { isServer } from "./personalPlaces";
 import { providerGlyph } from "./providerGlyph";
 import { relativeTime } from "./relativeTime";
 import { staleText } from "./talkView";
@@ -143,7 +144,10 @@ function renderRow({ talk, agent }: HomeTalk, now: number, actions: HomeTalkActi
 	const head = element("span", "talks__head");
 	head.append(element("span", "talks__agent", party?.name ?? t("talk.agent")));
 	if (row.newest.files > 0) head.append(filesSign(row.newest.files));
-	head.append(element("span", "talks__when", relativeTime(row.newest.atMs, now)));
+	const when = relativeTime(row.newest.atMs, now);
+	// A server's rows name it, so they are told apart from this computer's,
+	// whose own rows say only when.
+	head.append(element("span", "talks__when", isServer(talk.source.id) ? `${talk.source.label} · ${when}` : when));
 	const body = element("span", "talks__body");
 	const { text } = row.newest;
 	// One paragraph, as a list shows it.

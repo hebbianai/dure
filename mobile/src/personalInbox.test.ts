@@ -275,30 +275,43 @@ describe("personalInbox", () => {
 		expect(shown).toEqual([["build-01", "Ready on the server."]]);
 	});
 
-	it("sets a place that keeps no messages aside, and asks it again after a while", async () => {
-		let now = 5_000;
+	/** Lists the places every two seconds, as the census does while home shows, for `ms`. */
+	async function listFor(places: readonly { readonly id: string; readonly hubId: string; readonly label: string }[], ms: number) {
+		for (let waited = 0; waited < ms; waited += 2_000) {
+			inbox.observe(places, { [LAPTOP.id]: hub() }, {});
+			await vi.advanceTimersByTimeAsync(2_000);
+		}
+	}
+
+	/**
+	 * A computer or an app from before servers says a server keeps nothing
+	 * (`remote_unsupported`): the phone shows what it shows without servers, with
+	 * no notice and no watch of it, and asks again once a minute, never sooner.
+	 */
+	it("sets a place that keeps no messages aside, unwatched, and asks it again once a minute, never sooner", async () => {
 		inbox.dispose();
-		inbox = createPersonalInbox({ query, watch, storage: localStorage, changed, now: () => now });
+		inbox = createPersonalInbox({ query, watch, storage: localStorage, changed, now: () => Date.now() });
 		let keeps = false;
 		query.mockImplementation(async (place: string) =>
 			place !== SERVER.id ? said("Tests pass.") : keeps ? said("Ready on the server.") : { failed: "remote_unsupported" },
 		);
+		const asked = () => query.mock.calls.filter(([place]) => place === SERVER.id).length;
 		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
 		await taken();
 		expect(texts(inbox)).toEqual(["Tests pass."]);
 		expect(inbox.sources().map((source) => source.id)).toEqual([LAPTOP.id]);
 		expect(stop).toHaveBeenCalledTimes(1);
-		await vi.advanceTimersByTimeAsync(60_000);
-		now += 60_000;
-		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
-		await taken();
-		const asked = () => query.mock.calls.filter(([place]) => place === SERVER.id).length;
+		await listFor([LAPTOP, SERVER], 58_000);
 		expect(asked()).toBe(1);
-		keeps = true;
-		now += 60_000;
-		inbox.observe([LAPTOP, SERVER], { [LAPTOP.id]: hub() }, {});
-		await settle();
+		expect(watch.mock.calls.filter(([place]) => place === SERVER.id)).toHaveLength(0);
+		expect(inbox.sources().map((source) => source.id)).toEqual([LAPTOP.id]);
+		await listFor([LAPTOP, SERVER], 4_000);
 		expect(asked()).toBe(2);
+		keeps = true;
+		await listFor([LAPTOP, SERVER], 56_000);
+		expect(asked()).toBe(2);
+		await listFor([LAPTOP, SERVER], 6_000);
+		expect(asked()).toBe(3);
 		expect([...texts(inbox)].sort()).toEqual(["Ready on the server.", "Tests pass."]);
 	});
 
@@ -474,5 +487,44 @@ describe("personalInbox", () => {
 		expect(watched()).toEqual(["b", "c", "d"]);
 		inbox.show(a.id);
 		expect(watched()).toEqual(["a", "b", "c", "d"]);
+	});
+
+	/**
+	 * Nothing drops: a computer that follows eight servers for its phones
+	 * refuses to watch one more, and a phone watches three of a computer's.
+	 * Each of nine servers whose watches are all refused that way still shows,
+	 * is read at least once a minute as the list lands, and says nothing of it.
+	 */
+	it("shows the ninth server of a computer that refuses its watch, and reads it at least once a minute, with no notice", async () => {
+		const servers = Array.from({ length: 9 }, (_, n) => ({ id: placeId("hub-1", `s-${n + 1}`), hubId: "hub-1", label: `s-${n + 1}` }));
+		const ninth = servers[8].id;
+		// A refused watch ends at once, never taken, as the phone's native side tells it.
+		const refusing = vi.fn(async (place: string, onNotice: (notice: WatchNotice) => void) => {
+			if (isServer(place)) queueMicrotask(() => onNotice("ended"));
+			return () => {};
+		});
+		const readAt = new Map<string, number[]>();
+		let words = "Waiting for review.";
+		query.mockImplementation(async (place: string) => {
+			readAt.set(place, [...(readAt.get(place) ?? []), Date.now()]);
+			return said(place === ninth ? words : `From ${placeOf(place).boxId}.`);
+		});
+		inbox.dispose();
+		inbox = createPersonalInbox({ query, watch: refusing, storage: localStorage, changed, now: () => Date.now() });
+		await listFor([LAPTOP, ...servers], 5 * 60_000);
+		const shown = () => inbox.sources().filter((source) => isServer(source.id));
+		expect(shown().map((source) => source.label).sort()).toEqual(servers.map((server) => server.label).sort());
+		expect(inbox.sources().every((source) => source.reachable)).toBe(true);
+		for (const server of servers) {
+			const times = readAt.get(server.id) ?? [];
+			const waits = times.slice(1).map((at, index) => at - times[index]);
+			expect(Math.max(...waits), server.label).toBeLessThanOrEqual(60_000 + 2_000);
+			// Not every time the list lands: once a minute, after the first waits of a refused watch.
+			expect(times.length, server.label).toBeLessThanOrEqual(11);
+		}
+		words = "Merged.";
+		await listFor([LAPTOP, ...servers], 62_000);
+		const ninthSays = recentList(inbox.sources()).filter((each) => each.source.id === ninth);
+		expect(ninthSays.map((each) => each.row.newest.text)).toEqual(["Merged."]);
 	});
 });

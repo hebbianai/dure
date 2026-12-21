@@ -22,9 +22,11 @@ import type { watchCommands } from "./watchCommands";
 /** How many conversations are asked of one computer, and so kept of it. */
 const LISTED = 50;
 
-/** How long a place that keeps no messages is left before it is asked again:
- *  its agents' first one shows within this. */
-const ASKED_AGAIN_MS = 120_000;
+/** How long a place that keeps no messages is left before it is asked again,
+ *  and how long a server that isn't watched goes unread: its agents' first or
+ *  newest message shows within this, once the list lands. A phone from before
+ *  servers asks a computer that keeps none of its own as often. */
+const ASKED_AGAIN_MS = 60_000;
 
 /** How many servers of one computer are watched at once, those with the newest
  *  messages: a phone holds at most eight connections to a computer, and its

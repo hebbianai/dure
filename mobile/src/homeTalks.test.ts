@@ -4,6 +4,8 @@ import type { RecentSource } from "@/lib/team/recentConversations";
 import type { HomeRow } from "./homeProjection";
 import { agentWay, homeTalks, renderHomeTalks, TALKS_FOLD } from "./homeTalks";
 import { t } from "./i18n";
+import { placeId } from "./personalPlaces";
+import { relativeTime } from "./relativeTime";
 
 const NOW = new Date(2026, 11, 20, 14, 5).getTime();
 
@@ -97,6 +99,14 @@ describe("homeTalks", () => {
 		expect(stale[0]).toContain("Studio");
 		[...(section?.querySelectorAll<HTMLButtonElement>(".talks__open") ?? [])][1].click();
 		expect(openTalk.mock.calls[0][0]).toMatchObject({ source: { id: "hub-2" }, row: { conversation: "cnv-away" } });
+	});
+
+	it("names the server on a server's rows, and only the time on this computer's", () => {
+		const server = source([row("deploy", NOW - 2 * 60_000)], { id: placeId("hub-1", "gate"), label: "build-01" });
+		const section = draw([server, source([row("docs", NOW - 3 * 60_000)])]);
+		const when = [...(section?.querySelectorAll(".talks__when") ?? [])].map((each) => each.textContent);
+		expect(names(section)).toEqual(["deploy", "docs"]);
+		expect(when).toEqual([`build-01 · ${relativeTime(NOW - 2 * 60_000, NOW)}`, relativeTime(NOW - 3 * 60_000, NOW)]);
 	});
 
 	it("finds the way to the agent only where its session opens", () => {

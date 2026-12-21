@@ -269,6 +269,60 @@ fn a_phone_tells_a_server_out_of_reach_from_one_with_nothing_to_show() {
     }
 }
 
+/// A hub with this beside an app from before it: the app is sent neither new
+/// kind, and a phone's read and watch of a server both hear at once that it
+/// keeps nothing. The phone then shows what it showed before servers, with no
+/// error, and doesn't watch it (#3203).
+#[test]
+fn an_app_from_before_this_is_sent_neither_kind_and_a_phone_hears_there_is_nothing() {
+    let hub = Hub::hosting();
+    let phones = phones(&hub);
+    let server = Arc::new(Server::default());
+    let (_screen, _) = hub.attach(Arc::new(Desktop(Arc::clone(&server), false)));
+    let nothing = PersonalFailure::RemoteUnsupported;
+    assert_eq!(
+        answered(&phones, query(REMOTE_BOX), &list()),
+        failed(nothing)
+    );
+    let post = json!({
+        "do": "post", "conversation": "cnv-1", "body": "B, please.", "clientId": "c-1",
+    });
+    assert_eq!(answered(&phones, command(), &post), failed(nothing));
+    let mut watch = phones.ask(HubRequest::PersonalWatchV1 {
+        box_id: REMOTE_BOX.into(),
+    });
+    let event = read_watch_event(&mut watch).expect("an answer");
+    assert_eq!(
+        (event.signal, event.failed),
+        (WatchSignal::Refused, Some(nothing))
+    );
+    assert!(server.asked().is_empty(), "the app was asked nothing");
+    assert!(server.watches.lock().unwrap().is_empty());
+}
+
+/// A phone from before servers asks this computer's own box while the app is
+/// closed, since messages are offered then too: its read and its watch hear at
+/// once that there is nothing, and the watch is refused before it is taken, so
+/// that phone waits longer each time, up to a minute (#3203).
+#[test]
+fn a_phone_from_before_servers_hears_at_once_that_its_computer_keeps_nothing() {
+    let hub = Hub::hosting();
+    let phones = phones(&hub);
+    let offered = catalog::read(&mut phones.ask(HubRequest::Catalog)).unwrap();
+    assert_eq!(offered.personal, Some(HubPersonal::SERVED));
+    let nothing = PersonalFailure::RemoteUnsupported;
+    assert_eq!(answered(&phones, query(BOX_ID), &list()), failed(nothing));
+    let mut watch = phones.ask(HubRequest::PersonalWatchV1 {
+        box_id: BOX_ID.into(),
+    });
+    let event = read_watch_event(&mut watch).expect("an answer");
+    assert_eq!(
+        (event.signal, event.failed),
+        (WatchSignal::Refused, Some(nothing))
+    );
+    assert!(read_watch_event(&mut watch).is_err(), "it ended there");
+}
+
 /// With no message on this computer, a phone is offered them also while no app
 /// is there: it then hears that a server can't be reached, and keeps what it
 /// read of it. This computer's own backend stays unasked.
@@ -354,7 +408,7 @@ fn phones_that_watch_one_server_share_the_apps_watch_of_it() {
 
 /// A hub follows at most eight servers at a time, those still being opened
 /// among them, however many phones ask at once: the link's other streams stay
-/// for chats and terminals.
+/// for chats and terminals. A ninth is read all the same.
 #[test]
 fn no_more_servers_are_followed_at_once_than_the_link_can_spare() {
     let hub = Hub::hosting();
@@ -375,6 +429,16 @@ fn no_more_servers_are_followed_at_once_than_the_link_can_spare() {
     }
     let refused = follow(8)().expect_err("a ninth server is not followed");
     assert_eq!(refused.code, BackendFailure::screen_unreachable().code);
+    // It is still read: a phone reads it whenever its watch ends.
+    let ninth = server_messages::ScreenMessages::new(Arc::clone(&servers), "s-8");
+    let read = ninth.request(
+        "team.personal_query",
+        list(),
+        Duration::from_secs(5),
+        Asks::Reads,
+    );
+    assert_eq!(read.expect("the ninth server is read"), said());
+    assert_eq!(server.asked()[0].0, "s-8");
     server.gate.open();
     for each in waiting {
         assert!(each.join().unwrap().is_ok());

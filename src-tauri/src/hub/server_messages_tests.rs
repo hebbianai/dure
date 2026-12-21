@@ -119,6 +119,92 @@ fn a_phone_sends_a_server_no_more_than_a_window_does() {
     assert_eq!(answer.unwrap_err().code, unreachable().code);
 }
 
+/// What a window of this app sends a server for `body`, by the operations it
+/// was sent: nothing when the window may not send it.
+fn windows_send(operation: PersonalOperation, body: &Value) -> Vec<(&'static str, Value)> {
+    let window = server(|_, _| Ok(listed()));
+    let person: PrincipalId = serde_json::from_value(json!("p-person")).unwrap();
+    let backend = Backend::server("ssh-build", Some(person));
+    let _ = tauri::async_runtime::block_on(backend.ask(&window.requests, operation, body, now));
+    sent_to(&window)
+}
+
+/// What the app sends a server for a phone's `body`, past the status that says
+/// whether it keeps messages, which a window asks too.
+fn phones_send(operation: PersonalOperation, body: &Value) -> Vec<(&'static str, Value)> {
+    let phone = server(|operation, _| match operation {
+        "team.status" => Ok(keeping()),
+        _ => Ok(listed()),
+    });
+    let mut asked = body.clone();
+    asked["schemaVersion"] = json!(1);
+    let _ = tauri::async_runtime::block_on(phone.ask(operation, asked));
+    let sent = sent_to(&phone).into_iter();
+    sent.filter(|(operation, _)| *operation != "team.status")
+        .collect()
+}
+
+/// Whatever a phone asks, a server is sent for it only what a window of this
+/// app would send it, word for word, and nothing a window may not (#3203).
+#[test]
+fn a_server_is_sent_for_a_phone_only_what_a_window_would_send_it() {
+    let query = |query: Value| (PersonalOperation::Query, json!({ "query": query }));
+    let command = |command: Value| (PersonalOperation::Command, json!({ "command": command }));
+    let cases = [
+        query(list()["query"].clone()),
+        query(
+            json!({ "read": "timeline", "conversation": "cnv-1", "range": { "after": 7 }, "limit": 500 }),
+        ),
+        query(json!({ "read": "recent", "kinds": ["dm"], "limit": 50, "everyone": true })),
+        query(json!({ "read": "search", "text": "key", "limit": 50 })),
+        query(json!({ "read": "audit", "after": 0, "limit": 50 })),
+        (
+            PersonalOperation::Query,
+            json!({ "query": list()["query"], "also": 1 }),
+        ),
+        command(json!({ "do": "mark_read", "conversation": "cnv-1", "seq": 8 })),
+        command(
+            json!({ "do": "post", "conversation": "cnv-1", "body": "Go ahead.", "clientId": "c-1" }),
+        ),
+        command(json!({ "do": "delete", "conversation": "cnv-1", "seq": 1 })),
+        command(json!({ "do": "edit", "conversation": "cnv-1", "seq": 1, "body": "No." })),
+        command(json!({ "do": "open_dm", "with": "prn-agent", "via": "cnv-1" })),
+        command(
+            json!({ "do": "create_channel", "name": "ops", "visibility": "private", "clientId": "c-2" }),
+        ),
+        (PersonalOperation::Open, json!({ "agentId": "agent-1" })),
+        (
+            PersonalOperation::Open,
+            json!({ "agentId": "agent-1", "managers": [] }),
+        ),
+    ];
+    let mut refused = 0;
+    for (operation, body) in &cases {
+        let window = windows_send(*operation, body);
+        refused += usize::from(window.is_empty());
+        assert_eq!(
+            phones_send(*operation, body),
+            window,
+            "{} {body}",
+            operation.name()
+        );
+    }
+    assert!(refused > 0 && refused < cases.len(), "{refused} refused");
+    // No other operation is asked of a server for a phone at all.
+    for operation in [
+        "team.personal_upload",
+        "team.personal_file",
+        "team.personal_watch",
+        "team.personal_switch",
+        "team.personal_agents",
+        "team.status",
+        "team.no_such",
+    ] {
+        let refusal = super::asked(operation).err().map(|failure| failure.code);
+        assert_eq!(refusal, Some(not_served().code), "{operation}");
+    }
+}
+
 /// A watch begins where the server is now, and tells of each page with anything
 /// in it, until nobody listens.
 #[test]
