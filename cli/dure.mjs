@@ -3974,8 +3974,6 @@ async function main() {
         const binding = typeof agent === "string" ? null : agent.runtimeBinding;
         return sendTrackedMessage({ sessionId: typeof agent === "string" ? agent : binding?.sessionId, workspaceId: opts.workspace ?? binding?.workspaceId }, text, { backend, hmuxCommand: hmuxCommand(), title: opts.messageTitle, sender: opts.messageSender, notAgent: opts.notAgent });
       },
-      sendDelivery: async (agent, backend) => (await import("./lib/send-delivery.mjs"))
-        .sendTargetDelivery({ target: agent, backend }),
       fail,
     });
   }
