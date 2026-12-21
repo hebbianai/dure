@@ -552,7 +552,11 @@ async fn rebuilt_history_restores_recorded_child_notice_without_matching_text() 
         .await
         .unwrap();
     let taken = store
-        .prepare_queued_agent_turn(&first_binding.interaction_session_id, &first_binding.runtime, 200)
+        .prepare_queued_agent_turn(
+            &first_binding.interaction_session_id,
+            &first_binding.runtime,
+            200,
+        )
         .await
         .unwrap()
         .unwrap();

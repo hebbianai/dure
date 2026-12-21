@@ -90,11 +90,18 @@ pub(crate) fn macos_menu_event<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     event: tauri::menu::MenuEvent,
 ) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-
     if event.id() != MACOS_QUIT_MENU_ID {
         return;
     }
+    confirm_quit(app);
+}
+
+/// The app menu's Quit, which the menu bar item's Quit asks for too: one
+/// prompt, then the durable exit.
+#[cfg(target_os = "macos")]
+pub(crate) fn confirm_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
     let state = app.state::<NativeQuitState>();
     let copy = state.copy.lock()
         .unwrap_or_else(|error| error.into_inner()).clone();
@@ -137,8 +144,7 @@ enum ExitDecision {
     Reissue(i32),
 }
 
-#[cfg(target_os = "macos")]
-fn reveal_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+pub(crate) fn reveal_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     for (action, result) in [
         ("unminimize", window.unminimize()),
         ("show", window.show()),
@@ -146,7 +152,7 @@ fn reveal_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     ] {
         if let Err(error) = result {
             eprintln!(
-                "[durable-window-exit] reopen action failed: label={} action={action} error={error}",
+                "[durable-window-exit] reveal action failed: label={} action={action} error={error}",
                 window.label()
             );
         }

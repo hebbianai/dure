@@ -15,6 +15,7 @@ use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, Message, Range, looks_like, set_reaction,
 };
+use crate::decision::Decision;
 use crate::file::Upload;
 use crate::host::{
     Among, Answer, Caller, Change, Command, Deliver, Disk, Dispatch, FEATURES, Founded,
@@ -72,6 +73,10 @@ pub struct MemoryHost {
     deliveries: Vec<Delivery>,
     /// The files received, by conversation. Their bytes are not kept here.
     uploads: BTreeMap<(ResourceId, AttachmentId), Upload>,
+    /// What the person decided, by number.
+    decisions: BTreeMap<u64, Decision>,
+    /// The highest number a decision was given.
+    last_decision: u64,
     disk: Disk,
     retention: BTreeMap<Option<ResourceId>, Retention>,
     prefs: BTreeMap<(PrincipalId, Option<ResourceId>), NotificationPref>,
@@ -166,6 +171,8 @@ impl MemoryHost {
             managers: BTreeMap::new(),
             deliveries: Vec::new(),
             uploads: BTreeMap::new(),
+            decisions: BTreeMap::new(),
+            last_decision: 0,
             disk: Disk::default(),
             retention: BTreeMap::new(),
             prefs: BTreeMap::new(),
@@ -719,6 +726,13 @@ impl MemoryHost {
                 }
                 Change::DropUpload { conversation, id } => {
                     self.uploads.remove(&(conversation, id));
+                }
+                Change::PutDecision(decision) => {
+                    self.last_decision = self.last_decision.max(decision.number);
+                    self.decisions.insert(decision.number, *decision);
+                }
+                Change::DropDecision { number } => {
+                    self.decisions.remove(&number);
                 }
                 Change::SetLimit { limit, place, to } => match to {
                     Some(to) => {
@@ -1278,6 +1292,30 @@ impl HostFacts for MemoryHost {
             .values()
             .find(|upload| &upload.uploader == uploader && &upload.client_id == client_id)
             .cloned()
+    }
+
+    fn decisions(&self, project: &str, limit: usize) -> Vec<Decision> {
+        self.decisions
+            .values()
+            .filter(|decision| decision.project == project)
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
+    fn decision(&self, number: u64) -> Option<Decision> {
+        self.decisions.get(&number).cloned()
+    }
+
+    fn decision_from(&self, conversation: &ResourceId, seq: u64) -> Option<Decision> {
+        self.decisions
+            .values()
+            .find(|decision| &decision.conversation == conversation && decision.seq == seq)
+            .cloned()
+    }
+
+    fn last_decision(&self) -> u64 {
+        self.last_decision
     }
 
     fn stored_kibibytes(&self, member: &PrincipalId) -> u32 {

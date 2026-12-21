@@ -812,12 +812,10 @@ async fn advance_locked(
             // Any other refusal, such as the source's, is not the
             // account's fault either.
             _ => {
-                return stop(
-                    state,
-                    &record,
-                    AgentRecoveryStopV1::Failed { code: error.code },
-                )
-                .await;
+                let code = crate::agent_runtime_stop_boundary::retained_reason(&error)
+                    .unwrap_or(&error.code)
+                    .to_owned();
+                return stop(state, &record, AgentRecoveryStopV1::Failed { code }).await;
             }
         }
     };
@@ -928,7 +926,7 @@ fn reads_quota_groups(provider_id: &ProviderIdV1) -> bool {
 
 /// Whether one of the Agent's attempts still owns work, read without a
 /// write: unstopped, before its turn is admitted or its prompt delivered.
-async fn owns_unfinished_attempt(
+pub(crate) async fn owns_unfinished_attempt(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<bool, &'static str> {

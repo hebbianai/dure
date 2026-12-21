@@ -87,6 +87,7 @@ mod managed_hooks;
 mod managed_create_resolution;
 #[path = "hmux/managed_provider_launch.rs"]
 mod managed_provider_launch;
+mod menu_bar;
 mod mobile_pairing;
 mod native_title_bar;
 mod notification_click_qa;
@@ -2309,6 +2310,7 @@ pub fn run() {
             mobile_simulator::mobile_simulator_act,
             #[cfg(target_os = "macos")]
             durable_window_exit::set_app_quit_confirmation_copy,
+            menu_bar::menu_bar_show,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,

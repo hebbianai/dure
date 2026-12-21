@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { ProviderUsage } from "@/lib/usage/usageMeter";
-import { claudeLogin } from "@/test/claudeLoginUsageFixture";
+import { servedLogin } from "@/test/loginUsageFixture";
 import {
 	accountLoginUsage,
-	applyCodexSnapshot,
 	accountSnapshotForCredential,
 	accountSnapshotFreshness,
 	type ResetWindow,
@@ -11,41 +9,8 @@ import {
 	uncheckedUsage,
 } from "./accountUsageSnapshots";
 
-const EMPTY_USAGE: ProviderUsage = {
-	input: 10,
-	output: 20,
-	cacheRead: 0,
-	cacheWrite: 0,
-	total: 30,
-	usedPercent: null,
-	usedPercentWeekly: null,
-	resetsAt: null,
-	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
-	rateLimits: [],
-};
-
 describe("accountUsageSnapshots", () => {
-	it("keeps token accounting while applying the last successful limits", () => {
-		const usage = applyCodexSnapshot(EMPTY_USAGE, {
-			credentialId: "cx",
-			capturedAt: 100,
-			attemptedAt: 200,
-			error: "codex_usage_unavailable",
-			rateLimits: [
-				{
-					limitId: "codex",
-					limitName: null,
-					usedPercent: 42,
-					usedPercentWeekly: 55,
-					resetsAt: 300,
-					weeklyResetsAt: 400,
-				},
-			],
-		});
-		expect(usage.total).toBe(30);
-		expect(usage.usedPercent).toBe(42);
-		expect(usage.usedPercentCapturedAt).toBe(100);
+	it("calls a check that failed since its last success stale", () => {
 		expect(
 			accountSnapshotFreshness(
 				{
@@ -57,30 +22,6 @@ describe("accountUsageSnapshots", () => {
 				110,
 			),
 		).toBe("stale");
-	});
-
-	it("does not present a logged general limit as part of a model-only snapshot", () => {
-		const usage = applyCodexSnapshot(
-			{ ...EMPTY_USAGE, usedPercent: 77 },
-			{
-				credentialId: "cx",
-				capturedAt: 100,
-				attemptedAt: 100,
-				error: null,
-				rateLimits: [
-					{
-						limitId: "codex-model",
-						limitName: "Model",
-						usedPercent: 12,
-						usedPercentWeekly: null,
-						resetsAt: 300,
-						weeklyResetsAt: null,
-					},
-				],
-			},
-		);
-		expect(usage.usedPercent).toBeNull();
-		expect(usage.rateLimits[0]?.limitId).toBe("codex-model");
 	});
 
 	it("matches the implicit default credential without guessing another account", () => {
@@ -108,11 +49,11 @@ describe("accountUsageSnapshots", () => {
 
 	it("finds an account's limits by its credential, the default login by none, and parses them", () => {
 		const logins = [
-			claudeLogin("acc-work", {
+			servedLogin("acc-work", {
 				capturedAt: 100,
 				fiveHour: { usedPercent: 40, resetsAt: 2_000 },
 			}),
-			claudeLogin(null, { capturedAt: 90 }),
+			servedLogin(null, { capturedAt: 90 }),
 			{ credentialId: "acc-unread", usage: null },
 		];
 		expect(accountLoginUsage(logins, "acc-work")?.fiveHour).toEqual({

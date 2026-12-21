@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { startSupport } from "../cli/lib/agent-start-query.mjs";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -1882,9 +1883,9 @@ function runCli(root, args, environment = {}, cwd = process.cwd(), input) {
   });
 }
 
-function runCliAsync(root, args, environment = {}, cwd = process.cwd()) {
+function runCliAsync(root, args, environment = {}, cwd = process.cwd(), entry = cliPath) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [cliPath, ...functionalArguments(args)], {
+    const child = spawn(process.execPath, [entry, ...functionalArguments(args)], {
       cwd,
       env: {
         ...process.env,
@@ -2041,22 +2042,44 @@ async function installClientControlFixture(
 }
 
 describe("dure run and spawn CLI", () => {
+  it("does not send a remote terminal launch even if a newer backend advertises it", async () => {
+    const root = temporaryRoot();
+    const capabilities = ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1",
+      "agent_spawn.cloud_antigravity.v1", "account_recovery.v1"];
+    const { profile, socketPath } = managedLocalCatalog(root, capabilities, { backendId: "fixture" });
+    expect(startSupport(profile, { kind: "cloud", environmentId: "project_a" }, "antigravity").unsupported?.code)
+      .toBe("agent_spawn_start_unsupported");
+    const backend = localBackendServer(profile, () => ({}));
+    try {
+      await listen(backend.server, socketPath);
+      const result = await runCliAsync(root, ["run", "--project", "dure", "--cloud", "--provider", "antigravity",
+        "--env", "project_a", "--account", "work", "--no-parent", prompt], { HOME: root });
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("This build cannot start");
+      expect(backend.requests).toEqual([]);
+    } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+  });
+
   it("requires the Claude writer even on a backend that already supports Codex Cloud", () => {
     const profile = { expected: { capabilities: ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"] } };
     expect(startSupport(profile, { kind: "cloud" }, "codex").unsupported).toBeUndefined();
     expect(startSupport(profile, { kind: "cloud" }, "claude").unsupported?.code).toBe("agent_spawn_start_unsupported");
+    profile.expected.capabilities.push("agent_spawn.cloud_claude.v1");
+    expect(startSupport(profile, { kind: "cloud" }, "antigravity").unsupported?.code).toBe("agent_spawn_start_unsupported");
   });
   it.each([
     ["codex", undefined, false], ["codex", "scope~asenvcfg_sample", true],
     ["claude", undefined, false], ["claude", undefined, true],
+    ["antigravity", "project_a", true],
   ])("starts a %s Cloud chat through New with environment %s and prompt file %s", async (providerId, environmentId, useFile) => {
     const root = temporaryRoot();
     const capabilities = ["agent_spawn.start.v1", "agent_spawn.cloud_reader.v1", "agent_spawn.cloud.v1"];
     if (providerId === "claude") capabilities.push("agent_spawn.cloud_claude.v1");
+    if (providerId === "antigravity") capabilities.push("agent_spawn.cloud_antigravity.v1");
     const { profile, socketPath } = managedLocalCatalog(root, [...capabilities, "account_recovery.v1"], { backendId: "fixture" });
     const backend = localBackendServer(profile, ({ operation, body }) => {
       if (operation === "provider_recovery.get") {
-        return { schemaVersion: 1, profiles: [{ schemaVersion: 1, providerId: "codex",
+        return { schemaVersion: 1, profiles: [{ schemaVersion: 1, providerId,
           referenceId: "work", credentialGeneration: "generation-2" }] };
       }
       const { note, place, name, prepareOnly, ...settings } = body;
@@ -2071,14 +2094,26 @@ describe("dure run and spawn CLI", () => {
     });
     try {
       await listen(backend.server, socketPath);
+      let entry = cliPath;
+      if (providerId === "antigravity") {
+        // Enable the writer only inside a disposable CLI copy. The real
+        // manifest is exercised unchanged by the refusal test above.
+        const bundle = join(root, "cli");
+        cpSync(new URL("../cli/", import.meta.url), bundle, { recursive: true });
+        const path = join(bundle, "lib/control-plane-build-identity.json");
+        const manifest = JSON.parse(readFileSync(path, "utf8"));
+        manifest.identity.capabilities.push("agent_spawn.cloud_antigravity.v1");
+        writeFileSync(path, JSON.stringify(manifest));
+        entry = join(bundle, "dure.mjs");
+      }
       const file = join(root, "cloud-brief.txt");
       if (useFile) writeFileSync(file, prompt);
       const result = await runCliAsync(root, [
         "run", "--cloud", "--project", "dure", "--name", "worker", "--no-parent", "--json",
-        ...(providerId === "claude" ? ["--provider", "claude"] : []),
+        ...(providerId === "codex" ? [] : ["--provider", providerId]),
         ...(environmentId ? ["--account", "work", "--env", environmentId] : []),
         ...(useFile ? ["--prompt-file", file] : [prompt]),
-      ], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
+      ], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") }, process.cwd(), entry);
       expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(result.stdout + result.stderr).not.toContain(prompt);
       expect(JSON.parse(result.stdout).summary).toMatchObject({ state: "succeeded", interactionProfile: "structured_protocol" });
@@ -2086,6 +2121,9 @@ describe("dure run and spawn CLI", () => {
       expect(starts.map(({ body }) => body.prepareOnly)).toEqual([true, false]);
       for (const { expected, body } of starts) {
         expect(expected.requiredCapabilities).toEqual(expect.arrayContaining(capabilities));
+        if (providerId === "antigravity") expect(JSON.parse(result.stdout).summary.cloud).toMatchObject({
+          delivery: "sent", provider: "antigravity", read: expect.stringContaining("dure read"),
+        });
         if (providerId === "claude") expect(JSON.parse(result.stdout).summary.cloud).toMatchObject({
           delivery: "sent", provider: "claude", stop: "Open Claude to stop this cloud session.",
         });
@@ -2107,6 +2145,9 @@ describe("dure run and spawn CLI", () => {
       [["--cloud", "--env", "https://example.com"], "published environment ID"],
       [["--cloud", "--provider", "claude"], "Update the backend"],
       [["--cloud", "--provider", "claude", "--env", "asenvcfg_demo"], "Omit it for Claude"],
+      [["--cloud", "--provider", "antigravity"], "exact remote project ID"],
+      [["--cloud", "--provider", "antigravity", "--env", "project_a"], "--account"],
+      [["--cloud", "--provider", "antigravity", "--env", "Project A"], "exact remote project ID"],
       [["--cloud", "--provider", "opencode"], "supports Codex and Claude"],
       [["--cloud", "--runtime", "terminal"], "Cloud agents use chat"],
       [["--cloud", "--worktree", "worker"], "Cloud agents use chat"],

@@ -157,22 +157,29 @@ async fn claim_and_deliver(
         }
     };
     let held_messages = claim.backlog.as_ref().and_then(held_messages);
-    let request =
-        match prepare_wake_request(state, session, &claim.delivery, handoff, held_messages).await {
-            Ok(request) => request,
-            Err(reason_code) => {
-                return record_queued_wake(
-                    state,
-                    session,
-                    context,
-                    &claim.delivery,
-                    wake_capability,
-                    reason_code,
-                    claimed_at_ms,
-                )
-                .await;
-            }
-        };
+    let request = match prepare_wake_request(
+        state,
+        session,
+        format!("wake:{}", claim.delivery.receipt_id),
+        handoff,
+        held_messages,
+    )
+    .await
+    {
+        Ok(request) => request,
+        Err(reason_code) => {
+            return record_queued_wake(
+                state,
+                session,
+                context,
+                &claim.delivery,
+                wake_capability,
+                reason_code,
+                claimed_at_ms,
+            )
+            .await;
+        }
+    };
     match state.workflow_prompt_deliverer.deliver(request).await {
         Ok(evidence) => {
             let effect_ref = wake_effect_ref(evidence.delivery_identity_parts())?;
@@ -237,10 +244,12 @@ async fn transition_wake(
         .map_err(orchestration_service_error)
 }
 
-async fn prepare_wake_request(
+/// The Host's request to type `handoff` into the Session as another agent's
+/// message, under `delivery_idempotency_key`; or why it waits.
+pub(crate) async fn prepare_wake_request(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
-    delivery: &DeliveryReceipt,
+    delivery_idempotency_key: String,
     handoff: String,
     held_messages: Option<HeldMessagesV1>,
 ) -> Result<WorkflowPromptDeliveryRequestV1, &'static str> {
@@ -280,7 +289,7 @@ async fn prepare_wake_request(
     };
     let request = WorkflowPromptDeliveryRequestV1 {
         runtime_kind_id,
-        delivery_idempotency_key: format!("wake:{}", delivery.receipt_id),
+        delivery_idempotency_key,
         session: session.clone(),
         intent: WorkflowPromptDeliveryIntentV1::AgentMessage {
             provider_conversation_id,

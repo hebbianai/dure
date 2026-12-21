@@ -84,3 +84,106 @@ export function askingAgain({ deadlineMs, clock = Date.now }) {
     },
   };
 }
+
+const GENERATION_REPLACED_ERRORS = new Set([
+  "backend_transport_unavailable",
+  "backend_transport_generation_mismatch",
+]);
+
+function admissionRefusalOf(error) {
+  const code =
+    backendRefusalCode(error) ??
+    (error?.code === "backend_transport_remote_error" ? error?.remoteCode : undefined);
+  return BACKEND_ADMISSION_REFUSALS.has(code) ? code : undefined;
+}
+
+function isGenerationReplaced(error) {
+  return GENERATION_REPLACED_ERRORS.has(error?.code) || admissionRefusalOf(error) === "recovering";
+}
+
+function sameBackendGeneration(left, right) {
+  return (
+    left?.profile?.id === right?.profile?.id &&
+    left?.profile?.expected?.generation === right?.profile?.expected?.generation &&
+    left?.profile?.transport?.endpoint?.path === right?.profile?.transport?.endpoint?.path
+  );
+}
+
+/**
+ * The result of a read-only `read(backend)` lookup, repeated when the backend
+ * is busy or switching generations. When `pickBackend` is provided and a read
+ * fails because its chosen backend generation was replaced (`recovering`,
+ * `backend_transport_unavailable`, or `backend_transport_generation_mismatch`),
+ * this re-picks the current backend and repeats ONLY the read-only lookup
+ * (bounded by `pauses`). Never use this for a mutating request that may have
+ * reached a backend.
+ */
+export async function readPastBackendSwitch(
+  read,
+  { backend, pickBackend, onBackend, pauses = ADMISSION_RETRY_PAUSES_MS, pause = sleep } = {},
+) {
+  let current = backend;
+  let needsPick = false;
+  let lastError = null;
+  let lastRefusal;
+  let pauseIndex = 0;
+
+  for (let attempt = 0; ; attempt += 1) {
+    if (needsPick) {
+      let next;
+      try {
+        next = await pickBackend();
+      } catch (pickError) {
+        if (pickError?.code === "recovering" || pickError?.retryable === true) {
+          if (attempt === pauses.length) throw pickError;
+          await pause(pauses[Math.min(pauseIndex, pauses.length - 1)]);
+          pauseIndex += 1;
+          continue;
+        }
+        throw pickError;
+      }
+      if (next?.error && (next.error.code === "recovering" || next.error.retryable === true)) {
+        if (attempt === pauses.length) {
+          return await read(next);
+        }
+        await pause(pauses[Math.min(pauseIndex, pauses.length - 1)]);
+        pauseIndex += 1;
+        continue;
+      }
+      needsPick = false;
+      if (!next?.error && next?.profile && sameBackendGeneration(current, next)) {
+        if (lastRefusal !== "recovering") throw lastError;
+      } else {
+        current = next;
+        onBackend?.(next);
+      }
+    }
+
+    try {
+      return await read(current);
+    } catch (error) {
+      const cause = error?.code === "dure_send_target_unreadable" ? error.cause : error;
+      const refusal = admissionRefusalOf(cause);
+      const replaced = Boolean(pickBackend) && isGenerationReplaced(cause);
+      if (!refusal && !replaced) throw error;
+      if (attempt === pauses.length) {
+        if (refusal && error instanceof BackendTransportError) {
+          throw stillRefused(error, refusal, pauses);
+        }
+        throw error;
+      }
+      lastError = error;
+      lastRefusal = refusal;
+      if (replaced) {
+        needsPick = true;
+        if (refusal === "recovering") {
+          await pause(pauses[Math.min(pauseIndex, pauses.length - 1)]);
+          pauseIndex += 1;
+        }
+      } else {
+        await pause(pauses[Math.min(pauseIndex, pauses.length - 1)]);
+        pauseIndex += 1;
+      }
+    }
+  }
+}

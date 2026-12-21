@@ -1,16 +1,8 @@
-import type {
-	AntigravityUsageSnapshot,
-	CodexUsageSnapshot,
-	UsageRecentReport,
-} from "@/lib/ipc";
-import {
-	codexAccountUsage,
-	type CodexAccountUsage,
-} from "@/lib/usage/usageAccounts";
+import type { AntigravityUsageSnapshot, UsageRecentReport } from "@/lib/ipc";
+import { codexAccountUsage } from "@/lib/usage/usageAccounts";
 import {
 	accountLoginUsage,
 	accountSnapshotForCredential,
-	applyCodexSnapshot,
 	type ResetWindow,
 	shownResetWindows,
 	type UncheckedUsage,
@@ -96,18 +88,17 @@ export function claudeAccountMeter(
 	};
 }
 
-/** Provider-observed limit for one Codex credential. App Server snapshots
- * override session-log limits without changing the account's token ledger. */
+/** Provider-observed limit for one Codex credential: its account usage
+ * check as the backend reads it, over its session logs' (`withCodexCheck`). */
 export function codexAccountMeter(
-	accounts: CodexAccountUsage[] | undefined,
-	snapshots: readonly CodexUsageSnapshot[] | undefined,
+	report: UsageRecentReport,
 	credentialId: string | undefined | null,
 	nowSec: number,
 ): AccountUsageMeter | null {
-	const logged = codexAccountUsage(accounts, credentialId)?.usage;
-	const snapshot = accountSnapshotForCredential(snapshots, credentialId);
-	if (!logged && !snapshot) return null;
-	const usage = applyCodexSnapshot(logged ?? EMPTY_USAGE, snapshot);
+	const logged = codexAccountUsage(report.codexAccounts, credentialId)?.usage;
+	const login = accountLoginUsage(report.codexLogins, credentialId);
+	if (!logged && !login) return null;
+	const usage = withCodexCheck(logged ?? EMPTY_USAGE, login, nowSec);
 	return accountMeter(
 		codexMeter(usage, nowSec),
 		codexModelMeters(usage, nowSec),
@@ -229,6 +220,40 @@ export function loginGeneralLimits(
 	};
 }
 
+/** A Codex account's limits as its account usage check last read them, by
+ * the backend's reader (`codexLogins`), over the usage its session logs
+ * attribute to it: a check that read a limit that has not reset outranks
+ * the logs, whose readings carry no time. The token ledger stays the logs'. */
+export function withCodexCheck(
+	usage: ProviderUsage,
+	login: RegisteredLoginUsage | null,
+	nowSec: number,
+): ProviderUsage {
+	if (!login) return usage;
+	const general = loginGeneralLimits(login, nowSec);
+	// A limit is known by its place: its identifier is not served.
+	const rateLimits = login.separateLimits.flatMap((limit, index) => {
+		const fiveHour = current(limit.fiveHour, nowSec);
+		const weekly = current(limit.weekly, nowSec);
+		if (!fiveHour && !weekly) return [];
+		return [
+			{
+				limitId: `separate:${index}`,
+				limitName: limit.name,
+				usedPercent: fiveHour?.usedPercent ?? null,
+				usedPercentWeekly: weekly?.usedPercent ?? null,
+				resetsAt: seconds(fiveHour?.resetsAtMs ?? null),
+				weeklyResetsAt: seconds(weekly?.resetsAtMs ?? null),
+			},
+		];
+	});
+	const read =
+		general.usedPercent != null ||
+		general.usedPercentWeekly != null ||
+		rateLimits.length > 0;
+	return read ? { ...usage, ...general, rateLimits } : usage;
+}
+
 /** A login's limits beside the two over every model that are current at
  * `nowSec`, 0% included: each model's own weekly window, then windows Dure
  * does not know, with no name to show (the provider's identifier is not
@@ -328,12 +353,7 @@ const ACCOUNT_METER_RESOLVERS: Partial<
 	claude: (report, credentialId, _dir, nowSec) =>
 		claudeAccountMeter(report, credentialId, nowSec),
 	codex: (report, credentialId, _dir, nowSec) =>
-		codexAccountMeter(
-			report.codexAccounts,
-			report.codexAccountSnapshots,
-			credentialId,
-			nowSec,
-		),
+		codexAccountMeter(report, credentialId, nowSec),
 	antigravity: (report, credentialId, _dir, nowSec) =>
 		antigravityAccountMeter(
 			report.antigravityAccountSnapshots,
@@ -366,7 +386,7 @@ const WEEKLY_USAGE_READERS: Partial<Record<Provider, (
 ) => number | null>> = {
     claude: (report, credentialId, nowSec) => current(accountLoginUsage(report.claudeLogins, credentialId)?.weekly ?? null, nowSec)?.usedPercent ?? null,
     codex: (report, credentialId, nowSec) => {
-        const usage = applyCodexSnapshot(codexAccountUsage(report.codexAccounts, credentialId)?.usage ?? EMPTY_USAGE, accountSnapshotForCredential(report.codexAccountSnapshots, credentialId));
+        const usage = withCodexCheck(codexAccountUsage(report.codexAccounts, credentialId)?.usage ?? EMPTY_USAGE, accountLoginUsage(report.codexLogins, credentialId), nowSec);
         return usage.weeklyResetsAt == null || usage.weeklyResetsAt > nowSec ? usage.usedPercentWeekly : null;
     },
 };
