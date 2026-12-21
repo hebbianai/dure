@@ -5,8 +5,8 @@ mod windows;
 
 #[cfg(unix)]
 pub use unix::{
-    UnixSocketPeerIdentity, current_user_identity, peer_identity_for_socket,
-    verify_pathname_socket_listener, verify_pathname_socket_same_user,
+    UnixSocketPeerIdentity, accepted_socket_peer_process, current_user_identity,
+    peer_identity_for_socket, verify_pathname_socket_listener, verify_pathname_socket_same_user,
 };
 #[cfg(windows)]
 pub use windows::{

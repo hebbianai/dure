@@ -17,7 +17,7 @@ const LEAD: &str = "lead-agent";
 const WORKSPACE: &str = "lead-workspace";
 
 /// A backend whose notices are on, as every build's are, not hosting yet.
-async fn backend() -> (TempDir, ServiceState) {
+pub(super) async fn backend() -> (TempDir, ServiceState) {
     let (root, mut state) = goal_runtime_fixture().await;
     state.phone_hub.notices = Notices::new(root.path(), true);
     // A notice waits for its receipts in one request slot while the receipts
@@ -27,7 +27,7 @@ async fn backend() -> (TempDir, ServiceState) {
 }
 
 /// A backend that hosts its personal workspace, as each does.
-async fn hosting() -> (TempDir, Arc<ServiceState>) {
+pub(super) async fn hosting() -> (TempDir, Arc<ServiceState>) {
     let (root, state) = backend().await;
     state.phone_hub.host(Weak::new()).await.unwrap();
     (root, Arc::new(state))
@@ -42,7 +42,7 @@ fn from(agent: &str, text: &str) -> Value {
 }
 
 /// One of the personal workspace's operations, as a client sends it.
-async fn personal(
+pub(super) async fn personal(
     state: &ServiceState,
     operation: &str,
     body: Value,
@@ -64,7 +64,7 @@ async fn recent(state: &ServiceState) -> Value {
     answered["answer"]["with"].clone()
 }
 
-async fn timeline(state: &ServiceState, conversation: &Value) -> Vec<Value> {
+pub(super) async fn timeline(state: &ServiceState, conversation: &Value) -> Vec<Value> {
     let body = json!({
         "schemaVersion": 1,
         "query": { "read": "timeline", "conversation": conversation, "range": "latest", "limit": 50 },
@@ -697,7 +697,7 @@ async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
     let messages = timeline(&state, &kept["conversation"]).await;
 
     // The host's own rules for a question decide: a single choice, and a
-    // secret, which no client draws a card for yet.
+    // secret, which only `dure secret run` asks for.
     let single = json!({
         "response": {
             "kind": "select",
@@ -717,7 +717,7 @@ async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
     });
     for (ask, why) in [
         (single, "not_2_to_6_options"),
-        (secret, "no_secret_card_yet"),
+        (secret, "by_dure_secret_run"),
     ] {
         let mut asking = from(LEAD, "Which way?");
         asking["ask"] = ask;

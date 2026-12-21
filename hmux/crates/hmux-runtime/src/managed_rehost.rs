@@ -405,9 +405,12 @@ fn continue_state(
             };
             validate_replacement_identity(&receipt, &prepared, discovery_root)?;
             reservation
-                .checkpoint_replacement_receipt(serde_json::to_string(&receipt).map_err(|_| {
-                    ManagedRehostError::unknown("replacement receipt is not serializable")
-                })?)
+                // The checkpoint, a file, never names the Host.
+                .checkpoint_replacement_receipt(
+                    serde_json::to_string(&receipt.without_spawned_host()).map_err(|_| {
+                        ManagedRehostError::unknown("replacement receipt is not serializable")
+                    })?,
+                )
                 .map_err(ManagedRehostError::unknown)?;
             inject_fault("after_replacement_create");
             receipt

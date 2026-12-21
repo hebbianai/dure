@@ -24,6 +24,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use hebbian_process_sampler::RunningProgram;
 use hmux_runtime_contract::ProviderStateEnvironment;
 
 use super::ClaudeUsageReading;
@@ -92,22 +93,22 @@ pub enum LoginStoreError {
     Unnamed,
 }
 
-/// One running program, as the host sees it.
-#[derive(Clone, Debug, Default)]
-pub struct RunningProgram {
-    pub pid: u32,
-    pub name: OsString,
-    pub exe: Option<PathBuf>,
-    pub cmd: Vec<OsString>,
-    /// Empty when it cannot be read.
-    pub environ: Vec<OsString>,
-}
-
 /// A program found as a launch would find it, with the shell's environment.
-#[derive(Clone, Debug, PartialEq)]
+/// That environment holds the person's secrets, so it is shown by name alone.
+#[derive(Clone, PartialEq)]
 pub struct LoginShellCommand {
     pub executable: PathBuf,
     pub environment: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for LoginShellCommand {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LoginShellCommand")
+            .field("executable", &self.executable)
+            .field("environment", &self.environment.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// Why `claude` could not be found as a launch would find it.
@@ -328,8 +329,12 @@ pub fn claude_uses_login(
     let own = std::process::id();
     programs.iter().any(|program| {
         program.pid != own
-            && is_claude_program(&program.name, program.exe.as_deref(), &program.cmd)
-            && selects_login(&program.environ, selected, home)
+            && is_claude_program(
+                &program.name,
+                program.executable.as_deref(),
+                &program.arguments,
+            )
+            && selects_login(&program.environment, selected, home)
     })
 }
 

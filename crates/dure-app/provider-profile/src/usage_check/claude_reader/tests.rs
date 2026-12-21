@@ -351,13 +351,13 @@ async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
     let elsewhere = RunningProgram {
         pid: std::process::id() + 1,
         name: "claude".into(),
-        environ: vec![format!("CLAUDE_CONFIG_DIR={}", home.join("other").display()).into()],
+        environment: vec![format!("CLAUDE_CONFIG_DIR={}", home.join("other").display()).into()],
         ..RunningProgram::default()
     };
     PROGRAMS.with(|programs| *programs.borrow_mut() = Some(vec![elsewhere.clone()]));
     assert!(!Reader::login_in_use(home, &account, &directory).await);
     let on_it = RunningProgram {
-        environ: vec![format!("CLAUDE_CONFIG_DIR={}", directory.display()).into()],
+        environment: vec![format!("CLAUDE_CONFIG_DIR={}", directory.display()).into()],
         ..elsewhere
     };
     PROGRAMS.with(|programs| *programs.borrow_mut() = Some(vec![on_it.clone()]));
@@ -400,4 +400,82 @@ async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
             Some(code)
         );
     }
+}
+
+const WAITS: &str = "ZZ_CLAUDE_READER_CHILD_WAITS";
+
+/// Not a test of its own: the program the next test starts as `claude`. It
+/// is this test's own one because macOS ends a copy of a system program
+/// such as `sleep`.
+#[test]
+fn a_child_waits_for_its_input() {
+    if std::env::var_os(WAITS).is_some() {
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+}
+
+/// A running Claude Code is found by its program and the config directory
+/// in its environment, as this host's processes show them.
+#[test]
+fn a_running_claude_code_on_the_login_is_found() {
+    use std::io::BufRead as _;
+    use std::process::{Command, Stdio};
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let work = home.join(".dure/accounts/claude-work");
+    let other = home.join(".dure/accounts/claude-other");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let claude = home.join("claude");
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &claude).unwrap();
+    let mut child = Command::new(&claude)
+        .args([
+            "--exact",
+            "usage_check::claude_reader::tests::a_child_waits_for_its_input",
+        ])
+        .env_clear()
+        .env(WAITS, "1")
+        .env("CLAUDE_CONFIG_DIR", &work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Its first line: the test harness has started.
+    std::io::BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut String::new())
+        .unwrap();
+    let uses = |login: &Path| {
+        claude_uses_login(
+            hebbian_process_sampler::running_programs().ok().as_deref(),
+            Some(login),
+            home,
+        )
+    };
+    let (found, other_clear) = (uses(&work), !uses(&other));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(found);
+    assert!(other_clear);
+}
+
+/// The login shell's environment and a running program's hold the person's
+/// secrets: neither shows a value, in a log, a panic or a failed test.
+#[test]
+fn what_the_host_gives_shows_environments_by_name_alone() {
+    let command = LoginShellCommand {
+        executable: PathBuf::from("/opt/claude/bin/claude"),
+        environment: BTreeMap::from([(
+            "ANTHROPIC_API_KEY".to_owned(),
+            "sk-ant-fixture-secret".to_owned(),
+        )]),
+    };
+    let programs = Some(vec![RunningProgram {
+        environment: vec!["CLAUDE_CODE_OAUTH_TOKEN=fixture-oauth-token".into()],
+        ..RunningProgram::default()
+    }]);
+    let shown = format!("{command:?} {command:#?} {programs:?} {programs:#?}");
+    assert!(shown.contains("ANTHROPIC_API_KEY"), "{shown}");
+    assert!(shown.contains("CLAUDE_CODE_OAUTH_TOKEN"), "{shown}");
+    assert!(!shown.contains("sk-ant-fixture-secret"), "{shown}");
+    assert!(!shown.contains("fixture-oauth-token"), "{shown}");
 }

@@ -1,0 +1,247 @@
+// What the quick message box (#3098) and the main window say to each other.
+// The main window holds the one draft and the one Send (quickMessageHost.ts)
+// and tells the box what to show; the box tells it what the person did. Both
+// sides read what the other sent here, and drop what does not read as one.
+import { PROVIDER_IDS } from "@/lib/agents/providerCatalog";
+import type { MessageQuote } from "@/lib/team/messageQuote";
+import type { TeamNotice } from "@/lib/team/teamModel";
+import type { Provider } from "@/types";
+
+/** The floating window's label, as the native side makes it. */
+export const QUICK_MESSAGE_WINDOW = "quick-message";
+/** The main window to the box: what it shows now. */
+export const QUICK_MESSAGE_STATE_EVENT = "quick-message:state";
+/** The box to the main window: what the person did. */
+export const QUICK_MESSAGE_INTENT_EVENT = "quick-message:intent";
+/** The native side to the box: it was shown, by its shortcut or by the app. */
+export const QUICK_MESSAGE_SHOWN_EVENT = "quick-message:shown";
+
+/** How the box writes to an agent, as Work's screen decides it
+ * (workRowBox): into their conversation (`message`), with the first words
+ * that open it (`first`), or not at all: only Work shows that agent's own
+ * box (`opensInDure`). */
+export type QuickRecipientKind = "message" | "first" | "opensInDure";
+
+/** One of Work's rows, as the box's picker lists it. */
+export interface QuickRecipient {
+	/** Work's row key. */
+	id: string;
+	name: string;
+	/** What tells it from another of the same name, in words. */
+	detail?: string;
+	provider?: Provider;
+	waits: boolean;
+	kind: QuickRecipientKind;
+	/** Files can go with its messages. */
+	files: boolean;
+}
+
+/** A file in the draft, by the main window's id for it: its bytes stay
+ * there. */
+interface QuickFile {
+	id: string;
+	fileName: string;
+	mediaType: string;
+	bytes: number;
+}
+
+/** The message the draft answers, as its box shows it. */
+export type QuickQuote = { is: "words"; name: string; words: string } | { is: Exclude<MessageQuote["is"], "words"> };
+
+/** The chosen recipient's draft. */
+export interface QuickDraft {
+	body: string;
+	files: QuickFile[];
+	sending: boolean;
+	notice?: TeamNotice;
+	quote?: QuickQuote;
+}
+
+export interface QuickMessageState {
+	/** The main window's run of the host: a new one starts `rev` again. */
+	host: string;
+	/** Counts up with every state one host sends. */
+	rev: number;
+	recipients: QuickRecipient[];
+	/** None until the person picks one, or while the one picked is gone. */
+	chosen: string | null;
+	draft: QuickDraft | null;
+	/** The latest edit of the box (`from`, `seq`) the host applied: words the
+	 * box wrote since are not in `draft` yet. */
+	applied: { from: string; seq: number };
+}
+
+/** A file the box read in, with its bytes, by the box's own id for it: the
+ * main window keeps that id, so the box shows the file at once and knows it
+ * again when the main window's draft has it. */
+export interface QuickFileAdded {
+	id: string;
+	fileName: string;
+	mediaType: string;
+	bytes: number;
+	dataB64: string;
+}
+
+/** What the person did in the box. `from` names the box's run; `seq` counts
+ * its edits, in order; `to` is the recipient the box showed when it was
+ * done, so nothing lands in another's draft. */
+export type QuickMessageIntent = { from: string } & (
+	| { kind: "opened" }
+	| { kind: "closed" }
+	| { kind: "choose"; seq: number; id: string }
+	| { kind: "write"; seq: number; to: string; body: string }
+	| { kind: "send"; seq: number; to: string; body: string }
+	| { kind: "attach"; seq: number; to: string; files: QuickFileAdded[] }
+	| { kind: "detach"; to: string; id: string }
+	| { kind: "unquote"; to: string }
+	| { kind: "dismiss"; to: string }
+	| { kind: "openInDure"; id: string }
+	| { kind: "newAgent" }
+);
+
+type WithoutFrom<Intent> = Intent extends unknown ? Omit<Intent, "from"> : never;
+/** What the box asks, before it names its run. */
+export type QuickMessageAsk = WithoutFrom<QuickMessageIntent>;
+
+type Fields = Record<string, unknown>;
+
+const fields = (value: unknown): Fields | undefined =>
+	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Fields) : undefined;
+const text = (value: unknown): value is string => typeof value === "string";
+const count = (value: unknown): value is number =>
+	typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const optionalCount = (value: unknown) => value === undefined || count(value);
+const KINDS: ReadonlySet<string> = new Set<QuickRecipientKind>(["message", "first", "opensInDure"]);
+const GONE: ReadonlySet<string> = new Set(["deleted", "removed", "earlier"]);
+
+/** Each of `values` that reads, or nothing when one does not. */
+function every<T>(values: unknown, read: (value: unknown) => T | undefined): T[] | undefined {
+	if (!Array.isArray(values)) return undefined;
+	const read_ = values.map(read);
+	return read_.every((each) => each !== undefined) ? (read_ as T[]) : undefined;
+}
+
+function readRecipient(value: unknown): QuickRecipient | undefined {
+	const row = fields(value);
+	if (!row || !text(row.id) || !text(row.name) || typeof row.waits !== "boolean") return undefined;
+	if (!text(row.kind) || !KINDS.has(row.kind) || typeof row.files !== "boolean") return undefined;
+	if (row.detail !== undefined && !text(row.detail)) return undefined;
+	const provider = PROVIDER_IDS.includes(row.provider as Provider) ? (row.provider as Provider) : undefined;
+	return {
+		id: row.id,
+		name: row.name,
+		...(row.detail === undefined ? {} : { detail: row.detail }),
+		...(provider ? { provider } : {}),
+		waits: row.waits,
+		kind: row.kind as QuickRecipientKind,
+		files: row.files,
+	};
+}
+
+function readFile(value: unknown): QuickFile | undefined {
+	const file = fields(value);
+	if (!file || !text(file.id) || !text(file.fileName) || !text(file.mediaType) || !count(file.bytes)) return undefined;
+	return { id: file.id, fileName: file.fileName, mediaType: file.mediaType, bytes: file.bytes };
+}
+
+function readNotice(value: unknown): TeamNotice | undefined {
+	const notice = fields(value);
+	if (!notice || !text(notice.reason)) return undefined;
+	if (!optionalCount(notice.untilMs) || !optionalCount(notice.retryAfterMs) || !optionalCount(notice.count)) {
+		return undefined;
+	}
+	return {
+		reason: notice.reason,
+		...(notice.untilMs === undefined ? {} : { untilMs: notice.untilMs as number }),
+		...(notice.retryAfterMs === undefined ? {} : { retryAfterMs: notice.retryAfterMs as number }),
+		...(notice.count === undefined ? {} : { count: notice.count as number }),
+	};
+}
+
+function readQuote(value: unknown): QuickQuote | undefined {
+	const quote = fields(value);
+	if (!quote || !text(quote.is)) return undefined;
+	if (quote.is === "words") {
+		return text(quote.name) && text(quote.words) ? { is: "words", name: quote.name, words: quote.words } : undefined;
+	}
+	return GONE.has(quote.is) ? { is: quote.is as Exclude<MessageQuote["is"], "words"> } : undefined;
+}
+
+function readDraft(value: unknown): QuickDraft | undefined {
+	const draft = fields(value);
+	if (!draft || !text(draft.body) || typeof draft.sending !== "boolean") return undefined;
+	const files = every(draft.files, readFile);
+	if (!files) return undefined;
+	const notice = draft.notice === undefined ? undefined : readNotice(draft.notice);
+	const quote = draft.quote === undefined ? undefined : readQuote(draft.quote);
+	if ((draft.notice !== undefined && !notice) || (draft.quote !== undefined && !quote)) return undefined;
+	return {
+		body: draft.body,
+		files,
+		sending: draft.sending,
+		...(notice ? { notice } : {}),
+		...(quote ? { quote } : {}),
+	};
+}
+
+/** The main window's state as the box takes it, or nothing. */
+export function readQuickMessageState(value: unknown): QuickMessageState | undefined {
+	const state = fields(value);
+	if (!state || !text(state.host) || !count(state.rev)) return undefined;
+	const recipients = every(state.recipients, readRecipient);
+	const applied = fields(state.applied);
+	if (!recipients || !applied || !text(applied.from) || !count(applied.seq)) return undefined;
+	if (state.chosen !== null && !text(state.chosen)) return undefined;
+	const draft = state.draft === null ? null : readDraft(state.draft);
+	if (draft === undefined) return undefined;
+	return {
+		host: state.host,
+		rev: state.rev,
+		recipients,
+		chosen: state.chosen,
+		draft,
+		applied: { from: applied.from, seq: applied.seq },
+	};
+}
+
+function readAdded(value: unknown): QuickFileAdded | undefined {
+	const file = fields(value);
+	if (!file || !text(file.id) || !text(file.fileName) || !text(file.mediaType) || !count(file.bytes)) return undefined;
+	if (!text(file.dataB64)) return undefined;
+	return { id: file.id, fileName: file.fileName, mediaType: file.mediaType, bytes: file.bytes, dataB64: file.dataB64 };
+}
+
+/** What the box asked, as the main window takes it, or nothing. */
+export function readQuickMessageIntent(value: unknown): QuickMessageIntent | undefined {
+	const intent = fields(value);
+	if (!intent || !text(intent.from) || !text(intent.kind)) return undefined;
+	const { from } = intent;
+	switch (intent.kind) {
+		case "opened":
+		case "closed":
+		case "newAgent":
+			return { from, kind: intent.kind };
+		case "choose":
+			return count(intent.seq) && text(intent.id) ? { from, kind: "choose", seq: intent.seq, id: intent.id } : undefined;
+		case "write":
+		case "send":
+			return count(intent.seq) && text(intent.to) && text(intent.body)
+				? { from, kind: intent.kind, seq: intent.seq, to: intent.to, body: intent.body }
+				: undefined;
+		case "attach": {
+			const files = every(intent.files, readAdded);
+			return count(intent.seq) && text(intent.to) && files
+				? { from, kind: "attach", seq: intent.seq, to: intent.to, files }
+				: undefined;
+		}
+		case "detach":
+			return text(intent.to) && text(intent.id) ? { from, kind: "detach", to: intent.to, id: intent.id } : undefined;
+		case "unquote":
+		case "dismiss":
+			return text(intent.to) ? { from, kind: intent.kind, to: intent.to } : undefined;
+		case "openInDure":
+			return text(intent.id) ? { from, kind: "openInDure", id: intent.id } : undefined;
+		default:
+			return undefined;
+	}
+}

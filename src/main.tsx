@@ -17,25 +17,34 @@ import { currentWindowRole } from "@/lib/workspace/window/windowRole";
 import { installQa } from "./qa";
 import { TeamSpaceRoot } from "@/components/team/TeamSpaceRoot";
 
-removeRetiredInteractionInboxProjection();
+// The window this entry renders: main/desktop run the workspace App; the
+// others mount a focused root without the sidebar and Space chrome.
+const windowRole = currentWindowRole();
+// The quick message box (#3098) reaches no backend and keeps nothing: none of
+// a full window's services start there, and it writes nothing to storage.
+const quickMessageBox = windowRole.kind === "quickMessage";
+const inFullWindows = <T,>(start: () => Promise<T>): Promise<T | undefined> =>
+	quickMessageBox ? Promise.resolve(undefined) : start();
+
+if (!quickMessageBox) removeRetiredInteractionInboxProjection();
 void markMissingBackdropBlur();
-installQa();
-const restartParticipant = installAppRestartParticipant().catch((error) => {
+if (!quickMessageBox) installQa();
+const restartParticipant = inFullWindows(installAppRestartParticipant).catch((error) => {
 	console.error("[app-restart] window preparation unavailable", error);
 	return undefined;
 });
-const cliServer = (
+const cliServer = inFullWindows(() =>
 	import.meta.env.DEV &&
 	new URLSearchParams(location.search).has("qaPaneAppRestart")
 		? import("./qa/paneAppRestart").then((probe) =>
 				startCliServer(probe.claimPaneAppRestartRequest),
 			)
-		: startCliServer()
+		: startCliServer(),
 ).catch((error) => {
 	console.error("[cli] server failed", error);
 	return undefined;
 });
-const windowPerformanceReporter = installWindowPerformanceReporter();
+const windowPerformanceReporter = inFullWindows(installWindowPerformanceReporter);
 windowPerformanceReporter.catch((error) =>
 	console.error("[performance] window reporter failed", error),
 );
@@ -43,7 +52,7 @@ if (import.meta.hot) {
 	import.meta.hot.dispose(() => {
 		void restartParticipant.then((stop) => stop?.());
 		void cliServer.then((stop) => stop?.());
-		void windowPerformanceReporter.then((stop) => stop());
+		void windowPerformanceReporter.then((stop) => stop?.());
 	});
 }
 
@@ -72,7 +81,8 @@ const renderEntryFailure = (
 		| "session-window"
 		| "source-control-window"
 		| "popout-window"
-		| "presentation-window" = "main",
+		| "presentation-window"
+		| "quick-message-window" = "main",
 ) => {
 	console.error("[main] entry import failed", error);
 	root.render(
@@ -100,9 +110,6 @@ const renderAuxiliaryWindowRoot = (
 		</React.StrictMode>,
 	);
 const qaParams = new URLSearchParams(location.search);
-// The window this entry renders: main/desktop run the workspace App; the
-// others mount a focused root without the sidebar and Space chrome.
-const windowRole = currentWindowRole();
 const windowFocusQa =
 	import.meta.env.DEV &&
 	(qaParams.has("qaWindowSmoke") || qaParams.has("qaWindowSmokeController"));
@@ -148,7 +155,13 @@ if (import.meta.env.DEV) {
 	});
 }
 
-if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
+if (quickMessageBox) {
+	import("./components/quickMessage/QuickMessageRoot")
+		.then(({ QuickMessageRoot }) => {
+			renderAuxiliaryWindowRoot("quick-message-window", <QuickMessageRoot />);
+		})
+		.catch((error) => renderEntryFailure(error, "quick-message-window"));
+} else if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {
 	void import("./qa/projectRepository").then(({ runProjectRepositoryFixture }) =>
 		runProjectRepositoryFixture(root, qaParams.get("qaProjectRepository")!),
 	).catch(renderEntryFailure);

@@ -72,7 +72,8 @@ pub use recent::{Newest, Party, RECENT_TEXT_CHARACTERS, Recent, RecentCursor, Re
 pub use retention::swept;
 pub use search::{Hits, MAX_SEARCH_BYTES, MAX_SEARCHED, SearchCursor};
 pub use serve::{
-    Served, serve_command, serve_framed_command, serve_framed_query, serve_join, serve_query,
+    Served, serve_command, serve_framed_command, serve_framed_query, serve_held_command,
+    serve_join, serve_query,
 };
 pub use signed::{SignedDelete, SignedEdit, SignedPost};
 pub use watch::{CURSOR_LASTS_MS, CursorAt, CursorFor, Cursors, Event, Watched, log_keeps};

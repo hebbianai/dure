@@ -14,7 +14,10 @@ use dure_team::ask::Question;
 use dure_team::conversation::{Message, Range, dm_parties};
 use dure_team::decision::{Decision, MAX_DECISIONS};
 use dure_team::home::{HomeChange, act, outgoing};
-use dure_team::host::{Among, Command, Refusal, Reply, Served, serve_command};
+use dure_team::host::{
+    Among, Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_command,
+    serve_held_command,
+};
 use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, ResourceId};
 
 use super::{Decided, Home, Opened, PersonalError, Who, local_caller, refused_as_unavailable};
@@ -30,6 +33,9 @@ pub(crate) struct Said {
     pub(crate) text: String,
     pub(crate) attachments: Vec<AttachmentId>,
     pub(crate) ask: Option<Question>,
+    /// Asked by `dure secret run` through this backend, which will hold the
+    /// value: only that way may a message ask for a secret.
+    pub(crate) held: bool,
 }
 
 impl Opened {
@@ -153,6 +159,7 @@ impl Opened {
             client_id.clone(),
         );
         let now_ms = (self.clock)();
+        let held = said.held;
         let served = self
             .store
             .serve_home(move |host, records, ids| {
@@ -206,7 +213,7 @@ impl Opened {
                     answer,
                     changes,
                     effects,
-                } = serve_command(host, ids, &caller, &post);
+                } = serve_post(host, ids, &caller, &post, held);
                 match answer {
                     Ok(Reply::Posted { seq, .. }) => {
                         let answers = host
@@ -258,6 +265,7 @@ impl Opened {
         said: Said,
         client_id: ClientId,
     ) -> Result<Decided<(ResourceId, u64, bool)>, PersonalError> {
+        let held = said.held;
         let post = Command::Post {
             conversation: conversation.clone(),
             thread: None,
@@ -284,7 +292,7 @@ impl Opened {
                         answer,
                         changes,
                         effects,
-                    } = serve_command(host, ids, caller, &post);
+                    } = serve_post(host, ids, caller, &post, held);
                     let answer = answer.map(|reply| match reply {
                         Reply::Posted { seq, .. } => {
                             let answers = host
@@ -464,6 +472,22 @@ impl Opened {
     }
 }
 
-fn unexpected(reply: &Reply) -> PersonalError {
+/// An agent's post, as the host serves it: one that asks for a secret only
+/// from this backend, which holds the value ([`Said::held`]).
+fn serve_post(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    post: &Command,
+    held: bool,
+) -> Served<Reply> {
+    if held {
+        serve_held_command(host, ids, caller, post)
+    } else {
+        serve_command(host, ids, caller, post)
+    }
+}
+
+pub(super) fn unexpected(reply: &Reply) -> PersonalError {
     PersonalError::Unavailable(format!("the workspace answered {reply:?}"))
 }
