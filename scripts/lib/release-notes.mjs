@@ -80,6 +80,7 @@ export function releaseSource(sha, { cwd, env = process.env } = {}) {
       const capabilities = identity?.capabilities;
       if (!Array.isArray(capabilities)) return fail(result, `${BUILD_IDENTITY_PATH} lists no capabilities`);
       const added = Object.values(identity.platformCapabilities ?? {});
+      if (!added.every(Array.isArray)) return fail(result, `${BUILD_IDENTITY_PATH} lists invalid platform capabilities`);
       return capabilities.length + Math.max(0, ...added.map((names) => names.length));
     },
   };

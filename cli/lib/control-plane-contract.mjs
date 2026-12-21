@@ -142,12 +142,16 @@ export function capabilitiesForPlatform(identity, platform) {
   ]);
 }
 
-/** Every name a build of `identity` advertises on any platform, so a backend
- * elsewhere keeps its own platform's names in what this client knows. */
+/** Every name a build of `identity` advertises on any platform, once each,
+ * so a backend elsewhere keeps its own platform's names in what this client
+ * knows. A name two platforms add appears once: a profile lists no name
+ * twice. */
 export function capabilitiesOnAnyPlatform(identity) {
   return Object.freeze([
-    ...identity.capabilities,
-    ...Object.values(identity.platformCapabilities).flat(),
+    ...new Set([
+      ...identity.capabilities,
+      ...Object.values(identity.platformCapabilities).flat(),
+    ]),
   ]);
 }
 

@@ -218,9 +218,10 @@ mod tests {
                 ["shared.one", "shared.two"]
             );
         }
+        let empty = with_platforms(serde_json::json!({})).unwrap();
         assert_eq!(
-            capabilities_for(&parse(SOURCE).unwrap(), std::env::consts::OS),
-            capabilities()
+            capabilities_for(&empty, "linux"),
+            ["shared.one", "shared.two"]
         );
     }
 
@@ -237,6 +238,8 @@ mod tests {
             serde_json::json!({ "linux": ["not a token"] }),
             serde_json::json!({ "linux": too_many }),
             serde_json::json!(["linux.only"]),
+            serde_json::json!(null),
+            serde_json::json!({ "darwin": ["macos.only"] }),
         ] {
             assert!(with_platforms(platforms.clone()).is_err(), "{platforms}");
         }

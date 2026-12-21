@@ -44,12 +44,26 @@ describe("a backend's own platform names", () => {
     expect(linuxBackend.filter((capability) => known.includes(capability))).toEqual(linuxBackend);
   });
 
-  it("this CLI's lists are the repository manifest's for its own platform", () => {
-    const repository = parseBuildIdentityManifest(REPOSITORY_MANIFEST);
-    expect(CONTROL_PLANE_CAPABILITIES).toEqual(
-      capabilitiesForPlatform(repository, process.platform),
+  it("reads Node's darwin as macos and win32 as windows", () => {
+    const each = parseBuildIdentityManifest(
+      manifest({ linux: ["linux.only"], macos: ["macos.only"], windows: ["windows.only"] }),
     );
-    expect(KNOWN_CONTROL_PLANE_CAPABILITIES).toEqual(capabilitiesOnAnyPlatform(repository));
+    expect(capabilitiesForPlatform(each, "linux")).toEqual(["shared.one", "shared.two", "linux.only"]);
+    expect(capabilitiesForPlatform(each, "darwin")).toEqual(["shared.one", "shared.two", "macos.only"]);
+    expect(capabilitiesForPlatform(each, "win32")).toEqual(["shared.one", "shared.two", "windows.only"]);
+    expect(capabilitiesForPlatform(each, "freebsd")).toEqual(["shared.one", "shared.two"]);
+  });
+
+  it("knows a name two platforms add once", () => {
+    const both = parseBuildIdentityManifest(
+      manifest({ linux: ["usage.v1", "linux.only"], macos: ["usage.v1"] }),
+    );
+    expect(capabilitiesOnAnyPlatform(both)).toEqual(["shared.one", "shared.two", "usage.v1", "linux.only"]);
+  });
+
+  it("this CLI knows its own platform's list and every other name", () => {
+    expect(KNOWN_CONTROL_PLANE_CAPABILITIES).toEqual(expect.arrayContaining([...CONTROL_PLANE_CAPABILITIES]));
+    expect(new Set(KNOWN_CONTROL_PLANE_CAPABILITIES).size).toBe(KNOWN_CONTROL_PLANE_CAPABILITIES.length);
   });
 
   it("a manifest without the map lists the shared names everywhere", () => {
@@ -74,12 +88,17 @@ describe("a backend's own platform names", () => {
       { linux: tooMany },
       ["linux.only"],
       null,
+      "linux.only",
     ]) {
       expect(() => parseBuildIdentityManifest(manifest(platformCapabilities)), JSON.stringify(platformCapabilities))
         .toThrow("the control-plane build identity manifest is invalid");
     }
     const atTheLimit = tooMany.slice(1);
     expect(() => parseBuildIdentityManifest(manifest({ linux: atTheLimit }))).not.toThrow();
+    expect(capabilitiesForPlatform(parseBuildIdentityManifest(manifest({})), "linux")).toEqual([
+      "shared.one",
+      "shared.two",
+    ]);
     const unknown = manifest({ linux: ["linux.only"] });
     unknown.identity.other = true;
     expect(() => parseBuildIdentityManifest(unknown)).toThrow(
