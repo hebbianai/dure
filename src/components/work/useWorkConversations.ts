@@ -1,5 +1,5 @@
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
@@ -59,13 +59,8 @@ export function useWorkConversations() {
 	);
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);
-	const list = useMemo(
-		() => ({
-			...base,
-			...organizeWorkRows(base, choices, (row) => repositoryProject(projects, row.agent?.app.projectId)),
-		}),
-		[base, choices, projects],
-	);
+	const projectOf = useCallback((row: WorkRow) => repositoryProject(projects, row.agent?.app.projectId), [projects]);
+	const list = useMemo(() => ({ ...base, ...organizeWorkRows(base, choices, projectOf) }), [base, choices, projectOf]);
 	// One that search found stays the one that shows, though the list
 	// leaves it out.
 	const { row: selected, waiting } = shownWorkRow(list, {
@@ -74,7 +69,7 @@ export function useWorkConversations() {
 		organizationOf: (profile) => directConversations().workspaceOf(profile)?.organization,
 		reading: direct.sources.length === 0 || direct.sources.some(({ state }) => state === "reading"),
 	});
-	return { ...list, choices, selected, waiting };
+	return { ...list, choices, projectOf, selected, waiting };
 }
 
 /** The key of the row of one of the app's agents. */
