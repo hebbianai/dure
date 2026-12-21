@@ -15,6 +15,7 @@
  *   go; `sending`: they are on their way; `attach-refused`: the computer is too
  *   old to take them; `attach-lost`: the app ended before they were sent;
  * - `delivery`: messages waiting for a step, approval, question or unknown reason;
+ * - `unconfirmed`: a message whose arrival is unknown, with a manual way to send again;
  * - `empty`: nothing was read yet and the computer can't be reached.
  */
 import "../src/styles.css";
@@ -36,7 +37,7 @@ document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
 const scene = query.get("case") ?? "question";
-const computer = scene === "delivery" ? "Laptop" : "MacBook Pro";
+const computer = ["delivery", "unconfirmed"].includes(scene) ? "Laptop" : "MacBook Pro";
 const now = Date.now();
 let seq = 0;
 const said = (author: string, minutesAgo: number, body: string, more: object = {}) => {
@@ -67,6 +68,12 @@ const question = [
 	agent(3, "Two ways to fix it:\n\n- **A** keeps the old tokens valid for a week.\n- **B** is simpler, but signs everyone out once.\n\nWhich one?"),
 ];
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	unconfirmed: () => [
+		agent(4, "I am checking the build."),
+		said("me", 1, "Please check the phone layout too.", {
+			notDelivered: [{ agent: "agent", limit: "delivery.unconfirmed" }],
+		}),
+	],
 	delivery: () => [
 		agent(4, "I am running the checks."),
 		...["step", "approval", "question", "future"].map((reason, index) =>

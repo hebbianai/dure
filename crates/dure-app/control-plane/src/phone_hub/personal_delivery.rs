@@ -157,7 +157,7 @@ impl Recipient {
                         AgentTurnEffectStateV1::Prepared | AgentTurnEffectStateV1::Uncertain
                     )
                 }) {
-                    return Ok(Some("delivery.waiting"));
+                    return Ok(Some("delivery.unconfirmed"));
                 }
                 let waiting = match &progress.input {
                     Some(AgentInputReceiptV1::Queued { receipt }) => {

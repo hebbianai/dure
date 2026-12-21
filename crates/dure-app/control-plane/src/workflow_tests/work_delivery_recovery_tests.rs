@@ -74,7 +74,8 @@ async fn work_keeps_its_delivery_notice_when_a_drain_is_unconfirmed_after_recove
             .await
             .unwrap();
         assert_eq!(
-            read["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"], "delivery.waiting",
+            read["answer"]["with"]["messages"][0]["notDelivered"][0]["limit"],
+            "delivery.unconfirmed",
             "{read}"
         );
         let effect = chat

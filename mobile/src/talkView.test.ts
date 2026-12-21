@@ -298,6 +298,24 @@ describe("talkView", () => {
 		expect(host.querySelector(".chat__hint")?.textContent).toContain("Laptop");
 	});
 
+	it("leaves an unconfirmed message for the person to send again by hand", async () => {
+		query.mockResolvedValue(page([mine(1, "Please check the build", {
+			notDelivered: [{ agent: AGENT, limit: "delivery.unconfirmed" }],
+		})]));
+		open();
+		await settle();
+		expect(host.textContent).toContain(t("talk.delivery.unconfirmed", { agent: "login-fix" }));
+		expect(host.textContent).not.toContain(t("talk.delivery.other", { agent: "login-fix" }));
+		expect(sent("post")).toEqual([]);
+		view?.told();
+		await settle();
+		expect(sent("post")).toEqual([]);
+		await write("Please check the build");
+		expect(sent("post")).toEqual([
+			{ do: "post", conversation: "cnv-1", body: "Please check the build", clientId: "answer-1" },
+		]);
+	});
+
 	it("sends an unconfirmed answer again under its own name, and other words under another once it isn't there", async () => {
 		open();
 		await settle();
