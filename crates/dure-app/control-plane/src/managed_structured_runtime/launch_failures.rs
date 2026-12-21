@@ -28,6 +28,8 @@ const MAX_FAILED_STARTS: u32 = 3;
 
 /// How long a conversation whose new runtimes stopped starting gets none,
 /// whoever asks. A backend that starts, as an update's, tries again at once.
+/// The desktop says until when and holds Resume as long, from the session's
+/// end row (`STARTS_FAILED_HOLD_MS` in `lifecycleRowPresentation.ts`).
 const FAILED_STARTS_HOLD: Duration = Duration::from_secs(30 * 60);
 
 /// How long a provider that runs a turn keeps running while its attaches are
