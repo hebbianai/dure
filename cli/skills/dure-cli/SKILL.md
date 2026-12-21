@@ -607,7 +607,7 @@ the installed CLI.
 
 ## Track a sent message
 
-Use `dure send <agent-or-session> --track "message" --json` for a durable inbox message.
+Use `dure send <agent-or-session> --track --json "message"` for a durable inbox message.
 Use `--workspace ID` with an exact Session ID. This requires an observable managed
 Session and its orchestration context. The receipt contains `receiptPath`; keep that
 private local file, which holds the exact read capability but no message text.

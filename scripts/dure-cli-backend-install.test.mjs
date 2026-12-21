@@ -1753,7 +1753,7 @@ describe("dure backend repin", () => {
     expect(formatBackendProfileRepinReport(report)).toBe(
       [
         "Pinned backend profile vm-1 to the backend now running on dure@vm.example.test:22",
-        `  backend: dure-local@${GENERATION}`,
+        "  backend: dure-local@01234567",
         `  capabilities: ${CAPABILITIES.length}`,
         "Use it with --backend vm-1, for example: dure runs list --backend vm-1",
       ].join("\n"),
