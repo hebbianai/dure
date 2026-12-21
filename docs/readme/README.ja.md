@@ -60,7 +60,7 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # 伝えたいことがあるときにエージェントが実行するコマンド:
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [リードエージェントでチームを動かす →](https://docs.dureai.dev/jp/lead-agent-team) · [CLI 実行とスケジュール](https://docs.dureai.dev/jp/cli-and-automation) · [メッセージと判断の依頼](https://docs.dureai.dev/jp/orchestration)
@@ -107,7 +107,7 @@ Dure は無料で、Apache-2.0 のオープンソースです。インストー�
 
 インストール済みのコーディングエージェント CLI と既存のプロバイダーアカウントを利用できます。モデルへのアクセス、サブスクリプション、利用料金は各プロバイダーが管理します。
 
-Claude Code、Codex、OpenCode、Pi は、インストールされたランタイムが対応している場合に構造化チャットを利用できます。ターミナル、履歴、再開、アカウントの機能はプロバイダーによって異なります。 [プロバイダー別の機能を確認 →](https://docs.dureai.dev/jp/providers)
+Claude Code、Codex、OpenCode、Pi、Antigravity は、インストールされたランタイムが対応している場合に構造化チャットを利用できます。ターミナル、履歴、再開、アカウントの機能はプロバイダーによって異なります。 [プロバイダー別の機能を確認 →](https://docs.dureai.dev/jp/providers)
 
 ## インストールとプラットフォームの状況
 

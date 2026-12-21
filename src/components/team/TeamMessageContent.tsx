@@ -79,6 +79,18 @@ const INLINE: Renderers<ContentInline> = {
 	link: (node, context) => (
 		<TeamExternalLink href={node.href}>{inlines(node.children, { ...context, files: undefined })}</TeamExternalLink>
 	),
+	// A link to a file opens it as the agent's Chat does (#2908). Where its
+	// author's files cannot be read, it is the text it was written as.
+	file_link: (node, context) => {
+		const open = context.files?.(node.file);
+		return open ? (
+			<MarkdownLink onOpen={open}>{inlines(node.children, { ...context, files: undefined })}</MarkdownLink>
+		) : (
+			<>
+				[{inlines(node.children, context)}]({node.file})
+			</>
+		);
+	},
 	mention: (node, context) => {
 		const principal = context.mention(node.handle);
 		if (!principal) return `@${node.handle}`;

@@ -5,9 +5,10 @@ export function isDureAppBundle(bundleIdentifier) {
 }
 
 // One input transaction, also executed inside osascript's JavaScript runtime.
-// Keep this function self-contained so fixtures exercise the exact native flow.
+// The script includes isDureAppBundle so fixtures exercise the exact native flow.
 export function performComputerInput(request, desktop) {
   var inputAttempted = false;
+  var release;
   var foreground = request.sub === "activate" || request.foreground === true;
   function refuse(code, message) {
     var error = new Error(message);
@@ -23,8 +24,7 @@ export function performComputerInput(request, desktop) {
     if (typeof app.bundle !== "string" || typeof app.ownerBundle !== "string") {
       refuse("computer_identity_unavailable", "The app's process identity could not be verified.");
     }
-    var dure = /^io\.hebbian\.ade(?:\.|$)/;
-    if (dure.test(app.bundle)) {
+    if (isDureAppBundle(app.bundle)) {
       refuse("computer_target_refused", "dure computer sends no input to Dure's own windows; ask the person to answer them.");
     }
     if (/^com\.apple\.WebKit\./.test(app.bundle)) {
@@ -33,7 +33,7 @@ export function performComputerInput(request, desktop) {
     // A process Dure is responsible for that is not an app of its own, such
     // as a view service drawing into Dure's window. An app a Dure terminal
     // started is a regular app (activation policy 0), bundled or not.
-    if (dure.test(app.ownerBundle) && app.policy !== 0) {
+    if (isDureAppBundle(app.ownerBundle) && app.policy !== 0) {
       refuse("computer_target_refused", "dure computer sends no input to Dure's own windows; ask the person to answer them.");
     }
   }
@@ -51,6 +51,23 @@ export function performComputerInput(request, desktop) {
     }
     return observation;
   }
+  // Only the frontmost app can be receiving the person's keyboard input.
+  // Before sending anything, wait for a pause or an app switch. Once part
+  // of a sequence has gone out, resuming could mix it into the person's edit.
+  function yieldToTyping(target, observation, recheck) {
+    var deadline = desktop.now() + 10000;
+    var waited = false;
+    while (observation.frontmostPid === target.pid && observation.keyboardIdleMs < 2000) {
+      if (inputAttempted || desktop.now() >= deadline) {
+        refuse("computer_focus_changed", "Someone is typing in this app. Check the field after they finish.");
+      }
+      desktop.wait(100);
+      waited = true;
+      observation = requireTarget(target, desktop.observe(target.pid));
+    }
+    if (waited && recheck) recheck();
+    return observation;
+  }
   try {
     var candidates = desktop.resolve(request);
     if (candidates.length === 0) {
@@ -62,10 +79,13 @@ export function performComputerInput(request, desktop) {
     var target = candidates[0];
     if (!target.generation) refuse("computer_identity_unavailable", "The app's process identity could not be verified.");
     requireNotDure(target);
-    requireTarget(target, desktop.observe(target.pid));
+    var reading = request.sub === "tree" && !request.full;
+    if (!reading) release = desktop.reserve(target.pid);
+    var selected = requireTarget(target, desktop.observe(target.pid));
+    if (!reading) yieldToTyping(target, selected);
     if (request.sub === "tree") {
       var tree = desktop.tree(request, target, function () {
-        requireInputTarget(target);
+        yieldToTyping(target, requireInputTarget(target));
         inputAttempted = true;
       });
       requireInputTarget(target);
@@ -92,8 +112,12 @@ export function performComputerInput(request, desktop) {
       // background mode lets the person continue using other apps. Never
       // activate as a fallback or replay an uncertain input.
       var activeBefore;
-      desktop.send(request, target, function () {
-        activeBefore = requireInputTarget(target).frontmostPid === target.pid;
+      desktop.send(request, target, function (recheck) {
+        var observed = yieldToTyping(target, requireInputTarget(target), recheck);
+        if (foreground && observed.frontmostPid !== target.pid) {
+          refuse("computer_focus_changed", "The selected app no longer has keyboard focus.");
+        }
+        activeBefore = observed.frontmostPid === target.pid;
         inputAttempted = true;
       });
       var after = requireInputTarget(target);
@@ -124,5 +148,7 @@ export function performComputerInput(request, desktop) {
         inputMayHaveBeenSent: inputAttempted,
       },
     };
+  } finally {
+    if (release) release();
   }
 }

@@ -289,13 +289,13 @@ describe("agentAlertTarget", () => {
 
 	it("puts the Work conversation beside the pane, or alone with no pane", () => {
 		const work = { organization: "org-personal", conversation: "cnv-agent" };
-		expect(agentAlertTarget({ pane, kept, windowLabel: "main" })).toEqual({
+		expect(agentAlertTarget({ pane, work: kept, windowLabel: "main" })).toEqual({
 			kind: "pane",
 			...pane,
 			windowLabel: "main",
 			work,
 		});
-		expect(agentAlertTarget({ kept, windowLabel: "win-1-0" })).toEqual({
+		expect(agentAlertTarget({ work: kept, windowLabel: "win-1-0" })).toEqual({
 			kind: "work",
 			...work,
 			windowLabel: "win-1-0",

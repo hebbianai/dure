@@ -64,10 +64,10 @@ const SHORTCUT_DEFINITIONS = Object.freeze({
 		[...SWITCH_DESKTOP_MODIFIERS, String(SWITCH_DESKTOP_POSITIONS)],
 	),
 	"focus-pane-previous": appShortcut(
-		"settings.shortcuts.cmd.focusPanePrevious",
+		"workspace.titleBar.historyBack",
 		["⌘", "["],
 	),
-	"focus-pane-next": appShortcut("settings.shortcuts.cmd.focusPaneNext", [
+	"focus-pane-next": appShortcut("workspace.titleBar.historyForward", [
 		"⌘",
 		"]",
 	]),

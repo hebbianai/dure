@@ -38,6 +38,7 @@ fn catalog_fixture() -> HubCatalog {
         ssh_key_asks: Vec::new(),
         ssh_key_answer: false,
         personal: None,
+        agent_spawn: None,
         sessions: Vec::new(),
         chat_sessions: Vec::new(),
         unreachable: vec![UnreachableBox {
