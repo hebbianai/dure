@@ -18,7 +18,7 @@ async fn upstream_readiness_connects_when_the_server_takes_six_seconds() {
     let path = directory.path().join("server.sock");
     let (mut child, input) = readiness_child();
     let result = {
-        let connection = connect_upstream(&path, &mut child);
+        let connection = connect_upstream(&path, &mut child, MAX_MESSAGE_BYTES);
         tokio::pin!(connection);
         assert!(futures_util::poll!(&mut connection).is_pending());
         tokio::time::advance(Duration::from_secs(6)).await;
@@ -52,7 +52,7 @@ async fn upstream_readiness_waits_while_a_live_server_backfills_its_session_hist
     let path = directory.path().join("server.sock");
     let (mut child, input) = readiness_child();
     let result = {
-        let connection = connect_upstream(&path, &mut child);
+        let connection = connect_upstream(&path, &mut child, MAX_MESSAGE_BYTES);
         tokio::pin!(connection);
         assert!(futures_util::poll!(&mut connection).is_pending());
         tokio::time::advance(Duration::from_secs(5 * 60)).await;
@@ -88,9 +88,12 @@ async fn upstream_readiness_reports_a_server_that_exits_before_listening() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(5), connect_upstream(&path, &mut child))
-        .await
-        .expect("a server exit must end readiness without waiting for the ceiling");
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        connect_upstream(&path, &mut child, MAX_MESSAGE_BYTES),
+    )
+    .await
+    .expect("a server exit must end readiness without waiting for the ceiling");
     assert_eq!(result.unwrap_err().reason, "upstream_exited");
 }
 
@@ -100,7 +103,7 @@ async fn upstream_readiness_still_stops_waiting_after_the_backfill_lease() {
     let path = directory.path().join("server.sock");
     let (mut child, input) = readiness_child();
     let (expired_early, result) = {
-        let connection = connect_upstream(&path, &mut child);
+        let connection = connect_upstream(&path, &mut child, MAX_MESSAGE_BYTES);
         tokio::pin!(connection);
         assert!(futures_util::poll!(&mut connection).is_pending());
         tokio::time::advance(UPSTREAM_READY_TIMEOUT - Duration::from_secs(1)).await;
@@ -146,7 +149,7 @@ async fn upstream_readiness_follows_the_codex_rendezvous_alias_to_its_protected_
             let (stream, _) = listener.accept().await.unwrap();
             accept_async_with_config(stream, Some(websocket_configuration())).await
         },
-        connect_upstream_in(&alias, &mut child, daemon.path())
+        connect_upstream_in(&alias, &mut child, daemon.path(), MAX_MESSAGE_BYTES)
     );
     accepted.unwrap();
     drop(input);
@@ -166,7 +169,7 @@ async fn upstream_readiness_rejects_an_alias_to_any_other_socket() {
     let (mut child, input) = readiness_child();
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        connect_upstream_in(&alias, &mut child, daemon.path()),
+        connect_upstream_in(&alias, &mut child, daemon.path(), MAX_MESSAGE_BYTES),
     )
     .await
     .expect("an untrusted alias must be refused before any handshake");
@@ -186,7 +189,7 @@ async fn upstream_readiness_rejects_an_alias_into_a_shared_daemon_directory() {
     let (mut child, input) = readiness_child();
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        connect_upstream_in(&alias, &mut child, daemon.path()),
+        connect_upstream_in(&alias, &mut child, daemon.path(), MAX_MESSAGE_BYTES),
     )
     .await
     .expect("an untrusted alias must be refused before any handshake");
@@ -309,7 +312,9 @@ async fn picker_connections_can_overlap_reopen_and_close_without_stopping_the_tu
     let mut tui = child();
     let server_input = server.stdin.take().unwrap();
     let tui_input = tui.stdin.take().unwrap();
-    let upstream = connect_upstream(&upstream_path, &mut server).await.unwrap();
+    let upstream = connect_upstream(&upstream_path, &mut server, MAX_MESSAGE_BYTES)
+        .await
+        .unwrap();
     let endpoint = directory.path().join("client.sock");
     let listener = bind_endpoint(&endpoint).unwrap();
     let lifecycle = managed_lifecycle(directory.path(), None);
@@ -513,7 +518,9 @@ async fn relay_forwards_thread_start_with_the_checkout_guidance() {
     let mut tui = child();
     let server_input = server.stdin.take().unwrap();
     let tui_input = tui.stdin.take().unwrap();
-    let upstream = connect_upstream(&upstream_path, &mut server).await.unwrap();
+    let upstream = connect_upstream(&upstream_path, &mut server, MAX_MESSAGE_BYTES)
+        .await
+        .unwrap();
     let endpoint = directory.path().join("client.sock");
     let listener = bind_endpoint(&endpoint).unwrap();
     let lifecycle = managed_lifecycle(directory.path(), Some("keep main".into()));

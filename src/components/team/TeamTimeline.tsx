@@ -91,7 +91,12 @@ export function TeamTimeline({
 	const messageJump = useChannelsView((state) => state.messageJump);
 	const clearMessageJump = useChannelsView((state) => state.clearMessageJump);
 	const earlier = !inThread && snapshot.earlier?.has(conversation) === true;
-	const [going, setGoing] = useState<{ conversation: ConversationKey; seq: number; token: number } | null>(null);
+	const [going, setGoing] = useState<{
+		conversation: ConversationKey;
+		seq: number;
+		token: number;
+		focusStays: boolean;
+	} | null>(null);
 	const asked = messageJump?.conversation === conversation ? messageJump : undefined;
 	const askedPlace = asked && askedMessagePlace(rows, asked.seq, earlier);
 	const inAThread =
@@ -100,22 +105,22 @@ export function TeamTimeline({
 	const takes = inThread ? askedPlace === "here" : askedPlace !== "unread" && !inAThread;
 	useEffect(() => {
 		if (!asked || !takes) return;
-		setGoing({ conversation, seq: asked.seq, token: asked.id });
+		setGoing({ conversation, seq: asked.seq, token: asked.id, focusStays: asked.focusStays });
 		clearMessageJump(asked.id);
 	}, [asked, takes, conversation, clearMessageJump]);
 	// Among the rows it is brought on screen once, and marked for a moment.
 	const wanted = going?.conversation === conversation ? going : undefined;
 	const place = wanted && askedMessagePlace(rows, wanted.seq, earlier);
-	const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
+	const [marked, setMarked] = useState<{ key: string; focus: boolean } | null>(null);
 	const showRow = useMemo(
 		() => (wanted && place === "here" ? { key: `message:${wanted.seq}`, token: wanted.token } : undefined),
 		[wanted, place],
 	);
 	useEffect(() => {
-		if (!showRow) return;
-		setHighlightedKey(showRow.key);
+		if (!showRow || !wanted) return;
+		setMarked({ key: showRow.key, focus: !wanted.focusStays });
 		setGoing(null);
-	}, [showRow]);
+	}, [showRow, wanted]);
 	// A click on what names a message never does nothing. One before the
 	// first message held is read for, a page after a page, until it is among
 	// the rows. One the conversation holds no longer is said to be gone, and
@@ -142,13 +147,13 @@ export function TeamTimeline({
 	// Its own effect: taking the request above ends that one, and would end
 	// this timer with it.
 	useEffect(() => {
-		if (highlightedKey === null) return;
-		const timer = setTimeout(() => setHighlightedKey(null), JUMP_MARK_MS);
+		if (marked === null) return;
+		const timer = setTimeout(() => setMarked(null), JUMP_MARK_MS);
 		return () => clearTimeout(timer);
-	}, [highlightedKey]);
-	// The keyboard and a screen reader go on from the message too. It is
-	// focused as its row comes to be, which for a far one is after the
-	// scroll, and without a scroll of the browser's own.
+	}, [marked]);
+	// The keyboard and a screen reader go on from the message too, unless
+	// the person is writing. It is focused as its row comes to be, which for
+	// a far one is after the scroll, and without a scroll of the browser's own.
 	const focusMarked = useCallback((row: HTMLDivElement | null) => row?.focus({ preventScroll: true }), []);
 	const items = useMemo<ChatTimelineContent[]>(() => {
 		return rows.map((row): ChatTimelineContent => {
@@ -197,14 +202,14 @@ export function TeamTimeline({
 			if (row.kind === "milestone") {
 				return { key: row.key, content: <TeamMilestoneRow milestone={row.milestone} /> };
 			}
-			const highlighted = highlightedKey === row.key;
+			const highlighted = marked?.key === row.key;
 			return {
 				key: row.key,
 				// A question keeps its unsent choice while it scrolls away.
 				keepMounted: row.message.ask?.response !== undefined && row.message.ask.state === "open",
 				content: (
 					<div
-						ref={highlighted ? focusMarked : undefined}
+						ref={highlighted && marked.focus ? focusMarked : undefined}
 						tabIndex={-1}
 						data-highlighted={highlighted ? "true" : undefined}
 						className={
@@ -226,7 +231,7 @@ export function TeamTimeline({
 				),
 			};
 		});
-	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, highlightedKey, focusMarked]);
+	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked]);
 	const shown = useMemo(() => {
 		if (!extra) return items;
 		const row = { key: extra.key, content: extra.content };
