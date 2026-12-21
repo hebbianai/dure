@@ -28,8 +28,7 @@ import {
   PUSH_GATE_ORDER,
   pushGatePlan,
 } from "./lib/push-gate-contract.mjs";
-import { rustToolchainTestEnvironment } from "./lib/rust-toolchain-test-environment.mjs";
-import { scriptTestInvocations } from "./run-changed-script-tests.mjs";
+import { scriptTestEnvironment, scriptTestInvocations } from "./run-changed-script-tests.mjs";
 import { runPushGateScopes } from "./run-push-gates.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -199,83 +198,105 @@ function describe(entry) {
   return entry.shell ?? invocationText(entry.invocation);
 }
 
-function run(entry, options) {
+function run(entry, options, spawn) {
   if (entry.shell) {
-    return spawnSync("corepack", ["pnpm", "exec", "sh", "-c", entry.shell], { ...options, stdio: "inherit" });
+    return spawn("corepack", ["pnpm", "exec", "sh", "-c", entry.shell], { ...options, stdio: "inherit" });
   }
-  // As run-changed-script-tests.mjs runs them.
-  const env = { ...options.env, ...rustToolchainTestEnvironment({ environment: options.env }) };
-  return spawnSync(entry.invocation.command, entry.invocation.args, { ...options, env, stdio: "inherit" });
+  return spawn(entry.invocation.command, entry.invocation.args, {
+    ...options,
+    env: scriptTestEnvironment(options.env),
+    stdio: "inherit",
+  });
 }
 
-function summarize(text) {
+function writeSummary(text) {
   console.log(text);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
 }
 
-export function runPart(name) {
+function table(name, results) {
+  const failed = results.filter(({ status }) => status !== 0);
+  return [
+    `### ${name}: ${failed.length === 0 ? `${results.length} commands passed` : `${failed.length} of ${results.length} commands failed`}`,
+    "",
+    "| Gate | Command | Result | Seconds |",
+    "| --- | --- | --- | --- |",
+    ...results.map(
+      ({ scope, command, status, seconds }) =>
+        `| ${scope} | \`${command.slice(0, 160).replaceAll("|", "\\|")}\` | ${status === 0 ? "passed" : "**failed**"} | ${seconds} |`,
+    ),
+  ].join("\n");
+}
+
+/**
+ * Runs one part and returns its exit status. How commands start, the storage
+ * admission and the walk of the release's plan can be given, for the tests.
+ */
+export function runPart(
+  name,
+  { parts = PARTS, spawn = spawnSync, admit = ensureHeadroom, walk = runPushGateScopes, summarize = writeSummary } = {},
+) {
+  const results = [];
   try {
-    return runPartCommands(name);
+    runPartCommands(name, results, { parts, spawn, admit, walk });
+    return results.every(({ status }) => status === 0) ? 0 : 1;
   } catch (error) {
     // The release would stop here too, so this is a red part; say why.
     summarize(`### ${name}: the part could not run its commands\n\n${error instanceof Error ? error.message : String(error)}`);
     return 1;
+  } finally {
+    // What ran stays on record when a later step throws.
+    if (results.length > 0) summarize(table(name, results));
   }
 }
 
-function runPartCommands(name) {
-  const problems = checkParts();
+function runPartCommands(name, results, { parts, spawn, admit, walk }) {
+  const problems = checkParts(parts);
   if (problems.length > 0) throw new Error(problems.join("\n"));
-  const part = PARTS[name];
-  if (!part) throw new Error(`unknown part: ${name}; the parts are ${Object.keys(PARTS).join(", ")}`);
+  const part = parts[name];
+  if (!part) throw new Error(`unknown part: ${name}; the parts are ${Object.keys(parts).join(", ")}`);
   const scripts = JSON.parse(fs.readFileSync(path.join(repository, "package.json"), "utf8")).scripts;
   const selection = javascriptSelection(part.javascript, javascriptCommands(scripts));
-  const results = [];
+  const plan = pushGatePlan([...PUSH_GATE_ORDER]);
   const timed = (scope, command, start) => {
     const before = Date.now();
     const result = start();
     // A command that could not start fails, and the part goes on.
     if (result.error) console.error(`full verification: ${command} could not run: ${result.error.message}`);
-    results.push({ scope, command, status: result.error ? 1 : (result.status ?? 1), seconds: Math.round((Date.now() - before) / 1000) });
+    results.push({
+      scope,
+      command,
+      status: result.error ? 1 : (result.status ?? 1),
+      seconds: Math.round((Date.now() - before) / 1000),
+    });
   };
   // As the release's own runner does, before anything is built.
-  const headroom = ensureHeadroom({ label: `full verification part ${name}`, buildClass: "full" });
+  const headroom = admit({ label: `full verification part ${name}`, buildClass: "full" });
   if (!headroom.ok) throw new Error(headroom.message);
   const restoreEnvironment = exposeBuildStorageReservation(headroom.reservation);
   try {
     // The release's own runner prepares the isolated environment and walks its
     // plan; this part runs its share of each gate and goes on after a failure.
-    runPushGateScopes(
-    "--all",
-    (command, args, options) => {
-      const script = args[1];
-      const scope = pushGatePlan([...PUSH_GATE_ORDER]).find((gate) => gate.script === script)?.scope;
-      if (script === ALL_JAVASCRIPT_GATE_SCRIPT) {
-        for (const entry of selection) timed(scope, describe(entry), () => run(entry, options));
-      } else if (part.gates.includes(scope)) {
-        timed(scope, `corepack pnpm ${script}`, () => spawnSync(command, args, options));
-      } else {
-        console.log(`full verification: ${scope} runs in another part`);
-      }
-      return { status: 0 };
-    },
-    { releaseIsolation: true, workingDirectory: repository },
+    walk(
+      "--all",
+      (command, args, options) => {
+        const script = args[1];
+        const scope = plan.find((gate) => gate.script === script)?.scope;
+        if (script === ALL_JAVASCRIPT_GATE_SCRIPT) {
+          for (const entry of selection) timed(scope, describe(entry), () => run(entry, options, spawn));
+        } else if (part.gates.includes(scope)) {
+          timed(scope, `corepack pnpm ${script}`, () => spawn(command, args, options));
+        } else {
+          console.log(`full verification: ${scope} runs in another part`);
+        }
+        return { status: 0 };
+      },
+      { releaseIsolation: true, workingDirectory: repository },
     );
   } finally {
     restoreEnvironment();
     headroom.reservation?.release();
   }
-  const failed = results.filter(({ status }) => status !== 0);
-  const table = [
-    `### ${name}: ${failed.length === 0 ? "every command passed" : `${failed.length} of ${results.length} commands failed`}`,
-    "",
-    "| Gate | Command | Result | Seconds |",
-    "| --- | --- | --- | --- |",
-    ...results.map(({ scope, command, status, seconds }) =>
-      `| ${scope} | \`${command.slice(0, 160).replaceAll("|", "\\|")}\` | ${status === 0 ? "passed" : "**failed**"} | ${seconds} |`),
-  ].join("\n");
-  summarize(table);
-  return failed.length === 0 ? 0 : 1;
 }
 
 function main([argument]) {

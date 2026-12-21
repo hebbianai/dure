@@ -10,6 +10,7 @@ import {
   checkParts,
   javascriptCommands,
   javascriptSelection,
+  runPart,
 } from "./full-verification.mjs";
 import { ALL_JAVASCRIPT_GATE_SCRIPT, PUSH_GATE_ORDER, pushGatePlan } from "./lib/push-gate-contract.mjs";
 import { scriptTestInvocations } from "./run-changed-script-tests.mjs";
@@ -97,6 +98,87 @@ describe("the parts of the full verification", () => {
   it("find out when the gate no longer runs a suite once", () => {
     const twice = { ...scripts, test: `${scripts.test} && corepack pnpm test:src` };
     expect(() => javascriptCommands(twice)).toThrow("runs `vitest run --project src` 2 times");
+  });
+});
+
+describe("a part's run", () => {
+  const plan = pushGatePlan([...PUSH_GATE_ORDER]);
+  const scriptOf = (scope) => plan.find((gate) => gate.scope === scope).script;
+  // The release's walk of its plan, without its isolated environment.
+  const walk = (input, run) => {
+    // The Rust variables set, so that the script tests' environment asks no rustup.
+    const env = { PATH: "/usr/bin", RUSTUP_HOME: "/rustup", CARGO_HOME: "/cargo", RUSTUP_TOOLCHAIN: "pinned" };
+    for (const { script } of plan) run("corepack", ["pnpm", script], { env });
+    return 0;
+  };
+  const admit = () => ({ ok: true, reservation: null });
+  const share = javascriptSelection(PARTS["app-core"].javascript, javascriptCommands(scripts)).map(text);
+  const quietly = (body) => {
+    const log = console.log;
+    const error = console.error;
+    console.log = () => {};
+    console.error = () => {};
+    try {
+      return body();
+    } finally {
+      console.log = log;
+      console.error = error;
+    }
+  };
+
+  it("runs every command of its share, goes on after a failure and ends red", () => {
+    const started = [];
+    const summaries = [];
+    const spawn = (command, args) => {
+      const line = [command, ...args].join(" ");
+      started.push(line);
+      if (line === `corepack pnpm ${scriptOf("app-core")}`) return { status: 1 };
+      if (line === share[1]) return { error: new Error("spawn node ENOENT") };
+      return { status: 0 };
+    };
+    const status = quietly(() => runPart("app-core", { spawn, admit, walk, summarize: (summary) => summaries.push(summary) }));
+    expect(status).toBe(1);
+    // In the plan's order: the part's own gates, and its share where the JavaScript gate comes.
+    const expected = plan.flatMap(({ scope, script }) =>
+      script === ALL_JAVASCRIPT_GATE_SCRIPT ? share : PARTS["app-core"].gates.includes(scope) ? [`corepack pnpm ${script}`] : [],
+    );
+    expect(started).toEqual(expected);
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toContain(`### app-core: 2 of ${expected.length} commands failed`);
+    expect(summaries[0].match(/\*\*failed\*\*/g)).toHaveLength(2);
+  });
+
+  it("keeps what ran on record when a later step throws", () => {
+    const summaries = [];
+    const failing = (input, run) => {
+      walk(input, run);
+      throw new Error("the isolated home could not be removed");
+    };
+    const status = quietly(() =>
+      runPart("checks", { spawn: () => ({ status: 0 }), admit, walk: failing, summarize: (summary) => summaries.push(summary) }),
+    );
+    expect(status).toBe(1);
+    expect(summaries[0]).toContain("the isolated home could not be removed");
+    expect(summaries[1]).toMatch(/^### checks: \d+ commands passed/);
+  });
+
+  it("starts nothing without the release's storage headroom, and says why", () => {
+    const summaries = [];
+    let started = 0;
+    const status = quietly(() =>
+      runPart("checks", {
+        spawn: () => {
+          started += 1;
+          return { status: 0 };
+        },
+        admit: () => ({ ok: false, message: "build storage: 3 GiB free, 60 GiB needed" }),
+        walk,
+        summarize: (summary) => summaries.push(summary),
+      }),
+    );
+    expect(status).toBe(1);
+    expect(started).toBe(0);
+    expect(summaries).toEqual(["### checks: the part could not run its commands\n\nbuild storage: 3 GiB free, 60 GiB needed"]);
   });
 });
 

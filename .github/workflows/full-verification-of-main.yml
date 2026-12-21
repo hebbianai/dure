@@ -41,7 +41,7 @@ jobs:
       matrix:
         part: [app-core, hmux-and-desktop]
     runs-on: macos-15
-    # About 50 minutes each (#2862).
+    # About 65 minutes each (#2862).
     timeout-minutes: 120
     env:
       HEBBIAN_CI_TARGET_PROFILE: verify
@@ -112,7 +112,7 @@ jobs:
         run: sh scripts/manage-ci-cargo-target.sh release
 
   # The parts that need no Mac, with the Mac part's steps but those that are the
-  # Mac's own, and the Linux runner's own two; scripts/full-verification.test.mjs
+  # Mac's own, and the Linux runner's own one; scripts/full-verification.test.mjs
   # keeps them so.
   linux:
     name: Linux part
@@ -226,6 +226,6 @@ jobs:
       body: >-
         The [nightly full verification](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
         of ${{ github.sha }} ${{ needs.outcome.outputs.checks == 'failure' &&
-        'has a failed check; the summary of each red part names it. A version needs all of them before it reaches Stable.' ||
+        'has a failed check: each red job names its failed step, and the summary of a part that ran names its failed commands. A version needs all of them before it reaches Stable.' ||
         'ended before its checks did, so it says nothing about main.' }}
         Merges and Beta versions do not wait for it.
