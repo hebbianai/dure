@@ -67,6 +67,7 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 						needsPerson: needsPerson.has(agent.id),
 						session: sessionOf(displayStates[agent.id]),
 						...(activityAt === undefined ? {} : { activityAt }),
+						...(agent.startedAtMs === undefined ? {} : { startedAt: agent.startedAtMs }),
 						app: agent,
 					};
 				}),

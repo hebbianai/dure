@@ -295,6 +295,11 @@ export interface Agent {
    * credentialId, this preserves the exact credential generation required by
    * a journaled runtime replacement. */
   executionProfile?: import("@/lib/agents/chat/agentConversationContract").AgentExecutionProfileV1;
+  /** When the Agent was made: the start of the Run that made it, as its
+   * backend recorded it, or the moment this app made it. Until the Agent has
+   * words for the person, the Work list puts its row by this time. Absent on
+   * records made before it was kept; they keep the order they had. */
+  startedAtMs?: number;
   /** 첫 세션이 이미 시작된 적 있는지 — 재부착 시 resumeCmd 사용 여부 결정 */
   started?: boolean;
   /** 첫 스폰에 한 번만 쓸 명령 오버라이드 (포크 등) — 스폰 후 제거됨 */

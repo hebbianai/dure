@@ -118,7 +118,9 @@ pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace
     let status = match super::team_switch::status(&app, &hub).await {
         Ok(status) => status,
         // A backend without a phone hub has nothing of it.
-        Err(super::backend_hub::BackendHubError::Unsupported) => return Ok(Some(HubTeamSpace::default())),
+        Err(super::backend_hub::BackendHubError::Unsupported) => {
+            return Ok(Some(HubTeamSpace::default()))
+        }
         Err(_) => return Ok(None),
     };
     let relay = status.relay.endpoint.clone();
@@ -493,7 +495,9 @@ mod tests {
         );
         let told = ["phone-1".to_string()];
         assert_eq!(
-            relayed("build box", "n.1", None, "done").body(&told).unwrap()["origin"],
+            relayed("build box", "n.1", None, "done")
+                .body(&told)
+                .unwrap()["origin"],
             serde_json::json!({ "server": "build box", "notice": "n.1", "toldByHost": ["phone-1"] })
         );
         for refused in [
@@ -582,7 +586,8 @@ mod tests {
         let on = super::team_space_of(&link, Some("relay.example:443"), |on| async move {
             assert!(on);
             2
-        }).await;
+        })
+        .await;
         assert_eq!(
             on,
             super::HubTeamSpace {
@@ -789,9 +794,8 @@ mod tests {
             "files": [], "commits": [], "commits_read": true
         }))
         .expect("typed git status reply");
-        let silent: HubGitStatusReply =
-            serde_json::from_value(serde_json::json!({ "files": [] }))
-                .expect("typed git status reply");
+        let silent: HubGitStatusReply = serde_json::from_value(serde_json::json!({ "files": [] }))
+            .expect("typed git status reply");
 
         assert!(answered.into_result().commits_read);
         assert!(!silent.into_result().commits_read);
@@ -1131,19 +1135,13 @@ pub fn hub_publish_launch_offer(
 /// on each change. They reach the backend's hub only when it takes them
 /// (`host.rs`); its own alerts follow them while the app is closed.
 /// `agent_messages` is the desktop's "Messages from agents" under its master
-/// switch (#1246 S3 PR 8c).
+/// switch (#1246 S3 PR 8c). A finished turn alerts nothing by itself
+/// (#3124), so no rule follows the finished turns of managed agents.
 #[tauri::command]
-pub fn hub_publish_alert_rules(
-    state: tauri::State<'_, HubState>,
-    managed_agent_done: bool,
-    agent_messages: bool,
-) {
+pub fn hub_publish_alert_rules(state: tauri::State<'_, HubState>, agent_messages: bool) {
     state
         .screen
-        .publish_alert_rules(dure_phone_hub::alerts::AlertRules {
-            managed_agent_done,
-            agent_messages,
-        });
+        .publish_alert_rules(dure_phone_hub::alerts::AlertRules { agent_messages });
 }
 
 /// The person's alert choices, for the phone hub of the Host the backend
@@ -1159,7 +1157,10 @@ pub async fn hub_tell_host_alert_choices(
     let turns = &app.state::<HubState>().host_turns;
     turns.note(&profile_id, choices);
     turns
-        .take(&profile_id, |latest| async move { hub.follow(&latest).await })
+        .take(
+            &profile_id,
+            |latest| async move { hub.follow(&latest).await },
+        )
         .await
         .transpose()
         .map(drop)
@@ -1176,7 +1177,9 @@ pub fn hub_start_agent_result(
     request_id: String,
     result: HubStartAgentReply,
 ) -> bool {
-    state.pending_launch.settle(&request_id, result.into_result())
+    state
+        .pending_launch
+        .settle(&request_id, result.into_result())
 }
 
 /// 화면이 돌려주는 시작 결과.
@@ -1405,9 +1408,9 @@ pub async fn hub_push_service(app: tauri::AppHandle) -> Result<Option<ServiceInU
 #[tauri::command]
 pub async fn hub_connection_on(app: tauri::AppHandle) -> Result<bool, String> {
     host::task(&app)?
-        .inside(move |route| async move {
-            phones::connection_on(&phones::AppHubs(&app), route).await
-        })
+        .inside(
+            move |route| async move { phones::connection_on(&phones::AppHubs(&app), route).await },
+        )
         .await
 }
 
@@ -1681,9 +1684,13 @@ impl HubFileDiffReply {
         // 본문도 이유도 없다. 화면이 답을 만들지 못했다는 뜻이고, 조용한 빈
         // 화면보다 그 사실을 말하는 편이 낫다.
         let Some(patch) = self.patch else {
-            return HubFileDiffResult::refused(self.path, "The desktop could not generate the patch");
+            return HubFileDiffResult::refused(
+                self.path,
+                "The desktop could not generate the patch",
+            );
         };
-        let mut result = HubFileDiffResult::read(self.path, patch).with_counts(self.added, self.deleted);
+        let mut result =
+            HubFileDiffResult::read(self.path, patch).with_counts(self.added, self.deleted);
         // 둘 중 하나라도 잘랐으면 잘린 것이다. 덮어쓰면 상자가 자른 사실을
         // 이 노트북의 상한이 지운다.
         result.truncated = result.truncated || self.truncated;

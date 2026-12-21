@@ -15,13 +15,13 @@ use std::time::Duration;
 
 use dure_app::DomainStore as _;
 use dure_team::host::RecentPage;
-use dure_team::id::{AgentRef, AttachmentId, ClientId, OrgId, PrincipalKind, ResourceId};
+use dure_team::id::{AgentRef, ClientId, OrgId, PrincipalKind, ResourceId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::notices::Sender;
 use super::personal_ops::{Versioned, decided, here, opened, parse, personal_error};
-use crate::team::{Decided, PersonalWorkspace};
+use crate::team::{Decided, PersonalWorkspace, Said};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const OPEN: &str = "team.personal_open";
@@ -165,12 +165,7 @@ pub(crate) enum Keeping {
 /// its message in their direct conversation, opened first if it must be.
 /// While this backend does not host the workspace, as for a moment at an
 /// update, it waits a little for it.
-pub(crate) async fn keep_notice(
-    state: &ServiceState,
-    sender: &Sender,
-    text: String,
-    attachments: Vec<AttachmentId>,
-) -> Keeping {
+pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Said) -> Keeping {
     let unavailable = Keeping::NotKept("store_unavailable", None);
     let Ok(agent) = AgentRef::new(sender.agent_id.as_str()) else {
         return Keeping::NotKept("not_an_agent", None);
@@ -191,17 +186,10 @@ pub(crate) async fn keep_notice(
     let Some(client_id) = notice_client_id() else {
         return unavailable;
     };
-    let said = opened
-        .say(
-            &home,
-            agent,
-            sender.name.clone(),
-            text,
-            attachments,
-            client_id,
-        )
+    let posted = opened
+        .say(&home, agent, sender.name.clone(), said, client_id)
         .await;
-    match said {
+    match posted {
         Ok(Decided::Done((conversation, seq))) => {
             // One that cannot be read as an answer is alerted as any other.
             let answers = opened.answers_the_person(&conversation, seq).await;

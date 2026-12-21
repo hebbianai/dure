@@ -1,10 +1,10 @@
 use super::*;
+use hmux_client::local_process_generation_retained;
 use hmux_client::recovery_journal::{
     ManagedRehostResolutionLookup, PreparedRecoveryIdentity, RecoveryCompletion,
     RecoveryReservation, RecoveryReservationState, existing_operation::reopen_prepared,
     managed_create_ledger, reserve_prepared, resolve_managed_rehost_current,
 };
-use hmux_client::local_process_generation_retained;
 #[cfg(feature = "terminal-state-stream")]
 use hmux_client::{TerminalSurfaceAccess, TerminalSurfaceAttachment};
 use hmux_host::local_discovery::DiscoveryError;
@@ -292,6 +292,15 @@ fn continue_state(
     .map_err(map_journal_error)?;
 
     refuse_if_source_stop_was_refused(&source_discovery_root, &prepared, &mut reservation)?;
+    // Before any stop is reconciled: a source that a crash or reboot left
+    // Ready or without discovery gets its stop receipt below without a stop.
+    if reservation
+        .operation_checkpoint()
+        .and_then(|checkpoint| checkpoint.replacement_receipt.as_deref())
+        .is_none()
+    {
+        refuse_if_conversation_went_on(discovery_root, &prepared)?;
+    }
 
     let mut source_checkpointed = reservation
         .operation_checkpoint()
@@ -1873,6 +1882,44 @@ fn map_abandoned_replacement_retirement_error(
             ManagedRehostError::unknown(message)
         }
     }
+}
+
+/// A rehost continues its source's conversation. When another session wrote
+/// that conversation after the source did, live or not, it went on there and
+/// the source is an older record of it: replacing the source would take the
+/// conversation back into that record once the other writer is gone (#2958).
+/// The refusal comes before any stop, and before a replacement exists, so it
+/// stops and starts nothing.
+fn refuse_if_conversation_went_on(
+    discovery_root: &Path,
+    prepared: &PreparedManagedRehost,
+) -> std::result::Result<(), ManagedRehostError> {
+    let Some(conversation) = prepared.replacement.conversation_identity() else {
+        return Ok(());
+    };
+    let source = prepared.request.source();
+    let writer = managed_create_ledger::conversation_writer_after(
+        discovery_root,
+        conversation,
+        source.workspace_id(),
+        source.session_id(),
+    )
+    .map_err(|error| ManagedRehostError::refused("hmux_managed_rehost_target_conflict", error))?;
+    let Some(writer) = writer.filter(|writer| {
+        writer.workspace_id() != prepared.replacement.workspace_id()
+            || writer.session_id() != prepared.replacement.session_id()
+    }) else {
+        return Ok(());
+    };
+    Err(ManagedRehostError::refused(
+        "hmux_managed_rehost_target_conflict",
+        managed_create_ledger::ManagedCreateAdmissionError::ConversationWriterConflict {
+            provider_id: conversation.provider_id().to_string(),
+            owner_workspace_id: writer.workspace_id().to_string(),
+            owner_session_id: writer.session_id().to_string(),
+        }
+        .to_string(),
+    ))
 }
 
 fn preflight_replacement(
