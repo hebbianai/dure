@@ -22,24 +22,10 @@ import {
 	type NeedsPersonFailure,
 	needsPersonOf,
 } from "@/lib/agents/needsPerson";
-import { TREE_FOLDS, type TreeFold } from "./endedFold";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
-import type {
-	SpacesFacetSource,
-	SpacesFacetBucket,
-} from "@/lib/spaces/spacesViewProjection";
-import {
-	groupSpacesRows,
-	projectSpacesRows,
-	spacesFilterChoices,
-	spacesLocalDayStart,
-	spacesRowFacets,
-} from "@/lib/spaces/spacesViewProjection";
-import {
-	hasActiveSpacesFilters,
-	type SpacesViewOptions,
-} from "@/lib/spaces/spacesViewOptions";
+import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
+import { spacesLocalDayStart, spacesRowFacets } from "@/lib/spaces/spacesViewProjection";
 import {
 	buildUnifiedListing,
 	flattenRows,
@@ -52,8 +38,6 @@ import { homeNodeOf, homeRelations, type HomeRowFold } from "./homeRelations";
 import { hostGroupId } from "./hostAccounts";
 import { type Arrangement, type Arrangements, arrangementsOf } from "./hostArrangement";
 import { hostListing } from "./hostListing";
-import { facetLabel } from "./homeViewLabels";
-import { t } from "./i18n";
 import type { RemoteSession } from "./sessions";
 import { lifecycleDisplayState } from "./sessionRows";
 
@@ -122,24 +106,6 @@ export interface HomeRow extends SpacesFacetSource {
 export interface HubComputer {
 	readonly hubId: string;
 	readonly label: string;
-}
-
-/** One of a group's folds: rows home keeps closed until the person opens it. */
-interface HomeFold {
-	/** What its open state is kept under, such as `idle:<group>`. */
-	readonly key: string;
-	readonly kind: TreeFold;
-	readonly rows: readonly HomeRow[];
-}
-
-export interface HomeGroup {
-	readonly key: string;
-	readonly label: string;
-	/** The person's pins first, then every row still open. */
-	readonly rows: readonly HomeRow[];
-	/** Below them, Idle then Ended (`TREE_FOLDS`), each possibly empty. A
-	 * pinned row stays with the pins. */
-	readonly folds: readonly HomeFold[];
 }
 
 /** One agent only a person can move forward, in home's Needs you section. */
@@ -634,79 +600,5 @@ export function homeRows(
 				...(fold ? { fold } : {}),
 			};
 		}),
-	};
-}
-
-/** A group as home draws it: the pins, then the open rows, then each fold.
- * Idle trees come most recently rested first, so the one longest at rest is
- * last; ended trees keep the listing's order. */
-function foldGroup(group: Omit<HomeGroup, "folds">): HomeGroup {
-	const pins = group.rows.filter((row) => row.pinned === true);
-	const rest = group.rows.filter((row) => row.pinned !== true);
-	return {
-		...group,
-		rows: [...pins, ...rest.filter((row) => row.fold === undefined)],
-		folds: TREE_FOLDS.map((kind) => ({
-			key: `${kind}:${group.key}`,
-			kind,
-			rows: rest
-				.filter((row) => row.fold?.kind === kind)
-				.sort(
-					(left, right) =>
-						(right.fold?.restingSince ?? 0) - (left.fold?.restingSince ?? 0),
-				),
-		})),
-	};
-}
-
-export function projectHome(
-	model: Pick<
-		CensusModel,
-		"census" | "hubs" | "layout" | "held" | "arranged" | "rests"
-	>,
-	options: SpacesViewOptions,
-	now: number,
-) {
-	const universe = homeRows(model, now);
-	const rows = projectSpacesRows(universe.rows, options);
-	const groups: Omit<HomeGroup, "folds">[] = [];
-	if (options.groupBy === "space" || options.groupBy === "repository") {
-		const axis = options.groupBy;
-		const grouped = new Map<
-			string,
-			{ key: string; label: string; rows: HomeRow[] }
-		>();
-		if (axis === "space") {
-			for (const label of model.layout.desktop_order)
-				grouped.set(label, { key: label, label: t(label), rows: [] });
-		}
-		for (const row of rows) {
-			const facet = spacesRowFacets(row)[axis];
-			const group = grouped.get(facet.value) ?? {
-				key: facet.value,
-				label: facet.label ?? t("common.unknown"),
-				rows: [],
-			};
-			group.rows.push(row);
-			grouped.set(facet.value, group);
-		}
-		groups.push(...grouped.values());
-	} else {
-		groups.push(
-			...groupSpacesRows(rows, options.groupBy, now).map((group) => ({
-				key: group.key,
-				label: facetLabel(group.bucket as SpacesFacetBucket),
-				rows: group.spaces,
-			})),
-		);
-	}
-	return {
-		groups: (hasActiveSpacesFilters(options.filters)
-			? groups.filter((group) => group.rows.length > 0)
-			: groups).map(foldGroup),
-		choices: spacesFilterChoices(universe.rows, options.filters),
-		hidden: universe.hidden,
-		filteredOut: rows.length === 0 && universe.rows.length > 0,
-		needsYou: needsYou(universe.rows),
 	};
 }

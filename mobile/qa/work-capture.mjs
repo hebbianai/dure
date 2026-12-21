@@ -129,7 +129,7 @@ try {
 				for (let attempt = 0; ; attempt++) {
 					await page.goto(url);
 					try {
-						await page.waitForSelector(".home__body, .agent-chat-screen .chat__row", { timeout: 20_000, state: "attached" });
+						await page.waitForSelector(".home__body, .agent-chat-screen .chat__row, .session__header", { timeout: 20_000, state: "attached" });
 						break;
 					} catch (error) {
 						if (attempt >= 3) throw error;
