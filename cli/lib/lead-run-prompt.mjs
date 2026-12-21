@@ -2,7 +2,7 @@
 // sends the agent to the bundled dure-lead guide, followed by the goal.
 //
 // The guide itself is deliberately not inlined. A Run prompt is capped at
-// 16 KiB (validPromptHint in ./agent-spawn-query.mjs) and the lead guide
+// 16 KiB (MAX_RUN_PROMPT_BYTES in ./run-prompt.mjs) and the lead guide
 // alone is most of that; and the guide an agent must follow is the one
 // shipped with the CLI it will be running, which `dure skills get dure-lead`
 // serves verbatim. Pointing there keeps the brief small and keeps the loop

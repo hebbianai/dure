@@ -224,6 +224,39 @@ describe("Dure Agent runtime client", () => {
 		});
 	});
 
+	it("says what became of a change from one read of the answer as sent (#2662)", async () => {
+		const source = envelope();
+		const context = projectionContext();
+		const result = {
+			state: "stable",
+			schemaVersion: 1,
+			projectionContext: context,
+			receipt: source.result.receipt,
+		};
+		const invokeCommand = vi.fn().mockResolvedValue({ ...source, result });
+		const done = vi.fn(() => false);
+
+		const read = await createDureAgentRuntimeClient({
+			invokeCommand,
+		}).inspectChange("agent-1", source.routeAuthority, {
+			sourceRevision: 1,
+			ours: () => true,
+			done,
+		});
+
+		expect(read).toMatchObject({
+			outcome: "not_changed",
+			observed: { state: "stable", projectionContext: context },
+		});
+		expect(done).toHaveBeenCalledWith(result);
+		expect(invokeCommand).toHaveBeenCalledOnce();
+		expect(invokeCommand).toHaveBeenCalledWith("dure_backend_request", {
+			route: { kind: "exact", authority: source.routeAuthority },
+			operation: "agent_runtime.projection.inspect",
+			body: { schemaVersion: 1, agentId: "agent-1" },
+		});
+	});
+
 	it("parses one authoritative source snapshot for a stopped runtime", async () => {
 		const envelopeSource = envelope();
 		const context = projectionContext();
@@ -265,6 +298,42 @@ describe("Dure Agent runtime client", () => {
 				},
 			},
 			projectionContext: context,
+		});
+	});
+
+	it("reads a stopped runtime whose source also names its account (#2733)", async () => {
+		const envelopeSource = envelope();
+		const source = {
+			selectionRevision: 7,
+			interactionProfile: "native_cli",
+			launchSelection: { model: "gpt-5.6-sol", permissionMode: "default" },
+			executionProfile: {
+				kind: "credential_reference",
+				reference_id: "work",
+				credential_generation: "generation-2",
+			},
+		};
+		const invokeCommand = vi.fn().mockResolvedValue({
+			...envelopeSource,
+			result: {
+				state: "closed",
+				schemaVersion: 1,
+				agentId: "agent-1",
+				operationId: "runtime-close-1",
+				stage: "stopped",
+				source,
+				projectionContext: projectionContext(),
+			},
+		});
+
+		await expect(
+			createDureAgentRuntimeClient({ invokeCommand }).inspectExact(
+				"agent-1",
+				envelopeSource.routeAuthority,
+			),
+		).resolves.toMatchObject({
+			state: "closed",
+			source: { selectionRevision: 7, interactionProfile: "native_cli" },
 		});
 	});
 
@@ -1028,7 +1097,17 @@ describe("Dure Agent runtime client", () => {
 			}),
 		],
 		["agent_runtime_source_retained", undefined, t("agents.runtime.sourceRetained")],
-	])("a %s source (%s) says what kept it, when it was its own login (#2662)", (code, reasonCode, message) => {
+		[
+			"agent_runtime_source_retained",
+			"hmux_managed_conversation_writer_conflict",
+			t("agents.runtime.sourceKeptWriter"),
+		],
+		[
+			"agent_runtime_source_busy",
+			"hmux_managed_conversation_writer_conflict",
+			t("agents.runtime.sourceActive"),
+		],
+	])("a %s source (%s) says what kept it, when it was its own login (#2662) or another session's claim (#2880)", (code, reasonCode, message) => {
 		const error = new DureAgentRuntimeSourceActiveError(
 			new DureBackendRequestError(
 				code,
@@ -1042,9 +1121,16 @@ describe("Dure Agent runtime client", () => {
 		expect(error.loginFailure).toBe(
 			login ? t("agents.runtime.keptLogin.stale") : undefined,
 		);
-		// Only the login has words of its own; the others keep their code.
+		const writer =
+			code === "agent_runtime_source_retained" &&
+			reasonCode === "hmux_managed_conversation_writer_conflict";
+		expect(error.writerHeld).toBe(writer);
+		// Only the login and the claim have words of their own; the others
+		// keep their code.
 		expect(agentRuntimeTransitionFailure(error)).toEqual(
-			login ? { sentence: message } : { code, reason: reasonCode ?? message },
+			login || writer
+				? { sentence: message }
+				: { code, reason: reasonCode ?? message },
 		);
 	});
 

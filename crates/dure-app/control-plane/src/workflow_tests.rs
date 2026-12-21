@@ -1,5 +1,6 @@
 mod interaction_progress;
 mod project_move_tests;
+mod provider_move_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -65,6 +66,7 @@ mod agent_conversation_recovery_tests;
 mod agent_goal_tests;
 mod agent_manager_tests;
 mod agent_mute_tests;
+mod agent_name_tests;
 mod agent_read_tests;
 mod agent_recovery_tests;
 mod agent_stake_tests;
@@ -78,6 +80,7 @@ mod client_outbox_tests;
 mod convergence;
 mod conversation_lookup_tests;
 mod conversation_resume_tests;
+mod deliver_input_tests;
 mod desktop_operations_tests;
 mod dispatch_stop_tests;
 mod event_canary_tests;
@@ -87,6 +90,7 @@ mod graph_runtime_tests;
 mod inbox_digest_tests;
 mod kept_notice_tests;
 mod managed_create_reconcile_tests;
+mod managed_rehost_sweep_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_group_limit_tests;
@@ -101,6 +105,7 @@ mod phone_hub_chat_tests;
 mod phone_hub_seat_tests;
 mod prompt_recovery_tests;
 mod real_hmux;
+mod reread_tests;
 mod run_conversation_observation_tests;
 mod runtime_close_recovery_tests;
 mod runtime_close_retirement_tests;
@@ -247,13 +252,14 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for FakeLauncher {
     }
 }
 
-struct FailOnceProfilePreparer {
+/// The native preparer, counting each preparation.
+struct CountingProfilePreparer {
     attempts: Arc<AtomicUsize>,
     delegate: provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer,
 }
 
 impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
-    for FailOnceProfilePreparer
+    for CountingProfilePreparer
 {
     fn prepare(
         &self,
@@ -263,11 +269,7 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
         dure_provider_profile::PreparedProviderProfileLaunch,
         provider_credential_profile::ProviderCredentialLaunchFailureV1,
     > {
-        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-            return Err(
-                provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.into(),
-            );
-        }
+        self.attempts.fetch_add(1, Ordering::SeqCst);
         self.delegate.prepare(provider_id, directory)
     }
 }
@@ -716,6 +718,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RepairableReplac
                 target_execution_profile: request.execution_profile,
                 provider_conversation_ref: request.provider_conversation_ref,
                 replaced_at_ms: 30,
+                target_provider_id: None,
             };
             return Box::pin(async move {
                 store
@@ -837,6 +840,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
                 target_execution_profile: request.execution_profile,
                 provider_conversation_ref: request.provider_conversation_ref,
                 replaced_at_ms: 30 + attempt as i64,
+                target_provider_id: None,
             };
             let replaced = store
                 .replace_agent_interaction_runtime(&replacement)
@@ -929,6 +933,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
                 target_execution_profile,
                 provider_conversation_ref: source.provider_conversation_ref.clone(),
                 replaced_at_ms: source.updated_at_ms.saturating_add(1),
+                target_provider_id: None,
             };
             let retired = store
                 .replace_agent_interaction_runtime(&replacement)
@@ -3431,7 +3436,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
             root.path().to_path_buf(),
             Arc::clone(&state.store),
-            Arc::new(FailOnceProfilePreparer {
+            Arc::new(CountingProfilePreparer {
                 attempts: Arc::clone(&preparation_attempts),
                 delegate:
                     provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
@@ -3456,8 +3461,15 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
             credential_generation: Some(registered.credential_generation.clone()),
         }),
         target_launch_selection: None,
+        target_provider_id: None,
     };
 
+    // Account B's folder holds a skills folder of its own, where the launch
+    // links the shared one: its preparation refuses the switch, which names
+    // that folder and what to do as a start would (#2733).
+    let own_skills = profile_directory.join("skills");
+    fs::create_dir_all(own_skills.join("own")).unwrap();
+    fs::write(own_skills.join("own/SKILL.md"), b"kept by hand").unwrap();
     let preparation_error =
         agent_runtime_transition_apply::apply(&state, attempt_id, apply_body.clone())
             .await
@@ -3466,6 +3478,19 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         preparation_error.code,
         provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.code()
     );
+    assert_eq!(
+        preparation_error.message,
+        "credential_overlay_wrong_type: the account folder has its own skills where Dure \
+         links the shared ones from the provider's home; move them out of the folder and \
+         try again"
+    );
+    // The CLI and the desktop app read the folder's entries from these words.
+    let contract = include_str!("../../../../cli/lib/contracts/account-preparation-check.mjs");
+    let (_, check) = preparation_error.message.split_once(": ").unwrap();
+    let (own, rest) = check.split_once("skills").unwrap();
+    for words in [own, rest] {
+        assert!(contract.contains(&format!("\"{words}\"")), "{words}");
+    }
     assert!(launcher.requests().is_empty());
     assert!(!stop_calls_path.exists());
     // The target login is prepared before the switch is admitted, so its
@@ -3480,6 +3505,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
             .is_none()
     );
 
+    fs::rename(&own_skills, root.path().join("moved-skills")).unwrap();
     let applied = agent_runtime_transition_apply::apply(&state, attempt_id, apply_body)
         .await
         .unwrap();
@@ -3863,6 +3889,7 @@ async fn admit_structured_to_native_transition(state: &ServiceState) -> (AgentId
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -3937,6 +3964,7 @@ async fn admit_structured_credential_transition(
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4147,6 +4175,7 @@ async fn native_transition_converges_a_missing_conversation_from_exact_hmux_iden
             share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -4376,6 +4405,7 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4590,6 +4620,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4689,6 +4720,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             requested_at_ms: 21,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4921,6 +4953,7 @@ async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup(
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
+        target_provider_id: None,
     };
     // As in production, the Agent's lock keeps recovery, which rescans on its
     // own interval, off the journal until the target is recorded.

@@ -90,14 +90,24 @@ impl Backend {
             .await
     }
 
-    async fn agent_says(&self, text: &str, id: &str) {
+    /// The agent's message: its number.
+    async fn agent_says(&self, text: &str, id: &str) -> u64 {
         let said = command(
             &self.state,
             Some(AGENT),
             &post(&self.conversation, text, id),
         )
         .await;
-        assert_eq!(said.unwrap()["reply"]["reply"], "posted");
+        let reply = &said.unwrap()["reply"];
+        assert_eq!(reply["reply"], "posted");
+        reply["seq"].as_u64().expect("its number")
+    }
+
+    fn read_through(&self, seq: u64) -> Command {
+        Command::MarkRead {
+            conversation: self.conversation.clone(),
+            seq,
+        }
     }
 }
 
@@ -196,6 +206,41 @@ async fn a_phones_watch_tells_what_was_said_and_read() {
     // At once, and not as late as the watch would look again by itself.
     backend.state.phone_hub.shutdown().await;
     assert_eq!(next(Duration::from_secs(3)).await, Change::Ended);
+}
+
+/// The phone push of an agent's message a desktop was told of waits for a
+/// desktop to read it: read there, it is not sent. Read on a phone, or read
+/// nowhere, as when the desktop lost its connection, it goes once the wait is
+/// over (#2968).
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_desktops_read_holds_back_the_phones_push() {
+    let backend = backend().await;
+    let notices = &backend.state.phone_hub.notices;
+    notices.hold_phones_for(Duration::from_secs(2));
+
+    // Read even before its push begins to wait, as a desktop showing the
+    // conversation may.
+    let first = backend.agent_says("Which one, A or B?", "c-agent-1").await;
+    let read = command(&backend.state, None, &backend.read_through(first)).await;
+    assert_eq!(read.unwrap()["reply"]["reply"], "done");
+    let unread = notices.hold_a_push(&backend.conversation, first);
+    assert!(!unread.await, "read on the desktop");
+
+    let second = backend.agent_says("Still there?", "c-agent-2").await;
+    let unread = notices.hold_a_push(&backend.conversation, second);
+    let before = command(&backend.state, None, &backend.read_through(first)).await;
+    assert_eq!(before.unwrap()["reply"]["reply"], "done");
+    let read = backend.read_through(second);
+    let on_phone = backend.write(&read, PhonePermission::always()).await;
+    assert_eq!(on_phone.unwrap()["reply"]["reply"], "done");
+    assert!(
+        unread.await,
+        "read on a phone, and up to the one before on the desktop"
+    );
+
+    let third = backend.agent_says("Hello?", "c-agent-3").await;
+    let unread = notices.hold_a_push(&backend.conversation, third);
+    assert!(unread.await, "read nowhere");
 }
 
 /// What `read` leaves out of `document`, or reads as something else.

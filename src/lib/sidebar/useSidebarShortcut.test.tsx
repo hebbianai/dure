@@ -7,6 +7,7 @@ import {
 	setShortcutCaptureActive,
 } from "@/lib/settings/shortcutBindings";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
 import { useSidebarShortcut } from "./useSidebarShortcut";
 
 const settings = vi.hoisted(() => ({
@@ -79,10 +80,12 @@ describe("sidebar shortcut", () => {
 		document.body.append(container);
 		container.className = "cm-editor";
 		expect(press(input).defaultPrevented).toBe(false);
-		container.className = "xterm";
+		container.className = "";
+		input.setAttribute(TERMINAL_INPUT_ATTRIBUTE, "");
 		input.focus();
 		settings.uiPrefs.shortcutTerminalFirst = true;
-		expect(press(input).defaultPrevented).toBe(false);
+		// Ctrl+S, which the terminal sends to its shell.
+		expect(press(input, { metaKey: false, ctrlKey: true }).defaultPrevented).toBe(false);
 		settings.uiPrefs.shortcutTerminalFirst = false;
 		const terminalInput = vi.fn();
 		input.addEventListener("keydown", terminalInput);

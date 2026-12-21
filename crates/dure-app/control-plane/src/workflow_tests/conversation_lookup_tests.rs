@@ -338,6 +338,7 @@ async fn a_chat_agent_that_was_not_stopped_is_not_switched_only_if_ended() {
             share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await

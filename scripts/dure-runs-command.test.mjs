@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultAgentRunName } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
+import { LocalBackendError } from "../cli/lib/local-backend-error.mjs";
 import { sameAgentExecutionProfile } from "../cli/lib/contracts/agent-runtime.mjs";
 import { MANAGED_REHOST_RUNNING_EXIT_CODE } from "../cli/lib/managed-rehost-named.mjs";
 import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
@@ -701,6 +703,18 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
     expect(() => currentRunPresentationPlan(report, f.runtime)).toThrow();
   });
 
+  /** The app request `runs open` sends for a Run with its backend's current runtime. */
+  function currentRequest({ receipt, runtime }) {
+    const { plan } = receipt;
+    Object.assign(runtime.receipt, { agentId: plan.agentId, providerId: plan.request.providerId });
+    Object.assign(runtime.projectionContext.agent, { agentId: plan.agentId, providerId: plan.request.providerId,
+      workspaceId: plan.workspaceId });
+    runtime.projectionContext.workspace = { ...runtime.projectionContext.workspace, workspaceId: plan.workspaceId,
+      projectId: plan.authority.projectId, rootPath: "/repo" };
+    return runPresentationRequest({ report: { receipt }, currentRuntime: runtime,
+      target: { state: "background" }, profile: { id: "local", transport: { kind: "local" } } });
+  }
+
   it("opens a terminal or Chat Run with the account and permission mode it has now (#2905)", () => {
     const now = { selectionRevision: 2, permissionMode: "plan",
       executionProfile: { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" } };
@@ -715,22 +729,32 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
     const binding = chat.receipt.completed.find((stage) => stage.stage === "structured_launch").evidence.binding;
     Object.assign(chat.runtime.receipt, now, { authority: { interactionProfile: "structured_protocol",
       binding: { ...binding, executionProfile: now.executionProfile } } });
-    const bodies = [terminal, chat].map(({ receipt, runtime }) => {
-      const { plan } = receipt;
-      Object.assign(runtime.receipt, { agentId: plan.agentId, providerId: plan.request.providerId });
-      Object.assign(runtime.projectionContext.agent, { agentId: plan.agentId, providerId: plan.request.providerId,
-        workspaceId: plan.workspaceId });
-      runtime.projectionContext.workspace = { ...runtime.projectionContext.workspace, workspaceId: plan.workspaceId,
-        projectId: plan.authority.projectId, rootPath: "/repo" };
-      return runPresentationRequest({ report: { receipt }, currentRuntime: runtime,
-        target: { state: "background" }, profile: { id: "local", transport: { kind: "local" } } });
-    });
+    const bodies = [terminal, chat].map(currentRequest);
     for (const body of bodies) {
       expect(body).toMatchObject({ permissionMode: "plan", executionProfile: now.executionProfile });
     }
     expect(bodies[0]).toMatchObject({ sessionId: "session-after-switch", launchIdempotencyKey: "switch-launch",
       generation: { hostInstanceId: "host-after-switch" } });
     expect(bodies[1]).toMatchObject({ interactionSessionId: binding.interactionSessionId });
+  });
+
+  it("opens a Run that switched between terminal and Chat as the kind it is now (#2905)", () => {
+    const toChat = fixture();
+    const { plan } = toChat.receipt;
+    toChat.runtime.receipt.authority = { interactionProfile: "structured_protocol", binding: {
+      agentId: plan.agentId, providerId: plan.request.providerId, interactionSessionId: "interaction-after-switch" } };
+    expect(currentRequest(toChat)).toMatchObject({ interactionProfile: "structured_protocol",
+      operationId: toChat.receipt.operationId, interactionSessionId: "interaction-after-switch" });
+
+    const toTerminal = fixture();
+    toTerminal.receipt = succeededStructuredReceipt();
+    toTerminal.runtime.receipt.launchIdempotencyKey = "switch-launch";
+    toTerminal.runtime.receipt.authority.authority.binding.sessionId = "session-after-switch";
+    const body = currentRequest(toTerminal);
+    expect(body).toMatchObject({ runtime: "hmux_managed_v1", operationId: toTerminal.receipt.operationId,
+      sessionId: "session-after-switch", launchIdempotencyKey: "switch-launch" });
+    // A Chat Run had no prepared Session; the app derives it from the operation.
+    expect(body.preparedSessionId).toBeUndefined();
   });
 });
 
@@ -791,15 +815,24 @@ describe("Run account switching", () => {
 
   it("says which servers stay on the account a switch leaves, and asks only this computer's backend", async () => {
     const capability = "provider_credential_profile.servers.v1";
-    const leaving = ({ servers = ["linear", "sen\u200btry"], kind = "local", from = "old", answers = true } = {}) => {
+    const leaving = ({ servers = ["linear", "sen\u200btry"], kind = "local", from = "old", answers = true,
+      stopped } = {}) => {
       const f = accountFixture("codex", kind);
       f.backend.profile.expected = { ...f.backend.profile.expected, capabilities: answers ? [capability] : [] };
       f.runtime.receipt.executionProfile = from
         ? { kind: "credential_reference", reference_id: from, credential_generation: "generation-1" }
         : { kind: "provider_default" };
+      // A stopped Agent, whose source names its account from a backend since
+      // #2733 (`stopped: "named"`) and not before.
+      const closed = stopped && { schemaVersion: 1, state: "closed", agentId: f.entry.agentId,
+        operationId: "close-operation", stage: "stopped", projectionContext: f.runtime.projectionContext,
+        source: { selectionRevision: 1, interactionProfile: f.runtime.receipt.authority.interactionProfile,
+          launchSelection: { model: null, effort: null, permissionMode: "default" },
+          ...(stopped === "named" ? { executionProfile: f.runtime.receipt.executionProfile } : {}) } };
       const answer = f.requestBackend.getMockImplementation();
       const asked = [];
       f.requestBackend.mockImplementation(async (profile, request, options) => {
+        if (closed && request.operation === "agent_runtime.projection.inspect") return { result: closed };
         if (!request.operation.includes(".servers.")) return answer(profile, request);
         // A backend that doesn't answer must not hold the switch up.
         expect(options.deadlineMs).toBeLessThanOrEqual(2500);
@@ -831,6 +864,16 @@ describe("Run account switching", () => {
       expect(report.accountSwitch).toMatchObject({ state: "completed" });
       expect(report.accountSwitch).not.toHaveProperty("serversStaying");
       expect(f.asked).toHaveLength(asked);
+    }
+    // A stopped Agent's switch names them as a running one's does (#2733),
+    // and from a backend that doesn't name its account, nothing is said.
+    for (const [options, shown] of [[{ stopped: "named" }, 1], [{ stopped: "unnamed" }, 0],
+      [{ stopped: "named", from: null }, 0]]) {
+      const f = leaving(options);
+      const report = await collectRunsCommand(f);
+      expect(report.accountSwitch).toMatchObject({ state: "preview", source: "stopped" });
+      expect(formatRunsCommand(report).split("\n").filter((said) => said === line)).toHaveLength(shown);
+      expect(f.asked).toHaveLength(shown);
     }
     const many = leaving({ servers: Array.from({ length: 23 }, (_, n) => `s${n}`) });
     expect(formatRunsCommand(await collectRunsCommand(many))).toMatch(/, s19 and 3 more$/m);
@@ -1037,7 +1080,7 @@ describe("Run account switching", () => {
       expect(text).not.toContain("The switch may have happened");
     });
 
-    it("names every account a stopped Agent may have run on, since the backend doesn't say which", async () => {
+    it("names every account a stopped Agent may have run on when its backend doesn't say which, and that one when it does", async () => {
       const f = sharingFixture({ own: ["home", "work"] });
       const closed = { schemaVersion: 1, state: "closed", agentId: f.entry.agentId, operationId: "close-operation",
         stage: "stopped", projectionContext: f.runtime.projectionContext,
@@ -1058,6 +1101,16 @@ describe("Run account switching", () => {
       expect(only.sharesConversations).toMatchObject([{ account: "home", possible: true }]);
       expect(possible).toContain(EXPLAINED);
       expect(possible).toContain("It changes the account this stopped Agent last ran on, if that is home.");
+      // A backend since #2733 names the account it ran on, and the switch says which.
+      const ranOn = { kind: "credential_reference", reference_id: "home", credential_generation: "generation-1" };
+      const named = await collectRunAccountSwitch({ run: f.entry, account: "work", backend: f.backend,
+        requestBackend: f.requestBackend, observation: { ...closed, source: { ...closed.source, executionProfile: ranOn } } });
+      expect(named.sharesConversations).toEqual([expect.objectContaining({ account: "home" }),
+        expect.objectContaining({ account: "work" })]);
+      expect(named.sharesConversations.some((one) => one.possible)).toBe(false);
+      const namedText = formatRunAccountSwitch(named, { agentId: f.entry.agentId, name: "worker", selector: "worker" });
+      expect(namedText).toContain("It changes: home, work.");
+      expect(namedText).not.toContain("if that is");
     });
 
     it("says that the sharing failed, not the new account's provider, when it parks the switch", async () => {
@@ -1443,6 +1496,111 @@ describe("Run account switching", () => {
     expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
   });
 
+  /** A switch the backend refused with `code`, and `message` when given,
+   * then read once: as the runtime was before it, or as `after(f)` shows it
+   * then. */
+  async function switchRefused(code, after, message) {
+    const f = accountFixture("claude");
+    const request = f.requestBackend.getMockImplementation();
+    const operations = [];
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      operations.push(r.operation);
+      if (r.operation === "agent_runtime.transition") {
+        // As the transport keeps a backend's refusal.
+        throw new BackendTransportError("backend_transport_remote_error", { details: message
+          ? remoteRefusalDetails(undefined, { code, message, details: { disposition: "retry_same" } })
+          : { code, disposition: "retry_same" } });
+      }
+      if (r.operation === "agent_runtime.projection.inspect" && after && operations.includes("agent_runtime.transition")) {
+        return { result: after(f) };
+      }
+      return request(backend, r);
+    });
+    const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    const sent = operations.slice(operations.indexOf("agent_runtime.transition"));
+    // The switch is sent once and read once after its answer.
+    expect(sent).toEqual(["agent_runtime.transition", "agent_runtime.projection.inspect"]);
+    return { f, report, text: formatRunsCommand(report) };
+  }
+  const work = { kind: "credential_reference", reference_id: "work", credential_generation: "generation-2" };
+  /** This switch to `work`, admitted and at `stage`. */
+  const switchAt = (stage) => (f) => ({ schemaVersion: 1, state: "transitioning", agentId: f.entry.agentId,
+    projectionContext: f.runtime.projectionContext, operationId: "runtime-transition-1", stage,
+    journalRevision: 1, targetInteractionProfile: "native_cli", targetExecutionProfile: work });
+  /** The next selection, on `executionProfile` in `mode`. */
+  const selected = (executionProfile, mode = "native_cli") => (f) => ({ ...f.runtime, receipt: { ...f.runtime.receipt,
+    selectionRevision: f.runtime.receipt.selectionRevision + 1, executionProfile,
+    authority: { ...f.runtime.receipt.authority, interactionProfile: mode } } });
+
+  it.each([
+    ["can't be used", "provider_credential_profile_unavailable", "can't be used on this backend"],
+    // Naming the account again reads its new login.
+    ["was registered again", "provider_credential_profile_stale_generation", "was registered again after this command read it"],
+  ])("refuses a switch whose login %s when the runtime is as it was (#2662, #2877)", async (_, code, words) => {
+    // A backend refuses the target's login before it admits the switch.
+    const { f, report, text } = await switchRefused(code);
+    expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused", error: { remoteCode: code } });
+    expect(text).toContain(`${code}: The login of work ${words}, so nothing was stopped or switched.`);
+    expect(text).toContain(`Try again: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+    expect(text).not.toContain("may have happened");
+    expect(text).not.toContain("Retry once the session is idle");
+  });
+
+  it.each([
+    ["the runtime is as it was", undefined],
+    // Only a refusal before admission names them, so this switch changed
+    // nothing, whatever else changed the Agent meanwhile.
+    ["another change since", (f) => selected(f.runtime.receipt.executionProfile)(f)],
+  ])("names the entries of the new account's folder and what to do when a switch is refused for them and %s (#2733)", async (_, after) => {
+    const code = "provider_credential_profile_unavailable";
+    const { f, report, text } = await switchRefused(code, after, "credential_overlay_wrong_type: the account " +
+      "folder has its own skills where Dure links the shared ones from the provider's home; move them out of the " +
+      "folder and try again");
+    expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused", error: { remoteCode: code } });
+    expect(text).toContain(`${code}: The login of work can't be used on this backend. The account folder has its ` +
+      "own skills where Dure links the shared ones from the provider's home; move them out of the folder and try " +
+      "again. Nothing was stopped or switched.");
+    expect(text).toContain(`Try again: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+    expect(text).not.toContain("may have happened");
+  });
+
+  it("says a switch whose login was refused is under way when the runtime shows it admitted (#2662, #2877)", async () => {
+    // An older backend refuses that login after it admitted the switch, and
+    // recovery finishes the switch once the login can be used.
+    const { report, text } = await switchRefused("provider_credential_profile_unavailable", switchAt("admitted"));
+    expect(report.accountSwitch).toMatchObject({ state: "waiting", execution: "admitted" });
+    expect(text).toContain("The login of work can't be used on this backend yet. The switch is under way: Dure " +
+      "finishes it on its own once that is resolved.");
+    expect(text).toContain("Running the switch again is not needed.");
+    expect(text).not.toContain("Try again");
+  });
+
+  it("says a switch parked for repair when the read after its refusal shows it so (#2662)", async () => {
+    const { report, text } = await switchRefused("provider_credential_profile_unavailable", switchAt("repair_required"));
+    expect(report.accountSwitch).toMatchObject({ state: "exited", execution: "failed",
+      continuation: { resume: ["runs", "resume", report.accountSwitch.agentId, "--confirm-restart", "--backend", "local", "--json"] } });
+    expect(text).toContain("Resume restarts this Agent on its previous account with the same conversation");
+  });
+
+  it("completes a switch the read after its refusal finds done, through an answered switch's checks (#2662)", async () => {
+    const { f, report } = await switchRefused("provider_credential_profile_unavailable", selected(work));
+    expect(report.accountSwitch).toMatchObject({ ok: true, state: "completed", execution: "completed",
+      conversationId: "conversation-1" });
+    expect(report.accountSwitch.result).toEqual({ schemaVersion: 1, receipt: selected(work)(f).receipt });
+  });
+
+  it.each([
+    ["another change since, on the account it had", (f) => selected(f.runtime.receipt.executionProfile)(f)],
+    ["the account selected in another mode", selected(work, "structured_protocol")],
+    ["its login registered again while it is under way, which nothing ends", switchAt("admitted"),
+      "provider_credential_profile_stale_generation"],
+  ])("keeps a switch unconfirmed when the read after its refusal shows %s (#2662)", async (_, after, code = "provider_credential_profile_unavailable") => {
+    const { report, text } = await switchRefused(code, after);
+    expect(report.accountSwitch).toMatchObject({ state: "unconfirmed", execution: "unconfirmed", error: { remoteCode: code } });
+    expect(text).toContain("The switch may have happened.");
+    expect(text).not.toContain("under way");
+  });
+
   it("names the session cron job that keeps an idle session busy and how to clear it", async () => {
     const f = accountFixture("claude");
     const request = f.requestBackend.getMockImplementation();
@@ -1664,7 +1822,8 @@ describe("Run account switching", () => {
           const text = formatRunsCommand(report);
           expect(text).toContain(reason.replaceAll("{name}", f.entry.name));
           expect(text).not.toContain(`${f.entry.agentId},`);
-          expect(text).toContain(`ID: ${f.entry.agentId}`);
+          // Text names the Agent by one short ID (#2924); --json keeps the whole one.
+          expect(text.split("\n")).toContain(`ID: ${f.entry.agentId.slice("agent-".length, "agent-".length + 8)}`);
         }
       });
 
@@ -1861,6 +2020,127 @@ describe("Run account switching", () => {
   });
 
   it.each([
+    ["hmux_managed_conversation_writer_conflict", "Another session claimed this conversation, and Dure saw no sign " +
+      "that it let it go. Only one session may write a conversation at a time."],
+  ])("says that another session holds the conversation when %s kept the session (#2880)", async (reasonCode, why) => {
+    const f = accountFixture("claude");
+    const transitions = keptThenAdmitted(f, [reasonCode]);
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", execution: "refused", error: {
+      remoteCode: "agent_runtime_source_retained", reasonCode,
+      message: `${why} This session was kept running as it was. Nothing was stopped or changed. Once the other ` +
+        "session has ended, make the change again as a new request: repeating this one only repeats this answer." } } });
+    const text = formatRunsCommand(report);
+    expect(text).toContain(`agent_runtime_source_retained (${reasonCode}): ${why}`);
+    expect(text).not.toContain("The switch may have happened");
+  });
+
+  /** A terminal switch kept because another session holds its conversation,
+   * on a backend and Hmux here that say who runs it: the switching Agent's own
+   * session and the other `sessions`, each with the Agents bound to it. `error`
+   * fails the lookup, and Hmux here does not answer it unless `hmux`. Hmux
+   * answers for the conversation the runtime shows, which a refused try moves
+   * to `continuedTo` when given (#2880). */
+  function keptForWriter(sessions, { error, hmux = true, continuedTo, transport = "local" } = {}) {
+    const f = accountFixture("claude", transport);
+    const all = { "session-self": [f.entry.agentId], ...sessions };
+    f.backend.profile.expected = { capabilities: [CONVERSATION_RESOLVE_CAPABILITY, NATIVE_SESSION_RESOLVE_CAPABILITY] };
+    const request = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === CONVERSATION_RESOLVE_CAPABILITY) {
+        if (error) throw error;
+        return { result: { schemaVersion: 1, complete: true,
+          agents: [...new Set(Object.values(all).flat())].map((agentId) => ({ agentId, session: null, ended: false })) } };
+      }
+      if (r.operation === NATIVE_SESSION_RESOLVE_CAPABILITY) {
+        return { result: { schemaVersion: 1, sessionId: r.body.sessionId, workspaceId: null, complete: true,
+          agents: (all[r.body.sessionId] ?? []).map((agentId) => ({ agentId, workspaceId: "workspace-1", bindingGeneration: 1 })) } };
+      }
+      return request(backend, r);
+    });
+    const transitions = keptThenAdmitted(f, ["hmux_managed_conversation_writer_conflict"]);
+    const shown = () => transitions.length > 0 && continuedTo ? continuedTo : "conversation-1";
+    const inspected = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => r.operation === "agent_runtime.projection.inspect"
+      ? { result: { ...f.runtime, receipt: { ...f.runtime.receipt, providerConversationRef: shown() } } }
+      : inspected(backend, r));
+    const run = async (argv) => hmux ? { kind: "success", stdout: JSON.stringify({
+      schema: "hmux-conversation-sessions-v1", schemaVersion: 1, complete: true, sessions: Object.keys(all).map((sessionId) =>
+        ({ sessionId, workspaceId: "workspace-1", health: "healthy", conversation: argv[4] === shown() ? "this" : "another" })) }) }
+      : { kind: "timeout" };
+    return { ...f, transitions, command: "hmux", run, opts: { ...f.opts, confirmRestart: true } };
+  }
+
+  it("names the one other Agent that runs the conversation when another session's claim kept the session (#2880)", async () => {
+    const f = keptForWriter({ "session-lead": ["lead"] });
+    const report = await collectRunsCommand(f);
+    expect(f.transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", execution: "refused", runningAgentId: "lead",
+      error: { remoteCode: "agent_runtime_source_retained", reasonCode: "hmux_managed_conversation_writer_conflict" } } });
+    expect(report.accountSwitch.error.message).toMatch(/^Another session claimed this conversation, .* make the change again as a new request: repeating this one only repeats this answer\. Agent lead runs this conversation now\. Open that Agent, below, to continue the conversation there\.$/);
+    const text = formatRunsCommand(report);
+    // It runs, so it is opened, on the backend the switch names.
+    expect(text).toContain("Open: dure runs open lead --space <space-id>");
+    expect(text).toContain(`Try again: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+  });
+
+  it.each([
+    ["only its own session runs it", {}],
+    ["two other sessions run it", { "session-lead": ["lead"], "session-worker": ["worker"] }],
+    ["one other session with two Agents runs it", { "session-shared": ["lead", "worker"] }],
+    ["another session with no Agent runs it", { "session-unbound": [] }],
+    ["the lookup fails", { "session-lead": ["lead"] }, { error: new BackendTransportError("backend_transport_unavailable") }],
+    ["Hmux here does not answer", { "session-lead": ["lead"] }, { hmux: false }],
+  ])("names nobody when %s after another session's claim kept the session (#2880)", async (_label, sessions, options) => {
+    const f = keptForWriter(sessions, options);
+    const report = await collectRunsCommand(f);
+    expect(report.accountSwitch).toMatchObject({ state: "refused", error: { reasonCode: "hmux_managed_conversation_writer_conflict" } });
+    expect(report.accountSwitch).not.toHaveProperty("runningAgentId");
+    expect(report.accountSwitch.error.message).toMatch(/repeating this one only repeats this answer\.$/);
+    expect(formatRunsCommand(report)).not.toContain("dure runs open");
+  });
+
+  it("looks for the conversation the session follows after the refusal, which the switch resumed (#2880)", async () => {
+    const f = keptForWriter({ "session-lead": ["lead"] }, { continuedTo: "conversation-2" });
+    const report = await collectRunsCommand(f);
+    expect(report.accountSwitch).toMatchObject({ runningAgentId: "lead" });
+    expect(f.requestBackend.mock.calls.find(([, r]) => r.operation === CONVERSATION_RESOLVE_CAPABILITY)[1].body)
+      .toMatchObject({ providerConversationRef: "conversation-2" });
+  });
+
+  it("names nobody when another change replaced the runtime after the refusal (#2880)", async () => {
+    const f = keptForWriter({ "session-lead": ["lead"] });
+    const inspected = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      const answer = await inspected(backend, r);
+      return r.operation === "agent_runtime.projection.inspect" && f.transitions.length > 0
+        ? { result: { ...answer.result, receipt: { ...answer.result.receipt, selectionRevision: 2 } } } : answer;
+    });
+    const report = await collectRunsCommand(f);
+    expect(report.accountSwitch).not.toHaveProperty("runningAgentId");
+    expect(operations(f)).not.toContain(CONVERSATION_RESOLVE_CAPABILITY);
+  });
+
+  it("looks for no holder on an SSH backend, whose sessions Hmux here can't see (#2880)", async () => {
+    const f = keptForWriter({ "session-lead": ["lead"] }, { transport: "ssh" });
+    const report = await collectRunsCommand(f);
+    expect(report.accountSwitch).toMatchObject({ state: "refused", error: { reasonCode: "hmux_managed_conversation_writer_conflict" } });
+    expect(report.accountSwitch).not.toHaveProperty("runningAgentId");
+    expect(operations(f)).not.toContain(CONVERSATION_RESOLVE_CAPABILITY);
+  });
+
+  it("looks for no holder when a session was kept for another reason (#2880)", async () => {
+    const f = keptForWriter({ "session-lead": ["lead"] });
+    keptThenAdmitted(f, ["managed_provider_launch_failed"]);
+    const report = await collectRunsCommand(f);
+    expect(report.accountSwitch).not.toHaveProperty("runningAgentId");
+    expect(operations(f)).not.toContain(CONVERSATION_RESOLVE_CAPABILITY);
+  });
+
+  it.each([
     ["managed_provider_credential_unavailable", "The session's account can't be used on this backend: its folder is " +
       "missing from the accounts in this backend's Dure home, or the account isn't registered here."],
     ["managed_provider_credential_stale", "The session's account was registered again since the session started, " +
@@ -1932,6 +2212,28 @@ describe("Run account switching", () => {
     expect(text).toContain(`Or wait and switch as soon as it is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart --when-idle`);
   });
 
+  it("--when-idle whose read between tries fails changes nothing and keeps both retries (#2662)", async () => {
+    const f = accountFixture("claude");
+    const transitions = busyThenAdmitted(f, Array(100).fill("agent_background_work"));
+    const request = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "agent_runtime.projection.inspect" && transitions.length > 0) {
+        throw new BackendTransportError("backend_transport_remote_error", { details: { code: "agent_runtime_store_failed" } });
+      }
+      return request(backend, r);
+    });
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: () => {},
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
+    expect(report.accountSwitch).toMatchObject({ ok: false, state: "refused", execution: "refused",
+      error: { remoteCode: "agent_runtime_store_failed" } });
+    expect(transitions).toHaveLength(1);
+    const text = formatRunsCommand(report);
+    expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+    expect(text).toContain(`Or wait and switch as soon as it is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart --when-idle`);
+    expect(text).not.toContain("Try again");
+  });
+
   it("--when-idle sends nothing once Ctrl-C came before its first try", async () => {
     const f = accountFixture("claude");
     const transitions = busyThenAdmitted(f, []);
@@ -1944,6 +2246,146 @@ describe("Run account switching", () => {
       error: { code: "account_switch_interrupted" } });
     expect(runsCommandExitCode(report)).toBe(130);
     expect(formatRunsCommand(report)).toContain("Interrupted before the switch was sent.");
+  });
+
+  /** A wait whose look at the source finds the backend gone, as an update
+   * leaves it (#2881): reads fail with `code` from the first one after the
+   * first try until `answers(profile)` says the backend that took over is
+   * asked. `resolveBackend` gives the backend in use, then each of
+   * `resolves`, then `next`, whose profile names another generation. */
+  function replacedWhileWaiting(f, code, answers, resolves = []) {
+    const request = f.requestBackend.getMockImplementation();
+    const next = { ...f.backend, profile: { ...f.backend.profile, generation: "after-update" } };
+    const results = [f.backend, ...resolves];
+    const resolveBackend = vi.fn(async () => (results.length ? results.shift() : next));
+    f.requestBackend.mockImplementation(async (profile, r) => {
+      const waiting = f.requestBackend.mock.calls.some(([, c]) => c.operation === "agent_runtime.transition");
+      if (waiting && r.operation !== "agent_runtime.transition" && !answers(profile)) {
+        throw new BackendTransportError(code);
+      }
+      return request(profile, r);
+    });
+    return { next, resolveBackend };
+  }
+
+  it.each([
+    ["backend_transport_unavailable", []],
+    ["backend_transport_generation_mismatch", []],
+    // Resolving it again first finds it still switching, then taking changes.
+    ["backend_transport_unavailable", [{ error: new LocalBackendError("recovering") }]],
+  ])("--when-idle goes on with the local backend that took over after %s (#2881)", async (code, resolves) => {
+      const f = accountFixture("claude");
+      const transitions = busyThenAdmitted(f, ["agent_working"]);
+      const { resolveBackend } = replacedWhileWaiting(f, code, (profile) => profile.generation === "after-update",
+        resolves);
+      const clock = fakeClock();
+      const errorOutput = vi.fn();
+      const report = await collectRunsCommand({ ...f, resolveBackend, now: clock.now, pause: clock.sleep, errorOutput,
+        environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+      expect(report).toMatchObject({ ok: true, accountSwitch: { state: "completed", waited: { outcome: "answered" } } });
+      expect(transitions).toHaveLength(2);
+      const generation = (r) => f.requestBackend.mock.calls.find(([, c]) => c === r)[0].generation;
+      expect(generation(transitions[0])).toBeUndefined();
+      expect(generation(transitions[1])).toBe("after-update");
+      // The busy try's request is repeated as the busy refusal allows.
+      expect(transitions[1].requestId).toBe(transitions[0].requestId);
+      // Resolved again as one that takes changes, as often as it took.
+      expect(resolveBackend.mock.calls.slice(1)).toEqual(Array(1 + resolves.length).fill([{ takesChanges: true }]));
+      const notices = errorOutput.mock.calls.map(([line]) => line).filter((line) => line.includes(code));
+      expect(notices).toEqual([expect.stringContaining(`${code}: The backend was replaced or did not answer, as when ` +
+        "Dure updates. Nothing was switched; the command goes on with the backend that takes over.")]);
+    });
+
+  it("--when-idle that runs out while the backend doesn't answer ends with that and sends nothing more (#2881)", async () => {
+    const f = accountFixture("claude");
+    const transitions = busyThenAdmitted(f, ["agent_working"]);
+    const { resolveBackend } = replacedWhileWaiting(f, "backend_transport_unavailable", () => false);
+    const clock = fakeClock();
+    const paused = [];
+    const pause = (ms) => { paused.push(ms); return clock.sleep(ms); };
+    const errorOutput = vi.fn();
+    const report = await collectRunsCommand({ ...f, resolveBackend, now: clock.now, pause, errorOutput,
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true, timeout: "60" } });
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", execution: "refused",
+      waited: { outcome: "timed_out", waitedMs: 60_000, backendUnanswered: true },
+      error: { code: "backend_transport_unavailable" } } });
+    // It backs off while nothing answers, as between tries.
+    expect(paused.slice(0, 5)).toEqual([2_000, 5_000, 10_000, 15_000, 15_000]);
+    expect(errorOutput.mock.calls.filter(([line]) => line.includes("backend_transport_unavailable"))).toHaveLength(1);
+    const text = formatRunsCommand(report);
+    expect(text).toContain("Waited 1m 0s, and Dure's backend did not answer.");
+    expect(text).toContain(`Once Dure's backend answers: dure runs switch-account ${f.entry.name} --account work ` +
+      "--confirm-restart --when-idle");
+    expect(text).not.toContain("still not idle");
+  });
+
+  it("--when-idle stopped by Ctrl-C while the backend doesn't answer says so (#2881)", async () => {
+    const f = accountFixture("claude");
+    const transitions = busyThenAdmitted(f, ["agent_working"]);
+    const { resolveBackend } = replacedWhileWaiting(f, "backend_transport_unavailable", () => false);
+    const clock = fakeClock();
+    const aborted = new AbortController();
+    let pauses = 0;
+    // Ctrl-C arrives during the second pause, after the backend went away.
+    const pause = async (ms) => { await clock.sleep(ms); if (++pauses === 2) aborted.abort(); };
+    const report = await collectRunsCommand({ ...f, resolveBackend, now: clock.now, pause, errorOutput: vi.fn(),
+      environment: {}, signal: aborted.signal, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused",
+      waited: { outcome: "interrupted", backendUnanswered: true }, error: { code: "backend_transport_unavailable" } } });
+    expect(runsCommandExitCode(report)).toBe(130);
+  });
+
+  it("--when-idle ends with what resolving the backend found when that can't clear by itself (#2881)", async () => {
+    const f = accountFixture("claude");
+    const transitions = busyThenAdmitted(f, ["agent_working"]);
+    const { resolveBackend } = replacedWhileWaiting(f, "backend_transport_generation_mismatch", () => false,
+      [{ error: new LocalBackendError("cli_older_than_backend") }]);
+    const clock = fakeClock();
+    const errorOutput = vi.fn();
+    const report = await collectRunsCommand({ ...f, resolveBackend, now: clock.now, pause: clock.sleep,
+      errorOutput, environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(resolveBackend).toHaveBeenCalledTimes(2);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused", waited: { outcome: "answered" },
+      error: { code: "cli_older_than_backend" } } });
+    expect(report.accountSwitch.waited.backendUnanswered).toBeUndefined();
+    // Nothing said it would go on.
+    expect(errorOutput.mock.calls.some(([line]) => line.includes("goes on with the backend"))).toBe(false);
+  });
+
+  it("--when-idle doesn't take over an SSH backend that runs another generation now (#2881)", async () => {
+    const f = accountFixture("claude", "ssh");
+    const transitions = busyThenAdmitted(f, ["agent_working"]);
+    const { resolveBackend } = replacedWhileWaiting(f, "backend_transport_generation_mismatch", () => false);
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, resolveBackend, now: clock.now, pause: clock.sleep,
+      errorOutput: vi.fn(), environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(1);
+    expect(resolveBackend).toHaveBeenCalledTimes(1);
+    expect(report).toMatchObject({ ok: false, accountSwitch: { state: "refused",
+      error: { code: "backend_transport_generation_mismatch" } } });
+  });
+
+  it("--when-idle never sends a switch twice when an update took its answer (#2881)", async () => {
+    const f = accountFixture("claude");
+    const transitions = busyThenAdmitted(f, ["agent_working"]);
+    const admitted = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (backend, r) => {
+      if (r.operation === "agent_runtime.transition" && transitions.length === 1) {
+        transitions.push(r);
+        throw new BackendTransportError("backend_transport_unavailable");
+      }
+      return admitted(backend, r);
+    });
+    const clock = fakeClock();
+    const report = await collectRunsCommand({ ...f, now: clock.now, pause: clock.sleep, errorOutput: vi.fn(),
+      environment: {}, opts: { ...f.opts, confirmRestart: true, whenIdle: true } });
+    expect(transitions).toHaveLength(2);
+    expect(report.accountSwitch).toMatchObject({ state: "unconfirmed", error: { code: "backend_transport_unavailable" } });
+    // Its receipt is looked up under the same request, which only repeats it.
+    expect(report.accountSwitch.continuation.requestId).toBe(transitions[1].requestId);
   });
 
   it("--when-idle keeps the conversation the backend followed while it waited", async () => {
@@ -2065,6 +2507,14 @@ describe("Run account switching", () => {
 });
 
 
+/** The backend's projection of an agent a committed move put in another project. */
+const movedToDestination = (f, sourceMove) => Object.assign(f.runtime.projectionContext, {
+  agent: { ...f.runtime.projectionContext.agent, workspaceId: "move-workspace" },
+  workspace: { workspaceId: "move-workspace", projectId: "destination", rootPath: "/destination" },
+  project: { projectId: "destination", rootPath: "/destination" },
+  workspaceMove: { operationId: "move-operation", committedSelectionRevision: 2, sourceRootPath: "/repo", ...sourceMove },
+});
+
 it("opens a committed moved Run at its authoritative destination while retaining spawn provenance", () => {
   const f = fixture();
   const original = structuredClone(f.receipt);
@@ -2074,12 +2524,7 @@ it("opens a committed moved Run at its authoritative destination while retaining
   const authority = f.runtime.receipt.authority.authority;
   authority.runtimeWorkspaceId = "move-workspace";
   authority.binding.sessionId = "move-session";
-  Object.assign(f.runtime.projectionContext, {
-    agent: { ...f.runtime.projectionContext.agent, workspaceId: "move-workspace" },
-    workspace: { workspaceId: "move-workspace", projectId: "destination", rootPath: "/destination" },
-    project: { projectId: "destination", rootPath: "/destination" },
-    workspaceMove: { operationId: "move-operation", committedSelectionRevision: 2, sourceRootPath: "/repo", sourceAuthority },
-  });
+  movedToDestination(f, { sourceAuthority });
   const projected = currentRunPresentationPlan({ receipt: f.receipt }, f.runtime);
   expect(projected.plan).toMatchObject({ workspaceId: "move-workspace", authority: { projectId: "destination" } });
   expect(projected.runtimeGeneration.sessionId).toBe("move-session");
@@ -2087,6 +2532,44 @@ it("opens a committed moved Run at its authoritative destination while retaining
   expect(f.receipt).toEqual(original);
   delete f.runtime.projectionContext.workspaceMove;
   expect(() => currentRunPresentationPlan({ receipt: f.receipt }, f.runtime)).toThrow();
+});
+
+it("opens a Chat moved to another project (#2905)", () => {
+  const chat = fixture();
+  chat.receipt = succeededStructuredReceipt();
+  const { plan } = chat.receipt;
+  const binding = { ...chat.receipt.completed.find((stage) => stage.stage === "structured_launch").evidence.binding,
+    providerConversationRef: "moved-conversation" };
+  Object.assign(chat.runtime.receipt, { agentId: plan.agentId, providerId: plan.request.providerId, selectionRevision: 2,
+    providerConversationRef: "moved-conversation", authority: { interactionProfile: "structured_protocol", binding } });
+  chat.runtime.projectionContext.agent = { ...chat.runtime.projectionContext.agent, agentId: plan.agentId,
+    providerId: plan.request.providerId };
+  movedToDestination(chat, { sourceStructuredBinding: binding });
+  expect(currentRunPresentationPlan({ receipt: chat.receipt }, chat.runtime)).toMatchObject({
+    interactionProfile: "structured_protocol", plan: { workspaceId: "move-workspace", authority: { projectId: "destination" } },
+    binding: { interactionSessionId: binding.interactionSessionId } });
+  // A move whose source is another agent is refused, Chat or terminal.
+  movedToDestination(chat, { sourceStructuredBinding: { ...binding, agentId: "agent-other" } });
+  expect(() => currentRunPresentationPlan({ receipt: chat.receipt }, chat.runtime)).toThrow(/project move/u);
+  const terminal = fixture();
+  const sourceAuthority = structuredClone(terminal.runtime.receipt.authority.authority);
+  Object.assign(sourceAuthority.binding, { agentId: "agent-other", providerConversationId: "conversation-1" });
+  movedToDestination(terminal, { sourceAuthority });
+  expect(() => currentRunPresentationPlan({ receipt: terminal.receipt }, terminal.runtime)).toThrow(/project move/u);
+});
+
+it("opens a moved agent whose conversation changed after the move (#2905)", () => {
+  // A conversation the agent began after the move (a cleared Claude session) is still this agent.
+  const terminal = fixture();
+  const sourceAuthority = structuredClone(terminal.runtime.receipt.authority.authority);
+  sourceAuthority.binding.providerConversationId = "conversation-at-move";
+  Object.assign(terminal.runtime.receipt, { selectionRevision: 3, launchIdempotencyKey: "move-launch",
+    providerConversationRef: "conversation-after-clear" });
+  Object.assign(terminal.runtime.receipt.authority.authority, { runtimeWorkspaceId: "move-workspace" });
+  terminal.runtime.receipt.authority.authority.binding.sessionId = "move-session";
+  movedToDestination(terminal, { sourceAuthority });
+  expect(currentRunPresentationPlan({ receipt: terminal.receipt }, terminal.runtime)).toMatchObject({
+    plan: { workspaceId: "move-workspace" }, providerConversationRef: "conversation-after-clear" });
 });
 
 describe("Agents without a Run record", () => {
@@ -2423,6 +2906,28 @@ describe("Agents without a Run record", () => {
     expect(request).toMatchObject({ source: "ssh", hostId: "build", appHostId: "ssh-build", backendProfileId: "build" });
   });
 
+  it("refuses a broken native binding as the run path does (#2905)", () => {
+    const breaks = [
+      (source) => { source.binding.agentId = "agent-other"; },
+      (source) => { source.binding.runtimeKindId = "runtime.other"; },
+      (source) => { delete source.binding.sessionId; },
+      (source) => { source.runtimeWorkspaceId = "not a token"; },
+      (source) => { delete source.channelEpoch; },
+      (source) => { source.terminalEpoch = 7; },
+    ];
+    for (const broken of breaks) {
+      const run = fixture();
+      broken(run.runtime.receipt.authority.authority);
+      expect(() => currentRunPresentationPlan({ receipt: run.receipt }, run.runtime))
+        .toThrow(expect.objectContaining({ code: "client_run_runtime_invalid" }));
+      const app = appAgentFixture();
+      broken(app.runtime.receipt.authority.authority);
+      expect(() => agentRuntimePresentationRequest({ agent: { agentId: app.agentId, name: null }, currentRuntime: app.runtime,
+        target: { state: "requested", spaceId: "s", windowLabel: "main" }, profile: app.backend.profile }))
+        .toThrow(expect.objectContaining({ code: "client_run_runtime_invalid" }));
+    }
+  });
+
   it("refuses a runtime that is not stable or whose binding names another Agent", () => {
     const f = appAgentFixture();
     const options = { agent: { agentId: f.agentId, name: null }, target: { state: "requested", spaceId: "s", windowLabel: "main" },
@@ -2481,7 +2986,9 @@ describe("Agents the app lists, selected by name", () => {
     expect(text.split("\n")[0]).toBe("claude-1: account Work (preview)");
     expect(text).toContain("Apply: dure runs switch-account claude-1 --account Work --confirm-restart\n");
     expect(text).not.toContain("acc-1");
-    expect(rawIds(text)).toEqual([`ID: ${f.entry.agentId}`]);
+    // Text names the Agent by name and one short ID (#2924); --json keeps the whole one.
+    expect(rawIds(text)).toEqual([]);
+    expect(text.split("\n")).toContain(`ID: ${f.entry.agentId.slice("agent-".length, "agent-".length + 8)}`);
 
     const applied = await f.collect(["switch-account", "claude-1", "--account", "Work", "--confirm-restart"]);
     expect(applied).toMatchObject({ accountSwitch: { state: "completed" } });
@@ -2500,7 +3007,9 @@ describe("Agents the app lists, selected by name", () => {
     const text = formatRunsCommand(shown);
     expect(text.split("\n")[0]).toBe("app/claude-1: stable runtime selection");
     expect(text).toContain("Recover: dure runs resume app/claude-1\n");
-    expect(rawIds(text)).toEqual([`ID: ${f.entry.agentId}`]);
+    // Text names the Agent by name and one short ID (#2924); --json keeps the whole one.
+    expect(rawIds(text)).toEqual([]);
+    expect(text.split("\n")).toContain(`ID: ${f.entry.agentId.slice("agent-".length, "agent-".length + 8)}`);
   });
 
   it("quotes a display name that is not one plain word", async () => {
@@ -3018,6 +3527,15 @@ describe("Chat Agents", () => {
     expect(formatRunsCommand(report)).toContain("The backend finds its provider running, so nothing was restarted.");
   });
 
+  it("waits for recover longer than the backend may take to answer it, whatever the saved profile says", async () => {
+    const f = chatFixture();
+    f.backend.profile = { ...f.backend.profile, deadlineMs: 10_000 };
+    await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+    const [profile, request, options] = f.requestBackend.mock.calls[2];
+    expect(request.operation).toBe("agent_conversation.recover");
+    expect(Math.min(profile.deadlineMs, options?.deadlineMs ?? profile.deadlineMs)).toBe(185_000);
+  });
+
   it("recovers a Chat Agent on an SSH backend from here, without Hmux", async () => {
     const f = chatFixture();
     f.backend.profile = { id: "remote", transport: { kind: "ssh" } };
@@ -3331,7 +3849,10 @@ describe("Resume from a provider conversation ID", () => {
       planToken: f.planned.plan.planToken, expectedLastSequence: f.planned.lastSequence, prompt: null });
     const text = formatRunsCommand(report);
     expect(text).toContain(`Agent: ${f.planned.plan.request.agentName} in project`);
-    expect(text).toContain(`Open: dure runs open ${f.planned.plan.agentId} --space <space-id>`);
+    // Short IDs (#2924); --json keeps the whole ones.
+    expect(f.planned.plan.agentId).toBe("agent-0123456789abcdef0123456789abcdef");
+    expect(text).toContain("Session: 01234567\nOpen: dure runs open 01234567 --space <space-id>");
+    expect(text).not.toMatch(/0123456789abcdef/u);
     expect(runsCommandExitCode(report)).toBe(0);
   });
 
@@ -3392,7 +3913,10 @@ describe("Resume from a provider conversation ID", () => {
       registration: { state: "failed", error: { code: "run_background_registration_failed" } } } });
     const text = formatRunsCommand(report);
     expect(text).toContain("Registration: failed (run_background_registration_failed)");
-    expect(text).toContain(`Open: dure runs open ${f.planned.plan.agentId} --space <space-id>`);
+    // Short IDs (#2924); --json keeps the whole ones.
+    expect(f.planned.plan.agentId).toBe("agent-0123456789abcdef0123456789abcdef");
+    expect(text).toContain("Session: 01234567\nOpen: dure runs open 01234567 --space <space-id>");
+    expect(text).not.toMatch(/0123456789abcdef/u);
     expect(runsCommandExitCode(report)).toBe(0);
   });
 
@@ -3444,6 +3968,112 @@ describe("Resume from a provider conversation ID", () => {
     expect(next.conversationResume.error.message).toBe("Agent agent-switching is moving this conversation to " +
       "a new session, which starts next, so nothing started. Once its switch has finished " +
       "(dure runtime get agent-switching), continue the conversation with that Agent.");
+  });
+
+  /** A session that took the conversation after the preview (#2883). The
+   * lookups before the Apply find none. Once the Apply was sent, a lookup
+   * finds the recorded `agents`, and Hmux here the healthy `sessions` that run
+   * it, each with the Agents bound to it; `error` fails that lookup instead,
+   * and Hmux here does not answer it unless `hmux`. */
+  function takenAfterPreview({ agents = [], sessions = {}, error, hmux = true, refusalDetail } = {}) {
+    const f = heldFixture([], { apply: "refused", refusalDetail });
+    f.backend.profile.expected.capabilities.push(NATIVE_SESSION_RESOLVE_CAPABILITY);
+    const before = f.requestBackend.getMockImplementation();
+    const applied = () => f.operations().includes("agent_spawn.apply");
+    f.requestBackend.mockImplementation(async (profile, request) => {
+      if (applied() && request.operation === CONVERSATION_RESOLVE_CAPABILITY) {
+        if (error) throw error;
+        return { result: { schemaVersion: 1, complete: true,
+          agents: agents.map((agentId) => ({ agentId, session: null, ended: false })) } };
+      }
+      if (request.operation === NATIVE_SESSION_RESOLVE_CAPABILITY) {
+        return { result: { schemaVersion: 1, sessionId: request.body.sessionId, workspaceId: null, complete: true,
+          agents: (sessions[request.body.sessionId] ?? []).map((agentId) =>
+            ({ agentId, workspaceId: "workspace-1", bindingGeneration: 1 })) } };
+      }
+      return before(profile, request);
+    });
+    const run = f.run;
+    f.run = async (...args) => !applied() || error ? run(...args) : hmux ? { kind: "success", stdout: JSON.stringify({
+      schema: "hmux-conversation-sessions-v1", schemaVersion: 1, complete: true,
+      sessions: Object.keys(sessions).map((sessionId) =>
+        ({ sessionId, workspaceId: "workspace-1", health: "healthy", conversation: "this" })) }) } : { kind: "timeout" };
+    return f;
+  }
+
+  /** The Apply the preview names, sent once. */
+  async function applyAfterPreview(f, extra = {}) {
+    const preview = await collectRunsCommand(f);
+    expect(preview.conversationResume).toMatchObject({ state: "preview", agentLookup: extra.newAgent ? "not_asked" : "none" });
+    const opts = parseRunsOptions(preview.conversationResume.continuation.apply.slice(1));
+    const report = await collectRunsCommand({ ...f, opts: { ...opts, ...extra } });
+    expect(f.operations().filter((operation) => operation === "agent_spawn.apply")).toHaveLength(1);
+    return report;
+  }
+
+  it("names the one Agent that took the conversation after the preview, with one Apply (#2883)", async () => {
+    const f = takenAfterPreview({ agents: ["lead"], sessions: { "session-lead": ["lead"] } });
+    const report = await applyAfterPreview(f);
+    expect(report).toMatchObject({ ok: false, error: { code: CONFLICT }, conversationResume: { state: "refused",
+      execution: "refused", runningAgentId: "lead" } });
+    expect(report.conversationResume).not.toHaveProperty("candidates");
+    expect(report.conversationResume.error.message).toBe("Agent lead runs this conversation now, so nothing " +
+      "started and its session was left running. Open that Agent, below, to continue the conversation there, or " +
+      "run this Apply again after it exits.");
+    const text = formatRunsCommand(report);
+    // It runs, so it is opened: a resume would only say so, or move it to the Apply's account.
+    expect(text).toContain("Open: dure runs open lead --backend local --space <space-id>");
+    expect(text).not.toContain("--agent lead");
+    expect(text).toContain("Retry: dure runs resume --conversation");
+    expect(runsCommandExitCode(report)).toBe(2);
+  });
+
+  it.each([
+    ["nothing runs it", {}],
+    ["two sessions run it", { agents: ["lead", "worker"], sessions: { "session-lead": ["lead"], "session-worker": ["worker"] } }],
+    ["one session with two Agents runs it", { agents: ["lead", "worker"], sessions: { "session-shared": ["lead", "worker"] } }],
+    ["a session with no Agent runs it", { sessions: { "session-unbound": [] } }],
+    ["the lookup fails", { error: new BackendTransportError("backend_transport_unavailable") }],
+    ["Hmux here does not answer", { agents: ["lead"], sessions: { "session-lead": ["lead"] }, hmux: false }],
+  ])("names nobody when %s after a late refusal, and keeps the safe guidance (#2883)", async (_label, later) => {
+    const f = takenAfterPreview(later);
+    const report = await applyAfterPreview(f);
+    expect(report).toMatchObject({ ok: false, error: { code: CONFLICT },
+      conversationResume: { state: "refused", execution: "refused" } });
+    expect(report.conversationResume).not.toHaveProperty("runningAgentId");
+    expect(report.conversationResume.error.message).toContain("Continue it with its own Agent (dure ls)");
+    expect(formatRunsCommand(report)).not.toContain("dure runs open");
+  });
+
+  it("never names this Run's own Agent after a late refusal (#2883)", async () => {
+    const agents = [];
+    const sessions = {};
+    const f = takenAfterPreview({ agents, sessions });
+    agents.push(f.planned.plan.agentId);
+    sessions["session-own"] = [f.planned.plan.agentId];
+    const report = await applyAfterPreview(f);
+    expect(report.conversationResume).not.toHaveProperty("runningAgentId");
+    expect(report.conversationResume.error.message).toContain("Continue it with its own Agent (dure ls)");
+  });
+
+  it("keeps the switch's guidance first after a late refusal, and looks no further (#2883)", async () => {
+    const f = takenAfterPreview({ agents: ["lead"], sessions: { "session-lead": ["lead"] }, refusalDetail:
+      `hmux_managed_launch_failed: ${CONFLICT}: provider claude conversation is held for the runtime switch of ` +
+      "agent-switching, which waits for its old session workspace-a/session-a to stop" });
+    const report = await applyAfterPreview(f);
+    expect(report.conversationResume).not.toHaveProperty("runningAgentId");
+    expect(report.conversationResume.error.message).toMatch(/^Agent agent-switching is moving this conversation/);
+    const sent = f.operations();
+    expect(sent.slice(sent.indexOf("agent_spawn.apply"))).not.toContain(CONVERSATION_RESOLVE_CAPABILITY);
+  });
+
+  it("keeps an explicit request for a new Agent as it was after a late refusal (#2883)", async () => {
+    const f = takenAfterPreview({ agents: ["lead"], sessions: { "session-lead": ["lead"] } });
+    const report = await applyAfterPreview({ ...f, opts: { ...f.opts, newAgent: true } }, { newAgent: true });
+    expect(report.conversationResume).not.toHaveProperty("runningAgentId");
+    expect(report.conversationResume.error.message).toContain("Continue it with its own Agent (dure ls)");
+    const sent = f.operations();
+    expect(sent.slice(sent.indexOf("agent_spawn.apply"))).not.toContain(CONVERSATION_RESOLVE_CAPABILITY);
   });
 
   it("never applies a plan the backend did not bind to the requested conversation", async () => {

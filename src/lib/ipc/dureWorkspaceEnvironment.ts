@@ -1,8 +1,6 @@
 import {
 	type EnvironmentOperation,
-	type EnvironmentRecipe,
 	parseEnvironment,
-	parseEnvironmentRecipe,
 	type WorkspaceEnvironment,
 } from "@/lib/environments/workspaceEnvironmentContract";
 import { t } from "@/lib/i18n";
@@ -16,18 +14,6 @@ export interface EnvironmentSnapshot {
 	authority: DureBackendRouteAuthorityV1;
 	proAvailable: boolean;
 	environments: WorkspaceEnvironment[];
-}
-export interface RecipeSnapshot {
-	authority: DureBackendRouteAuthorityV1;
-	proAvailable: boolean;
-	recipes: EnvironmentRecipe[];
-}
-export interface CreateEnvironmentRequest {
-	projectPath: string;
-	recipeId: string;
-	recipeDigest: string;
-	name: string;
-	idempotencyKey: string;
 }
 function invalid(): never {
 	throw new DureBackendRequestError(
@@ -83,36 +69,6 @@ export async function listEnvironments(): Promise<EnvironmentSnapshot> {
 		proAvailable: result.proAvailable,
 		environments,
 	};
-}
-export async function environmentRecipes(
-	projectPath: string,
-): Promise<RecipeSnapshot> {
-	const { result, routeAuthority } = await invoke({
-		action: "recipes",
-		projectPath,
-	});
-	if (
-		typeof result.proAvailable !== "boolean" ||
-		!Array.isArray(result.recipes)
-	)
-		invalid();
-	const recipes = result.recipes.map(
-		(value) => parseEnvironmentRecipe(value) ?? invalid(),
-	);
-	if (new Set(recipes.map((recipe) => recipe.id)).size !== recipes.length)
-		invalid();
-	return {
-		authority: routeAuthority,
-		proAvailable: result.proAvailable,
-		recipes,
-	};
-}
-export async function createEnvironment(
-	body: CreateEnvironmentRequest,
-	authority: DureBackendRouteAuthorityV1,
-): Promise<WorkspaceEnvironment> {
-	const { result } = await invoke({ action: "create", ...body }, authority);
-	return parseEnvironment(result.environment) ?? invalid();
 }
 export async function transitionEnvironment(
 	environment: WorkspaceEnvironment,

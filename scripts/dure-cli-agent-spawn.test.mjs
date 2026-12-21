@@ -33,6 +33,7 @@ import {
 } from "./fixtures/agent-spawn-receipts.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { collectAgentRun, formatAgentRun } from "../cli/lib/agent-run.mjs";
 import { leadRunPrompt } from "../cli/lib/lead-run-prompt.mjs";
 import { recordedStartupGate, stoppedAtStartupGate } from "../cli/lib/run-startup-gate.mjs";
@@ -41,9 +42,9 @@ import {
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
   DEFAULT_AGENT_SPAWN_APPLY_DEADLINE_MS,
-  formatAgentSpawnQuery,
   MAX_AGENT_SPAWN_APPLY_DEADLINE_MS,
 } from "../cli/lib/agent-spawn-query.mjs";
+import { formatAgentSpawnQuery } from "../cli/lib/spawn-receipt-text.mjs";
 import {
   presentAgentRunRuntime,
   resolveRunPresentationTarget,
@@ -294,6 +295,62 @@ describe("agent spawn query contract", () => {
       expect(JSON.stringify(report)).not.toContain("private locator");
     },
   );
+
+  it.each(["credential_overlay_wrong_type", "credential_overlay_wrong_target"])(
+    "names the entries of the account folder the backend lists, and what to do, for %s (#2733)", async (code) => {
+      const report = await collectAgentSpawnQuery({
+        action: "status",
+        idempotencyKey: "spawn-request-1",
+        backend: { profile: profile() },
+        requestBackend: async () => {
+          // As the transport keeps a backend's refusal.
+          throw new BackendTransportError("backend_transport_remote_error", {
+            details: remoteRefusalDetails(profile(), { code, message: `${code}: the account folder has its own ` +
+              "skills and history.jsonl where Dure links the shared ones from the provider's home; move them " +
+              "out of the folder and try again" }),
+          });
+        },
+      });
+      const said = "The account folder has its own skills and history.jsonl where Dure links the shared ones " +
+        "from the provider's home; move them out of the folder and try again.";
+      expect(report.error).toMatchObject({ remoteCode: code, message: said });
+      expect(formatAgentSpawnQuery(report)).toBe(`Dure agent spawn unavailable: ${code}\n${said}`);
+      // Any other remote text stays private.
+      expect(remoteRefusalDetails(profile(), { code, message: `${code}: private locator` }))
+        .not.toHaveProperty("remoteMessage");
+    },
+  );
+
+  describe("dure run prints the lines dure spawn does, each ID short (#2924)", () => {
+    const applied = (value) => ({ kind: "dure.agent_spawn.apply", action: "apply", found: true, receipt: value });
+
+    it("keeps every line in its place, the Session by its short ID and the operation whole for --operation-id", () => {
+      const value = succeededNativeReceipt();
+      expect([value.operationId, value.plan.agentId, value.plan.launch.sessionId]).toEqual([
+        "spawn-0123456789abcdef0123456789abcdef", "agent-0123456789abcdef0123456789abcdef",
+        "session-0123456789abcdef0123456789abcdef"]);
+      const presentation = { state: "opened", pane: { spaceId: "space-1", panelId: "panel-1" } };
+      const whole = formatAgentSpawnQuery(applied(value)).split("\n");
+      expect(formatAgentRun(applied(value), { presentation,
+        registration: { state: "failed", error: { code: "client_unreachable" } } }).split("\n")).toEqual([
+        `operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded", "agent\tcodex-1",
+        "account\tprovider_default", "session\t01234567", "pane\tspace-1/panel-1",
+        "registration\tfailed (client_unreachable); inspect with dure runs show 01234567",
+      ]);
+      // dure spawn's next step takes the whole operation ID and plan token.
+      expect(whole).toEqual([`operation\t${value.operationId}`, `plan\t${value.plan.planToken}`, "state\tsucceeded",
+        "agent\tcodex-1", "account\tprovider_default", `session\t${value.plan.launch.sessionId}`]);
+    });
+
+    it("names a Session and a parent that have other random parts, short", () => {
+      const value = succeededNativeReceipt();
+      value.plan.launch.sessionId = "runtime-native-4ab3cdef0000000000000000000000ff";
+      value.plan.request.parent = { sessionId: "session-1ead00000000000000000000000000ff", workspaceId: "workspace-1" };
+      const text = formatAgentRun(applied(value)).split("\n");
+      expect(text).toContain("parent\t1ead0000");
+      expect(text).toContain("session\t4ab3cdef");
+    });
+  });
 
   describe("a chat Run whose Codex login is not usable", () => {
     const stopped = async (value) => collectAgentSpawnQuery({
@@ -1145,6 +1202,76 @@ describe("agent spawn query contract", () => {
       expect(report.error.code).toBe("agent_spawn_request_invalid");
     }
     expect(calls).toBe(0);
+  });
+
+  describe("a prompt that can't be sent", () => {
+    const requests = {
+      preview: { action: "preview", projectId: "dure", providerId: "codex", agentName: "codex-1",
+        worktree: worktree(), idempotencyKey: "spawn-request-1" },
+      apply: { action: "apply", operationId: "spawn-1", planToken: `sha256:${"a".repeat(64)}`, expectedLastSequence: 1 },
+    };
+    const send = async (request, sent) => {
+      const calls = [];
+      const report = await collectAgentSpawnQuery({
+        ...request,
+        prompt: sent,
+        backend: { profile: profile() },
+        requestBackend: async (_profile, backendRequest) => {
+          calls.push(backendRequest.operation);
+          throw new Error("no backend here");
+        },
+      });
+      return { calls, report };
+    };
+
+    it.each(["preview", "apply"])("is refused by its length before transport, with both numbers (%s)", async (action) => {
+      for (const [sent, promptBytes, shown] of [
+        ["x".repeat(16_508), 16_508, "16,508"],
+        // Bytes count, not characters.
+        ["한".repeat(5_462), 16_386, "16,386"],
+      ]) {
+        const { calls, report } = await send(requests[action], sent);
+        expect(calls).toEqual([]);
+        expect(report.error).toMatchObject({
+          code: "agent_spawn_request_invalid",
+          disposition: "terminal",
+          reasonCode: "prompt_too_long",
+          details: { promptBytes, maxPromptBytes: 16_384 },
+        });
+        const text = formatAgentSpawnQuery(report);
+        expect(text).toContain("agent_spawn_request_invalid");
+        expect(text).toContain(`The prompt has ${shown} bytes; at most 16,384 fit.`);
+        expect(text).toContain("in a file on the computer the agent runs on");
+        expect(agentSpawnQueryExitCode(report)).toBe(2);
+      }
+    });
+
+    it("is refused by its control character, which the report names", async () => {
+      for (const [sent, character] of [
+        ["one\ntwo\u0000", "U+0000"],
+        ["one\r\ntwo", "U+000D"],
+        ["😀\u0085", "U+0085"],
+      ]) {
+        const { calls, report } = await send(requests.preview, sent);
+        expect(calls).toEqual([]);
+        expect(report.error).toMatchObject({
+          code: "agent_spawn_request_invalid",
+          reasonCode: "prompt_control_character",
+          details: { character },
+        });
+        expect(formatAgentSpawnQuery(report)).toContain(`The prompt has the control character ${character}.`);
+      }
+    });
+
+    it("is sent at exactly the limit, with tabs and line breaks", async () => {
+      const { calls } = await send(requests.preview, `\t\n${"x".repeat(16_382)}`);
+      expect(calls).toEqual(["agent_spawn.preview"]);
+    });
+
+    it("is not named when another field is refused", async () => {
+      const { report } = await send({ ...requests.preview, projectId: "Not A Slug" }, prompt);
+      expect(report.error).toEqual({ code: "agent_spawn_request_invalid" });
+    });
   });
 });
 
@@ -2876,6 +3003,27 @@ describe("dure run and spawn CLI", () => {
     expect(result.stdout).not.toContain("Merge policy");
   });
 
+  it("says how long a refused prompt is, as text and as JSON, and starts nothing", () => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const env = { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` };
+    const run = ["run", "x".repeat(16_508), "--project", "dure", "--provider", "codex",
+      "--idempotency-key", "long-prompt-1", "--backend", "remote-a"];
+
+    const text = runCli(root, run, env);
+    expect(text.status, `${text.stdout}\n${text.stderr}`).toBe(2);
+    expect(text.stdout).toContain("The prompt has 16,508 bytes; at most 16,384 fit. Nothing was started.");
+
+    const json = runCli(root, [...run, "--json"], env);
+    expect(json.status, `${json.stdout}\n${json.stderr}`).toBe(2);
+    expect(JSON.parse(json.stdout)).toMatchObject({
+      kind: "dure.agent_spawn.error",
+      error: { code: "agent_spawn_request_invalid", reasonCode: "prompt_too_long",
+        details: { promptBytes: 16_508, maxPromptBytes: 16_384 } },
+    });
+    expect(existsSync(remote.log)).toBe(false);
+  });
+
   it("shows run help without selecting a backend or creating an operation", () => {
     const root = temporaryRoot();
 
@@ -2884,6 +3032,7 @@ describe("dure run and spawn CLI", () => {
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout).toContain("dure run");
     expect(result.stdout).toContain("--space");
+    expect(result.stdout).toContain("A prompt holds at most 16,384 bytes (16 KiB)");
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
     expect(existsSync(join(root, "backend"))).toBe(false);
   });

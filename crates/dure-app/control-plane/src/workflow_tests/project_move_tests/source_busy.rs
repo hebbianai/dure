@@ -120,6 +120,7 @@ fn switch_to(
         share_conversations: false,
         target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
         target_launch_selection: None,
+        target_provider_id: None,
     }
 }
 
@@ -369,6 +370,44 @@ fn record_cron_job(root: &std::path::Path, job: &str) {
             "content": [{"type": "tool_result", "tool_use_id": call, "content": "ok"}]},
             "toolUseResult": {"id": job, "humanSchedule": "*/5 * * * *", "recurring": true,
                 "durable": false, "nextFireAt": now + 60_000}}),
+    ];
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(root.join(format!(
+            ".claude/projects/original-project/{CONVERSATION}.jsonl"
+        )))
+        .unwrap();
+    for line in lines {
+        writeln!(file, "{line}").unwrap();
+    }
+}
+
+/// Claude's own record of a `ScheduleWakeup` call, as Claude Code (2.1.353)
+/// writes it, due `due_in_ms` from now.
+fn record_wakeup(root: &std::path::Path, due_in_ms: i64) {
+    use std::io::Write as _;
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let iso = |ms: i64| {
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    let lines = [
+        json!({"type": "assistant", "timestamp": iso(now - 30_000), "message": {
+            "id": "message-wakeup", "role": "assistant", "content": [{
+                "type": "tool_use", "id": "tool-wakeup", "name": "ScheduleWakeup",
+                "input": {"delaySeconds": 900, "reason": "Watch the deploy",
+                    "prompt": "Check the deploy"}}]}}),
+        json!({"type": "user", "timestamp": iso(now - 29_000), "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "tool-wakeup", "content": "ok"}]},
+            "toolUseResult": {"scheduledFor": now + due_in_ms, "clampedDelaySeconds": 900,
+                "wasClamped": false, "endsTurnWhenAlone": false}}),
     ];
     let mut file = fs::OpenOptions::new()
         .append(true)
@@ -756,6 +795,99 @@ async fn a_notice_the_host_could_not_take_is_left_in_the_new_sessions_inbox() {
         body.contains("Any cron job you had scheduled carried over."),
         "{body}"
     );
+}
+
+/// Claude Code brings a restarted conversation's cron jobs back and drops
+/// the wakeup it had set (2.1.353). The new session is told that the job
+/// carried over, once, and handed the call that sets the wakeup again, with
+/// the time left; one whose time came during the restart is due now.
+#[tokio::test]
+async fn a_restart_hands_the_wakeup_it_drops_to_the_new_session() {
+    for (due_in_ms, when) in [
+        (1_680_000, "It is due in 28 minutes, at "),
+        (
+            -60_000,
+            "has passed, so it is due now: if you still need it, set it again with the shortest \
+            delay with ScheduleWakeup {\"delaySeconds\":60,",
+        ),
+    ] {
+        let (root, _destination, mut state, launcher) =
+            setup_provider(vec![LaunchOutcome::Succeed], "claude").await;
+        make_fixture_mutation_authority(&mut state);
+        let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Succeed]);
+        state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+        write_restart_inspection(&mut state, "claude", only_scheduled(), false, None);
+        record_cron_job(root.path(), "job-1");
+        record_wakeup(root.path(), due_in_ms);
+        let _ = agent_runtime_transition_apply::apply(
+            &state,
+            "wakeup-handed-over",
+            agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
+                target_execution_profile: None,
+                target_launch_selection: Some(dure_app::AgentRuntimeLaunchSelectionV1 {
+                    model: Some(
+                        dure_app::AgentSpawnModelSelectionV1::parse("fixture-model").unwrap(),
+                    ),
+                    effort: None,
+                    permission_mode: None,
+                }),
+                ..switch_to(AgentInteractionProfileV1::NativeCli)
+            },
+        )
+        .await;
+        let admitted = active_switch(&state).await.unwrap();
+        // The journal names the cron job, never the wakeup or its prompt.
+        let recorded = admitted.intent.pending_scheduled_prompts.clone().unwrap();
+        assert_eq!(
+            recorded
+                .iter()
+                .map(|job| job.id.as_str())
+                .collect::<Vec<_>>(),
+            ["job-1"]
+        );
+        write_restart_inspection(
+            &mut state,
+            "claude",
+            only_scheduled(),
+            false,
+            Some(&admitted.intent.operation_id),
+        );
+        let stopped = state
+            .store
+            .advance_agent_runtime_transition(&dure_app::AgentRuntimeTransitionAdvanceRequestV1 {
+                schema_version: 1,
+                operation_id: admitted.intent.operation_id.clone(),
+                expected_journal_revision: admitted.journal_revision,
+                advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+                advanced_at_ms: admitted.updated_at_ms,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(
+            agent_runtime_transition_apply::drive_locked(&state, stopped)
+                .await
+                .unwrap(),
+            agent_runtime_transition_apply::TransitionDriveOutcome::Committed(_)
+        ));
+        let told = deliverer.requests();
+        assert_eq!(told.len(), 1, "{due_in_ms}");
+        assert_eq!(
+            told[0].session.session_id,
+            launcher.requests()[0].session_id
+        );
+        let handoff = &told[0].handoff;
+        assert_eq!(handoff.matches("job-1").count(), 1, "{handoff}");
+        assert!(
+            handoff.contains("carried over: job-1 (*/5 * * * *, recurring)."),
+            "{handoff}"
+        );
+        assert!(handoff.contains(when), "{handoff}");
+        assert!(
+            handoff.ends_with(",\"prompt\":\"Check the deploy\",\"reason\":\"Watch the deploy\"}."),
+            "{handoff}"
+        );
+        assert!(!handoff.contains("does not carry over"), "{handoff}");
+    }
 }
 
 /// Commits `admitted` through the journal, without a Host: its target is a

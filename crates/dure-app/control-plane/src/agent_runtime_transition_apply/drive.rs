@@ -26,15 +26,19 @@ pub(super) async fn drive_prepared(
                     None => state
                         .credential_profiles
                         .prepare_for_launch(
-                            &transition.intent.source.provider_id,
+                            transition.intent.target_provider_id(),
                             &transition.intent.target_execution_profile,
                         )
                         .await
                         .map_err(|error| error.code().to_string())?,
                 };
-                native::hand_off_before_stop(state, &transition, &prepared).await;
+                let stopped =
+                    match native::hand_off_before_stop(state, &transition, &prepared).await {
+                        Ok(()) => stop_source(state, &transition).await,
+                        Err(kept) => Err(kept),
+                    };
                 prepared_profile = Some(prepared);
-                match stop_source(state, &transition).await {
+                match stopped {
                     Ok(stopped) => stopped,
                     Err(SourceStopFailure::SourceRetained(reason)) => {
                         advance(
@@ -61,7 +65,7 @@ pub(super) async fn drive_prepared(
                         state
                             .credential_profiles
                             .prepare_for_launch(
-                                &transition.intent.source.provider_id,
+                                transition.intent.target_provider_id(),
                                 &transition.intent.target_execution_profile,
                             )
                             .await

@@ -489,7 +489,7 @@ describe("headless runtime command", () => {
       });
       expect(calls).toEqual([
         {
-          profile: { id: "selected", transport: { kind }, deadlineMs: 45_000 },
+          profile: { id: "selected", transport: { kind }, deadlineMs: 185_000 },
           request: {
             requestId: "same-target-request",
             operation: "agent_runtime.transition",
@@ -504,6 +504,28 @@ describe("headless runtime command", () => {
       ]);
     },
   );
+
+  // A change waits for the Agent's lock, which an attach may hold for 90
+  // seconds, and the backend answers it within 180.
+  it.each([
+    ["a switch", 185_000, { args: ["switch", "agent-1", "terminal"] }],
+    ["a hibernate", 185_000, { args: ["hibernate", "agent-1"], expectedRevision: 1 }],
+    ["a wake", 185_000, { args: ["wake", "agent-1"], operationId: "operation-1", expectedRevision: 1 }],
+    ["a read", 45_000, { args: ["get", "agent-1"] }],
+    ["a read of the idle policy", 45_000, { args: ["idle"] }],
+    ["a switch with its own limit", 2_500, { args: ["switch", "agent-1", "terminal"], deadlineMs: 2_500 }],
+  ])("gives %s %i ms, whatever the saved profile says", async (_name, expected, command) => {
+    const limits = [];
+    await collectAgentRuntimeCommand({
+      ...command,
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" }, deadlineMs: 10_000 } }),
+      requestBackend: async (profile, _request, options) => {
+        limits.push(Math.min(profile.deadlineMs, options.deadlineMs));
+        return { backend: { id: "selected" }, result: {} };
+      },
+    });
+    expect(limits).toEqual([expected]);
+  });
 
   it("projects a parked operation as state rather than successful replacement", async () => {
     const result = {
@@ -776,6 +798,50 @@ describe("exact runtime account switch", () => {
     expect(cliBody).toEqual(uiBody);
     expect(cliBody).toEqual({ schemaVersion: 1, agentId: "agent-1", targetInteractionProfile: "native_cli",
       expectedSourceRevision: 1, targetExecutionProfile });
+  });
+
+  // A Chat goes on with another provider on one of its logins (#2857).
+  const codexMove = (providerId = "codex") => {
+    const targetExecutionProfile = { kind: "credential_reference", reference_id: "codex-work", credential_generation: "gen-1" };
+    const { receipt } = agentRuntimeBackendEnvelope().result;
+    return { targetExecutionProfile, result: { schemaVersion: 1, receipt: { ...receipt, providerId,
+      executionProfile: targetExecutionProfile, providerConversationRef: null,
+      authority: { ...receipt.authority, binding: { ...receipt.authority.binding, providerId,
+        executionProfile: targetExecutionProfile, providerConversationRef: null } } } } };
+  };
+
+  it("asks a backend that moves agents between providers to go on with another", async () => {
+    const { targetExecutionProfile, result } = codexMove();
+    const calls = [];
+    const report = await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "chat"],
+      account: "codex-work", credentialGeneration: "gen-1", provider: "codex", expectedRevision: 1,
+      requestId: "move-1", resolveBackend: async () => ({ profile: { id: "local" } }),
+      requestBackend: async (_profile, request) => { calls.push(request); return { result }; } });
+    expect(report).toMatchObject({ ok: true, requestId: "move-1", result });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].requiredCapabilities).toEqual(["agent_runtime.transition",
+      "agent_runtime.transition.provider_move.v1"]);
+    expect(calls[0].body).toEqual({ schemaVersion: 1, agentId: "agent-1", targetInteractionProfile: "structured_protocol",
+      expectedSourceRevision: 1, targetExecutionProfile, targetProviderId: "codex" });
+  });
+
+  it("refuses a provider move's answer that names another provider", async () => {
+    const { result } = codexMove("claude");
+    const report = await collectAgentRuntimeCommand({ args: ["switch", "agent-1", "chat"],
+      account: "codex-work", credentialGeneration: "gen-1", provider: "codex", expectedRevision: 1,
+      resolveBackend: async () => ({ profile: { id: "local" } }), requestBackend: async () => ({ result }) });
+    expect(report).toMatchObject({ ok: false, error: { code: "runtime_response_invalid" } });
+  });
+
+  it.each([
+    { args: ["switch", "agent-1", "chat"], provider: "codex" },
+    { args: ["switch", "agent-1", "terminal"], provider: "codex", account: "codex-work", credentialGeneration: "gen-1", expectedRevision: 1 },
+    { args: ["switch", "agent-1", "chat"], provider: "", account: "codex-work", credentialGeneration: "gen-1", expectedRevision: 1 },
+    { args: ["get", "agent-1"], provider: "codex" },
+  ])("refuses a provider move without an account, or not to a Chat, before transport: %j", async (input) => {
+    const report = await collectAgentRuntimeCommand({ ...input,
+      resolveBackend: async () => { throw new Error("must not contact backend"); } });
+    expect(report).toMatchObject({ ok: false, error: { code: "runtime_command_invalid" } });
   });
 
   // The backend commits a Terminal target whose provider exited as it started,
