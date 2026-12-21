@@ -128,6 +128,7 @@ impl Ceiling {
             | Command::SetManagers { .. }
             | Command::SeatAgent { .. }
             | Command::Post { .. }
+            | Command::SetAsk { .. }
             | Command::Upload { .. }
             | Command::Edit { .. }
             | Command::React { .. } => Self::Everyones,
@@ -327,6 +328,8 @@ impl<'a> Draft<'a> {
                 mentions,
                 attachments,
                 client_id,
+                ask,
+                answers,
                 signed,
             } => {
                 let posting = Posting {
@@ -336,6 +339,8 @@ impl<'a> Draft<'a> {
                     mentions,
                     attachments,
                     client_id,
+                    ask: ask.as_deref(),
+                    answers: answers.as_deref(),
                     signed: signed.as_ref(),
                 };
                 self.post(&self.host.asked(self.caller)?, &posting)
@@ -359,6 +364,11 @@ impl<'a> Draft<'a> {
                 seq,
                 name,
             } => self.moderate(&self.actor()?, conversation, *seq, name),
+            Command::SetAsk {
+                conversation,
+                seq,
+                to,
+            } => self.set_ask(&self.actor()?, conversation, *seq, *to),
             Command::Upload {
                 conversation,
                 name,

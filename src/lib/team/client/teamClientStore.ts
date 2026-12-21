@@ -14,6 +14,7 @@ import type {
 	TeamWatched,
 } from "@/lib/team/client/contract";
 import { createEarlierReads } from "@/lib/team/client/earlierReads";
+import { createMessageReads } from "@/lib/team/client/messageReads";
 import { createMemberReads, MEMBERS_PAGE } from "@/lib/team/client/memberReads";
 import { inTurn, MAX_RETRY_MS, type Retries, retries, spread } from "@/lib/team/client/pacing";
 import { createPeopleReads } from "@/lib/team/client/peopleReads";
@@ -48,8 +49,6 @@ import type {
 	TeamRestored,
 } from "@/lib/team/teamModel";
 
-/** How many messages one read asks for. */
-const PAGE = 50;
 /** How many conversations one list page asks for, and the most pages read. */
 const LIST_PAGE = 100;
 const LIST_PAGES = 64;
@@ -377,18 +376,7 @@ export function createTeamClientStore(
 			},
 			{ read: "granted", conversation },
 		);
-	const readTimeline = (organization: OrganizationId, conversation: ConversationId) =>
-		read(
-			organization,
-			{ read: "timeline", conversation, range: "latest", limit: PAGE },
-			{ read: "timeline", conversation, range: "latest" },
-		);
-	const readThread = (organization: OrganizationId, conversation: ConversationId, root: number) =>
-		read(
-			organization,
-			{ read: "thread", conversation, root, range: "latest", limit: PAGE },
-			{ read: "thread", conversation, root, range: "latest" },
-		);
+	const { timeline: readTimeline, thread: readThread, refresh: refreshMessages } = createMessageReads(read);
 	const askHost: AskHost = async (organization, query, asked) => {
 		const when = askedAt(organization);
 		return { answer: await ask(organization, query), take: (answer) => answered(organization, answer, asked, when) };
@@ -400,7 +388,7 @@ export function createTeamClientStore(
 	/** Reads the messages before the oldest one held. */
 	const older = createEarlierReads(
 		(organization, conversation) => state.workspaces.get(organization)?.timelines.get(conversation)?.messages[0]?.seq,
-		(organization, conversation, range) => read(organization, { read: "timeline", conversation, range, limit: PAGE }, { read: "timeline", conversation, range }),
+		readTimeline,
 	);
 	/** Everything the workspace shows, read from the start: on joining it,
 	 * and after a watch gap. Not reached when the host could not be
@@ -792,10 +780,7 @@ export function createTeamClientStore(
 				if (!held?.threads.has(threadKey(conversation, root))) await readThread(organization, conversation, root);
 			}
 		},
-		/** One displayed page, without re-reading the workspace or its members. */
-		refreshMessages(organization: OrganizationId, conversation: ConversationId, root?: number) {
-			return root === undefined ? readTimeline(organization, conversation) : readThread(organization, conversation, root);
-		},
+		refreshMessages,
 		/** Lists a page more of a conversation's members (`memberReads`). */
 		showMoreMembers: members.showMore,
 		/** Resets this app's record of what it checked in `organization`, which

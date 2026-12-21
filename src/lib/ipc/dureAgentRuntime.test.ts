@@ -1802,7 +1802,7 @@ describe("agent runtime transition refusals across a window bridge", () => {
 			)!,
 		);
 		expect(error).toBeInstanceOf(DureAgentRuntimeSourceActiveError);
-		expect((error as DureAgentRuntimeSourceActiveError).sourceBusy).toBe(true);
+		expect((error as DureAgentRuntimeSourceActiveError).waitable).toBe(true);
 	});
 
 	it("rebuilds any other backend refusal with its code and reason", () => {
