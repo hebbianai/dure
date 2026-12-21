@@ -16,6 +16,9 @@ export interface ListAgent {
 	pinned?: boolean;
 	/** It has a manager. */
 	managed: boolean;
+	/** The row (`agentKey`) of the agent that manages it. That one may run on
+	 * another backend: a server's worker under this computer's lead. */
+	lead?: string;
 	/** It has agents under it. */
 	leads: boolean;
 	/** A question or an approval in its own dialog that only the person can
@@ -45,15 +48,13 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent> {
 
 export interface WorkConversationList<A extends ListAgent = ListAgent> {
 	rows: readonly WorkConversationRow<A>[];
-	/** How many of `rows` show before "Show all". */
-	shown: number;
 	/** `rows`, and the agents the list leaves out: ended ones that said
 	 * nothing. Search finds among these, and the one that shows is one of
 	 * them. In the same order. */
 	every: readonly WorkConversationRow<A>[];
 }
 
-/** How many unpinned rows that don't wait show before "Show all". */
+/** How many rows of one group show before "Show all". */
 export const RESTING_SHOWN = 8;
 
 /** An agent among all backends': two may have the same id. */
@@ -111,10 +112,8 @@ export function workConversationList<A extends ListAgent>(
 		rows.push(row<A>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
 	}
 	rows.sort((a, b) => compareRows(a, b, startedKey));
-	const alwaysShown = rows.filter((each) => each.agent?.pinned || each.waits).length;
 	return {
 		rows,
-		shown: Math.min(rows.length, alwaysShown + RESTING_SHOWN),
 		every: leftOut.length === 0 ? rows : [...rows, ...leftOut].sort((a, b) => compareRows(a, b, startedKey)),
 	};
 }

@@ -33,46 +33,73 @@ pub(super) async fn include(
     }
     let (opened, _) = crate::phone_hub::personal_ops::opened(state, None).await?;
     let mut preview = String::new();
-    for message in &messages {
+    let mut seen = std::collections::BTreeSet::new();
+    'previews: for message in &messages {
         let Some(origin) = origin(message) else {
             continue;
         };
         if origin.organization != opened.organization.as_str() {
             continue;
         }
-        // The words are a preview: a message that can't be named or read is left out, and the wake still goes
-        // (the agent reads the inbox). It never stops the wake (#2877).
+        // The words are a preview: leave out anything that cannot be named
+        // or read, so the wake still reaches the agent's inbox.
         let Ok(conversation) = ResourceId::new(&origin.conversation) else {
             continue;
         };
-        let Ok(Some(person)) = opened.person_message(conversation, origin.seq).await else {
+        let people = if message
+            .interaction
+            .common()
+            .id
+            .as_str()
+            .starts_with("message.team-remind.")
+        {
+            crate::phone_hub::personal_nudges::wake_messages(
+                state,
+                &opened,
+                conversation,
+                origin.seq,
+                message.interaction.common().id.as_str(),
+            )
+            .await
+        } else {
+            opened
+                .person_message(conversation, origin.seq)
+                .await
+                .map(|person| person.into_iter().collect())
+        };
+        let Ok(people) = people else {
             continue;
         };
-        let words = clean(&person.body);
-        let (words, cut) = crate::agent_final_response::cut(&words, MAX_WORD_BYTES);
-        let mut part = format!(
-            "Message {} in {}:\n{words}\n",
-            origin.seq, origin.conversation
-        );
-        if cut {
-            part.push_str("[Message continues in the inbox.]\n");
-        }
-        for file in &person.attachments {
-            let path = match opened.receive(file).await {
-                Ok(path) => format!("File: {}\n", clean(&path.to_string_lossy())),
-                Err(_) => format!("File unavailable: {}\n", clean(&file.name)),
-            };
-            if part.len() + path.len() > MAX_PREVIEW_BYTES / 2 {
-                part.push_str("[More file paths are in the inbox.]\n");
-                break;
+        for person in people {
+            if !seen.insert((person.conversation.clone(), person.seq)) {
+                continue;
             }
-            part.push_str(&path);
+            let words = clean(&person.body);
+            let (words, cut) = crate::agent_final_response::cut(&words, MAX_WORD_BYTES);
+            let mut part = format!(
+                "Message {} in {}:\n{words}\n",
+                person.seq, origin.conversation
+            );
+            if cut {
+                part.push_str("[Message continues in the inbox.]\n");
+            }
+            for file in &person.attachments {
+                let path = match opened.receive(file).await {
+                    Ok(path) => format!("File: {}\n", clean(&path.to_string_lossy())),
+                    Err(_) => format!("File unavailable: {}\n", clean(&file.name)),
+                };
+                if part.len() + path.len() > MAX_PREVIEW_BYTES / 2 {
+                    part.push_str("[More file paths are in the inbox.]\n");
+                    break;
+                }
+                part.push_str(&path);
+            }
+            if quoted_bytes(&preview) + quoted_bytes(&part) > MAX_PREVIEW_BYTES - 64 {
+                preview.push_str("[More messages are in the inbox.]\n");
+                break 'previews;
+            }
+            preview.push_str(&part);
         }
-        if quoted_bytes(&preview) + quoted_bytes(&part) > MAX_PREVIEW_BYTES - 64 {
-            preview.push_str("[More messages are in the inbox.]\n");
-            break;
-        }
-        preview.push_str(&part);
     }
     Ok(if preview.is_empty() {
         handoff
