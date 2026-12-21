@@ -15,8 +15,18 @@ const GONE = {
 
 /** The message a reply answers, in one line with a rule before it: who
  * wrote it and its first words, or that it is gone. The same line stands
- * in the box while the reply is written and above the reply once sent. */
-export function TeamMessageQuote({ quote, className }: { quote: MessageQuote; className?: string }) {
+ * in the box while the reply is written and above the reply once sent, and
+ * a press on it goes to that message. */
+export function TeamMessageQuote({
+	quote,
+	onGo,
+	className,
+}: {
+	quote: MessageQuote;
+	/** Goes to the message quoted. */
+	onGo(): void;
+	className?: string;
+}) {
 	const { snapshot } = useTeamChannels();
 	const gone = quote.is !== "words";
 	const said = gone
@@ -26,16 +36,19 @@ export function TeamMessageQuote({ quote, className }: { quote: MessageQuote; cl
 				words: quote.words,
 			});
 	return (
-		<p
+		<button
+			type="button"
 			data-slot="team-quote"
 			title={said}
+			onClick={onGo}
 			className={cn(
-				"m-0 min-w-0 truncate border-l-2 border-foreground/20 pl-2 text-meta text-muted-foreground",
+				// Room after the last letter, for the ring and a slanted one.
+				"-my-0.5 block min-w-0 truncate rounded-r-sm border-l-2 border-foreground/20 py-0.5 pr-1.5 pl-2 text-left text-meta text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50",
 				gone && ITALIC_CLASS,
 				className,
 			)}
 		>
 			{said}
-		</p>
+		</button>
 	);
 }
