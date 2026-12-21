@@ -3,7 +3,8 @@ import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifica
 import { createAlertTaps } from "./alertTaps";
 import { alertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation } from "./lastConversation";
-import type { WorkSearch } from "./workList";
+import { projectWork, type WorkSearch } from "./workList";
+import { swipeOpensList } from "./swipeToList";
 import { preserveHomeScroll } from "./homeScroll";
 import {
   type RememberedListing,
@@ -141,7 +142,7 @@ import type { RowFilter } from "./sessionRows";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { type SheetComputer, renderComputersSheet } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
-import { behindKey, type ConversationBehind, conversationBehind, drawerParts } from "./workDrawer";
+import { behindKey, type ConversationBehind, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -1496,8 +1497,8 @@ export function startApp(root: HTMLElement): () => void {
         break;
       case "agent-chat":
       case "talk": {
-        const { returnTo } = state.screen;
-        detail.append(chatOnly.render(state.screen, nativeBack.bind(() => setState({ screen: returnTo }))));
+        const { returnTo } = state.screen, back = nativeBack.bind(() => setState({ screen: returnTo }));
+        detail.append(swipeOpensList(chatOnly.render(state.screen, back, listWaiting(returnTo)), toList(returnTo) ? back : undefined));
         break;
       }
     }
@@ -2038,14 +2039,12 @@ export function startApp(root: HTMLElement): () => void {
     });
   }
 
-  /**
-   * Every session on the home list, as the list itself derives them.
-   *
-   * The same merge `currentBranch` uses — the remembered listings folded in, so
-   * a machine that stopped answering still yields its rows. A menu opened over
-   * one of those rows has to find it again, and finding nothing would close a
-   * menu that is standing over a row still on screen.
-   */
+  /** Where a conversation's back opens the Work list: it counts the rows that wait elsewhere, and a swipe right opens it. */
+  const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
+  const listWaiting = (to: Screen) => (toList(to) ? waitingElsewhere(projectWork(homeListing(), Date.now()).list, conversationOf(state.screen)) : 0);
+
+  /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):
+   * a menu over a row of a machine that stopped answering must still find that row, or it would close. */
   function listedRows() {
     return flattenRows(homeListing());
   }
@@ -4099,9 +4098,11 @@ export function startApp(root: HTMLElement): () => void {
       attached.role === "controller" && liveAttachment(state.screen) === attachmentId &&
       state.terminalUnavailable?.attachmentId !== attachmentId;
 
-    return renderSessionScreen(
+    const back = nativeBack.bind(() => leaveForHomeAction(() => setState({ screen: returnTo, panel: "none", armed: undefined })));
+    return swipeOpensList(renderSessionScreen(
       {
         machineLabel: source.label,
+        waiting: listWaiting(returnTo),
         trail: sessionTrail(session.session_id),
         branch: currentBranch(session.session_id),
         ...(screenState.watchReason === undefined ? {} : { watchReason: screenState.watchReason }),
@@ -4123,11 +4124,7 @@ export function startApp(root: HTMLElement): () => void {
         ...(screenState.view === undefined ? {} : { view: screenState.view }),
       },
       {
-        back: nativeBack.bind(() => {
-          leaveForHomeAction(() => {
-            setState({ screen: returnTo, panel: "none", armed: undefined });
-          });
-        }),
+        back,
         transcript: stage => transcriptHost(attached, session, stage),
         chat: container => chatFor(screenState)?.mount(container),
         switchView: next => switchSessionView(next),
@@ -4211,7 +4208,7 @@ export function startApp(root: HTMLElement): () => void {
           void loadChanges(screen);
         },
       },
-    );
+    ), toList(returnTo) ? back : undefined);
   }
 
   /** Put the reset question away, optionally alongside the answer to it. */

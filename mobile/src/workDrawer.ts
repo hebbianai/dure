@@ -10,8 +10,9 @@ import { sourceOpenable, type UnifiedRow, type UnifiedSource } from "./allSessio
 import { opensChatOnly } from "./chat";
 import { element } from "./dom";
 import { t } from "./i18n";
-import type { LastConversation } from "./lastConversation";
+import { holdsConversation, type LastConversation } from "./lastConversation";
 import { type RemoteSession, sessionTitle } from "./sessions";
+import type { WorkList } from "./workList";
 
 /** The chat drawn under the list, as its screen names it, where one opens
  * without attaching: a conversation, or a chat-owned agent's chat. */
@@ -83,6 +84,12 @@ export function conversationBehind(
  * drawn whole when it changes (`app.ts`). */
 export function behindKey(last: LastConversation | undefined, behind: ConversationBehind | undefined): string | undefined {
 	return behind && JSON.stringify([last, behind.title, behind.machine]);
+}
+
+/** What the list button counts: the rows that wait for the person, but the
+ * conversation open now, which the person is already in. */
+export function waitingElsewhere(list: WorkList, open: LastConversation | undefined): number {
+	return [...list.pinned, ...list.rest].filter((item) => item.waits && !holdsConversation(item, open)).length;
 }
 
 /** The conversation under the list, inert, and the edge of it that opens it.

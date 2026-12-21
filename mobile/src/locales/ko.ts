@@ -346,6 +346,7 @@ export const ko: Record<string, string> = {
   "work.foot.computers.one": "컴퓨터 1대 연결됨",
   "work.foot.computers.other": "컴퓨터 {n}대 연결됨",
   "work.peek": "대화로 돌아가기: {name}",
+  "work.back.waiting": "뒤로, 확인 필요 {n}개",
   "home.needsYou.approval": "승인을 기다리는 중",
   "home.needsYou.input": "답을 기다리는 중",
   "home.keyAsk.ask": "이 서버의 키를 신뢰할까요?",

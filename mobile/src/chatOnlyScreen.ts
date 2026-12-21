@@ -138,7 +138,8 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     chat.dispose();
   };
   return {
-    render(screen: ChatOnlyScreen, back: () => void): HTMLElement {
+    /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
+    render(screen: ChatOnlyScreen, back: () => void, waiting = 0): HTMLElement {
       const key = keyOf(screen);
       if (kept?.key !== key) {
         letGo();
@@ -151,7 +152,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const mount = (container: HTMLElement) => chat.mount(container);
       if (!("talk" in screen)) {
         return renderAgentChatScreen(
-          { title: sessionTitle(screen.session), machine: screen.source.label },
+          { title: sessionTitle(screen.session), machine: screen.source.label, waiting },
           { back, chat: mount },
         );
       }
@@ -163,6 +164,7 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
         {
           title: party?.name ?? t("talk.agent"),
           machine: [agent?.project, source.label].filter(Boolean).join(" · "),
+          waiting,
         },
         { back, chat: mount, ...(agent?.open ? { work: agent.open } : {}) },
       );

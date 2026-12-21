@@ -1245,6 +1245,28 @@ button.scm__file-open:active {
   background: var(--glass-chrome);
 }
 
+/* A conversation's back with what waits on the Work list it opens
+   (`listBack.ts`): the chevron, then the count in the list's own pill. */
+.icon-tap.list-back--waiting {
+  display: flex;
+  gap: 1px;
+  width: auto;
+  padding: 0 6px 0 2px;
+}
+
+.list-back__count {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: 9999px;
+  background: var(--status-blocked);
+  color: var(--background);
+  font: 600 11px/18px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 /* All four screens fill the height, and the bottom buttons sit on the bottom. */
 .pair-screen {
   display: flex;

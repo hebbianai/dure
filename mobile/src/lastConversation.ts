@@ -32,6 +32,22 @@ export function conversationOf(screen: { readonly kind: string }): LastConversat
 	return undefined;
 }
 
+/** A Work row as far as it says which conversation it is. */
+interface ConversationRow {
+	readonly talk?: { readonly key: string };
+	readonly view?: {
+		readonly row: { readonly sessionId: string; readonly source: { readonly kind: string; readonly hubId?: string } };
+	};
+}
+
+/** Whether `row` is the conversation `last`: the one it holds, or its agent's session. */
+export function holdsConversation(row: ConversationRow, last: LastConversation | undefined): boolean {
+	if (!last) return false;
+	if ("talk" in last) return row.talk?.key === last.talk;
+	const source = row.view?.row.source;
+	return source?.kind === "hub" && source.hubId === last.hubId && row.view?.row.sessionId === last.sessionId;
+}
+
 export function sameConversation(a: LastConversation | undefined, b: LastConversation | undefined): boolean {
 	return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 }
