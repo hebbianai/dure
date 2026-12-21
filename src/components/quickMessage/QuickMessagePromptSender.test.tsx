@@ -150,6 +150,17 @@ describe("QuickMessagePromptSender", () => {
 		expect(nativeTranscriptReads.snapshot(OWNER)).toBeUndefined();
 	});
 
+	it("takes its composer back once Work shows the agent none, and hands it again when it does", async () => {
+		render(<QuickMessagePromptSender />);
+		wantAgent();
+		await composer();
+		// Its provider signed out: Work's column says so where the composer was.
+		agentIs("signedOut");
+		expect(port()).toBeUndefined();
+		agentIs("waiting");
+		expect((await composer()).held).toBeUndefined();
+	});
+
 	it("sends the draft the pane and Work show through the agent's own composer, and what it sent is sent for them", async () => {
 		render(<QuickMessagePromptSender />);
 		// Work's column for the agent, under the same owner key.

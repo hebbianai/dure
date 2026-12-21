@@ -48,6 +48,8 @@ describe("NativeAgentChatOwnedStates", () => {
 		const states = new NativeAgentChatOwnedStates();
 		const earlier = states.hold("owner");
 		earlier.release();
+		const heard = vi.fn();
+		states.subscribe(heard);
 		earlier.set({ sending: true });
 		expect(states.read("owner")).toEqual({});
 
@@ -55,6 +57,8 @@ describe("NativeAgentChatOwnedStates", () => {
 		earlier.set({ sent: [prompt("late")] });
 
 		expect(states.read("owner")).toEqual({});
+		// What was dropped is told to nobody.
+		expect(heard).not.toHaveBeenCalled();
 		later.set({ sending: true });
 		expect(states.read("owner")).toEqual({ sending: true });
 	});
