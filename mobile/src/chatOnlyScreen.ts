@@ -142,9 +142,10 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     },
     /** An answer typed on an alert was not sent: it goes into the conversation's
      * field. One that is open is made again, to show it. */
-    putBack(hubId: string, conversation: string, unsent: Unsent): void {
+    putBack(hubId: string, conversation: string, unsent: Unsent): boolean {
       if (kept?.key === recentKey(hubId, conversation)) letGo();
       putBack(localStorage, hubId, conversation, unsent);
+      return keptDraft(localStorage, hubId, conversation)?.text.includes(unsent.text) === true;
     },
     /** This computer told of a change in what agents said to the person. */
     told(hubId: string): void {

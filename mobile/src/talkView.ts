@@ -28,7 +28,7 @@ import { createChatFrame, type LogRow } from "./chatFrame";
 import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
-import { newActionId } from "./launch";
+import { newActionId } from "./actionId";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { drawParts, partsAround, type TextPart } from "./textParts";
@@ -51,7 +51,7 @@ export interface TalkViewOptions {
 	/** What a code block's copy button calls. */
 	readonly copyText: CopyText;
 	readonly now?: () => number;
-	/** Names an answer (`launch.newActionId`). */
+	/** Names an answer (`actionId.newActionId`). */
 	readonly answerId?: () => string;
 }
 

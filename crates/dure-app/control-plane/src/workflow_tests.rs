@@ -1,5 +1,6 @@
 mod interaction_progress;
 mod new_agent_tests;
+mod phone_new_tests;
 mod project_move_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
