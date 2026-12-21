@@ -214,6 +214,10 @@ describe("Claude chat runtime readiness", () => {
       guidance: "Claude chats cannot start on this host: a file of this Dure CLI bundle can be changed " +
         "by its group or by other users (entrypoint_invalid). Run dure install --global to remove that write access.",
     });
+    expect(environmentDoctorLines({ dependencies: [claudeChatRuntimeDependency(runtime)] })).toEqual([
+      expect.stringMatching(/✗.* Claude chat runtime — dure install --global$/),
+      `    ${claudeChatRuntimeDependency(runtime).guidance}`,
+    ]);
     // `dure backend prepare` reports the same.
     expect(claudeChatRuntimeDependency(await prepareClaudeChatRuntime(options)).fixCommand).toBe(
       "dure install --global",

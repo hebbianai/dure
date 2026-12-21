@@ -770,6 +770,49 @@ describe("Dure CLI installation", () => {
       code: "cli_update_required",
       message: "update Dure App, then run `dure install --global` to refresh the verified CLI bundle",
     });
+
+    // A link or another file swapped in as the repair opens an entry keeps its mode.
+    const promotionModule = new URL("../cli/lib/dure-cli-promotion.mjs", import.meta.url).href;
+    const victim = path.join(root, "victim");
+    for (const swap of ["link", "file"]) {
+      fs.writeFileSync(victim, "victim\n");
+      fs.chmodSync(victim, 0o664);
+      fs.chmodSync(entrypoint, 0o664);
+      const child = spawnSync(process.execPath, [
+        "--input-type=module", "--eval",
+        `import fs from 'node:fs';
+         import { syncBuiltinESMExports } from 'node:module';
+         import { promoteDureCli } from ${JSON.stringify(promotionModule)};
+         const [options, target, victim, swap] = JSON.parse(process.argv[2]);
+         const open = fs.openSync;
+         fs.openSync = (pathname, flags, ...rest) => {
+           if (pathname === target && typeof flags === 'number' && (flags & fs.constants.O_NOFOLLOW)) {
+             fs.renameSync(target, target + '.seen');
+             if (swap === 'link') fs.symlinkSync(victim, target);
+             else fs.copyFileSync(victim, target);
+           }
+           return open(pathname, flags, ...rest);
+         };
+         syncBuiltinESMExports();
+         promoteDureCli(options);`,
+        process.execPath,
+        JSON.stringify([
+          { sourceVersionDirectory: versionRoot, installRoot, commandDirectory },
+          entrypoint,
+          victim,
+          swap,
+        ]),
+      ], { encoding: "utf8", env: fixtureEnvironment });
+      expect(child.status).not.toBe(0);
+      expect(child.stderr).toContain(
+        swap === "link" ? "ELOOP" : "Dure CLI payload changed while its modes were settled",
+      );
+      expect(fs.statSync(victim).mode & 0o777).toBe(0o664);
+      // The file swapped in keeps its mode too.
+      if (swap === "file") expect(fs.statSync(entrypoint).mode & 0o777).toBe(0o664);
+      fs.rmSync(entrypoint);
+      fs.renameSync(`${entrypoint}.seen`, entrypoint);
+    }
   });
 
   it("rejects package-manager invocation drift before materializing the Claude SDK", () => {
