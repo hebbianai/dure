@@ -1,7 +1,5 @@
 import "../src/styles.css";
 import { renderSessionScreen, type SessionPanel } from "../src/sessionScreen";
-import { projectHome } from "../src/homeProjection";
-import { SWITCHER_VIEW_OPTIONS } from "../src/sessionSwitcher";
 import { TERMINAL_KEYS } from "../src/terminalKeys";
 import type { AttachedSession } from "../src/ipc";
 import { createTerminalPaste } from "../src/terminalPaste";
@@ -23,8 +21,6 @@ const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 watchTextSize();
 const model = createHomeFixture();
-const options = SWITCHER_VIEW_OPTIONS;
-const groups = projectHome(model, options, Date.now()).groups;
 const root = document.getElementById("session-qa")!;
 const transcript = document.createElement("div");
 transcript.className = "session__terminal";
@@ -85,7 +81,7 @@ let prompt = "";
 // during a turn.
 const server = query.get("server");
 let view: SessionView | undefined = query.get("view") === "chat" ? "chat" : undefined;
-let panel: SessionPanel = query.has("paste") || view === "chat" ? "none" : "sessions";
+let panel: SessionPanel = "none";
 let session = model.hubs[0].sessions[0];
 // A server's agent that takes a message during a turn is a Claude Code one.
 if (server !== null) session = { ...session, provider_id: "claude", launch_program: "claude" };
@@ -175,9 +171,6 @@ function draw() {
 					["shift-tab", "?", "/", "esc", "tab", "ctrl"].includes(key.id),
 				),
 				history: [],
-				siblings: groups,
-				viewOptions: options,
-				nowMs: Date.now(),
 				haptics: false,
 				...(view === undefined ? {} : { view }),
 			},
@@ -231,12 +224,6 @@ function draw() {
 					draw();
 				},
 				runCommand: () => {},
-				openSession: (row) => {
-					session = model.hubs[0].sessions.find(
-						(candidate) => candidate.session_id === row.sessionId,
-					)!;
-					draw();
-				},
 				openSourceControl: () => {},
 			},
 		),

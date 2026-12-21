@@ -15,7 +15,6 @@ import {
   failures,
 } from "./census";
 import { createSessionCensus } from "./sessionCensus";
-import { SWITCHER_VIEW_OPTIONS } from "./sessionSwitcher";
 import { createNativeBack } from "./nativeBack";
 import {
   type HubSessions,
@@ -137,7 +136,7 @@ import { type KeyPress, pressKey } from "./terminalKeys";
 import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
-import { type NeedsYouCard, projectHome } from "./homeProjection";
+import type { NeedsYouCard } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RowFilter } from "./sessionRows";
@@ -3823,11 +3822,8 @@ export function startApp(root: HTMLElement): () => void {
         return;
       }
       setState({ startingServer: undefined });
-      await openSession(
-        { kind: "ssh", id: serverId, label: draft.label || draft.host },
-        outcome.session,
-        { kind: "form", draft, returnTo: { kind: "servers" } },
-      );
+      // The new session stands on the Work list, and back goes there, as from every terminal (#3089).
+      await openSession({ kind: "ssh", id: serverId, label: draft.label || draft.host }, outcome.session, { kind: "sessions" });
     } catch (error) {
       setState({ startingServer: undefined, banner: describeError(error) });
     }
@@ -4109,9 +4105,6 @@ export function startApp(root: HTMLElement): () => void {
         tray: keyTray.groupKeys(state.tray),
         armed: state.armed,
         history: state.commands,
-        siblings: siblingSessions(session.session_id),
-        viewOptions: SWITCHER_VIEW_OPTIONS,
-        nowMs: Date.now(),
         opening: state.opening,
         haptics: state.settings.haptics,
         ...(screenState.view === undefined ? {} : { view: screenState.view }),
@@ -4151,22 +4144,6 @@ export function startApp(root: HTMLElement): () => void {
           if (canInput()) sendLine(text);
         },
         togglePanel: (panel) => openTrayPanel(state.panel === panel ? "none" : panel),
-        openSession: (row) => {
-          const origin: SessionSource =
-            row.source.kind === "ssh"
-              ? {
-                  kind: "ssh",
-                  id: row.source.serverId,
-                  label: row.source.serverLabel,
-                }
-              : {
-                  kind: "hub",
-                  id: row.source.hubId,
-                  label: row.source.session.box_label.trim() || row.source.hubLabel,
-                  boxId: row.source.session.box_id,
-                };
-          void openSession(origin, row.source.session, returnTo);
-        },
         openSourceControl: () => {
           // 이 줄이 어느 목록에서 왔는지가 아니라, 이 세션을 아는 컴퓨터가
           // 누구인지로 정한다.
@@ -4280,25 +4257,6 @@ export function startApp(root: HTMLElement): () => void {
     if (state.panel === "history") render();
   }
 
-  /**
-   * The other sessions this phone could open, grouped as the sidebar groups
-   * them. The one being looked at stays in the list — a switcher that hides
-   * where you are reads as one that lost it.
-   */
-  function siblingSessions(currentId: string) {
-    return projectedHome().groups.map(group => ({
-      key: group.key,
-      label: group.label,
-      rows: [...group.rows, ...group.folds.flatMap(fold => fold.rows)].filter(
-        ({row}) => row.sessionId === currentId || sourceOpenable(row.source),
-      ),
-    })).filter(group => group.rows.length > 0);
-  }
-
-  /** Home as it is drawn now, for the surfaces that act on what it shows. */
-  function projectedHome() {
-    return projectHome(homeListing(), SWITCHER_VIEW_OPTIONS, Date.now());
-  }
 
   /** The approval sheet, as every surface that answers an approval asks it. */
   function newApprovalGate(): ApprovalGate {
