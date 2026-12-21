@@ -21,8 +21,8 @@ Claude Code、Codex、Gemini CLI など、すべてのエージェントとす�
 
 <a href="https://docs.dureai.dev/jp/introduction">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../public/images/work-dark.png" />
-    <img src="../public/images/work-light.png" alt="Dure の作業画面：5 種類のエージェントがひとつのリストに並び、そのうちの 1 つとの会話と、Claude アカウントごとの上限の使用状況が表示されている" width="960" />
+    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
+    <img src="media/work-light.png" alt="Dure の作業画面：5 種類のエージェントがひとつのリストに並び、そのうちの 1 つとの会話と、Claude アカウントごとの上限の使用状況が表示されている" width="960" />
   </picture>
 </a>
 
@@ -108,7 +108,7 @@ Claude Code、Codex、OpenCode、Pi は、インストールされたランタ�
 | macOS · Apple Silicon | [公式ダウンロード](https://www.dureai.dev/download/mac/) |
 | Windows | ソース公開済み。ネイティブデスクトップの検証と公開インストーラーは準備中です。 |
 | Linux · x86_64, arm64 | 公開ベータ版: AppImage または Debian パッケージを[ダウンロード](https://www.dureai.dev/download/#linux)すると、アプリから更新できます。[Linux にインストールする](https://docs.dureai.dev/jp/install#linux-にインストールする) · [制限](https://docs.dureai.dev/jp/install#linux-ベータ版の制限) |
-| iOS | ソース公開済み。実機検証と公式配布は準備中です。 |
+| iOS | [App Store](https://apps.apple.com/app/id6813029287)（iPhone。macOS アプリとペアリングして使います）。 |
 | Android · ARM64 | [プレビュー版 APK をダウンロード](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 以降。エミュレーターで検証済み。実機検証は未実施です。 |
 
 ソースからのビルドと検証範囲は[プラットフォーム別の開発ガイド](../../CONTRIBUTING.md#platforms)をご覧ください。

@@ -8,6 +8,7 @@
 
 mod admit;
 mod agents;
+mod ask;
 mod asked;
 mod audit;
 mod channel_members;
@@ -41,6 +42,7 @@ mod signed;
 mod staged;
 mod watch;
 
+pub use ask::{AskTo, MAX_OPEN_ASKS};
 pub use audit::AuditPage;
 pub use channel_members::{ChannelMember, ChannelMembersPage};
 pub use command::{

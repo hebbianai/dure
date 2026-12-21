@@ -40,6 +40,7 @@ mod agent_mutes;
 mod agent_names;
 mod agent_person_inputs;
 mod agent_queue;
+mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
 mod agent_recovery_pin;
@@ -103,6 +104,7 @@ pub use orchestration::{
     OrchestrationDispatchContextResolutionV1, OrchestrationDispatchGenerationV1,
     OrchestrationDispatchSessionInspectionReceiptV1, OrchestrationDispatchSessionRebindReceiptV1,
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
+    message_progress::OrchestrationMessageProgressV1,
     session_identity as orchestration_session_identity, wake_messages::WokenInteractionV1,
     wake_retries::QueuedOrchestrationWakeV1,
 };

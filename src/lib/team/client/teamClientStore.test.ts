@@ -6,7 +6,7 @@ import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { PageVisibility } from "@/lib/team/client/readMarks";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import { flowsWorkspaces } from "@/lib/team/flows/workspaceHalf";
-import { conversationKey, conversationOf, type TeamMessage } from "@/lib/team/teamModel";
+import { conversationKey, conversationOf, conversationTitle, type TeamMessage } from "@/lib/team/teamModel";
 
 const DESIGN = conversationKey("org-studio", "cnv-design");
 const POST = ["conversation.read", "message.post", "thread.reply", "reaction.add", "mention.person"];
@@ -289,6 +289,35 @@ describe("the team client store over a fake host", () => {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(query).toHaveBeenCalledTimes(1);
 		expect(held()?.people.get("prn-ray")?.name).toBe("Ray");
+	});
+
+	it("names an agent the host let in without telling, once it writes to the person (#2958)", async () => {
+		const { host, store } = await started();
+		host.register("org-studio", { kind: "agent", id: "prn-scout", name: "Scout", handle: "scout", owner: "prn-mina" });
+		const opened = host.act("org-studio", "prn-scout", { do: "open_dm", with: "prn-mina", via: "cnv-design" }) as {
+			id: string;
+		};
+		host.act("org-studio", "prn-scout", { do: "post", conversation: opened.id, body: "done", mentions: [], clientId: "s-1" });
+		await vi.waitFor(() => {
+			const snapshot = channelsSnapshot(store.getState(), "org-studio");
+			const dm = snapshot.conversations.get("org-studio")?.find((listed) => listed.conversation.id === opened.id);
+			expect(dm && conversationTitle(snapshot, dm.conversation)).toBe("Scout");
+		});
+	});
+
+	it("asks who is in once about an author the people never name, however often it writes", async () => {
+		const { host, store, held } = await started();
+		const query = vi.spyOn(host.client, "query");
+		const peopleReads = () => query.mock.calls.filter(([, asked]) => asked.read === "people").length;
+		const post = (clientId: string) =>
+			host.act("org-studio", "prn-ghost", { do: "post", conversation: "cnv-design", body: "hi", mentions: [], clientId });
+		post("g-1");
+		await vi.waitFor(() => expect(peopleReads()).toBe(1));
+		post("g-2");
+		await vi.waitFor(() => expect(held()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(4));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(peopleReads()).toBe(1);
+		store.stop();
 	});
 
 	it("asks again for who is in while the host is busy", async () => {
@@ -2262,6 +2291,54 @@ describe("signing again what a host that went back lost", () => {
 			taken: false,
 			notice: { reason: "unavailable" },
 		});
+		store.stop();
+	});
+});
+
+describe("reading the messages before the first one held", () => {
+	it("reads a page for a conversation one read at a time, and says whether any message came", async () => {
+		const { host, store, held } = await started();
+		// With the seed's first message, 61 at the top level: a page and eleven.
+		for (let sent = 0; sent < 60; sent += 1) {
+			host.act("org-studio", "prn-ray", {
+				do: "post",
+				conversation: "cnv-design",
+				body: `more ${sent}`,
+				mentions: [],
+				clientId: `more-${sent}`,
+			});
+		}
+		await store.show("org-studio", "cnv-design");
+		const first = () => held()?.timelines.get("cnv-design")?.messages[0]?.seq;
+		const earlier = () => channelsSnapshot(store.getState(), "org-studio").earlier?.has(DESIGN);
+		expect([first(), earlier()]).toEqual([13, true]);
+
+		const actions = channelsActions(store);
+		const query = vi.spyOn(host.client, "query");
+		// Asked twice at once, the page is read once and answers both.
+		const both = await Promise.all([actions.showEarlier(DESIGN), actions.showEarlier(DESIGN)]);
+		expect(both).toEqual([
+			{ taken: true, came: true },
+			{ taken: true, came: true },
+		]);
+		expect(query).toHaveBeenCalledTimes(1);
+		expect(query).toHaveBeenLastCalledWith(
+			"org-studio",
+			expect.objectContaining({ read: "timeline", conversation: "cnv-design", range: { before: 13 } }),
+		);
+		expect([first(), earlier()]).toEqual([1, false]);
+		expect(held()?.timelines.get("cnv-design")?.messages).toHaveLength(61);
+
+		// Before the first message of all there is none.
+		expect(await actions.showEarlier(DESIGN)).toEqual({ taken: true, came: false });
+		// A host that gives no page says why, and the next read asks again.
+		query.mockResolvedValueOnce({ refused: { reason: "unavailable" } });
+		expect(await actions.showEarlier(DESIGN)).toEqual({ taken: false, notice: { reason: "unavailable" } });
+		expect(await actions.showEarlier(DESIGN)).toEqual({ taken: true, came: false });
+		// A conversation that holds no message has none to read before.
+		const reads = query.mock.calls.length;
+		expect(await actions.showEarlier(conversationKey("org-studio", "cnv-none"))).toEqual({ taken: true, came: false });
+		expect(query).toHaveBeenCalledTimes(reads);
 		store.stop();
 	});
 });

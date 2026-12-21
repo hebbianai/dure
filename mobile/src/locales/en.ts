@@ -902,4 +902,8 @@ export const en: Record<string, string> = {
   "agentChat.wait.unknown": "The conversation could not be read. Dure will try again.",
   "agentChat.fallback.updateDesktop": "Update Dure on the computer to chat with this agent from the phone.",
   "agentChat.fallback.updatePhone": "Update Dure on this phone to chat with this agent.",
+  "talk.delivery.step": "{agent} reads this when its current step ends.",
+  "talk.delivery.approval": "{agent} reads this after you answer its approval request.",
+  "talk.delivery.question": "{agent} reads this after you answer its question.",
+  "talk.delivery.other": "{agent} has not received this message yet.",
 };
