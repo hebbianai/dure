@@ -423,7 +423,7 @@ export const settingsEnglishTranslations = {
 	"settings.mobile.connection.copied": "Phone connection to this computer is off because this Dure folder was copied or restored.",
 	"settings.mobile.connection.broken": "Phone connection to this computer is off: its saved settings can’t be read.",
 	"settings.mobile.connection.backendUnsupported": "Phone connection to this computer is off because the running Dure backend does not support it.",
-	"settings.mobile.connection.handoverFailed": "Phones still connect through this app. Moving the connection to the Dure backend didn’t finish.",
+	"settings.mobile.connection.handoverFailed": "Phone connection to this computer is off: moving it to the Dure backend didn’t finish.",
 	"settings.mobile.connection.actionFailed": "That didn’t work.",
 	"settings.mobile.connectionOff": "Phone connection to this computer is off. It turns on when you pair a phone with it, and off again when you remove the last one.",
 	"settings.mobile.pushService.custom": "Phone alerts go through a custom service at {origin}. It receives the alert tokens of every phone paired with this computer.",

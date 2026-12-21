@@ -420,7 +420,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.copied": "이 Dure 폴더가 복사되었거나 복원되어 이 컴퓨터의 폰 연결이 꺼져 있습니다.",
 	"settings.mobile.connection.broken": "이 컴퓨터의 폰 연결이 꺼져 있습니다: 저장된 설정을 읽을 수 없습니다.",
 	"settings.mobile.connection.backendUnsupported": "실행 중인 Dure 백엔드가 지원하지 않아 이 컴퓨터의 폰 연결이 꺼져 있습니다.",
-	"settings.mobile.connection.handoverFailed": "폰은 계속 이 앱을 통해 연결됩니다. 연결을 Dure 백엔드로 옮기는 작업이 끝나지 않았습니다.",
+	"settings.mobile.connection.handoverFailed": "이 컴퓨터의 폰 연결이 꺼져 있습니다: 연결을 Dure 백엔드로 옮기는 작업이 끝나지 않았습니다.",
 	"settings.mobile.connection.actionFailed": "실행하지 못했습니다.",
 	"settings.mobile.connectionOff": "이 컴퓨터의 폰 연결이 꺼져 있습니다. 이 컴퓨터에 폰을 페어링하면 켜지고, 마지막 폰을 등록 해제하면 다시 꺼집니다.",
 	"settings.mobile.pushService.custom": "폰 알림이 {origin}의 사용자 지정 서비스를 거칩니다. 이 서비스는 이 컴퓨터와 페어링한 모든 폰의 알림 토큰을 받습니다.",

@@ -420,7 +420,7 @@ export const settings: Record<string, string> = {
 	"settings.mobile.connection.copied": "La conexión del teléfono con este ordenador está desactivada porque esta carpeta de Dure se copió o se restauró.",
 	"settings.mobile.connection.broken": "La conexión del teléfono con este ordenador está desactivada: no se puede leer su configuración guardada.",
 	"settings.mobile.connection.backendUnsupported": "La conexión del teléfono con este ordenador está desactivada porque el backend de Dure en ejecución no la admite.",
-	"settings.mobile.connection.handoverFailed": "Los teléfonos siguen conectándose a través de esta app. El traslado de la conexión al backend de Dure no terminó.",
+	"settings.mobile.connection.handoverFailed": "La conexión del teléfono con este ordenador está desactivada: el traslado de la conexión al backend de Dure no terminó.",
 	"settings.mobile.connection.actionFailed": "No funcionó.",
 	"settings.mobile.connectionOff": "La conexión del teléfono con este ordenador está desactivada. Se activa al emparejar un teléfono con él y se desactiva de nuevo al quitar el último.",
 	"settings.mobile.pushService.custom": "Las alertas del teléfono pasan por un servicio personalizado en {origin}. Recibe los tokens de alerta de todos los teléfonos emparejados con este ordenador.",
