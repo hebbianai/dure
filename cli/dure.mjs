@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { RUN_HELP } from "./lib/agent-run-help.mjs";
+import { RUN_HELP, RUN_MESSAGE_OPTIONS } from "./lib/agent-run-help.mjs";
 // dure — Dure 에이전트를 외부(터미널/스크립트)에서 제어하는 CLI.
 // Legacy agent control commands may read the app's ~/.dure/agents.json
 // projection. Backend-native session and orchestration commands resolve their
@@ -21,6 +21,7 @@ import { spawn, spawnSync } from "./lib/program-launch.mjs";
 import { createInterface } from "node:readline/promises";
 import { randomUUID } from "node:crypto";
 import { parseOpts } from "./lib/cli-options.mjs";
+import { classifyMessageArgs, misplacedMessageOption } from "./lib/message-arguments.mjs";
 import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { hasLaunchSelection, invalidLaunchSelection } from "./lib/run-launch-selection.mjs";
@@ -181,14 +182,14 @@ function loadRegistryOptional() {
   return state === "available" ? registry : undefined;
 }
 
-/** Ends the command with status 1. It unwinds to the entry point instead of
+/** Ends the command with a failure status (1 by default). It unwinds to the entry point instead of
  * calling process.exit(), so a catch that can see it must rethrow it. */
-function fail(msg) {
+function fail(msg, status = 1) {
   // Colour only an interactive terminal; the app and scripts read stderr verbatim.
   process.stderr.write(
     process.stderr.isTTY ? `\x1b[31m${msg}\x1b[0m\n` : `${msg}\n`,
   );
-  throw new CommandExit(1);
+  throw new CommandExit(status);
 }
 
 /** The subcommand `args` run in command group `group` (the command-help.mjs
@@ -3486,12 +3487,12 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                        backend read: --workspace ID --backend ID
   dure transcript <agent-or-id> [-n N | --all] [--backend ID] [--json]
                                        Copy-ready canonical conversation transcript
-  dure send <name> <text...>       Send text and Enter (omit Enter with --no-enter)
+  dure send <name> [options] <text...> Send text and Enter (omit Enter with --no-enter)
   dure send <name> (--file PATH | --stdin) [--no-enter] [--json]
                                       Send exact UTF-8 text; JSON describes delivery, not task completion
                                       --idempotency-key applies to the running app broker path
                                       Uncertain app-independent delivery is checked in Chat, never sent twice
-  dure notify <message...> [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--json]
+  dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--json] <message...>
                                       Send the person a message, and an agent's files or question; --withdraw SEQ takes one back
   dure enter <name> [--draft-wait SECONDS] [--ignore-draft]
                                       Send Enter to submit the current prompt; waits like dure send
@@ -3544,7 +3545,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
   dure hooks uninstall [--global]  Remove the checkpoint SessionStart hook older CLIs installed
   dure install --global            Install this app channel's immutable CLI for login shells
   dure doctor [--json]             Check agent integrations and skills
-  dure feedback [text...] [--kind bug|idea|other] [--contact <value>] [--json] [--yes]
+  dure feedback [--kind bug|idea|other] [--contact <value>] [--json] [--yes] [text...]
                                       Send a report the same way the in-app dialog does
                                       Text from arguments, else stdin, else $EDITOR when interactive
                                       Confirms interactively unless --yes or the input is non-interactive
@@ -4116,14 +4117,20 @@ async function main() {
     process.stdout.write(HELP + "\n");
     return;
   }
-  if (
-    (cmd === "run" ||
-      (cmd === "spawn" &&
-        !["preview", "apply", "status"].includes(rest[0]))) &&
-    rest.some((argument) => argument === "--help" || argument === "-h")
-  ) {
-    process.stdout.write(`${RUN_HELP}\n`);
-    return;
+  if (cmd === "run" || (cmd === "spawn" && !["preview", "apply", "status"].includes(parseOpts(rest).rest[0]))) {
+    const options = cmd === "run" ? RUN_MESSAGE_OPTIONS : { ...RUN_MESSAGE_OPTIONS,
+      "--reuse": 0, "--reuse-session": 0, "--agent": 1, "-a": 1, "--prompt": 1, "--window-label": 1 };
+    const classified = classifyMessageArgs(rest, { options, help: true });
+    if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
+    if (classified.outcome === "help") {
+      process.stdout.write(`${RUN_HELP}\n`);
+      return;
+    }
+  }
+  if ((cmd === "schedule" || cmd === "schedules") && ["create", "put"].includes(parseOpts(rest).rest[0])) {
+    const { SCHEDULE_MESSAGE_OPTIONS } = await import("./lib/schedule-cli.mjs");
+    const classified = classifyMessageArgs(rest, { options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1 });
+    if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
   }
   if (
     (cmd === "checkpoint" || cmd === "comment") &&
@@ -4202,18 +4209,9 @@ async function main() {
   if (cmd === "feedback") {
     // Never needs the app registry — this is the one thing an agent should
     // be able to do even when the app has never run.
-    const { FEEDBACK_HELP, runFeedbackCommand, classifyFeedbackArgs, formatFeedbackError } =
+    const { FEEDBACK_HELP, FEEDBACK_OPTIONS, runFeedbackCommand, classifyFeedbackArgs, formatFeedbackError } =
       await import("./lib/feedback-command.mjs");
-    // Classified against the RAW argv (`rest`), not `opts` — parseOpts has
-    // already consumed the evidence of a disallowed or misplaced flag by
-    // the time `opts` exists. The only options are feedback's own
-    // (--kind/--contact/--json/--yes/--help/-h); any other flag-shaped
-    // token is rejected wherever it appears, and an own flag after the
-    // first positional word is rejected too, instead of being silently
-    // swallowed (or, for --help/-h, silently discarding the report while
-    // printing usage instead). A backstop also confirms the scan's own
-    // idea of "the text" agrees with parseOpts's actual result. See
-    // classifyFeedbackArgs's doc comment.
+    // Check raw argv before the shared parser can swallow message words.
     const classified = classifyFeedbackArgs(rest);
     if (classified.outcome === "help") {
       // The command's own usage, not the top-level HELP: an agent asking
@@ -4223,8 +4221,9 @@ async function main() {
       return;
     }
     if (classified.outcome === "error") {
-      const message =
-        classified.token !== undefined
+      const message = Object.hasOwn(FEEDBACK_OPTIONS, classified.token)
+        ? misplacedMessageOption(classified.token)
+        : classified.token !== undefined
           ? `Unrecognized flag "${classified.token}" for dure feedback: options must come before the text and must be one of --kind, --contact, --json, --yes, --help. If this is meant to be feedback text, put your text after a literal "--", or pipe it via stdin.`
           : "dure feedback's argument scan and the shared parser disagree about the feedback text — refusing to send a possibly corrupted report. This is an internal inconsistency; please report it.";
       process.stderr.write(formatFeedbackError(message, opts.json));

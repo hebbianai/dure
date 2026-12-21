@@ -18,6 +18,28 @@ pub(crate) struct CompletedOperationV1 {
     source_workspace_id: String,
 }
 
+/// Publishes a completed managed rehost to `agent_id`, as `dure hmux rehost
+/// publish` asks: the stranded-rehost sweep does it for one it finished.
+pub(crate) async fn publish_completed(
+    state: &ServiceState,
+    agent_id: AgentIdV1,
+    operation_id: OperationIdV1,
+    source_session_id: String,
+    source_workspace_id: String,
+) -> Result<
+    crate::agent_runtime_transition_apply::AgentRuntimeTransitionApplyReceiptV1,
+    BackendDispatchError,
+> {
+    let request = CompletedOperationV1 {
+        schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
+        agent_id,
+        operation_id,
+        source_session_id,
+        source_workspace_id,
+    };
+    apply(state, RequestV1::CompletedOperation(request)).await
+}
+
 pub(crate) async fn apply(
     state: &ServiceState,
     request: RequestV1,
