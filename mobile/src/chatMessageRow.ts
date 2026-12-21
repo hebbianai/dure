@@ -36,11 +36,19 @@ function inlines(nodes: readonly ContentInline[]): Node[] {
         words.setAttribute(MESSAGE_LINK, node.href);
         return words;
       }
-      default: {
-        const marked = element(node.type === "strong" ? "strong" : node.type === "emphasis" ? "em" : "del");
-        marked.append(...inlines(node.children));
-        return marked;
+      case "file_link": {
+        // The phone opens no file on its author's computer: the link is the
+        // text it was written as, as the desktop shows one it can't open.
+        const written = element("span");
+        written.append("[", ...inlines(node.children), `](${node.file})`);
+        return written;
       }
+      case "strong":
+        return withInlines(element("strong"), node.children);
+      case "emphasis":
+        return withInlines(element("em"), node.children);
+      case "strike":
+        return withInlines(element("del"), node.children);
     }
   });
 }

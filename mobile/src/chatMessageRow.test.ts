@@ -136,4 +136,16 @@ describe("an agent's message on the phone", () => {
 		link?.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
 		expect(open.mock.calls).toEqual([["https://example.com/spec"], ["https://example.com/spec"]]);
 	});
+
+	// The desktop opens a Markdown link to a file (#2908); the phone opens no
+	// file on its author's computer, so the link is the text it was written as.
+	it("shows a Markdown link to a file as it was written, with nothing to tap", () => {
+		const written = "Changed [the **parser**](src/lib/parser.ts#L12) and [README.md](README.md).";
+		const drawn = row("agent", written);
+		expect(drawn.querySelector(".chat__p")?.textContent).toBe(
+			"Changed [the parser](src/lib/parser.ts#L12) and [README.md](README.md).",
+		);
+		expect(drawn.querySelector(".chat__p strong")?.textContent).toBe("parser");
+		expect(drawn.querySelector("[data-message-link]")).toBeNull();
+	});
 });
