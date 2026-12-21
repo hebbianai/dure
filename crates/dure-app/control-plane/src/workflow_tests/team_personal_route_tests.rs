@@ -1,15 +1,16 @@
 //! The personal workspace's route (#2651): a mention reaches its agent's
-//! inbox once, never in the middle of a turn, and not once its message is
+//! inbox once, the person's own whatever the agent is doing (#2973) and
+//! anyone else's never in the middle of a turn, not once its message is
 //! gone, nor waits behind agents that can't move. The agent is the
 //! fixture's coordinator, whose terminal Session's inbox a test reads; its
 //! turns, and every other agent's, are what a stand-in reader says.
 
 use std::sync::{Mutex, Weak};
 
-use dure_team::conversation::DeliveryState;
-use dure_team::home::{HomeChange, Origin, Turn};
-use dure_team::host::{Command, Settlement};
-use dure_team::id::{AgentRef, DeliveryId, HomeId, PrincipalId, ResourceId};
+use dure_team::conversation::{DeliveryState, Sender};
+use dure_team::home::{Held, HomeChange, Origin, TeamOrigin, Turn};
+use dure_team::host::{Command, Deliver, Settlement};
+use dure_team::id::{AgentRef, DeliveryId, HomeId, PrincipalId, PrincipalKind, ResourceId, TurnId};
 use futures_util::future::BoxFuture;
 
 use super::child_result_delivery_tests::{chat_coordinator, manage_coordinator, parent_message};
@@ -18,7 +19,7 @@ use super::*;
 use crate::phone_hub::personal_route::{
     AgentTurns, Passed, Route, Runtimes, TurnReader, hand_only, mention_ids, pass,
 };
-use crate::team::{Opened, Planned};
+use crate::team::{Opened, Planned, Reading};
 
 const AGENT: &str = "coordinator-1";
 
@@ -170,6 +171,40 @@ impl Mentioned {
         opened.keep(&self.home(), planned).await.unwrap();
     }
 
+    /// Holds the person's mention `delivery` at the home, as a backend
+    /// before #2973 held it, or as a `teammate`'s is held.
+    async fn hold(&self, delivery: &DeliveryId, teammate: bool) {
+        let opened = self.opened().await;
+        let mut found = opened.delivery(delivery).await.expect("made");
+        if teammate {
+            let person = PrincipalKind::new("person").unwrap();
+            found.sender = Sender::person(PrincipalId::new("prn-theo").unwrap(), person);
+        }
+        let held = Held::Team(Deliver {
+            organization: opened.organization.clone(),
+            delivery: found,
+        });
+        let agent = AgentRef::new(AGENT).unwrap();
+        let changes = vec![
+            HomeChange::Seen(held.id()),
+            HomeChange::Hold { agent, held },
+        ];
+        let settled = vec![(delivery.clone(), Settlement::Held)];
+        self.keep(changes, settled).await;
+        assert_eq!(self.state_of(delivery).await, Some(DeliveryState::Held));
+    }
+
+    /// The agent's turn runs, by the home's records too, and a mention is
+    /// held behind it ([`Self::hold`]): its place and its delivery.
+    async fn behind_a_turn(&self, teammate: bool, body: &str) -> (u64, DeliveryId) {
+        self.keep(vec![gone_claim(AGENT)], Vec::new()).await;
+        let running = Turns::new(counted(3, true));
+        self.pass(&mut Route::default(), &running).await;
+        let (seq, delivery) = self.mention(body, "c-1").await;
+        self.hold(&delivery, teammate).await;
+        (seq, delivery)
+    }
+
     async fn pass(&self, route: &mut Route, turns: &Turns) -> Passed {
         pass(&self.state, &self.opened().await, route, turns)
             .await
@@ -185,7 +220,8 @@ impl Mentioned {
     }
 
     async fn state_of(&self, delivery: &DeliveryId) -> Option<DeliveryState> {
-        self.opened().await.delivery_state(delivery).await
+        let found = self.opened().await.delivery(delivery).await;
+        found.map(|found| found.state)
     }
 
     async fn message_of(&self, delivery: &DeliveryId) -> Value {
@@ -195,34 +231,77 @@ impl Mentioned {
     }
 }
 
-/// A mention of an agent whose turn runs waits at the home, on disk before
-/// the host hears it is held. The backend stops and starts, the turn ends,
-/// and the agent gets it once, with its origin, and is woken once.
+/// An agent whose background work never ends reads as one whose turn never
+/// does. What the person writes is in its inbox within one pass, and it is
+/// woken, whichever conversation or thread they write in and whoever's
+/// request the turn is (#2973).
 #[tokio::test]
-async fn a_mention_held_through_a_restart_reaches_its_agent_once_its_turn_ends() {
+async fn what_the_person_writes_reaches_an_agent_whose_turn_never_ends() {
     let mentioned = Mentioned::start().await;
-    let turns = Turns::new(counted(3, true));
+    let turns = Turns::new(counted(0, true));
     let mut route = Route::default();
-    let (seq, delivery) = mentioned.mention("@coordinator can you look?", "c-1").await;
-
+    let (_, first) = mentioned.mention("@coordinator one", "c-1").await;
     mentioned.pass(&mut route, &turns).await;
-    assert_eq!(
-        mentioned.state_of(&delivery).await,
-        Some(DeliveryState::Held)
-    );
-    assert!(mentioned.wakes.requests().is_empty());
+    assert_eq!(mentioned.state_of(&first).await, Some(DeliveryState::Taken));
+    assert_eq!(mentioned.message_of(&first).await["kind"], "message");
+    assert_eq!(mentioned.wakes.requests().len(), 1);
 
-    let mut route = mentioned.restart().await;
-    // Still running: nothing goes.
-    mentioned.pass(&mut route, &turns).await;
-    assert!(mentioned.wakes.requests().is_empty());
-    turns.set(counted(4, false));
+    // The turn is recorded as running now, and another thread's word goes.
+    assert_eq!(mentioned.busy().await, [AGENT]);
+    let (_, second) = mentioned.mention("@coordinator two", "c-2").await;
     let passed = mentioned.pass(&mut route, &turns).await;
     assert!(passed.moved, "{passed:?}");
     assert_eq!(
-        mentioned.state_of(&delivery).await,
+        mentioned.state_of(&second).await,
         Some(DeliveryState::Taken)
     );
+    assert_eq!(mentioned.message_of(&second).await["kind"], "message");
+
+    // So it does in a turn a teammate's request started.
+    let origin = Origin::Team(TeamOrigin {
+        organization: mentioned.opened().await.organization,
+        requester: PrincipalId::new("prn-theo").unwrap(),
+        through: Vec::new(),
+        by_owner: false,
+        conversation: mentioned.notes.clone(),
+        thread: 1,
+        delivery: first.clone(),
+    });
+    let agent = AgentRef::new(AGENT).unwrap();
+    let turn = Turn::Claimed {
+        origin,
+        gone: false,
+    };
+    mentioned
+        .keep(vec![HomeChange::SetTurn { agent, turn }], Vec::new())
+        .await;
+    let (_, third) = mentioned.mention("@coordinator three", "c-3").await;
+    mentioned.pass(&mut route, &turns).await;
+    assert_eq!(mentioned.state_of(&third).await, Some(DeliveryState::Taken));
+    assert_eq!(mentioned.message_of(&third).await["kind"], "message");
+}
+
+/// Two mentions of the person's that a backend before #2973 held behind a
+/// turn. This one starts while the turn still runs: the agent gets both,
+/// oldest first, once each with its origin, and is woken once.
+#[tokio::test]
+async fn what_an_older_backend_held_of_the_persons_goes_once_this_one_starts() {
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(counted(3, true));
+    let (seq, delivery) = mentioned
+        .behind_a_turn(false, "@coordinator can you look?")
+        .await;
+    let (_, later) = mentioned.mention("@coordinator and this", "c-2").await;
+    mentioned.hold(&later, false).await;
+    assert!(mentioned.wakes.requests().is_empty());
+
+    let mut route = mentioned.restart().await;
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.moved, "{passed:?}");
+    for held in [&delivery, &later] {
+        assert_eq!(mentioned.state_of(held).await, Some(DeliveryState::Taken));
+        assert_eq!(mentioned.message_of(held).await["kind"], "message");
+    }
     let message = mentioned.message_of(&delivery).await;
     assert_eq!(message["kind"], "message", "{message}");
     assert_eq!(
@@ -278,6 +357,39 @@ async fn a_mention_held_through_a_restart_reaches_its_agent_once_its_turn_ends()
     assert_eq!(mentioned.wakes.requests().len(), 1);
 }
 
+/// A backend hands on what an older one held and stops before it keeps any
+/// of it. The next hands on the same again, and the agent has each once.
+#[tokio::test]
+async fn what_was_held_is_had_once_when_handing_it_on_is_cut_short() {
+    let mentioned = Mentioned::start().await;
+    let (_, first) = mentioned.behind_a_turn(false, "@coordinator one").await;
+    let (_, second) = mentioned.mention("@coordinator two", "c-2").await;
+    mentioned.hold(&second, false).await;
+    let opened = mentioned.opened().await;
+    let agent = AgentRef::new(AGENT).unwrap();
+    let present = [agent.clone()].into_iter().collect();
+    let reading = Reading::Waiting { ran: None };
+    let planned = opened
+        .plan_turn(&mentioned.home(), agent, reading, present)
+        .await
+        .unwrap();
+    let order: Vec<_> = planned.inbox.iter().map(|it| &it.item.delivery).collect();
+    assert_eq!(order, [&first, &second]);
+    hand_only(&mentioned.state, &opened, &planned).await;
+    assert_eq!(mentioned.state_of(&first).await, Some(DeliveryState::Held));
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+
+    let mut route = mentioned.restart().await;
+    mentioned
+        .pass(&mut route, &Turns::new(counted(3, true)))
+        .await;
+    for held in [&first, &second] {
+        assert_eq!(mentioned.state_of(held).await, Some(DeliveryState::Taken));
+        assert_eq!(mentioned.message_of(held).await["kind"], "message");
+    }
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+}
+
 /// A message deleted while its mention waits is not given to the agent:
 /// the home lets go of its copy, and the delivery ends as dropped.
 #[tokio::test]
@@ -285,13 +397,9 @@ async fn a_mention_whose_message_goes_while_it_waits_is_dropped() {
     let mentioned = Mentioned::start().await;
     let turns = Turns::new(counted(3, true));
     let mut route = Route::default();
-    let (seq, delivery) = mentioned.mention("@coordinator never mind", "c-1").await;
-    mentioned.pass(&mut route, &turns).await;
-    assert_eq!(
-        mentioned.state_of(&delivery).await,
-        Some(DeliveryState::Held)
-    );
-
+    let (seq, delivery) = mentioned
+        .behind_a_turn(false, "@coordinator never mind")
+        .await;
     let delete = Command::Delete {
         conversation: mentioned.notes.clone(),
         seq,
@@ -299,6 +407,8 @@ async fn a_mention_whose_message_goes_while_it_waits_is_dropped() {
     };
     let deleted = command(&mentioned.state, None, &delete).await.unwrap();
     assert!(deleted.get("reply").is_some(), "{deleted}");
+    mentioned.pass(&mut route, &turns).await;
+    assert!(mentioned.wakes.requests().is_empty());
     turns.set(counted(4, false));
     mentioned.pass(&mut route, &turns).await;
     assert_eq!(
@@ -342,9 +452,11 @@ async fn a_mention_of_an_agent_between_turns_goes_at_once() {
     );
 }
 
-/// Something in the agent's inbox claims its next turn, and a mention of
-/// another thread waits behind it. The agent finishes a turn nobody saw
-/// run: it read what claimed it, and the mention that waited goes.
+/// Something in the agent's inbox claims its next turn, and a teammate's
+/// mention waits behind it. The agent finishes a turn nobody saw run: it
+/// read what claimed it, and the mention that waited goes. One of the
+/// person's an older backend held goes with it, and each goes once though
+/// that turn is taken to start and end in one reading.
 #[tokio::test]
 async fn a_turn_nobody_saw_run_ends_the_claim_and_lets_the_next_mention_go() {
     let mentioned = Mentioned::start().await;
@@ -354,8 +466,23 @@ async fn a_turn_nobody_saw_run_ends_the_claim_and_lets_the_next_mention_go() {
     mentioned.pass(&mut route, &turns).await;
     assert_eq!(mentioned.state_of(&first).await, Some(DeliveryState::Taken));
     let (_, second) = mentioned.mention("@coordinator two", "c-2").await;
+    mentioned.hold(&second, true).await;
     mentioned.pass(&mut route, &turns).await;
     assert_eq!(mentioned.state_of(&second).await, Some(DeliveryState::Held));
+    let (_, third) = mentioned.mention("@coordinator three", "c-3").await;
+    mentioned.hold(&third, false).await;
+
+    let agent = AgentRef::new(AGENT).unwrap();
+    let present = [agent.clone()].into_iter().collect();
+    let ran = Some(TurnId::new("turn-unseen").unwrap());
+    let planned = mentioned
+        .opened()
+        .await
+        .plan_turn(&mentioned.home(), agent, Reading::Waiting { ran }, present)
+        .await
+        .unwrap();
+    let given: Vec<_> = planned.inbox.iter().map(|one| &one.item.delivery).collect();
+    assert_eq!(given, [&third, &second]);
 
     turns.set(counted(4, false));
     let passed = mentioned.pass(&mut route, &turns).await;
@@ -420,6 +547,80 @@ async fn a_mention_of_a_stopped_agent_is_refused() {
     assert!(mentioned.wakes.requests().is_empty());
 }
 
+/// The stop of an agent being removed can still be refused, and the agent
+/// then runs on: its mention waits until the removal is done.
+#[tokio::test]
+async fn a_mention_of_an_agent_being_removed_waits_until_it_is_gone() {
+    let mentioned = Mentioned::start().await;
+    let agent = AgentIdV1::new(AGENT).unwrap();
+    let mut route = Route::default();
+    let (_, delivery) = mentioned.mention("@coordinator still there?", "c-1").await;
+
+    super::agent_stake_tests::remove(&mentioned.state, &agent).await;
+    let passed = pass(
+        &mentioned.state,
+        &mentioned.opened().await,
+        &mut route,
+        &Runtimes,
+    )
+    .await
+    .unwrap();
+    assert!(passed.waiting && !passed.moved, "{passed:?}");
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Pending)
+    );
+
+    super::agent_stake_tests::finish_stop(&mentioned.state, &agent).await;
+    pass(
+        &mentioned.state,
+        &mentioned.opened().await,
+        &mut route,
+        &Runtimes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Refused)
+    );
+    assert!(mentioned.wakes.requests().is_empty());
+}
+
+/// A removal whose stop is refused leaves its agent running: the mention
+/// that waited for it reaches it.
+#[tokio::test]
+async fn a_mention_of_an_agent_whose_removal_is_refused_reaches_it() {
+    let mentioned = Mentioned::start().await;
+    let agent = AgentIdV1::new(AGENT).unwrap();
+    let mut route = Route::default();
+    let (_, delivery) = mentioned.mention("@coordinator still there?", "c-1").await;
+
+    super::agent_stake_tests::remove(&mentioned.state, &agent).await;
+    pass(
+        &mentioned.state,
+        &mentioned.opened().await,
+        &mut route,
+        &Runtimes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Pending)
+    );
+
+    super::agent_stake_tests::refuse_stop(&mentioned.state, &agent).await;
+    // It runs on, between turns, as its Host would say.
+    let turns = Turns::new(counted(3, false));
+    mentioned.pass(&mut route, &turns).await;
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Taken)
+    );
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+}
+
 /// While an agent's turns can't be told, nothing is decided for it: its
 /// mention waits, and goes once they can.
 #[tokio::test]
@@ -455,27 +656,22 @@ fn gone_claim(agent: &str) -> HomeChange {
 }
 
 /// 65 stopped agents whose names come first still claim a turn. The
-/// coordinator's turn, with a mention held behind it, ends while the backend
-/// is down: a pass reads the stopped ones of the first page, the next goes
-/// on past them, and the coordinator gets its mention, once.
+/// coordinator's turn, with a teammate's mention behind it, ends while the
+/// backend is down: a pass reads the stopped ones of the first page, the
+/// next goes on past them, and the coordinator gets its mention, once.
 #[tokio::test]
 async fn a_mention_goes_at_its_turns_end_behind_65_stopped_agents() {
     let mentioned = Mentioned::start().await;
-    let turns = Turns::new(counted(3, true));
-    let mut route = Route::default();
-    let (_, delivery) = mentioned.mention("@coordinator after this", "c-1").await;
-    mentioned.pass(&mut route, &turns).await;
-    assert_eq!(
-        mentioned.state_of(&delivery).await,
-        Some(DeliveryState::Held)
-    );
+    let turns = Turns::new(counted(4, false));
+    let (_, delivery) = mentioned
+        .behind_a_turn(true, "@coordinator after this")
+        .await;
     let stopped: Vec<String> = (0..65).map(|at| format!("agent-stopped-{at:03}")).collect();
     let claims = stopped.iter().map(|agent| gone_claim(agent)).collect();
     mentioned.keep(claims, Vec::new()).await;
     assert_eq!(mentioned.busy().await.len(), 66);
 
     let mut route = mentioned.restart().await;
-    turns.set(counted(4, false));
     let passed = mentioned.pass(&mut route, &turns).await;
     // The first page is all stopped agents: there is more past it.
     assert_eq!(
@@ -507,15 +703,18 @@ async fn a_mention_goes_at_its_turns_end_behind_65_stopped_agents() {
 }
 
 /// An agent whose turn runs is read at every pass, wherever the pages of
-/// busy agents are: its turn's end lets its mention go at the next pass,
-/// also with 65 stopped agents whose names come first.
+/// busy agents are: its turn's end lets a teammate's mention go at the next
+/// pass, also with 65 stopped agents whose names come first.
 #[tokio::test]
 async fn an_agent_whose_turn_runs_is_read_at_every_pass() {
     let mentioned = Mentioned::start().await;
     let turns = Turns::new(counted(3, true));
     let mut route = Route::default();
-    let (_, delivery) = mentioned.mention("@coordinator after this", "c-1").await;
+    let (_, delivery) = mentioned
+        .behind_a_turn(true, "@coordinator after this")
+        .await;
     mentioned.pass(&mut route, &turns).await;
+    assert!(mentioned.wakes.requests().is_empty());
     let stopped = (0..65).map(|at| gone_claim(&format!("agent-stopped-{at:03}")));
     mentioned.keep(stopped.collect(), Vec::new()).await;
 
@@ -765,5 +964,120 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
     );
     let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
     assert!(body.contains("`dure notify -- <text>`"), "{body}");
+    assert!(
+        body.contains("first say in one line what you are going to check"),
+        "{body}"
+    );
     assert!(!body.contains("--reply-to"), "{body}");
+}
+
+/// A file the person sends their agent reaches it as a path on this
+/// computer, with its bytes there, under the name it was sent by. Given
+/// again, it is put there once.
+#[tokio::test]
+async fn a_file_the_person_sends_reaches_its_agent_as_a_path() {
+    use super::team_personal_files_tests::{PLAN, upload};
+
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(counted(4, false));
+    let mut route = Route::default();
+    let open = Command::OpenDm {
+        with: mentioned.agent.clone(),
+        via: None,
+    };
+    let opened = command(&mentioned.state, None, &open).await.unwrap();
+    let direct: ResourceId = serde_json::from_value(opened["reply"]["id"].clone()).unwrap();
+    let file = upload(&mentioned.state, None, Some(&direct), "plan.png", PLAN).await;
+    let post = Command::Post {
+        conversation: direct.clone(),
+        thread: None,
+        body: "The plan".to_owned(),
+        mentions: Vec::new(),
+        attachments: vec![file.clone()],
+        client_id: client("c-direct"),
+        signed: None,
+    };
+    let posted = command(&mentioned.state, None, &post).await.unwrap();
+    let seq = posted["reply"]["seq"].as_u64().expect("posted");
+    let pending = mentioned.waiting().await;
+    let [(delivery, _)] = pending.as_slice() else {
+        panic!("one delivery waits: {pending:?}");
+    };
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.moved, "{passed:?}");
+
+    let message = mentioned.message_of(delivery).await;
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    let received = mentioned.opened().await.received;
+    let path = received.join(file.as_str()).join("plan.png");
+    assert!(
+        body.ends_with(&format!(
+            "> The plan\n\nFiles sent with it, on this computer:\n\n- {}\n",
+            path.display()
+        )),
+        "{body}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), PLAN);
+    // Given again, it is where it was put.
+    let opened = mentioned.opened().await;
+    let files = opened.files_of(direct.clone(), seq).await.unwrap();
+    assert_eq!(opened.receive(&files[0]).await.unwrap(), path);
+    opened.sweep_files().await.unwrap();
+    assert!(path.exists(), "kept while its message is");
+
+    // Its message deleted, the file goes, and so does the agent's copy.
+    let delete = Command::Delete {
+        conversation: direct,
+        seq,
+        signed: None,
+    };
+    command(&mentioned.state, None, &delete).await.unwrap();
+    opened.sweep_files().await.unwrap();
+    assert!(!path.exists(), "{}", path.display());
+    assert!(received.exists(), "only the copy goes");
+}
+
+/// A file that can't be put where its agent opens it holds back neither
+/// its words nor the mentions after them: the agent is told it is not here.
+#[tokio::test]
+async fn a_file_that_cant_be_put_here_holds_back_no_words() {
+    use super::team_personal_files_tests::{PLAN, upload};
+
+    let mentioned = Mentioned::start().await;
+    let turns = Turns::new(counted(4, false));
+    let mut route = Route::default();
+    let file = upload(
+        &mentioned.state,
+        None,
+        Some(&mentioned.notes),
+        "plan.png",
+        PLAN,
+    )
+    .await;
+    let post = Command::Post {
+        conversation: mentioned.notes.clone(),
+        thread: None,
+        body: "@coordinator the plan".to_owned(),
+        mentions: vec![mentioned.agent.clone()],
+        attachments: vec![file.clone()],
+        client_id: client("c-plan"),
+        signed: None,
+    };
+    command(&mentioned.state, None, &post).await.unwrap();
+    let pending = mentioned.waiting().await;
+    let [(delivery, _)] = pending.as_slice() else {
+        panic!("one delivery waits: {pending:?}");
+    };
+    // Its bytes are gone from the disk.
+    let received = mentioned.opened().await.received;
+    std::fs::remove_file(received.with_file_name("files").join(file.as_str())).unwrap();
+
+    let passed = mentioned.pass(&mut route, &turns).await;
+    assert!(passed.moved, "{passed:?}");
+    let message = mentioned.message_of(delivery).await;
+    let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
+    assert!(
+        body.ends_with("- plan.png: it could not be put on this computer\n"),
+        "{body}"
+    );
 }

@@ -273,7 +273,7 @@ export function fixtureActions(
 			}
 			return { mime: attachment.mediaType, dataB64: await image };
 		},
-		openAttachment: () => {},
+		openAttachment: async () => {},
 		createChannel: async (organization, channel) => {
 			const list = latest().conversations.get(organization) ?? [];
 			// The client id names the request: sending it again is the same

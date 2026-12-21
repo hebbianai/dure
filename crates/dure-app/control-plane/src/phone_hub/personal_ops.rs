@@ -15,6 +15,8 @@
 //! - `team.personal_open`: the person's direct conversation with one agent
 //!   ([`super::personal_direct`]). The list of them is the core's `recent`
 //!   read, through `team.personal_query`.
+//! - `team.personal_upload` and `team.personal_file`: a file's bytes, in
+//!   and out ([`super::personal_files`]).
 //!
 //! They are served by the backend that holds the phone hub's host lock, as
 //! the hosted organizations are, and reach nothing of those: the team link,
@@ -34,8 +36,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::{PhoneHubService, personal_direct, switch_not_kept};
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use super::{PhoneHubService, personal_direct, personal_files, switch_not_kept};
+use crate::agent_runtime_projection::read_from;
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who};
 use crate::{BackendDispatchError, ServiceState};
@@ -47,7 +49,7 @@ pub(crate) const COMMAND: &str = "team.personal_command";
 pub(crate) const WATCH: &str = "team.personal_watch";
 pub(crate) const AGENTS: &str = "team.personal_agents";
 
-pub(crate) const OPERATIONS: [&str; 7] = [
+pub(crate) const OPERATIONS: [&str; 9] = [
     STATUS,
     SWITCH,
     QUERY,
@@ -55,6 +57,8 @@ pub(crate) const OPERATIONS: [&str; 7] = [
     WATCH,
     AGENTS,
     personal_direct::OPEN,
+    personal_files::UPLOAD,
+    personal_files::FILE,
 ];
 
 /// What `team.status` lists, beside the core's features, while this backend
@@ -102,12 +106,7 @@ pub(super) async fn serve(
         QUERY => {
             let request: QueryRequest = parse(body)?;
             let (opened, home) = opened(state, given).await?;
-            let who = match speaker(state, request.agent.as_ref()).await? {
-                Some(agent) => Who::Agent(agent),
-                None => Who::Person {
-                    present: BTreeSet::new(),
-                },
-            };
+            let who = who(state, request.agent.as_ref()).await?;
             let mut asked = match opened.ask(&home, who, request.query).await {
                 Ok(asked) => asked,
                 Err(error) => return Err(personal_error(error)),
@@ -175,6 +174,9 @@ pub(super) async fn serve(
             }
         }
         personal_direct::OPEN => personal_direct::dispatch(state, given, operation, body).await,
+        personal_files::UPLOAD | personal_files::FILE => {
+            personal_files::serve(state, given, operation, body).await
+        }
         _ => Err(BackendDispatchError::terminal("team_operation_unknown")),
     }
 }
@@ -267,6 +269,20 @@ pub(super) async fn opened(
 pub(crate) async fn opened_at_home(state: &ServiceState) -> Opened {
     let (opened, _) = opened(state, None).await.expect("the workspace opens");
     opened
+}
+
+/// Who a request that names no agent of the person's speaks as
+/// ([`speaker`]): one of this backend's agents, or the person.
+pub(super) async fn who(
+    state: &ServiceState,
+    claim: Option<&CallerAgentClaimV1>,
+) -> Result<Who, BackendDispatchError> {
+    Ok(match speaker(state, claim).await? {
+        Some(agent) => Who::Agent(agent),
+        None => Who::Person {
+            present: BTreeSet::new(),
+        },
+    })
 }
 
 /// Who a request speaks as: the agent its process says it runs as, or
@@ -364,8 +380,9 @@ pub(super) async fn here(
 }
 
 /// Whether this backend no longer has `agent`: it keeps no record of it, or
-/// its removal was taken up, after which it never runs here again. A
-/// removed agent's record stays until its removal is finished.
+/// its removal has stopped it, after which it never runs here again. Until
+/// then the stop can be refused, and the agent runs on. A removed agent's
+/// record stays until its removal is finished.
 pub(super) async fn removed(
     state: &ServiceState,
     agent: &AgentIdV1,
@@ -377,10 +394,7 @@ pub(super) async fn removed(
         return Ok(true);
     }
     let observed = read_from(&state.store, agent).await.map_err(failed)?;
-    Ok(matches!(
-        observed,
-        AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor()
-    ))
+    Ok(observed.is_removed())
 }
 
 /// What a request came to. A refusal is an answer, not a failure.

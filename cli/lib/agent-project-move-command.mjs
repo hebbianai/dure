@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { readAgentRuntimeChangeOutcome } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
-import { endsAgentProjectMovePlan, isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
+import { endsAgentProjectMovePlan, isAgentProjectMoveCommitted, isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
-import { namedMessage, runCommandLine, withAgentId } from "./run-reference.mjs";
-import { refusalLabel, withOwnLoginGuidance, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
+import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
+import { ownLoginComesBack, ownLoginReason, refusalLabel, withOwnLoginGuidance, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** Why the backend refused a plan that no longer matches its source or its
  * destination. */
@@ -13,16 +14,49 @@ const STALE_PLAN = "The session or the destination changed since this move was p
 
 /** An apply the backend refused before anything stopped with an answer that
  * ended its plan, in words; undefined for any other failure, whose outcome
- * the CLI can't know (#2662). That includes the agent's own login: the
- * backend prepares it before it admits a new move, and the same plan applies
- * once that login can be used. But a retry of a move it already admitted, or
- * an older backend, prepares it only after admission, and recovery then
- * finishes the move once that login can be used. */
+ * the answer alone doesn't tell (#2662). */
 function refusedApply(failure, { providerId, interactionProfile }) {
   const code = failure.remoteCode ?? failure.code;
   if (!endsAgentProjectMovePlan(code)) return undefined;
   return code === "agent_project_move_preview_stale" ? { ...failure, message: STALE_PLAN }
     : withSourceBusyGuidance(failure, providerId, interactionProfile, "preview");
+}
+
+const NOTHING_MOVED = "Nothing was stopped or moved.";
+
+/** An apply refused with an answer that leaves open whether the backend
+ * admitted the move, as the agent's runtime then shows it (#2662, #2877). A
+ * refused login, for example, comes before a backend admits a new move, and
+ * after it for an older backend or a move it had already admitted, which it
+ * then finishes on its own once that login can be used. */
+async function checkedApply(prepared, failure, { backend, requestBackend }) {
+  const { plan } = prepared;
+  const { outcome, observed } = await readAgentRuntimeChangeOutcome(failure, {
+    agentId: plan.source.agentId, sourceRevision: plan.source.revision,
+    ours: (transition) => transition.operationId === plan.operationId,
+    done: (stable) => isAgentProjectMoveCommitted(stable, plan),
+    backend, requestBackend,
+  });
+  const reason = ownLoginReason(failure) ?? sentence(failure.message);
+  if (outcome === "not_changed") {
+    return { ...prepared, ok: false, state: "refused", execution: "refused",
+      error: { ...failure, message: ownLoginReason(failure)
+        ? withOwnLoginGuidance(failure, NOTHING_MOVED).message : `${reason} ${NOTHING_MOVED}` } };
+  }
+  // Only a login that comes back lets an admitted move finish by itself.
+  if (outcome === "under_way" && ownLoginComesBack(failure)) {
+    return { ...prepared, ok: false, state: "waiting", execution: "admitted", error: { ...failure,
+      message: `${reason} The move is under way: Dure finishes it on its own once that is resolved.` } };
+  }
+  if (outcome === "repair_required") {
+    return { ...prepared, ok: false, state: "repair_required", execution: "failed", error: { ...failure,
+      message: `${reason} The session stopped, but it did not start in the destination.` } };
+  }
+  if (outcome === "completed") {
+    return { ...prepared, state: "completed", execution: "completed",
+      result: { schemaVersion: 1, receipt: observed.receipt, workspace: observed.projectionContext.workspace } };
+  }
+  return { ...prepared, ok: false, state: "unconfirmed", execution: "unconfirmed", error: withOwnLoginGuidance(failure) };
 }
 
 /** The backend previews and journals the move. This adapter carries the exact
@@ -75,19 +109,26 @@ export async function collectAgentProjectMove({ agentId, projectId, movePlan, co
         error: withOwnLoginGuidance(withSourceBusyGuidance(failure), "Nothing was stopped or moved.") };
     }
     const refused = refusedApply(failure, prepared.plan.source);
-    if (!refused) {
-      return { ...prepared, ok: false, state: "unconfirmed", execution: "unconfirmed", error: withOwnLoginGuidance(failure) };
-    }
+    if (!refused) return checkedApply(prepared, failure, { backend, requestBackend });
     return { ...prepared, ok: false, state: "refused", execution: "refused", error: refused,
       continuation: { preview: ["runs", "move", agentId, "--project", projectId, "--backend", backend.profile.id, "--json"] } };
   }
 }
 
 /** What to run next: after an answer that ended the plan, a new preview;
- * while the outcome may be unknown, the exact plan. */
+ * after a refusal that changed nothing, the same plan, unless its login stays
+ * old; while the move is under way, nothing; while the outcome may be
+ * unknown, the exact plan. */
 function nextSteps(report, reference) {
   const { continuation } = report;
   if (continuation.preview) return [`Preview again: ${dureCommandLine(continuation.preview)}`];
+  if (report.state === "refused") {
+    return ownLoginComesBack(report.error) === false ? [] : [`Apply again: ${dureCommandLine(continuation.apply)}`];
+  }
+  if (report.state === "waiting") return [`Status: ${runCommandLine(reference, "show")}`];
+  if (report.state === "repair_required") {
+    return [`Resume in the source folder: ${runCommandLine(reference, "resume", "--confirm-restart")}`];
+  }
   // The exact plan names its Agent, so a command that carries it stays exact.
   return [`Apply/retry: ${dureCommandLine(continuation.apply)}`,
     `Status: ${runCommandLine(reference, "show")}`,

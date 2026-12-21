@@ -1,3 +1,4 @@
+import { sha256Hex } from "@/lib/platform/sha256";
 import {
 	createDureBackendRequester,
 	DureBackendAuthorityFence,
@@ -394,15 +395,7 @@ async function legacyMigrationIdempotencyKey(
 			),
 		),
 	);
-	const digest = new Uint8Array(
-		await globalThis.crypto.subtle.digest(
-			"SHA-256",
-			new TextEncoder().encode(canonical),
-		),
-	);
-	return `frontend-provider-defaults-v1:${[...digest]
-		.map((value) => value.toString(16).padStart(2, "0"))
-		.join("")}`;
+	return `frontend-provider-defaults-v1:${await sha256Hex(new TextEncoder().encode(canonical))}`;
 }
 
 export async function synchronizeProviderLaunchDefaults(

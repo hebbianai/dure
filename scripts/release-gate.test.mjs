@@ -206,7 +206,7 @@ describe("release CI job evidence", () => {
         .sort();
     expect(ids((name) => name === RELEASE_CI_REQUIRED_JOB)).toEqual(["public-repository"]);
     expect(RELEASE_CI_EVIDENCE_JOB_PREFIXES.map((prefix) => ids((name) => name.startsWith(prefix)))).toEqual([
-      ["frontend"],
+      ["frontend", "frontend-types"],
       ["scripts-grouped", "scripts-vitest"],
     ]);
   });

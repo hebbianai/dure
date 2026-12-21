@@ -13,7 +13,7 @@ use crate::agent_conversation::{
 };
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::managed_provider_connection::{
-    ActivityFuture, AttachedProviderConnection, ManagedProviderConnection,
+    ActivityFuture, AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
 };
 use crate::opencode_session_client::{
     OpenCodeEvents, OpenCodeSessionClient, PendingKind, SessionId,
@@ -58,13 +58,15 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     binding: &AgentInteractionBindingV1,
     endpoint: &Path,
     cwd: &Path,
+    login: AttachLogin<'_>,
     settings: &ProviderTurnSettings,
     service: Arc<AgentConversationService<S>>,
 ) -> Result<AttachedProviderConnection, StructuredProviderRuntimeErrorV1> {
     async {
         let client = OpenCodeSessionClient::connect(endpoint, cwd)
             .await
-            .map_err(provider_error)?;
+            .map_err(provider_error)?
+            .with_patience(login.patience());
         client.health().await.map_err(provider_error)?;
         let session = SessionId::for_binding(binding).map_err(provider_error)?;
         if binding.provider_conversation_ref.is_some() {
