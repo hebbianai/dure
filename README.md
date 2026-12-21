@@ -42,11 +42,6 @@ Claude Code, Codex, Gemini CLI and others run side by side in one list, each sig
 
 Your agents come to you. When one finishes, finds something or needs you, it writes to you in **Work**: a result, a question, a file. You answer in the same conversation, even while it is busy. Agents that wait for you come first, so you never go looking.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./docs/readme/media/work-conversation-dark.png" />
-  <img src="./docs/readme/media/work-conversation-light.png" alt="A Work conversation: an agent reports a nightly import with a result table and an attached report, the person answers, and the agent says what it did next" width="880" />
-</picture>
-
 [Start your first task →](https://docs.dureai.dev/en/quickstart) · [What you see first](https://docs.dureai.dev/en/introduction#what-you-see-first)
 
 ### Your agents keep going
