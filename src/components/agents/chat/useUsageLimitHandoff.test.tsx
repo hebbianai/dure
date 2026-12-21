@@ -28,7 +28,6 @@ vi.mock("@/lib/ipc", () => ({
 				],
 			},
 		],
-		claudeAccounts: [],
 		codexAccounts: [],
 		claude: {},
 		codex: {},

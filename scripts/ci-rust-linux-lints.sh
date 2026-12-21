@@ -42,17 +42,21 @@ for program in $(node -e 'for (const path of require("./src-tauri/tauri.conf.jso
   stand_in "src-tauri/$program-$host" 755
 done
 
+# A lint links nothing, so it needs no proof of the Ghostty core. One that is
+# set is for a single target, and the lints below are for two.
+unset HMUX_GHOSTTY_VT_PROOF_PREFIX
+
 run cargo fmt --manifest-path hmux/Cargo.toml --all --check
-# `pnpm hmux:clippy` without its last command: that one links the pinned
-# Ghostty core, which only a Mac can build.
+# `pnpm hmux:clippy`.
 run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings
 run cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings
+run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --all-targets -- -D warnings
 
 windows=x86_64-pc-windows-msvc
 if [ -d "$(rustc --print target-libdir --target "$windows")" ]; then
   # `pnpm hmux:windows`: the Windows Hmux runtime, which no macOS or Linux build
   # compiles.
-  run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --target x86_64-pc-windows-msvc -- -D warnings
+  run cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --target x86_64-pc-windows-msvc -- -D warnings
   # `pnpm desktop:windows`: the Windows desktop app saves dropped and pasted
   # files with it.
   run cargo clippy --locked --manifest-path src-tauri/Cargo.toml -p dure-private-files --target x86_64-pc-windows-msvc -- -D warnings
