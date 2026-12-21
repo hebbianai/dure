@@ -174,16 +174,15 @@ pub use contract::{
     RuntimeKindIdV1, StableIdError, WorkspaceToolKindIdV1, WorkspaceToolProviderContractV1,
 };
 pub use domain_store::{
-    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1,
-    AgentCheckpointIdentityV1, AgentCheckpointObservationV1, AgentCheckpointRecordV1,
-    AgentCheckpointWriteReceiptV1, AgentCheckpointWriteRequestV1, AgentIdV1, AgentRecordV1,
-    CURRENT_STORE_READER_VERSION, CURRENT_STORE_SCHEMA_VERSION, CURRENT_STORE_WRITER_VERSION,
-    DomainIdErrorV1, DomainStore, DomainStoreErrorV1, DomainStoreFuture,
-    MIN_SUPPORTED_STORE_SCHEMA_VERSION, OperationEventBodyV1, OperationEventIdV1, OperationEventV1,
-    OperationIdV1, OperationReceiptStateV1, OperationReceiptV1, ProjectIdV1, ProjectRecordV1,
-    ReviewIdV1, ReviewTargetRecordV1, ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1,
-    ReviewTargetSweepReceiptV1, SessionBindingRecordV1, SshHostIdV1, StoreSchemaInfoV1,
-    WorkspaceIdV1, WorkspaceRecordV1, fold_operation_events,
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentIdV1,
+    AgentRecordV1, CURRENT_STORE_READER_VERSION, CURRENT_STORE_SCHEMA_VERSION,
+    CURRENT_STORE_WRITER_VERSION, DomainIdErrorV1, DomainStore, DomainStoreErrorV1,
+    DomainStoreFuture, MIN_SUPPORTED_STORE_SCHEMA_VERSION, OperationEventBodyV1,
+    OperationEventIdV1, OperationEventV1, OperationIdV1, OperationReceiptStateV1,
+    OperationReceiptV1, ProjectIdV1, ProjectRecordV1, ReviewIdV1, ReviewTargetRecordV1,
+    ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1, ReviewTargetSweepReceiptV1,
+    SessionBindingRecordV1, SshHostIdV1, StoreSchemaInfoV1, WorkspaceIdV1, WorkspaceRecordV1,
+    fold_operation_events,
 };
 pub use dure_app_protocol::{
     AGENT_PERSON_INPUT_CAPABILITY_V1, AgentInputOriginV1, GIT_CHECKOUT_SCHEMA_VERSION_V1,
