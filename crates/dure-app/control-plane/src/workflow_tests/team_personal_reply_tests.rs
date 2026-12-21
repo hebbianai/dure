@@ -292,6 +292,16 @@ async fn a_personal_receipt_is_read_only_after_the_agent_observes_its_message() 
         .unwrap();
     let ids = mention_ids(&opened.organization, &deliveries[0].id);
     parent_message(&mentioned.state, &mentioned.context, &ids.interaction_id).await;
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    super::super::inbox_digest_tests::worker_read(
+        &mentioned.state,
+        &mentioned.context,
+        "read-personal-input",
+        &json!(0),
+        128,
+        None,
+    )
+    .await;
     assert_eq!(receipts().await, json!([{ "seq": seq, "status": "read" }]));
 }
 
