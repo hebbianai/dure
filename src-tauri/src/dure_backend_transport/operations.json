@@ -76,11 +76,13 @@
 		"schedule.run_once": "schedule.run_once",
 		"sessions.list": "sessions.list",
 		"slack.connector": "slack.connector.v1",
+		"work_claim.list": "work_claim.v1",
 		"workflow.delegate_once": "workflow.delegate_once",
 		"workspace_environment.invoke": "workspace_environment.v1"
 	},
 	"local": {
 		"agent_runtime.native_session.resolve.v1": "agent_runtime.native_session.resolve.v1",
+		"agent_spawn.cloud_environments": "agent_spawn.cloud.v1",
 		"client_link.consent.ask": "client_link.v1",
 		"client_link.consent.put": "client_link.v1",
 		"client_link.consent.remove": "client_link.v1",

@@ -1,10 +1,34 @@
 import { ChevronDown, Reply, X } from "lucide-react";
+import type { CSSProperties, ReactNode, Ref } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
 import type { QuickQuote, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import { rowMarkState } from "@/lib/work/conversationList";
+
+/** The quick message box's page: the box at its whole height, which
+ * `content` measures for the window, in a page that scrolls when the window
+ * is shorter than the box, as on a small display that has no room for it.
+ * Send and the list's last rows stay in reach. */
+export function QuickMessageFrame({
+	content,
+	style,
+	children,
+}: {
+	content?: Ref<HTMLDivElement>;
+	style?: CSSProperties;
+	children: ReactNode;
+}) {
+	return (
+		<div data-slot="quick-message-frame" className="h-full overflow-y-auto overscroll-none">
+			{/* Room around the box for its shadow. */}
+			<div ref={content} className="p-3 text-foreground" style={style}>
+				{children}
+			</div>
+		</div>
+	);
+}
 
 /** Whom the quick message box writes to, by name before Send, as Work's New
  * box says it: a press or Tab opens the list to pick another. */

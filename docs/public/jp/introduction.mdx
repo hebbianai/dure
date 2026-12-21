@@ -29,7 +29,7 @@ Dure は **Work**（作業）画面で開きます。プロバイダーや実行
 エージェントは 1 つのコマンドであなたにメッセージを送ります。
 
 ```sh
-dure notify "The price import is done. Three rows were rejected." --file ./report.md
+dure notify --file ./report.md "The price import is done. Three rows were rejected."
 ```
 
 Dure はこのメッセージをそのエージェントとの会話に保存し、デスクトップ通知を表示します。スマホの通知をすべて受け取る設定にしていれば、ペアリングしたスマホにも届きます。1 つのメッセージには最大 10 個のファイルを添付できます。画像は会話の中に表示され、ほかのファイルはクリックすると Dure で開きます。

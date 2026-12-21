@@ -12,6 +12,11 @@ export const COMPUTER_HELP = `dure computer <sub> — macOS desktop control (osa
   type --app A --foreground <text>    Activate the app, then type
   key --app A --foreground cmd+s      Activate the app, then send a key
   menu --app A <menu> <item>          Click a menu item
+  window --app A [path]              Capture only A's front window, even if covered
+  tree --app A                       List up to 256 controls in the first AX window
+  tree --app A --full                Enable full accessibility until A quits, then list
+  press --app A <id|label>           Press a control without activation
+  fill --app A <id|label> <text>     Replace a field's value without typing
   screenshot [path]                  Capture the main display and return its path
   screenshot --display 2 [path]      Capture that display, as state numbers them
   screenshot --app A [path]          Capture the display with A's front window
@@ -20,12 +25,19 @@ An app may also be the first positional argument:
   type <app> <text...>
   key <app> <key>
   menu <app> <menu> <item>
-activate, type and key require an already running app. A name must match
+Use a current tree ID or an exact unique title or label for press and fill.
+Inspect the result before retrying an unconfirmed action. There is no
+pointer, keystroke or foreground fallback for either command.
+press, fill, type and key briefly show the agent's own click-through pointer
+when the control has a position. Use --no-pointer or DURE_COMPUTER_POINTER=0
+to hide it.
+window, tree, press, fill, activate, type and key need a running app. A name must match
 exactly one process; use --pid PID instead of --app to choose an exact process:
   type --pid 12345 "hello world"
 type and key use background input by default: they do not activate the app,
-move the pointer or change the clipboard. Use other apps while they run;
-avoid concurrent input to the same target. Some apps ignore background input
+move the pointer or change the clipboard. Commands wait for other Dure
+input to the same process and yield to recent typing when it is frontmost.
+Read the result after each action. Some apps ignore background input
 or shortcuts. Success reports dispatch, not the app's resulting content.
 Inspect the result. There is no automatic foreground fallback or input retry.
 An action handled by the target app can itself open windows or change focus.
@@ -59,7 +71,7 @@ characters, go as Unicode text, which apps that read physical keys (web VNC
 and remote-desktop canvases) cannot receive. A remote session behind such a
 page can still lose fast input; inspect the result.
 
-Input needs Accessibility permission; screenshot needs Screen Recording.`;
+Input needs Accessibility permission. Window and display captures need Screen Recording.`;
 
 // `app`: a command with a "required" or "optional" app also takes it as its
 // first argument. One with a "named" app takes it from --app alone, as its
@@ -68,9 +80,13 @@ const COMMANDS = new Map([
   ["apps", { allowed: [] }],
   ["state", { allowed: ["--app"], app: "optional" }],
   ["activate", { allowed: ["--app", "--pid"], app: "required" }],
-  ["type", { allowed: ["--app", "--pid", "--text", "--foreground"], app: "required" }],
-  ["key", { allowed: ["--app", "--pid", "--key", "--foreground"], app: "required" }],
+  ["type", { allowed: ["--app", "--pid", "--text", "--foreground", "--no-pointer"], app: "required" }],
+  ["key", { allowed: ["--app", "--pid", "--key", "--foreground", "--no-pointer"], app: "required" }],
   ["menu", { allowed: ["--app"], app: "required" }],
+  ["window", { allowed: ["--app", "--pid"], app: "target" }],
+  ["tree", { allowed: ["--app", "--pid", "--full"], app: "target" }],
+  ["press", { allowed: ["--app", "--pid", "--no-pointer"], app: "target" }],
+  ["fill", { allowed: ["--app", "--pid", "--no-pointer"], app: "target" }],
   ["screenshot", { allowed: ["--app", "--display"], app: "named" }],
 ]);
 const MODIFIERS = new Map([
@@ -145,7 +161,7 @@ export function parseComputerArgs(args) {
       throw new Error(`Unknown option for computer ${sub}: ${argument}. Use -- before literal arguments beginning with -.`);
     }
     if (options.has(argument)) throw new Error(`Duplicate option: ${argument}.`);
-    if (argument === "--foreground") {
+    if (argument === "--foreground" || argument === "--full" || argument === "--no-pointer") {
       options.set(argument, true);
       continue;
     }
@@ -167,6 +183,9 @@ export function parseComputerArgs(args) {
   const pid = numberInstead("--pid", 2, 2_147_483_647, "a positive process ID greater than 1");
   const display = numberInstead("--display", 1, 99, "a display number from dure computer state");
   let app = options.get("--app");
+  if (command.app === "target" && pid === undefined && !app?.trim()) {
+    throw new Error(`Use --app NAME or --pid PID for computer ${sub}.`);
+  }
   if (app === undefined && pid === undefined && (command.app === "required" || command.app === "optional")) {
     app = positional.shift();
   }
@@ -176,7 +195,16 @@ export function parseComputerArgs(args) {
       : "An app name is required (--app <name> or the first positional argument).");
   }
   const result = { sub, app, ...(pid === undefined ? {} : { pid }) };
-  if (sub === "type" || sub === "key") {
+  if (allowed.includes("--no-pointer")) result.pointer = !options.has("--no-pointer");
+  if (sub === "tree") result.full = options.has("--full");
+  if (sub === "press" || sub === "fill") {
+    result.element = positional.shift();
+    if (!result.element?.trim()) throw new Error(`Use a tree ID or exact label for computer ${sub}.`);
+    if (sub === "fill") {
+      result.text = positional.shift();
+      if (result.text === undefined) throw new Error('Supply the replacement text or "" to clear the field.');
+    }
+  } else if (sub === "type" || sub === "key") {
     result.foreground = options.has("--foreground");
     const flag = sub === "type" ? "--text" : "--key";
     if (options.has(flag) && positional.length > 0) {
@@ -201,8 +229,8 @@ export function parseComputerArgs(args) {
     if (!result.menu || !result.item) {
       throw new Error("Usage: dure computer menu <app> <menu> <item> (or --app <app> <menu> <item>)");
     }
-  } else if (sub === "screenshot") {
-    result.display = display;
+  } else if (sub === "screenshot" || sub === "window") {
+    if (sub === "screenshot") result.display = display;
     result.path = positional.shift();
     if (result.path === "") throw new Error("Screenshot path must not be empty.");
   }

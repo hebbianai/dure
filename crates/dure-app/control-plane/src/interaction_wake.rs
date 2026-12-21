@@ -8,10 +8,10 @@ use dure_app::{
     RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1, WorkflowPromptDeliveryRequestV1,
     WorkflowSessionGenerationV1,
 };
-use dure_app_sqlite::QueuedOrchestrationWakeV1;
+use dure_app_sqlite::{QueuedOrchestrationWakeV1, SESSION_REBOUND_WAKE_REASON};
 use dure_provider_profile::transcript::inbox_wake::InboxWake;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::time::{Duration, MissedTickBehavior};
 
@@ -19,8 +19,11 @@ use super::{BackendDispatchError, ServiceState, now_ms, orchestration_service_er
 use crate::hmux_session_inspection::HmuxSessionInspection;
 
 mod digest;
+mod host_watch;
 mod person;
 mod unread;
+
+pub(crate) use host_watch::{QueuedWakeWatch, SessionWatchKey};
 
 pub(super) async fn wake_exact_session_delivery(
     state: &ServiceState,
@@ -113,6 +116,7 @@ async fn claim_and_deliver(
     {
         return record_queued_wake(
             state,
+            session,
             context,
             &claim.delivery,
             wake_capability,
@@ -142,6 +146,7 @@ async fn claim_and_deliver(
         Err(_) => {
             return record_queued_wake(
                 state,
+                session,
                 context,
                 &claim.delivery,
                 wake_capability,
@@ -158,6 +163,7 @@ async fn claim_and_deliver(
             Err(reason_code) => {
                 return record_queued_wake(
                     state,
+                    session,
                     context,
                     &claim.delivery,
                     wake_capability,
@@ -194,6 +200,7 @@ async fn claim_and_deliver(
         Err(failure) if !failure.may_have_written => {
             record_queued_wake(
                 state,
+                session,
                 context,
                 &claim.delivery,
                 wake_capability,
@@ -446,6 +453,7 @@ fn wake_effect_ref<'a>(
 
 async fn record_queued_wake(
     state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
     context: &DispatchContextReceipt,
     delivery: &DeliveryReceipt,
     wake_capability: CapabilityRef,
@@ -453,6 +461,7 @@ async fn record_queued_wake(
     claimed_at_ms: i64,
 ) -> Result<DeliveryReceipt, BackendDispatchError> {
     let held_at_limit = reason_code == HELD_AT_LIMIT_WAKE_REASON;
+    let watch_for_ready = IMMEDIATE_FLUSH_WAKE_REASONS.contains(&reason_code);
     let reason_code = WakeReasonCode::new(reason_code)
         .map_err(|_| BackendDispatchError::from("orchestration_wake_receipt_invalid"))?;
     let recorded_at_ms = now_ms()
@@ -482,6 +491,9 @@ async fn record_queued_wake(
             )
             .await;
     }
+    if watch_for_ready && state.wake_watch.watch_session(session) {
+        state.phone_hub.nudges().nudge(&session.session_id);
+    }
     Ok(queued.delivery)
 }
 
@@ -496,7 +508,8 @@ const SIGNED_OUT_WAKE_REASON: &str = "provider_wake_signed_out";
 /// as a turn's start or end gives, nothing proves its prompt is ready: the
 /// Host would refuse the prompt, and typing could answer such a question. The
 /// wake waits for the agent's next turn without a prompt attempt; the message
-/// stays in the inbox (#1925).
+/// stays in the inbox (#1925). Cursor's session-start hook reports identity
+/// only; its first activity report likewise proves it passed startup (#3110).
 const FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
 
 /// Whether a wake to an observed `provider_id` session must wait for its
@@ -505,7 +518,7 @@ const FIRST_TURN_WAKE_REASON: &str = "provider_wake_awaits_first_turn";
 /// cancelled, at a limit or on an error, its report proves the prompt was
 /// past any startup question.
 fn awaits_first_turn(provider_id: &str, provider_reported: bool) -> bool {
-    provider_id == "antigravity" && !provider_reported
+    matches!(provider_id, "antigravity" | "cursor") && !provider_reported
 }
 
 /// The Host held the wake: the provider is stopped at a usage or rate limit
@@ -514,13 +527,30 @@ fn awaits_first_turn(provider_id: &str, provider_reported: bool) -> bool {
 const HELD_AT_LIMIT_WAKE_REASON: &str = "hmux_input_held_at_limit";
 
 /// Reasons a wake was queued with nothing written that waiting can end: the
-/// exact Session was not ready for a prompt yet, or an earlier wake to its
-/// inbox was not read yet. Other reasons cannot change by waiting.
+/// exact Session was not ready for a prompt yet, moved to a new Session
+/// (#2429), or an earlier wake to its inbox was not read yet. Other reasons
+/// cannot change by waiting.
 const RETRYABLE_WAKE_REASONS: &[&str] = &[
     UNREAD_WAKE_REASON,
+    SESSION_REBOUND_WAKE_REASON,
     person::UNAVAILABLE,
     // Retried with a look at the Session only: no prompt is attempted until
     // the provider has reported from its process.
+    FIRST_TURN_WAKE_REASON,
+    "hmux_agent_prompt_runtime_changed",
+    "hmux_input_draft_pending",
+    HELD_AT_LIMIT_WAKE_REASON,
+    "workflow_prompt_provider_busy",
+    SIGNED_OUT_WAKE_REASON,
+];
+
+/// Retryable wake reasons that are flushed immediately when the Host pass
+/// reports the Session ready to take a prompt (#2410), bypassing the
+/// 30 s–5 min retry interval. `UNREAD_WAKE_REASON` stays on its own two-minute
+/// earlier-wake window (`unread::UNREAD_WAKE_WINDOW_MS`).
+const IMMEDIATE_FLUSH_WAKE_REASONS: &[&str] = &[
+    SESSION_REBOUND_WAKE_REASON,
+    person::UNAVAILABLE,
     FIRST_TURN_WAKE_REASON,
     "hmux_agent_prompt_runtime_changed",
     "hmux_input_draft_pending",
@@ -542,21 +572,135 @@ fn retry_interval_ms(age_ms: i64) -> i64 {
 }
 
 /// A queued wake used to wait for the worker's next turn, but nothing starts
-/// that turn for an idle worker. Retry each unacknowledged delivery until its
-/// Session admits the inbox prompt or the retry window closes: 24 hours from
-/// the message's opening, or from the Host's last hold of its wake at a
-/// provider limit.
+/// that turn for an idle worker. Flush a Session's queued wakes immediately
+/// when the Host pass sees its turn end, its prompt ready, its provider
+/// first report, or its inbox move to a new Session (#2410, #2429); keep the
+/// 15 s poll as a fallback until the retry window closes (24 hours from the
+/// message's opening, or from the Host's last hold at a limit / rebind).
 pub(crate) async fn retry_loop(state: Arc<ServiceState>) {
     let mut interval = tokio::time::interval(WAKE_RETRY_TICK);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut runtime_changes = state
+        .agent_runtime_changes
+        .feed_with_coalesce(Duration::ZERO);
     let mut attempted = HashMap::new();
+    let mut synced_startup = false;
     loop {
-        interval.tick().await;
+        if !synced_startup && state.is_mutation_authority() {
+            if let Ok(now) = now_ms() {
+                sync_watched_sessions(&state, now, false).await;
+            }
+            synced_startup = true;
+        }
+        enum WakeTrigger {
+            Poll,
+            Flush,
+            RuntimeChanged,
+        }
+        let trigger = tokio::select! {
+            _ = interval.tick() => WakeTrigger::Poll,
+            () = state.wake_watch.flush_notified() => WakeTrigger::Flush,
+            Ok(_) = runtime_changes.next() => WakeTrigger::RuntimeChanged,
+        };
         if !state.is_mutation_authority() {
             continue;
         }
         let Ok(now) = now_ms() else { continue };
-        retry_queued_wakes(&state, now, &mut attempted).await;
+        match trigger {
+            WakeTrigger::Poll => {
+                retry_queued_wakes(&state, now, &mut attempted).await;
+                sync_watched_sessions(&state, now, false).await;
+            }
+            WakeTrigger::Flush => {
+                let sessions = state.wake_watch.take_flush_due();
+                flush_session_wakes(&state, now, &sessions, &mut attempted).await;
+                sync_watched_sessions(&state, now, false).await;
+            }
+            WakeTrigger::RuntimeChanged => {
+                sync_watched_sessions(&state, now, true).await;
+            }
+        }
+    }
+}
+
+/// Synchronizes `state.wake_watch` with the Sessions that currently hold
+/// immediate-flush queued wakes in SQLite. When `flush_rebound` is `true`
+/// (after a runtime change such as restart, account switch, or resume),
+/// newly rebound Sessions are also flushed at once (#2429).
+async fn sync_watched_sessions(state: &ServiceState, now: i64, flush_rebound: bool) {
+    let Ok(queued) = state
+        .store
+        .queued_orchestration_wakes(
+            IMMEDIATE_FLUSH_WAKE_REASONS,
+            i64::MAX,
+            now - WAKE_RETRY_WINDOW_MS,
+            WAKE_RETRY_LIMIT,
+        )
+        .await
+    else {
+        return;
+    };
+    let sessions: Vec<&WorkflowSessionGenerationV1> =
+        queued.iter().map(|entry| &entry.session).collect();
+    state.wake_watch.sync_sessions(&sessions);
+    if flush_rebound {
+        for entry in &queued {
+            if entry
+                .delivery
+                .wake
+                .as_ref()
+                .and_then(|wake| wake.reason_code.as_ref())
+                .is_some_and(|reason| reason.as_str() == SESSION_REBOUND_WAKE_REASON)
+            {
+                state.wake_watch.request_flush_session(&entry.session);
+            }
+        }
+    }
+}
+
+/// Immediately flushes queued wakes belonging to `sessions`, bypassing the
+/// 30 s–5 min retry interval (#2410).
+pub(crate) async fn flush_session_wakes(
+    state: &ServiceState,
+    now: i64,
+    sessions: &BTreeSet<SessionWatchKey>,
+    attempted: &mut HashMap<String, i64>,
+) {
+    if sessions.is_empty() {
+        return;
+    }
+    let Ok(queued) = state
+        .store
+        .queued_orchestration_wakes(
+            IMMEDIATE_FLUSH_WAKE_REASONS,
+            i64::MAX,
+            now - WAKE_RETRY_WINDOW_MS,
+            WAKE_RETRY_LIMIT,
+        )
+        .await
+    else {
+        return;
+    };
+    let reaching = if queued.iter().any(|entry| remote_profile(entry).is_some()) {
+        crate::client_link::reaching_profile_tags(state).await
+    } else {
+        None
+    };
+    let due: Vec<&QueuedOrchestrationWakeV1> = queued
+        .iter()
+        .filter(|entry| {
+            sessions.contains(&SessionWatchKey::of_session(&entry.session))
+                && remote_profile(entry).is_none_or(|profile| {
+                    reaching
+                        .as_ref()
+                        .is_some_and(|reaching| reaching.contains(profile))
+                })
+        })
+        .take(WAKE_RETRY_ATTEMPTS_PER_TICK)
+        .collect();
+    for entry in due {
+        attempted.insert(entry.delivery.receipt_id.to_string(), now);
+        let _ = retry_queued_wake(state, entry).await;
     }
 }
 
@@ -696,11 +840,12 @@ mod tests {
     }
 
     #[test]
-    fn an_antigravity_wake_waits_for_the_first_turn_its_process_finishes() {
-        // Restarted or just started: nothing reported from this process yet.
-        assert!(awaits_first_turn("antigravity", false));
-        // Any report, however its turn ended, proves the prompt was reached.
-        assert!(!awaits_first_turn("antigravity", true));
+    fn a_wake_without_a_ready_prompt_waits_for_its_process_to_report() {
+        for provider in ["antigravity", "cursor"] {
+            // A session-start identity alone does not prove prompt readiness.
+            assert!(awaits_first_turn(provider, false));
+            assert!(!awaits_first_turn(provider, true));
+        }
         // Other providers report their prompt themselves.
         assert!(!awaits_first_turn("claude", false));
         assert!(!awaits_first_turn("codex", false));

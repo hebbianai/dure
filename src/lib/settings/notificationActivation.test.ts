@@ -306,13 +306,13 @@ describe("agentAlertTarget", () => {
 
 	it("puts the Work conversation beside the pane, or alone with no pane", () => {
 		const work = { organization: "org-personal", conversation: "cnv-agent" };
-		expect(agentAlertTarget({ pane, kept, windowLabel: "main", workShown: true })).toEqual({
+		expect(agentAlertTarget({ pane, work: kept, windowLabel: "main", workShown: true })).toEqual({
 			kind: "pane",
 			...pane,
 			windowLabel: "main",
 			work,
 		});
-		expect(agentAlertTarget({ kept, windowLabel: "win-1-0", workShown: true })).toEqual({
+		expect(agentAlertTarget({ work: kept, windowLabel: "win-1-0", workShown: true })).toEqual({
 			kind: "work",
 			...work,
 			windowLabel: "win-1-0",
@@ -320,11 +320,11 @@ describe("agentAlertTarget", () => {
 	});
 
 	it("names no conversation while Work shows the old screen", () => {
-		expect(agentAlertTarget({ pane, kept, windowLabel: "main", workShown: false })).toEqual({
+		expect(agentAlertTarget({ pane, work: kept, windowLabel: "main", workShown: false })).toEqual({
 			kind: "pane",
 			...pane,
 			windowLabel: "main",
 		});
-		expect(agentAlertTarget({ kept, windowLabel: "main", workShown: false })).toBeUndefined();
+		expect(agentAlertTarget({ work: kept, windowLabel: "main", workShown: false })).toBeUndefined();
 	});
 });

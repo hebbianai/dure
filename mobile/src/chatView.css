@@ -199,6 +199,73 @@
   white-space: normal;
 }
 
+/* A text file a message carries (#3114): its chip, then its first lines,
+   faded out where there is more, and Show more. It takes the row's width. */
+.chat__file-item:has(> .chat__text) {
+  flex-basis: 100%;
+}
+
+.chat__text {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--glass-tint-selected);
+}
+
+.chat__text .chat__text-chip {
+  border-radius: 0;
+  background: transparent;
+}
+
+/* Six monospace lines, and Markdown no taller. */
+.chat__text-lines {
+  max-height: calc(104.4 * var(--type) + 10px);
+  overflow: hidden;
+  padding: 0 12px 10px;
+  color: var(--foreground);
+  font-size: calc(14 * var(--type));
+  line-height: 1.45;
+}
+
+.chat__text-lines > * + * {
+  margin-top: 6px;
+}
+
+.chat__text-lines--cut {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
+}
+
+/* Code and logs are cut at the card's edge, never wrapped. */
+.chat__text-pre {
+  margin: 0;
+  overflow: hidden;
+  font: 400 calc(12 * var(--type))/1.45 var(--font-mono);
+  tab-size: 4;
+  white-space: pre;
+}
+
+.chat__text-more {
+  min-height: 44px;
+  align-self: flex-start;
+  border: 0;
+  padding: 0 12px 4px;
+  background: none;
+  color: var(--muted-foreground);
+  font-family: inherit;
+  font-size: calc(13 * var(--type));
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+}
+
+.chat__text-more:active {
+  color: var(--foreground);
+}
+
 .chat__list-block {
   margin: 0;
   padding-left: 22px;
@@ -246,6 +313,28 @@
 
 .chat__code-copy:active {
   color: var(--foreground);
+}
+
+/* A long address wraps inside the column instead of running past it. */
+.chat__link {
+  display: inline;
+  max-width: 100%;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.chat__link-failed {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: calc(13 * var(--type));
 }
 
 .chat__inline-code {

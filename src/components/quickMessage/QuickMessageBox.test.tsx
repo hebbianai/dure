@@ -131,6 +131,23 @@ describe("the quick message box (#3098)", () => {
 		expect(quickAsks()).toEqual([{ kind: "choose", seq: 1, id: far.id }]);
 	});
 
+	it("brings the row the arrows reach into view, the last ones too, for a window too short for the list", async () => {
+		const scrolled: (string | null)[] = [];
+		Element.prototype.scrollIntoView = function (this: Element) {
+			scrolled.push(this.textContent);
+		};
+		try {
+			await show();
+			fireEvent.click(toButton());
+			fireEvent.keyDown(search(), { key: "ArrowUp" });
+			expect(scrolled[scrolled.length - 1]).toBe(t("app.quickMessage.newAgent"));
+			fireEvent.keyDown(search(), { key: "ArrowUp" });
+			expect(scrolled[scrolled.length - 1]).toContain("docs");
+		} finally {
+			Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+		}
+	});
+
 	it("says when no agent has that name", async () => {
 		await show();
 		fireEvent.click(toButton());

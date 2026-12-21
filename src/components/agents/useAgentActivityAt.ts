@@ -1,9 +1,9 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { agentsActivityAt } from "@/lib/agents/agentActivityTimes";
 import {
 	conversationPresentationRevision,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
-import { agentActivityTimes } from "@/lib/spaces/unopenedAgentPresentation";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -16,17 +16,18 @@ function useConversationPresentationRevision(): number {
 	);
 }
 
-/** When each of these agents was last active, by Agent id
- * (`agentActivityTimes`); an agent whose activity was never seen has no
- * entry. */
+/** When each of these agents was last active, by its record: agents on two
+ * backends can have one id, and each has its own sessions (#3259). An agent
+ * whose activity was never seen has no entry. */
 export function useAgentsActivityAt(
 	agents: readonly Agent[],
-): ReadonlyMap<string, number> {
+): ReadonlyMap<Agent, number> {
 	const sessionActivity = useStore((state) => state.sessionActivity);
 	const presentationRevision = useConversationPresentationRevision();
-	// A new provider-reported time is read through the revision.
+	// A provider-reported time lives outside the store: its revision says
+	// when to read again.
 	return useMemo(
-		() => agentActivityTimes(agents, sessionActivity),
+		() => agentsActivityAt(agents, sessionActivity),
 		[agents, sessionActivity, presentationRevision],
 	);
 }

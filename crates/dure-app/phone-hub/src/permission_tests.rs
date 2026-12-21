@@ -84,6 +84,9 @@ kinds! {
     SetReviewers => Write,
     SourceControlWrite => Write,
     LaunchOffer => Read,
+    AgentSpawnOfferV1 => Read,
+    AgentSpawnStatusV1 => Read,
+    AgentSpawnStartV1 => Write,
     BrowseFolder => Read,
     CreateFolder => Write,
     StartAgent => Write,
@@ -204,6 +207,23 @@ impl AgentChatSink for Sides {
 
     fn watch(&self, _: &str) -> Result<ChatChanges, (AgentChatRefusal, String)> {
         unreachable!("no example reads")
+    }
+}
+
+impl crate::agent_spawn::AgentSpawnBackend for Sides {
+    fn offered(&self) -> bool {
+        true
+    }
+    fn request(
+        &self,
+        _: dure_hub_protocol::agent_spawn::Ask,
+        body: Value,
+        _: Option<dure_hub_protocol::HubCatalog>,
+        _: Duration,
+        asks: Asks<'_>,
+    ) -> Result<Value, dure_hub_protocol::agent_spawn::Failure> {
+        self.write(body.to_string(), &asks.permission().expect("start writes"));
+        Ok(Value::Null)
     }
 }
 
@@ -366,6 +386,9 @@ fn examples(home: &std::path::Path) -> Vec<(HubRequest, Vec<u8>)> {
             },
             &[],
         ),
+        with(HubRequest::AgentSpawnStartV1, &dure_hub_protocol::agent_spawn::encode_request(
+            &serde_json::json!({"schemaVersion":1,"idempotencyKey":"phone-start","note":"hello","place":{"kind":"no_project"}}),
+            dure_hub_protocol::agent_spawn::Ask::Start).unwrap()),
         with(
             HubRequest::StartAgent {
                 target_id: id("target"),
@@ -555,6 +578,7 @@ fn what_a_phone_asks_for_is_written_only_while_it_is_paired() {
             .holding_mutes(sides.clone())
             .serving_agent_chats(sides.clone())
             .serving_personal(sides.clone())
+            .serving_agent_spawn(sides.clone())
             .saving_pastes_with(sides.clone(), Arc::default())
     });
     let made = home.path().join("made");

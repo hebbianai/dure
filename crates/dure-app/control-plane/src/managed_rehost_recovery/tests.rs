@@ -1,9 +1,15 @@
 use super::*;
 use hmux_client::recovery_journal::{
-    ManagedRehostResolutionLookup, PreparedRecoveryIdentity, RecoveryReservationState,
-    managed_create_ledger, request_fingerprint, reserve_prepared, resolve_managed_rehost_current,
+    ManagedRehostResolutionLookup, PreparedRecoveryIdentity, RecoveryCompletion,
+    RecoveryOperationCheckpoint, RecoveryReservation, RecoveryReservationState,
+    managed_create_ledger, pending_managed_rehost_operations, request_fingerprint,
+    reserve_prepared, resolve_managed_rehost_current,
 };
-use hmux_client::{MANAGED_REHOST_RECOVERY_ACTION, MANAGED_REHOST_RECOVERY_ID_PREFIX};
+use hmux_client::{
+    MANAGED_REHOST_RECOVERY_ACTION, MANAGED_REHOST_RECOVERY_ID_PREFIX,
+    ManagedCreateGenerationFence, ManagedCreateOutcome, ManagedCreateReceipt, ManagedRehostReceipt,
+    ManagedRehostRequest, ManagedStopOutcome, ManagedStopReceipt, PermissionMode,
+};
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -67,20 +73,19 @@ impl ScriptedRecords {
 }
 
 impl ConversationRecords for ScriptedRecords {
-    fn went_on<'a>(
-        &'a self,
-        operation: &'a PendingManagedRehostOperation,
-    ) -> BoxFuture<'a, Result<bool, String>> {
-        assert_eq!(operation.operation_id, OPERATION_ID);
+    fn went_on<'a>(&'a self, rehost: RehostSource<'a>) -> BoxFuture<'a, Result<bool, String>> {
+        assert_eq!(rehost.session_id, SOURCE_SESSION);
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(std::future::ready(self.went_on.clone()))
     }
 }
 
-/// Its answer for every operation it is asked to publish.
+/// Its answer for every operation it is asked to publish: one the sweep ran,
+/// and one that completed while nobody published it.
 struct ScriptedPublisher {
     answer: Result<Publication, String>,
     calls: AtomicUsize,
+    successor_calls: AtomicUsize,
 }
 
 impl ScriptedPublisher {
@@ -88,11 +93,16 @@ impl ScriptedPublisher {
         Self {
             answer,
             calls: AtomicUsize::new(0),
+            successor_calls: AtomicUsize::new(0),
         }
     }
 
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    fn successor_calls(&self) -> usize {
+        self.successor_calls.load(Ordering::SeqCst)
     }
 }
 
@@ -106,6 +116,16 @@ impl RehostPublisher for ScriptedPublisher {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(std::future::ready(self.answer.clone()))
     }
+
+    fn publish_successor<'a>(
+        &'a self,
+        operation: &'a CompletedManagedRehostOperation,
+    ) -> BoxFuture<'a, Result<Publication, String>> {
+        assert_eq!(operation.operation_id, OPERATION_ID);
+        assert_eq!(operation.source_session_id, SOURCE_SESSION);
+        self.successor_calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(self.answer.clone()))
+    }
 }
 
 fn discovery_root() -> tempfile::TempDir {
@@ -117,6 +137,98 @@ fn discovery_root() -> tempfile::TempDir {
 /// Reserve the operation the way `hmux managed-rehost` does, then let the
 /// executing process die before (or just after) its first checkpoint.
 fn strand(root: &Path, stop_receipt_checkpointed: bool) {
+    drop(reserve(root, stop_receipt_checkpointed));
+}
+
+/// Run the operation to its receipts, as `hmux managed-rehost` does, and let
+/// its client end before it publishes it.
+fn complete(root: &Path) {
+    let request = ManagedRehostRequest::new(
+        OPERATION_ID,
+        SOURCE_SESSION,
+        WORKSPACE,
+        "fixture-runner",
+        "fixture-instance",
+        1,
+        "fixture-host",
+        "fixture-terminal",
+        true,
+    )
+    .unwrap();
+    let stop = ManagedStopReceipt::from_request(
+        request.source(),
+        ManagedStopOutcome::Stopped,
+        "fixture source stopped",
+    )
+    .unwrap();
+    let replacement = ManagedCreateReceipt::new(
+        "fixture-create",
+        REPLACEMENT,
+        WORKSPACE,
+        "codex",
+        PermissionMode::Default,
+        root,
+        ManagedCreateOutcome::Created,
+    )
+    .unwrap()
+    .with_generation_fence(
+        ManagedCreateGenerationFence::new(
+            "fixture-runner",
+            "fixture-instance",
+            2,
+            "fixture-host",
+            "fixture-terminal-2",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let receipt =
+        ManagedRehostReceipt::new(&request, stop, replacement, "conversation-1", None, false)
+            .unwrap();
+    let checkpoint = RecoveryOperationCheckpoint {
+        canonical_payload: json!({
+            "request": request,
+            "conversationId": receipt.conversation_id(),
+            "launchReference": receipt.launch_reference(),
+        })
+        .to_string(),
+        source_stop_receipt: Some(serde_json::to_string(receipt.source_stop_receipt()).unwrap()),
+        replacement_receipt: Some(serde_json::to_string(receipt.replacement_receipt()).unwrap()),
+    };
+    let RecoveryReservationState::Pending(mut reservation) = reserve_prepared(
+        root,
+        PreparedRecoveryIdentity {
+            recovery_id: format!("{MANAGED_REHOST_RECOVERY_ID_PREFIX}{OPERATION_ID}"),
+            source_session_id: SOURCE_SESSION.into(),
+            source_workspace_id: WORKSPACE.into(),
+            action: MANAGED_REHOST_RECOVERY_ACTION,
+            legacy_request_fingerprint: None,
+        },
+        Some(checkpoint.canonical_payload.clone()),
+    )
+    .unwrap() else {
+        panic!("a fresh rehost fixture must be pending")
+    };
+    reservation
+        .checkpoint_source_stop_receipt(checkpoint.source_stop_receipt.clone().unwrap())
+        .unwrap();
+    reservation
+        .checkpoint_replacement_receipt(checkpoint.replacement_receipt.clone().unwrap())
+        .unwrap();
+    reservation
+        .complete(RecoveryCompletion {
+            target_session_id: REPLACEMENT.into(),
+            target_workspace_id: WORKSPACE.into(),
+            target_build_id: "fixture-build".into(),
+            action: MANAGED_REHOST_RECOVERY_ACTION.into(),
+            outcome: "rehosted".into(),
+            resume_checkpoint: None,
+            operation_checkpoint: Some(checkpoint),
+        })
+        .unwrap();
+}
+
+fn reserve(root: &Path, stop_receipt_checkpointed: bool) -> RecoveryReservation {
     let RecoveryReservationState::Pending(mut reservation) = reserve_prepared(
         root,
         PreparedRecoveryIdentity {
@@ -152,6 +264,7 @@ fn strand(root: &Path, stop_receipt_checkpointed: bool) {
             .checkpoint_source_stop_receipt(json!({ "kind": "managed_stop_fixture" }).to_string())
             .unwrap();
     }
+    reservation
 }
 
 fn resolution(root: &Path) -> ManagedRehostResolutionLookup {
@@ -186,6 +299,7 @@ async fn sweep_publishing(
         resumer,
         records,
         publisher,
+        &mut CompletedRehosts::default(),
         Duration::ZERO,
     )
     .await
@@ -405,6 +519,7 @@ async fn young_reservations_stay_with_the_client_that_admitted_them() {
         Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
         &records,
         &publisher,
+        &mut CompletedRehosts::default(),
         Duration::from_secs(60 * 60),
     )
     .await
@@ -541,6 +656,107 @@ async fn an_operation_that_was_not_run_to_its_receipt_is_never_published() {
 
         assert_eq!(publisher.calls(), 0, "{outcome:?} went_on={went_on}");
         assert_eq!(report.published, 0);
+    }
+}
+
+/// Sweeps a journal whose one rehost completed while nobody published it.
+async fn sweep_completed(
+    root: &Path,
+    publisher: &ScriptedPublisher,
+    completed: &mut CompletedRehosts,
+    minimum_age: Duration,
+) -> SweepReport {
+    let resumer = ScriptedResumer::refusing("hmux_managed_rehost_source_changed");
+    let report = sweep(
+        root.to_path_buf(),
+        Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
+        &ScriptedRecords::answering(false),
+        publisher,
+        completed,
+        minimum_age,
+    )
+    .await
+    .unwrap();
+    // Nothing is pending, so nothing runs.
+    assert_eq!(resumer.calls(), 0);
+    report
+}
+
+#[tokio::test]
+async fn a_rehost_that_completed_while_nobody_published_it_is_published_once() {
+    let root = discovery_root();
+    complete(root.path());
+    let publisher = ScriptedPublisher::answering(Ok(Publication::Published));
+    let mut completed = CompletedRehosts::default();
+
+    // Its client publishes it right after its receipt.
+    let young = sweep_completed(
+        root.path(),
+        &publisher,
+        &mut completed,
+        Duration::from_secs(60 * 60),
+    )
+    .await;
+    assert_eq!(young, SweepReport::default());
+    assert_eq!(publisher.successor_calls(), 0);
+
+    let report = sweep_completed(root.path(), &publisher, &mut completed, Duration::ZERO).await;
+    assert_eq!(
+        report,
+        SweepReport {
+            published: 1,
+            ..SweepReport::default()
+        }
+    );
+    assert_eq!(publisher.successor_calls(), 1);
+
+    // Once per backend lifetime.
+    let again = sweep_completed(root.path(), &publisher, &mut completed, Duration::ZERO).await;
+    assert_eq!(again, SweepReport::default());
+    assert_eq!(publisher.successor_calls(), 1);
+    assert_eq!(publisher.calls(), 0);
+}
+
+#[tokio::test]
+async fn a_completed_rehost_is_offered_again_only_until_it_has_a_final_answer() {
+    let unanswered = Err("agent_runtime_native_rehost_unavailable: fixture".to_string());
+    // Per sweep, four in a row: how many offered it and how many said it
+    // stays unpublished.
+    for (answer, offers, unpublished) in [
+        (Ok(Publication::Later), [1, 1, 1, 1], [0, 0, 0, 0]),
+        (Ok(Publication::NoAgent), [1, 0, 0, 0], [0, 0, 0, 0]),
+        (
+            Ok(Publication::Declined("another Agent holds it".into())),
+            [1, 0, 0, 0],
+            [1, 0, 0, 0],
+        ),
+        // Nobody answered: it is asked at the next sweeps, and said once,
+        // when the sweep stops asking.
+        (unanswered, [1, 1, 1, 0], [0, 0, 1, 0]),
+    ] {
+        let root = discovery_root();
+        complete(root.path());
+        let publisher = ScriptedPublisher::answering(answer.clone());
+        let mut completed = CompletedRehosts::default();
+
+        for (sweep, (offers, unpublished)) in offers.into_iter().zip(unpublished).enumerate() {
+            let before = publisher.successor_calls();
+            let report =
+                sweep_completed(root.path(), &publisher, &mut completed, Duration::ZERO).await;
+            assert_eq!(
+                publisher.successor_calls() - before,
+                offers,
+                "{answer:?} sweep {sweep}"
+            );
+            assert_eq!(
+                report,
+                SweepReport {
+                    unpublished,
+                    ..SweepReport::default()
+                },
+                "{answer:?} sweep {sweep}"
+            );
+        }
     }
 }
 

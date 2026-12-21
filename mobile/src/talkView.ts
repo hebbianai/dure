@@ -1,4 +1,4 @@
-import { followDeliveryWait, hasDeliveryWait } from "@/lib/team/deliveryWait";
+import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
  * `dure notify`, the person's answers, and what became of each.
@@ -37,7 +37,7 @@ import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
 import { type ComposerItem, type ComposerProblem, createComposerPictures, pictureStrip } from "./composerPictures";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
-import { newActionId } from "./launch";
+import { newActionId } from "./actionId";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
@@ -70,7 +70,7 @@ export interface TalkViewOptions {
 	/** How a picture shown large takes the platform's Back. */
 	readonly holdBack?: (close: () => void) => () => void;
 	readonly now?: () => number;
-	/** Names an answer (`launch.newActionId`). */
+	/** Names an answer (`actionId.newActionId`). */
 	readonly answerId?: () => string;
 }
 
@@ -80,6 +80,8 @@ export interface TalkController {
 	setVisible(visible: boolean): void;
 	/** Its computer told of a change, or can be reached again, or no longer. */
 	told(): void;
+	/** Whether its agent works now, as home's row for it says. */
+	agentWorks(works: boolean): void;
 	/** Settles once the answer on its way went, or didn't. None: none is. */
 	sent(): Promise<void> | undefined;
 	dispose(): void;
@@ -105,6 +107,7 @@ const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
 	["agent.step", "talk.delivery.step"],
 	["agent.approval", "talk.delivery.approval"],
 	["agent.question", "talk.delivery.question"],
+	["delivery.unconfirmed", "talk.delivery.unconfirmed"],
 ]);
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
@@ -155,6 +158,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let readAtMs = pages && options.kept?.readAtMs;
 	/** The last read did not go through. */
 	let stale = false;
+	/** Its agent works now. */
+	let works = false;
 	/** The read under way, and the one asked for meanwhile. */
 	let reading: Promise<void> | undefined;
 	let next: Promise<void> | undefined;
@@ -181,7 +186,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let disposed = false;
 	let stopDeliveryWait: (() => void) | undefined;
 	function followWait(): void {
-		const waiting = visible && !disposed && hasDeliveryWait(pages?.messages ?? []);
+		const waiting = visible && !disposed && (hasDeliveryWait(pages?.messages ?? []) || hasUnansweredReceipt(pages?.messages ?? []));
 		if (!waiting) {
 			stopDeliveryWait?.();
 			stopDeliveryWait = undefined;
@@ -219,6 +224,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		query: options.query,
 		show: options.showFile,
 		changed: () => frame.followEnd(),
+		copyText: options.copyText,
 	});
 	const images = createChatImages({
 		ask: files.ask,
@@ -267,7 +273,11 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** What stands under a message: the time, after the last of several said
 	 * together. */
-	function caption(message: TeamMessage, last: boolean): readonly (readonly TextPart[])[] {
+	function caption(
+		message: TeamMessage,
+		last: boolean,
+		next?: TeamMessage,
+	): readonly (readonly TextPart[])[] {
 		const lines = (message.notDelivered ?? []).map(({ agent: principal, reason }) =>
 			partsAround(
 				DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
@@ -275,8 +285,21 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				row.with.find((party) => party.principal === principal)?.name ?? agentName,
 			),
 		);
-		if (last)
-			lines.push([{ text: formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs) }]);
+		const continues =
+			next?.author === message.author &&
+			next.deletedAtMs === undefined &&
+			(next.receipt ?? "sent") === (message.receipt ?? "sent");
+		const receipt =
+			!others.has(message.author) &&
+			message.deletedAtMs === undefined &&
+			!continues;
+		const stamp = [];
+		if (receipt) stamp.push(t(`talk.receipt.${message.receipt ?? "sent"}`));
+		if (last || receipt)
+			stamp.push(
+				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
+			);
+		if (stamp.length > 0) lines.push([{ text: stamp.join(" · ") }]);
 		return lines;
 	}
 
@@ -293,7 +316,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				return { key: item.key, draw: () => element("p", "talk__line talk__line--new", t("talk.new")) };
 			case "message": {
 				const { message } = item;
-				const meta = caption(message, !(next?.kind === "message" && next.grouped));
+				const meta = caption(message, !(next?.kind === "message" && next.grouped),
+					next?.kind === "message" ? next.message : undefined);
 				return {
 					key: JSON.stringify([message, meta]),
 					draw: () => {
@@ -362,6 +386,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (!stale) parts.push(loader(12));
 			const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
 			parts.push(element("span", undefined, said));
+		} else if (works && !stale) {
+			// Under the last message, as an agent's own chat says it; what a
+			// computer that can't be reached said last is not said of now.
+			parts.push(loader(12), element("span", undefined, t("chat.status.working")));
 		}
 		status.replaceChildren(...parts);
 		status.hidden = parts.length === 0;
@@ -408,7 +436,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		const taken = posted;
 		// An older loaded page can still show a wait after newer messages arrive.
 		// Follow that page, one bounded read at a time.
-		const waiting = deliveryWait && pages?.messages.find((message) => hasDeliveryWait([message]));
+		const waiting = deliveryWait && pages?.messages.find((message) => hasDeliveryWait([message]) || hasUnansweredReceipt([message]));
 		const range = waiting ? { after: waiting.seq - 1 } : "latest";
 		const read = await ask(range);
 		if (disposed) return;
@@ -642,6 +670,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		told() {
 			if (visible) void refresh();
 		},
+		agentWorks(now) {
+			if (works === now) return;
+			works = now;
+			paintStatus();
+			frame.followEnd();
+		},
 		sent: () => sent,
 		dispose() {
 			if (disposed) return;
@@ -658,6 +692,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 }
 
 /** Why these words may be old: their computer can't be reached, and since when. */
-export function staleText(computer: string, readAtMs: number, nowMs: number): string {
+function staleText(computer: string, readAtMs: number, nowMs: number): string {
 	return t("talk.stale", { computer, time: momentLabelIn(currentLanguage(), readAtMs, nowMs) });
 }

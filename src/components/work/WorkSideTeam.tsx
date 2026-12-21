@@ -1,0 +1,249 @@
+import { useState } from "react";
+import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { useWorkSideTeam } from "@/components/work/useWorkSideTeam";
+import { listOf, t } from "@/lib/i18n";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { dayLabel } from "@/lib/team/teamTime";
+import { clockTime, daysBefore } from "@/lib/ui/moment";
+import { cn } from "@/lib/utils";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import type { TeamJobRow } from "@/lib/work/workSideTeam";
+import type { Agent } from "@/types";
+
+function formatJobTime(row: TeamJobRow, nowMs: number): string | undefined {
+	if (row.working && !row.waits) return t("work.side.team.now");
+	if (row.atMs === undefined) return undefined;
+	return daysBefore(row.atMs, nowMs) === 0
+		? clockTime(row.atMs)
+		: dayLabel(row.atMs, nowMs);
+}
+
+function pullRequestLabel(
+	pr: TeamJobRow["pullRequests"][number],
+): string {
+	if (pr.state === "merged") {
+		return t("work.side.team.prMerged", { number: pr.number });
+	}
+	if (pr.state === "closed") {
+		return t("work.side.team.prClosed", { number: pr.number });
+	}
+	return t("work.side.team.pr", { number: pr.number });
+}
+
+const NUMBER_CHIP_CLASS =
+	"inline-flex items-center rounded border border-border/70 bg-background/60 px-1.5 py-px text-[10px] leading-4 text-muted-foreground tabular-nums";
+
+/** The Team tab of a conversation's right side (#2651): one row per job for
+ * an agent that manages others, grouped into Waits for you, In progress, and
+ * a folded Finished section at the end. */
+export function WorkSideTeam({ agent }: { agent: Agent }) {
+	const { waiting, inProgress, finished } = useWorkSideTeam(agent.id);
+	const select = useWorkConversationStore((state) => state.select);
+	const [finishedOpen, setFinishedOpen] = useState(false);
+	const nowMs = Date.now();
+	const empty =
+		waiting.length === 0 && inProgress.length === 0 && finished.length === 0;
+
+	if (empty) {
+		return (
+			<div
+				data-slot="work-side-team"
+				className="flex min-h-0 flex-1 items-center justify-center p-6 text-xs text-muted-foreground"
+			>
+				{t("work.side.team.empty")}
+			</div>
+		);
+	}
+
+	return (
+		<ScrollArea className="min-h-0 flex-1">
+			<div
+				data-slot="work-side-team"
+				className="flex flex-col gap-5 px-3 py-3"
+			>
+				{waiting.length > 0 && (
+					<TeamSection
+						heading={t("work.side.team.waitsForYou")}
+						rows={waiting}
+						nowMs={nowMs}
+						onSelect={select}
+					/>
+				)}
+				{inProgress.length > 0 && (
+					<TeamSection
+						heading={t("work.side.team.inProgress")}
+						rows={inProgress}
+						nowMs={nowMs}
+						onSelect={select}
+					/>
+				)}
+				{finished.length > 0 && (
+					<section className="flex flex-col gap-1">
+						<button
+							type="button"
+							aria-expanded={finishedOpen}
+							onClick={() => setFinishedOpen((open) => !open)}
+							className="inline-flex self-start items-center gap-1.5 rounded-md py-1 pr-2 pl-2.5 text-left text-meta font-medium text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground"
+						>
+							<DisclosureChevron open={finishedOpen} />
+							<span>{t("work.side.team.finished", { count: finished.length })}</span>
+						</button>
+						{finishedOpen && (
+							<ul className="flex flex-col gap-0.5">
+								{finished.map((row) => (
+									<TeamRow
+										key={row.key}
+										row={row}
+										nowMs={nowMs}
+										onSelect={select}
+									/>
+								))}
+							</ul>
+						)}
+					</section>
+				)}
+			</div>
+		</ScrollArea>
+	);
+}
+
+function TeamSection({
+	heading,
+	rows,
+	nowMs,
+	onSelect,
+}: {
+	heading: string;
+	rows: readonly TeamJobRow[];
+	nowMs: number;
+	onSelect(key: string): void;
+}) {
+	return (
+		<section className="flex flex-col gap-1">
+			<h2 className="m-0 px-2 pl-7 text-meta font-medium text-muted-foreground">
+				{heading}
+			</h2>
+			<ul className="flex flex-col gap-0.5">
+				{rows.map((row) => (
+					<TeamRow key={row.key} row={row} nowMs={nowMs} onSelect={onSelect} />
+				))}
+			</ul>
+		</section>
+	);
+}
+
+function TeamRow({
+	row,
+	nowMs,
+	onSelect,
+}: {
+	row: TeamJobRow;
+	nowMs: number;
+	onSelect(key: string): void;
+}) {
+	const when = formatJobTime(row, nowMs);
+	const agentsLabel =
+		row.agentTitles.length > 0 ? listOf(row.agentTitles) : undefined;
+	const showIssueNumber =
+		row.issueNumber !== undefined && row.title !== `#${row.issueNumber}`;
+	const hasMeta =
+		agentsLabel !== undefined || showIssueNumber || row.pullRequests.length > 0;
+
+	return (
+		<li className="relative rounded-md transition-colors hover:bg-glass-tint-hover">
+			<button
+				type="button"
+				aria-label={row.title}
+				onClick={() => onSelect(row.selectKey)}
+				className="absolute inset-0 cursor-pointer rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+			/>
+			<div className="pointer-events-none relative flex min-w-0 items-start gap-2.5 px-2 py-2">
+				<AgentActivityGlyph
+					size={14}
+					provider={row.provider}
+					activity={row.glyphState}
+					className="mt-0.5 h-4 items-center"
+				/>
+				<div className="flex min-w-0 flex-1 flex-col gap-0.5">
+					<div className="flex min-w-0 items-baseline gap-2">
+						<span
+							className={cn(
+								"min-w-0 flex-1 truncate text-xs text-foreground",
+								row.waits ? "font-medium" : "font-normal",
+							)}
+						>
+							{row.title}
+						</span>
+						{when && (
+							<span className="shrink-0 text-meta text-muted-foreground tabular-nums">
+								{when}
+							</span>
+						)}
+					</div>
+					{row.subtitle && (
+						<p
+							className={cn(
+								"m-0 min-w-0 text-meta [overflow-wrap:anywhere]",
+								row.waits
+									? "line-clamp-2 text-foreground/90"
+									: "truncate text-muted-foreground",
+							)}
+						>
+							{row.subtitle}
+						</p>
+					)}
+					{hasMeta && (
+						<div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
+							{agentsLabel && <span className="truncate">{agentsLabel}</span>}
+							{showIssueNumber &&
+								(row.issueUrl ? (
+									<button
+										type="button"
+										onClick={(event) => {
+											event.stopPropagation();
+											void openExternalUrl(row.issueUrl!);
+										}}
+										className={cn(
+											NUMBER_CHIP_CLASS,
+											"pointer-events-auto relative z-10 hover:border-border hover:text-foreground",
+										)}
+									>
+										{`#${row.issueNumber}`}
+									</button>
+								) : (
+									<span className={NUMBER_CHIP_CLASS}>
+										{`#${row.issueNumber}`}
+									</span>
+								))}
+							{row.pullRequests.map((pr) => {
+								const label = pullRequestLabel(pr);
+								return pr.url ? (
+									<button
+										key={pr.number}
+										type="button"
+										onClick={(event) => {
+											event.stopPropagation();
+											void openExternalUrl(pr.url!);
+										}}
+										className={cn(
+											NUMBER_CHIP_CLASS,
+											"pointer-events-auto relative z-10 hover:border-border hover:text-foreground",
+										)}
+									>
+										{label}
+									</button>
+								) : (
+									<span key={pr.number} className={NUMBER_CHIP_CLASS}>
+										{label}
+									</span>
+								);
+							})}
+						</div>
+					)}
+				</div>
+			</div>
+		</li>
+	);
+}

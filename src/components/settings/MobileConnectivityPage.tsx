@@ -17,12 +17,14 @@
  * 마법사의 2단계로 바로 간다. 파일을 가르면 이 전이가 어느 쪽에도 없는 세
  * 번째 곳으로 밀려난다.
  *
- * # When the backend hosts the hub
+ * # The backend hosts the hub
  *
- * Once this app has handed its phone connection to the Dure backend, the
- * device list comes from there, and a failed read shows the failure instead
- * of the wizard. When phones cannot connect at all, one notice stands in for
- * the three states (`PhoneConnectionNotice`). `mobilePageBody` decides which.
+ * The device list comes from the hub the Dure backend hosts; the app hosts
+ * none (#1246). A failed read shows the failure instead of the wizard. When
+ * phones cannot connect at all, one notice stands in for the three states
+ * (`PhoneConnectionNotice`). While nothing serves them yet, the page offers
+ * nothing and says it is getting the connection ready. `mobilePageBody`
+ * decides which.
  */
 
 import { ArrowRight, TriangleAlert } from "lucide-react";
@@ -180,7 +182,8 @@ export function MobileConnectivityPage({
 	}, []);
 
 	const reload = useCallback(() => void load(), [load]);
-	// The list lives where the hub does, so a handover reads it again.
+	// The list is read again once the backend's hub serves, after a move or
+	// a wait.
 	useEffect(() => {
 		void load();
 	}, [load, host.route]);
@@ -389,10 +392,16 @@ export function MobileConnectivityPage({
 				)}
 			</PageTitle>
 			{host.notice && <PhoneConnectionNotice notice={host.notice} />}
-			{body !== "notice" && body !== "readFailed" && (error ?? readError) && (
+			{body !== "notice" &&
+				body !== "readFailed" &&
+				body !== "loading" &&
+				body !== "waiting" &&
+				(error ?? readError) && (
 				<ErrorText className="text-sm">{error ?? readError}</ErrorText>
 			)}
-			{body === "notice" || body === "loading" ? null : body === "readFailed" ? (
+			{body === "notice" || body === "loading" ? null : body === "waiting" ? (
+				<p className="text-sm text-muted-foreground">{t("settings.mobile.connection.waiting")}</p>
+			) : body === "readFailed" ? (
 				<MobileNotice
 					sentence={t("settings.mobile.devices.readFailed")}
 					details={readError}
@@ -438,13 +447,17 @@ export function MobileConnectivityPage({
 			)}
 			<StillBeingRemoved rows={removalRows} />
 			{/* Whatever this computer's own list says: a phone on a server doesn't
-			    depend on it. */}
-			{SERVER_PHONES_SINCE !== undefined && body !== "pair" && body !== "loading" && (
+			    depend on it, also while nothing serves this computer's phones. */}
+			{SERVER_PHONES_SINCE !== undefined &&
+				body !== "pair" &&
+				body !== "loading" && (
 				<ServerPhones
 					servers={servers}
-					// A code names this computer's own hub, which has to be put right
-					// first: the notice above says how.
-					onPair={body === "notice" ? undefined : setPairingServer}
+					// A code names this computer's own hub, which has to serve first:
+					// the notice above says how, or it is not ready yet.
+					onPair={
+						body === "notice" || body === "waiting" ? undefined : setPairingServer
+					}
 					onShowBackend={onShowBackend}
 				/>
 			)}
@@ -457,7 +470,7 @@ export function MobileConnectivityPage({
  * isn't the official push service (`pushServiceLine`): a custom service as a
  * quiet note, a file that can't be used as the one fault. The person writes
  * that file and the app only reads it, so there is nothing to edit here. Read
- * again when the hub that serves the phones moves.
+ * again once the backend's hub serves.
  */
 function PushServiceNote({ route }: { route: string }) {
 	const [line, setLine] = useState<PushServiceLine | undefined>();

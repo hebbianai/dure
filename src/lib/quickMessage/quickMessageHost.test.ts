@@ -328,18 +328,34 @@ describe("installQuickMessageHost", () => {
 		expect(host.last().chosen).toBeNull();
 	});
 
-	it("opens in Work an agent only Work writes to, and New, sending nothing", async () => {
+	it("opens in Work an agent only Work writes to, and New, with Dure in front before the box hides, sending nothing", async () => {
 		const host = rig();
+		let inFront = () => {};
+		host.deps.openRow.mockReturnValueOnce(
+			new Promise<void>((done) => {
+				inFront = () => done();
+			}),
+		);
 		await host.tell({ kind: "opened" });
 		await host.tell({ kind: "choose", seq: 1, id: pi.recipient.id });
 		expect(host.last().chosen).toBeNull();
 		await host.tell({ kind: "openInDure", id: pi.recipient.id });
 		expect(host.deps.openRow).toHaveBeenCalledWith({ key: pi.recipient.id, agentId: "agent-pi" });
+		// The box keeps the focus until Dure has it, so nothing gives the front back.
+		expect(host.deps.hide).not.toHaveBeenCalled();
+		inFront();
+		await host.flush();
 		expect(host.deps.hide).toHaveBeenCalledOnce();
+		// New that failed to open still puts the box away, after Dure came forward.
+		const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+		host.deps.newAgent.mockRejectedValueOnce(new Error("New did not open"));
 		await host.tell({ kind: "opened" });
 		await host.tell({ kind: "newAgent" });
-		expect(host.deps.newAgent).toHaveBeenCalledOnce();
-		expect(host.deps.hide).toHaveBeenCalledTimes(2);
+		const [newAt = Number.POSITIVE_INFINITY] = host.deps.newAgent.mock.invocationCallOrder;
+		const [, hiddenAt = 0] = host.deps.hide.mock.invocationCallOrder;
+		expect(hiddenAt).toBeGreaterThan(newAt);
+		expect(warned).toHaveBeenCalledOnce();
+		warned.mockRestore();
 		expect(host.post).not.toHaveBeenCalled();
 		expect(host.deps.sendFirst).not.toHaveBeenCalled();
 	});

@@ -8,8 +8,6 @@ use crate::local_protocol::ScreenSnapshotProfile;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TerminalCoreCheckpointFormat {
-    #[cfg(not(feature = "ghostty-core"))]
-    LegacyAnsiRedrawV1,
     #[cfg(feature = "ghostty-core")]
     EngineNativeV1,
 }
@@ -66,6 +64,8 @@ pub(super) trait TerminalCore: Send {
     fn size(&self) -> (u16, u16);
     fn alternate_screen(&self) -> bool;
     fn cursor_visible(&self) -> bool;
+    /// The text of the visible screen. A soft-wrapped line may read as one
+    /// line.
     fn screen_contents(&self) -> String;
     /// The cursor's row and column on the screen.
     fn cursor_position(&self) -> (u16, u16);

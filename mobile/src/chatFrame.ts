@@ -192,7 +192,7 @@ export function createChatFrame(options: ChatFrameOptions): ChatFrame {
   // Send and the field's other controls must not take the keyboard down
   // with the text's focus; only the text area takes a press as its own.
   field.addEventListener("pointerdown", (event) => {
-    if (event.target !== input) event.preventDefault();
+    if (event.target !== input && !(event.target instanceof HTMLInputElement)) event.preventDefault();
   });
   // The field is drawn larger than its text area: a press on its edge, beside
   // a control, is a press in the field.

@@ -259,6 +259,9 @@ function ranOnCurrentFiles(root, unit, folders) {
  * update replaced, the outputs of an earlier toolchain, final programs,
  * bundles and incremental state are left behind. So is an own unit Cargo would
  * compile again (see builtFromCurrentFiles), and every unit of `programs`.
+ * Builds of the same crates in two folders, such as Hmux's runtime and its SSH
+ * host programs, give a unit one fingerprint in both, and each build reads
+ * only its own folder: a unit is kept in every folder that holds it.
  * `folders` names own packages' folders, for what their build scripts watch.
  */
 export function dependencyEntries(root, targets, own, { folders = new Map(), programs = new Set() } = {}) {
@@ -279,7 +282,7 @@ export function dependencyEntries(root, targets, own, { folders = new Map(), pro
         }
         const unit = { profile, workspace: path.dirname(target), crate: match[1], id: match[2], own: isOwn(match[1], own), ...fingerprint };
         units.push(unit);
-        for (const hash of fingerprint.hashes) byHash.set(hash, unit);
+        for (const hash of fingerprint.hashes) byHash.set(hash, [...(byHash.get(hash) ?? []), unit]);
       }
     }
   }
@@ -292,10 +295,11 @@ export function dependencyEntries(root, targets, own, { folders = new Map(), pro
   const pending = [...reached];
   while (pending.length > 0) {
     for (const hash of pending.pop().dependencies) {
-      const unit = byHash.get(hash);
-      if (unit && !reached.has(unit)) {
-        reached.add(unit);
-        pending.push(unit);
+      for (const unit of byHash.get(hash) ?? []) {
+        if (!reached.has(unit)) {
+          reached.add(unit);
+          pending.push(unit);
+        }
       }
     }
   }

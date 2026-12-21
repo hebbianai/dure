@@ -14,6 +14,9 @@ use dure_app::{
 };
 use tokio::sync::Semaphore;
 
+#[path = "agent_inbox_steer_tests.rs"]
+mod agent_inbox_steer;
+
 const DELIVER: &str = "agent_conversation.deliver_input";
 const CAPABILITY: &str = "agent_conversation.deliver_input.v1";
 const TEXT: &str = "Then run lint";

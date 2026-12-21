@@ -317,6 +317,37 @@ describe("dure storage", () => {
     expect((await run([], build)).text).toContain("remove it with dure remove agent-lead --backend build");
   });
 
+  // A hint must work when the person runs it (#2924, lead-agents).
+  it("names a stopped holder by 8 characters only where dure remove resolves them as here", async () => {
+    const part = "970661a0".repeat(4);
+    const id = `agent-${part}`;
+    const held = structuredClone(inspected);
+    held.repositories[0].storage.checkouts[2] = linked("running", 12 * GIB, { hold: "in_use",
+      heldBy: { agents: [{ agentId: id, name: "lead", stopped: true }], more: 0 } });
+    const record = { agentId: id, operationId: `spawn-${part}`, name: "lead", providerId: "codex",
+      workspaceId: "workspace-1", projectId: "app", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1 };
+    const hint = async ({ state = "available", runs = [record] } = {}) => {
+      const fake = backend(held);
+      const answer = fake.requestBackend.getMockImplementation();
+      fake.requestBackend.mockImplementation(async (profile, request) => {
+        if (request.operation !== "agent_spawn.list") return answer(profile, request);
+        fake.requests.push(request);
+        return { result: { schemaVersion: 1, nextCursor: null,
+          runs: runs.filter(({ agentId }) => agentId === request.body.selector) } };
+      });
+      const { text } = await run([], { ...fake, loadRegistry: () => ({ state, agents: [] }) });
+      return { said: text.match(/remove it with (.+)$/mu)?.[1], asked: fake.requests.map(({ operation }) => operation) };
+    };
+    expect(await hint()).toEqual({ said: "dure remove 970661a0 --backend local",
+      asked: ["storage.inspect", "agent_spawn.list"] });
+    // No Run record, or the app's list read in part or not at all: the whole
+    // ID, which always works; the list is not asked for a record.
+    expect((await hint({ runs: [] })).said).toBe(`dure remove ${id} --backend local`);
+    for (const state of ["partial", "absent", "invalid"]) {
+      expect(await hint({ state })).toEqual({ said: `dure remove ${id} --backend local`, asked: ["storage.inspect"] });
+    }
+  });
+
   it("prints the backend's answer unchanged with --json", async () => {
     const { text } = await run(["--json"]);
     expect(JSON.parse(text)).toEqual(inspected);
@@ -596,5 +627,68 @@ describe("dure storage refusals", () => {
     const { status, text } = await run(["--project", "gone", "--json"], fake);
     expect(status).toBe(2);
     expect(JSON.parse(text).error.remoteCode).toBe("backend_project_not_found");
+  });
+
+  it("reports store migration backup space when present (#1997)", () => {
+    const withBackups = {
+      ...inspected,
+      storeBackups: { count: 2, bytes: 4.5 * GIB },
+    };
+    const text = formatStorage(withBackups, { backendId: "local" });
+    expect(text).toContain("Store backups 4.5 GiB in 2 migration backups");
+
+    const emptyProjectsWithBackup = {
+      schemaVersion: 1,
+      repositories: [],
+      storeBackups: { count: 1, bytes: 512 * 1024 * 1024 },
+    };
+    expect(formatStorage(emptyProjectsWithBackup, { backendId: "local" })).toBe(
+      "Store backups 512 MiB in 1 migration backup\nNo projects are registered on this backend.",
+    );
+  });
+
+  it("offers and reclaims ignored CACHEDIR.TAG build outputs of merged unused worktrees (#2685)", async () => {
+    const withBuildOutput = structuredClone(inspected);
+    const byHand = withBuildOutput.repositories[0].storage.checkouts.find((c) => c.branch === "by-hand");
+    byHand.reclaimableBuildOutputs = [
+      { checkoutPath: "/work/app/.worktrees/by-hand", relativePath: "target", sizeBytes: 24 * GIB },
+    ];
+    const fake = backend(withBuildOutput);
+    fake.requestBackend = vi.fn(async (_profile, request) => {
+      fake.requests.push(request);
+      if (request.operation === "storage.inspect") return { result: withBuildOutput };
+      if (request.operation === "storage.reclaim" && request.body.buildOutputs) {
+        return { result: { schemaVersion: 1, outcomes: [{ outcome: "removed", freedBytes: 24 * GIB }] } };
+      }
+      return { result: { schemaVersion: 1, outcomes: [{ outcome: "removed", freedBytes: 31 * GIB }] } };
+    });
+
+    expect(formatStorage(withBuildOutput, { backendId: "local" })).toContain(
+      "Reclaimable build output 1 folder, 24.0 GiB (merged, unused; code stays)",
+    );
+
+    const preview = await run(["reclaim"], fake);
+    expect(preview.status).toBe(0);
+    expect(preview.text).toContain("Reclaimable build output 1 folder, 24.0 GiB");
+    expect(preview.text).toContain(".worktrees/by-hand/target");
+    expect(preview.text).toContain("build output only · merged (code and commits stay)");
+
+    const previewJson = await run(["reclaim", "--json"], fake);
+    expect(previewJson.status).toBe(0);
+    expect(JSON.parse(previewJson.text).reclaimableBuildOutputs).toEqual([
+      {
+        projectId: "app",
+        checkoutPath: "/work/app/.worktrees/by-hand",
+        relativePath: "target",
+        branch: "by-hand",
+        sizeBytes: 24 * GIB,
+      },
+    ]);
+
+    const applied = await run(["reclaim", "--yes"], fake);
+    expect(applied.status).toBe(0);
+    expect(applied.text).toContain("removed .worktrees/by-hand/target (24.0 GiB)");
+    expect(applied.text).toContain("Removed 2 worktrees and 1 build output folder");
+    expect(fake.requests.some((request) => request.operation === "storage.reclaim" && request.body.buildOutputs?.length === 1)).toBe(true);
   });
 });

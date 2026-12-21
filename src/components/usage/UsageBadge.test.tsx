@@ -1118,7 +1118,7 @@ describe("UsageBadge", () => {
 		expect(modelLimits[0]?.textContent).toContain("100%");
 		expect(modelLimits[0]?.textContent).toContain("1일 2시간 후 재설정");
 		expect(
-			view.getByText(t("usage.source.accountCheckCaptured", { ago: "1분" })),
+			view.getByText(t("usage.source.checkedAgo", { ago: "1분" })),
 		).toBeTruthy();
 
 		fireEvent.pointerDown(
@@ -1128,6 +1128,10 @@ describe("UsageBadge", () => {
 		const other = await screen.findByRole("menuitemradio", {
 			name: "Claude Code check-b",
 		});
+		const menuContent = other.closest('[data-slot="dropdown-menu-content"]');
+		expect(menuContent?.className).toContain("bg-glass-pane");
+		expect(menuContent?.className).toContain("backdrop-blur-none");
+		expect(menuContent?.className).not.toContain("backdrop-blur-[15px]");
 		const otherModel = other.querySelector(
 			'[data-slot="account-menu-separate-limit"]',
 		);

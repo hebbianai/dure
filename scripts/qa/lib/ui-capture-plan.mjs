@@ -20,6 +20,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "first-start": {
+    page: "scripts/qa/first-start.fixture.html",
+    viewport: { width: 1100, height: 800 },
+    scenes: ["new", "reply", "phone", "empty", "minimum"],
+    about: "First-start guidance and the empty New greeting, over read-only conversation fixtures",
+  },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },
@@ -77,8 +83,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "quick-message": {
     page: "scripts/qa/quick-message.fixture.html",
     viewport: { width: 640, height: 520 },
-    scenes: ["chosen", "picker", "files", "sending", "refused", "none"],
-    about: "The quick message box over a made-up main window: its recipient, picker, files, Send and a refusal",
+    scenes: ["chosen", "picker", "files", "sending", "refused", "none", "short", "short-picker"],
+    about: "The quick message box over a made-up main window: its recipient, picker, files, Send, a refusal, and a window too short for it",
   },
   "quick-message-settings": {
     page: "scripts/qa/quick-message-settings.fixture.html",
@@ -112,8 +118,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",
     viewport: { width: 1200, height: 760 },
-    scenes: ["work", "about"],
-    about: "A Work conversation with its right-side tabs open (Work and About)",
+    scenes: ["work", "team", "about"],
+    about: "A Work conversation with its right-side tabs open (Work, Team, and About)",
   },
 });
 

@@ -900,7 +900,7 @@ async fn mention(state: &Arc<ServiceState>, id: &str, hearing: Hearing) {
         markdown: "Write it to the other folder instead.".into(),
         from: None,
         hearing,
-        chat_notice: false,
+        chat_notice: None,
     };
     inbox.deliver(state, message).await.unwrap();
     let started = conversations.start_queued_turn(&binding).await.unwrap();
@@ -920,7 +920,7 @@ async fn inbox_message(state: &Arc<ServiceState>, id: &str) {
         "Your scheduled run work-5 finished".into(),
     )
     .unwrap();
-    conversations.deliver_input(&intent).await.unwrap();
+    conversations.deliver_input(&intent, None).await.unwrap();
     let started = conversations.start_queued_turn(&binding).await.unwrap();
     assert!(started.is_some());
 }

@@ -48,6 +48,7 @@ function SharedConversationContent({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const [switched, setSwitched] = useState<{
+		/** The failed turn the switch says the new account continues. */
 		failureId?: string;
 		accountId: string | null;
 		name: string;
@@ -115,7 +116,13 @@ function SharedConversationContent({
 					interactionSessionId: result.interactionSessionId,
 				},
 			});
-			setSwitched({ failureId: failure?.itemId, accountId: id, name });
+			setSwitched({
+				...(result.continuesTurnStoppedBy
+					? { failureId: failure?.itemId }
+					: {}),
+				accountId: id,
+				name,
+			});
 			setAccountMenu(false);
 			session.retryConnection();
 		} catch (reason) {
@@ -163,18 +170,7 @@ function SharedConversationContent({
 							? {
 									manageAccounts: () => setAccountMenu(true),
 									chooseAccount: () => setAccountMenu(true),
-									...(handled && switched
-										? {
-												handedOff: {
-													toName: switched.name,
-													...(!locked &&
-													failure?.userInput !== undefined &&
-													!session.retryTurnAvailable
-														? { resend: () => session.resend(failure.userInput!) }
-														: {}),
-												},
-											}
-										: {}),
+									...(handled ? { answered: true } : {}),
 								}
 							: undefined
 					}

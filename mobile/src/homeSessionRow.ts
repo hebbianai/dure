@@ -67,6 +67,41 @@ function recoveryField(text: string, pinned: boolean): HTMLElement {
 }
 
 /**
+ * What a row says of its agent's state ahead of its other words, in the
+ * quiet type of its info line: the mute sign first, as on the desktop's info
+ * line; the lifecycle word of a session that cannot be attached yet; the
+ * words an unknown state is named by; and what the agent's recovery does on
+ * its own. `namesState` says the words name the state, so its mark is not
+ * named again. The open row (`current`) is not called unattachable.
+ */
+export function rowStateWords(
+	view: HomeRow,
+	now: number,
+	current = false,
+): { readonly fields: HTMLElement[]; readonly namesState: boolean } {
+	const fields: HTMLElement[] = [];
+	const state = homeRowDisplayState(view);
+	if (view.notificationsMuted) fields.push(mutedMarker());
+	// A session that cannot be attached yet — starting, restoring, degraded —
+	// leads with its lifecycle word, not a sentence (2026-09-15 승연, 안 3):
+	// it is why the row does not open, so a long line never cuts it off. An
+	// ended one needs no word: its hollow mark says it.
+	const lifecycleWord = !current && isUnattachable(view) && state !== "exited";
+	if (lifecycleWord)
+		fields.push(infoText(view.row.source.session.lifecycle, false, "session-row__field"));
+	// An agent whose state is not known leads with the words its mark is
+	// named by, since a phone shows no mark's name. When its whole computer
+	// reports no state, home says that once above the rows and the row keeps
+	// only its mark (#1750).
+	const namesState = !lifecycleWord && state === "unknown" && !view.computerSilent;
+	if (namesState)
+		fields.push(infoText(t(AGENT_STATUS_MARK.unknown.labelKey), false, "session-row__field"));
+	const recovery = view.agent && recoveryText(view.agent, now);
+	if (recovery) fields.push(recoveryField(recovery, view.agent?.heldReason === "pinned"));
+	return { fields, namesState };
+}
+
+/**
  * A computer that sends no agent's state, said once above its rows with the
  * grey mark they wear and what brings their state back (#1750). `tag` fits
  * where it stands: a list item inside a list.
@@ -107,16 +142,7 @@ export function renderHomeSessionRow(
 			? loader(12)
 			: providerGlyph(view.provider ?? row.source.session.provider_id),
 	);
-	// A session that cannot be attached yet — starting, restoring, degraded —
-	// leads with its lifecycle word, not a sentence (2026-09-15 승연, 안 3):
-	// it is why the row does not open, so a long line never cuts it off. An
-	// ended one needs no word: its hollow mark and the Ended fold say it.
-	const lifecycleWord = !current && isUnattachable(view) && state !== "exited";
-	// An agent whose state is not known leads with the words its mark is
-	// named by, since a phone shows no mark's name. When its whole computer
-	// reports no state, home says that once above the rows and the row keeps
-	// only its mark (#1750).
-	const stateWords = !lifecycleWord && state === "unknown" && !view.computerSilent;
+	const { fields, namesState: stateWords } = rowStateWords(view, now, current);
 	// The state rides on the mark's corner, as on the desktop's glyph
 	// (AgentActivityGlyph): the same table says which states do. While the
 	// loader answers a tap it is the slot's one motion, so no badge. Where
@@ -135,21 +161,7 @@ export function renderHomeSessionRow(
 		body.append(element("span", "session-row__path", agentPathText(path)));
 	body.append(element("span", "session-row__title", row.title));
 	const metadata = element("span", "session-row__meta");
-	// The mute sign stands before every word, as on the desktop's info line.
-	if (view.notificationsMuted) metadata.append(mutedMarker());
-	if (lifecycleWord)
-		metadata.append(
-			infoText(row.source.session.lifecycle, false, "session-row__field"),
-		);
-	if (stateWords)
-		metadata.append(
-			infoText(t(AGENT_STATUS_MARK.unknown.labelKey), false, "session-row__field"),
-		);
-	// What the agent's recovery does on its own leads the words whatever the
-	// visible fields, in the same quiet type as they, as on the desktop's row.
-	const recovery = view.agent && recoveryText(view.agent, now);
-	if (recovery)
-		metadata.append(recoveryField(recovery, view.agent?.heldReason === "pinned"));
+	metadata.append(...fields);
 	// A row on a server says which, whatever the visible fields.
 	for (const field of visibleSpacesRowMetadata(
 		{ ...view, computer: spacesRowFacets(view).machine.label },
