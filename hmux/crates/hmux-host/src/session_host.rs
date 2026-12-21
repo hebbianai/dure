@@ -27,7 +27,6 @@ pub struct SessionHost {
     retained: VecDeque<CompletedProviderEpoch>,
     retained_epoch_limit: usize,
     controller_generation: u64,
-    #[cfg(feature = "ghostty-core")]
     exited_terminal_state_revision: u64,
     rows: u16,
     columns: u16,
@@ -188,7 +187,6 @@ impl SessionHost {
         replay_limits: TerminalReplayLimits,
         retained_epoch_limit: usize,
     ) -> Self {
-        #[cfg(feature = "ghostty-core")]
         let exited_terminal_state_revision = replay.current_terminal_state_revision();
         Self {
             current: ProviderEpoch::Running {
@@ -198,7 +196,6 @@ impl SessionHost {
             retained: VecDeque::new(),
             retained_epoch_limit,
             controller_generation: 1,
-            #[cfg(feature = "ghostty-core")]
             exited_terminal_state_revision,
             rows,
             columns,
@@ -627,10 +624,7 @@ impl SessionHost {
         else {
             unreachable!("the running state was verified before replacement");
         };
-        #[cfg(feature = "ghostty-core")]
-        {
-            self.exited_terminal_state_revision = replay.current_terminal_state_revision();
-        }
+        self.exited_terminal_state_revision = replay.current_terminal_state_revision();
         let completed = CompletedProviderEpoch {
             tombstone: ExitTombstone {
                 provider_conversation_identity: final_snapshot
@@ -1589,7 +1583,6 @@ mod tests {
         assert!(host.inspect(&successor).unwrap().1.is_none());
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[test]
     fn provider_completion_retains_the_nonzero_terminal_state_revision() {
         let mut host = host();
