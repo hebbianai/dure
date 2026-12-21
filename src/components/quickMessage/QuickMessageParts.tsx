@@ -5,25 +5,55 @@ import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
 import type { QuickQuote, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
+import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
+import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
+
+/** The room around the box: see `QuickMessageFrame`. The native side makes
+ * the window 56 px wider than the box for it (`ROOM` in quick_message.rs). */
+const QUICK_MESSAGE_ROOM = "px-7 pt-5 pb-10";
 
 /** The quick message box's page: the box at its whole height, which
  * `content` measures for the window, in a page that scrolls when the window
  * is shorter than the box, as on a small display that has no room for it.
- * Send and the list's last rows stay in reach. */
+ * Send and the list's last rows stay in reach.
+ *
+ * Around the box the window is see-through, with room for the whole of the
+ * box's shadow (`--glass-shadow-menu` reaches 18 px up, 28 px to the sides
+ * and 38 px down): cut at the window's edge, a shadow shows that edge as a
+ * line. A press there is a press outside the box, which closes it: the
+ * window takes the press, so the app below never gets it. `opaque`: the
+ * desktop draws no see-through windows, so the window is the pane's surface
+ * to its edge and there is no room to press. */
 export function QuickMessageFrame({
 	content,
 	style,
+	opaque = false,
+	onPressOutside,
 	children,
 }: {
 	content?: Ref<HTMLDivElement>;
 	style?: CSSProperties;
+	opaque?: boolean;
+	onPressOutside?(): void;
 	children: ReactNode;
 }) {
 	return (
-		<div data-slot="quick-message-frame" className="h-full overflow-y-auto overscroll-none">
-			{/* Room around the box for its shadow. */}
-			<div ref={content} className="p-3 text-foreground" style={style}>
+		<div
+			data-slot="quick-message-frame"
+			className={cn("h-full overflow-y-auto overscroll-none", opaque && OPAQUE_SURFACE_CLASS)}
+		>
+			<div
+				ref={content}
+				data-slot="quick-message-room"
+				className={cn("text-foreground", !opaque && QUICK_MESSAGE_ROOM)}
+				style={style}
+				onPointerDown={(event) => {
+					// The room itself, not the box in it; the page's scrollbar is the
+					// frame's, not the room's.
+					if (event.button === 0 && event.target === event.currentTarget) onPressOutside?.();
+				}}
+			>
 				{children}
 			</div>
 		</div>

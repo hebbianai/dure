@@ -164,6 +164,35 @@ describe("the quick message box's window (#3098)", () => {
 		]);
 	});
 
+	it("closes on a press in the room around the box, its words given to the main window first", async () => {
+		await show(state());
+		fireEvent.change(field(), { target: { value: "Half a thought" } });
+		const room = document.querySelector<HTMLElement>('[data-slot="quick-message-room"]');
+		expect(room?.className).toMatch(/\bpx-7\b/);
+		// In the box, or another button in the room: it stays.
+		fireEvent.pointerDown(field(), { button: 0 });
+		fireEvent.pointerDown(room as HTMLElement, { button: 2 });
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		fireEvent.pointerDown(room as HTMLElement, { button: 0 });
+		await settleQuickWindow();
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		expect(quickAsks()).toEqual([expect.objectContaining({ kind: "write", to: lead.id, body: "Half a thought" })]);
+		expect(lastQuickKind()).toBe("closed");
+	});
+
+	it("has no room around the box where the desktop draws no see-through windows", async () => {
+		window.history.replaceState(null, "", "?quickMessage=1&opaque=1");
+		try {
+			await show(state());
+			const room = document.querySelector<HTMLElement>('[data-slot="quick-message-room"]');
+			expect(room?.className).not.toMatch(/\bp[xtb]-\d/);
+			// The window is the pane's surface to its edge.
+			expect(room?.parentElement?.className).toMatch(/\bbg-glass-pane\b/);
+		} finally {
+			window.history.replaceState(null, "", "/");
+		}
+	});
+
 	it("is shown when first drawn in a shown window, with no word from the native side", async () => {
 		// Built at the press, the window was shown before the page listened for it.
 		await show({ ...state(), chosen: null, draft: null });

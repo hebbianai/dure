@@ -32,6 +32,9 @@ export function QuickMessageRoot() {
 	// Above what a language change draws again: the box's run, its words and
 	// the count of its edits stay.
 	const [me] = useState(() => crypto.randomUUID());
+	// Said by the native side when it builds the window where the desktop
+	// draws no see-through windows (X11 with no compositor).
+	const [opaque] = useState(() => new URLSearchParams(window.location.search).has("opaque"));
 	const { session, shown, opening } = useQuickMessageWindow(me);
 
 	// The window is as tall as the box, or as the display has room for: the
@@ -55,7 +58,7 @@ export function QuickMessageRoot() {
 	}, []);
 
 	return (
-		<QuickMessageFrame content={content} style={{ fontSize, lineHeight }}>
+		<QuickMessageFrame content={content} style={{ fontSize, lineHeight }} opaque={opaque} onPressOutside={session.hide}>
 			<FileDropArea key={lang}>
 				<QuickMessageBox session={session} shown={shown} opening={opening} />
 			</FileDropArea>
