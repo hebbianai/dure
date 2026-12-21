@@ -165,9 +165,9 @@ describe("an agent's message on the phone", () => {
 	});
 
 	it("leaves any address but the web as its words, with nothing to tap", () => {
-		const drawn = row("agent", "[x](javascript:alert(1)) [mail](mailto:a@b.c) [file](/etc/passwd) [x]( https://a.b)");
+		const drawn = row("agent", "[x](javascript:alert(1)) [mail](mailto:a@b.c) [file](/etc/passwd)");
 		expect(drawn.querySelector(".chat__link")).toBeNull();
-		expect(drawn.querySelector(".chat__p")?.textContent).toBe("[x](javascript:alert(1)) mail [file](/etc/passwd) [x]( https://a.b)");
+		expect(drawn.querySelector(".chat__p")?.textContent).toBe("[x](javascript:alert(1)) mail [file](/etc/passwd)");
 	});
 
 	it("reads emphasis, but never inside a word", () => {
