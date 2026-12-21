@@ -579,6 +579,23 @@ describe("normalizePersistedState — 새 영속 필드", () => {
       .toBe("__system__");
   });
 
+  it("loads and saves a state an older build saved without its finished-turn switches, and keeps the rest (#3124)", () => {
+    const saved = {
+      notifyPrefs: { agentDone: false, managedAgentDone: true, approvalRequired: false, sound: "Ping" },
+    };
+    const loaded = normalizePersistedState(saved);
+    expect(loaded.notifyPrefs).not.toHaveProperty("agentDone");
+    expect(loaded.notifyPrefs).not.toHaveProperty("managedAgentDone");
+    expect(loaded.notifyPrefs).toMatchObject({ enabled: true, approvalRequired: false, sound: "Ping" });
+
+    const written = JSON.parse(JSON.stringify(persistedSlice(loaded)));
+    expect(written.notifyPrefs).not.toHaveProperty("agentDone");
+    expect(written.notifyPrefs).not.toHaveProperty("managedAgentDone");
+    expect(written.notifyPrefs).toMatchObject({ approvalRequired: false, sound: "Ping" });
+    // An older version's state takes the same road through its migration.
+    expect(migratePersistedState(saved, 0).notifyPrefs).not.toHaveProperty("agentDone");
+  });
+
   it("pre-rename built-in theme ids를 읽은 즉시 canonical state로 바꾼다", () => {
     const state = normalizePersistedState({
       uiPrefs: {

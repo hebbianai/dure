@@ -138,6 +138,15 @@ pub(crate) fn refuses_turn_pages(
     error.code == "request_failed_-32600" && error.detail.contains("excludeTurns")
 }
 
+/// Whether an app-server refused a `thread/resume` for finding nothing saved
+/// of the thread: one started without a turn yet has no rollout to resume
+/// (Codex 0.178.0: `no rollout found for thread id <id>`).
+pub(crate) fn has_nothing_to_resume(
+    error: &crate::json_rpc_socket_client::JsonRpcSocketClientError,
+) -> bool {
+    error.code == "request_failed_-32600" && error.detail.contains("no rollout found")
+}
+
 /// `params` of a `thread/resume` that asks for the whole thread in its reply,
 /// for a server that [`refuses_turn_pages`].
 pub(crate) fn whole_thread_params(mut params: Value) -> Value {

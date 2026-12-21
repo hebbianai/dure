@@ -35,7 +35,7 @@ const TURN_ENDS = new Set(["turn_completed", "turn_failed", "turn_canceled"]);
  */
 export async function sendTrackedChatInput({
   agentId, text, backend, requestBackend = performBackendProfileRequest, environment = process.env, now = Date.now,
-  expectedInteractionSessionId, pause, checking,
+  expectedInteractionSessionId, pause, checking, inputOrigin,
 }) {
   let receiptPath;
   const beforeWrite = ({ interactionSessionId, messageIds, cursor, activeTurn }) => {
@@ -55,7 +55,7 @@ export async function sendTrackedChatInput({
     `Read what became of it with dure wait --message ${JSON.stringify(receiptPath)} --timeout 0 --json, and do not resend.`;
   try {
     const input = await sendChatInput({ agentId, text, backend, requestBackend, now, beforeWrite,
-      uncertainNext, expectedInteractionSessionId, pause, checking });
+      uncertainNext, expectedInteractionSessionId, pause, checking, inputOrigin });
     return { ...input, receipt: { ...input.receipt, receiptPath } };
   } catch (error) {
     // Input whose outcome is unknown keeps its file, which says where to read it.

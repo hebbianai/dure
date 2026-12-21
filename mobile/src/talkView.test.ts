@@ -103,6 +103,43 @@ describe("talkView", () => {
 	afterEach(() => {
 		view?.dispose();
 		host.remove();
+		vi.useRealTimers();
+	});
+
+	it("clears a delivery wait between watch notices and stops rereading", async () => {
+		vi.useFakeTimers();
+		query.mockResolvedValueOnce(page([mine(1, "While you work", {
+			notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+		})]));
+		open();
+		await settle();
+		expect(host.textContent).toContain("reads this when its current step ends");
+		query.mockResolvedValue(page([mine(1, "While you work")]));
+		await vi.advanceTimersByTimeAsync(6_000);
+		expect(query).toHaveBeenCalledTimes(2);
+		expect(host.textContent).not.toContain("reads this when its current step ends");
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(query).toHaveBeenCalledTimes(2);
+	});
+
+	it("rereads the loaded page whose wait moved outside the latest page", async () => {
+		vi.useFakeTimers();
+		query.mockResolvedValueOnce(page([mine(1, "While you work", {
+			notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+		}), message(2, "Still working")], true));
+		open();
+		await settle();
+		query.mockResolvedValueOnce(page([message(2, "Still working"), message(3, "More work")], true));
+		view?.told();
+		await settle();
+		expect(host.textContent).toContain("reads this when its current step ends");
+		query.mockResolvedValueOnce(page([mine(1, "While you work"), message(2, "Still working")], true));
+		await vi.advanceTimersByTimeAsync(6_000);
+		expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ range: { after: 0 } }));
+		expect(host.textContent).not.toContain("reads this when its current step ends");
+		expect(words()).toEqual(["While you work", "Still working", "More work"]);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(query).toHaveBeenCalledTimes(3);
 	});
 
 	it("shows a message's picture in place, and any other file as the chip that opens it", async () => {
@@ -195,6 +232,39 @@ describe("talkView", () => {
 		await settle();
 		expect(query).toHaveBeenCalledTimes(asked);
 		expect(sent("mark_read")).toEqual([]);
+	});
+
+	it("shows the computer's hold and a plain fallback for a newer reason", async () => {
+		query.mockResolvedValue(
+			page([
+				mine(1, "First", {
+					notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+				}),
+				mine(2, "Second", {
+					notDelivered: [{ agent: AGENT, limit: "agent.approval" }],
+				}),
+				mine(3, "Third", {
+					notDelivered: [{ agent: AGENT, limit: "agent.question" }],
+				}),
+				mine(4, "Fourth", {
+					notDelivered: [{ agent: AGENT, limit: "agent.newer" }],
+				}),
+			]),
+		);
+		open();
+		await settle();
+		for (const reason of ["step", "approval", "question", "other"]) {
+			expect(host.textContent).toContain(
+				t(`talk.delivery.${reason}`, { agent: "login-fix" }),
+			);
+		}
+		expect(host.textContent).not.toContain("agent.newer");
+		query.mockResolvedValue(page([mine(1, "First")]));
+		view?.told();
+		await settle();
+		expect(host.textContent).not.toContain(
+			t("talk.delivery.step", { agent: "login-fix" }),
+		);
 	});
 
 	it("sends an answer with what was read, and empties the field", async () => {
