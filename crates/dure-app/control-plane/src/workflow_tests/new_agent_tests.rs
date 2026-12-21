@@ -175,7 +175,7 @@ async fn a_peer_without_the_start_capability_refuses_before_any_effect() {
 }
 
 #[tokio::test]
-async fn restart_between_the_first_note_and_launch_reuses_one_delivery_and_one_message() {
+async fn restart_after_preparation_reuses_the_plan_and_keeps_one_message() {
     let (root, mut state, launcher, _) = backend().await;
     let request = note("restart-first-note", json!({"kind":"no_project"}));
     let mut prepare = request.clone();
@@ -247,6 +247,25 @@ async fn preparation_and_provider_refusal_leave_no_folder_registration_or_note()
         request["prepareOnly"] = json!(true);
         let planned = start(&state, request.clone()).await.unwrap();
         assert!(planned["conversation"].is_null());
+        let receipt: dure_app::AgentSpawnJournalReceiptV1 =
+            serde_json::from_value(planned["receipt"].clone()).unwrap();
+        let bypass = apply_agent_spawn(
+            &state,
+            &BackendRequestAuthority {
+                backend_id: state.descriptor.backend_id.clone(),
+                generation: state.descriptor.generation.clone(),
+            },
+            agent_spawn_apply::AgentSpawnApplyBody {
+                schema_version: 1,
+                operation_id: receipt.operation_id,
+                plan_token: receipt.plan.plan_token,
+                expected_last_sequence: receipt.last_sequence,
+                prompt: Some("Write release notes".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(bypass.message.contains("agent_spawn.start"));
         assert!(
             projects_catalog(&state)
                 .await

@@ -31,8 +31,9 @@ From home, a filesystem root or ~/Dure/Agents/, it starts a No-project agent in
 ~/Dure/Agents/<name-at-start>-<8 hex>/ on the execution computer. That folder remains after
 agent removal; no repository or Space is created. The execution folder prints once on stderr.
 Local paths resolve from the current directory; SSH paths must be absolute on that host.
-Register explicitly with dure projects register <project-id> --path PATH first,
-keeping the same --backend selection. Use dure projects register --help for flags.
+For explicit --project or --path, register the project first with
+dure projects register <project-id> --path PATH, keeping the same --backend selection.
+Use dure projects register --help for flags.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
 A branch that already exists is refused before anything starts.
 --name NAME names the agent, and the app titles its pane and rows with that name ahead of the
@@ -80,4 +81,3 @@ in its Session's inbox and is woken; a Chat parent gets it as its next input.
 finished turns) or none. It needs a parent; dure runs notify CHILD MODE changes it later.
 The link grants no control over either Run.
 spawn --reuse reuses an existing Agent without creating a new provider.`;
-
