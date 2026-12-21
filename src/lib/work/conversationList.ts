@@ -87,8 +87,9 @@ export function directOfAgent(
 }
 
 /** Every agent whose session didn't end: the person can talk to it. Nothing
- * else decides, not who started it, its folder or whether it spoke yet. An
- * ended one stays while it has words for the person or waits for them. A
+ * else decides, not who started it, its folder or whether it spoke yet. A
+ * pinned agent stays even after its session ends, as does one with words
+ * for the person or a question waiting for them. A
  * conversation whose agent this app doesn't list stays in the list. In
  * `compareRows`' order. */
 export function workConversationList<A extends ListAgent>(
@@ -109,7 +110,7 @@ export function workConversationList<A extends ListAgent>(
 	const leftOut: WorkConversationRow<A>[] = [];
 	for (const agent of agents) {
 		const direct = byAgent.get(agentKey(agent.profile, agent.id));
-		const into = agent.session !== "ended" || direct || agent.needsPerson ? rows : leftOut;
+		const into = agent.pinned || agent.session !== "ended" || direct || agent.needsPerson ? rows : leftOut;
 		into.push(row(agentKey(agent.profile, agent.id), agent, direct));
 	}
 	// The same key as when the app lists its agent: a row stays the one
@@ -169,7 +170,8 @@ function placedAt(row: WorkConversationRow): number | undefined {
 }
 
 /** The conversation the person just started (`startedKey`) comes before
- * all. Then what waits, then the newest words, a new agent among them by
+ * all. Pinned rows come next. Within each group, what waits comes before
+ * the newest words, a new agent among them by
  * when it was made. Among those that said nothing yet and whose making
  * wasn't recorded: a session that goes on before one this app can't reach,
  * then agents that lead others, then the one active last. The sort is
@@ -179,6 +181,7 @@ function compareRows(a: WorkConversationRow, b: WorkConversationRow, startedKey?
 	const other = placedAt(b);
 	return (
 		Number(b.key === startedKey) - Number(a.key === startedKey) ||
+		Number(b.agent?.pinned === true) - Number(a.agent?.pinned === true) ||
 		Number(b.waits) - Number(a.waits) ||
 		Number(at === undefined) - Number(other === undefined) ||
 		(other ?? 0) - (at ?? 0) ||

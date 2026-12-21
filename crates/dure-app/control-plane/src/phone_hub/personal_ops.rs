@@ -116,6 +116,7 @@ pub(super) async fn serve(
             }
             if let Decided::Done(Answer::Messages(page)) = &mut asked {
                 super::personal_delivery::annotate(state, &opened, page).await?;
+                super::personal_receipts::annotate(state, &opened, page).await?;
             }
             Ok(decided(
                 asked,

@@ -97,6 +97,7 @@ export interface CensusModel {
   readonly sentReadMarks?: SentReadMarks;
   /** What each computer's agents said to the person (`personalInbox.ts`). */
   readonly said?: readonly RecentSource[];
+  readonly firstTalk?: string;
   /** The folds, by key (`HomeFold.key`), the person opened. Every other
    * fold stays closed. */
   readonly foldsOpen?: readonly string[];

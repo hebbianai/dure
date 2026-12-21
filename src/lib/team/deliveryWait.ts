@@ -1,9 +1,20 @@
 import type { TeamMessage } from "@/lib/team/teamModel";
 
-const WAITING = new Set(["agent.step", "agent.approval", "agent.question"]);
+const WAITING = new Set([
+	"agent.step",
+	"agent.approval",
+	"agent.question",
+	"delivery.waiting",
+	"delivery.unconfirmed",
+]);
 
 export function hasDeliveryWait(messages: readonly TeamMessage[]): boolean {
 	return messages.some((message) => message.notDelivered?.some(({ reason }) => WAITING.has(reason)));
+}
+
+/** A visible personal message still waits for its backend receipt to move. */
+export function hasUnansweredReceipt(messages: readonly TeamMessage[]): boolean {
+	return messages.some((message) => message.deletedAtMs === undefined && (message.receipt === "sent" || message.receipt === "read"));
 }
 
 /** A queue can drain between watches. Re-read only the displayed page while

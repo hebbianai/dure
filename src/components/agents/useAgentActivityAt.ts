@@ -16,11 +16,12 @@ function useConversationPresentationRevision(): number {
 	);
 }
 
-/** When each of these agents was last active, by Agent id; an agent whose
- * activity was never seen has no entry. */
+/** When each of these agents was last active, by its record: agents on two
+ * backends can have one id, and each has its own sessions (#3259). An agent
+ * whose activity was never seen has no entry. */
 export function useAgentsActivityAt(
 	agents: readonly Agent[],
-): ReadonlyMap<string, number> {
+): ReadonlyMap<Agent, number> {
 	const sessionActivity = useStore((state) => state.sessionActivity);
 	const presentationRevision = useConversationPresentationRevision();
 	// A provider-reported time lives outside the store: its revision says

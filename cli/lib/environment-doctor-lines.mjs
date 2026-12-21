@@ -11,8 +11,10 @@ export function environmentDoctorLines(report) {
         ? "\x1b[33m?\x1b[0m"
         : "\x1b[31m✗\x1b[0m";
     lines.push(`${mark} ${dep.label}` + (dep.ok ? "" : ` — ${dep.fixCommand ?? dep.guidance}`));
-    // Nothing to fix, but not there yet either.
-    if (dep.ok && dep.id === "claude-chat-runtime" && dep.state !== "current") lines.push(`    ${dep.guidance}`);
+    // What the headline leaves out: why, when it names the fix, or what is still to come.
+    if (dep.id === "claude-chat-runtime" && dep.state !== "current" && (dep.ok || dep.fixCommand)) {
+      lines.push(`    ${dep.guidance}`);
+    }
     if (!dep.ok && dep.id === "terminal-launch-integration") {
       for (const detail of dep.details) {
         if (detail.status !== "current") {

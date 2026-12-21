@@ -38,6 +38,7 @@ function currentList() {
 		readNeedsPerson(),
 		useAgentAttention.getState().displayStates,
 		agentsActivityAt(state.agents, state.sessionActivity),
+		state.pinnedPanes,
 	);
 	return workConversationList(listed, directConversations().getState().rows, startedRowKey(useWorkNewStore.getState()));
 }

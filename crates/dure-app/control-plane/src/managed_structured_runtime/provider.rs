@@ -5,6 +5,8 @@ pub(crate) enum ManagedProviderKind {
     Codex,
     OpenCode,
     Pi,
+    /// Antigravity's `agy`, over the Agent Client Protocol (#1925).
+    Antigravity,
 }
 
 impl ManagedProviderKind {
@@ -13,6 +15,15 @@ impl ManagedProviderKind {
             Self::Codex => "codex",
             Self::OpenCode => "opencode",
             Self::Pi => "pi",
+            Self::Antigravity => "antigravity",
+        }
+    }
+
+    /// The program its runtime starts, looked up on the backend's PATH.
+    pub(crate) fn program(self) -> &'static str {
+        match self {
+            Self::Antigravity => "agy",
+            Self::Codex | Self::OpenCode | Self::Pi => self.id(),
         }
     }
 
@@ -21,6 +32,7 @@ impl ManagedProviderKind {
             Self::Codex => "codex-app-server",
             Self::OpenCode => "opencode-server",
             Self::Pi => "pi-rpc",
+            Self::Antigravity => "agy-acp",
         }
     }
 
@@ -30,6 +42,10 @@ impl ManagedProviderKind {
             // OpenCode uses its own provider credentials in the default home.
             // A credential-reference profile has no reviewed overlay contract.
             Self::OpenCode | Self::Pi => None,
+            // A Dure account is the folder its account row names.
+            Self::Antigravity => dure_app::provider_account_invocation_v1(self.id())
+                .and_then(|invocation| invocation.selected_account(environment.values()))
+                .map(Path::to_path_buf),
         }
     }
 
@@ -61,6 +77,10 @@ impl ManagedProviderKind {
                     binding, endpoint, cwd, login, settings, service,
                 )
                 .await
+            }
+            Self::Antigravity => {
+                crate::acp_timeline_bridge::attach(binding, endpoint, cwd, login, settings, service)
+                    .await
             }
         }
     }
@@ -107,7 +127,9 @@ impl ManagedProviderExecutable {
         let resolved = exact_executable(&found).ok()?;
         Some(match self.kind {
             ManagedProviderKind::Codex => native_codex(&resolved).unwrap_or(found),
-            ManagedProviderKind::OpenCode | ManagedProviderKind::Pi => found,
+            ManagedProviderKind::OpenCode
+            | ManagedProviderKind::Pi
+            | ManagedProviderKind::Antigravity => found,
         })
     }
 
@@ -176,6 +198,23 @@ impl ManagedProviderExecutable {
                 "--".into(),
                 executable.to_string_lossy().into_owned(),
             ]),
+            // The driver moves agy onto the launch's Dure account, if any,
+            // and agy keeps the conversation: the bridge opens or loads it.
+            ManagedProviderKind::Antigravity => {
+                command.extend([
+                    "acp-connection-driver".into(),
+                    "--account".into(),
+                    self.kind.id().into(),
+                    "--endpoint".into(),
+                    files.endpoint.to_string_lossy().into_owned(),
+                    "--".into(),
+                    executable.to_string_lossy().into_owned(),
+                    "acp".into(),
+                ]);
+                if settings.bypasses_approvals() {
+                    command.push("--dangerously-skip-permissions".into());
+                }
+            }
         }
         Ok(command)
     }
