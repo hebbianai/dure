@@ -21,8 +21,8 @@ Claude Code、Codex、Gemini CLI 等智能体，连同你的所有账号，尽�
 
 <a href="https://docs.dureai.dev/cn/introduction">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
-    <img src="media/work-light.png" alt="Dure 的“工作”界面：五种智能体排在同一个列表中，旁边是与其中一个的对话，以及各个 Claude 账号的限额用量列表" width="960" />
+    <source media="(prefers-color-scheme: dark)" srcset="../public/images/work-dark.png" />
+    <img src="../public/images/work-light.png" alt="Dure 的“工作”界面：五种智能体排在同一个列表中，旁边是与其中一个的对话，以及各个 Claude 账号的限额用量列表" width="960" />
   </picture>
 </a>
 

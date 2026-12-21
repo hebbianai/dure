@@ -21,8 +21,8 @@ Lancez-en autant que vous voulez. Ils viennent à vous, sur votre Mac et sur vot
 
 <a href="https://docs.dureai.dev/en/introduction">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
-    <img src="media/work-light.png" alt="L'écran Travail de Dure : des agents de cinq sortes dans une même liste, une conversation avec l'un d'eux et la liste des comptes Claude avec la part utilisée de chaque limite" width="960" />
+    <source media="(prefers-color-scheme: dark)" srcset="../public/images/work-dark.png" />
+    <img src="../public/images/work-light.png" alt="L'écran Travail de Dure : des agents de cinq sortes dans une même liste, une conversation avec l'un d'eux et la liste des comptes Claude avec la part utilisée de chaque limite" width="960" />
   </picture>
 </a>
 

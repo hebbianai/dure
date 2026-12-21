@@ -21,8 +21,8 @@ Run as many as you like. They come to you, on your Mac and your iPhone.
 
 <a href="https://docs.dureai.dev/en/introduction">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./docs/readme/media/work-dark.png" />
-    <img src="./docs/readme/media/work-light.png" alt="Dure's Work screen: agents of five kinds in one list, a conversation with one of them, and the list of Claude accounts with how much of each limit is used" width="960" />
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/public/images/work-dark.png" />
+    <img src="./docs/public/images/work-light.png" alt="Dure's Work screen: agents of five kinds in one list, a conversation with one of them, and the list of Claude accounts with how much of each limit is used" width="960" />
   </picture>
 </a>
 

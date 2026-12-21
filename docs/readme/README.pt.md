@@ -21,8 +21,8 @@ Execute quantos quiser. Eles vêm até você, no Mac e no iPhone.
 
 <a href="https://docs.dureai.dev/en/introduction">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
-    <img src="media/work-light.png" alt="A tela Trabalho do Dure: agentes de cinco tipos em uma única lista, uma conversa com um deles e a lista de contas do Claude com o uso de cada limite" width="960" />
+    <source media="(prefers-color-scheme: dark)" srcset="../public/images/work-dark.png" />
+    <img src="../public/images/work-light.png" alt="A tela Trabalho do Dure: agentes de cinco tipos em uma única lista, uma conversa com um deles e a lista de contas do Claude com o uso de cada limite" width="960" />
   </picture>
 </a>
 

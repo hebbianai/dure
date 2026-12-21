@@ -21,8 +21,8 @@ Claude Code、Codex、Gemini CLI など、すべてのエージェントとす�
 
 <a href="https://docs.dureai.dev/jp/introduction">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
-    <img src="media/work-light.png" alt="Dure の作業画面：5 種類のエージェントがひとつのリストに並び、そのうちの 1 つとの会話と、Claude アカウントごとの上限の使用状況が表示されている" width="960" />
+    <source media="(prefers-color-scheme: dark)" srcset="../public/images/work-dark.png" />
+    <img src="../public/images/work-light.png" alt="Dure の作業画面：5 種類のエージェントがひとつのリストに並び、そのうちの 1 つとの会話と、Claude アカウントごとの上限の使用状況が表示されている" width="960" />
   </picture>
 </a>
 

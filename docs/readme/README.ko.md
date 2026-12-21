@@ -21,8 +21,8 @@ Claude Code, Codex, Gemini CLI 등 모든 에이전트와 모든 계정을 한�
 
 <a href="https://docs.dureai.dev/ko/introduction">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
-    <img src="media/work-light.png" alt="Dure의 작업 화면: 다섯 종류의 에이전트가 한 목록에 있고, 그중 하나와 나눈 대화와 Claude 계정별 한도 사용량 목록이 보입니다" width="960" />
+    <source media="(prefers-color-scheme: dark)" srcset="../public/images/work-dark.png" />
+    <img src="../public/images/work-light.png" alt="Dure의 작업 화면: 다섯 종류의 에이전트가 한 목록에 있고, 그중 하나와 나눈 대화와 Claude 계정별 한도 사용량 목록이 보입니다" width="960" />
   </picture>
 </a>
 
