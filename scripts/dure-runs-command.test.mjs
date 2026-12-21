@@ -2610,6 +2610,28 @@ describe("Agents without a Run record", () => {
     expect(request).toMatchObject({ source: "ssh", hostId: "build", appHostId: "ssh-build", backendProfileId: "build" });
   });
 
+  it("refuses a broken native binding as the run path does (#2905)", () => {
+    const breaks = [
+      (source) => { source.binding.agentId = "agent-other"; },
+      (source) => { source.binding.runtimeKindId = "runtime.other"; },
+      (source) => { delete source.binding.sessionId; },
+      (source) => { source.runtimeWorkspaceId = "not a token"; },
+      (source) => { delete source.channelEpoch; },
+      (source) => { source.terminalEpoch = 7; },
+    ];
+    for (const broken of breaks) {
+      const run = fixture();
+      broken(run.runtime.receipt.authority.authority);
+      expect(() => currentRunPresentationPlan({ receipt: run.receipt }, run.runtime))
+        .toThrow(expect.objectContaining({ code: "client_run_runtime_invalid" }));
+      const app = appAgentFixture();
+      broken(app.runtime.receipt.authority.authority);
+      expect(() => agentRuntimePresentationRequest({ agent: { agentId: app.agentId, name: null }, currentRuntime: app.runtime,
+        target: { state: "requested", spaceId: "s", windowLabel: "main" }, profile: app.backend.profile }))
+        .toThrow(expect.objectContaining({ code: "client_run_runtime_invalid" }));
+    }
+  });
+
   it("refuses a runtime that is not stable or whose binding names another Agent", () => {
     const f = appAgentFixture();
     const options = { agent: { agentId: f.agentId, name: null }, target: { state: "requested", spaceId: "s", windowLabel: "main" },
