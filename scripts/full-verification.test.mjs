@@ -5,14 +5,11 @@ import { parse } from "yaml";
 
 import {
   INTERFACE_SHARDS,
-  MACOS_SCRIPT_SHARDS,
   PARTS,
   SCRIPT_SHARDS,
   checkParts,
   javascriptCommands,
   javascriptSelection,
-  macosScriptTests,
-  namesMacos,
 } from "./full-verification.mjs";
 import { ALL_JAVASCRIPT_GATE_SCRIPT, PUSH_GATE_ORDER, pushGatePlan } from "./lib/push-gate-contract.mjs";
 import { SCRIPT_TEST_PROJECTS } from "./lib/script-test-projects.mjs";
@@ -34,12 +31,9 @@ const text = (entry) => entry.shell ?? [entry.invocation.command, ...entry.invoc
 
 describe("the parts of the full verification", () => {
   const plan = pushGatePlan([...PUSH_GATE_ORDER]);
-  const macos = macosScriptTests();
-  const commands = javascriptCommands(scripts, { macos });
-  const selected = Object.values(PARTS).flatMap(({ javascript }) => javascriptSelection(javascript, commands).map(text));
-  const onMacs = Object.values(PARTS)
-    .filter(({ runner }) => runner === "macos")
-    .flatMap(({ javascript }) => javascriptSelection(javascript, commands));
+  const commands = javascriptCommands(scripts);
+  const selections = Object.entries(PARTS).map(([name, part]) => ({ name, part, entries: javascriptSelection(part.javascript, commands) }));
+  const selected = selections.flatMap(({ entries }) => entries.map(text));
 
   it("run every gate of the release's plan, each in one part", () => {
     expect(checkParts()).toEqual([]);
@@ -48,69 +42,58 @@ describe("the parts of the full verification", () => {
     expect(gates.sort()).toEqual(plan.map(({ scope }) => scope).filter((scope) => scope !== javascript).sort());
   });
 
-  it("name a gate that runs nowhere, twice, or that the plan doesn't have", () => {
+  it("name a gate that runs nowhere, twice, on Linux though it needs a Mac, or that the plan doesn't have", () => {
     const without = { ...PARTS, "app-core": { ...PARTS["app-core"], gates: ["process", "sampler", "hub-client", "hmux-mobile-compat"] } };
     expect(checkParts(without)).toEqual(["gate app-core runs in 0 parts: none"]);
     const twice = { ...PARTS, checks: { ...PARTS.checks, gates: [...PARTS.checks.gates, "app-core"] } };
     expect(checkParts(twice)).toEqual(["gate app-core runs in 2 parts: app-core, checks"]);
     const unknown = { ...PARTS, checks: { ...PARTS.checks, gates: [...PARTS.checks.gates, "nothing"] } };
     expect(checkParts(unknown)).toEqual(["part checks names nothing, which the release's plan has not"]);
-    const { "scripts-2": _, ...short } = PARTS;
-    expect(checkParts(short)).toEqual(["a shard of the script tests runs in no part"]);
     const onLinux = { ...PARTS, checks: { ...PARTS.checks, gates: [...PARTS.checks.gates, "desktop"] } };
     onLinux["hmux-and-desktop"] = { ...PARTS["hmux-and-desktop"], gates: ["hmux-core", "mobile-rust"] };
     expect(checkParts(onLinux)).toEqual(["gate desktop needs a Mac, and part checks runs on linux"]);
-    const macScriptsOnLinux = { ...PARTS, checks: { ...PARTS.checks, javascript: { macos: [2, MACOS_SCRIPT_SHARDS] } } };
-    expect(checkParts(macScriptsOnLinux)).toContain("part checks runs macOS script tests on linux");
   });
 
-  it("run every command of the JavaScript gate, and its suites in shards", () => {
+  it("name a shard that runs nowhere, twice, or with another count", () => {
+    const { "interface-3": _, ...short } = PARTS;
+    expect(checkParts(short)).toEqual(["the interface tests' shards don't each run in exactly one part"]);
+    const doubled = { ...PARTS, "interface-3": PARTS["interface-2"] };
+    expect(checkParts(doubled)).toEqual(["the interface tests' shards don't each run in exactly one part"]);
+    const counted = { ...PARTS, "interface-3": { ...PARTS["interface-3"], javascript: { interface: [3, 4] } } };
+    expect(checkParts(counted)).toEqual(["the interface tests' shards don't each run in exactly one part"]);
+    const scriptsOnLinux = { ...PARTS, "interface-3": { ...PARTS["interface-3"], javascript: { scripts: [2, SCRIPT_SHARDS] } } };
+    expect(checkParts(scriptsOnLinux)).toEqual([
+      "part interface-3 runs script tests on linux",
+      "the interface tests' shards don't each run in exactly one part",
+      "the script tests' shards don't each run in exactly one part",
+    ]);
+    const restTwice = { ...PARTS, "interface-3": { ...PARTS["interface-3"], javascript: "rest" } };
+    expect(checkParts(restTwice)).toContain("the JavaScript gate's other commands run in no part or in more than one");
+  });
+
+  it("run every other command of the JavaScript gate once, and its interface tests in shards on Linux", () => {
     for (const command of commands.rest) expect(selected.filter((entry) => entry === command)).toHaveLength(1);
     expect(commands.rest).not.toContain("vitest run --project src");
     expect(commands.rest).toContain("node scripts/run-changed-script-tests.mjs --syntax-only");
     for (let shard = 1; shard <= INTERFACE_SHARDS; shard += 1) {
-      expect(selected).toContain(`vitest run --project src --shard=${shard}/${INTERFACE_SHARDS}`);
-    }
-    for (let shard = 1; shard <= SCRIPT_SHARDS; shard += 1) {
-      const runs = selected.filter((entry) => entry.startsWith("corepack pnpm exec vitest run --project scripts --exclude "));
-      expect(runs.filter((entry) => entry.endsWith(` --shard=${shard}/${SCRIPT_SHARDS}`))).toHaveLength(1);
+      const holders = selections.filter(({ entries }) => entries.map(text).includes(`vitest run --project src --shard=${shard}/${INTERFACE_SHARDS}`));
+      expect(holders.map(({ part }) => part.runner)).toEqual(["linux"]);
     }
   });
 
-  it("run each script test once: on a Mac if its code takes a macOS path, on Linux otherwise", () => {
-    const everywhere = Object.values(PARTS).flatMap(({ javascript }) => javascriptSelection(javascript, commands));
-    for (const project of SCRIPT_TEST_PROJECTS.filter(({ separateInvocations }) => separateInvocations)) {
-      for (const file of project.paths) {
-        expect(everywhere.filter((entry) => entry.invocation?.args.at(-1) === file), file).toHaveLength(1);
-        expect(onMacs.some((entry) => entry.invocation.args.at(-1) === file), file).toBe(macos.has(file));
-      }
-    }
-    const macFiles = onMacs.find((entry) => entry.invocation.args[5] === "scripts").invocation.args.slice(6, -1);
-    const linuxRuns = everywhere.filter((entry) => entry.invocation?.args.includes("--exclude"));
-    expect(linuxRuns).toHaveLength(SCRIPT_SHARDS);
-    for (const { invocation } of linuxRuns) {
-      const excluded = invocation.args.flatMap((argument, index) => (invocation.args[index - 1] === "--exclude" ? [argument] : []));
-      expect(excluded).toEqual(macFiles);
-    }
-  });
-
-  it("run the script tests whose code takes a macOS path on the Macs, in two halves", () => {
-    const wholes = onMacs.filter((entry) => entry.invocation.args[5] === "scripts");
-    expect(wholes.map((entry) => entry.invocation.args.at(-1))).toEqual(["--shard=1/2", "--shard=2/2"]);
-    const files = wholes[0].invocation.args.slice(6, -1);
-    expect(wholes[1].invocation.args.slice(6, -1)).toEqual(files);
-    // The smoke that reads macOS's own refusal, and a test that reaches macOS's
-    // `ps` only through what it imports.
-    expect(files).toContain("scripts/qa/macos-package-smoke.test.mjs");
-    expect(files).toContain("scripts/lib/dev-launch-observation-recovery.test.mjs");
-    // A separate invocation that asks `uname` for Darwin.
-    expect(onMacs.some((entry) => entry.invocation.args.at(-1) === "scripts/provision-hmux-remote.test.mjs")).toBe(true);
-    // macOS only in data, such as a target name.
-    expect(files).not.toContain("scripts/release-public.test.mjs");
-    expect(namesMacos('describe.runIf(process.platform === "darwin")')).toBe(true);
-    expect(namesMacos('if (uname === "Darwin") return;')).toBe(true);
-    expect(namesMacos("const kind = os.type();")).toBe(true);
-    expect(namesMacos('const target = "aarch64-apple-darwin";')).toBe(false);
+  it("run every script test once, on a Mac, as the release does", () => {
+    const scriptRuns = selections.filter(({ entries }) => entries.some((entry) => entry.invocation));
+    expect(scriptRuns.map(({ part }) => part.runner)).toEqual(["macos", "macos"]);
+    const invocations = scriptRuns.flatMap(({ entries }) => entries.map(({ invocation }) => invocation));
+    const wholes = invocations.filter(({ args }) => args.includes("--project") && args[args.indexOf("--project") + 1] === "scripts");
+    expect(wholes.map(({ args }) => args.slice(args.indexOf("--project")))).toEqual([
+      ["--project", "scripts", `--shard=1/${SCRIPT_SHARDS}`],
+      ["--project", "scripts", `--shard=2/${SCRIPT_SHARDS}`],
+    ]);
+    const separate = SCRIPT_TEST_PROJECTS.filter(({ separateInvocations }) => separateInvocations).flatMap(({ paths }) => paths);
+    expect(separate.length).toBeGreaterThan(0);
+    for (const file of separate) expect(invocations.filter(({ args }) => args.at(-1) === file), file).toHaveLength(1);
+    expect(invocations).toHaveLength(wholes.length + separate.length);
   });
 
   it("find out when the gate no longer runs a suite once", () => {
@@ -184,15 +167,7 @@ describe("the nightly full verification of main", () => {
           return [{ name: "Fetch the pinned Node", shell: "bash", run: "bash scripts/fetch-pinned-node.sh" }, step];
         }
         if (step.name !== "Run the part") return [step];
-        return [
-          {
-            name: "Install zsh for test fixtures",
-            if: "startsWith(matrix.part, 'scripts-')",
-            "timeout-minutes": 10,
-            run: "sh scripts/ci-apt-update.sh && sudo apt-get install -y --no-install-recommends zsh",
-          },
-          { ...step, env: { PART: "${{ matrix.part }}" } },
-        ];
+        return [{ ...step, env: { PART: "${{ matrix.part }}" } }];
       });
     expect(linux.steps).toEqual(expected);
     expect(linux.env).toEqual(macos.env);
@@ -215,7 +190,12 @@ describe("the nightly full verification of main", () => {
   it("keeps a failed check apart from a night that did not finish", () => {
     const { outcome, report } = nightly.jobs;
     expect(outcome.outputs.checks).toBe("${{ steps.read.outputs.checks }}");
-    expect(outcome.steps[0].run).toContain('select(.name == "Run the part" and .conclusion == "failure")');
+    // The steps that build or check main's source, as the release's do.
+    for (const step of ["Run the part", "Stage macOS native library", "Materialize public pinned Ghostty proof"]) {
+      expect(outcome.steps[0].run).toContain(`.name == "${step}"`);
+      expect(nightly.jobs.macos.steps.map(({ name }) => name)).toContain(step);
+    }
+    expect(outcome.steps[0].run).toContain('select(.conclusion == "failure" and');
     expect(report).toMatchObject({
       needs: ["macos", "linux", "outcome"],
       permissions: { contents: "read", issues: "write" },

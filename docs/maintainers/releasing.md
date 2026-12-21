@@ -275,7 +275,7 @@ regression. Each runs on `main` every night instead, in the
 
 | Skipped | Why | What each change still passes |
 | --- | --- | --- |
-| App core tests and the script tests whose code takes a macOS path on a Mac, and every suite in the release's isolated environment | hosted Macs are the scarcest runners, and the whole regression takes about an hour on eight machines | the same suites on Linux, where tests that need macOS are skipped |
+| App core and script tests on a Mac, and every suite in the release's isolated environment | hosted Macs are the scarcest runners, and the whole regression takes over an hour on six machines | the same suites on Linux, where tests that need macOS are skipped |
 | The bounded process crate, the feedback service, the terminal-state protocol's own checks, Hmux's client as the phone links it, the syntax of the QA and media tools | no public check runs them | the suites of the programs that use them |
 | Hmux, desktop, sampler, shared protocol and phone Rust checks on a Mac | a change that affects them already ran them there | the same checks, in the merge queue |
 
@@ -283,10 +283,10 @@ The nightly run takes the commands of `full` on the newest commit of `main`, in
 parts that run at the same time
 ([`scripts/full-verification.mjs`](../../scripts/full-verification.mjs)): two
 on hosted Macs once its [hosted macOS turn](ci.md#the-line-for-hosted-macos-runners)
-comes, and six on Linux. Every gate runs in one part, so a command added to a
-gate runs there without a change. Each script test runs once: on a Mac when it,
-or a module it imports, takes a path of its own on macOS, and on Linux
-otherwise. It publishes nothing, and no merge and no Beta
+comes, and four on Linux. Every gate runs in one part, so a command added to a
+gate runs there without a change. The script tests start processes and use the
+file system, so they run on the Macs as in the release; the interface tests and
+the static checks run on Linux. It publishes nothing, and no merge and no Beta
 version waits for it. A night with a
 failed check opens an issue, and later nights comment on it; a night that ended
 before its checks did says so in an issue of its own. Fix a failure on `main`

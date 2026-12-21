@@ -120,9 +120,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [checks, interface-1, interface-2, interface-3, scripts-1, scripts-2]
+        part: [checks, interface-1, interface-2, interface-3]
     runs-on: ubuntu-24.04
-    # Less than 15 minutes each (#2862).
+    # Less than 10 minutes each (#2862).
     timeout-minutes: 60
     env:
       HEBBIAN_CI_TARGET_PROFILE: verify
@@ -173,11 +173,6 @@ jobs:
         run: sh scripts/manage-ci-cargo-target.sh prepare
       - name: Install pinned dependencies
         run: corepack pnpm install --frozen-lockfile
-      # Login-shell fixtures of the script tests start zsh, which a Mac has.
-      - name: Install zsh for test fixtures
-        if: startsWith(matrix.part, 'scripts-')
-        timeout-minutes: 10
-        run: sh scripts/ci-apt-update.sh && sudo apt-get install -y --no-install-recommends zsh
       - name: Run the part
         env:
           PART: ${{ matrix.part }}
@@ -186,9 +181,9 @@ jobs:
         if: always()
         run: sh scripts/manage-ci-cargo-target.sh release
 
-  # Whether a part's own commands failed, or a night ended before they did (no
-  # turn, a download, a cancel, out of time). A lookup that fails says nothing
-  # either way and leaves the second.
+  # Whether a step that builds or checks main's source failed, or a night ended
+  # before one did (no turn, a download, a cancel, out of time). A lookup that
+  # fails says nothing either way and leaves the second.
   outcome:
     name: Read the night's outcome
     needs: [macos, linux]
@@ -208,7 +203,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
-            --jq '[.jobs[].steps[]? | select(.name == "Run the part" and .conclusion == "failure")] | length' || echo 0)
+            --jq '[.jobs[].steps[]? | select(.conclusion == "failure" and (.name == "Run the part" or
+              .name == "Stage macOS native library" or .name == "Materialize public pinned Ghostty proof"))] | length' || echo 0)
           if [ "${failed:-0}" -gt 0 ]; then echo "checks=failure" >> "$GITHUB_OUTPUT"; fi
 
   report:

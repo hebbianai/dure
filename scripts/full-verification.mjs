@@ -8,9 +8,10 @@
 //   node scripts/full-verification.mjs <part>     run one part
 //
 // A part runs whole gates of the release's plan, in the release's isolated
-// environment. Only the JavaScript gate is split by command: its interface tests
-// run in shards on Linux, and each script test runs once, on the two Macs when
-// its code takes a macOS path and on Linux otherwise. Every other gate belongs to
+// environment. Only the JavaScript gate is split by command: its interface tests,
+// which run in a browser of their own, and its static checks run on Linux; its
+// script tests, which start processes and touch the file system, run on the two
+// Macs in halves, as the release runs them on a Mac. Every other gate belongs to
 // one part, so a command added to a gate runs without a change here. A part goes
 // on after a failure and ends red, so that one night names every failure.
 import { spawnSync } from "node:child_process";
@@ -27,25 +28,20 @@ import {
   pushGatePlan,
 } from "./lib/push-gate-contract.mjs";
 import { rustToolchainTestEnvironment } from "./lib/rust-toolchain-test-environment.mjs";
-import {
-  affectedScriptTests,
-  listScriptTestGraphPaths,
-  scriptTestInvocations,
-} from "./run-changed-script-tests.mjs";
+import { scriptTestInvocations } from "./run-changed-script-tests.mjs";
 import { runPushGateScopes } from "./run-push-gates.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 export const INTERFACE_SHARDS = 3;
 export const SCRIPT_SHARDS = 2;
-export const MACOS_SCRIPT_SHARDS = 2;
 
 function shards(count, part) {
   return Array.from({ length: count }, (_, index) => part(index + 1, count));
 }
 
-// From what #2862 measured on hosted machines: about 60 minutes for each Mac
-// part, less than 15 for each Linux part. Only two Macs at once: hosted Macs are
+// From what #2862 measured on hosted machines: about 65 minutes for each Mac
+// part, less than 10 for each Linux part. Only two Macs at once: hosted Macs are
 // shared with releases and the merge queue.
 export const PARTS = Object.freeze(
   Object.fromEntries([
@@ -54,7 +50,7 @@ export const PARTS = Object.freeze(
       {
         runner: "macos",
         gates: ["app-core", "process", "sampler", "hub-client", "hmux-mobile-compat"],
-        javascript: { macos: [1, MACOS_SCRIPT_SHARDS] },
+        javascript: { scripts: [1, SCRIPT_SHARDS] },
       },
     ],
     [
@@ -62,7 +58,7 @@ export const PARTS = Object.freeze(
       {
         runner: "macos",
         gates: ["hmux-core", "desktop", "mobile-rust"],
-        javascript: { macos: [2, MACOS_SCRIPT_SHARDS] },
+        javascript: { scripts: [2, SCRIPT_SHARDS] },
       },
     ],
     [
@@ -74,16 +70,12 @@ export const PARTS = Object.freeze(
       },
     ],
     ...shards(INTERFACE_SHARDS, (shard, of) => [`interface-${shard}`, { runner: "linux", gates: [], javascript: { interface: [shard, of] } }]),
-    ...shards(SCRIPT_SHARDS, (shard, of) => [`scripts-${shard}`, { runner: "linux", gates: [], javascript: { scripts: [shard, of] } }]),
   ]),
 );
 
 const INTERFACE_TESTS = "vitest run --project src";
 const SCRIPT_TESTS = "node scripts/run-changed-script-tests.mjs --all";
 const SCRIPT_SYNTAX = "node scripts/run-changed-script-tests.mjs --syntax-only";
-// Code that takes a path of its own on macOS. A test runs on a Mac too when it
-// or a module it imports names macOS so.
-const MACOS_PATH = /["'][Dd]arwin["']|\buname\b|os\.type\(\)/;
 
 /** The commands of a `&&` chain, split only outside quotes and parentheses. */
 export function splitChain(script) {
@@ -122,29 +114,15 @@ export function expand(command, scripts) {
   return chain.flatMap((part) => expand(part, scripts));
 }
 
-/** Whether a script module names macOS as a platform, not only in data. */
-export function namesMacos(source) {
-  return MACOS_PATH.test(source);
-}
-
 function invocationText({ command, args }) {
   return [command === process.execPath ? "node" : command, ...args].join(" ");
-}
-
-const read = (file) => fs.readFileSync(path.join(repository, file), "utf8");
-
-/** The script tests that are or import a module that names macOS. */
-export function macosScriptTests(readSource = read) {
-  const scriptPaths = listScriptTestGraphPaths(repository);
-  const modules = scriptPaths.filter((file) => namesMacos(readSource(file)));
-  return new Set(affectedScriptTests({ changedPaths: modules, scriptPaths, readSource }).paths);
 }
 
 /**
  * The JavaScript gate's commands, with its script tests as the invocations
  * `run-changed-script-tests.mjs --all` makes.
  */
-export function javascriptCommands(scripts, { macos = macosScriptTests() } = {}) {
+export function javascriptCommands(scripts) {
   const commands = expand(`corepack pnpm ${ALL_JAVASCRIPT_GATE_SCRIPT}`, scripts);
   const once = (command) => {
     const count = commands.filter((entry) => entry === command).length;
@@ -153,23 +131,16 @@ export function javascriptCommands(scripts, { macos = macosScriptTests() } = {})
   once(INTERFACE_TESTS);
   once(SCRIPT_TESTS);
   const invocations = scriptTestInvocations({ mode: "all", paths: [] });
-  const fileOf = ({ args }) => (args.at(-1).endsWith(".test.mjs") ? args.at(-1) : null);
-  const whole = invocations.filter((invocation) => !fileOf(invocation));
+  const ownFile = ({ args }) => args.at(-1).endsWith(".test.mjs");
+  const whole = invocations.filter((invocation) => !ownFile(invocation));
   if (whole.length !== 1) throw new Error("the script tests have more than one project run whole; split them anew");
-  const separate = invocations.filter(fileOf).map((invocation) => ({ file: fileOf(invocation), invocation }));
-  const own = new Set(separate.map(({ file }) => file));
-  const macosFiles = [...macos].filter((file) => !own.has(file) && file.startsWith("scripts/")).sort();
   return {
     rest: commands
       .filter((command) => command !== INTERFACE_TESTS)
       .flatMap((command) => (command === SCRIPT_TESTS ? [SCRIPT_SYNTAX] : [command])),
     interfaceTests: INTERFACE_TESTS,
     scriptTests: whole[0],
-    separateScriptTests: separate.map((entry) => ({ ...entry, macos: macos.has(entry.file) })),
-    macosScriptTests:
-      macosFiles.length > 0
-        ? { command: whole[0].command, args: [...whole[0].args, ...macosFiles], files: macosFiles }
-        : null,
+    separateScriptTests: invocations.filter(ownFile),
   };
 }
 
@@ -179,17 +150,6 @@ export function javascriptSelection(role, commands) {
   const shell = (command) => ({ shell: command });
   const invoke = (invocation) => ({ invocation });
   if (role === "rest") return commands.rest.map(shell);
-  if (role.macos) {
-    const [shard, of] = role.macos;
-    const whole = commands.macosScriptTests;
-    return [
-      ...(whole ? [invoke({ command: whole.command, args: [...whole.args, `--shard=${shard}/${of}`] })] : []),
-      ...commands.separateScriptTests
-        .filter(({ macos }) => macos)
-        .filter((_, index) => index % of === shard - 1)
-        .map(({ invocation }) => invoke(invocation)),
-    ];
-  }
   if (role.interface) {
     const [shard, of] = role.interface;
     return [shell(`${commands.interfaceTests} --shard=${shard}/${of}`)];
@@ -197,14 +157,9 @@ export function javascriptSelection(role, commands) {
   if (role.scripts) {
     const [shard, of] = role.scripts;
     const { command, args } = commands.scriptTests;
-    // What the Macs run stays out; a file that is new to the plan runs here.
-    const onMacs = commands.macosScriptTests?.files ?? [];
     return [
-      invoke({ command, args: [...args, ...onMacs.flatMap((file) => ["--exclude", file]), `--shard=${shard}/${of}`] }),
-      ...commands.separateScriptTests
-        .filter(({ macos }) => !macos)
-        .filter((_, index) => index % of === shard - 1)
-        .map(({ invocation }) => invoke(invocation)),
+      invoke({ command, args: [...args, `--shard=${shard}/${of}`] }),
+      ...commands.separateScriptTests.filter((_, index) => index % of === shard - 1).map(invoke),
     ];
   }
   throw new Error(`unknown JavaScript role: ${JSON.stringify(role)}`);
@@ -230,17 +185,18 @@ export function checkParts(parts = PARTS, plan = pushGatePlan([...PUSH_GATE_ORDE
         problems.push(`gate ${scope} needs a Mac, and part ${name} runs on ${part.runner}`);
       }
     }
-    if (part.javascript?.macos && part.runner !== "macos") problems.push(`part ${name} runs macOS script tests on ${part.runner}`);
+    if (part.javascript?.scripts && part.runner !== "macos") problems.push(`part ${name} runs script tests on ${part.runner}`);
   }
   const roles = Object.values(parts).map(({ javascript: role }) => role).filter(Boolean);
-  const covers = (kind, count) =>
-    Array.from({ length: count }, (_, index) => index + 1).every((shard) =>
-      roles.some((role) => role[kind]?.[0] === shard && role[kind]?.[1] === count),
-    );
-  if (!roles.includes("rest")) problems.push("no part runs the JavaScript gate's other commands");
-  if (!covers("macos", MACOS_SCRIPT_SHARDS)) problems.push("a shard of the script tests that name macOS runs in no part");
-  if (!covers("interface", INTERFACE_SHARDS)) problems.push("a shard of the interface tests runs in no part");
-  if (!covers("scripts", SCRIPT_SHARDS)) problems.push("a shard of the script tests runs in no part");
+  // Each shard of a split suite runs in exactly one part, and no other shard runs.
+  const covers = (kind, count) => {
+    const taken = roles.filter((role) => role[kind]).map((role) => role[kind].join("/"));
+    const wanted = Array.from({ length: count }, (_, index) => `${index + 1}/${count}`);
+    return taken.length === wanted.length && wanted.every((shard) => taken.includes(shard));
+  };
+  if (roles.filter((role) => role === "rest").length !== 1) problems.push("the JavaScript gate's other commands run in no part or in more than one");
+  if (!covers("interface", INTERFACE_SHARDS)) problems.push("the interface tests' shards don't each run in exactly one part");
+  if (!covers("scripts", SCRIPT_SHARDS)) problems.push("the script tests' shards don't each run in exactly one part");
   return problems;
 }
 
@@ -273,6 +229,8 @@ export function runPart(name) {
 }
 
 function runPartCommands(name) {
+  const problems = checkParts();
+  if (problems.length > 0) throw new Error(problems.join("\n"));
   const part = PARTS[name];
   if (!part) throw new Error(`unknown part: ${name}; the parts are ${Object.keys(PARTS).join(", ")}`);
   const scripts = JSON.parse(fs.readFileSync(path.join(repository, "package.json"), "utf8")).scripts;
@@ -281,8 +239,9 @@ function runPartCommands(name) {
   const timed = (scope, command, start) => {
     const before = Date.now();
     const result = start();
-    if (result.error) throw result.error;
-    results.push({ scope, command, status: result.status ?? 1, seconds: Math.round((Date.now() - before) / 1000) });
+    // A command that could not start fails, and the part goes on.
+    if (result.error) console.error(`full verification: ${command} could not run: ${result.error.message}`);
+    results.push({ scope, command, status: result.error ? 1 : (result.status ?? 1), seconds: Math.round((Date.now() - before) / 1000) });
   };
   // As the release's own runner does, before anything is built.
   const headroom = ensureHeadroom({ label: `full verification part ${name}`, buildClass: "full" });
@@ -325,6 +284,7 @@ function runPartCommands(name) {
 }
 
 function main([argument]) {
+  if (argument !== "--matrix" && argument !== "--list") return runPart(argument);
   const problems = checkParts();
   if (problems.length > 0) throw new Error(problems.join("\n"));
   if (argument === "--matrix") {
@@ -340,9 +300,8 @@ function main([argument]) {
       for (const scope of part.gates) console.log(`- gate ${scope}`);
       for (const entry of javascriptSelection(part.javascript, commands)) console.log(`- ${describe(entry)}`);
     }
-    return 0;
   }
-  return runPart(argument);
+  return 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
