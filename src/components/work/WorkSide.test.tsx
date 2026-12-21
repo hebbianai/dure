@@ -338,6 +338,33 @@ describe("WorkSide right panel", () => {
 		expect(within(aside).getByTestId("account-switcher").getAttribute("data-variant")).toBe("value");
 	});
 
+	it("shows 'N working' in the head when managed agents work and opens Team on click", () => {
+		const managedWorker: Agent = {
+			...agentB,
+			runParent: { agentId: agentA.id },
+		};
+		useStore.setState({
+			projects: [project],
+			agents: [agentA, managedWorker],
+		});
+		useAgentAttention.setState({
+			displayStates: {
+				[managedWorker.id]: "working",
+			},
+		});
+
+		renderConversation(directRow(agentA));
+		const workingButton = screen.getByRole("button", {
+			name: t("agents.row.managedWorking", { n: 1 }),
+		});
+		fireEvent.click(workingButton);
+
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		expect(
+			within(aside).getByRole("tab", { name: t("work.side.tab.team") }).getAttribute("aria-selected"),
+		).toBe("true");
+	});
+
 	it("hides Update in About when the agent is already current", () => {
 		mocks.olderAgents = [];
 		useWorkSideStore.setState({ open: true, tab: "about" });

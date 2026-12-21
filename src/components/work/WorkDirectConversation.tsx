@@ -12,6 +12,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
+import { useAgentManagedSummary } from "@/components/agents/useAgentRelations";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
@@ -138,6 +139,7 @@ function ConversationArea({
 					name={name}
 					headRef={headRef}
 					onOpenAbout={agent ? () => openSideTab("about") : undefined}
+					onOpenTeam={agent ? () => openSideTab("team") : undefined}
 					onShowWork={agent && !sideOpen ? () => openSideTab("work") : undefined}
 				/>
 				{row.direct ? (
@@ -168,22 +170,26 @@ function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number })
 	);
 }
 
-/** One line: who, in which project, and the way to its work. */
+/** One line: who, in which project, how many of its team work, and the way
+ * to its work. */
 function WorkConversationHead({
 	row,
 	name,
 	headRef,
 	onOpenAbout,
+	onOpenTeam,
 	onShowWork,
 }: {
 	row: WorkRow;
 	name: string;
 	headRef: RefObject<HTMLElement | null>;
 	onOpenAbout?: () => void;
+	onOpenTeam?: () => void;
 	onShowWork?: () => void;
 }) {
 	const agent = row.agent?.app;
 	const project = useAgentProjectName(agent);
+	const working = useAgentManagedSummary(agent?.id ?? "")?.working ?? 0;
 	return (
 		<header
 			ref={headRef}
@@ -203,26 +209,39 @@ function WorkConversationHead({
 				)}
 			</h1>
 			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
-			{agent && (
-				<ToolbarControl
-					label={t("work.conversation.openPane")}
-					icon={<LayoutGrid aria-hidden="true" className="size-3.5" />}
-					reveal={0}
-					className="ml-auto text-meta"
-					onClick={() => revealAgent(agent.id)}
-				>
-					{t("work.conversation.openPane")}
-				</ToolbarControl>
-			)}
-			{onShowWork && (
-				<ToolbarControl
-					data-slot="work-show-work"
-					label={t("work.conversation.showWork")}
-					icon={<PanelRight aria-hidden="true" className="size-3.5" />}
-					status={t("work.conversation.showWork")}
-					className="text-meta"
-					onClick={onShowWork}
-				/>
+			{(working > 0 || agent || onShowWork) && (
+				<div className="ml-auto flex shrink-0 items-center gap-2">
+					{working > 0 && onOpenTeam && (
+						<button
+							type="button"
+							onClick={onOpenTeam}
+							className="cursor-pointer rounded-sm px-1.5 py-0.5 text-meta font-medium text-status-run tabular-nums transition-opacity outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50"
+						>
+							{t("agents.row.managedWorking", { n: working })}
+						</button>
+					)}
+					{agent && (
+						<ToolbarControl
+							label={t("work.conversation.openPane")}
+							icon={<LayoutGrid aria-hidden="true" className="size-3.5" />}
+							reveal={0}
+							className="text-meta"
+							onClick={() => revealAgent(agent.id)}
+						>
+							{t("work.conversation.openPane")}
+						</ToolbarControl>
+					)}
+					{onShowWork && (
+						<ToolbarControl
+							data-slot="work-show-work"
+							label={t("work.conversation.showWork")}
+							icon={<PanelRight aria-hidden="true" className="size-3.5" />}
+							status={t("work.conversation.showWork")}
+							className="text-meta"
+							onClick={onShowWork}
+						/>
+					)}
+				</div>
 			)}
 		</header>
 	);
