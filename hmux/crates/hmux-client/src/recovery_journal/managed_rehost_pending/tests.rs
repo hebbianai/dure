@@ -410,10 +410,10 @@ fn completed_and_unknown_operations_are_not_pending() {
         .unwrap();
     drop(reservation);
 
-    assert!(
-        pending_managed_rehost_operations(root.path())
-            .unwrap()
-            .is_empty()
+    // A refused precondition replaced nothing: it is not a completed rehost.
+    assert_eq!(
+        managed_rehost_operations(root.path()).unwrap(),
+        ManagedRehostOperations::default()
     );
     assert_eq!(
         expire_at(root.path(), u64::MAX / 2),
@@ -427,6 +427,57 @@ fn completed_and_unknown_operations_are_not_pending() {
                 digest(&identity().recovery_id)
             ))
             .exists()
+    );
+}
+
+#[test]
+fn a_rehost_that_ran_to_its_receipt_is_listed_as_completed() {
+    let root = private_root();
+    let before = unix_time_ms();
+    let mut reservation = strand(root.path());
+    stop_source(&mut reservation);
+    reservation
+        .complete(RecoveryCompletion {
+            target_session_id: REPLACEMENT.into(),
+            target_workspace_id: WORKSPACE.into(),
+            target_build_id: "0.0.0+fixture".into(),
+            action: MANAGED_REHOST_RECOVERY_ACTION.into(),
+            outcome: "rehosted".into(),
+            resume_checkpoint: None,
+            operation_checkpoint: None,
+        })
+        .unwrap();
+    drop(reservation);
+
+    let operations = managed_rehost_operations(root.path()).unwrap();
+    assert!(operations.pending.is_empty());
+    let [completed] = operations.completed.as_slice() else {
+        panic!("one completed rehost: {:?}", operations.completed)
+    };
+    assert_eq!(completed.operation_id, OPERATION_ID);
+    assert_eq!(completed.source_session_id, SOURCE_SESSION);
+    assert_eq!(completed.source_workspace_id, WORKSPACE);
+    assert_eq!(
+        completed
+            .conversation
+            .as_ref()
+            .map(ProviderConversationIdentitySeed::conversation_id),
+        Some(CONVERSATION)
+    );
+    let completed_at = completed
+        .completed_unix_ms
+        .expect("a completion keeps its time");
+    assert!(completed_at >= before);
+    assert_eq!(completed.age(completed_at + 1_000), Duration::from_secs(1));
+    assert_eq!(completed.age(completed_at - 1), Duration::ZERO);
+    // A record from before completions kept their time ages from admission.
+    let legacy = CompletedManagedRehostOperation {
+        completed_unix_ms: None,
+        ..completed.clone()
+    };
+    assert_eq!(
+        legacy.age(legacy.created_unix_ms + 2_000),
+        Duration::from_secs(2)
     );
 }
 

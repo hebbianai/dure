@@ -118,6 +118,7 @@ async fn a_reservation_for_an_older_record_never_runs_once_the_writer_is_gone() 
         Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
         state.store.as_ref(),
         publisher,
+        &mut std::collections::HashSet::new(),
         Duration::ZERO,
     )
     .await
