@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
@@ -25,7 +25,7 @@ vi.mock("@/components/work/useWorkConversations", () => ({
 			const name = id.split(":")[0];
 			return { id, name, ...(hint ? { hint } : {}) };
 		};
-		return { ...list, ...organizeWorkRows(list, choices, projectOf), choices, selected: undefined };
+		return { ...list, ...organizeWorkRows(list, choices, projectOf), choices, projectOf, selected: undefined };
 	},
 	useRowName: (row: WorkRow | undefined) => row?.agent?.id ?? "",
 	workRowKeyOf: (agent: { id: string }) => `local\n${agent.id}`,
@@ -37,7 +37,7 @@ afterEach(() => {
 	cleanup();
 	listed.hints = {};
 	useWorkListChoices.setState(noChoices);
-	useWorkConversationStore.setState({ all: false });
+	useWorkConversationStore.setState({ all: false, dragged: null });
 });
 
 /** One of the app's agents in `project`, under `manager`. */
@@ -141,5 +141,110 @@ describe("the Work list in groups (#2651)", () => {
 		]);
 		expect(heading("dure · build-box").getAttribute("title")).toBe("dure · build-box");
 		expect(heading("solo").getAttribute("title")).toBe("solo");
+	});
+});
+
+describe("a row of the list dragged onto a group (#2651)", () => {
+	const group = (name: string) => heading(name).closest<HTMLElement>('[data-slot="work-group"]') as HTMLElement;
+	const rowButton = (id: string) =>
+		screen
+			.getAllByRole("listitem")
+			.find((item) => item.textContent === id)
+			?.querySelector("button") as HTMLButtonElement;
+
+	/** What a drag holds: nothing yet, or files. */
+	function holding(files = false) {
+		const data = new Map<string, string>(files ? [["Files", ""]] : []);
+		return {
+			effectAllowed: "uninitialized",
+			dropEffect: "none",
+			get types() {
+				return [...data.keys()];
+			},
+			setData: (type: string, value: string) => void data.set(type, value),
+			getData: (type: string) => data.get(type) ?? "",
+		};
+	}
+
+	/** A drag event on `target`; says whether it was taken. */
+	async function drag(type: "dragstart" | "dragover" | "dragleave" | "drop", target: Element, dataTransfer: unknown) {
+		const event = new MouseEvent(type, { bubbles: true, cancelable: true });
+		Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+		await act(async () => void fireEvent(target, event));
+		return event.defaultPrevented;
+	}
+
+	/** Starts the drag of the row `id` on its own button, as the person does. */
+	async function dragRow(id: string) {
+		const held = holding();
+		await drag("dragstart", rowButton(id), held);
+		return held;
+	}
+
+	const marked = () =>
+		[...document.querySelectorAll<HTMLElement>('[data-slot="work-group"][data-drop]')].map(
+			(each) => each.querySelector("h3")?.textContent,
+		);
+
+	function withRelease() {
+		listed.rows = [agent("a", "web"), agent("b", "web"), agent("c", "data")];
+		useWorkListChoices.setState(changeRow(noChoices, listed.rows[1], { operation: "move", section: "Release" }));
+		render(<WorkConversationList />);
+	}
+
+	it("joins a section on a drop on its group, whose heading is marked while it hovers", async () => {
+		withRelease();
+		const held = await dragRow("a");
+		expect(marked()).toEqual([]);
+		expect(await drag("dragover", group("Release"), held)).toBe(true);
+		expect(held.dropEffect).toBe("move");
+		expect(marked()).toEqual(["Release"]);
+		expect(heading("Release").className).toContain("bg-glass-tint-hover");
+		expect(await drag("drop", group("Release"), held)).toBe(true);
+		expect(marked()).toEqual([]);
+		expect(groups()).toEqual([
+			["Release", "a", "b"],
+			["data", "c"],
+		]);
+	});
+
+	it("leaves its section on a drop on its own project's group, and nowhere else", async () => {
+		withRelease();
+		const held = await dragRow("b");
+		// Another project's group takes nothing: a row's project is no choice.
+		expect(await drag("dragover", group("data"), held)).toBe(false);
+		expect(await drag("drop", group("data"), held)).toBe(false);
+		expect(marked()).toEqual([]);
+		expect(groups()[0]).toEqual(["Release", "b"]);
+		expect(await drag("dragover", group("web"), held)).toBe(true);
+		expect(marked()).toEqual(["web"]);
+		await drag("drop", group("web"), held);
+		expect(groups()).toEqual([
+			["data", "c"],
+			["web", "a", "b"],
+		]);
+	});
+
+	it("takes nothing where a drop would change nothing, and nothing else that is dragged", async () => {
+		withRelease();
+		// In its section already; in its project's group with no section.
+		expect(await drag("dragover", group("Release"), await dragRow("b"))).toBe(false);
+		expect(await drag("dragover", group("web"), await dragRow("a"))).toBe(false);
+		act(() => useWorkConversationStore.getState().drag(null));
+		expect(await drag("dragover", group("Release"), holding(true))).toBe(false);
+		expect(marked()).toEqual([]);
+	});
+
+	it("takes the mark away when the drag leaves the group or ends", async () => {
+		withRelease();
+		const held = await dragRow("a");
+		await drag("dragover", group("Release"), held);
+		await drag("dragleave", group("Release"), held);
+		expect(marked()).toEqual([]);
+		await drag("dragover", group("Release"), held);
+		expect(marked()).toEqual(["Release"]);
+		act(() => useWorkConversationStore.getState().drag(null));
+		expect(marked()).toEqual([]);
+		expect(groups()[0]).toEqual(["Release", "b"]);
 	});
 });

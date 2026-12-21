@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 import {
 	changeRow,
+	groupDropChange,
 	noChoices,
 	organizeWorkRows,
 	placedWorkRows,
@@ -187,6 +188,27 @@ describe("the Work list's groups (#2651)", () => {
 			["dure", "dev/dure"],
 			["solo", undefined],
 		]);
+	});
+
+	it("says what a row dropped on a group changes: into a section, or out of one on its own project's group", () => {
+		const plain = agent("plain", "web");
+		const grouped = agent("grouped", "web");
+		const unknown: ProjectRow = { key: "far", waits: false };
+		let choices = changeRow(noChoices, grouped, { operation: "move", section: "Release" });
+		choices = changeRow(choices, unknown, { operation: "move", section: "Release" });
+		const drop = (each: ProjectRow, group: { key: string; name?: string; section: boolean }) =>
+			groupDropChange(each, choices, group, projectOf);
+		const release = { key: "section:Release", name: "Release", section: true };
+		const web = { key: "project:p-web", name: "web", section: false };
+		expect(drop(plain, release)).toEqual({ operation: "move", section: "Release" });
+		expect(drop(grouped, { key: "section:Later", name: "Later", section: true })).toEqual({ operation: "move", section: "Later" });
+		expect(drop(grouped, release)).toBeUndefined();
+		expect(drop(grouped, web)).toEqual({ operation: "ungroup" });
+		expect(drop(plain, web)).toBeUndefined();
+		// A row's project is a fact: another project's group takes it nowhere.
+		expect(drop(grouped, { key: "project:p-docs", name: "docs", section: false })).toBeUndefined();
+		expect(drop(unknown, { key: "other", section: false })).toEqual({ operation: "ungroup" });
+		expect(drop(unknown, web)).toBeUndefined();
 	});
 
 	it("says where each row stands, in the list's order, and names the rows it doesn't show", () => {

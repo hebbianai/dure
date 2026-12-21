@@ -733,13 +733,16 @@ case "$qa_cli_install_dir" in
     exit 1
     ;;
 esac
-DURE_CLI_INSTALL_ROOT="$qa_cli_install_root" \
-  DURE_CLI_INSTALL_DIR="$qa_cli_install_dir" \
-  DURE_APP_CHANNEL="$qa_app_channel" \
-  DURE_HMUX_BIN="$hmux_cli" \
-  DURE_HMUX_RUNTIME_BIN="$hmux_runtime" \
-  DURE_HMUX_BUILD_ID="$expected_hmux_build_id" \
-  node "$repo_root/scripts/install-dure-cli.mjs"
+(
+  umask 022
+  DURE_CLI_INSTALL_ROOT="$qa_cli_install_root" \
+    DURE_CLI_INSTALL_DIR="$qa_cli_install_dir" \
+    DURE_APP_CHANNEL="$qa_app_channel" \
+    DURE_HMUX_BIN="$hmux_cli" \
+    DURE_HMUX_RUNTIME_BIN="$hmux_runtime" \
+    DURE_HMUX_BUILD_ID="$expected_hmux_build_id" \
+    node "$repo_root/scripts/install-dure-cli.mjs"
+)
 
 if [ -n "$qa_home_setup" ]; then
   setup_directory=$(CDPATH= cd -- "$(dirname "$qa_home_setup")" && pwd -P) || {

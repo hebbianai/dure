@@ -1,6 +1,7 @@
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import {
 	hasSessionAgentRuntimeObservation,
@@ -464,7 +465,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		Boolean(getDockview(useStore.getState().activeSpaceId)),
 	);
 	useWindowSidebarStore.setState({ open: true });
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	report("ready");
 
 	const show = async (phase: string, extra: object = {}) => {
@@ -475,7 +476,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 	};
 
 	for (const theme of THEMES) {
-		useWindowSidebarStore.getState().setTab("work");
+		openWorkColumnsForQa();
 		seed(home);
 		useStore.getState().setUiPrefs({ theme });
 		await durableAppStorage.flush();
@@ -578,7 +579,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 
 	// The client moves one agent of the batch back to the top level and two
 	// under the iOS lead with `dure runs parent`, naming them by title.
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	report("cli-ready");
 	await acknowledged(home, "cli-sent");
 	await waitFor(

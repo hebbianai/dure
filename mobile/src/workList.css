@@ -272,7 +272,7 @@
 }
 
 /* One quiet line, and two in the foreground while it waits for the person.
-   Korean breaks between words (`keep-all`) at a line height it reads at. */
+   Korean breaks between words as everywhere (line-breaking.css). */
 .work-row__words {
   display: -webkit-box;
   flex: 1;
@@ -289,10 +289,6 @@
 .work-row__words--mono {
   font-family: var(--font-mono);
   font-size: calc(12 * var(--type));
-}
-
-.work-row__words:lang(ko) {
-  word-break: keep-all;
 }
 
 .work-row--waits .work-row__words {
@@ -426,61 +422,43 @@
 }
 
 .work-foot__settings {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  padding: 4px 8px 4px 4px;
-  border: 0;
-  border-radius: 12px;
-  background: none;
-  color: var(--foreground);
-  text-align: start;
-}
-
-.work-foot__settings:active {
-  background: var(--glass-chrome);
-}
-
-.work-foot__mark {
   flex: none;
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
   border-radius: 9999px;
   background: var(--glass-chip);
   color: var(--foreground);
 }
 
-.work-foot__words {
-  flex: 1;
+.work-foot__settings:active,
+.work-foot__computers:active {
+  background: var(--glass-chrome);
+}
+
+/* The computers entry: a chip that says how many answer, and opens the sheet
+   where one is paired or added. Its words wrap rather than lose the count. */
+.work-foot__computers {
+  flex: 0 1 auto;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.work-foot__label {
-  overflow: hidden;
-  font: 500 calc(14 * var(--type))/1.25 var(--font-ui);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.work-foot__status {
   display: flex;
   align-items: center;
-  gap: 5px;
-  min-width: 0;
+  gap: 7px;
+  min-height: 40px;
+  padding: 4px 14px 4px 12px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--glass-chip);
+  color: var(--foreground);
 }
 
 .work-foot__dot {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 9999px;
   background: var(--muted-foreground);
 }
@@ -489,16 +467,14 @@
   background: var(--status-run);
 }
 
-.work-foot__computers {
-  overflow: hidden;
-  color: var(--muted-foreground);
-  font: 400 calc(12 * var(--type-chrome))/1.3 var(--font-ui);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.work-foot__count {
+  font: 500 calc(13 * var(--type-chrome))/1.25 var(--font-ui);
+  text-align: start;
 }
 
 .work-foot__add {
   flex: none;
+  margin-inline-start: auto;
   display: grid;
   place-items: center;
   width: 44px;
