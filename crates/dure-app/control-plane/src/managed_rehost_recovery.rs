@@ -42,10 +42,11 @@
 //! complete for a while: to the one Agent whose binding still names its
 //! source, at the session Hmux resolves its source to now. It is left alone
 //! when its conversation went on, or when another Agent holds that session.
-//! Each one is tried once per backend lifetime, so one that is refused is
-//! not refused again every few minutes.
+//! A final answer settles it for this backend's lifetime, so one that is
+//! refused is not refused again every few minutes. One that Hmux or the store
+//! could not answer for is tried at the next few sweeps.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,7 +67,7 @@ use hmux_runtime_contract::{
 
 use crate::agent_runtime_native_rehost::request::{publish_completed, publish_successor_of};
 use crate::agent_runtime_session_lookup::session_owners;
-use crate::{HmuxToolchainIdentity, ServiceState};
+use crate::{BackendFailureDispositionV1, HmuxToolchainIdentity, ServiceState};
 
 #[cfg(test)]
 mod tests;
@@ -85,7 +86,7 @@ const RESCAN_INTERVAL: Duration = if cfg!(test) {
 /// Runs for the service lifetime: one sweep at startup and after every wake
 /// or rescan interval, only while this process is the mutation authority.
 pub(crate) async fn run(state: Arc<ServiceState>) {
-    let mut settled = HashSet::new();
+    let mut completed = CompletedRehosts::default();
     loop {
         state.wait_for_mutation_authority().await;
         let resumer: Arc<dyn PendingRehostResumer> =
@@ -95,7 +96,7 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
             resumer,
             state.store.as_ref(),
             state.as_ref(),
-            &mut settled,
+            &mut completed,
             MINIMUM_PENDING_AGE,
         )
         .await
@@ -130,7 +131,6 @@ pub(crate) struct ResumeFailure {
 /// What the store is asked about a journaled rehost, pending or completed.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RehostSource<'a> {
-    pub(crate) operation_id: &'a str,
     pub(crate) session_id: &'a str,
     pub(crate) workspace_id: &'a str,
     pub(crate) conversation: Option<&'a ProviderConversationIdentitySeed>,
@@ -139,7 +139,6 @@ pub(crate) struct RehostSource<'a> {
 impl<'a> From<&'a PendingManagedRehostOperation> for RehostSource<'a> {
     fn from(operation: &'a PendingManagedRehostOperation) -> Self {
         Self {
-            operation_id: &operation.operation_id,
             session_id: &operation.source_session_id,
             workspace_id: &operation.source_workspace_id,
             conversation: operation.conversation.as_ref(),
@@ -150,7 +149,6 @@ impl<'a> From<&'a PendingManagedRehostOperation> for RehostSource<'a> {
 impl<'a> From<&'a CompletedManagedRehostOperation> for RehostSource<'a> {
     fn from(operation: &'a CompletedManagedRehostOperation) -> Self {
         Self {
-            operation_id: &operation.operation_id,
             session_id: &operation.source_session_id,
             workspace_id: &operation.source_workspace_id,
             conversation: operation.conversation.as_ref(),
@@ -191,8 +189,9 @@ impl ConversationRecords for SqliteDomainStore {
     }
 }
 
-/// What became of publishing a finished operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// What became of publishing a finished operation. An `Err` is an answer
+/// Hmux or the store could not give, and may change by itself.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Publication {
     /// The Agent bound to its source now runs in its replacement.
     Published,
@@ -201,6 +200,41 @@ pub(crate) enum Publication {
     /// A later rehost of its source is still pending; ask again once that
     /// one is done.
     Later,
+    /// It is not published, for this reason, and asking again would give
+    /// the same answer.
+    Declined(String),
+}
+
+/// What the sweep remembers of completed rehosts for this backend's
+/// lifetime.
+#[derive(Debug, Default)]
+pub(crate) struct CompletedRehosts {
+    /// Published, nobody's, or declined: not offered again.
+    settled: HashSet<String>,
+    /// The attempts that got no answer, of those not settled yet.
+    unanswered: HashMap<String, u32>,
+}
+
+/// How many sweeps in a row may get no answer for a completed rehost before
+/// the sweep stops asking.
+const UNANSWERED_ATTEMPTS: u32 = 3;
+
+impl CompletedRehosts {
+    fn settle(&mut self, operation_id: &str) {
+        self.unanswered.remove(operation_id);
+        self.settled.insert(operation_id.to_owned());
+    }
+
+    /// Counts one attempt that got no answer; true once it was the last.
+    fn unanswered(&mut self, operation_id: &str) -> bool {
+        let attempts = self.unanswered.entry(operation_id.to_owned()).or_default();
+        *attempts += 1;
+        let last = *attempts >= UNANSWERED_ATTEMPTS;
+        if last {
+            self.settle(operation_id);
+        }
+        last
+    }
 }
 
 /// Publishes a rehost to the Agent its source belongs to. Production asks
@@ -215,29 +249,38 @@ pub(crate) trait RehostPublisher: Send + Sync {
     /// One that completed while nobody published it: the session Hmux
     /// resolves its source to now goes to the Agent still bound to that
     /// source, unless its conversation went on or another Agent holds that
-    /// session.
+    /// session. A refusal of the publication itself is `Declined` when it is
+    /// final.
     fn publish_successor<'a>(
         &'a self,
         operation: &'a CompletedManagedRehostOperation,
     ) -> BoxFuture<'a, Result<Publication, String>>;
 }
 
-/// The one Agent whose current binding names this session. `None` when no
-/// Agent's does; more than one is no owner to publish to.
-async fn sole_owner(
+/// Whose current binding names a rehost's source.
+enum SourceOwner {
+    Nobody,
+    One(AgentIdV1),
+    /// More than one Agent: none of them to publish to.
+    Several,
+}
+
+async fn source_owner(
     state: &ServiceState,
     session_id: &str,
     workspace_id: &str,
-) -> Result<Option<AgentIdV1>, String> {
+) -> Result<SourceOwner, String> {
     let owners = session_owners(state, session_id, Some(workspace_id), 2)
         .await
         .ok_or("the store could not say which Agent is bound to its source")?;
-    match <[_; 1]>::try_from(owners) {
-        Ok([owner]) => Ok(Some(owner.binding.agent_id)),
-        Err(owners) if owners.is_empty() => Ok(None),
-        Err(_) => Err("more than one Agent is bound to its source".into()),
-    }
+    Ok(match <[_; 1]>::try_from(owners) {
+        Ok([owner]) => SourceOwner::One(owner.binding.agent_id),
+        Err(owners) if owners.is_empty() => SourceOwner::Nobody,
+        Err(_) => SourceOwner::Several,
+    })
 }
+
+const SEVERAL_OWNERS: &str = "more than one Agent is bound to its source";
 
 impl RehostPublisher for ServiceState {
     fn publish<'a>(
@@ -247,8 +290,10 @@ impl RehostPublisher for ServiceState {
         Box::pin(async move {
             let (session, workspace) =
                 (&operation.source_session_id, &operation.source_workspace_id);
-            let Some(agent_id) = sole_owner(self, session, workspace).await? else {
-                return Ok(Publication::NoAgent);
+            let agent_id = match source_owner(self, session, workspace).await? {
+                SourceOwner::Nobody => return Ok(Publication::NoAgent),
+                SourceOwner::One(agent_id) => agent_id,
+                SourceOwner::Several => return Err(SEVERAL_OWNERS.into()),
             };
             let operation_id = OperationIdV1::new(operation.operation_id.as_str())
                 .map_err(|error| error.to_string())?;
@@ -279,11 +324,24 @@ impl RehostPublisher for ServiceState {
                 (&operation.source_session_id, &operation.source_workspace_id);
             // Its client, or an earlier sweep, published it already: the
             // Agent's binding moved on.
-            let Some(agent_id) = sole_owner(self, session, workspace).await? else {
-                return Ok(Publication::NoAgent);
+            let agent_id = match source_owner(self, session, workspace).await? {
+                SourceOwner::Nobody => return Ok(Publication::NoAgent),
+                SourceOwner::One(agent_id) => agent_id,
+                SourceOwner::Several => return Ok(Publication::Declined(SEVERAL_OWNERS.into())),
+            };
+            // These checks run before the publication takes the Agent's lock.
+            // A refusal is said only of an Agent still bound to the source: one
+            // published meanwhile would count its own new binding against it.
+            let decline = async |reason: &str| -> Result<Publication, String> {
+                Ok(match source_owner(self, session, workspace).await? {
+                    SourceOwner::One(owner) if owner == agent_id => {
+                        Publication::Declined(reason.to_owned())
+                    }
+                    _ => Publication::NoAgent,
+                })
             };
             if self.store.went_on(RehostSource::from(operation)).await? {
-                return Err("its conversation went on in another session".into());
+                return decline("its conversation went on in another session").await;
             }
             let lookup = {
                 let root = self.hmux_identity.discovery_root.clone();
@@ -303,11 +361,14 @@ impl RehostPublisher for ServiceState {
             };
             let current = resolution.current_generation();
             let holders =
-                session_owners(self, current.session_id(), Some(current.workspace_id()), 1)
+                session_owners(self, current.session_id(), Some(current.workspace_id()), 2)
                     .await
                     .ok_or("the store could not say which Agent holds the session it runs in")?;
-            if !holders.is_empty() {
-                return Err("another Agent holds the session it runs in".into());
+            if holders
+                .iter()
+                .any(|holder| holder.binding.agent_id != agent_id)
+            {
+                return decline("another Agent holds the session it runs in").await;
             }
             let provider_id =
                 ProviderIdV1::new(resolution.provider_id()).map_err(|error| error.to_string())?;
@@ -320,7 +381,14 @@ impl RehostPublisher for ServiceState {
                         Publication::NoAgent
                     }
                 })
-                .map_err(|error| format!("{}: {}", error.code, error.message))
+                .or_else(|error| {
+                    let reason = format!("{}: {}", error.code, error.message);
+                    if error.disposition == BackendFailureDispositionV1::Terminal {
+                        Ok(Publication::Declined(reason))
+                    } else {
+                        Err(reason)
+                    }
+                })
         })
     }
 }
@@ -409,8 +477,9 @@ pub(crate) struct SweepReport {
     /// ran, and completed ones nobody had published.
     pub(crate) published: usize,
     /// Rehosts left unpublished, each with its reason logged. A completed one
-    /// is tried again only by the next backend; `dure hmux rehost publish`
-    /// can at any time.
+    /// declined for good, or one nobody answered for at a few sweeps in a row,
+    /// is tried again only by the next backend; `dure hmux rehost publish` can
+    /// at any time.
     pub(crate) unpublished: usize,
     /// Reserved records removed because resumption refused and nothing
     /// destructive had happened.
@@ -436,7 +505,7 @@ impl SweepReport {
             Ok(Publication::NoAgent | Publication::Later) => eprintln!(
                 "dure-control-plane: no Agent is bound to the source of managed rehost {id}; nothing was published"
             ),
-            Err(error) => {
+            Ok(Publication::Declined(error)) | Err(error) => {
                 self.unpublished += 1;
                 eprintln!("dure-control-plane: could not publish managed rehost {id}: {error}");
             }
@@ -452,7 +521,7 @@ impl SweepReport {
                 eprintln!("dure-control-plane: published completed managed rehost {id}");
             }
             Ok(Publication::NoAgent | Publication::Later) => {}
-            Err(error) => {
+            Ok(Publication::Declined(error)) | Err(error) => {
                 self.unpublished += 1;
                 eprintln!(
                     "dure-control-plane: left completed managed rehost {id} unpublished: {error}"
@@ -514,13 +583,13 @@ impl fmt::Display for SweepReport {
 /// operation whose conversation `records` say went on ends without running,
 /// unless its replacement already reached the managed create ledger. One it
 /// runs to its receipt goes to `publisher`, and so does a completed one
-/// `minimum_age` after its completion, unless `settled` names it already.
+/// `minimum_age` after its completion, unless `completed` settled it already.
 pub(crate) async fn sweep(
     discovery_root: PathBuf,
     resumer: Arc<dyn PendingRehostResumer>,
     records: &dyn ConversationRecords,
     publisher: &dyn RehostPublisher,
-    settled: &mut HashSet<String>,
+    completed: &mut CompletedRehosts,
     minimum_age: Duration,
 ) -> Result<SweepReport, String> {
     let now_unix_ms: u64 = SystemTime::now()
@@ -582,7 +651,7 @@ pub(crate) async fn sweep(
                         "dure-control-plane: left managed rehost {} unpublished: its conversation went on in another session",
                         operation.operation_id
                     );
-                    settled.insert(operation.operation_id.clone());
+                    completed.settle(&operation.operation_id);
                 } else if outcome.is_ok() {
                     let published = publisher.publish(&operation).await;
                     report.note_publication(&operation.operation_id, published);
@@ -602,15 +671,24 @@ pub(crate) async fn sweep(
         }
     }
     for operation in operations.completed {
+        let id = &operation.operation_id;
         // Its client publishes it right after its receipt.
-        if settled.contains(&operation.operation_id) || operation.age(now_unix_ms) < minimum_age {
+        if completed.settled.contains(id) || operation.age(now_unix_ms) < minimum_age {
             continue;
         }
-        let published = publisher.publish_successor(&operation).await;
-        if published != Ok(Publication::Later) {
-            settled.insert(operation.operation_id.clone());
+        match publisher.publish_successor(&operation).await {
+            Ok(Publication::Later) => {}
+            // Asked again at the next sweep, and said only once it gives up.
+            Err(error) => {
+                if completed.unanswered(id) {
+                    report.note_successor(id, Err(error));
+                }
+            }
+            published => {
+                completed.settle(id);
+                report.note_successor(id, published);
+            }
         }
-        report.note_successor(&operation.operation_id, published);
     }
     Ok(report)
 }

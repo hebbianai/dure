@@ -307,7 +307,7 @@ async fn publication_never_invokes_recovery(publisher: Publisher, launch_referen
             .revision;
         assert!(!called.exists());
         if let Some(refusal) = refusal {
-            assert_eq!(published, Err(refusal.to_owned()));
+            assert_eq!(published, Ok(Publication::Declined(refusal.to_owned())));
             assert_eq!(revision, 1);
             return;
         }

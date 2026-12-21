@@ -430,24 +430,44 @@ fn completed_and_unknown_operations_are_not_pending() {
     );
 }
 
+/// The record `hmux managed-rehost` leaves once the stranded fixture ran to
+/// its receipt. The receipts are fixture values: listing never reads them.
+fn write_completed(root: &Path, completed_unix_ms: u64) {
+    let directory = root.join(".recovery");
+    ensure_private_directory(&directory).unwrap();
+    let payload = stranded_payload();
+    let record = RecoveryRecord {
+        schema_version: RECOVERY_SCHEMA_VERSION,
+        recovery_id: identity().recovery_id,
+        source_session_id: SOURCE_SESSION.into(),
+        source_workspace_id: WORKSPACE.into(),
+        request_fingerprint: request_fingerprint(&[payload.as_str()]),
+        action: MANAGED_REHOST_RECOVERY_ACTION.into(),
+        created_unix_ms: completed_unix_ms - 1_000,
+        state: RecoveryRecordState::Completed {
+            target_session_id: REPLACEMENT.into(),
+            target_workspace_id: WORKSPACE.into(),
+            target_build_id: "0.0.0+fixture".into(),
+            outcome: "rehosted".into(),
+            resume_checkpoint: None,
+            operation_checkpoint: Some(RecoveryOperationCheckpoint {
+                canonical_payload: payload,
+                source_stop_receipt: Some(json!({ "kind": "managed_stop_fixture" }).to_string()),
+                replacement_receipt: Some(json!({ "kind": "managed_create_fixture" }).to_string()),
+            }),
+            completed_unix_ms: Some(completed_unix_ms),
+        },
+    };
+    validate_stored_record(&record).unwrap();
+    let path = directory.join(format!("operation_{}.json", digest(&record.recovery_id)));
+    write_record(&directory, &path, &record).unwrap();
+}
+
 #[test]
 fn a_rehost_that_ran_to_its_receipt_is_listed_as_completed() {
     let root = private_root();
     let before = unix_time_ms();
-    let mut reservation = strand(root.path());
-    stop_source(&mut reservation);
-    reservation
-        .complete(RecoveryCompletion {
-            target_session_id: REPLACEMENT.into(),
-            target_workspace_id: WORKSPACE.into(),
-            target_build_id: "0.0.0+fixture".into(),
-            action: MANAGED_REHOST_RECOVERY_ACTION.into(),
-            outcome: "rehosted".into(),
-            resume_checkpoint: None,
-            operation_checkpoint: None,
-        })
-        .unwrap();
-    drop(reservation);
+    write_completed(root.path(), before);
 
     let operations = managed_rehost_operations(root.path()).unwrap();
     assert!(operations.pending.is_empty());
@@ -467,7 +487,7 @@ fn a_rehost_that_ran_to_its_receipt_is_listed_as_completed() {
     let completed_at = completed
         .completed_unix_ms
         .expect("a completion keeps its time");
-    assert!(completed_at >= before);
+    assert_eq!(completed_at, before);
     assert_eq!(completed.age(completed_at + 1_000), Duration::from_secs(1));
     assert_eq!(completed.age(completed_at - 1), Duration::ZERO);
     // A record from before completions kept their time ages from admission.
