@@ -393,7 +393,9 @@ mod tests {
 
         assert!(!line.contains('\n'));
         assert!(line.chars().count() <= STEP_CHARS + 1);
-        assert!(line.ends_with("dure-control-plane…"), "{line}");
+        // The 200th character falls in the 7th "--package dure-": the cut
+        // comes before that word.
+        assert!(line.ends_with("dure-control-plane --package…"), "{line}");
         assert_eq!(
             one_line("cargo   test\n-p x", STEP_CHARS),
             "cargo test -p x"

@@ -341,8 +341,18 @@ async fn run_inner(state: Arc<ServiceState>) -> Result<(), &'static str> {
             }
             _ = state.goal_wakeup.notified() => scan(&state, &mut pending, &mut wakes).await?,
             // A provider that takes input now, possibly launched outside
-            // runtime recovery: input that waited for it starts.
-            () = state.agent_conversation_runtimes.registered() => scan(&state, &mut pending, &mut wakes).await?,
+            // runtime recovery: input that waited for it starts, and a
+            // conversation it took over after a cut turn is told (#3099).
+            () = state.agent_conversation_runtimes.registered() => {
+                for interaction_session_id in state.agent_conversation_runtimes.take_registered() {
+                    match state.store.agent_interaction(&interaction_session_id).await {
+                        Ok(Some(binding)) => { pending.insert(binding.agent_id); }
+                        Ok(None) => {}
+                        Err(_) => wakes.owe_scan("agent_conversation_store_failed", clock()?),
+                    }
+                }
+                scan(&state, &mut pending, &mut wakes).await?
+            }
             Some(agent_id) = native_failures.recv() => {
                 pending.insert(agent_id);
             }
