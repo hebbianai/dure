@@ -4511,6 +4511,7 @@ impl ManagedCreateLedgerReservation {
         let current = shard.records.get(&self.record_key).ok_or_else(|| {
             "hmux_managed_create_ledger_invalid: reserved record disappeared".to_string()
         })?;
+        let current = &with_observation_of(&mut self.record, current)?;
         if current != &self.record {
             match &current.state {
                 ManagedCreateLedgerRecordState::Completed {
@@ -4626,21 +4627,10 @@ impl ManagedCreateLedgerReservation {
         let current = shard.records.get(&self.record_key).ok_or_else(|| {
             "hmux_managed_create_ledger_invalid: reserved record disappeared".to_string()
         })?;
-        // The Host records the conversation it observed first while this
-        // create still advances its record. That observation is kept, never a
-        // conflict.
+        let current = &with_observation_of(&mut self.record, current)?;
         let mut next = next;
-        if self.record.observed_conversation_identity.is_none()
-            && let Some(observed) = current.observed_conversation_identity.as_ref()
-        {
-            let mut reserved = self.record.clone();
-            reserved.observed_conversation_identity = Some(observed.clone());
-            if &reserved == current {
-                self.record = reserved;
-                if next.observed_conversation_identity.is_none() {
-                    next.observed_conversation_identity = Some(observed.clone());
-                }
-            }
+        if next.observed_conversation_identity.is_none() {
+            next.observed_conversation_identity = current.observed_conversation_identity.clone();
         }
         if current == &next {
             self.record = next;
@@ -4785,6 +4775,32 @@ fn matching_provider_release_guard(
         return Ok(false);
     };
     Ok(guard.launch_fingerprint == provider_release_launch_fingerprint(record)?)
+}
+
+/// The current record as a create that reserved `reserved` compares it. The
+/// Host keeps the conversation it observed first while the create still
+/// advances its record, and an older runtime that rewrites the shard drops
+/// it; neither is a conflict, and the field is kept in both. A different
+/// observation is.
+fn with_observation_of(
+    reserved: &mut ManagedCreateLedgerRecord,
+    current: &ManagedCreateLedgerRecord,
+) -> Result<ManagedCreateLedgerRecord, String> {
+    let observed = match (
+        &reserved.observed_conversation_identity,
+        &current.observed_conversation_identity,
+    ) {
+        (Some(reserved), Some(current)) if reserved != current => {
+            return Err(
+                "hmux_managed_create_ledger_conflict: observed conversation changed".to_string(),
+            );
+        }
+        (reserved, current) => reserved.clone().or_else(|| current.clone()),
+    };
+    reserved.observed_conversation_identity = observed.clone();
+    let mut current = current.clone();
+    current.observed_conversation_identity = observed;
+    Ok(current)
 }
 
 /// The managed Host is the only writer allowed to add this exact checkpoint
@@ -5507,6 +5523,12 @@ fn conversation_writer_owner_is_released(
     }
     if !completed_conversation_writer_has_exited(discovery_root, &record)? {
         return Ok(false);
+    }
+    // Every shipped reader refuses the release flag on a record whose create
+    // named no conversation. An observed claim is released by the same exit
+    // proof each time, until retirement retires the record with its tombstone.
+    if record.conversation_identity.is_none() {
+        return Ok(true);
     }
     let mut released = record;
     released.conversation_writer_released = true;

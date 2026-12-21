@@ -465,7 +465,8 @@ fn a_writer_record_from_a_newer_runtime_asks_for_an_update() {
         .join(LEDGER_DIRECTORY)
         .join(format!("conversation_writer_{index:02x}.json"));
     let mut shard: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    shard["claims"][&key]["schemaVersion"] = 4.into();
+    shard["claims"][&key]["schemaVersion"] =
+        (OBSERVED_CONVERSATION_WRITER_SCHEMA_VERSION + 1).into();
     fs::write(&path, serde_json::to_vec(&shard).unwrap()).unwrap();
 
     let error = admit(&root, &source).unwrap_err().to_string();

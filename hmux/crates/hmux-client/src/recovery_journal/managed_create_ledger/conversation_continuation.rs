@@ -131,20 +131,23 @@ fn claim_observed(
             });
         }
     }
-    let observed_claim = writer.observed || continued_from.is_none();
-    if continued_from.is_none() && !record_first_observation(&directory, &writer.owner, observed)? {
-        return Ok(ConversationContinuationClaim::NotManaged);
-    }
+    let first = continued_from.is_none();
     let mut claim = ManagedConversationWriterClaim {
         schema_version: CONVERSATION_WRITER_SCHEMA_VERSION,
         conversation_identity: observed.clone(),
-        owner: writer.owner,
+        owner: writer.owner.clone(),
         continued_from,
         handoff: None,
-        observed: observed_claim,
+        observed: writer.observed || first,
     };
     claim.schema_version = claim.required_schema_version();
-    admission.write_claim(claim)?;
+    if !first {
+        admission.write_claim(claim)?;
+    } else if !record_first_observation(&directory, &writer.owner, observed, || {
+        admission.write_claim(claim)
+    })? {
+        return Ok(ConversationContinuationClaim::NotManaged);
+    }
     Ok(ConversationContinuationClaim::Claimed)
 }
 
@@ -195,12 +198,16 @@ fn live_writer(
 }
 
 /// Keep `observed` on the record of the exact live generation `owner`, whose
-/// create named no conversation. It is set once: whether the record now
-/// keeps this observation.
+/// create named no conversation, after `write_claim` claimed it; both happen
+/// under the record's shard lock. The claim comes first: a record that keeps
+/// an observation always had its claim, while a claim whose record lost the
+/// observation is what an older runtime's rewrite leaves anyway. It is set
+/// once: whether the record now keeps this observation.
 fn record_first_observation(
     directory: &Path,
     owner: &ManagedConversationWriterOwner,
     observed: &ProviderConversationIdentitySeed,
+    write_claim: impl FnOnce() -> Result<(), String>,
 ) -> Result<bool, String> {
     let record_key = logical_key(&owner.workspace_id, &owner.session_id);
     let (lock_path, shard_path) = shard_paths(directory, &record_key)?;
@@ -214,13 +221,17 @@ fn record_first_observation(
         || record.request_digest != owner.request_digest
         || record.conversation_identity.is_some()
         || conversation_writer_is_released(record)
+        || record
+            .observed_conversation_identity
+            .as_ref()
+            .is_some_and(|existing| existing != observed)
     {
         return Ok(false);
     }
-    if let Some(existing) = &record.observed_conversation_identity {
-        return Ok(existing == observed);
+    write_claim()?;
+    if record.observed_conversation_identity.is_none() {
+        record.observed_conversation_identity = Some(observed.clone());
+        write_shard(directory, &shard_path, &shard)?;
     }
-    record.observed_conversation_identity = Some(observed.clone());
-    write_shard(directory, &shard_path, &shard)?;
     Ok(true)
 }

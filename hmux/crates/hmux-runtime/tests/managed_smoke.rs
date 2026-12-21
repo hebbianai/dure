@@ -1497,6 +1497,14 @@ fn report_first_conversation(
         )
         .unwrap();
     assert_eq!(outcome, AgentStateReportOutcome::Applied);
+    let holder = managed_create_ledger::conversation_writer_holder(
+        discovery_root,
+        &ProviderConversationIdentitySeed::new(&source.provider_id, conversation_id).unwrap(),
+        &[],
+    )
+    .unwrap()
+    .expect("the session claimed the conversation its Host observed");
+    assert_eq!(holder.session_id(), source.session_id);
 }
 
 /// End a session's Host and provider as a crash or reboot does, leaving its

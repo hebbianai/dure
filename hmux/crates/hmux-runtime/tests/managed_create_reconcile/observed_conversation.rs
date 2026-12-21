@@ -87,6 +87,11 @@ impl FreshFixture {
             .descriptor()
             .clone();
         assert_eq!(self.report_first(&source), AgentStateReportOutcome::Applied);
+        assert_eq!(
+            self.holder(),
+            Some(source.session_id.clone()),
+            "the session claimed the conversation its Host observed"
+        );
         source
     }
 
@@ -145,7 +150,7 @@ impl FreshFixture {
             .lifecycle
     }
 
-    fn release(self, live: &SessionDescriptor) {
+    fn release(&self, live: &SessionDescriptor) {
         fs::remove_file(self.state.path().join("hold-open")).unwrap();
         wait_for_exited(&self.discovery_root, &live.workspace_id, &live.session_id);
     }
@@ -180,16 +185,17 @@ fn a_fresh_session_claims_the_conversation_its_host_observes_first() {
     assert!(refused.contains(&source.session_id), "{refused}");
     assert_eq!(fixture.lifecycle(&source), SessionLifecycle::Ready);
 
-    let session_id = source.session_id.clone();
-    let discovery_root = fixture.discovery_root.clone();
-    let conversation = fixture.conversation();
     fixture.release(&source);
-    assert_eq!(
-        managed_create_ledger::conversation_writer_holder(&discovery_root, &conversation, &[])
-            .unwrap(),
-        None,
-        "{session_id} released the conversation when it exited"
-    );
+    // Every later read proves the same exit again: the release writes nothing
+    // that a shipped reader would refuse.
+    for read in ["first", "second"] {
+        assert_eq!(
+            fixture.holder(),
+            None,
+            "{read} read: {} released the conversation when it exited",
+            source.session_id
+        );
+    }
 }
 
 #[test]
@@ -255,8 +261,26 @@ fn a_fresh_session_whose_provider_may_still_run_keeps_its_observed_conversation(
 #[test]
 fn a_writer_claim_hmux_cannot_record_never_fails_the_hosts_report() {
     let fixture = FreshFixture::new("observed-unrecorded");
-    let source = fixture
-        .creator()
+    // The Host's runtime log shows that it tried the claim.
+    let log = fixture.state.path().join("host.log");
+    let runtime = fixture.state.path().join("runtime");
+    let quoted = |path: &std::path::Path| {
+        let path = path.to_str().unwrap();
+        assert!(!path.contains('\''), "{path}");
+        format!("'{path}'")
+    };
+    fs::write(
+        &runtime,
+        format!(
+            "#!/bin/sh\nexport HMUX_RUNTIME_LOG={}\nexec {} \"$@\"\n",
+            quoted(&log),
+            quoted(std::path::Path::new(env!("CARGO_BIN_EXE_hmux-runtime"))),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    let source = ManagedSessionCreator::new(&runtime)
+        .with_discovery_root(&fixture.discovery_root)
         .create(fixture.request.clone())
         .unwrap()
         .session()
@@ -276,6 +300,11 @@ fn a_writer_claim_hmux_cannot_record_never_fails_the_hosts_report() {
     );
     assert_eq!(fixture.report_first(&source), AgentStateReportOutcome::NoOp);
 
+    let logged = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        logged.contains("conversation writer claim is degraded"),
+        "the Host tried the claim and logged why it failed: {logged:?}"
+    );
     assert_eq!(fixture.lifecycle(&source), SessionLifecycle::Ready);
     assert!(
         managed_create_ledger::conversation_writer_holder(

@@ -110,6 +110,22 @@ fn conflict_owner(error: ManagedCreateAdmissionError) -> String {
     }
 }
 
+/// An older runtime rewrites session `n`'s create shard without the field it
+/// doesn't know.
+fn drop_observation(root: &Path, n: u8) {
+    let identity = identity(n);
+    let directory = existing_ledger_directory(root).unwrap().unwrap();
+    let record_key = logical_key(identity.workspace_id(), identity.session_id());
+    let (_lock_path, shard_path) = shard_paths(&directory, &record_key).unwrap();
+    let mut shard = read_shard_or_default(&shard_path).unwrap();
+    shard
+        .records
+        .get_mut(&record_key)
+        .unwrap()
+        .observed_conversation_identity = None;
+    write_shard(&directory, &shard_path, &shard).unwrap();
+}
+
 fn abandon(mut reservation: ManagedCreateLedgerReservation) {
     reservation.checkpoint_pre_spawn_absence().unwrap();
     reservation.abandon_before_completion().unwrap();
@@ -278,17 +294,7 @@ fn an_observed_claim_outlives_an_older_runtime_rewriting_its_record() {
         ConversationContinuationClaim::Claimed
     );
 
-    // An older runtime rewrites the shard without the field it doesn't know.
-    let directory = existing_ledger_directory(root.path()).unwrap().unwrap();
-    let record_key = logical_key("workspace-1", "session-1");
-    let (_lock_path, shard_path) = shard_paths(&directory, &record_key).unwrap();
-    let mut shard = read_shard_or_default(&shard_path).unwrap();
-    shard
-        .records
-        .get_mut(&record_key)
-        .unwrap()
-        .observed_conversation_identity = None;
-    write_shard(&directory, &shard_path, &shard).unwrap();
+    drop_observation(root.path(), 1);
 
     // Its owner is unchanged: it still holds the conversation while it runs.
     assert_eq!(holder(root.path(), &observed).as_deref(), Some("session-1"));
@@ -316,7 +322,15 @@ fn a_create_advances_after_its_host_recorded_the_observed_conversation() {
 
     // The create read its record before the observation was recorded.
     fresh.checkpoint_pre_spawn_absence().unwrap();
+    assert_eq!(
+        ledger_record(root.path(), &identity(1)).observed_conversation_identity,
+        Some(observed.clone())
+    );
 
+    // An older runtime drops the field while the create still advances: the
+    // create keeps it.
+    drop_observation(root.path(), 1);
+    fresh.abandon_before_completion().unwrap();
     assert_eq!(
         ledger_record(root.path(), &identity(1)).observed_conversation_identity,
         Some(observed)
