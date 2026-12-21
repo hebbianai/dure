@@ -197,13 +197,13 @@ describe("files an agent links in Chat", () => {
 			1,
 			"/repo/docs/report.md",
 			"session-1",
-			{ line: 12 },
+			{ reveal: { line: 12 } },
 		);
 		expect(presentLocalFile).toHaveBeenNthCalledWith(
 			2,
 			"/Users/me/notes.md",
 			"session-1",
-			undefined,
+			{ reveal: undefined },
 		);
 		expect(openFileViewer).not.toHaveBeenCalled();
 	});

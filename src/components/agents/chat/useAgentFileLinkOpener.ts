@@ -33,7 +33,7 @@ async function openAgentFile(
 		: undefined;
 	const file = locatedFile(location, { ...context, homeDirectory });
 	if (file && desktopId !== undefined) openFileViewer(desktopId, { ...file.target, reveal: file.reveal });
-	else if (file?.target.source === "local") await presentLocalFile(file.target.path, sessionId, file.reveal);
+	else if (file?.target.source === "local") await presentLocalFile(file.target.path, sessionId, { reveal: file.reveal });
 }
 
 /** Opens a file an Agent's conversation names: a Markdown link's destination,
