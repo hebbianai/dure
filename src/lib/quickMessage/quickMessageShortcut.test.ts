@@ -276,7 +276,7 @@ describe("installQuickMessageShortcut", () => {
 		expect(asks.calls).toEqual([K, null]);
 		for (const at of order) await asks.answer(at);
 		while (asks.inFlight() > 0) await asks.answer();
-		expect(asks.calls.at(-1)).toBeNull();
+		expect(asks.calls[asks.calls.length - 1]).toBeNull();
 		expect(current()).toBeNull();
 		expect(useStore.getState().quickMessageShortcut).toBeNull();
 		stop();
