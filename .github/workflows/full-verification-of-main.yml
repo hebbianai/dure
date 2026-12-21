@@ -226,6 +226,6 @@ jobs:
       body: >-
         The [nightly full verification](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
         of ${{ github.sha }} ${{ needs.outcome.outputs.checks == 'failure' &&
-        'has a failed check: each red job names its failed step, and the summary of a part that ran names its failed commands. A version needs all of them before it reaches Stable.' ||
+        'has a failed check: each red job names its failed step, and the summary of a part that ran names its failed commands. A version needs all of them but those marked night only before it reaches Stable.' ||
         'ended before its checks did, so it says nothing about main.' }}
         Merges and Beta versions do not wait for it.

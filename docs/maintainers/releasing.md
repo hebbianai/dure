@@ -304,13 +304,17 @@ parts that run at the same time
 ([`scripts/full-verification.mjs`](../../scripts/full-verification.mjs)): two
 on hosted Macs once its [hosted macOS turn](ci.md#the-line-for-hosted-macos-runners)
 comes, and four on Linux. Every gate runs in one part, so a command added to a
-gate runs there without a change. The script tests start processes and use the
+gate runs there without a change. A part can also run a package script that the
+release does not, after the release's commands, in a row marked night only: the
+Mac part with the app core serves a phone from real Hmux with no app
+(`pnpm test:hmux-phone-hub-native`). The script tests start processes and use the
 file system, so they run on the Macs as in the release; the interface tests and
 the static checks run on Linux. It publishes nothing, and no merge and no Beta
 version waits for it. A night with a failed check opens an issue, and later
 nights comment on it; a night that ended before its checks did says so in an
 issue of its own. Fix a failure on `main` soon: the next version for Stable
-needs every one of these checks. To run it at another time:
+needs every one of these checks but the night-only ones. To run it at another
+time:
 
 ```sh
 gh workflow run full-verification-of-main.yml --repo hebbianai/dure --ref main
