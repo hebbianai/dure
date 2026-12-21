@@ -27,6 +27,7 @@ export function DureDotLogo({ className }: { className?: string }) {
 		<canvas
 			ref={canvas}
 			aria-hidden="true"
+			tabIndex={-1}
 			data-slot="dure-dot-logo"
 			className={cn(
 				"pointer-events-none aspect-square shrink-0 text-foreground",
