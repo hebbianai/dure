@@ -17,6 +17,41 @@ test("mutations require exact revision or reviewed recipe digest", () => {
   assert.equal(command.body.idempotencyKey, "stable");
 });
 
+test("--id takes the beginning of an environment's ID, as text shows it, and sends the whole ID (#2924)", async () => {
+  const [vm, box, cloud] = ["4cce086b", "4cce08ff", "711e9f4d"].map((seed) => `env-${seed.repeat(8)}`);
+  const environments = [{ id: vm, name: "vm", revision: 2 }, { id: box, name: "box", revision: 1 }, { id: cloud, name: "cloud", revision: 3 }];
+  const destroy = async (id) => {
+    const requests = [];
+    const output = [];
+    const ok = await runEnvironmentCommand(["destroy", "--id", id, "--revision", "3", "--request-id", "one"], {
+      resolveBackend: async () => ({ profile: { id: "local" } }),
+      requestBackend: async (_profile, request) => {
+        requests.push(request.body);
+        return { result: request.body.action === "list" ? { schemaVersion: 1, environments } : { schemaVersion: 1, ok: true } };
+      },
+      output: (line) => output.push(JSON.parse(line)),
+    });
+    return { ok, requests, report: output[0] };
+  };
+  for (const typed of ["711e9f", "env-711e9f4d", cloud]) {
+    const { ok, requests } = await destroy(typed);
+    assert.equal(ok, true, typed);
+    assert.deepEqual(requests.at(-1), { schemaVersion: 1, action: "transition", operation: "destroy", id: cloud,
+      expectedRevision: 3, idempotencyKey: "one" });
+    // A whole ID goes as typed, without the list.
+    assert.equal(requests.length, typed === cloud ? 1 : 2, typed);
+  }
+  const several = await destroy("4cce08");
+  assert.equal(several.ok, false);
+  assert.deepEqual(several.report.error, { code: "environment_request_invalid",
+    message: '2 environments\' IDs begin with 4cce08. Retry with one of them: 4cce086b ("vm"), 4cce08ff ("box").' });
+  const none = await destroy("abcdef12");
+  assert.equal(none.report.error.code, "environment_not_found");
+  // Neither sent anything but the list.
+  assert.deepEqual([...several.requests, ...none.requests].map(({ action }) => action), ["list", "list"]);
+  assert.throws(() => parseEnvironmentCommand(["destroy", "--id", "711e9", "--revision", "3"]));
+});
+
 test("routes to the local backend and returns retry identity on an uncertain result", async () => {
   const output = [];
   const args = ["create", "--project", "/repo", "--recipe", "vm", "--digest", "sha256:" + "b".repeat(64), "--name", "Task", "--request-id", "create-one"];
@@ -140,7 +175,7 @@ test("doctor --provision creates, logs in with the returned details and destroys
   const { ok, lines, notices, sshCalls, actions } = await doctor(["--provision", "--json"], backend);
   assert.equal(ok, true);
   assert.deepEqual(actions, ["recipes", "create", "list", "list", "destroy", "list", "list"]);
-  assert.ok(notices.some((line) => line.startsWith(`… create started env-${"d".repeat(64)}`)), "stderr names the environment");
+  assert.ok(notices.some((line) => line.startsWith("… create started dddddddd;")), "stderr names the environment");
   const create = backend.calls[1];
   assert.equal(create.recipeId, "vm");
   assert.equal(create.recipeDigest, DIGEST);
@@ -163,7 +198,7 @@ test("a failed create reports the backend's destroy and logs in nowhere", async 
   assert.deepEqual(sshCalls, []);
   assert.deepEqual(actions, ["recipes", "create", "list", "list"]);
   assert.ok(lines.includes("✗ create — environment_create_exit_3: create exited with status 3; the recipe's private logs say why"), lines.join("\n"));
-  assert.ok(lines.includes(`✓ destroy — ran after the failed create; env-${"d".repeat(64)} is destroyed`), lines.join("\n"));
+  assert.ok(lines.includes("✓ destroy — ran after the failed create; dddddddd is destroyed"), lines.join("\n"));
 });
 
 test("a create whose output is not a result fails the result step, not create", async () => {
@@ -181,7 +216,7 @@ test("a failed cleanup after a failed create names the retry", async () => {
   assert.equal(ok, false);
   assert.ok(lines.includes("✗ destroy — environment_destroy_exit_2: ran after the failed create: destroy exited with status 2; " +
     "the recipe's private logs say why; its resources may remain\n" +
-    `    retry: dure environment destroy --id env-${"d".repeat(64)} --revision 2`), lines.join("\n"));
+    "    retry: dure environment destroy --id dddddddd --revision 2"), lines.join("\n"));
 });
 
 test("an interrupted create is destroyed by the doctor itself", async () => {
@@ -190,7 +225,7 @@ test("an interrupted create is destroyed by the doctor itself", async () => {
   assert.equal(ok, false);
   assert.deepEqual(actions, ["recipes", "create", "list", "list", "destroy", "list", "list"]);
   assert.ok(lines.some((line) => line.startsWith("✗ create — environment_operation_interrupted: the backend stopped")));
-  assert.ok(lines.some((line) => line.startsWith("✓ destroy — env-")));
+  assert.ok(lines.some((line) => line.startsWith("✓ destroy — dddddddd ")));
 });
 
 test("a failed login still destroys the environment", async () => {
@@ -201,7 +236,7 @@ test("a failed login still destroys the environment", async () => {
   assert.equal(ok, false);
   assert.deepEqual(actions.slice(-3), ["destroy", "list", "list"]);
   assert.ok(lines.includes("✗ ssh — environment_doctor_ssh_failed: dure@127.0.0.1:2222: Permission denied (publickey)."));
-  assert.ok(lines.some((line) => line.startsWith("✓ destroy — env-")));
+  assert.ok(lines.some((line) => line.startsWith("✓ destroy — dddddddd ")));
 });
 
 test("a create whose reply was lost is asked again with the same request ID", async () => {
@@ -228,7 +263,7 @@ test("a login check that cannot run still destroys the environment", async () =>
   });
   assert.equal(ok, false);
   assert.ok(lines.includes("✗ ssh — environment_doctor_ssh_failed: the login check could not run: no temporary folder"), lines.join("\n"));
-  assert.ok(lines.some((line) => line.startsWith("✓ destroy — env-")), lines.join("\n"));
+  assert.ok(lines.some((line) => line.startsWith("✓ destroy — dddddddd ")), lines.join("\n"));
 });
 
 test("a failed destroy keeps the environment's retry in view", async () => {
@@ -236,7 +271,7 @@ test("a failed destroy keeps the environment's retry in view", async () => {
   const { ok, lines } = await doctor(["--provision"], backend);
   assert.equal(ok, false);
   assert.ok(lines.includes("✗ destroy — environment_destroy_exit_1: destroy exited with status 1; the recipe's private logs say why; " +
-    `its resources may remain\n    retry: dure environment destroy --id env-${"d".repeat(64)} --revision 4`), lines.join("\n"));
+    "its resources may remain\n    retry: dure environment destroy --id dddddddd --revision 4"), lines.join("\n"));
 });
 
 test("Ctrl-C during create skips the login and still destroys", async () => {

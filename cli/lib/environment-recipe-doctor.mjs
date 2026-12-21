@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { backendTransportErrorReport } from "./backend-transport.mjs";
 import { runBoundedCommand } from "./bounded-command.mjs";
+import { shortId } from "./short-id.mjs";
 
 /** The backend's statuses while a lifecycle script runs. */
 const PENDING = new Set(["creating", "suspending", "resuming", "destroying"]);
@@ -237,7 +238,7 @@ async function provision(recipe, { projectPath }, context, report) {
     return report(failedStep("create", error, { requestId,
       retry: `dure environment list shows whether "${name}" started; destroy it with dure environment destroy --id ID --revision REVISION` }));
   }
-  context.notice(`… create started ${environment.id}; waiting for it to finish (Ctrl-C stops the check and destroys it)`);
+  context.notice(`… create started ${shortId(environment.id)}; waiting for it to finish (Ctrl-C stops the check and destroys it)`);
   try {
     environment = await settle(environment.id, context);
   } catch (error) {
@@ -306,10 +307,13 @@ async function check(request, context, report) {
   return provisionCheck(selected[0], request, context, report);
 }
 
-/** One line per step: its mark, name, code and what it means. */
-function environmentDoctorLine({ step, ok, recipe, code, detail, retry }) {
-  return `${ok ? "✓" : "✗"} ${step}${recipe ? ` ${recipe}` : ""} — ${code ? `${code}: ` : ""}${detail}` +
-    `${retry ? `\n    retry: ${retry}` : ""}`;
+/** One line per step: its mark, name, code and what it means. The line
+ * names the environment by its short ID, which --id takes; --json keeps the
+ * whole one (#2924). */
+function environmentDoctorLine({ step, ok, recipe, code, detail, retry, environment }) {
+  const shown = (text) => (environment ? text.replaceAll(environment, shortId(environment)) : text);
+  return `${ok ? "✓" : "✗"} ${step}${recipe ? ` ${recipe}` : ""} — ${code ? `${code}: ` : ""}${shown(detail)}` +
+    `${retry ? `\n    retry: ${shown(retry)}` : ""}`;
 }
 
 /**

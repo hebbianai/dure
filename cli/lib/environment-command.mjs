@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { backendRequestErrorReport } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { runEnvironmentDoctor } from "./environment-recipe-doctor.mjs";
+import { beginsWith, idBeginning, shortForm, shortIds } from "./short-id.mjs";
 
 const ENVIRONMENT_HELP = `dure environment — provision worktree compute from a repository recipe (Beta)
 
@@ -11,6 +12,8 @@ const ENVIRONMENT_HELP = `dure environment — provision worktree compute from a
   dure environment create --project PATH --recipe ID --digest SHA256 --name NAME [--request-id KEY]
   dure environment suspend|resume|destroy --id ID --revision N [--request-id KEY]
 
+--id takes an environment's ID, or 6 or more characters at its start.
+
 Recipes run on the local backend.
 Doctor checks the recipe file. With --provision it also runs create, logs in
 over SSH with the details create returned, and runs destroy: with a cloud
@@ -18,6 +21,9 @@ provider that creates billed resources for the length of the check.
 Create returns a durable pending record; use list to observe completion.
 Destroy deletes provider resources, including files and running sessions.
 Keep the same request ID when retrying an uncertain create.`;
+
+// An environment's whole ID, as the backend issues it.
+const ENVIRONMENT_ID = /^env-[0-9a-f]{64}$/u;
 
 // Each action's flags: a "value" flag takes the next argument, a "switch" none.
 const TRANSITION_FLAGS = { "--id": "value", "--revision": "value", "--request-id": "value" };
@@ -67,7 +73,7 @@ export function parseEnvironmentCommand(args) {
       recipeDigest: options["--digest"], name: options["--name"], idempotencyKey: options["--request-id"] ?? randomUUID() } };
   }
   const revision = Number(options["--revision"]);
-  if (!/^env-[0-9a-f]{64}$/u.test(options["--id"] ?? "") || !/^[1-9][0-9]*$/u.test(options["--revision"] ?? "") || !Number.isSafeInteger(revision)) throw new Error(ENVIRONMENT_HELP);
+  if (!(ENVIRONMENT_ID.test(options["--id"] ?? "") || shortForm(options["--id"])) || !/^[1-9][0-9]*$/u.test(options["--revision"] ?? "") || !Number.isSafeInteger(revision)) throw new Error(ENVIRONMENT_HELP);
   return { action, body: { ...base, action: "transition", operation: action, id: options["--id"],
     expectedRevision: revision, idempotencyKey: options["--request-id"] ?? randomUUID() } };
 }
@@ -87,6 +93,24 @@ function localEnvironmentInvoker(resolveBackend, requestBackend) {
   };
 }
 
+/** The whole ID of the environment `typed` names: itself when whole, else
+ * the one that `list` gives whose ID begins with it (#2924); or the error
+ * that sends nothing, for none or several. */
+async function wholeEnvironmentId(typed, invoke) {
+  if (ENVIRONMENT_ID.test(typed)) return { id: typed };
+  const { environments = [] } = await invoke({ schemaVersion: 1, action: "list" });
+  const beginning = idBeginning(typed);
+  const fits = environments.filter(({ id }) => beginsWith(id, beginning));
+  if (fits.length === 1) return { id: fits[0].id };
+  if (fits.length === 0) {
+    return { error: { code: "environment_not_found",
+      message: `No environment's ID begins with ${typed}. dure environment list shows them.` } };
+  }
+  const show = shortIds(environments.map(({ id }) => id));
+  return { error: { code: "environment_request_invalid", message: `${fits.length} environments' IDs begin with ${typed}. ` +
+    `Retry with one of them: ${fits.map(({ id, name }) => `${show(id)} (${JSON.stringify(name)})`).join(", ")}.` } };
+}
+
 /** `doctor` overrides the doctor's interrupts, stderr, login and clock in tests. */
 export async function runEnvironmentCommand(args, {
   resolveBackend, requestBackend = performBackendProfileRequest,
@@ -101,6 +125,14 @@ export async function runEnvironmentCommand(args, {
   }
   const retry = command.body.idempotencyKey ? { requestId: command.body.idempotencyKey } : {};
   try {
+    if (command.body.action === "transition") {
+      const environment = await wholeEnvironmentId(command.body.id, invoke);
+      if (environment.error) {
+        output(JSON.stringify({ error: environment.error, ...retry }));
+        return false;
+      }
+      command.body.id = environment.id;
+    }
     output(JSON.stringify({ ...(await invoke(command.body)), ...retry }));
     return true;
   } catch (error) {
