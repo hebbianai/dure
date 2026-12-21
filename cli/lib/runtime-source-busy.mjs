@@ -200,6 +200,11 @@ const pauseUnlessAborted = (ms, signal) => sleep(ms, undefined, { signal }).catc
 const busyKey = (error) => JSON.stringify([error.reasonCode ?? null, error.backgroundWork?.counts ?? null,
   error.backgroundWork?.scheduled?.length ?? 0]);
 
+/** What `beforeRetry` resolves to after a look that could not tell anything,
+ * such as one the backend did not answer: the wait pauses again, without a
+ * try. */
+export const WAIT_AGAIN = Symbol("wait again");
+
 /** Send one idle-only request again while its source is busy. A busy
  * refusal changed nothing. Before admission the backend marks it retry_same,
  * so `attempt()` may repeat the same request (its idempotency key and expected
@@ -208,9 +213,9 @@ const busyKey = (error) => JSON.stringify([error.reasonCode ?? null, error.backg
  * the backend gives any other answer, `timeoutMs` runs out or `signal` aborts.
  * `attempt` is never called once `signal` has aborted, so the report is absent
  * when that happened before the first try. After each pause, `beforeRetry()`
- * (when given) may end the wait with the report it resolves to. The backend's
- * admission stays the only judge of idle: nothing here reads the session or
- * keeps state. `onBusy` hears the first refusal and each one whose reason or
+ * (when given) may end the wait with the report it resolves to, or pause again
+ * without a try with WAIT_AGAIN. The backend's admission stays the only judge
+ * of idle: nothing here reads the session or keeps state. `onBusy` hears the first refusal and each one whose reason or
  * amount of named work differs from the one before. Resolves to the last
  * report and how the wait ended: `answered`, `timed_out` or `interrupted`. */
 export async function retryWhileSourceBusy(attempt, {
@@ -221,6 +226,8 @@ export async function retryWhileSourceBusy(attempt, {
   const waited = (outcome, tries) => ({ outcome, waitedMs: Math.max(0, now() - startedAt), tries });
   if (signal?.aborted) return { waited: waited("interrupted", 0) };
   let tries = 1;
+  // A pause after a look that told nothing also lengthens the next one.
+  let pauses = 0;
   let report = await attempt();
   let reported = null;
   while (isSourceBusyRefusal(report.error)) {
@@ -232,8 +239,10 @@ export async function retryWhileSourceBusy(attempt, {
     if (signal?.aborted || remainingMs <= 0) {
       return { report, waited: waited(signal?.aborted ? "interrupted" : "timed_out", tries) };
     }
-    await pause(Math.min(BUSY_RETRY_PAUSES_MS[Math.min(tries, BUSY_RETRY_PAUSES_MS.length) - 1], remainingMs));
+    pauses += 1;
+    await pause(Math.min(BUSY_RETRY_PAUSES_MS[Math.min(pauses, BUSY_RETRY_PAUSES_MS.length) - 1], remainingMs));
     const ended = signal?.aborted ? undefined : await beforeRetry?.();
+    if (ended === WAIT_AGAIN) continue;
     if (ended) return { report: ended, waited: waited("answered", tries) };
     if (signal?.aborted) continue;
     tries += 1;
