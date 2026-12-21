@@ -198,9 +198,7 @@ describe("sessionAccountChoices", () => {
 	});
 
 	it("sends an Antigravity account's tightest quota alone, as the desktop menu shows it", () => {
-		const bucket = (group: string, window: string, usedPercent: number) => ({
-			id: `${group}-${window}`,
-			name: "Quota",
+		const quota = (group: string, window: string, usedPercent: number) => ({
 			group,
 			window,
 			usedPercent,
@@ -219,18 +217,15 @@ describe("sessionAccountChoices", () => {
 				...unread,
 				usage: {
 					...report,
-					antigravityAccountSnapshots: [
-						{
-							credentialId: "acct-agy",
+					antigravityLogins: [
+						servedLogin("acct-agy", {
 							capturedAt: nowSec,
-							attemptedAt: nowSec,
-							error: null,
-							buckets: [
-								bucket("Gemini Models", "5h", 23),
-								bucket("Claude and GPT models", "5h", 64),
-								bucket("Claude and GPT models", "weekly", 8),
+							groupWindows: [
+								quota("Gemini Models", "5h", 23),
+								quota("Claude and GPT models", "5h", 64),
+								quota("Claude and GPT models", "weekly", 8),
 							],
-						},
+						}),
 					],
 				},
 				nowSec,
@@ -294,9 +289,13 @@ describe("sessionAccountChoices", () => {
 							modelWeekly: [],
 							otherWindows: [],
 							groupWindows: [],
+							quotaGroups: [],
 							separateLimits: [],
 							credits: null,
 							resetWindows: [],
+							source: null,
+							usageResetsAvailable: null,
+							lastCheck: null,
 						},
 					},
 				],

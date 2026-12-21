@@ -1,13 +1,17 @@
 //! What the person decided for a project (#2846) in the file: kept as the
 //! in-memory host keeps it, and a number taken away is never given again,
-//! also once the file was opened again.
+//! also once the file was opened again, nor to two keeps at once.
+
+use std::collections::BTreeMap;
 
 use dure_team::ask::{Answers, AskAnswer, AskOption, AskResponse, Question};
 use dure_team::host::{Answer, Command, Query, Reply};
-use dure_team::id::{ClientId, ResourceId};
+use dure_team::id::{ClientId, PrincipalId, ResourceId};
 
 use super::kept::{acting, local, own_agent};
-use super::support::{Both, NOW};
+use super::support::{Both, HARBOR, NOW, Runner, look, org, run};
+use crate::error::StoreError;
+use crate::store::TeamStore;
 
 const PROJECT: &str = "/work/harbor/.git";
 
@@ -48,16 +52,21 @@ fn post(
     }
 }
 
-#[tokio::test]
-async fn decisions_are_kept_and_a_number_is_never_given_twice() {
-    let (mut both, mina) = Both::personal().await;
-    let (lead, dm) = own_agent(&mut both, &mina, "lead").await;
-    let agent = acting(&mina, &lead, NOW);
-    let person = local(&mina, NOW);
+/// `count` questions of the agent `lead`, each answered on its card, by
+/// their sequence numbers: question `n` asks "Question n?".
+async fn answered(
+    both: &mut Both,
+    mina: &PrincipalId,
+    lead: &PrincipalId,
+    dm: &ResourceId,
+    count: u64,
+) -> Vec<u64> {
+    let agent = acting(mina, lead, NOW);
+    let person = local(mina, NOW);
     let mut asked = Vec::new();
-    for n in 1..=3 {
+    for n in 1..=count {
         let ask = post(
-            &dm,
+            dm,
             &format!("q-{n}"),
             &format!("Question {n}?"),
             Some(choice()),
@@ -72,13 +81,22 @@ async fn decisions_are_kept_and_a_number_is_never_given_twice() {
                 option_ids: vec!["fresh".to_string()],
             }),
         };
-        let answer = post(&dm, &format!("a-{n}"), "", None, Some(chose));
+        let answer = post(dm, &format!("a-{n}"), "", None, Some(chose));
         assert!(matches!(
             both.run(&person, &answer).await,
             Ok(Reply::Posted { .. })
         ));
         asked.push(seq);
     }
+    asked
+}
+
+#[tokio::test]
+async fn decisions_are_kept_and_a_number_is_never_given_twice() {
+    let (mut both, mina) = Both::personal().await;
+    let (lead, dm) = own_agent(&mut both, &mina, "lead").await;
+    let person = local(&mina, NOW);
+    let asked = answered(&mut both, &mina, &lead, &dm, 3).await;
     let keep = |seq: u64| Command::KeepDecision {
         conversation: dm.clone(),
         seq,
@@ -113,4 +131,66 @@ async fn decisions_are_kept_and_a_number_is_never_given_twice() {
             (3, "Question 3?", "Start fresh")
         ]
     );
+}
+
+/// Keeps that race (the Dure lead's store check on #3375): one store decides
+/// and stores one command at a time, so each keep gets a number of its own
+/// and its own words; and a second connection to the file is refused before
+/// it reads or writes anything, so it overwrites no decision.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keeps_at_once_get_numbers_of_their_own_and_a_second_connection_writes_nothing() {
+    let (mut both, mina) = Both::personal().await;
+    let (lead, dm) = own_agent(&mut both, &mina, "lead").await;
+    let asked = answered(&mut both, &mina, &lead, &dm, 8).await;
+    let keeps: Vec<_> = asked
+        .iter()
+        .map(|&seq| {
+            let (store, person) = (both.store.clone(), local(&mina, NOW));
+            let keep = Command::KeepDecision {
+                conversation: dm.clone(),
+                seq,
+            };
+            tokio::spawn(async move { (seq, run(&store, person, keep).await) })
+        })
+        .collect();
+    let words: BTreeMap<u64, String> = (asked.iter().enumerate())
+        .map(|(at, &seq)| (seq, format!("Question {}?", at + 1)))
+        .collect();
+    let mut given = BTreeMap::new();
+    for keep in keeps {
+        let (seq, kept) = keep.await.expect("it ran");
+        let Ok(Ok(Reply::Decided { number, left: None })) = kept else {
+            panic!("kept: {kept:?}");
+        };
+        assert_eq!(given.insert(number, seq), None, "{number} given twice");
+    }
+    assert_eq!(
+        given.keys().copied().collect::<Vec<_>>(),
+        (1..=8).collect::<Vec<_>>()
+    );
+    let before = kept(&both.store).await;
+    let own: BTreeMap<_, _> = (given.iter())
+        .map(|(&number, &seq)| (number, (seq, words[&seq].clone())))
+        .collect();
+    assert_eq!(before, own, "each holds the question it came from");
+
+    let second = TeamStore::open(
+        both.directory.path(),
+        org(HARBOR),
+        Runner::default().ports(),
+    );
+    assert!(matches!(second.await, Err(StoreError::InUse)));
+    assert_eq!(kept(&both.store).await, before);
+}
+
+/// The project's decisions in the file, by number: where each came from and
+/// what it asked.
+async fn kept(store: &TeamStore) -> BTreeMap<u64, (u64, String)> {
+    let kept = look(store, |facts| {
+        let decisions = facts.decisions(PROJECT, 20).into_iter();
+        decisions
+            .map(|decision| (decision.number, (decision.seq, decision.question)))
+            .collect()
+    });
+    kept.await.expect("read")
 }

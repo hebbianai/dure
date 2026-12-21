@@ -5507,6 +5507,7 @@ fn awaiting_approval(name: &str) -> (UnixAgentPromptFixture, String) {
             }),
             dialog_name: None,
             always: None,
+            reason: None,
         }),
         causality: event(2),
         ..fixture.waiting_report(Some(conversation_id))

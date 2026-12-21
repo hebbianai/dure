@@ -1,6 +1,7 @@
 import { Check } from "lucide-react";
 import { useId, useState } from "react";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { TeamKeepDecided } from "@/components/team/TeamDecisions";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
 import { usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
@@ -8,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { t } from "@/lib/i18n";
 import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
-import { askNoteKey, fieldsAnswer, settledAnswer, withinFieldBytes } from "@/lib/team/askCard";
+import { askNoteKey, fieldsAnswer, keptFor, settledAnswer, withinFieldBytes } from "@/lib/team/askCard";
 import type {
 	ConversationKey,
 	TeamAnswerGiven,
@@ -156,7 +157,7 @@ function Fields({
  * was chosen or filled in. Only the person it asks answers it, and only
  * from the card; a form this build can't draw shows its words and that a
  * newer Dure can answer. An answer is information for the agent, never a
- * permission. */
+ * permission; one chosen or filled in can be kept for the project (#2846). */
 export function TeamAsk({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { snapshot, actions } = useTeamChannels();
 	const [busy, setBusy] = useState(false);
@@ -183,12 +184,15 @@ export function TeamAsk({ conversation, message }: { conversation: ConversationK
 		},
 	};
 	const value = settled === "words" ? undefined : settled;
+	// Only the person it asked keeps what they answered.
+	const project = message.author === snapshot.viewer ? undefined : keptFor(ask, settled);
 	return (
 		<div data-slot="team-ask" className="flex flex-col gap-1.5 pt-0.5">
 			{response.kind === "select" && <Choices response={response} settled={value} answering={answering} />}
 			{response.kind === "fields" && <Fields fields={response.fields} settled={value} answering={answering} />}
 			{note && <p className="m-0 text-muted-foreground">{t(note)}</p>}
 			{notice && <TeamInlineNotice notice={notice} />}
+			{project && <TeamKeepDecided conversation={conversation} seq={message.seq} project={project} />}
 		</div>
 	);
 }

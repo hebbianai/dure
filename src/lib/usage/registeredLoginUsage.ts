@@ -41,10 +41,20 @@ export interface LoginCredits {
 	balance: number | null;
 }
 
+/** The app's latest account usage check of the login, which may have
+ * failed since the reading. */
+interface LoginUsageCheck {
+	checkedAtMs: number;
+	error: string | null;
+}
+
 /** What the host last recorded about one login's use. */
 export interface RegisteredLoginUsage {
 	/** When the reading behind the 5-hour and weekly windows was captured. */
 	capturedAtMs: number | null;
+	/** Which reading that is: the app's account usage check, or an active
+	 * Claude session's statusLine read after it; null when there is none. */
+	source: "check" | "statusLine" | null;
 	fiveHour: LoginUsageWindow | null;
 	weekly: LoginUsageWindow | null;
 	/** Each model's own weekly window, by the provider's name for the model. */
@@ -53,9 +63,15 @@ export interface RegisteredLoginUsage {
 	otherWindows: LoginUsageWindow[];
 	/** Windows over one group of models (Antigravity's quotas). */
 	groupWindows: (LoginUsageWindow & { group: string; window: string })[];
+	/** Every group of models the reading names, its windows that reset
+	 * since included: which group limits a model is read over all of them. */
+	quotaGroups: string[];
 	separateLimits: LoginSeparateLimit[];
 	resetWindows: LoginResetWindow[];
 	credits: LoginCredits | null;
+	/** How many usage resets the provider offers the account. */
+	usageResetsAvailable: number | null;
+	lastCheck: LoginUsageCheck | null;
 }
 
 /** One registered login as its backend observed it on its host. */
@@ -129,6 +145,16 @@ function credits(value: unknown): LoginCredits | null {
 	};
 }
 
+function lastCheck(value: unknown): LoginUsageCheck | null {
+	const check = asRecord(value);
+	const checkedAtMs = epochMs(check?.checkedAtMs);
+	if (!check || checkedAtMs === null) return null;
+	return {
+		checkedAtMs,
+		error: typeof check.error === "string" && check.error ? check.error : null,
+	};
+}
+
 function resetWindows(value: unknown): LoginResetWindow[] {
 	return (Array.isArray(value) ? value : []).flatMap((entry) => {
 		const reset = asRecord(entry);
@@ -153,8 +179,13 @@ function resetWindows(value: unknown): LoginResetWindow[] {
 export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 	const usage = asRecord(value);
 	if (!usage) return null;
+	const resets = usage.usageResetsAvailable;
 	return {
 		capturedAtMs: epochMs(usage.capturedAtMs),
+		source:
+			usage.source === "check" || usage.source === "statusLine"
+				? usage.source
+				: null,
 		fiveHour: usageWindow(usage.fiveHour),
 		weekly: usageWindow(usage.weekly),
 		modelWeekly: namedWindows(usage.modelWeekly, "model"),
@@ -162,9 +193,17 @@ export function parseLoginUsage(value: unknown): RegisteredLoginUsage | null {
 			({ usedPercent, resetsAtMs }) => ({ usedPercent, resetsAtMs }),
 		),
 		groupWindows: namedWindows(usage.groupWindows, "group", "window"),
+		quotaGroups: (Array.isArray(usage.quotaGroups) ? usage.quotaGroups : []).filter(
+			(group): group is string => typeof group === "string" && group !== "",
+		),
 		separateLimits: separateLimits(usage.separateLimits),
 		resetWindows: resetWindows(usage.resetWindows),
 		credits: credits(usage.credits),
+		usageResetsAvailable:
+			Number.isSafeInteger(resets) && (resets as number) >= 0
+				? (resets as number)
+				: null,
+		lastCheck: lastCheck(usage.lastCheck),
 	};
 }
 

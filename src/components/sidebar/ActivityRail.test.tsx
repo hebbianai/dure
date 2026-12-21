@@ -18,7 +18,6 @@ import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
 import {
@@ -184,22 +183,6 @@ describe("ActivityRail", () => {
 		expect(useWindowSidebarStore.getState().tab).toBe("files");
 	});
 
-	it("turns the new Work screen off and on with Alt and Shift on Work, and goes nowhere", () => {
-		useWindowSidebarStore.setState({ open: true });
-		useWindowSidebarStore.getState().setTab("files");
-		render(<ActivityRail onOpenSettings={vi.fn()} />);
-		const work = screen.getByRole("button", { name: t("work.title") });
-		const altShiftClick = () =>
-			act(() => {
-				work.dispatchEvent(new MouseEvent("click", { bubbles: true, altKey: true, shiftKey: true }));
-			});
-		altShiftClick();
-		expect(workPreviewOn()).toBe(false);
-		expect(useWindowSidebarStore.getState().tab).toBe("files");
-		altShiftClick();
-		expect(workPreviewOn()).toBe(true);
-	});
-
 	it("leaves Work out of other windows' rails", () => {
 		windows.isMainWindow.mockReturnValue(false);
 		render(<ActivityRail onOpenSettings={vi.fn()} />);
@@ -312,17 +295,6 @@ describe("ActivityRail", () => {
 				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 1 })}` })
 					.textContent,
 			).toBe("1");
-			// The old Work screen does not read them.
-			act(() => {
-				turnWorkPreview();
-			});
-			expect(screen.getByRole("button", { name: t("work.title") }).textContent).toBe("");
-			expect(
-				screen.getByRole("button", { name: `${t("team.title")} · ${t("team.rail.unread", { count: 3 })}` }),
-			).toBeTruthy();
-			act(() => {
-				turnWorkPreview();
-			});
 			cleanup();
 			windows.isMainWindow.mockReturnValue(false);
 			render(<ActivityRail onOpenSettings={vi.fn()} />);

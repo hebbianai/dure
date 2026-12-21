@@ -702,6 +702,29 @@ pub(crate) struct ProviderConversationIdentity {
     pub(crate) conversation_id: String,
 }
 
+impl ProviderConversationIdentity {
+    /// Whether this Host-reported conversation identity belongs to the exact
+    /// native checkpoint generation `authority` and names a valid conversation
+    /// token.
+    pub(crate) fn matches_authority(
+        &self,
+        authority: &dure_app::AgentCheckpointBindingAuthorityV1,
+    ) -> bool {
+        self.session_id == authority.binding.session_id
+            && self.workspace_id == authority.runtime_workspace_id
+            && self.runner_principal == authority.runner_principal
+            && self.runner_instance == authority.runner_instance
+            && self.channel_epoch == authority.channel_epoch
+            && self.host_instance_id == authority.host_instance_id
+            && self.terminal_epoch == authority.terminal_epoch
+            && valid_token(&self.conversation_id)
+    }
+
+    pub(crate) fn provider_id(&self) -> &str {
+        &self.provider_id
+    }
+}
+
 pub(crate) struct ExpectedHmuxSession<'a> {
     pub(crate) session_id: &'a str,
     pub(crate) workspace_id: &'a str,

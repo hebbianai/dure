@@ -1,19 +1,28 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import {
-  BETA_UPDATER_URL,
-  planBetaMetadataUpdate,
+  RELEASE_FEEDS,
+  planFeedUpdate,
+  stableManifest,
   withLinuxPlatforms,
-} from "./lib/beta-release-metadata.mjs";
+} from "./lib/release-feed.mjs";
+
+const planBetaMetadataUpdate = (input) => planFeedUpdate({ channel: "beta", ...input });
 
 test.each(["tauri.conf.json", "tauri.beta.conf.json"])(
   "%s consumes the feed maintained by public release publication",
   (filename) => {
     const config = JSON.parse(readFileSync(new URL(`../src-tauri/${filename}`, import.meta.url), "utf8"));
-    expect(config.plugins.updater.endpoints).toEqual([BETA_UPDATER_URL]);
+    expect(config.plugins.updater.endpoints).toEqual([RELEASE_FEEDS.beta.url]);
   },
 );
+
+test("the app reads exactly the two feeds the release tooling writes (#2865)", () => {
+  const source = readFileSync(new URL("../src-tauri/src/app_update.rs", import.meta.url), "utf8");
+  const feeds = [...source.matchAll(/const (\w+)_FEED: &str =\s*"([^"]+)";/g)].map(([, name, url]) => [name, url]);
+  expect(feeds).toEqual([["BETA", RELEASE_FEEDS.beta.url], ["STABLE", RELEASE_FEEDS.stable.url]]);
+});
 
 const valid = {
   channel: "beta", version: "0.2.2", pub_date: "2026-09-08T00:00:00Z",
@@ -95,4 +104,28 @@ test.each([
   const value = JSON.parse(withLinuxPlatforms(Buffer.from(JSON.stringify(linuxRelease("0.2.63"))), (file) => `signature of ${file}`));
   change(value);
   expect(() => planBetaMetadataUpdate({ tag: "v0.2.63", bytes: Buffer.from(JSON.stringify(value)), signature: "signed-fixture", previous: null })).toThrow("beta_manifest_invalid");
+});
+
+describe("the Stable feed (#2865)", () => {
+  const release = linuxRelease("0.2.63");
+  const bytes = Buffer.from(`${JSON.stringify(release, null, 2)}\n`);
+
+  test("offers a release's own files and signatures, named for Stable", () => {
+    const stable = stableManifest(bytes);
+    expect(JSON.parse(stable)).toEqual({ ...release, channel: "stable" });
+    expect(planFeedUpdate({ channel: "stable", tag: "v0.2.63", bytes: stable, signature: "signed-fixture", previous: null }))
+      .toEqual({ message: "Update Dure stable metadata to v0.2.63", branch: "main", content: stable.toString("base64") });
+  });
+
+  test("keeps Beta and Stable manifests apart", () => {
+    expect(() => planFeedUpdate({ channel: "stable", tag: "v0.2.63", bytes, signature: "signed-fixture", previous: null }))
+      .toThrow("stable_manifest_invalid");
+    expect(() => planBetaMetadataUpdate({ tag: "v0.2.63", bytes: stableManifest(bytes), signature: "signed-fixture", previous: null }))
+      .toThrow("beta_manifest_invalid");
+    const prior = stableManifest(bytes);
+    const sha = createHash("sha1").update(`blob ${prior.length}\0`).update(prior).digest("hex");
+    const previous = { type: "file", path: "beta/latest.json", encoding: "base64", content: prior.toString("base64"), sha };
+    expect(() => planFeedUpdate({ channel: "stable", tag: "v0.2.63", bytes: prior, signature: "signed-fixture", previous }))
+      .toThrow("stable_metadata_file_invalid");
+  });
 });

@@ -115,6 +115,7 @@ function keeper(changed = () => {}): KeptPosts {
 			changed();
 		},
 		onChange: () => () => {},
+		alone: (work) => work(),
 	};
 }
 
@@ -803,6 +804,35 @@ describe("the conversations with the person's agents", () => {
 		const files = made.workspaceOf("build")?.files;
 		expect(await files?.read({ conversation: "c", seq: 1 }, { id: "att-1", name: "plan.md", mediaType: "text/markdown", bytes: 9, sha256: "ab" })).toMatchObject({ refused: { reason: "denied" } });
 		expect(made.workspaceOf("build")?.client).toBe(client);
+		stop();
+	});
+
+	it("keep what the person decided once their backend does, the same lists while it still does (#2846)", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.workspaceOf("build")?.decisions).toBeUndefined();
+		// It goes away and is there again, read anew each time.
+		const comesBack = async (says: WorkspaceStatus) => {
+			build.says = says;
+			build.down = true;
+			await build.tell();
+			build.down = false;
+			const asked = build.status.mock.calls.length;
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(build.status.mock.calls.length).toBeGreaterThan(asked);
+		};
+		const open = build.says;
+		await comesBack({ ...open, decisions: true } as WorkspaceStatus);
+		const decisions = made.workspaceOf("build")?.decisions;
+		expect(decisions).toBeDefined();
+		await comesBack({ ...open, decisions: true } as WorkspaceStatus);
+		expect(made.workspaceOf("build")?.decisions).toBe(decisions);
+		// One that no longer keeps them offers none.
+		await comesBack(open);
+		expect(made.workspaceOf("build")?.decisions).toBeUndefined();
 		stop();
 	});
 

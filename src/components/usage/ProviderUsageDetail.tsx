@@ -18,9 +18,9 @@ import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { activeAccount, agentAccount } from "@/lib/agents/providers";
 import { withCodexCheck } from "@/lib/usage/accountUsageMeter";
 import {
+	accountCheckFreshness,
 	accountLoginUsage,
-	accountSnapshotForCredential,
-	accountSnapshotFreshness,
+	accountUsageCheck,
 } from "@/lib/usage/accountUsageSnapshots";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import { codexAccountUsage } from "@/lib/usage/usageAccounts";
@@ -208,7 +208,8 @@ function codexCredentialUsageSummary(
 	u5: UsageRecentReport,
 	nowSec: number,
 ): CredentialSummary {
-	const snapshot = accountSnapshotForCredential(u5.codexAccountSnapshots, id);
+	const login = accountLoginUsage(u5.codexLogins, id);
+	const check = accountUsageCheck(login);
 	// 전체 fallback은 어느 credential 것인지 증명하지 못한다. 목록의 각 행에
 	// 같은 전역 값을 복제하지 않고, 저널로 귀속된 값만 세션 fallback으로 쓴다.
 	const logged = codexAccountUsage(u5.codexAccounts, id)?.usage ?? {
@@ -217,14 +218,9 @@ function codexCredentialUsageSummary(
 		usedPercentWeekly: null,
 		resetsAt: null,
 		weeklyResetsAt: null,
-		usedPercentCapturedAt: null,
 		rateLimits: [],
 	};
-	const usage = withCodexCheck(
-		logged,
-		accountLoginUsage(u5.codexLogins, id),
-		nowSec,
-	);
+	const usage = withCodexCheck(logged, login, nowSec);
 	const shortReset = usageDurationLabel(fmtReset(usage.resetsAt, nowSec));
 	const weeklyReset = usageDurationLabel(fmtReset(usage.weeklyResetsAt, nowSec));
 	const limits = [
@@ -237,22 +233,22 @@ function codexCredentialUsageSummary(
 	]
 		.filter(Boolean)
 		.join(" / ");
-	const capturedAgo = usageDurationLabel(fmtAgo(snapshot?.capturedAt, nowSec));
-	const freshness = accountSnapshotFreshness(snapshot, nowSec);
-	const source = snapshot?.capturedAt
-		? snapshot.error
+	const capturedAgo = usageDurationLabel(fmtAgo(check?.capturedAt, nowSec));
+	const freshness = accountCheckFreshness(check, nowSec);
+	const source = check?.capturedAt
+		? check.error
 			? t("usage.source.refreshFailedKeepLast")
 			: freshness === "stale"
 				? t("usage.source.lastValueAgo", { ago: capturedAgo ?? "—" })
 				: t("usage.source.checkedAgo", { ago: capturedAgo ?? "—" })
-		: snapshot?.error
+		: check?.error
 			? limits
 				? t("usage.source.refreshFailedSessionRecord")
 				: t("usage.status.checkFailed")
 			: limits
 				? t("usage.source.sessionRecord")
 				: t("usage.status.noneObserved");
-	return { limits, source, warning: Boolean(snapshot?.error) };
+	return { limits, source, warning: Boolean(check?.error) };
 }
 
 /** A line of use under each credential, for a provider whose check reads the

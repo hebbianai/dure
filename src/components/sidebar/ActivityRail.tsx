@@ -53,8 +53,6 @@ import {
 	resurfaceUpdateNotices,
 } from "@/lib/updates/updateNotice";
 import { useUpdateNoticeSnapshot } from "@/lib/updates/useUpdateNoticeSnapshot";
-import { showToast } from "@/lib/toast";
-import { turnWorkPreview, useWorkPreview } from "@/lib/work/workPreview";
 import { SIDEBAR_RAIL_WIDTH } from "@/lib/sidebar/windowSidebarState";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
@@ -197,8 +195,7 @@ export function ActivityRail({
 	// Channels. On Work an agent counts once: as unread when its words wait
 	// unread, else as needing the person.
 	const teamUnread = useTeamUnread();
-	const workPreview = useWorkPreview();
-	const agentsOnWork = attentionTab === "work" && workPreview;
+	const agentsOnWork = attentionTab === "work";
 	const attentionCount = agentsOnWork
 		? needYouOnly(needsPerson.keys(), teamUnread)
 		: needsPerson.size;
@@ -297,15 +294,7 @@ export function ActivityRail({
 					count={badge?.count}
 					aria-pressed={selected}
 					aria-expanded={selected && sidebarOpen}
-					onClick={(event) => {
-						// The new Work screen, off in 0.2.x (#2863), is turned
-						// on and off here, where nobody clicks by chance.
-						if (id === "work" && event.altKey && event.shiftKey) {
-							showToast(t(turnWorkPreview() ? "work.preview.on" : "work.preview.off"));
-							return;
-						}
-						openView(id);
-					}}
+					onClick={() => openView(id)}
 				>
 					<Icon className={RAIL_ICON_SIZE} />
 				</RailButton>

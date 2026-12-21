@@ -1613,6 +1613,7 @@ mod tests {
             dialog: None,
             dialog_name: Some("approve".into()),
             always: None,
+            reason: None,
         };
         let shown = |partial| {
             Some(AllowShown {

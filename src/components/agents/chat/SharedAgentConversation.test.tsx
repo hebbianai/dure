@@ -15,7 +15,7 @@ import { useStore } from "@/store";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import { SharedAgentConversation } from "./SharedAgentConversation";
 import { heldLiveText } from "@/test/chatLiveTextFixture";
-import { withCodexLogins } from "@/test/loginUsageFixture";
+import { codexLogin } from "@/test/loginUsageFixture";
 
 const mocks = vi.hoisted(() => ({
 	session: null as unknown as AgentChatSessionView,
@@ -281,14 +281,13 @@ it("shares the pane menu in the title row, including account usage and account m
 		usedPercentWeekly: null,
 		resetsAt: null,
 		weeklyResetsAt: null,
-		usedPercentCapturedAt: null,
 		rateLimits: [],
 	};
-	mocks.usage.mockResolvedValue(withCodexLogins({
+	mocks.usage.mockResolvedValue({
 		claude: empty,
 		codex: empty,
 		codexAccounts: [],
-		codexAccountSnapshots: [
+		codexLogins: [
 			{
 				credentialId: "work",
 				capturedAt: Date.now() / 1000,
@@ -305,8 +304,8 @@ it("shares the pane menu in the title row, including account usage and account m
 					},
 				],
 			},
-		],
-	}));
+		].map(codexLogin),
+	});
 	useStore.setState({
 		accounts: [
 			{

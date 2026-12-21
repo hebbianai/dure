@@ -19,6 +19,7 @@ import type { RemoteSession } from "./sessions";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "./censusView";
 import { readAppStore } from "./appStore";
 import { t } from "./i18n";
+import { placeId } from "./personalPlaces";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 
 const NOW = 1_700_000_000_000;
@@ -136,6 +137,11 @@ function said(
 
 function inbox(rows: TeamRecentConversation[]): RecentSource[] {
   return [{ id: "h1", label: "맥북", reachable: true, readAtMs: NOW, rows }];
+}
+
+/** What agents on the server "build-01" said, as the computer "맥북" reaches it. */
+function onServer(rows: TeamRecentConversation[]): RecentSource {
+  return { id: placeId("h1", "build-1"), label: "build-01", reachable: true, readAtMs: NOW, rows };
 }
 
 const ONE_DESKTOP = {
@@ -546,6 +552,46 @@ describe("the Work list", () => {
     expect(row.querySelector(".work-row__words")?.textContent).toBe("Two ways to fix it.");
   });
 
+  it("names the server on a server's rows, and only when on this computer's", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("a", "waiting", 90)]),
+        said: [...inbox([said("a", "Here.", 3)]), onServer([said("far", "There.", 2)])],
+      }),
+      noActions,
+    );
+    const time = (name: string) =>
+      [...screen.querySelectorAll(".work-row, .work-approval")]
+        .find((row) => row.querySelector(".work-row__name")?.textContent === name)
+        ?.querySelector(".work-row__time")?.textContent;
+    expect(time("far")).toBe(`build-01 · ${t("work.time.minutes", { n: 2 })}`);
+    expect(time("a")).toBe(t("work.time.minutes", { n: 3 }));
+    const where = [...screen.querySelectorAll(".work-row__where")].map((name) => name.textContent);
+    expect(where).toEqual(["build-01"]);
+    // Its parts stand beside the agent's name, so the server's is the one cut.
+    expect(screen.querySelector(".work-row__where")?.parentElement?.classList).toContain("work-row__time--server");
+  });
+
+  it("says once that a row of a name another computer shares is a server's", () => {
+    const far = said("a", "There.", 2, {
+      conversation: "cnv-far",
+      with: [{ principal: "prn-far", kind: "agent", agentId: "agent-far", name: "a" }],
+    });
+    const screen = renderHomeScreen(
+      model({ ...onLaptop([agent("a", "waiting", 90)]), said: [...inbox([said("a", "Here.", 3)]), onServer([far])] }),
+      noActions,
+    );
+    const rows = [...screen.querySelectorAll(".work-row")];
+    expect(rows).toHaveLength(2);
+    const runsOn = (row: Element) => row.querySelector(".session-row__field")?.textContent;
+    const where = (row: Element) => row.querySelector(".work-row__where")?.textContent;
+    const server = rows.filter((row) => where(row) !== undefined);
+    const own = rows.filter((row) => where(row) === undefined);
+    expect(server.map(where)).toEqual(["build-01"]);
+    expect(server.map(runsOn)).toEqual([undefined]);
+    expect(own.map(runsOn)).toEqual([t("agents.row.runsOn", { location: "맥북" })]);
+  });
+
   it("says a conversation's agent works now in place of its newest words, unless a message waits", () => {
     const screen = renderHomeScreen(
       model({
@@ -802,21 +848,23 @@ describe("an approval in its row", () => {
 });
 
 describe("an agent that exited unexpectedly", () => {
-  it("leads to its session's details instead of attaching", () => {
+  it("stands in Search alone, waiting on no one, and leads to its session's details instead of attaching", () => {
     const info = vi.fn();
     const open = vi.fn();
+    const gone = agent("gone", "exited", 3, {
+      ready: false,
+      terminal_epoch: "epoch-gone",
+      failure: { code: "provider_exited", terminal_epoch: "epoch-gone", occurred_unix_ms: String(NOW) },
+    });
+    // Its session ended: the list leaves it out, as the desktop's does.
+    expect(rowOf(renderHomeScreen(model(onLaptop([gone])), noActions), "gone")).toBeUndefined();
     const screen = renderHomeScreen(
-      model(onLaptop([
-        agent("gone", "exited", 3, {
-          ready: false,
-          terminal_epoch: "epoch-gone",
-          failure: { code: "provider_exited", terminal_epoch: "epoch-gone", occurred_unix_ms: String(NOW) },
-        }),
-      ])),
+      model({ ...onLaptop([gone]), search: { query: "" } }),
       { ...noActions, info, open },
     );
     const row = rowOf(screen, "gone")!;
-    expect(row.classList.contains("work-row--waits")).toBe(true);
+    expect(row.classList.contains("work-row--waits")).toBe(false);
+    expect(row.querySelector(".work-row__unread")).toBeNull();
     expect(row.querySelector(".work-row__words")?.textContent).toBe(t("home.needsYou.unexpectedExit"));
     row.querySelector<HTMLButtonElement>(".work-row__open")?.click();
     expect(info).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "gone" }));
@@ -944,6 +992,8 @@ describe("the foot", () => {
       on: screen.querySelector(".work-foot__dot")?.classList.contains("work-foot__dot--on"),
     };
   };
+  const dot = (overrides: Partial<CensusModel>) =>
+    [...(renderHomeScreen(model(overrides), noActions).querySelector(".work-foot__dot")?.classList ?? [])];
 
   it("says how many of the paired computers are connected", () => {
     expect(foot({})).toEqual({ words: t("work.foot.noComputer"), on: false });
@@ -957,6 +1007,20 @@ describe("the foot", () => {
       words: t("work.foot.computers.other", { n: 3 }),
       on: true,
     });
+  });
+
+  it("is amber while some can't be reached, and names the only one", () => {
+    const screen = renderHomeScreen(model({ computers: { paired: 3, connected: 2, away: "gpu-01" } }), noActions);
+    expect(screen.querySelector(".work-foot__count")?.textContent).toBe(t("work.foot.cantReach", { name: "gpu-01" }));
+    // The name and the words around it are runs of their own: the line breaks only between them.
+    const whole = screen.querySelector(".work-foot__count .text-whole")?.textContent ?? "";
+    expect(whole).toContain("gpu-01");
+    const words = [...screen.querySelectorAll(".work-foot__count .work-foot__words")].map((each) => each.textContent);
+    expect(words).toEqual([screen.querySelector(".work-foot__count")?.textContent?.replace(whole, "").trim()]);
+    expect(dot({ computers: { paired: 3, connected: 2, away: "gpu-01" } })).toEqual(["work-foot__dot", "work-foot__dot--away"]);
+    expect(dot({ computers: { paired: 3, connected: 1 } })).toEqual(["work-foot__dot", "work-foot__dot--away"]);
+    expect(dot({ computers: { paired: 3, connected: 0 } })).toEqual(["work-foot__dot"]);
+    expect(dot({ computers: { paired: 3, connected: 3 } })).toEqual(["work-foot__dot", "work-foot__dot--on"]);
   });
 
   it("counts the computers that listed their sessions when it is told none", () => {
