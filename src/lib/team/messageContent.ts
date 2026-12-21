@@ -3,10 +3,14 @@
 // never HTML. The subset is what chat needs: paragraphs and line breaks,
 // headings, strong, emphasis, strikethrough, inline code, fenced code,
 // quotes, lists, tables, rules, links and mentions (#3014). Links survive
-// only for https, http and mailto; anything else stays the text it was.
+// only for https, http and mailto. A bracketed link to what reads as a
+// file is a link to that file (#2908), which only Dure's file viewer
+// opens; anything else stays the text it was.
 // The tree never leaves the client that reads it: each client parses the
 // body it receives. The hostile inputs and the tree each one gives are in
 // crates/dure-app/team/testdata/content-v1.json.
+
+import { fileLocationFromHref, isOnAnotherShare, readsAsFile } from "@/lib/files/fileLocation";
 
 export type ContentInline =
 	| { type: "text"; text: string }
@@ -15,6 +19,10 @@ export type ContentInline =
 	| { type: "strike"; children: ContentInline[] }
 	| { type: "code"; text: string }
 	| { type: "link"; href: string; children: ContentInline[] }
+	/** A link to a file on its author's computer: the destination as written
+	 * (`src/app.ts:12`, `~/notes.md#L4`), which `fileLocationFromHref` reads.
+	 * Never an `href`: the window goes nowhere for it. */
+	| { type: "file_link"; file: string; children: ContentInline[] }
 	| { type: "mention"; handle: string }
 	| { type: "break" };
 
@@ -72,6 +80,16 @@ const WORD = /[\p{L}\p{N}_]/u;
 /** Whether a link may point here: the web, or a mail address. */
 export function isAllowedLink(href: string): boolean {
 	return LINK_SCHEME.test(href);
+}
+
+/** Whether a bracketed link's destination names a file: one the agent's
+ * Chat reads as a file, written as a path among the words is (`app.ts`,
+ * `src/app:3`, `~/notes`), so `[x](/settings)` and `[i](x)` stay text. A
+ * network share is never one: the body says nothing of the folder it was
+ * written in. */
+function isFileLink(destination: string): boolean {
+	const location = fileLocationFromHref(destination);
+	return location !== null && readsAsFile(location) && !isOnAnotherShare(location.path);
 }
 
 export function parseMessageContent(body: string): ContentBlock[] {
@@ -543,9 +561,12 @@ class InlineParser {
 		const end = linkEnd(text, close + 2, to);
 		if (end < 0) return undefined;
 		const href = text.slice(close + 2, end);
-		if (!href || /\s/.test(href) || !isAllowedLink(href)) return undefined;
+		if (!href || /\s/.test(href)) return undefined;
+		const web = isAllowedLink(href);
+		if (!web && !isFileLink(href)) return undefined;
+		const children = this.linkText(index + 1, close, depth + 1);
 		return {
-			node: { type: "link", href, children: this.linkText(index + 1, close, depth + 1) },
+			node: web ? { type: "link", href, children } : { type: "file_link", file: href, children },
 			end: end + 1,
 		};
 	}
@@ -627,7 +648,7 @@ function pushText(out: ContentInline[], text: string) {
 function flattenLinks(nodes: ContentInline[]): ContentInline[] {
 	const out: ContentInline[] = [];
 	for (const node of nodes) {
-		if (node.type === "link") {
+		if (node.type === "link" || node.type === "file_link") {
 			for (const child of flattenLinks(node.children)) pushNode(out, child);
 		} else if (node.type === "mention") {
 			pushText(out, `@${node.handle}`);
