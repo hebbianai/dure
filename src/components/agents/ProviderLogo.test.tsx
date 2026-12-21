@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { ProviderBadge, ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
+import { providerGlyph, providerGlyphProbe } from "@/lib/menuBar/menuBarPictures";
+import type { Provider } from "@/types";
 
 /** Classes that apply a provider-specific brand tint. */
 const BRAND = /agent-(claude|codex|kimi)-(icon|fill)/;
@@ -77,6 +79,29 @@ describe("provider icons", () => {
 			);
 			const glyph = container.querySelector("svg, img");
 			expect(glyph?.getAttribute("data-provider"), provider).toBe(provider);
+			cleanup();
+		}
+	});
+
+	// The menu bar draws provider marks on a canvas in the colours the
+	// stylesheet gives this markup, read off a copy of it (#3098).
+	it("is the markup the menu bar reads its colours off", () => {
+		const painted = (element: Element) => ({
+			tag: element.tagName.toLowerCase(),
+			provider: element.getAttribute("data-provider"),
+			glyph: (element.getAttribute("class") ?? "").split(/\s+/).includes("provider-glyph"),
+			attributes: ["viewBox", "fill", "fill-rule", "aria-hidden"].map((name) => element.getAttribute(name)),
+			paths: [...element.querySelectorAll("path")].map((path) =>
+				["d", "fill", "stroke", "stroke-width", "stroke-linejoin"].map((name) => path.getAttribute(name)),
+			),
+		});
+		for (const provider of [...PROVIDER_IDS, "unknown-provider"]) {
+			const { container } = render(<ProviderGlyph provider={provider as Provider} />);
+			const shown = container.querySelector(".provider-glyph");
+			const probe = providerGlyphProbe(document, providerGlyph(provider));
+			// An image keeps its own colours: there is nothing to read.
+			if (!(shown instanceof SVGElement)) expect(probe, provider).toBeUndefined();
+			else expect(probe && painted(probe), provider).toEqual(painted(shown));
 			cleanup();
 		}
 	});

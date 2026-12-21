@@ -3,10 +3,13 @@
 // takes one picture, so the avatar is the app's own (provider glyph on a round
 // tile) with the amber dot of Work's unread mark on its corner while the
 // conversation waits. The tile is opaque, so it reads on a light menu, a dark
-// one and the highlighted row. What a picture is follows from its key alone;
-// what can be decided without a canvas is here as plain functions.
+// one and the highlighted row. A provider's mark takes its colours from the
+// one place the app's do (providerGlyphs.css, #3135). What a picture is
+// follows from its key alone; what can be decided without a canvas is here as
+// plain functions.
 import { agentLogoUrl } from "@/lib/agents/agentLogos";
 import { providerGlyphShape } from "@/lib/agents/providerGlyphs";
+import "@/lib/agents/providerGlyphs.css";
 import { type MenuBarPixels, menuBarRgba } from "@/lib/ipc/menuBar";
 import { DURE_MARK } from "@/lib/menuBar/dureMark";
 import type { DesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
@@ -82,10 +85,84 @@ export function menuBarPictureSizes(
 	return { row: side, icon: side };
 }
 
+// ---------- a provider's colours ----------
+
+/** The colour of each path of `glyph`'s mark, in order, for the menu's look
+ * (`dark`); none for a glyph the stylesheet doesn't colour. */
+export type GlyphPaint = (glyph: string, dark: boolean) => readonly string[];
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+/** The markup ProviderGlyph (ProviderLogo.tsx) renders for `glyph`, by which
+ * the app's stylesheet of provider colours finds it: a provider's inline
+ * shape, a path for each of its paths, or the crescent of one with neither a
+ * shape nor a logo. Without the sizes it is drawn at, which colour nothing.
+ * None where ProviderGlyph draws an image, which keeps its own colours. */
+export function providerGlyphProbe(owner: Document, glyph: string): SVGSVGElement | undefined {
+	const element = (tag: string, attributes: Record<string, string>) => {
+		const made = owner.createElementNS(SVG_NS, tag);
+		for (const [name, value] of Object.entries(attributes)) made.setAttribute(name, value);
+		return made;
+	};
+	const provider = glyph.startsWith("shape:") ? glyph.slice("shape:".length) : undefined;
+	const shape = provider === undefined ? undefined : providerGlyphShape(provider);
+	if (provider !== undefined && shape) {
+		const svg = element("svg", {
+			"data-provider": provider,
+			viewBox: shape.viewBox,
+			fill: "currentColor",
+			"fill-rule": "evenodd",
+			class: "provider-glyph",
+			"aria-hidden": "true",
+		});
+		for (const d of shape.paths) svg.append(element("path", { d }));
+		return svg as SVGSVGElement;
+	}
+	if (glyph !== "crescent") return undefined;
+	const svg = element("svg", { viewBox: "0 0 12 12", fill: "none", class: "provider-glyph", "aria-hidden": "true" });
+	svg.append(
+		element("path", { d: CRESCENT, stroke: "currentColor", "stroke-width": "1.1", "stroke-linejoin": "round" }),
+	);
+	return svg as SVGSVGElement;
+}
+
+/** The colours the app's stylesheet gives `glyph`'s paths, read off a hidden
+ * probe of ProviderGlyph's markup in this document: a rule added there later
+ * reaches the menu as it reaches the app. The probe resolves for the menu's
+ * look, not the page's: `light-dark()` follows its colour scheme, and a mark
+ * the stylesheet gives no colour of its own takes the foreground, which is
+ * the look's glyph colour on the tile. */
+export const stylesheetGlyphPaint: GlyphPaint = (glyph, dark) => {
+	const probe = providerGlyphProbe(document, glyph);
+	if (!probe) return [];
+	const holder = document.createElement("div");
+	holder.setAttribute("aria-hidden", "true");
+	for (const [name, value] of [
+		["position", "fixed"],
+		["left", "-9999px"],
+		["top", "0"],
+		["visibility", "hidden"],
+		["pointer-events", "none"],
+		["color-scheme", dark ? "dark" : "light"],
+		["--foreground", (dark ? LOOK.dark : LOOK.light).glyph],
+	]) {
+		holder.style.setProperty(name, value);
+	}
+	holder.append(probe);
+	document.body.append(holder);
+	try {
+		const own = getComputedStyle(probe).color;
+		return [...probe.querySelectorAll("path")].map((path) => getComputedStyle(path).color || own);
+	} finally {
+		holder.remove();
+	}
+};
+
 // ---------- drawing ----------
 
-/** The avatar's colours per menu look, as the design draws them; the amber
- * is `--status-warn`. */
+/** The avatar's colours per menu look, as the design draws them: `glyph` is
+ * the terminal's and the `#`'s, and the foreground of a provider's mark the
+ * stylesheet gives no colour of its own. The amber is `--status-warn`. */
 const LOOK = {
 	light: { tile: "#ffffff", edge: "rgba(0,0,0,0.14)", glyph: "#38383a", amber: "#b45309" },
 	dark: { tile: "#515155", edge: undefined, glyph: "#f4f4f6", amber: "#f59e0b" },
@@ -159,25 +236,13 @@ async function loadImage(url: string): Promise<HTMLImageElement> {
 	return image;
 }
 
-/** Grey, as the app shows image logos (`grayscale`), with the luminance
- * weights CSS uses. */
-function greyed(context: Context, size: number) {
-	const image = context.getImageData(0, 0, size, size);
-	const data = image.data;
-	for (let at = 0; at < data.length; at += 4) {
-		const grey = Math.round(0.2126 * data[at] + 0.7152 * data[at + 1] + 0.0722 * data[at + 2]);
-		data[at] = grey;
-		data[at + 1] = grey;
-		data[at + 2] = grey;
-	}
-	context.putImageData(image, 0, 0);
-}
-
-/** Draws `glyph` in `color` into the box at (x, y), on a layer of its own so
- * that what it cuts out of itself leaves the tile under it whole. */
+/** Draws `glyph` into the box at (x, y), on a layer of its own so that what
+ * it cuts out of itself leaves the tile under it whole: a provider's mark in
+ * the colours `paint` gives each of its paths, the rest in `color`. */
 async function glyphLayer(
 	glyph: string,
 	color: string,
+	paint: (glyph: string) => readonly string[],
 	size: number,
 	box: { x: number; y: number; side: number },
 ): Promise<HTMLCanvasElement> {
@@ -189,22 +254,26 @@ async function glyphLayer(
 	const shape = glyph.startsWith("shape:") ? providerGlyphShape(glyph.slice("shape:".length)) : undefined;
 	if (shape) {
 		fitViewBox(context, shape.viewBox, box.x, box.y, box.side);
-		for (const path of shape.paths) context.fill(new Path2D(path), "evenodd");
+		const colours = paint(glyph);
+		shape.paths.forEach((path, index) => {
+			context.fillStyle = colours[index] ?? color;
+			context.fill(new Path2D(path), "evenodd");
+		});
 		return canvas;
 	}
 	if (glyph.startsWith("logo:")) {
 		const url = agentLogoUrl(glyph.slice("logo:".length));
 		const image = url ? await loadImage(url).catch(() => undefined) : undefined;
 		if (image) {
-			// As the app rounds an app-icon logo: 3 px at 14.
+			// As the app shows an app-icon logo: in its own colours, rounded 3 px
+			// at 14.
 			roundedRect(context, box.x, box.y, box.side, box.side, (box.side * 3) / 14);
 			context.clip();
 			context.drawImage(image, box.x, box.y, box.side, box.side);
-			greyed(context, size);
 			return canvas;
 		}
 		// A logo that can't be read draws as a provider without one.
-		return glyphLayer("crescent", color, size, box);
+		return glyphLayer("crescent", color, paint, size, box);
 	}
 	if (glyph === "terminal") {
 		fitViewBox(context, "2 2 20 20", box.x, box.y, box.side);
@@ -222,6 +291,7 @@ async function glyphLayer(
 		return canvas;
 	}
 	fitViewBox(context, "0 0 12 12", box.x, box.y, box.side);
+	context.strokeStyle = paint("crescent")[0] ?? color;
 	context.lineWidth = 1.1;
 	context.stroke(new Path2D(CRESCENT));
 	return canvas;
@@ -230,7 +300,10 @@ async function glyphLayer(
 /** The avatar as the design draws it at 18 pt: an 18-unit tile, its glyph at
  * 11, and a 7-unit dot that stands 1.5 past the tile's top right. The
  * picture holds the dot too, so the tile sits at its bottom left. */
-async function drawAvatar(picture: Extract<MenuBarPicture, { kind: "avatar" }>): Promise<MenuBarPixels> {
+async function drawAvatar(
+	picture: Extract<MenuBarPicture, { kind: "avatar" }>,
+	paint: GlyphPaint,
+): Promise<MenuBarPixels> {
 	const { size } = picture;
 	const look = picture.dark ? LOOK.dark : LOOK.light;
 	const unit = size / 19.5;
@@ -247,7 +320,11 @@ async function drawAvatar(picture: Extract<MenuBarPicture, { kind: "avatar" }>):
 	}
 	const side = 11 * unit;
 	context.drawImage(
-		await glyphLayer(picture.glyph, look.glyph, size, { x: center.x - side / 2, y: center.y - side / 2, side }),
+		await glyphLayer(picture.glyph, look.glyph, (glyph) => paint(glyph, picture.dark), size, {
+			x: center.x - side / 2,
+			y: center.y - side / 2,
+			side,
+		}),
 		0,
 		0,
 	);
@@ -324,11 +401,16 @@ function drawTray(picture: Extract<MenuBarPicture, { kind: "tray" }>): MenuBarPi
 	return pixelsOf(canvas, context);
 }
 
-/** Draws a picture. Only the avatar of an image logo waits on anything. */
-export async function drawMenuBarPicture(picture: MenuBarPicture): Promise<MenuBarPixels> {
+/** Draws a picture, a provider's mark in the colours `paint` gives it: by
+ * default the app's stylesheet's. Only the avatar of an image logo waits on
+ * anything. */
+export async function drawMenuBarPicture(
+	picture: MenuBarPicture,
+	paint: GlyphPaint = stylesheetGlyphPaint,
+): Promise<MenuBarPixels> {
 	switch (picture.kind) {
 		case "avatar":
-			return drawAvatar(picture);
+			return drawAvatar(picture, paint);
 		case "blank": {
 			const [canvas, context] = canvasOf(picture.size);
 			return pixelsOf(canvas, context);
