@@ -2,7 +2,7 @@ import type { UsageRecentReport } from "@/lib/ipc";
 import { codexAccountUsage } from "@/lib/usage/usageAccounts";
 import {
 	accountLoginUsage,
-	accountSnapshotForCredential,
+	accountUsageCheck,
 	type ResetWindow,
 	shownResetWindows,
 	type UncheckedUsage,
@@ -81,7 +81,7 @@ export function claudeAccountMeter(
 	return {
 		...meter,
 		unchecked: uncheckedUsage(
-			accountSnapshotForCredential(report.claudeAccountSnapshots, credentialId),
+			accountUsageCheck(usage),
 			seconds(usage.capturedAtMs),
 		),
 	};

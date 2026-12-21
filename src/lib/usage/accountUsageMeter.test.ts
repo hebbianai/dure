@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type {
-	AccountLoginUsage,
-	ClaudeUsageSnapshot,
-	CodexUsageSnapshot,
-	UsageRecentReport,
-} from "@/lib/ipc";
+import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
 import {
 	claudeAccountMeter,
 	codexAccountMeter,
@@ -16,7 +11,11 @@ import {
 import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
-import { servedLogin, withCodexLogins } from "@/test/loginUsageFixture";
+import {
+	type CodexCheck,
+	codexLogin,
+	servedLogin,
+} from "@/test/loginUsageFixture";
 
 const usage = (input: number): ProviderUsage => ({
 	input,
@@ -76,24 +75,21 @@ describe("account usage meters", () => {
 
 	const claudeReport = (
 		claudeLogins: AccountLoginUsage[],
-		claudeAccountSnapshots: ClaudeUsageSnapshot[] = [],
 	): UsageRecentReport => ({
 		claude: usage(0),
 		codex: usage(0),
 		codexAccounts: [],
 		claudeLogins,
-		claudeAccountSnapshots,
 	});
 	const codexReport = (
 		codexAccounts: CodexAccountUsage[],
-		codexAccountSnapshots: CodexUsageSnapshot[],
-	): UsageRecentReport =>
-		withCodexLogins({
-			claude: usage(0),
-			codex: usage(0),
-			codexAccounts,
-			codexAccountSnapshots,
-		});
+		checks: CodexCheck[],
+	): UsageRecentReport => ({
+		claude: usage(0),
+		codex: usage(0),
+		codexAccounts,
+		codexLogins: checks.map(codexLogin),
+	});
 	const fable = {
 		limitId: "model:Fable 5.1",
 		limitName: "Fable 5.1",
@@ -178,13 +174,6 @@ describe("account usage meters", () => {
 	});
 
 	it("says when each window reset, never a share, once an expired login's reading has passed its resets", () => {
-		const expired = (capturedAt: number | null): ClaudeUsageSnapshot => ({
-			credentialId: "acc-a",
-			capturedAt,
-			attemptedAt: nowSec - 30,
-			error: "claude_usage_login_expired",
-			windows: [],
-		});
 		const lastCheck = { checkedAt: nowSec - 30, error: "claude_usage_login_expired" };
 		const fableReset = {
 			kind: "modelWeekly" as const,
@@ -196,6 +185,7 @@ describe("account usage meters", () => {
 				[
 					servedLogin("acc-a", {
 						capturedAt: nowSec - 6 * 86_400,
+						source: "check",
 						resetWindows: [
 							{ kind: "fiveHour", resetAt: nowSec - 5 * 86_400 },
 							{ kind: "weekly", resetAt: nowSec - 3_600 },
@@ -204,7 +194,6 @@ describe("account usage meters", () => {
 						lastCheck,
 					}),
 				],
-				[expired(nowSec - 6 * 86_400)],
 			),
 			"acc-a",
 			nowSec,
@@ -225,10 +214,7 @@ describe("account usage meters", () => {
 		// A login that expired before the check ever read it.
 		expect(
 			claudeAccountMeter(
-				claudeReport(
-					[servedLogin("acc-a", { capturedAt: null, lastCheck })],
-					[expired(null)],
-				),
+				claudeReport([servedLogin("acc-a", { capturedAt: null, lastCheck })]),
 				"acc-a",
 				nowSec,
 			),
@@ -247,12 +233,12 @@ describe("account usage meters", () => {
 				[
 					servedLogin("acc-a", {
 						capturedAt: nowSec - 60,
+						source: "statusLine",
 						fiveHour: { usedPercent: 55, resetsAt: nowSec + 1_800 },
 						resetWindows: [fableReset],
 						lastCheck,
 					}),
 				],
-				[expired(nowSec - 6 * 86_400)],
 			),
 			"acc-a",
 			nowSec,
@@ -265,7 +251,7 @@ describe("account usage meters", () => {
 	});
 
 	it("prefers the exact Codex App Server snapshot over logged limits", () => {
-		const snapshots: CodexUsageSnapshot[] = [
+		const checks: CodexCheck[] = [
 			{
 				credentialId: "acct-a",
 				capturedAt: nowSec,
@@ -285,7 +271,7 @@ describe("account usage meters", () => {
 		];
 		const report = codexReport(
 			[codexBucket("acct-a", { ...usage(10), usedPercent: 77 })],
-			snapshots,
+			checks,
 		);
 		const meter = codexAccountMeter(report, "acct-a", nowSec);
 		expect(meter).toEqual({
@@ -398,7 +384,7 @@ describe("account usage meters", () => {
 					claude: usage(0),
 					codex: usage(0),
 					codexAccounts: [],
-					codexAccountSnapshots: [],
+					codexLogins: [],
 				},
 				undefined,
 				undefined,

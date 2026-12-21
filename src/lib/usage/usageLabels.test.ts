@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { currentLang, setLang, t } from "@/lib/i18n";
-import type { CodexPolledRateLimit, CodexUsageSnapshot } from "@/lib/ipc";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import type { AccountUsageMeter } from "./accountUsageMeter";
+import type { AccountUsageCheck } from "./accountUsageSnapshots";
 import type { LoginCredits } from "./registeredLoginUsage";
 import {
 	accountLimitLines,
@@ -12,54 +12,29 @@ import {
 	withInlineReset,
 } from "./usageLabels";
 
-function snapshot(
-	credits: CodexPolledRateLimit["credits"],
-): CodexUsageSnapshot {
-	return {
-		credentialId: "a",
+describe("Codex credit labels", () => {
+	// The account's check, as its served login says.
+	const check: AccountUsageCheck = {
 		capturedAt: 100,
 		attemptedAt: 100,
 		error: null,
-		rateLimits: [
-			{
-				limitId: "codex",
-				limitName: null,
-				usedPercent: null,
-				usedPercentWeekly: null,
-				resetsAt: null,
-				weeklyResetsAt: null,
-				credits,
-			},
-		],
 	};
-}
-
-describe("Codex credit labels", () => {
 	it("keeps reset counts separate, including zero, unknown and stale readings", () => {
-		const value = {
-			...snapshot({ hasCredits: false, unlimited: false, balance: "0" }),
-			rateLimitResetsAvailable: 3,
-		};
-		expect(codexResetCreditsLabel(value, 110)).toBe(
+		expect(codexResetCreditsLabel(check, 3, 110)).toBe(
 			t("usage.resetCredits.available", { count: "3" }),
 		);
-		const zero = { ...value, rateLimitResetsAvailable: 0 };
-		expect(codexResetCreditsLabel(zero, 110)).toBe(
+		expect(codexResetCreditsLabel(check, 0, 110)).toBe(
 			t("usage.resetCredits.available", { count: "0" }),
 		);
-		for (const count of [undefined, null, -1, 1.5, Number.NaN, Infinity]) {
-			expect(
-				codexResetCreditsLabel(
-					{ ...value, rateLimitResetsAvailable: count },
-					110,
-				),
-			).toBe(t("usage.resetCredits.unavailable"));
-		}
-		expect(codexResetCreditsLabel({ ...value, capturedAt: null }, 110)).toBe(
+		expect(codexResetCreditsLabel(check, null, 110)).toBe(
 			t("usage.resetCredits.unavailable"),
 		);
-		for (const stale of [value, { ...value, error: "failed" }]) {
-			expect(codexResetCreditsLabel(stale, stale.error ? 110 : 2000)).toBe(
+		// No reading of the check's own: the limits shown are another's.
+		expect(codexResetCreditsLabel({ ...check, capturedAt: null }, 3, 110)).toBe(
+			t("usage.resetCredits.unavailable"),
+		);
+		for (const stale of [check, { ...check, error: "failed" }]) {
+			expect(codexResetCreditsLabel(stale, 3, stale.error ? 110 : 2000)).toBe(
 				t("usage.credits.lastKnown", {
 					credits: t("usage.resetCredits.available", { count: "3" }),
 				}),
@@ -68,7 +43,6 @@ describe("Codex credit labels", () => {
 	});
 	// The backend's reader parses the balance (`codex_credits`): the label
 	// gets a number, or none for a balance that is not one.
-	const check = snapshot(null);
 	const credits = (balance: number | null, unlimited = false): LoginCredits => ({
 		unlimited,
 		balance,

@@ -439,8 +439,10 @@ async fn stop_probe(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::CodexUsageSnapshot;
     use dure_provider_profile::usage_check::collector::apply_check as apply_probe_result;
+
+    type CodexUsageSnapshot =
+        dure_provider_profile::usage_check::AccountUsageSnapshot<CodexUsageReading>;
 
     /// A profile with a login, read by a stand-in `codex` whose App Server
     /// answers the initialize, then runs `answers`, a shell script that reads
