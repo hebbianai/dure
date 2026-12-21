@@ -78,7 +78,7 @@ pub struct HubState {
     /// What the backend last said of team chat's switch.
     pub(super) team_switch: super::team_switch::TeamSwitchCell,
     /// The personal workspace's watches windows wait for together.
-    pub(super) watches: super::personal::HeldWatches,
+    pub(super) watches: super::held_watches::HeldWatches,
     /// The task that decides that (`host.rs`).
     pub(super) task: OnceLock<HostTask>,
     /// What this app keeps as the screen of a hub the backend hosts.

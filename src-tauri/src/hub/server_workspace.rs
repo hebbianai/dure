@@ -53,19 +53,14 @@ impl Backend {
         self.profile == LOCAL_PROFILE
     }
 
-    /// Refuses a body a window may not send this backend, as asking would
+    /// Refuses what a window may not ask of this server, as asking it would
     /// before anything is sent.
     pub(super) fn check(
         &self,
         operation: PersonalOperation,
         body: &Value,
     ) -> Result<(), TeamError> {
-        if self.is_this_computer() {
-            return body
-                .is_object()
-                .then_some(())
-                .ok_or_else(TeamError::not_allowed);
-        }
+        self.profile(knows_profile)?;
         sent(operation, body).map(drop)
     }
 
