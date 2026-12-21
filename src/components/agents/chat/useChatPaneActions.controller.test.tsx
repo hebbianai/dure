@@ -12,6 +12,7 @@ import type {
 	AgentConversationInvalidationV1,
 	DureAgentConversationClient,
 } from "@/lib/ipc/dureAgentConversation";
+import { backendWithoutDeliverInput } from "@/test/agentConversationClientFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 // The controller loads the store on first use; loaded here, so no test waits for it.
 import "@/store";
@@ -138,6 +139,9 @@ it.each(["visible", "hidden"] as const)("does not interrupt the next controller 
 			throw new Error("Unexpected automatic continuation in this fixture");
 		},
 		startTurn: async () => "accepted",
+		deliverInput: async () => {
+			throw backendWithoutDeliverInput();
+		},
 		steerTurn: async () => {},
 		answerPending: async () => {},
 		interruptTurn: interrupt,

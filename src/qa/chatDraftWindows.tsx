@@ -427,6 +427,7 @@ export async function runChatDraftWindowsProbe(): Promise<void> {
 				throw new Error("Unexpected automatic continuation in this fixture");
 			},
 			startTurn: forbidden,
+			deliverInput: forbidden,
 			steerTurn: forbidden,
 			answerPending: forbidden,
 			interruptTurn: forbidden,
