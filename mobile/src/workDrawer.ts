@@ -12,7 +12,7 @@ import { element } from "./dom";
 import { t } from "./i18n";
 import { holdsConversation, type LastConversation } from "./lastConversation";
 import { type RemoteSession, sessionTitle } from "./sessions";
-import type { WorkList } from "./workList";
+import { type WorkList, workItems } from "./workList";
 
 /** The chat drawn under the list, as its screen names it, where one opens
  * without attaching: a conversation, or a chat-owned agent's chat. */
@@ -86,10 +86,11 @@ export function behindKey(last: LastConversation | undefined, behind: Conversati
 	return behind && JSON.stringify([last, behind.title, behind.machine]);
 }
 
-/** What the list button counts: the rows that wait for the person, but the
- * conversation open now, which the person is already in. */
+/** What the list button counts: the rows the list shows that wait for the
+ * person (Search alone reaches `others`), but the conversation open now, which
+ * the person is already in. */
 export function waitingElsewhere(list: WorkList, open: LastConversation | undefined): number {
-	return [...list.pinned, ...list.rest].filter((item) => item.waits && !holdsConversation(item, open)).length;
+	return workItems(list).filter((item) => item.waits && !list.others.includes(item) && !holdsConversation(item, open)).length;
 }
 
 /** The conversation under the list, inert, and the edge of it that opens it.

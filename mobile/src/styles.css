@@ -1246,12 +1246,17 @@ button.scm__file-open:active {
 }
 
 /* A conversation's back with what waits on the Work list it opens
-   (`listBack.ts`): the chevron, then the count in the list's own pill. */
-.icon-tap.list-back--waiting {
+   (`listBack.ts`): the chevron where every back arrow stands, 12 into its
+   slot, then the count in the list's own pill. The title follows the pill by
+   8 as it follows the bare arrow (`.session__header .icon-tap`): 4 here and
+   the header's gap of 4. */
+.session__header .icon-tap.list-back--waiting {
   display: flex;
+  align-items: center;
   gap: 1px;
   width: auto;
-  padding: 0 6px 0 2px;
+  padding: 0 4px 0 12px;
+  margin-right: 0;
 }
 
 .list-back__count {
