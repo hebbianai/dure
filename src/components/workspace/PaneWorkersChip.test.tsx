@@ -128,10 +128,10 @@ describe("PaneWorkersChip", () => {
 			name: `${t("workspace.pane.workersWithoutPane.one")} · ${needYou}`,
 		});
 
-		useWorkSideStore.setState({ open: false, tab: "work" });
+		useWorkSideStore.setState({ byRow: new Map() });
 		fireEvent.click(one);
 		expect(useWorkConversationStore.getState().selected).toBe("local\nlead");
-		expect(useWorkSideStore.getState()).toMatchObject({
+		expect(useWorkSideStore.getState().byRow.get("local\nlead")).toEqual({
 			open: true,
 			tab: "team",
 		});

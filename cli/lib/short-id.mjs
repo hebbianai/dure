@@ -51,12 +51,15 @@ const sharedLength = (left, right) => {
 
 /** How text shows the IDs among `ids`: a function that gives each generated
  * one as the first 8 characters of its random part, more where 8 fit another
- * random part among them, and any other ID whole. IDs with the same random
- * part show the same. */
-export function shortIds(ids) {
-  const parts = [...new Set([...ids].map(randomPart).filter((part) => part !== null))].sort();
-  const lengths = new Map(parts.map((part, index) => [part,
-    Math.max(SHORT_ID_LENGTH, 1 + Math.max(sharedLength(part, parts[index - 1]), sharedLength(part, parts[index + 1])))]));
+ * random part among them or begin one of the `besides` words, and any other
+ * ID whole. IDs with the same random part show the same. */
+export function shortIds(ids, besides = []) {
+  const parts = [...new Set([...ids].map(randomPart).filter((part) => part !== null))];
+  const words = besides.map((word) => idBeginning(word)?.part).filter((part) => part !== undefined);
+  // Sorted, each part shares the most characters with a neighbour.
+  const sorted = [...new Set([...parts, ...words])].sort();
+  const lengths = new Map(sorted.map((part, index) => [part,
+    Math.max(SHORT_ID_LENGTH, 1 + Math.max(sharedLength(part, sorted[index - 1]), sharedLength(part, sorted[index + 1])))]));
   return (id) => {
     const part = randomPart(id);
     return part === null ? id : part.slice(0, lengths.get(part) ?? SHORT_ID_LENGTH);

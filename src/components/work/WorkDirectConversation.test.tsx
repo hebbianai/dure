@@ -149,7 +149,7 @@ beforeEach(() => {
 	});
 	useWindowSidebarStore.getState().setTab("work");
 	useWorkConversationStore.setState({ selected: null, opening: null, all: false });
-	useWorkSideStore.setState({ open: false, tab: "work" });
+	useWorkSideStore.setState({ byRow: new Map() });
 	mocks.read.mockReset().mockResolvedValue(transcript);
 	mocks.follow.mockReset().mockResolvedValue(() => {});
 	mocks.terminal.mockReset();
@@ -161,7 +161,7 @@ afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
 	useWorkConversationStore.setState({ selected: null, opening: null, all: false });
-	useWorkSideStore.setState({ open: false, tab: "work" });
+	useWorkSideStore.setState({ byRow: new Map() });
 });
 
 it("opens the current agent's pane from the conversation head only when the app knows the agent", () => {

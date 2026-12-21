@@ -750,33 +750,25 @@ fn login_failure_codes_are_the_clients_list() {
 
     // A change that restarts the session on its own login is refused by the
     // account registry before anything stops; the clients word that refusal
-    // as the failure this runtime maps it to. Claude's runtime maps the same
-    // refusal to its own code, which a Resume names (#2662).
-    let map = module
-        .split_once("OWN_LOGIN_REFUSALS = Object.freeze({")
-        .and_then(|(_, rest)| rest.split_once("});"))
-        .expect("the map the CLI and the app read")
-        .0;
-    let mapped: Vec<&str> = map
-        .split(['"', ':', ',', ' ', '\n'])
-        .filter(|part| !part.is_empty())
-        .collect();
-    let expected: Vec<String> = [
+    // as the failure this runtime maps it to.
+    let refusals = [
         ProviderCredentialProfileErrorV1::Unavailable,
         ProviderCredentialProfileErrorV1::StaleGeneration,
-    ]
-    .into_iter()
-    .flat_map(|refusal| {
-        [
-            refusal.code().to_owned(),
-            super::super::map_credential_error(refusal).code.to_string(),
-        ]
-    })
-    .chain(
-        [
-            ProviderCredentialProfileErrorV1::Unavailable,
-            ProviderCredentialProfileErrorV1::StaleGeneration,
-        ]
+    ];
+    let registry: Vec<String> = refusals
+        .into_iter()
+        .flat_map(|refusal| {
+            [
+                refusal.code().to_owned(),
+                super::super::map_credential_error(refusal).code.to_string(),
+            ]
+        })
+        .collect();
+    assert_eq!(client_map(module, "OWN_LOGIN_REFUSALS"), registry);
+
+    // Claude's runtime maps the same refusals to its own codes, which only a
+    // Resume names (#2662).
+    let claude: Vec<String> = refusals
         .into_iter()
         .flat_map(|refusal| {
             let claude = crate::structured_provider_runtime::claude_error(
@@ -785,8 +777,19 @@ fn login_failure_codes_are_the_clients_list() {
             let managed = super::super::map_credential_error(refusal);
             assert_eq!(claude.kind, managed.kind, "{refusal:?}");
             [claude.code, managed.code]
-        }),
-    )
-    .collect();
-    assert_eq!(mapped, expected);
+        })
+        .collect();
+    assert_eq!(client_map(module, "RESUME_LOGIN_REFUSALS"), claude);
+}
+
+/// The keys and values of one of the clients' frozen maps, in order.
+fn client_map<'a>(module: &'a str, name: &str) -> Vec<&'a str> {
+    module
+        .split_once(&format!("{name} = Object.freeze({{"))
+        .and_then(|(_, rest)| rest.split_once("});"))
+        .expect("the map the CLI and the app read")
+        .0
+        .split(['"', ':', ',', ' ', '\n'])
+        .filter(|part| !part.is_empty())
+        .collect()
 }

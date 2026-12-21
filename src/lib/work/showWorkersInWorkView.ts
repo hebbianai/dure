@@ -13,7 +13,8 @@ export function showWorkersInWorkView(leadKey: string): void {
 	const profile = agent
 		? (agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE)
 		: LOCAL_BACKEND_PROFILE;
-	useWorkConversationStore.getState().select(agentKey(profile, leadKey));
-	useWorkSideStore.getState().openTab("team");
+	const rowKey = agentKey(profile, leadKey);
+	useWorkConversationStore.getState().select(rowKey);
+	useWorkSideStore.getState().openTab(rowKey, "team");
 	useWindowSidebarStore.getState().setTab("work");
 }

@@ -1424,6 +1424,12 @@ describe("dure backend update", () => {
     expect(formatBackendInstallReport(report)).toContain(
       `Updated Dure ${VERSION} (${BUILD_ID}) on dure@vm.example.test:22, the backend of vm-1 (it had 0.2.80)`,
     );
+    // What that did to the agents there, and what 0.2.80 ended when it was replaced (#3099).
+    expect(formatBackendInstallReport(report).split("\n")).toContain(
+      "Its agents keep running, and Chats keep their turn and the commands they started. " +
+        "A Chat that can't be reattached keeps running for up to 15 minutes, then restarts, and commands it started end then. " +
+        "A backend older than 0.2.147 ends its Chats' turns and the commands they started when it is replaced.",
+    );
   });
 
   it("reads a profile written by hand without the optional fields", async () => {

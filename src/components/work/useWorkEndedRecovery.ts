@@ -17,6 +17,6 @@ export function useWorkEndedRecovery(agent: Agent, paneId: string | undefined) {
 		...(paneId ? { paneId } : {}),
 		showAgent: (nextId) => select(agentKey(profile, nextId)),
 		signIn: () => void revealAgent(agent.id),
-		close: closeSide,
+		close: () => closeSide(agentKey(profile, agent.id)),
 	});
 }

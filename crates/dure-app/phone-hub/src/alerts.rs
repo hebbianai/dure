@@ -75,8 +75,6 @@ pub enum Producer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Held {
     Muted,
-    /// Another agent manages it, and the person hears from that one.
-    ManagedAgent,
     /// A dispatched worker: its lead follows its turns and questions.
     DispatchedWorker,
     /// The person turned messages from agents off.
@@ -109,18 +107,15 @@ pub enum Raised {
 pub struct AgentFacts {
     pub muted: bool,
     pub dispatched_worker: bool,
-    /// Another agent manages it.
-    pub managed: bool,
 }
 
 /// The person's choices the hub holds, as the screen last told them
 /// (`FromScreen::AlertRules`). A rule a screen or a record does not name is
-/// off.
+/// off. The finished turns of managed agents an older one names are left:
+/// a finished turn alerts nothing by itself (#3124).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AlertRules {
-    /// Tell of the finished turns of agents another agent manages.
-    pub managed_agent_done: bool,
     /// Tell of agents' notices (`dure notify`): the desktop's "Messages from
     /// agents". Off until a screen says it is on, so a screen that predates
     /// it sends no notice to a phone, as before.
@@ -142,9 +137,6 @@ pub fn held_by_rules(occasion: &Occasion, facts: AgentFacts, rules: AlertRules) 
     let finished = matches!(occasion, Occasion::TurnFinished { .. });
     if facts.dispatched_worker && (finished || *occasion == Occasion::Question) {
         return Some(Held::DispatchedWorker);
-    }
-    if facts.managed && finished && !rules.managed_agent_done {
-        return Some(Held::ManagedAgent);
     }
     None
 }
