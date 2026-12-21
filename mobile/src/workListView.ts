@@ -374,8 +374,10 @@ export interface WorkFootModel {
 
 export interface WorkFootActions {
 	readonly settings: () => void;
-	/** The add sheet: a new agent, or an SSH server. */
-	readonly add: () => void;
+	/** The computers sheet: which answer now, and pairing or adding one. */
+	readonly computers: () => void;
+	/** New: a new agent and its first note. */
+	readonly startNew: () => void;
 }
 
 /** What the foot says of the computers: how many answer of those paired. */
@@ -385,29 +387,29 @@ function computersText({ paired, connected }: WorkFootModel["computers"]): strin
 	return connected === 1 ? t("work.foot.computers.one") : t("work.foot.computers.other", { n: connected });
 }
 
-/** The foot under the thumb: Settings with the connected computers, and +. */
+/** The foot under the thumb: Settings, the connected computers, and +. Each
+ * does what it says: the computers entry is where one is paired or added. */
 export function renderWorkFoot(model: WorkFootModel, actions: WorkFootActions): HTMLElement {
 	const foot = element("footer", "work-foot");
 	const settings = element("button", "work-foot__settings");
 	settings.type = "button";
-	const mark = element("span", "work-foot__mark");
-	mark.append(glyph(iconSettings, 18));
-	const words = element("span", "work-foot__words");
-	const status = element("span", "work-foot__status");
-	const all = model.computers.connected > 0 && model.computers.connected === model.computers.paired;
-	status.append(
-		element("span", all ? "work-foot__dot work-foot__dot--on" : "work-foot__dot"),
-		element("span", "work-foot__computers", computersText(model.computers)),
-	);
-	words.append(element("span", "work-foot__label", t("설정")), status);
-	settings.append(mark, words);
+	settings.setAttribute("aria-label", t("설정"));
+	settings.append(glyph(iconSettings, 18));
 	settings.addEventListener("click", actions.settings);
+	const computers = element("button", "work-foot__computers");
+	computers.type = "button";
+	const all = model.computers.connected > 0 && model.computers.connected === model.computers.paired;
+	computers.append(
+		element("span", all ? "work-foot__dot work-foot__dot--on" : "work-foot__dot"),
+		element("span", "work-foot__count", computersText(model.computers)),
+	);
+	computers.addEventListener("click", actions.computers);
 	const add = element("button", "work-foot__add");
 	add.type = "button";
 	// Its only name: the glyph says no word.
 	add.setAttribute("aria-label", t("새로 만들기"));
 	add.append(glyph(iconPlus, 20));
-	add.addEventListener("click", actions.add);
-	foot.append(settings, add);
+	add.addEventListener("click", actions.startNew);
+	foot.append(settings, computers, add);
 	return foot;
 }

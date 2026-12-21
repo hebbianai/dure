@@ -115,6 +115,22 @@ const result = {
 };
 
 describe("New's shared conversation box", () => {
+	it("explains Claude’s checkout and sends only the cloud destination", async () => {
+		const choices = useWorkNewStore.getState().choices!;
+		useWorkNewStore.setState({
+			choices: { ...choices, provider: "claude", cloud: { kind: "cloud" }, folderPath: "/repo" },
+		});
+		const launch = vi.fn<StartNewAgent>(() => new Promise(() => {}));
+		render(<WorkNewComposer launch={launch} />);
+		expect(screen.getByText(t("work.cloud.claudeReview"))).toBeTruthy();
+		write("Test and push a fix");
+		await act(async () => {
+			fireEvent.submit(box().closest("form")!);
+		});
+		expect(launch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+			provider: "claude", cloud: { kind: "cloud" }, folderPath: "/repo", files: [],
+		}));
+	});
 	it("puts the cursor back in the existing note when Open New is requested, without sending or replacing it", () => {
 		const launch = vi.fn(async () => result);
 		render(

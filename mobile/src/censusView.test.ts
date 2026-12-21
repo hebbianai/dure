@@ -889,18 +889,20 @@ describe("the foot", () => {
     ).toBe(t("work.foot.someComputers", { n: 1, of: 2 }));
   });
 
-  it("opens Settings, and the add sheet from +", () => {
+  it("opens Settings, the computers sheet from the computers entry, and New from +", () => {
     const settings = vi.fn();
-    const add = vi.fn();
-    const screen = renderHomeScreen(model(ONE_DESKTOP), { ...noActions, settings, add });
+    const computers = vi.fn();
+    const startNew = vi.fn();
+    const screen = renderHomeScreen(model(ONE_DESKTOP), { ...noActions, settings, computers, startNew });
     const settingsButton = screen.querySelector<HTMLButtonElement>(".work-foot__settings");
-    expect(settingsButton?.querySelector(".work-foot__label")?.textContent).toBe(t("설정"));
+    expect(settingsButton?.getAttribute("aria-label")).toBe(t("설정"));
     settingsButton?.click();
-    expect(settings).toHaveBeenCalledOnce();
+    screen.querySelector<HTMLButtonElement>(".work-foot__computers")?.click();
     const plus = screen.querySelector<HTMLButtonElement>(".work-foot__add");
     expect(plus?.getAttribute("aria-label")).toBe(t("새로 만들기"));
     plus?.click();
-    expect(add).toHaveBeenCalledOnce();
+    // Each does what it says, and only that.
+    for (const action of [settings, computers, startNew]) expect(action).toHaveBeenCalledOnce();
   });
 });
 
