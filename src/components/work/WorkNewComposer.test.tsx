@@ -169,6 +169,20 @@ describe("New's shared conversation box", () => {
 		fireEvent.keyDown(box(), { key: "Enter", keyCode: 229 });
 		expect(launch).not.toHaveBeenCalled();
 	});
+	it("closes a place picker before Escape can cancel the box", async () => {
+		const onCancel = vi.fn();
+		render(<WorkNewComposer onCancel={onCancel} />);
+		fireEvent.keyDown(
+			screen.getByRole("button", { name: t("work.new.noProject") }),
+			{ key: "Enter" },
+		);
+		const menu = await screen.findByRole("menu");
+		fireEvent.keyDown(menu, { key: "Escape" });
+		expect(screen.queryByRole("menu")).toBeNull();
+		expect(onCancel).not.toHaveBeenCalled();
+		fireEvent.keyDown(box(), { key: "Escape" });
+		expect(onCancel).toHaveBeenCalledOnce();
+	});
 	it("keeps the same request and note through an uncertain send and a remount", async () => {
 		const launch = vi.fn<StartNewAgent>(async () => {
 			throw new Error("Offline");
@@ -177,6 +191,9 @@ describe("New's shared conversation box", () => {
 		write("Keep these words");
 		await act(async () => fireEvent.keyDown(box(), { key: "Enter" }));
 		const original = launch.mock.calls[0]?.[0];
+		expect(box().hasAttribute("readonly")).toBe(true);
+		for (const label of ["work.new.chooseFolder", "work.new.useServer"])
+			expect(screen.getByRole("button", { name: t(label) }).hasAttribute("disabled")).toBe(true);
 		view.unmount();
 		render(<WorkNewComposer launch={launch} />);
 		await act(async () => fireEvent.keyDown(box(), { key: "Enter" }));

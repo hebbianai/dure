@@ -212,10 +212,18 @@ function NewComposer({
 										{t("work.new.explain")}
 									</button>
 								)}
-								<button type="button" onClick={() => setFolderOpen(true)}>
+								<button
+									type="button"
+									disabled={draft.sending || Boolean(state.attempt)}
+									onClick={() => setFolderOpen(true)}
+								>
 									{t("work.new.chooseFolder")}
 								</button>
-								<button type="button" onClick={() => setServerOpen(true)}>
+								<button
+									type="button"
+									disabled={draft.sending || Boolean(state.attempt)}
+									onClick={() => setServerOpen(true)}
+								>
 									{t("work.new.useServer")}
 								</button>
 								<button
