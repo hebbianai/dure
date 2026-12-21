@@ -1,3 +1,4 @@
+import { cloudProblem, sameCloudPlace, type CloudPlace } from "./cloudPlace";
 import { t } from "@/lib/i18n";
 import type { AgentStartRequestV1 } from "@/lib/ipc/dureAgentStart";
 import {
@@ -41,15 +42,14 @@ export function readNewAgentAttempt(
 		const nullableString = (value: unknown) =>
 			value === null || typeof value === "string";
 		if (
-			!value ||
-			value.schemaVersion !== 1 ||
+			value?.schemaVersion !== 1 ||
 			typeof value.uncertain !== "boolean" ||
 			!request ||
 			typeof request.requestId !== "string" ||
 			!request.requestId ||
 			typeof request.body !== "string" ||
 			!nonEmptyString(request.provider) ||
-			!Object.prototype.hasOwnProperty.call(PROVIDERS, request.provider) ||
+			!Object.keys(PROVIDERS).includes(request.provider) ||
 			![
 				request.projectId,
 				request.hostId,
@@ -87,6 +87,17 @@ export function readNewAgentAttempt(
 			body.idempotencyKey !== request.requestId ||
 			body.note !== request.body ||
 			body.providerId !== request.provider ||
+			!sameCloudPlace(body.worktree, request.cloud as CloudPlace | undefined) ||
+			(request.cloud !== undefined &&
+				(asRecord(request.cloud)?.kind !== "cloud" ||
+					request.hostId !== null ||
+					cloudProblem(
+						request.provider as keyof typeof PROVIDERS,
+						request.cloud as CloudPlace,
+						request.files.length,
+						place?.kind === "folder" || place?.kind === "project",
+						typeof request.accountId === "string" ? request.accountId : null,
+					))) ||
 			!Array.isArray(body.attachments) ||
 			body.attachments.length !== request.files.length ||
 			!body.attachments.every(

@@ -61,8 +61,23 @@ test("provider events distinguish work, permission, tool errors and turn complet
   for (const name of ["PermissionDenied", "StopFailure", "SessionStart", "SessionEnd"]) {
     const { report } = normalizeQwenReport(event(name), fence);
     assert.equal(report.activity, "waiting");
+    assert.equal(report.attention, "none");
     assert.equal(report.turn_completed, false);
+    assert.equal(report.turn_failure, undefined);
     assert.equal(report.conversation_identity.provider_id, "qwen-code");
+  }
+  // Qwen's documented StopFailure `error` that names the account's limit ends
+  // the turn as that limit, so a move to another account goes at once
+  // (#3246); any other failure stays a plain stop.
+  for (const [error, attention, turnFailure] of [
+    ["rate_limit", "error", "rate_limit"], ["billing_error", "error", "usage_limit"],
+    ["server_error", "none", undefined], ["loop_detected", "none", undefined],
+  ]) {
+    const { report } = normalizeQwenReport(event("StopFailure", { error }), fence);
+    assert.equal(report.activity, "waiting", error);
+    assert.equal(report.attention, attention, error);
+    assert.equal(report.turn_completed, false, error);
+    assert.equal(report.turn_failure, turnFailure, error);
   }
   const first = normalizeQwenReport(event("Stop", { last_assistant_message: "Done" }), fence).report;
   const replay = normalizeQwenReport(event("Stop", { last_assistant_message: "Done", timestamp: "2026-09-17T10:00:01Z" }), fence).report;

@@ -156,3 +156,102 @@ fn the_default_login_reads_its_own_entries_and_an_unknown_provider_nothing() {
         LoginUsageReading::default()
     );
 }
+
+#[test]
+fn codex_serves_each_limit_beside_its_general_one_by_its_identifier() {
+    const NOW_S: i64 = NOW_MS / 1000;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let captured = NOW_S - 60;
+    fs::write(
+        home.join(CODEX_USAGE_CHECK),
+        serde_json::to_vec(&serde_json::json!({"schemaVersion": 1, "snapshots": [
+            {"credentialId": null, "capturedAt": captured, "attemptedAt": captured,
+                "error": null, "rateLimits": [
+                {"limitId": "codex", "usedPercent": 10.0, "resetsAt": NOW_S + 60},
+                // Credits a model's own limit reports are not the account's.
+                {"limitId": "codex_spark", "limitName": "GPT-5.3-Codex-Spark",
+                    "credits": {"unlimited": false, "balance": "999"},
+                    "usedPercent": 100.0, "resetsAt": NOW_S + 60,
+                    "usedPercentWeekly": 30.0, "weeklyResetsAt": NOW_S + 600},
+                // A name not fit to show leaves the limit unnamed, and a
+                // window that reset since is left out.
+                {"limitId": "codex_other", "limitName": "<b>Other</b>",
+                    "usedPercent": 50.0, "resetsAt": NOW_S - 1,
+                    "usedPercentWeekly": 5.0, "weeklyResetsAt": NOW_S + 600},
+                // Every window reset since.
+                {"limitId": "codex_reset", "usedPercent": 50.0, "resetsAt": NOW_S - 1},
+                // An identifier, never shown, keeps no limit out.
+                {"limitId": "Codex-Model", "usedPercent": 50.0, "resetsAt": NOW_S + 60},
+            ]},
+        ]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let location = LoginUsageLocation {
+        application_home: home,
+        profile_directory: None,
+        reference_ids: &[],
+    };
+    let usage = read_login_usage("codex", &location, NOW_MS).usage;
+    let window = |used_percent, resets_at_s: i64| {
+        Some(UsageWindowV1 {
+            used_percent,
+            resets_at_ms: Some(resets_at_s * 1000),
+            captured_at_ms: captured * 1000,
+        })
+    };
+    assert_eq!(usage.five_hour, window(10.0, NOW_S + 60));
+    assert_eq!(
+        usage.separate_limits,
+        [
+            SeparateLimitV1 {
+                name: Some("GPT-5.3-Codex-Spark".into()),
+                five_hour: window(100.0, NOW_S + 60),
+                weekly: window(30.0, NOW_S + 600),
+            },
+            SeparateLimitV1 {
+                name: None,
+                five_hour: None,
+                weekly: window(5.0, NOW_S + 600),
+            },
+            SeparateLimitV1 {
+                name: None,
+                five_hour: window(50.0, NOW_S + 60),
+                weekly: None,
+            },
+        ]
+    );
+    // The general limit alone limits the whole login.
+    assert_eq!(usage.limiting_window(), window(10.0, NOW_S + 60));
+    assert_eq!(usage.credits, None);
+    assert_eq!(
+        serde_json::to_value(&usage).unwrap()["separateLimits"][1],
+        serde_json::json!({"name": null, "fiveHour": null,
+            "weekly": {"usedPercent": 5.0, "resetsAtMs": (NOW_S + 600) * 1000,
+                "capturedAtMs": captured * 1000}})
+    );
+    // Other providers' logins, which have none, are served as before.
+    let none = serde_json::to_value(LoginUsageV1::default()).unwrap();
+    assert!(none.get("separateLimits").is_none());
+}
+
+#[test]
+fn a_codex_balance_is_read_only_as_a_number_of_zero_or_more() {
+    let read = |balance: Value| {
+        codex_credits(&serde_json::json!({"unlimited": false, "balance": balance})).balance
+    };
+    for (balance, expected) in [
+        ("0", 0.0),
+        ("1250.5", 1250.5),
+        ("0.001", 0.001),
+        (" 12 ", 12.0),
+    ] {
+        assert_eq!(read(balance.into()), Some(expected), "{balance:?}");
+    }
+    for balance in ["", " ", "NaN", "Infinity", "-1", "not a number"] {
+        assert_eq!(read(balance.into()), None, "{balance:?}");
+    }
+    assert_eq!(read(Value::Null), None);
+    assert!(codex_credits(&serde_json::json!({"unlimited": true, "balance": null})).unlimited);
+}

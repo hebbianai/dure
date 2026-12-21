@@ -4,7 +4,7 @@ import {
 	appAccountChoices,
 	registryLoginChoices,
 } from "@/lib/agents/agentAccountChoices";
-import { claudeLogin } from "@/test/claudeLoginUsageFixture";
+import { servedLogin } from "@/test/loginUsageFixture";
 import type { AccountProfile, Agent } from "@/types";
 import {
 	type SessionAccountReadings,
@@ -53,7 +53,7 @@ function agent(overrides: Partial<Agent> = {}): Agent {
 }
 
 const nowSec = 1_000;
-const work = claudeLogin("acct-work", {
+const work = servedLogin("acct-work", {
 	capturedAt: nowSec,
 	fiveHour: { usedPercent: 100, resetsAt: nowSec + 5_400 },
 	weekly: { usedPercent: 40, resetsAt: null },
@@ -161,7 +161,7 @@ describe("sessionAccountChoices", () => {
 	 * key. One the account has not used, or whose reset has passed, says
 	 * nothing about which account to pick. */
 	it("sends each separate limit in use with its reset", () => {
-		const spareLogin = claudeLogin("acct-spare", {
+		const spareLogin = servedLogin("acct-spare", {
 			capturedAt: nowSec,
 			fiveHour: { usedPercent: 20, resetsAt: nowSec + 3_600 },
 			weekly: { usedPercent: 40, resetsAt: nowSec + 3 * 86_400 },
@@ -294,6 +294,8 @@ describe("sessionAccountChoices", () => {
 							modelWeekly: [],
 							otherWindows: [],
 							groupWindows: [],
+							separateLimits: [],
+							credits: null,
 							resetWindows: [],
 						},
 					},

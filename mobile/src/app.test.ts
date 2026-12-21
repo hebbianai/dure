@@ -1374,32 +1374,58 @@ describe("세션 출력 배선", () => {
     })).toBe(true));
   });
 
-  it("레이아웃 없는 직접 SSH 목록에서도 다른 세션으로 전환한다", async () => {
+  /** The Work list is the way to another session (#3089): what the terminal's Space-grouped switcher reached stands on it. */
+  it("lists a computer's plain shell and an SSH host's terminals, and goes from one terminal to another in two taps", async () => {
+    hubRows = [hubRow()];
+    hubCatalogSessions = [{ ...remoteSession(), session_id: "hub-shell", session_name: "zsh-box", provider_id: "local-shell", box_id: "this-laptop", box_label: "맥북" }];
     censusReports = [
       {
         server_id: "lab",
         server_label: "Loopback lab",
-        outcome: {
-          state: "listed",
-          sessions: [
-            remoteSession(),
-            {
-              ...remoteSession(),
-              session_id: "other-session",
-              session_name: "other",
-            },
-          ],
-        },
+        outcome: { state: "listed", sessions: [remoteSession(), { ...remoteSession(), session_id: "other-session", session_name: "other" }] },
       },
     ];
-    const root = await openTerminal();
-
-    pick(root, ".session__icon--sessions").click();
+    const root = await launch();
+    const row = (name: string) =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((open) => open.querySelector(".work-row__name")?.textContent === name);
+    const title = () => root.querySelector(".session__header .session__title")?.textContent;
+    await vi.waitFor(() => expect(["zsh-box", "lab", "other"].map((name) => Boolean(row(name)))).toEqual([true, true, true]));
+    pick(root, ".work-row__open:not(:disabled)[data-session-id='hub-shell']").click();
     await settle();
+    expect(title()).toBe("zsh-box");
 
-    expect(
-      [...root.querySelectorAll(".tray__panel--sessions .session-row__title")].map((row) => row.textContent),
-    ).toEqual(["lab", "other"]);
+    for (const name of ["lab", "other"]) {
+      pick(root, ".session__header .session__back").click();
+      await settle();
+      row(name)?.click();
+      await settle();
+      expect(title()).toBe(name);
+    }
+  });
+
+  it("goes back to the Work list from a session started in a host's settings, one tap from another terminal", async () => {
+    createRefusal = false;
+    censusReports = [
+      {
+        server_id: "lab",
+        server_label: "Loopback lab",
+        outcome: { state: "listed", sessions: [{ ...remoteSession(), session_id: "other-session", session_name: "other" }] },
+      },
+    ];
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    pick(root, ".settings__host").click();
+    pick(root, ".host-settings__list-row").click();
+    await settle();
+    pick(root, ".host-settings__start").click();
+    await settle();
+    expect(root.querySelector(".session__header .session__title")?.textContent).toBe("lab");
+
+    pick(root, ".session__header .list-back").click();
+    await settle();
+    pick(root, ".work-row__open[data-session-id='other-session']").click();
+    await settle();
+    expect(root.querySelector(".session__header .session__title")?.textContent).toBe("other");
   });
 
   it("늦은 attach 실패가 더 최근에 연 세션을 관찰 attach로 덮지 않는다", async () => {
@@ -3018,21 +3044,6 @@ describe("방향키 패드", () => {
   });
 
   /**
-   * 트레이 아이콘 세 개가 무엇을 여는지. 두 번 틀렸으므로 시안을 그대로 박아
-   * 둔다.
-   *
-   * - list  → 다른 세션 (2863:75522 에서 이 첫 단추가 켜져 있다)
-   * - move  → 방향키 패드 (2835:77049 가 그 자리를 가리킨다)
-   * - grid  → 명령/키 서랍. 2829:75893(최근 명령)과 2823:75265(키 그리드)가
-   *   **같은 세 번째 단추**를 켠다 — 둘을 가르는 것은 아래 바의 명령/키 탭이지
-   *   토글이 아니다.
-   */
-  /**
-   * 알약의 세 자리는 History / Command / Keyboard 다(3017:81400, 81505, 81555).
-   * 다른 세션은 그 셋에 자리가 없어서 헤더의 두 번째 아이콘으로 올라갔다 —
-   * 시안이 그 자리를 채우는 곳이다. 문은 여전히 하나다.
-   */
-  /**
    * 헤더의 깃 버튼은 Source control 을 연다(3042:80841). 전에는 권한 패널을
    * 열었는데, 깃 모양 아이콘이 권한을 여는 것은 아이콘이 거짓말을 하는 것이다.
    */
@@ -3055,10 +3066,13 @@ describe("방향키 패드", () => {
   });
 
   /**
-   * 알약 안은 이력·⌘ 두 자리, 키보드는 알약 옆의 좌석(2026-09-15 B안): 보낼 게
-   * 생기면 그 좌석이 전송 원이 되므로 알약의 폭은 두 상태에서 같다.
+   * The pill holds History and Command (3017:81400, 81505, 81555) and the
+   * keyboard sits in the seat beside it (2026-09-15, option B): once there is
+   * something to send, that seat becomes the send button, so the pill is as
+   * wide in both states. Another session is on the Work list (#3089), so the
+   * header keeps the git button alone.
    */
-  it("시안대로: 알약은 두 자리, 키보드는 옆 좌석, 세션 스위처는 헤더", async () => {
+  it("holds two toggles in the pill, the keyboard in the seat beside it, and only the git button in the header", async () => {
     const root = await openTerminal();
 
     expect(root.querySelectorAll(".tray__pill .tray__toggle")).toHaveLength(2);
@@ -3066,13 +3080,8 @@ describe("방향키 패드", () => {
     expect(root.querySelector(".tray__seat .tray__toggle--keyboard")).not.toBeNull();
     expect(root.querySelector(".tray__seat .tray__send")).not.toBeNull();
     expect(root.querySelector(".tray__toggle--sessions")).toBeNull();
-    expect(root.querySelectorAll(".session__icons .icon-tap")).toHaveLength(2);
-
-    pick(root, ".session__icon--sessions").click();
-    await settle();
-    expect(pick(root, ".session__icon--sessions").getAttribute("aria-pressed")).toBe("true");
-    expect(pick(root, ".tray__toggle--history").getAttribute("aria-pressed")).toBe("false");
-    expect(pick(root, ".tray__toggle--keys").getAttribute("aria-pressed")).toBe("false");
+    expect(root.querySelectorAll(".session__icons .icon-tap")).toHaveLength(1);
+    expect(root.querySelector(".session__icons .session__icon--connection")).not.toBeNull();
   });
 
   /**
@@ -5338,6 +5347,81 @@ describe("페어링한 컴퓨터", () => {
     expect(again.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
   });
 
+  /** #3089: a conversation's back counts what waits on the list, and a swipe right opens the list. */
+  it("counts on its back what waits on the list, and a swipe right opens the list", async () => {
+    hubRows = [hubRow()];
+    const asking = { ...remoteSession(), session_id: "hub-asks", session_name: "질문", box_id: "this-laptop", box_label: "맥북" };
+    hubCatalogSessions = [
+      { ...remoteSession(), session_id: "hub-live", session_name: "배선", workspace_id: "agent-ide", provider_id: "claude-code",
+        launch_program: null, box_id: "this-laptop", box_label: "맥북", conversation: true },
+      { ...asking, presentation: { displayState: "error", kind: "agent", activityAt: Date.now() } },
+    ];
+    const root = await launch();
+    expect(root.querySelectorAll(".work-row--waits")).toHaveLength(1);
+    [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("배선"))?.click();
+    await settle();
+    await vi.waitFor(() => expect(root.querySelectorAll(".chat__row")).toHaveLength(2));
+
+    const back = pick(root, ".session__header .session__back");
+    expect(back.querySelector(".list-back__count")?.textContent).toBe("1");
+    expect(back.getAttribute("aria-label")).toBe(t("work.back.waiting", { n: 1 }));
+
+    const swipe = (type: string, x: number, at: number) => {
+      const event = new Event(type, { bubbles: true });
+      const point = [{ clientX: x, clientY: 300 }];
+      Object.defineProperties(event, { touches: { value: type === "touchend" ? [] : point }, changedTouches: { value: point }, timeStamp: { value: at } });
+      root.querySelector(".chat__row")?.dispatchEvent(event);
+    };
+    swipe("touchstart", 20, 0);
+    swipe("touchmove", 70, 150);
+    swipe("touchmove", 140, 300);
+    swipe("touchend", 140, 300);
+    await settle();
+    expect(root.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
+  });
+
+  it("shows a message from another conversation over the one open, and a tap opens that conversation", async () => {
+    // Earlier app cases reload modules; spy on the instances this app will use.
+    const [{ personalCommands }, { watchCommands }] = await Promise.all([import("./personalCommands"), import("./watchCommands")]);
+    hubRows = [hubRow()];
+    hubNewOffered = true; // A computer that offers New serves the person's conversations too.
+    const talk = (id: string, name: string, seq: number, unread: number, text: string) => ({ conversation: `conversation-${id}`, kind: "dm",
+      with: [{ principal: `principal-${id}`, kind: "agent", agentId: id, name }],
+      newest: { seq, atMs: Date.now(), author: `principal-${id}`, text, files: 0 }, unread, lastReadSeq: seq - unread });
+    let items = [talk("wiring", "wiring", 1, 0, "Done."), talk("atlas", "atlas lead", 1, 0, "Earlier.")];
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
+      ? { answer: "recent", with: { organizationId: "org-1", items } } : { answer: "messages", with: { messages: [], more: false } } } }));
+    const notices: ((notice: "changed" | "ended") => void)[] = [];
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_hub, onNotice) => {
+      notices.push(onNotice as (notice: "changed" | "ended") => void);
+      return () => {};
+    });
+    try {
+      const root = await launch();
+      // A computer tells a watch it took to read, and again at each change.
+      const changed = () => { for (const notice of notices) notice("changed"); };
+      await vi.waitFor(() => expect(notices).not.toHaveLength(0));
+      changed();
+      await vi.waitFor(() => expect(root.textContent).toContain("atlas lead"));
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("wiring"))?.click();
+      await settle();
+      expect(root.querySelector(".session__title")?.textContent).toBe("wiring");
+      expect(root.querySelector(".incoming")).toBeNull();
+
+      items = [items[0]!, talk("atlas", "atlas lead", 2, 1, "Should the importer skip rows without a date?")];
+      changed();
+      await vi.waitFor(() => expect(root.querySelector(".session > .session__header + .incoming")?.textContent).toContain("atlas lead"));
+      expect(root.querySelector(".incoming__words")?.textContent).toBe("Should the importer skip rows without a date?");
+      pick(root, ".incoming__open").click();
+      await settle();
+      expect(root.querySelector(".session__title")?.textContent).toBe("atlas lead");
+      expect(root.querySelector(".incoming")).toBeNull();
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [query, watch]) mock.mockRestore();
+    }
+  });
+
   /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */
   it("opens an ended agent on its last conversation without attaching a terminal", async () => {
     hubRows = [hubRow()];
@@ -5997,50 +6081,78 @@ describe("페어링한 컴퓨터", () => {
 });
 
 /**
- * 추가 시트 — Figma 3096:86354.
- *
- * FAB 이 글자를 잃고 시트를 여는 버튼이 됐다. 그 시트가 여는 두 곳은 둘 다 이미
- * 있던 화면이다: 새 에이전트는 FAB 이 바로 열던 곳이고, SSH 호스트 추가는 설정
- * 안에 숨어 있던 폼이다. 새로 생긴 것은 능력이 아니라, 둘이 같은 자리에서
- * 제안된다는 사실이다.
+ * The Work list's foot (#3089): + opens New itself, and the computers entry
+ * opens the sheet where a computer is paired or an SSH host added. Each button
+ * does what its name says, and nothing else leads to the same place.
  */
-describe("추가 시트", () => {
+describe("the foot's + and computers entry", () => {
   beforeEach(() => {
     invocations.length = 0;
     censusReports = [];
   });
 
-  it("the foot's + has no words, only its name, and opens the sheet", async () => {
+  it("+ has no words, only its name, and opens New itself", async () => {
     hubRows = [hubRow()];
     const root = await launch();
 
-    const fab = pick(root, ".work-foot__add");
-    expect(fab.textContent).toBe("");
-    expect(fab.getAttribute("aria-label")).toBe(t("새로 만들기"));
-    expect(root.querySelector(".sheet--add")).toBeNull();
+    const plus = pick(root, ".work-foot__add");
+    expect(plus.textContent).toBe("");
+    expect(plus.getAttribute("aria-label")).toBe(t("새로 만들기"));
 
-    fab.click();
+    plus.click();
     await settle();
 
-    expect(root.querySelector(".sheet--add")).not.toBeNull();
-    const names = [...root.querySelectorAll(".add-sheet__name")].map((node) => node.textContent);
-    expect(names).toEqual([t("새 에이전트"), t("SSH 호스트 추가")]);
+    expect(root.querySelector(".sheet")).toBeNull();
+    expect(root.querySelector(".new-agent .chat__input")).not.toBeNull();
   });
 
-  /** 시안의 요점: 아래 목록이 계속 보인다. 무엇에 더하는지가 그 목록이다. */
-  it("시트 아래로 세션 목록이 계속 보이고, 바깥을 누르면 닫힌다", async () => {
+  /** The list stays in sight under the sheet: it is what the computers serve. */
+  it("the computers entry names each computer over the list, and closes from outside", async () => {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".work-foot__add").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
 
-    expect(root.querySelector(".home")).not.toBeNull();
+    // The paired computer that answered, and an SSH host the census has not
+    // found down: as Settings says it, also when a computer lists it instead.
+    const computers = () => [...root.querySelectorAll(".computers-sheet__computer")].map((item) => [
+      item.querySelector(".computers-sheet__label")?.textContent,
+      item.querySelector(".computers-sheet__state")?.textContent,
+    ]);
+    expect(computers()).toEqual([["맥북", t("연결됨")], ["Loopback lab", t("연결됨")]]);
+    const names = [...root.querySelectorAll(".computers-sheet__name")].map((node) => node.textContent);
+    expect(names).toEqual([t("컴퓨터 연결"), t("SSH 호스트 추가")]);
     expect(root.querySelectorAll(".work-row__open").length).toBeGreaterThan(0);
 
-    root.querySelector<HTMLElement>(".sheet--add")?.click();
+    root.querySelector<HTMLElement>(".sheet--computers")?.click();
     await settle();
 
-    expect(root.querySelector(".sheet--add")).toBeNull();
+    expect(root.querySelector(".sheet--computers")).toBeNull();
+  });
+
+  it("names a host the census found down, as the foot counts it", async () => {
+    hubRows = [hubRow()];
+    censusReports = [{ server_id: "lab", server_label: "Loopback lab", outcome: { state: "unreachable", code: "x", detail: "y" } }];
+    const root = await launch();
+    await vi.waitFor(() =>
+      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.someComputers", { n: 1, of: 2 })));
+    pick(root, ".work-foot__computers").click();
+    await settle();
+
+    const lab = root.querySelector('.computers-sheet__computer[data-id="lab"] .computers-sheet__state');
+    expect(lab?.textContent).toBe(t("연결 안 됨"));
+  });
+
+  it("Connect a computer opens the scanner", async () => {
+    hubRows = [hubRow()];
+    const root = await launch();
+    pick(root, ".work-foot__computers").click();
+    await settle();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[0]?.click();
+    await settle();
+
+    expect(root.querySelector(".sheet--computers")).toBeNull();
+    expect(root.querySelector(".scan")).not.toBeNull();
   });
 
   it("opens the returned New conversation with its returned name and never posts its note again", async () => {
@@ -6064,7 +6176,6 @@ describe("추가 시트", () => {
     try {
       const root = await launch();
       pick(root, ".work-foot__add").click(); await settle();
-      pick(root, ".add-sheet__row").click(); await settle();
       const input = root.querySelector<HTMLTextAreaElement>(".new-agent .chat__input")!;
       input.value = note; input.dispatchEvent(new Event("input"));
       await vi.waitFor(() => expect(pick(root, ".chat__send").disabled, root.textContent ?? "").toBe(false));
@@ -6085,10 +6196,7 @@ describe("추가 시트", () => {
     const root = await launch();
     pick(root, ".work-foot__add").click();
     await settle();
-    pick(root, ".add-sheet__row").click();
     await settle();
-    await settle();
-    expect(root.querySelector(".sheet--add")).toBeNull();
     const input = root.querySelector<HTMLTextAreaElement>(".new-agent .chat__input");
     expect(input).not.toBeNull();
     if (!input) throw new Error("New composer missing");
@@ -6107,12 +6215,12 @@ describe("추가 시트", () => {
   it("SSH 호스트 추가는 새 연결 폼을 연다", async () => {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".work-foot__add").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".add-sheet__row")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[1]?.click();
     await settle();
 
-    expect(root.querySelector(".sheet--add")).toBeNull();
+    expect(root.querySelector(".sheet--computers")).toBeNull();
     expect(root.querySelector(".ssh-add")).not.toBeNull();
     expect(root.querySelector<HTMLInputElement>(".ssh-add__input")?.value).toBe("");
   });
@@ -6124,9 +6232,9 @@ describe("추가 시트", () => {
   it("시트에서 연 폼은 취소하면 목록으로 돌아간다", async () => {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".work-foot__add").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".add-sheet__row")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[1]?.click();
     await settle();
 
     pick(root, ".ssh-add .icon-tap").click();
@@ -6152,9 +6260,9 @@ describe("SSH 호스트 추가", () => {
   async function openAdd(): Promise<HTMLElement> {
     hubRows = [hubRow()];
     const root = await launch();
-    pick(root, ".work-foot__add").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
-    root.querySelectorAll<HTMLButtonElement>(".add-sheet__row")[1]?.click();
+    root.querySelectorAll<HTMLButtonElement>(".computers-sheet__row")[1]?.click();
     await settle();
     return root;
   }
@@ -6630,7 +6738,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(invocations.find((entry) => entry.command === "hub_session_accounts")?.args)
       .toMatchObject({ sessionId: "hub-live" });
     expect(sheet()?.querySelector('[data-account="acct-work"] .account-sheet__detail')?.textContent)
-      .toBe("100% of the 5-hour limit used · resets in 1h\u00a020m");
+      .toBe("100% of the 5-hour limit used · resets in 1\u00a0hr\u00a020\u00a0min");
 
     const choose = async () => {
       sheet()?.querySelector<HTMLButtonElement>('[data-account="acct-spare"]')?.click();
@@ -7394,7 +7502,7 @@ describe("입장 모션 (#851)", () => {
 
   it("a sheet enters with motion on the render it opens and stands still when rebuilt", async () => {
     const root = await launch();
-    pick(root, ".work-foot__add").click();
+    pick(root, ".work-foot__computers").click();
     await settle();
     const sheet = root.querySelector(".sheet");
     expect(sheet?.classList.contains("motion-enter")).toBe(true);

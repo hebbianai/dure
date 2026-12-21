@@ -182,6 +182,23 @@ impl Writer<'_> {
                 self.gone.borrow_mut().push(id.clone());
                 Ok(())
             }
+            Change::PutDecision(decision) => {
+                let values = params![
+                    bound(decision.number),
+                    decision.project,
+                    decision.question,
+                    decision.answer,
+                    decision.asked_by.as_str(),
+                    decision.decided_at_ms,
+                    decision.conversation.as_str(),
+                    bound(decision.seq),
+                ];
+                sql::ADD_DECISION.write_one(self.connection, values)?;
+                sql::DECIDED.write_one(self.connection, params![bound(decision.number)])
+            }
+            Change::DropDecision { number } => {
+                sql::DROP_DECISION.write_one(self.connection, params![bound(*number)])
+            }
             Change::SetNotifications { .. } | Change::Mute { .. } => {
                 Err(StoreError::NotKept("notification choices"))
             }

@@ -189,13 +189,12 @@ use agent_orchestration::domain::{
 };
 use agent_orchestration::service::{create_run_target, worker_session_identity};
 use dure_app::{
-    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_SPAWN_SCHEMA_VERSION_V1,
-    AgentCheckpointBindingAuthorityV1, AgentCheckpointIdentityV1, AgentCheckpointWriteRequestV1,
-    AgentExecutionProfileV1, AgentIdV1, AgentProviderConversationPlanV1, AgentProviderRegistry,
-    AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1, AgentSpawnLaunchPlanV1,
-    AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1, AgentSpawnParentClientV1,
-    AgentSpawnParentV1, AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1,
-    AgentSpawnSendDeliveryV1, AgentSpawnWorktreePolicyV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
+    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1,
+    AgentIdV1, AgentProviderConversationPlanV1, AgentProviderRegistry, AgentSpawnEffortSelectionV1,
+    AgentSpawnInteractionPreferenceV1, AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1,
+    AgentSpawnParentAgentV1, AgentSpawnParentClientV1, AgentSpawnParentV1,
+    AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1, AgentSpawnSendDeliveryV1,
+    AgentSpawnWorktreePolicyV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
     ClientViewGenerationAdvanceRequestV1, ClientViewIdentityV1, ClientViewNamespaceV1,
     ClientViewWriteRequestV1, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
@@ -553,13 +552,6 @@ struct BindingEnsureBody {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ObserveBody {
-    schema_version: u16,
-    agent_ids: Vec<AgentIdV1>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SessionsListBody {
     schema_version: u16,
     probe_budget_ms: u64,
@@ -819,6 +811,8 @@ struct ServiceState {
     credential_aware_workflow_launcher:
         Arc<dyn workflow_launch::CredentialAwareWorkflowSessionLauncher>,
     workflow_prompt_deliverer: Arc<dyn WorkflowPromptDeliverer>,
+    /// Messages typed into terminals that have no inbox (#1925).
+    typed_messages: agent_inbox::TypedMessages,
     workflow_prompt_activity_observer: Arc<dyn WorkflowPromptActivityObserver>,
     workspace_acquirer: Arc<dyn workspace_git::WorkspaceAcquirer>,
     pull_requests: pull_requests::PullRequestService,
@@ -2444,6 +2438,9 @@ fn agent_spawn_preview_failure(
     body: &Value,
     code: String,
 ) -> BackendDispatchError {
+    if let Some(detail) = crate::managed_structured_runtime::cloud::diagnostic(&code) {
+        return BackendDispatchError::terminal(&code).with_message(detail);
+    }
     // Retrying the same request cannot succeed until the selector or the
     // repository changes.
     if code == "agent_spawn_project_not_found"
@@ -4043,12 +4040,31 @@ async fn dispatch_context_target(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
 ) -> Result<InteractionTarget, BackendDispatchError> {
+    match dispatch_of_session(state, session).await? {
+        SessionDispatch::Bound(target) => Ok(target),
+        SessionDispatch::Unassigned => Err(session_dispatch_unassigned()),
+    }
+}
+
+/// What binds a live Session generation.
+enum SessionDispatch {
+    /// The Dispatch whose inbox it reads.
+    Bound(InteractionTarget),
+    /// No Dispatch: [`session_dispatch_unassigned`].
+    Unassigned,
+}
+
+/// The Dispatch that binds this live Session generation, if any.
+async fn dispatch_of_session(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> Result<SessionDispatch, BackendDispatchError> {
     let error = match state
         .store
         .orchestration_target_for_exact_session(session)
         .await
     {
-        Ok(target) => return Ok(target),
+        Ok(target) => return Ok(SessionDispatch::Bound(target)),
         Err(error) => error,
     };
     if !matches!(&error, DomainStoreErrorV1::IdentityConflict { .. }) {
@@ -4061,7 +4077,7 @@ async fn dispatch_context_target(
         .map_err(dispatch_context_error)?;
     if inspection.target.is_none() {
         verify_exact_orchestration_session(state, session).await?;
-        return Err(session_dispatch_unassigned());
+        return Ok(SessionDispatch::Unassigned);
     }
     Err(orchestration_store_error(error)
         .with_disposition(BackendFailureDispositionV1::StaleGeneration))
@@ -4069,8 +4085,9 @@ async fn dispatch_context_target(
 
 /// Hmux observed this Session generation as live, but no Dispatch binds it,
 /// so it has no durable inbox yet. Only the Session's own context lookup can
-/// enroll it; a message to it cannot be delivered until then. Exact-session
-/// methods report this as terminal.
+/// enroll it; no message opens in its inbox until then, and what this backend
+/// writes to its agent is typed instead ([`agent_inbox::AgentInbox`], #1925).
+/// Exact-session methods report this as terminal.
 fn session_dispatch_unassigned() -> BackendDispatchError {
     BackendDispatchError {
         code: "orchestration_generation_conflict".into(),
@@ -4134,79 +4151,6 @@ fn binding_ensure_error(code: String) -> BackendDispatchError {
 
 async fn ensure_binding(state: &ServiceState, body: BindingEnsureBody) -> Result<Value, String> {
     agent_checkpoint_binding::ensure(state, body).await
-}
-
-async fn write_checkpoint(
-    state: &ServiceState,
-    request: AgentCheckpointWriteRequestV1,
-) -> Result<Value, String> {
-    let _guard = state
-        .agent_operations
-        .acquire(&request.identity.agent_id)
-        .await;
-    let authority = binding_authority(&state.store, &request.identity.agent_id)
-        .await?
-        .ok_or_else(|| "agent_checkpoint_binding_stale".to_string())?;
-    if authority.binding.session_id != request.identity.session_id
-        || authority.binding.binding_generation != request.identity.binding_generation
-    {
-        return Err("agent_checkpoint_binding_stale".into());
-    }
-    probe_runtime_binding(&state.runtime_adapters, authority).await?;
-    let receipt = state
-        .store
-        .write_agent_checkpoint(&request)
-        .await
-        .map_err(|error| format!("agent_checkpoint_write_failed:{error}"))?;
-    Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
-}
-
-async fn observe_checkpoints(state: &ServiceState, body: ObserveBody) -> Result<Value, String> {
-    if body.schema_version != AGENT_CHECKPOINT_SCHEMA_VERSION_V1 || body.agent_ids.len() > 256 {
-        return Err("agent_checkpoint_observe_invalid".into());
-    }
-    let mut unique = std::collections::BTreeSet::new();
-    if body
-        .agent_ids
-        .iter()
-        .any(|agent_id| !unique.insert(agent_id.clone()))
-    {
-        return Err("agent_checkpoint_observe_invalid".into());
-    }
-    let observations = state
-        .store
-        .agent_checkpoint_observations(&body.agent_ids)
-        .await
-        .map_err(|_| "agent_checkpoint_observe_failed".to_string())?;
-    // Observation is a durable-state read and carries no runtime probe. The
-    // authorization fence (exact binding CAS + live hmux probe) belongs to
-    // ensure/write — the charter says the identity "is not a claim about
-    // runtime liveness". Probing here also let one retired fence fail the
-    // whole batch, starving every agent's sidebar projection after a rehost
-    // with no newer write (2026-08-13 frozen-checkpoint defect).
-    let mut records = Vec::new();
-    for observation in observations {
-        let Some(record) = observation.checkpoint else {
-            continue;
-        };
-        let authority = observation.authority;
-        let fence = authority_stop_fence(&authority);
-        records.push(json!({
-            "record": record,
-            "binding": {
-                "sessionId": authority.binding.session_id,
-                "workspaceId": authority.runtime_workspace_id,
-                "bindingGeneration": authority.binding.binding_generation,
-                "stopFence": fence,
-            }
-        }));
-    }
-    records.sort_by(|left, right| {
-        left["record"]["agentId"]
-            .as_str()
-            .cmp(&right["record"]["agentId"].as_str())
-    });
-    Ok(json!({ "schemaVersion": 1, "records": records }))
 }
 
 /// Starts one routed backend operation on the heap for its router to await.
@@ -4426,12 +4370,25 @@ async fn dispatch_authorized(
                 Err("backend_release_invalid".into())
             }
         }
+        agent_start::CLOUD_ENVIRONMENTS => {
+            boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
+        }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !request
                 .expected
                 .required_capabilities
                 .iter()
-                .any(|capability| capability == agent_start::CAPABILITY)
+                .any(|capability| {
+                    capability == agent_start::CAPABILITY
+                        || (capability == "agent_spawn.cloud_antigravity.v1"
+                            && request.body["providerId"] == "antigravity"
+                            && request.body["worktree"]["kind"] == "cloud")
+                        || (capability == "agent_spawn.cloud_claude.v1"
+                            && request.body["providerId"] == "claude"
+                            && request.body["worktree"]["kind"] == "cloud")
+                        || (capability == "agent_spawn.cloud.v1"
+                            && request.body["worktree"]["kind"] == "cloud")
+                })
             {
                 return Err(
                     BackendDispatchError::terminal("backend_capability_required")
@@ -4537,7 +4494,6 @@ async fn dispatch_authorized(
         "agent_runtime.project_move.preview.v1"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
-        | "agent_runtime.repair"
         | "agent_runtime.repair_intent.inspect.v1"
         | "agent_runtime.inspect"
         | "agent_runtime.projection.inspect"
@@ -4565,39 +4521,6 @@ async fn dispatch_authorized(
             boxed_operation(|| ensure_binding(state, body))
                 .await
                 .map_err(binding_ensure_error)
-        }
-        "agent_checkpoint.observe" => {
-            let body: ObserveBody = serde_json::from_value(request.body.clone())
-                .map_err(|_| "agent_checkpoint_observe_invalid".to_string())?;
-            boxed_operation(|| observe_checkpoints(state, body))
-                .await
-                .map_err(Into::into)
-        }
-        "agent_checkpoint.read" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct ReadBody {
-                schema_version: u16,
-                identity: AgentCheckpointIdentityV1,
-            }
-            let body: ReadBody = serde_json::from_value(request.body.clone())
-                .map_err(|_| "agent_checkpoint_request_invalid".to_string())?;
-            if body.schema_version != AGENT_CHECKPOINT_SCHEMA_VERSION_V1 {
-                return Err("agent_checkpoint_request_invalid".into());
-            }
-            let record = state
-                .store
-                .agent_checkpoint(&body.identity)
-                .await
-                .map_err(|error| format!("agent_checkpoint_read_failed:{error}"))?;
-            Ok(json!({ "schemaVersion": 1, "record": record }))
-        }
-        "agent_checkpoint.write" => {
-            let body: AgentCheckpointWriteRequestV1 = serde_json::from_value(request.body.clone())
-                .map_err(|_| "agent_checkpoint_request_invalid".to_string())?;
-            boxed_operation(|| write_checkpoint(state, body))
-                .await
-                .map_err(Into::into)
         }
         "client_view.authority.read" => {
             #[derive(Deserialize)]
@@ -4940,24 +4863,41 @@ fn backend_error_body(error: BackendDispatchError) -> Value {
 }
 
 /// What became of an executed request, in the codes every client knows.
+/// Logs any request that passed its deadline (#3099): operation, elapsed ms,
+/// and fixed code only.
 fn execution_result(
+    operation: &str,
+    elapsed: Duration,
     outcome: request_execution::RequestExecutionOutcome<Result<Value, BackendDispatchError>>,
 ) -> Result<Value, BackendDispatchError> {
     use request_execution::RequestExecutionOutcome;
     match outcome {
         RequestExecutionOutcome::Completed(result) => result,
-        // Nobody reads the answer to a client that has gone.
-        RequestExecutionOutcome::ResponseDeadlineExceeded | RequestExecutionOutcome::ClientGone => {
+        RequestExecutionOutcome::ResponseDeadlineExceeded => {
+            log_request_deadline_exceeded(operation, elapsed);
             Err(BackendDispatchError::retry_same(
                 "backend_request_deadline_exceeded",
                 "backend request deadline exceeded",
             ))
         }
+        // Nobody reads the answer to a client that has gone.
+        RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::retry_same(
+            "backend_request_deadline_exceeded",
+            "backend request deadline exceeded",
+        )),
         RequestExecutionOutcome::WorkerFailed => Err(BackendDispatchError::retry_same(
             "backend_request_worker_failed",
             "backend request worker failed",
         )),
     }
+}
+
+pub(crate) fn log_request_deadline_exceeded(operation: &str, elapsed: Duration) {
+    backend_log::record(backend_log::event::request_deadline_exceeded(
+        backend_log::event::BackendOperation::of(operation),
+        elapsed,
+        backend_log::event::RequestDeadlineCode::BackendRequestDeadlineExceeded,
+    ));
 }
 
 fn backend_request_response(
@@ -5054,12 +4994,13 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         );
                         let dispatch_state = Arc::clone(&state);
                         let gone = request_execution::client_gone(reader.get_ref());
-                        execution_result(
+                        let started = std::time::Instant::now();
+                        let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 dispatch_authorized(&dispatch_state, authority, &request).await
                             })
-                            .await,
-                        )
+                            .await;
+                        execution_result(&request_operation, started.elapsed(), outcome)
                     }
                 };
                 backend_request_response(&state.descriptor, &request_id, dispatched)

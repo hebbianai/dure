@@ -60,16 +60,6 @@ pub(super) async fn dispatch(
             .await?;
             Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
         }
-        "agent_runtime.repair" => {
-            let body: agent_runtime_transition_apply::AgentRuntimeRepairApplyBodyV1 =
-                serde_json::from_value(request.body.clone())
-                    .map_err(|_| "agent_runtime_repair_request_invalid".to_string())?;
-            let receipt = boxed_operation(|| {
-                agent_runtime_transition_apply::repair(state, &request.request_id, body)
-            })
-            .await?;
-            Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
-        }
         "agent_runtime.repair_intent.inspect.v1" => {
             let body: agent_runtime_transition_apply::AgentRuntimeRepairIntentInspectBodyV1 =
                 serde_json::from_value(request.body.clone()).map_err(|_| {

@@ -3,6 +3,8 @@ import { collectAgentRuntimeCommand, restartsAfterStop, runtimeWakeArgs } from "
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { withAgentId } from "./run-reference.mjs";
+import { shortId } from "./short-id.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import {
   classifySourceSession, hostAbsentOperationId, readSourceSession, supportsHostAbsentStart,
@@ -162,6 +164,8 @@ export async function collectManagedRehostPreview({
       message: `${matches.length} Agents match ${name}. Retry with one exact selector:` });
   }
   const agentId = matches[0].id;
+  const matchedName = matches[0]?.name ? agentDisplayName(matches[0]) : undefined;
+  if (matchedName) base.agentName = matchedName;
   const backend = await resolveBackend();
   if (!backend?.profile || backend.error) {
     return failure(backendRequestFailure(backend?.error, backend?.profile), { agentId });
@@ -431,7 +435,7 @@ export function formatManagedRecoveryCommands(continuation) {
 
 export function formatNameCandidates(candidates = []) {
   return candidates.flatMap((candidate) => [
-    `  ${candidate.agentId}\t${candidate.name}\t${candidate.project ?? "-"}\t${candidate.providerId ?? "-"}\t${candidate.sessionId ?? "-"}`,
+    `  ${candidate.name}\t${shortId(candidate.agentId)}\t${candidate.project ?? "-"}\t${candidate.providerId ?? "-"}\t${candidate.sessionId ?? "-"}`,
     `    ${dureCommandLine(candidate.retry)}`,
   ]);
 }
@@ -440,12 +444,16 @@ export async function runManagedRehostPreview(opts, registryPath, resolveBackend
   const report = await collectManagedRehostPreview({
     opts, registry: loadSessionClientProjection({ registryPath }), resolveBackend, command,
   });
-  const output = opts.json ? JSON.stringify(report) : report.ok
+  const label = report.agentName || (report.name && report.name !== report.agentId ? report.name : null) || report.agentId;
+  const okLines = report.ok
     ? [
-      `Preview: ${report.agentId} (${BACKEND_RECOVERY[report.continuation.kind]?.subject ?? report.continuation.sourceSessionId})`,
+      `Preview: ${label} (${BACKEND_RECOVERY[report.continuation.kind]?.subject ?? report.continuation.sourceSessionId})`,
       "Nothing was started or reserved. This is not proof of liveness or a recoverable conversation.",
       ...formatManagedRecoveryCommands(report.continuation),
-    ].join("\n")
+    ]
+    : [];
+  const output = opts.json ? JSON.stringify(report) : report.ok
+    ? (label !== report.agentId ? withAgentId(okLines, { agentId: report.agentId }) : okLines).join("\n")
     : [`${report.error.remoteCode ?? report.error.code}: ${report.error.message}`,
       ...formatNameCandidates(report.error.candidates), "No runtime execution was requested."].join("\n");
   (report.ok ? process.stdout : process.stderr).write(`${output}\n`);

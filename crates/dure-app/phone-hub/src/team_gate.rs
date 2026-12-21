@@ -24,9 +24,9 @@ use dure_hub_protocol::team::{
 };
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read as _, Write as _};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub use crate::places::TeamPlace;
 
@@ -537,15 +537,56 @@ fn write(tls: &mut TlsConnection, reply: Reply, limit: usize) -> Option<bool> {
     Some(goes_on)
 }
 
+/// How long [`end_in_order`] drains unread bytes from a peer after flushing
+/// `close_notify`, so a socket close with unread client bytes does not send a
+/// TCP reset that overtakes a final refusal frame (such as `revoked`).
+const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Maximum bytes [`end_in_order`] drains before closing the socket, so a peer
+/// that keeps streaming cannot pin the connection thread.
+const MAX_CLOSE_DRAIN_BYTES: usize = MAX_TEAM_REQUEST_BYTES * 2;
+
 /// Close the session with TLS's closing alert, which only this hub can send.
 ///
 /// Before any frame it is the host's silence: a team hello that came whole and
 /// proves nobody, or came below TLS 1.3. Nothing else may end that way before a
 /// frame, because apps act on it.
+///
+/// Unread bytes from the peer are drained for a bounded time and byte count
+/// before shutting down the write half and closing the socket. Draining before
+/// `Shutdown::Write` keeps a relay pipe (`dure-relay`) open while the peer
+/// finishes reading the refusal frame and `close_notify` and absorbs any
+/// pipelined frames without a TCP reset discarding unread frames on Windows.
 fn end_in_order(tls: &mut TlsConnection) {
     tls.conn.send_close_notify();
     // A caller who has left needs no answer.
-    let _ = tls.flush();
+    if tls.flush().is_ok() {
+        drain_after_close_notify(&mut tls.sock, CLOSE_DRAIN_TIMEOUT, MAX_CLOSE_DRAIN_BYTES);
+    }
+    let _ = tls.sock.shutdown(Shutdown::Write);
+}
+
+fn drain_after_close_notify(socket: &mut TcpStream, timeout: Duration, max_bytes: usize) {
+    let deadline = Instant::now() + timeout;
+    let mut drained = 0;
+    let mut sink = [0; 1024];
+    while drained < max_bytes {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if left.is_zero() {
+            break;
+        }
+        if socket.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match socket.read(&mut sink) {
+            Ok(0) => break,
+            Ok(read) => drained = drained.saturating_add(read),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
 }
 
 #[cfg(test)]

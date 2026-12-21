@@ -838,6 +838,17 @@ describe("Pro conversation view", () => {
 			expect(mocks.startCurrent).not.toHaveBeenCalled();
 
 			act(() =>
+				usePreviousBackendStore.setState({
+					shown: previousBackendFixture(null, null, true, true),
+				}),
+			);
+			expect(
+				within(alert).getByRole("button", {
+					name: t("common.backend.updatingData"),
+				}),
+			).toBeTruthy();
+
+			act(() =>
 				usePreviousBackendStore.setState({ shown: previousBackendFixture() }),
 			);
 			const opened: (string | undefined)[] = [];

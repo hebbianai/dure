@@ -16,8 +16,9 @@ import type {
 	CodexUsageSnapshot,
 } from "@/lib/ipc";
 import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
+import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
-import { claudeLogin } from "@/test/claudeLoginUsageFixture";
+import { codexLogin, servedLogin } from "@/test/loginUsageFixture";
 import type { AccountProfile } from "@/types";
 
 const usageRecentMock = vi.fn();
@@ -124,6 +125,7 @@ function mockUsage(
 		claudeLogins: accounts.claudeLogins ?? [],
 		codexAccounts: accounts.codexAccounts ?? [],
 		codexAccountSnapshots: accounts.codexSnapshots ?? [],
+		codexLogins: (accounts.codexSnapshots ?? []).map(codexLogin),
 		claudeAccountSnapshots: accounts.claudeSnapshots ?? [],
 		antigravityAccountSnapshots: accounts.antigravitySnapshots ?? [],
 	});
@@ -431,9 +433,12 @@ describe("UsageBadge", () => {
 		expect(screen.getByText("85%")).toBeTruthy();
 		expect(meterRing(CLAUDE_METER).dataset.level).toBe("warning");
 		expect(meterRing(CODEX_METER).dataset.level).toBe("danger");
+		// The time until the reset, as the reader's language says it.
+		const reset = usageDurationLabel("2h") ?? "";
+		expect(reset).not.toBe("");
 		expect(
 			screen
-				.queryAllByText(/2h/)
+				.queryAllByText(new RegExp(reset))
 				.every((element) => element.classList.contains("sr-only")),
 		).toBe(true);
 		expect(
@@ -443,7 +448,7 @@ describe("UsageBadge", () => {
 		expect(
 			screen.getByLabelText(CLAUDE_METER).querySelector(".sr-only")
 				?.textContent,
-		).toContain("2h");
+		).toContain(reset);
 	});
 
 	it("compact ring의 빈 트랙은 패널 배경과 구분되는 테마 전경 중간톤을 쓴다", async () => {
@@ -908,7 +913,7 @@ describe("UsageBadge", () => {
 							},
 						],
 						claudeLogins: [
-							claudeLogin("detail-check", {
+							servedLogin("detail-check", {
 								capturedAt: now - 120,
 								weekly: { usedPercent: 44, resetsAt: now + 2 * 86400 },
 								modelWeekly: [
@@ -960,7 +965,7 @@ describe("UsageBadge", () => {
 							},
 						],
 						claudeLogins: [
-							claudeLogin(null, {
+							servedLogin(null, {
 								capturedAt,
 								resetWindows: [{ kind: "weekly", resetAt: now - 3600 }],
 								lastCheck: { checkedAt: now - 60, error: "claude_usage_login_expired" },
@@ -1004,12 +1009,12 @@ describe("UsageBadge", () => {
 			{},
 			{
 				claudeLogins: [
-					claudeLogin("acc-a", {
+					servedLogin("acc-a", {
 						capturedAt: now - 60,
 						fiveHour: { usedPercent: 22, resetsAt: now + 5400 },
 						weekly: { usedPercent: 35, resetsAt: now + 86400 },
 					}),
-					claudeLogin("acc-b", {
+					servedLogin("acc-b", {
 						capturedAt: now - 7200,
 						fiveHour: { usedPercent: 81, resetsAt: now + 1800 },
 						weekly: { usedPercent: 90, resetsAt: now + 43200 },
@@ -1085,8 +1090,8 @@ describe("UsageBadge", () => {
 				// the report serves its windows.
 				// Names differ from other tests: login identities are cached by dir.
 				claudeLogins: [
-					claudeLogin("acc-a", checkLogin(30, 100)),
-					claudeLogin("acc-b", checkLogin(20, 10)),
+					servedLogin("acc-a", checkLogin(30, 100)),
+					servedLogin("acc-b", checkLogin(20, 10)),
 				],
 				claudeSnapshots: [check("acc-a", 30, 100), check("acc-b", 20, 10)],
 			},
@@ -1162,7 +1167,7 @@ describe("UsageBadge", () => {
 			// The server's weekly_all row is the weekly window it already
 			// reported, so no window of its own reset.
 			claudeLogins: [
-				claudeLogin("acc-idle", {
+				servedLogin("acc-idle", {
 					capturedAt,
 					resetWindows: [
 						{ kind: "fiveHour", resetAt: capturedAt + 3600 },
@@ -1362,11 +1367,11 @@ describe("UsageBadge", () => {
 			{},
 			{
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: now - 60,
 						fiveHour: { usedPercent: 7, resetsAt: now + 3600 },
 					}),
-					claudeLogin("acc-cl", {
+					servedLogin("acc-cl", {
 						capturedAt: now - 60,
 						fiveHour: { usedPercent: 61, resetsAt: now + 3600 },
 					}),
@@ -1399,7 +1404,7 @@ describe("UsageBadge", () => {
 			{},
 			{
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: now - 60,
 						fiveHour: { usedPercent: 7, resetsAt: now + 3600 },
 					}),

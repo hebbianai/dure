@@ -245,9 +245,7 @@ body {
     padding: 0;
   }
 
-  .workspace__detail .session__back,
-  .workspace__detail .session__icon--sessions,
-  .workspace__detail .tray__panel--sessions {
+  .workspace__detail .session__back {
     display: none;
   }
 
@@ -885,14 +883,14 @@ body {
   line-height: 1.385;
 }
 
-/* ── The tray sheet: 추가 (3096:86354) and 보기 옵션 ─────────────────────────
+/* ── The tray sheet: the computers sheet and 보기 옵션 ──────────────────────
  *
  * The same scrim and the same panel as the source-control sheets — it is drawn
  * over the list it is about, for the same reason they are. What differs is
  * surface, radius and rhythm, so it takes a modifier rather than moving the
  * numbers the branch, commit and reviewer sheets are built on. Two sheets
  * over the Home list share it (2026-09-15 승연: the two read as different
- * formats), so the modifier is named for the surface, not for 추가.
+ * formats), so the modifier is named for the surface, not for one sheet.
  */
 .sheet--tray {
   background: rgba(0, 0, 0, 0.5);
@@ -922,7 +920,54 @@ body {
   font-weight: 600;
 }
 
-.add-sheet__rows {
+/* The computers, each with whether it answers now. Not buttons: what can be
+   done with one is in Settings. */
+.computers-sheet__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 4px;
+  padding: 0;
+  list-style: none;
+}
+
+.computers-sheet__computer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--border);
+}
+
+.computers-sheet__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+}
+
+.computers-sheet__dot--on {
+  background: var(--status-run);
+}
+
+.computers-sheet__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: calc(14 * var(--type));
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.computers-sheet__state {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: calc(13 * var(--type));
+}
+
+.computers-sheet__rows {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -931,7 +976,7 @@ body {
 /* No divider between the rows, despite the Figma layer being named `hairline`:
    the render has none, and one drawn here would be two rows pretending to be a
    list of many. */
-.add-sheet__row {
+.computers-sheet__row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -953,18 +998,18 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-.add-sheet__row:active {
+.computers-sheet__row:active {
   background: var(--glass-chrome);
 }
 
-.add-sheet__lead {
+.computers-sheet__lead {
   display: flex;
   align-items: center;
   gap: 14px;
   min-width: 0;
 }
 
-.add-sheet__mark {
+.computers-sheet__mark {
   display: grid;
   place-items: center;
   flex: none;
@@ -975,7 +1020,7 @@ body {
   color: var(--foreground);
 }
 
-.add-sheet__text {
+.computers-sheet__text {
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -983,7 +1028,7 @@ body {
   min-width: 0;
 }
 
-.add-sheet__name {
+.computers-sheet__name {
   overflow: hidden;
   color: var(--foreground);
   font-size: calc(14 * var(--type));
@@ -994,13 +1039,13 @@ body {
 }
 
 /* Keep each action’s next step readable at narrow widths. */
-.add-sheet__note {
+.computers-sheet__note {
   color: var(--muted-foreground);
   font-size: calc(13 * var(--type));
   line-height: 1.3;
 }
 
-.add-sheet__chevron {
+.computers-sheet__chevron {
   flex: none;
   color: var(--muted-foreground);
 }
@@ -1196,6 +1241,35 @@ button.scm__file-open:active {
 
 .icon-tap:active {
   background: var(--glass-chrome);
+}
+
+/* A conversation's back with what waits on the Work list it opens
+   (`listBack.ts`): the chevron where every back arrow stands, 12 into its
+   slot, then the count in the list's own pill. The title follows the pill by
+   8 as it follows the bare arrow (`.session__header .icon-tap`): 4 here and
+   the header's gap of 4. */
+.session__header .icon-tap.list-back--waiting {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  width: auto;
+  padding: 0 4px 0 12px;
+  margin-right: 0;
+}
+
+.list-back__count {
+  /* Drawn in its 18px pill, as the list's own count, the count keeps its size
+     at every Text Size: a larger number would leave the pill. */
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: 9999px;
+  background: var(--status-blocked);
+  color: var(--background);
+  font: 600 11px/18px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
 /* All four screens fill the height, and the bottom buttons sit on the bottom. */
@@ -2041,65 +2115,10 @@ html[data-scan="on"] .view {
   font-weight: 500;
 }
 
-/* The row carries no card of its own — the mockup's list is flat, and a border
-   per row at this density reads as a table. */
-.list__item.session-row {
-  padding: 0;
-  border: 0;
-  border-radius: 12px;
-  background: none;
-}
-
 /* 3356:85152 stacks the rows 2px apart. Scoped to the project list rather than
    changed on `.list`, which four other screens share. */
 .project .list {
   gap: 2px;
-}
-
-.session-row__open {
-  display: flex;
-  /* `.list__open` above stacks its children; this row puts the mark beside the
-     text, so it has to say so rather than inherit that column. */
-  flex-direction: row;
-  align-items: flex-start;
-  gap: 8px;
-  width: 100%;
-  min-height: var(--tap-min);
-  /* 3356:85162's two-line row: 12 top, 10 bottom, 8 left, 12 right. The
-     asymmetric bottom is the mock's, and it is what makes the branch line sit
-     closer to its own title than to the next row's. */
-  padding: 12px 12px 10px 8px;
-  border: 0;
-  border-radius: 12px;
-  background: none;
-  /* Without these an iOS press-and-hold raises the selection callout and the
-     long-press gesture never arrives. Invisible in jsdom and in desktop Safari,
-     which is why it is written down rather than discovered again. */
-  touch-action: pan-y;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-  color: inherit;
-  font-family: var(--font-ui);
-  text-align: left;
-}
-
-.session-row__open:active {
-  background: var(--glass-chrome);
-}
-
-/* A row that cannot be opened still has to be read: the note under it is the
-   reason, and dimming it to unreadable hides the answer. */
-.session-row__open:disabled {
-  opacity: 1;
-}
-
-/* 3356:85175's one-line row is 12px all round and centres its content — there
-   is no second line for the mark to align to. Figma draws it 40px; this app's
-   own 44px tap floor wins, and the 4px is the only place the two disagree. */
-.session-row--single .session-row__open {
-  align-items: center;
-  padding: 12px 12px 12px 8px;
 }
 
 .session-row__lead {
@@ -2124,48 +2143,6 @@ html[data-scan="on"] .view {
   right: -3px;
   bottom: -3px;
   box-shadow: 0 0 0 1.5px var(--glass-pane);
-}
-
-.session-row__body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
-  min-width: 0;
-}
-
-.session-row__title {
-  overflow: hidden;
-  color: var(--foreground);
-  /* 14, 3356:85216's label (Geist Medium). The frame sets it leading-none;
-     the line is 16 here, a pixel of air above and below the glyphs, which
-     the frame's two-line row (12 + 14 + 4 + 15 + 10 = 55) grows to 57 by.
-     The row had been 66 on a 16/22 title and 12/18 note (2026-09-15 승연:
-     "시안의 크기감으로 돌려봐", then "조정하는게 나으면 조정"). */
-  font-size: calc(14 * var(--type));
-  line-height: 1.143;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* At the accessibility sizes, two lines before it ellipsizes (#1749). */
-html[data-text-size="accessibility"] .session-row__title {
-  display: -webkit-box;
-  white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.session-row__meta {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  /* 3356:85168's info line is a 15px box around 11px text. Without the box the
-     two-line row measures 51 against the mock's 55, and the four rows of a
-     group drift a row's worth out of step down the screen. */
-  min-height: 15px;
 }
 
 .session-row__provider { --provider-dot-cutout: 5.5px; flex: none; width: 16px; height: 16px; object-fit: contain; }
@@ -2198,16 +2175,9 @@ img.session-row__provider { border-radius: 3px; }
    (2026-09-15 승연: "folderBrow" cut without a mark). */
 .session-row__field.session-row__text { display: block; }
 .session-row__field + .session-row__field::before { content: "·"; margin: 0 3px; color: var(--muted-foreground); }
-.session-row__meta { overflow: hidden; color: var(--muted-foreground); }
 /* A setting's 12px sign in muted-foreground: the desktop's bell-off 2px
    before the words, and the lock 4px before the held line it marks. */
 .session-row__sign { display: flex; flex: none; align-items: center; }
-/* The shared agent row's relation lines (`agentRowText.ts`): who manages it,
-   above the title, and what it manages, under the details. */
-.session-row__path,
-.session-row__managed { overflow: hidden; color: var(--muted-foreground); font: calc(11 * var(--type))/1.364 var(--font-ui); text-overflow: ellipsis; white-space: nowrap; }
-.session-row__stats { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; color: var(--muted-foreground); font: calc(12 * var(--type-chrome))/1.3334 var(--font-mono); }
-.session-row__updated { font-size: calc(11 * var(--type-chrome)); line-height: 1.364; margin-top: auto; white-space: nowrap; }
 /* ── 보기 옵션: the Home list's view menu, on the tray sheet ─────────────────
  *
  * The same sheet as 추가 — surface, grip, title and rhythm come from
@@ -2405,23 +2375,11 @@ img.session-row__provider { border-radius: 3px; }
   background: currentColor;
 }
 
-.session-row .list__note {
-  margin-top: 2px;
-}
-
-/* A session that cannot be attached (2026-09-15 승연, 안 3). The row only
-   dims: muted title and the mark at 45% with its state at its corner
-   (homeSessionRow draws it). Home folds an ended one under Ended, and one
-   not ready yet carries its lifecycle word on the metadata line; the server
-   list (sessionListView) still gathers them under "연결할 수 없음". No
+/* A session that cannot be attached (2026-09-15 승연, 안 3): the server list
+   (sessionListView) mutes its title and gathers it under "연결할 수 없음". No
    sentence. */
-.session-row--unattachable .session-row__title,
 .card__row--unattachable .card__row-title {
   color: var(--muted-foreground);
-}
-
-.session-row--unattachable .session-row__provider {
-  opacity: 0.45;
 }
 
 /* The heading is a list item so the list stays a list; the heading itself
@@ -3307,25 +3265,6 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   white-space: nowrap;
 }
 
-.tray__panel--sessions {
-  overflow: hidden;
-  gap: 4px;
-}
-.session-switcher__tabs {
-  padding: 0;
-  flex: none;
-}
-/* Home's rows, Home's rhythm: 2px apart (`.home__list`), not the 8 `.list`
-   gives its other screens. */
-.session-switcher__list {
-  gap: 2px;
-}
-/* The switcher's current session: lit like the selected tab chip (`glass/chip`),
-   rather than named in the stats column (2026-09-15 승연: "선택된거만 백그라운드에
-   컬러"). The row is disabled — it is the one already open — and keeps full ink. */
-.session-row--current .session-row__open {
-  background: var(--glass-chip);
-}
 
 /* Eight caps a row (Figma 2823:75265, 2888:78193). Four made each cap twice the
    width it is drawn at and pushed half the table below the fold. */
