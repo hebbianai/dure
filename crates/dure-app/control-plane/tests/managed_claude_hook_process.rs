@@ -66,13 +66,16 @@ fn app(answers: Answers) -> App {
     App { port, reports }
 }
 
-/// A port nothing listens on, as for an app that is restarting or closed. No
-/// other socket gets it while the returned one is kept.
-fn closed_port() -> (tokio::net::TcpSocket, u16) {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    (socket, port)
+/// A port nothing listens on, as for an app that is restarting or closed. It
+/// is the local end of a connection kept open, so while the returned sockets
+/// are kept no other socket can listen there, and a connection to it is
+/// refused at once. A port that is only bound does not do: macOS ignores a
+/// connection to it instead of refusing (#2862).
+fn closed_port() -> ((TcpListener, TcpStream), u16) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let kept = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let port = kept.local_addr().unwrap().port();
+    ((listener, kept), port)
 }
 
 fn serve(mut stream: TcpStream, answers: Answers, recorded: &Mutex<Vec<String>>) {
