@@ -8,6 +8,8 @@ import {
   readResponsibleProcessId,
 } from "./app-bundle-identity.mjs";
 import { loadAppControlDescriptor } from "./app-control-location.mjs";
+import { callerAgent } from "./caller-agent.mjs";
+import { agentDisplayName } from "./client-registry.mjs";
 import { COMPUTER_HELP, parseComputerArgs } from "./computer-options.mjs";
 import { clickMacMenu, runMacComputerInput } from "./macos-computer-input.mjs";
 import { captureOptions, describeTree, desktopState } from "./macos-desktop.mjs";
@@ -98,10 +100,18 @@ function runSubcommand(options, controlDirectory) {
 }
 
 /** `dure computer` with the words after it. */
-export function runComputerCommand(args, { controlDirectory, fail }) {
+export async function runComputerCommand(args, { controlDirectory, loadRegistry, fail }) {
   let output;
   try {
     const options = parseComputerArgs(args);
+    if (options.pointer && process.env.DURE_COMPUTER_POINTER !== "0") {
+      // An unavailable registry must not block local desktop input.
+      const caller = await callerAgent({ loadRegistry }).catch(() => undefined);
+      const name = caller?.agents.length === 1 ? agentDisplayName(caller.agents[0]) : undefined;
+      options.pointer = (name || `Dure · ${process.pid}`).replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 48);
+    } else {
+      delete options.pointer;
+    }
     output = options.sub === "help" ? COMPUTER_HELP : runSubcommand(options, controlDirectory);
   } catch (error) {
     fail(error.message);

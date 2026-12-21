@@ -1,6 +1,7 @@
 import { spawnSync } from "./program-launch.mjs";
 import { isDureAppBundle, performComputerInput } from "./computer-input.mjs";
 import { macAccessibility } from "./macos-desktop.mjs";
+import { showMacPointer } from "./macos-computer-pointer.mjs";
 
 /** `dure computer menu`: as activate, type and key, one process, picked by
  * its unix ID, is judged and then clicked by that ID, and never a Dure app.
@@ -140,7 +141,27 @@ export function createMacComputerDesktop() {
   function wait(milliseconds) {
     $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(milliseconds / 1000));
   }
-  function actOnControl(request, target, checkTarget) {
+  function withPointer(request, target, work) {
+    var hide;
+    function mark(ax, element) {
+      if (!request.pointer) return;
+      try {
+        var point = (ax || macAccessibility(target.pid)).position(element);
+        if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) hide = showMacPointer(point, request.pointer);
+      } catch {
+        // A missing position or unavailable panel must not change input.
+      }
+    }
+    try {
+      return work(mark);
+    } finally {
+      if (hide) {
+        wait(350);
+        hide();
+      }
+    }
+  }
+  function actOnControl(request, target, checkTarget, mark) {
     var ax = macAccessibility(target.pid);
     var fill = request.sub === "fill";
     var row = ax.select(request.element);
@@ -184,6 +205,7 @@ export function createMacComputerDesktop() {
     if (!current || current.info.id !== row.info.id || current.info.enabled === false) {
       refuse("The control changed. Check tree before choosing it again.");
     }
+    mark(ax, element);
     checkTarget();
     var status = fill
       ? $.AXUIElementSetAttributeValue(element, $("AXValue"), $(request.text))
@@ -274,27 +296,29 @@ export function createMacComputerDesktop() {
       return { elements: tree.rows.map(function (row) { return row.info; }), truncated: tree.truncated, full: request.full };
     },
     send: function (request, target, checkTarget) {
-      if (request.sub === "press" || request.sub === "fill") return actOnControl(request, target, checkTarget);
-      if (!$.CGPreflightPostEventAccess()) throw new Error("Accessibility permission is required to send input.");
-      var layoutKey = createLayoutKeys();
-      var keystrokes = request.sub === "type"
-        ? textKeystrokes(request.text, layoutKey)
-        : [chordKeystroke(request.keyAction, layoutKey)];
-      try {
-        keystrokes.forEach(function (keystroke) { postKeystroke(target, keystroke, checkTarget); });
-      } finally {
-        // The window server drops posted events that the target has not taken
-        // yet when this process exits. A WebKit target took the last one within
-        // 10 ms of posting in QA; stay alive several times that long.
-        wait(DELIVERY_SETTLE_MS);
-      }
+      return withPointer(request, target, function (mark) {
+        if (request.sub === "press" || request.sub === "fill") return actOnControl(request, target, checkTarget, mark);
+        if (!$.CGPreflightPostEventAccess()) throw new Error("Accessibility permission is required to send input.");
+        var layoutKey = createLayoutKeys();
+        var keystrokes = request.sub === "type"
+          ? textKeystrokes(request.text, layoutKey)
+          : [chordKeystroke(request.keyAction, layoutKey)];
+        mark();
+        try {
+          keystrokes.forEach(function (keystroke) { postKeystroke(target, keystroke, checkTarget); });
+        } finally {
+          // The window server drops events the target has not taken at exit.
+          wait(DELIVERY_SETTLE_MS);
+        }
+      });
     },
   };
 }
 
 function computerInputScript(request) {
   return `var request = ${JSON.stringify(request)};\n` +
-    (["tree", "press", "fill"].includes(request.sub) ? macAccessibility.toString() + "\n" : "") +
+    (request.pointer ? showMacPointer.toString() + "\n" : "") +
+    (request.pointer || ["tree", "press", "fill"].includes(request.sub) ? macAccessibility.toString() + "\n" : "") +
     `${performComputerInput.toString()}\n${createMacComputerDesktop.toString()}\n` +
     `JSON.stringify(performComputerInput(request, createMacComputerDesktop()));`;
 }

@@ -75,6 +75,26 @@ cp.spawnSync = (command, args) => {
     const native = Object.assign((text) => fixture.windows ? text : ({ dataUsingEncoding: () => ({ bytes: text }) }), {
       AXIsProcessTrusted: () => fixture.trusted !== false,
       AXUIElementCreateApplication: (pid) => { record("ax", { pid }); return app; },
+      AXValueGetValue: (value, type, bytes) => { bytes.values = [value[0], 0, value[1]]; return true; },
+      NSApplication: { sharedApplication: { setActivationPolicy: () => {} } },
+      NSMakeRect: (x, y, width, height) => ({ origin: { x, y }, size: { width, height } }),
+      NSScreen: { screens: { firstObject: { frame: { size: { height: 1080 } } } } },
+      NSTextField: { labelWithString: (text) => ({ text, frame: { size: { width: 70 } } }) },
+      NSFont: { boldSystemFontOfSize: () => ({}) },
+      NSColor: { colorWithSRGBRedGreenBlueAlpha: () => ({}) },
+      NSCursor: { arrowCursor: { image: {} } },
+      NSImageView: { alloc: { initWithFrame: () => ({}) } },
+      NSView: { alloc: { initWithFrame: () => ({ layer: {}, addSubview(label) { this.label = label.text; } }) } },
+      NSPanel: { alloc: { initWithContentRectStyleMaskBackingDefer: (frame, style) => {
+        const contentView = { addSubview(view) { if (view.label) this.label = view.label; } };
+        return {
+          contentView, setFrameOrigin() {},
+          get orderFrontRegardless() {
+            record("pointer", { style, origin: frame.origin, ignoresMouse: this.ignoresMouseEvents, label: contentView.label });
+          },
+          orderOut() { record("hide", {}); },
+        };
+      } } },
       AXUIElementGetPid: (element, pid) => { pid[0] = fixture.owner ?? 42; return 0; },
       AXUIElementCopyActionNames: (element, result) => {
         result[0] = { containsObject: (action) => element.AXRole === "AXCheckBox" && action === "AXPress" };
@@ -196,7 +216,7 @@ require("node:module").syncBuiltinESMExports();
   const result = spawnSync(process.execPath, ["--require", preload, cli, ...args], {
     encoding: "utf8",
     timeout: 10_000,
-    env: { ...devTreeEnvironment(root, "computer-test"), PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` },
+    env: { ...devTreeEnvironment(root, "computer-test"), ...fixture.environment, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` },
   });
   expect(result.error).toBeUndefined();
   const calls = existsSync(callsPath)
@@ -772,6 +792,22 @@ describe("dure computer tree", () => {
 
 describe("dure computer background Accessibility input", () => {
   const effects = (result) => result.inputs.filter(({ kind }) => !["wait", "resolve", "ax"].includes(kind));
+  const positioned = { windows: [axWindow({ ...toggle, AXPosition: [-300, 160], AXSize: [100, 30] })] };
+  it("draws a nonactivating click-through pointer on the control and removes it even after unconfirmed input", () => {
+    const result = run(["computer", "press", "--pid", "42", "Show"], { ...positioned, ignore: true });
+    expect(result.status).toBe(1);
+    expect(effects(result)).toEqual([
+      { kind: "pointer", style: 128, origin: { x: -250, y: 861 }, ignoresMouse: true, label: expect.stringContaining("Dure") },
+      { kind: "press", target: 2, action: "AXPress" },
+      { kind: "hide" },
+    ]);
+  });
+
+  it.each([[["--no-pointer"], {}], [[], { DURE_COMPUTER_POINTER: "0" }]])("can hide the agent pointer", (flags, environment) => {
+    const result = run(["computer", "press", "--pid", "42", ...flags, "Show"], { ...positioned, environment });
+    expect(result.status).toBe(0);
+    expect(effects(result)).toEqual([{ kind: "press", target: 2, action: "AXPress" }]);
+  });
   it.each(["Show", "@0.0-2"])("presses %s exactly once, even with a lost reply", (selector) => {
     const result = run(["computer", "press", "--app", "Notes", selector], { ...controls, pressError: -25204 });
     expect(result).toMatchObject({ status: 0, stderr: "" });

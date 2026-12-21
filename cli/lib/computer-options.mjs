@@ -28,6 +28,9 @@ An app may also be the first positional argument:
 Use a current tree ID or an exact unique title or label for press and fill.
 Inspect the result before retrying an unconfirmed action. There is no
 pointer, keystroke or foreground fallback for either command.
+press, fill, type and key briefly show the agent's own click-through pointer
+when the control has a position. Use --no-pointer or DURE_COMPUTER_POINTER=0
+to hide it.
 window, tree, press, fill, activate, type and key need a running app. A name must match
 exactly one process; use --pid PID instead of --app to choose an exact process:
   type --pid 12345 "hello world"
@@ -76,13 +79,13 @@ const COMMANDS = new Map([
   ["apps", { allowed: [] }],
   ["state", { allowed: ["--app"], app: "optional" }],
   ["activate", { allowed: ["--app", "--pid"], app: "required" }],
-  ["type", { allowed: ["--app", "--pid", "--text", "--foreground"], app: "required" }],
-  ["key", { allowed: ["--app", "--pid", "--key", "--foreground"], app: "required" }],
+  ["type", { allowed: ["--app", "--pid", "--text", "--foreground", "--no-pointer"], app: "required" }],
+  ["key", { allowed: ["--app", "--pid", "--key", "--foreground", "--no-pointer"], app: "required" }],
   ["menu", { allowed: ["--app"], app: "required" }],
   ["window", { allowed: ["--app", "--pid"], app: "target" }],
   ["tree", { allowed: ["--app", "--pid", "--full"], app: "target" }],
-  ["press", { allowed: ["--app", "--pid"], app: "target" }],
-  ["fill", { allowed: ["--app", "--pid"], app: "target" }],
+  ["press", { allowed: ["--app", "--pid", "--no-pointer"], app: "target" }],
+  ["fill", { allowed: ["--app", "--pid", "--no-pointer"], app: "target" }],
   ["screenshot", { allowed: ["--app", "--display"], app: "named" }],
 ]);
 const MODIFIERS = new Map([
@@ -157,7 +160,7 @@ export function parseComputerArgs(args) {
       throw new Error(`Unknown option for computer ${sub}: ${argument}. Use -- before literal arguments beginning with -.`);
     }
     if (options.has(argument)) throw new Error(`Duplicate option: ${argument}.`);
-    if (argument === "--foreground" || argument === "--full") {
+    if (argument === "--foreground" || argument === "--full" || argument === "--no-pointer") {
       options.set(argument, true);
       continue;
     }
@@ -191,6 +194,7 @@ export function parseComputerArgs(args) {
       : "An app name is required (--app <name> or the first positional argument).");
   }
   const result = { sub, app, ...(pid === undefined ? {} : { pid }) };
+  if (allowed.includes("--no-pointer")) result.pointer = !options.has("--no-pointer");
   if (sub === "tree") result.full = options.has("--full");
   if (sub === "press" || sub === "fill") {
     result.element = positional.shift();

@@ -97,6 +97,12 @@ a control change or disappearance. A command can exit 1 with
 `computer_input_unconfirmed` even if the app acted without changing that
 control. Inspect with `tree` or `window` before considering another action.
 
+`press`, `fill`, `type` and `key` briefly draw the acting agent's name and
+an arrow at the control when Accessibility supplies its position. This
+panel takes no clicks or focus. Use `--no-pointer` for one command or set
+`DURE_COMPUTER_POINTER=0` to hide it across commands. Outside a known agent
+the label identifies the Dure CLI process.
+
 ```sh
 dure computer activate --app Safari
 dure computer type Notes hello world

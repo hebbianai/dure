@@ -237,7 +237,28 @@ export function macAccessibility(pid) {
   function pressState(row) {
     return JSON.stringify([row.info, get(row.element, "AXExpanded"), get(row.element, "AXSelected")]);
   }
-  return { app: app, get: get, walk: walk, select: select, pressState: pressState };
+  function position(element) {
+    ObjC.bindFunction("AXValueGetValue", ["bool", ["id", "int", "void *"]]);
+    function attribute(object, name) {
+      var ref = Ref();
+      return $.AXUIElementCopyAttributeValue(object, $(name), ref) === 0 ? ref[0] : null;
+    }
+    function pair(value, type) {
+      var bytes = $.NSMutableData.dataWithLength(16);
+      if (!value || !$.AXValueGetValue(value, type, bytes.mutableBytes)) return null;
+      var first = Ref("double"), second = Ref("double");
+      bytes.getBytesRange(first, $.NSMakeRange(0, 8));
+      bytes.getBytesRange(second, $.NSMakeRange(8, 8));
+      return [first[0], second[0]];
+    }
+    var control = element || attribute(app, "AXFocusedUIElement");
+    if (!control) return null;
+    var point = pair(attribute(control, "AXPosition"), 1); // CGPoint
+    var size = pair(attribute(control, "AXSize"), 2); // CGSize
+    if (!point || !size || size[0] <= 0 || size[1] <= 0) return null;
+    return { x: point[0] + size[0] / 2, y: point[1] + size[1] / 2 };
+  }
+  return { app: app, get: get, walk: walk, select: select, pressState: pressState, position: position };
 }
 
 export function describeTree({ elements, truncated, full }, target) {
