@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::conversation::{check_line, check_text, is_unseen};
+use crate::conversation::{beginning, check_line, check_text, is_unseen};
 use crate::redact::{holds_known_key, redact};
 
 /// How many options a choice has, and how many fields a form.
@@ -22,6 +22,10 @@ const MAX_EXPLANATION: usize = 280;
 const MAX_VALUE_BYTES: usize = 1024;
 /// The most bytes of the id of an option or a field, and of a secret's name.
 const MAX_ID_BYTES: usize = 64;
+
+/// The most characters of the message a reply answers that the agent the
+/// reply goes to is told.
+pub const MAX_QUOTED: usize = 200;
 
 /// What a field is not for: an answer is words, kept and sent to the agent.
 /// It helps an agent to the right way and guards nothing, so it names only
@@ -178,6 +182,28 @@ pub enum AskAnswer {
 pub struct FieldValue {
     pub id: String,
     pub value: String,
+}
+
+/// The beginning of the message a reply answers, as the agent the reply
+/// goes to is told it, so that an agent with several messages out knows
+/// which one "yes" belongs to (#2651): one line of at most [`MAX_QUOTED`]
+/// characters, cut between two of them.
+///
+/// What looks like a secret is taken out whoever wrote it, the person too:
+/// the line is Dure's, not theirs. It goes before the cut, which could
+/// leave half of one that no longer looks like it, and after what nobody
+/// sees, which could hide one. None when nothing of the text shows.
+#[must_use]
+pub fn quoted(answered: &str) -> Option<String> {
+    let drawn: String = answered
+        .chars()
+        .filter(|&character| {
+            character.is_whitespace() || !character.is_control() && !is_unseen(character)
+        })
+        .collect();
+    let kept = redact(&drawn).text;
+    let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then(|| beginning(&line, MAX_QUOTED))
 }
 
 impl Ask {
@@ -604,6 +630,45 @@ mod tests {
         let mut filled = field("when", "When?");
         filled.value = Some("x".repeat(MAX_VALUE_BYTES + 1));
         assert_eq!(form(vec![filled]).check(), Err("too_long"));
+    }
+
+    #[test]
+    fn a_reply_quotes_the_beginning_of_what_it_answers_on_one_line() {
+        let said = "The release can go out **tomorrow at 9:00 AM**\n\n  or wait until Monday.";
+        assert_eq!(
+            quoted(said).as_deref(),
+            Some("The release can go out **tomorrow at 9:00 AM** or wait until Monday.")
+        );
+        assert_eq!(quoted(" \n\t"), None);
+        assert_eq!(quoted("\u{200b}\u{202e}"), None);
+
+        // Cut between two characters, whatever their width in bytes.
+        for letter in ["a", "é", "가", "🙂"] {
+            let long = quoted(&letter.repeat(MAX_QUOTED + 50)).expect("it shows");
+            assert_eq!(long.chars().count(), MAX_QUOTED, "{letter}");
+            assert!(long.ends_with('…'), "{letter}");
+        }
+        let whole = "가".repeat(MAX_QUOTED);
+        assert_eq!(quoted(&whole), Some(whole.clone()));
+    }
+
+    #[test]
+    fn a_reply_quotes_no_secret_and_no_half_of_one() {
+        const KEY: &str = "ghp_0123456789abcdefghijklmnopqrstuvwxyz";
+        let shown = |text: &str| quoted(text).expect("it shows");
+        assert_eq!(shown(&format!("Use {KEY} for it")), "Use [redacted] for it");
+        // One that nobody sees a part of is one all the same.
+        let split = KEY.replace("ghp_", "ghp_\u{200b}");
+        assert_eq!(shown(&format!("Use {split}")), "Use [redacted]");
+        // One the cut would go through goes whole, before the cut.
+        for before in MAX_QUOTED - KEY.len()..=MAX_QUOTED {
+            let text = format!("{} {KEY} and more", "a".repeat(before));
+            let line = shown(&text);
+            assert!(!line.contains("ghp_"), "{before}: {line}");
+            assert!(line.chars().count() <= MAX_QUOTED, "{before}: {line}");
+        }
+        let block = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----";
+        assert_eq!(shown(&format!("Mine:\n{block}")), "Mine: [redacted]");
     }
 
     #[test]

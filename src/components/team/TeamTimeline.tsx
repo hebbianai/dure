@@ -11,10 +11,13 @@ import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { t } from "@/lib/i18n";
+import { askedMessagePlace } from "@/lib/team/askedMessage";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type { ConversationKey } from "@/lib/team/teamModel";
+import { noticeKey } from "@/lib/team/teamNotices";
 import { dayLabel } from "@/lib/team/teamTime";
 import type { TimelineRow } from "@/lib/team/timelineRows";
+import { showToast } from "@/lib/toast";
 
 /** How long the message the person went to stays marked. */
 export const JUMP_MARK_MS = 1800;
@@ -80,31 +83,77 @@ export function TeamTimeline({
 }) {
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
-	// The message the person asked to see (`goToMessage`), while it is among
-	// the rows: brought on screen once, and marked for a moment.
+	const { snapshot, actions } = useTeamChannels();
+	// The message the person asked to see (`goToMessage`). The timeline that
+	// can bring it takes the request and sees it through: a thread once the
+	// message is among its rows, a conversation once it holds messages. A
+	// reply held for a thread is left to that thread.
 	const messageJump = useChannelsView((state) => state.messageJump);
 	const clearMessageJump = useChannelsView((state) => state.clearMessageJump);
-	const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
-	const showRow = useMemo(() => {
-		if (!messageJump || messageJump.conversation !== conversation) return undefined;
-		const key = `message:${messageJump.seq}`;
-		return rows.some((row) => row.key === key) ? { key, token: messageJump.id } : undefined;
-	}, [messageJump, conversation, rows]);
+	const earlier = !inThread && snapshot.earlier?.has(conversation) === true;
+	const [going, setGoing] = useState<{
+		conversation: ConversationKey;
+		seq: number;
+		token: number;
+		focusStays: boolean;
+	} | null>(null);
+	const asked = messageJump?.conversation === conversation ? messageJump : undefined;
+	const askedPlace = asked && askedMessagePlace(rows, asked.seq, earlier);
+	const inAThread =
+		asked !== undefined &&
+		snapshot.messages.get(conversation)?.some((each) => each.seq === asked.seq && each.threadRoot !== undefined) === true;
+	const takes = inThread ? askedPlace === "here" : askedPlace !== "unread" && !inAThread;
 	useEffect(() => {
-		if (!showRow) return;
-		setHighlightedKey(showRow.key);
-		clearMessageJump(showRow.token);
-	}, [showRow, clearMessageJump]);
+		if (!asked || !takes) return;
+		setGoing({ conversation, seq: asked.seq, token: asked.id, focusStays: asked.focusStays });
+		clearMessageJump(asked.id);
+	}, [asked, takes, conversation, clearMessageJump]);
+	// Among the rows it is brought on screen once, and marked for a moment.
+	const wanted = going?.conversation === conversation ? going : undefined;
+	const place = wanted && askedMessagePlace(rows, wanted.seq, earlier);
+	const [marked, setMarked] = useState<{ key: string; focus: boolean } | null>(null);
+	const showRow = useMemo(
+		() => (wanted && place === "here" ? { key: `message:${wanted.seq}`, token: wanted.token } : undefined),
+		[wanted, place],
+	);
+	useEffect(() => {
+		if (!showRow || !wanted) return;
+		setMarked({ key: showRow.key, focus: !wanted.focusStays });
+		setGoing(null);
+	}, [showRow, wanted]);
+	// A click on what names a message never does nothing. One before the
+	// first message held is read for, a page after a page, until it is among
+	// the rows. One the conversation holds no longer is said to be gone, and
+	// so is why the host gave no page.
+	const [pagesRead, setPagesRead] = useState(0);
+	useEffect(() => {
+		if (!wanted || place === "here" || place === "unread") return;
+		const end = (words: string) => {
+			showToast(words);
+			setGoing(null);
+		};
+		if (place === "gone") return end(t("team.message.notHere"));
+		let current = true;
+		void actions.showEarlier(conversation).then((outcome) => {
+			if (!current) return;
+			if (outcome.taken && outcome.came) setPagesRead((pages) => pages + 1);
+			else end(t(outcome.taken ? "team.message.notHere" : noticeKey(outcome.notice.reason)));
+		});
+		return () => {
+			current = false;
+		};
+		// `pagesRead`: the page that came is followed by the one before it.
+	}, [wanted, place, pagesRead, actions, conversation]);
 	// Its own effect: taking the request above ends that one, and would end
 	// this timer with it.
 	useEffect(() => {
-		if (highlightedKey === null) return;
-		const timer = setTimeout(() => setHighlightedKey(null), JUMP_MARK_MS);
+		if (marked === null) return;
+		const timer = setTimeout(() => setMarked(null), JUMP_MARK_MS);
 		return () => clearTimeout(timer);
-	}, [highlightedKey]);
-	// The keyboard and a screen reader go on from the message too. It is
-	// focused as its row comes to be, which for a far one is after the
-	// scroll, and without a scroll of the browser's own.
+	}, [marked]);
+	// The keyboard and a screen reader go on from the message too, unless
+	// the person is writing. It is focused as its row comes to be, which for
+	// a far one is after the scroll, and without a scroll of the browser's own.
 	const focusMarked = useCallback((row: HTMLDivElement | null) => row?.focus({ preventScroll: true }), []);
 	const items = useMemo<ChatTimelineContent[]>(() => {
 		return rows.map((row): ChatTimelineContent => {
@@ -153,14 +202,14 @@ export function TeamTimeline({
 			if (row.kind === "milestone") {
 				return { key: row.key, content: <TeamMilestoneRow milestone={row.milestone} /> };
 			}
-			const highlighted = highlightedKey === row.key;
+			const highlighted = marked?.key === row.key;
 			return {
 				key: row.key,
 				// A question keeps its unsent choice while it scrolls away.
 				keepMounted: row.message.ask?.response !== undefined && row.message.ask.state === "open",
 				content: (
 					<div
-						ref={highlighted ? focusMarked : undefined}
+						ref={highlighted && marked.focus ? focusMarked : undefined}
 						tabIndex={-1}
 						data-highlighted={highlighted ? "true" : undefined}
 						className={
@@ -182,7 +231,7 @@ export function TeamTimeline({
 				),
 			};
 		});
-	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, highlightedKey, focusMarked]);
+	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked]);
 	const shown = useMemo(() => {
 		if (!extra) return items;
 		const row = { key: extra.key, content: extra.content };
@@ -190,7 +239,6 @@ export function TeamTimeline({
 		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq);
 		return at < 0 ? items : [...items.slice(0, at), row, ...items.slice(at)];
 	}, [items, rows, extra]);
-	const { actions } = useTeamChannels();
 	const pictures = useMemo(
 		() =>
 			teamPictures(
