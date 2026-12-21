@@ -1,1 +1,6 @@
-[]
+[
+  "talk.delivery.approval",
+  "talk.delivery.other",
+  "talk.delivery.question",
+  "talk.delivery.step"
+]

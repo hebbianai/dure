@@ -250,6 +250,10 @@ export function channelsActions(
 			const { organization, conversation } = conversationOf(key);
 			void store.show(organization, conversation, threadRoot);
 		},
+		refreshMessages(key, threadRoot) {
+			const { organization, conversation } = conversationOf(key);
+			return store.refreshMessages(organization, conversation, threadRoot);
+		},
 		showMoreMembers: (key) =>
 			inConversation(key, (organization, conversation) => store.showMoreMembers(organization, conversation)),
 		post: (key, draft, threadRoot) =>

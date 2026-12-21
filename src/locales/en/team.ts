@@ -399,4 +399,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.alert.summary": "{count} new messages in {conversations} conversations",
 	"team.alert.summaryMore": "{count} more",
 	"team.rail.unread": "{count} unread",
+	"team.notDelivered.agentStep": "{agent} reads this when its current step ends.",
+	"team.notDelivered.agentApproval": "{agent} reads this after you answer its approval request.",
+	"team.notDelivered.agentQuestion": "{agent} reads this after you answer its question.",
 };
