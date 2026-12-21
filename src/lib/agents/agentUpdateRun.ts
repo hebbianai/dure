@@ -30,7 +30,8 @@ import { agentUpdateRefusal } from "@/lib/agents/agentUpdateRefusal";
 // agent's scheduled tasks; "Update now" restarts one that has them as a
 // person's click does.
 // An agent whose background work holds its restart can be asked to end it
-// (#2822): once per release, when its own turn is over. Once it restarted,
+// (#2822): once per release, when its own turn is over; one the run took by
+// itself after 10 minutes. Once it restarted,
 // however that came, it is told to start that work again.
 
 export interface AgentUpdateRow extends AgentUpdateCandidate {
@@ -45,9 +46,8 @@ export interface AgentUpdateRunState {
 	dialogOpen: boolean;
 	/** The card was answered in this app session. */
 	cardAnswered: boolean;
-	/** The release the run updates agents to by itself, once it took one in
-	 * this app session. */
-	automaticVersion: string | null;
+	/** The run took agents by itself in this app session. */
+	automatic: boolean;
 }
 
 /** Whether a message went to the agent; if not, over unsent text, or for
@@ -68,7 +68,8 @@ export interface AgentUpdateDependencies {
 	startAgain(agentId: string): Promise<AgentUpdateRowState>;
 	/** The terminal session the agent runs, none once it is removed or a Chat,
 	 * and its Host's report: the revision, what it reads as, and whether the
-	 * agent itself has `reported` in that session. */
+	 * agent itself has `reported` in that session, by its hooks or by its own
+	 * status line at rest. */
 	host(agentId: string): {
 		session?: string;
 		revision?: string;
@@ -102,16 +103,20 @@ export const AGENT_UPDATE_RETRY_MS = 60_000;
 /** How long the agent the run stops at waits before it is looked at again
  * although its Host reported nothing new. */
 export const AGENT_UPDATE_CHECK_MS = 10_000;
-/** How often the restart of an agent that was asked may be refused for no
- * known reason before its row ends. */
+/** How often the restart of an agent that was asked, or that the run is to
+ * ask, may be refused for no known reason before its row ends; the count
+ * starts again with the ask. */
 const AGENT_UPDATE_REFUSALS = 3;
+/** How long an agent the run took by itself may wait for its background work
+ * before it is asked to end it. */
+export const AGENT_UPDATE_ASK_MS = 10 * 60_000;
 
 const IDLE: AgentUpdateRunState = {
 	rows: [],
 	stoppedAt: null,
 	dialogOpen: false,
 	cardAnswered: false,
-	automaticVersion: null,
+	automatic: false,
 };
 
 let state: AgentUpdateRunState = IDLE;
@@ -131,9 +136,23 @@ const startAgainRequests = new Set<string>();
 const takenByItself = new Set<string>();
 const takenKey = ({ agentId, toVersion }: AgentUpdateCandidate) =>
 	`${agentId}\0${toVersion}`;
-/** Agents the person wants asked to end their background work, until the run
- * has asked them. */
-const askRequests = new Set<string>();
+/** When to ask each agent to end its background work: at once for one the
+ * person wants asked; for one the run took by itself (`byItself`), 10 minutes
+ * after the run first found it held so, while the setting is on. Turns in
+ * between don't move that time, or an agent its own monitor wakes every few
+ * minutes would never be asked: a due ask waits until the agent rests. An
+ * agent taken anew starts without one. */
+const askAt = new Map<string, { at: number; byItself: boolean }>();
+/** "Update agents after each update" is on, as the main window last said. */
+let askingByItself = false;
+/** The agent's ask, while one would go out: the run's own only while the
+ * setting is on. */
+const pendingAsk = (agentId: string) => {
+	const ask = askAt.get(agentId);
+	return ask && (askingByItself || !ask.byItself) ? ask : undefined;
+};
+const askDue = (agentId: string, now: number) =>
+	(pendingAsk(agentId)?.at ?? Number.POSITIVE_INFINITY) <= now;
 /** How often each of them was refused its restart for no known reason. */
 const refusals = new Map<string, number>();
 /** Agents the message to start again didn't reach, with their session and
@@ -166,7 +185,8 @@ function setRow(agentId: string, rowState: AgentUpdateRowState): void {
 /** What a row says of `outcome`, beside what the agent was asked: background
  * work it was asked to end, or a restart it wasn't told of. The agent ends
  * its work for the restart, so one refused for no known reason, which may
- * pass, is tried again, but not without end. */
+ * pass, is tried again, but not without end; so is one the run is to ask,
+ * which an ended row would never ask. */
 function withAsk(
 	deps: AgentUpdateDependencies,
 	agent: AgentUpdateCandidate,
@@ -178,7 +198,7 @@ function withAsk(
 	if (
 		outcome.kind === "refused" &&
 		outcome.message === "" &&
-		(asked || askRequests.has(agent.agentId)) &&
+		(asked || pendingAsk(agent.agentId)) &&
 		deps.host(agent.agentId).session === agent.sessionId
 	) {
 		const refused = (refusals.get(agent.agentId) ?? 0) + 1;
@@ -197,54 +217,55 @@ const UNSENT_TEXT: AgentUpdateRowState = {
 	message: "",
 };
 
-/** Asks `row`'s agent to end its background work. One whose own turn runs by
- * now isn't asked: the backend then says what holds it. One with unsent text
- * says so here, as the backend names its background work first, and is asked
- * when the run next looks and finds its prompt free. */
+/** Asks `row`'s agent to end its background work. One with unsent text says
+ * so here, as the backend names its background work first, and is asked when
+ * the run next looks and finds its prompt free. */
 async function askToFinish(
 	deps: AgentUpdateDependencies,
 	row: AgentUpdateRow,
 ): Promise<void> {
 	const { agentId, sessionId, toVersion } = row;
-	const outcome = waitsForBackgroundWork(deps.host(agentId).resting)
-		? await deps.message(agentId, sessionId, finishUpText(row))
-		: "not_sent";
+	const outcome = await deps.message(agentId, sessionId, finishUpText(row));
 	if (outcome === "unsent_text") {
 		setRow(agentId, UNSENT_TEXT);
 		return;
 	}
-	askRequests.delete(agentId);
+	askAt.delete(agentId);
 	if (outcome === "not_sent") {
 		heldBack.delete(agentId);
 		return;
 	}
+	refusals.delete(agentId);
 	deps.setAsk(agentId, { sessionId, version: toVersion });
 	setRow(agentId, withAsk(deps, row, row.state));
 }
 
-/** The next agent to ask: one the person wants asked, that the backend holds
- * back for its background work. One with unsent text, or refused for no known
- * reason, is asked later; any other request is done with. */
-function nextAsk(): AgentUpdateRow | undefined {
-	for (const agentId of askRequests) {
-		const row = state.rows.find((one) => one.agentId === agentId);
-		if (row && waitsForBackgroundWork(row.state)) return row;
-		if (
-			row?.state.kind !== "waiting" ||
-			(row.state.reason !== "trying_again" &&
-				row.state.reason !== "controller_input_pending")
-		)
-			askRequests.delete(agentId);
+/** The next agent to ask: one that is due, that the backend holds back for
+ * its background work, and that its Host reads at rest by now. One whose
+ * Host reads a turn or a draft says so, and is asked once it rests. */
+function nextAsk(deps: AgentUpdateDependencies): AgentUpdateRow | undefined {
+	const now = deps.now();
+	for (const row of state.rows) {
+		const { agentId } = row;
+		if (!waitsForBackgroundWork(row.state)) continue;
+		if (row.scheduledWorkHolds && !askAt.has(agentId))
+			askAt.set(agentId, { at: now + AGENT_UPDATE_ASK_MS, byItself: true });
+		if (!askDue(agentId, now)) continue;
+		const { resting } = deps.host(agentId);
+		if (waitsForBackgroundWork(resting)) return row;
+		if (resting.kind === "waiting")
+			setRow(agentId, withAsk(deps, row, resting));
 	}
 	return undefined;
 }
 
 /** Tells each agent that was asked and has restarted since, or can't be, to
  * start its work again, once its Host reads it at rest; a restarted one only
- * once it reported its own start in its new session, which may not take keys
- * before. A first prompt its Host would hold instead is lost unheard when
- * anything else goes in first. A message that wasn't sent is sent again when
- * the Host reports a change. Until it is told, its row says Dure tells it. */
+ * once it reported its own start in its new session, by its hooks or its
+ * status line, since it may not take keys before. A first prompt its Host
+ * would hold instead is lost unheard when anything else goes in first. A
+ * message that wasn't sent is sent again when the Host reports a change.
+ * Until it is told, its row says Dure tells it. */
 async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 	const rowOf = (agentId: string) =>
 		state.rows.find((row) => row.agentId === agentId);
@@ -421,7 +442,7 @@ async function drive(): Promise<void> {
 			if (state.stoppedAt !== null) break;
 			const next = nextAgent(deps);
 			if (next === undefined) {
-				const toAsk = nextAsk();
+				const toAsk = nextAsk(deps);
 				if (toAsk === undefined) break;
 				await askToFinish(deps, toAsk);
 				continue;
@@ -477,6 +498,7 @@ function take(
 	for (const agentId of fresh.keys()) {
 		heldBack.delete(agentId);
 		refusals.delete(agentId);
+		askAt.delete(agentId);
 	}
 	const listed = new Set(state.rows.map((row) => row.agentId));
 	if (fresh.size > 0) {
@@ -507,48 +529,40 @@ export function askAgentsToFinish(
 	candidates: readonly AgentUpdateCandidate[],
 	deps: AgentUpdateDependencies,
 ): void {
+	startAgentUpdate(candidates, deps);
 	for (const candidate of candidates) {
-		askRequests.add(candidate.agentId);
+		askAt.set(candidate.agentId, { at: deps.now(), byItself: false });
 		takenByItself.add(takenKey(candidate));
 	}
-	startAgentUpdate(candidates, deps);
 }
 
-/** Goes on with the agents that were asked before the app was closed: each
- * one of `older` is taken once per app session, since it was told that Dure
- * restarts it, and one that restarted meanwhile is told. */
-export function resumeAskedAgents(
+/** The run takes agents on an older Dure by itself, each once per app
+ * session: those asked to end their background work, since they were told
+ * that Dure restarts them, and with `all` ("Update agents after each update")
+ * every one, each restart waiting for the agent's scheduled tasks. The card
+ * says how far it is. One asked agent that restarted meanwhile is told. */
+export function startAutomaticAgentUpdate(
 	older: readonly AgentUpdateCandidate[],
 	deps: AgentUpdateDependencies,
+	all: boolean,
 ): void {
+	askingByItself = all;
 	const asks = deps.asks();
-	if (Object.keys(asks).length === 0) return;
 	const fresh = older.filter(
 		(candidate) =>
-			asks[candidate.agentId] !== undefined &&
-			!takenByItself.has(takenKey(candidate)),
-	);
-	for (const candidate of fresh) takenByItself.add(takenKey(candidate));
-	take(fresh, deps);
-}
-
-/** "Update agents after each update": the run takes the agents of
- * `candidates` it hasn't taken by itself in this app session, each restart
- * waiting for the agent's scheduled tasks. The card says how far it is. */
-export function startAutomaticAgentUpdate(
-	candidates: readonly AgentUpdateCandidate[],
-	deps: AgentUpdateDependencies,
-): void {
-	const fresh = candidates.filter(
-		(candidate) =>
+			(all || asks[candidate.agentId] !== undefined) &&
 			!takenByItself.has(takenKey(candidate)) &&
 			!agentUpdateRowInHand(candidate.agentId),
 	);
-	if (fresh.length === 0) return;
+	if (fresh.length === 0 && Object.keys(asks).length === 0) return;
 	for (const candidate of fresh) takenByItself.add(takenKey(candidate));
-	setState({ ...state, automaticVersion: fresh[0]?.toVersion ?? null });
+	if (all && fresh.length > 0 && !state.automatic)
+		setState({ ...state, automatic: true });
 	take(
-		fresh.map((candidate) => ({ ...candidate, scheduledWorkHolds: true })),
+		fresh.map((candidate) => ({
+			...candidate,
+			scheduledWorkHolds: all && asks[candidate.agentId] === undefined,
+		})),
 		deps,
 	);
 }
@@ -560,6 +574,7 @@ export function updateAgentNow(agentId: string): void {
 	if (row?.state.kind !== "waiting" || row.state.reason !== "scheduled_tasks")
 		return;
 	heldBack.delete(agentId);
+	askAt.delete(agentId);
 	setState({
 		...state,
 		rows: state.rows.map((one) =>
@@ -674,7 +689,8 @@ export function resetAgentUpdateRunForTest(): void {
 	heldBack.clear();
 	startAgainRequests.clear();
 	takenByItself.clear();
-	askRequests.clear();
+	askAt.clear();
+	askingByItself = false;
 	refusals.clear();
 	untold.clear();
 	lastLook.clear();

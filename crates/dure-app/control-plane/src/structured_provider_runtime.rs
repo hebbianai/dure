@@ -267,6 +267,20 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
     /// (#2467).
     fn begin_ending(&self) {}
 
+    /// The conversations whose provider still runs where an earlier build of
+    /// the backend started it, with that build's code, and that this build
+    /// can move to its own (#2553). `None` once no place an earlier build
+    /// started is left, as for a runtime that has none: only Claude's does.
+    fn conversations_on_older_hosts(
+        &self,
+    ) -> StructuredProviderRuntimeFuture<'_, Option<Vec<AgentInteractionBindingV1>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Marks `binding`'s provider as moving to this build, or no longer: its
+    /// end then writes no row that the session ended (#2553).
+    fn mark_moving(&self, _binding: &AgentInteractionBindingV1, _moving: bool) {}
+
     /// Lets go of this runtime's providers before the backend ends, leaving
     /// them running for the next backend, until `deadline` (#2467). Those it
     /// doesn't let go of end with the process, as before.
@@ -387,6 +401,13 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Whether this runtime starts the target of a move from another
+    /// provider's Chat, as a new conversation of its own (#2857). A move to
+    /// this provider admits only then.
+    fn starts_moved_conversations(&self) -> bool {
+        false
+    }
+
     /// Whether [`Self::source_activity`] says if work the provider started
     /// still runs after its turn ended. A reader that wants only that fact
     /// asks no provider that never gives it.
@@ -463,6 +484,25 @@ impl StructuredProviderRuntimeRegistry {
                 .map(|runtime| runtime.detach_for_shutdown(deadline)),
         )
         .await;
+    }
+
+    /// The conversations of every runtime whose provider an earlier build's
+    /// host still runs (#2553). A runtime that can't say lists none, and the
+    /// next scan asks it again. `None` once no runtime has such a host left.
+    pub(crate) async fn conversations_on_older_hosts(
+        &self,
+    ) -> Option<Vec<AgentInteractionBindingV1>> {
+        let mut found: Option<Vec<AgentInteractionBindingV1>> = None;
+        for runtime in self.runtimes.values() {
+            match runtime.conversations_on_older_hosts().await {
+                Ok(None) => {}
+                Ok(Some(conversations)) => found.get_or_insert_default().extend(conversations),
+                Err(_) => {
+                    found.get_or_insert_default();
+                }
+            }
+        }
+        found
     }
 
     pub(crate) fn register(
@@ -712,6 +752,20 @@ pub(crate) async fn retire_transition_replacement_source(
 impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainStore> {
     fn runtime_version(&self) -> Option<&str> {
         self.claude_code_version()
+    }
+
+    fn conversations_on_older_hosts(
+        &self,
+    ) -> StructuredProviderRuntimeFuture<'_, Option<Vec<AgentInteractionBindingV1>>> {
+        Box::pin(async {
+            ClaudeStructuredRuntimeManager::conversations_on_older_hosts(self)
+                .await
+                .map_err(claude_error)
+        })
+    }
+
+    fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {
+        ClaudeStructuredRuntimeManager::mark_moving(self, binding, moving);
     }
 
     /// The SDK host counts each Query's background tasks.

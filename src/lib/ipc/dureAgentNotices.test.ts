@@ -96,6 +96,7 @@ describe("subscribeDureAgentNotices", () => {
 				text: "Build is green",
 				subscriber: SUBSCRIBER,
 				sender,
+				kept: null,
 			},
 			{
 				kind: "notice",
@@ -103,13 +104,14 @@ describe("subscribeDureAgentNotices", () => {
 				text: "Build is green",
 				subscriber: SUBSCRIBER,
 				sender: null,
+				kept: null,
 			},
 			{ kind: "resync" },
 		]);
 		await subscription?.close();
 	});
 
-	it("reads a kept notice, whose id is its place in the conversation", async () => {
+	it("reads a kept notice, whose id is its place in the conversation, with where it is kept", async () => {
 		const channel = { onmessage: (_message: unknown) => {} };
 		const { events, opened } = subscribe(
 			async (command) =>
@@ -131,7 +133,31 @@ describe("subscribeDureAgentNotices", () => {
 				},
 			}),
 		);
-		expect(events).toMatchObject([{ kind: "notice", id }]);
+		// A place out of shape is read as not kept: the notice is still shown.
+		for (const place of [
+			{ organizationId: "org-1" },
+			{ organizationId: "org 1", conversation: id.slice(0, -2) },
+			{ organizationId: 7, conversation: id.slice(0, -2) },
+			"org-1",
+		]) {
+			channel.onmessage(
+				event({
+					subscriber: SUBSCRIBER,
+					notice: { id, text: "Done", sender: null, kept: place },
+				}),
+			);
+		}
+		expect(events).toMatchObject([
+			{
+				kind: "notice",
+				id,
+				kept: { organization: "org-1", conversation: id.slice(0, -2) },
+			},
+			{ kind: "notice", id, kept: null },
+			{ kind: "notice", id, kept: null },
+			{ kind: "notice", id, kept: null },
+			{ kind: "notice", id, kept: null },
+		]);
 	});
 
 	it("ends its trust in a notice without a subscriber, an id or a sane sender", async () => {

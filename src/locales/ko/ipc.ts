@@ -26,7 +26,7 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "메시지 전달 여부를 확인하지 못했습니다. 다시 보내기 전에 대화를 확인하세요.",
 	"ipc.dureBackend.generationChanged": "Dure 백엔드 세대가 변경되었습니다. 같은 요청으로 다시 시도하세요.",
 	"ipc.dureBackend.operationNotListed": "이 버전의 Dure에서는 할 수 없는 작업입니다. Dure를 업데이트한 뒤 다시 시도하세요.",
-	"ipc.dureBackend.stoppedOnTheWay": "점프 호스트를 거쳐 백엔드에 연결하지 못했습니다. 설정 → 백엔드에서 이유를 볼 수 있습니다.",
+	"ipc.dureBackend.stoppedOnTheWay": "점프 호스트를 거쳐 백엔드에 연결하지 못했습니다. 설정 → 서버에서 이유를 볼 수 있습니다.",
 	"ipc.dureCoordinator.bindingMismatch": "코디네이터 바인딩 응답이 현재 pane과 일치하지 않습니다.",
 	"ipc.dureDelegation.invalidResponse": "Dure 백엔드가 올바르지 않은 위임 응답을 반환했습니다.",
 	"ipc.dureDelegation.receiptMismatch": "Dure 백엔드가 요청과 일치하지 않는 위임 영수증을 반환했습니다.",

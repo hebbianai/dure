@@ -210,7 +210,7 @@ describe("a post that got no answer", () => {
 		there.state.down = true;
 		const posts = keeper();
 		const asked = client(there.calls, posts);
-		const answer = { ...POST, body: "", answers: { seq: 5, value: { kind: "select", optionIds: ["o2"] } } };
+		const answer = { ...POST, body: "", answers: { seq: 5, value: { kind: "select" as const, optionIds: ["o2"] } } };
 		expect(await asked.command(ORG, answer)).toEqual({ refused: { reason: "not_sent" } });
 		expect(posts.list()).toEqual([kept({ after: 0, body: "", answers: answer.answers })]);
 		expect(await asked.unsent(ORG)).toMatchObject([{ message: "c-1", answers: answer.answers }]);

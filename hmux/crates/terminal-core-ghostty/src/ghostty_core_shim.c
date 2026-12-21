@@ -409,11 +409,9 @@ static void hmux_style_color(GhosttyStyleColor color,
 }
 
 static int hmux_content_background(GhosttyCell cell,
+                                   GhosttyCellContentTag tag,
                                    HmuxGhosttyCellStyle *style) {
-  GhosttyCellContentTag tag = GHOSTTY_CELL_CONTENT_CODEPOINT;
-  GhosttyResult result =
-      ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CONTENT_TAG, &tag);
-  if (result != GHOSTTY_SUCCESS) return result;
+  GhosttyResult result = GHOSTTY_SUCCESS;
   if (tag == GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE) {
     GhosttyColorPaletteIndex palette = 0;
     result = ghostty_cell_get(
@@ -852,19 +850,23 @@ static int hmux_project_grid_row(void *userdata,
     GhosttyGridRef reference = *row_reference;
     reference.x = column;
     GhosttyCell cell = 0;
-    GhosttyStyle style = GHOSTTY_INIT_SIZED(GhosttyStyle);
     GhosttyResult result = ghostty_grid_ref_cell(&reference, &cell);
     if (result != GHOSTTY_SUCCESS) return result;
-    result = ghostty_grid_ref_style(&reference, &style);
-    if (result != GHOSTTY_SUCCESS) return result;
 
+    /* Most cells are one codepoint in the default style without a link, so
+       the cell is read once, and its style, extra codepoints and link only
+       when it has them. */
     GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
-    bool protected_cell = false;
+    bool protected_cell = false, styled = false, has_hyperlink = false;
+    GhosttyCellContentTag content = GHOSTTY_CELL_CONTENT_CODEPOINT;
+    uint32_t codepoint = 0;
     const GhosttyCellData cell_keys[] = {
-        GHOSTTY_CELL_DATA_WIDE,
-        GHOSTTY_CELL_DATA_PROTECTED,
+        GHOSTTY_CELL_DATA_WIDE,        GHOSTTY_CELL_DATA_PROTECTED,
+        GHOSTTY_CELL_DATA_HAS_STYLING, GHOSTTY_CELL_DATA_HAS_HYPERLINK,
+        GHOSTTY_CELL_DATA_CONTENT_TAG, GHOSTTY_CELL_DATA_CODEPOINT,
     };
-    void *cell_values[] = {&wide, &protected_cell};
+    void *cell_values[] = {&wide,    &protected_cell, &styled,
+                           &has_hyperlink, &content,  &codepoint};
     size_t cell_written = 0;
     result = ghostty_cell_get_multi(
         cell, sizeof(cell_keys) / sizeof(cell_keys[0]), cell_keys,
@@ -872,6 +874,11 @@ static int hmux_project_grid_row(void *userdata,
     if (result != GHOSTTY_SUCCESS ||
         cell_written != sizeof(cell_keys) / sizeof(cell_keys[0])) {
       return result == GHOSTTY_SUCCESS ? HMUX_GHOSTTY_SHIM_ERROR : result;
+    }
+    GhosttyStyle style = GHOSTTY_INIT_SIZED(GhosttyStyle);
+    if (styled) {
+      result = ghostty_grid_ref_style(&reference, &style);
+      if (result != GHOSTTY_SUCCESS) return result;
     }
     uint8_t width = 1;
     if (wide == GHOSTTY_CELL_WIDE_WIDE) {
@@ -884,9 +891,15 @@ static int hmux_project_grid_row(void *userdata,
     uint32_t *codepoints = codepoint_stack;
     uint32_t *codepoint_heap = NULL;
     size_t codepoint_len = 0;
-    result = ghostty_grid_ref_graphemes(
-        &reference, codepoints,
-        sizeof(codepoint_stack) / sizeof(codepoint_stack[0]), &codepoint_len);
+    if (content == GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME) {
+      result = ghostty_grid_ref_graphemes(
+          &reference, codepoints,
+          sizeof(codepoint_stack) / sizeof(codepoint_stack[0]),
+          &codepoint_len);
+    } else if (content == GHOSTTY_CELL_CONTENT_CODEPOINT && codepoint != 0) {
+      codepoints[0] = codepoint;
+      codepoint_len = 1;
+    }
     if (result == GHOSTTY_OUT_OF_SPACE) {
       if (codepoint_len > SIZE_MAX / sizeof(uint32_t)) {
         return HMUX_GHOSTTY_SHIM_ERROR;
@@ -935,7 +948,7 @@ static int hmux_project_grid_row(void *userdata,
                      &projected_style.fg_value);
     hmux_style_color(style.bg_color, &projected_style.bg_kind,
                      &projected_style.bg_value);
-    result = hmux_content_background(cell, &projected_style);
+    result = hmux_content_background(cell, content, &projected_style);
     if (result != GHOSTTY_SUCCESS) {
       free(grapheme_heap);
       return result;
@@ -958,10 +971,7 @@ static int hmux_project_grid_row(void *userdata,
     uint8_t *hyperlink = hyperlink_stack;
     uint8_t *hyperlink_heap = NULL;
     size_t hyperlink_len = 0;
-    bool has_hyperlink = false;
-    result = ghostty_cell_get(
-        cell, GHOSTTY_CELL_DATA_HAS_HYPERLINK, &has_hyperlink);
-    if (result == GHOSTTY_SUCCESS && has_hyperlink) {
+    if (has_hyperlink) {
       result = ghostty_grid_ref_hyperlink_uri(
           &reference, hyperlink, sizeof(hyperlink_stack), &hyperlink_len);
       // An address longer than a frame may carry is left out further on.

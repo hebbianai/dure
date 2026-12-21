@@ -1,0 +1,231 @@
+name: Full verification of main
+
+# What a version passes before it reaches Stable (`verification: full` of the
+# Release workflow, #2862), on main every night: the same commands, in parts that
+# run at the same time (scripts/full-verification.mjs), two on hosted Macs and
+# the rest on Linux. It publishes nothing, has no secret and holds no merge and no
+# release: a red night opens an issue, so that a Stable version is never far away.
+on:
+  schedule:
+    # 23:23 in Seoul, off the hour: hosted macOS runners are least used at night.
+    - cron: "23 14 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One night at a time: a run started by hand during the scheduled one waits, so
+# no more than two hosted Macs ever run this.
+concurrency:
+  group: full-verification-of-main
+  cancel-in-progress: false
+
+jobs:
+  macos-turn:
+    name: Hosted macOS turn
+    if: github.event_name != 'schedule' || github.repository == 'hebbianai/dure'
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/hosted-macos-turn.yml
+
+  # The parts that need a Mac, two at once, with the steps of the release's
+  # `verification` job except the two that look at the signing setup.
+  # scripts/full-verification.test.mjs keeps the parts and the steps equal.
+  macos:
+    name: Mac part
+    needs: macos-turn
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app-core, hmux-and-desktop]
+    runs-on: macos-15
+    # About 65 minutes each (#2862).
+    timeout-minutes: 120
+    env:
+      HEBBIAN_CI_TARGET_PROFILE: verify
+    steps:
+      - name: Isolate release tool state
+        run: |
+          printf '%s\n' \
+            "RUSTUP_HOME=$RUNNER_TEMP/dure-rustup-home" \
+            "NODE_COMPILE_CACHE=$RUNNER_TEMP/dure-node-cache" \
+            "HEBBIAN_CI_RUNNER_TEMP=$RUNNER_TEMP" \
+            "DURE_GHOSTTY_VT_CACHE_ROOT=$RUNNER_TEMP/dure-ghostty-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Isolate Cargo home
+        env:
+          CARGO_HOME: ${{ runner.temp }}/hebbian-cargo-home
+          CARGO_TARGET_DIR: ""
+          HEBBIAN_CI_RUNNER_TEMP: ${{ runner.temp }}
+        run: sh scripts/prepare-ci-cargo-home.sh
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        env:
+          HOME: ${{ runner.temp }}/hebbian-rustup-profile-home
+        with:
+          toolchain: 1.97.1
+          components: rustfmt, clippy
+          targets: aarch64-apple-ios
+      # A fresh VM has no cached Ghostty VT proof, and the proof builder
+      # compiles with its reviewed Rust baseline.
+      - name: Install the Ghostty VT proof toolchain
+        run: rustup toolchain install 1.85.0 --profile minimal
+      # Tauri's beforeBuildCommand and the push gates call `pnpm` directly; a
+      # hosted VM has no global pnpm, only Corepack.
+      - name: Enable the pinned package manager
+        # A release of a commit from before this script only enables it.
+        run: node scripts/ci-prepare-pnpm.mjs || corepack enable
+      - name: Lease isolated verification target
+        env:
+          CARGO_TARGET_DIR: ""
+          HEBBIAN_CI_TARGET_STALE_LEASE_SECONDS: "11400"
+        run: sh scripts/manage-ci-cargo-target.sh prepare
+      - name: Install pinned dependencies
+        run: corepack pnpm install --frozen-lockfile
+      - name: Stage macOS native library
+        run: node scripts/stage-mobile-runtime.mjs
+      - name: Materialize public pinned Ghostty proof
+        id: ghostty
+        run: |
+          node scripts/run-with-build-storage.mjs full -- node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import { ensureGhosttyVtProof } from './scripts/ensure-ghostty-vt-proof.mjs';
+          if (process.env.GH_TOKEN || process.env.GITHUB_TOKEN) throw new Error('Publisher credentials must not reach verification');
+          const proof = ensureGhosttyVtProof({target: 'aarch64-apple-darwin'});
+          if (/[\r\n]/.test(proof)) throw new Error('Invalid proof path');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `prefix=${proof}\n`);
+          NODE
+      - name: Run the part
+        env:
+          HMUX_GHOSTTY_VT_PROOF_PREFIX: ${{ steps.ghostty.outputs.prefix }}
+          PART: ${{ matrix.part }}
+        run: node scripts/full-verification.mjs "$PART"
+      - name: Release the exact verification target lease
+        if: always()
+        run: sh scripts/manage-ci-cargo-target.sh release
+
+  # The parts that need no Mac, with the Mac part's steps but those that are the
+  # Mac's own, and the Linux runner's own one; scripts/full-verification.test.mjs
+  # keeps them so.
+  linux:
+    name: Linux part
+    if: github.event_name != 'schedule' || github.repository == 'hebbianai/dure'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [checks, interface-1, interface-2, interface-3]
+    runs-on: ubuntu-24.04
+    # Less than 10 minutes each (#2862).
+    timeout-minutes: 60
+    env:
+      HEBBIAN_CI_TARGET_PROFILE: verify
+    steps:
+      - name: Isolate release tool state
+        run: |
+          printf '%s\n' \
+            "RUSTUP_HOME=$RUNNER_TEMP/dure-rustup-home" \
+            "NODE_COMPILE_CACHE=$RUNNER_TEMP/dure-node-cache" \
+            "HEBBIAN_CI_RUNNER_TEMP=$RUNNER_TEMP" \
+            "DURE_GHOSTTY_VT_CACHE_ROOT=$RUNNER_TEMP/dure-ghostty-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # setup-node's own download stalls on Linux runners (#2602).
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Isolate Cargo home
+        env:
+          CARGO_HOME: ${{ runner.temp }}/hebbian-cargo-home
+          CARGO_TARGET_DIR: ""
+          HEBBIAN_CI_RUNNER_TEMP: ${{ runner.temp }}
+        run: sh scripts/prepare-ci-cargo-home.sh
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        env:
+          HOME: ${{ runner.temp }}/hebbian-rustup-profile-home
+        with:
+          toolchain: 1.97.1
+          components: rustfmt, clippy
+      # A fresh VM has no cached Ghostty VT proof, and the proof builder
+      # compiles with its reviewed Rust baseline.
+      - name: Install the Ghostty VT proof toolchain
+        run: rustup toolchain install 1.85.0 --profile minimal
+      # Tauri's beforeBuildCommand and the push gates call `pnpm` directly; a
+      # hosted VM has no global pnpm, only Corepack.
+      - name: Enable the pinned package manager
+        # A release of a commit from before this script only enables it.
+        run: node scripts/ci-prepare-pnpm.mjs || corepack enable
+      - name: Lease isolated verification target
+        env:
+          CARGO_TARGET_DIR: ""
+          HEBBIAN_CI_TARGET_STALE_LEASE_SECONDS: "11400"
+        run: sh scripts/manage-ci-cargo-target.sh prepare
+      - name: Install pinned dependencies
+        run: corepack pnpm install --frozen-lockfile
+      - name: Run the part
+        env:
+          PART: ${{ matrix.part }}
+        run: node scripts/full-verification.mjs "$PART"
+      - name: Release the exact verification target lease
+        if: always()
+        run: sh scripts/manage-ci-cargo-target.sh release
+
+  # Whether a step that builds or checks main's source failed, or a night ended
+  # before one did (no turn, a download, a cancel, out of time). A lookup that
+  # fails says nothing either way and leaves the second.
+  outcome:
+    name: Read the night's outcome
+    needs: [macos, linux]
+    if: >-
+      ${{ always() && github.event_name == 'schedule' &&
+      github.repository == 'hebbianai/dure' &&
+      (needs.macos.result != 'success' || needs.linux.result != 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      checks: ${{ steps.read.outputs.checks }}
+    steps:
+      - id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[].steps[]? | select(.conclusion == "failure" and (.name == "Run the part" or
+              .name == "Stage macOS native library" or .name == "Materialize public pinned Ghostty proof"))] | length' || echo 0)
+          if [ "${failed:-0}" -gt 0 ]; then echo "checks=failure" >> "$GITHUB_OUTPUT"; fi
+
+  report:
+    name: Report a failed night
+    needs: [macos, linux, outcome]
+    if: >-
+      ${{ always() && github.event_name == 'schedule' &&
+      github.repository == 'hebbianai/dure' &&
+      (needs.macos.result != 'success' || needs.linux.result != 'success') }}
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/report-failed-night.yml
+    with:
+      title: >-
+        ${{ needs.outcome.outputs.checks == 'failure' &&
+        'The nightly full verification of main failed' ||
+        'The nightly full verification of main did not finish' }}
+      body: >-
+        The [nightly full verification](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+        of ${{ github.sha }} ${{ needs.outcome.outputs.checks == 'failure' &&
+        'has a failed check: each red job names its failed step, and the summary of a part that ran names its failed commands. A version needs all of them but those marked night only before it reaches Stable.' ||
+        'ended before its checks did, so it says nothing about main.' }}
+        Merges and Beta versions do not wait for it.

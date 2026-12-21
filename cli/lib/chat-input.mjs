@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ADMISSION_RETRY_PAUSES_MS, BACKEND_ADMISSION_REFUSALS } from "./backend-admission.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { backendRefusalCode } from "./backend-transport-error.mjs";
-import { agentInputOutcome, isTurnBoundaryRefusal, settleAgentInput } from "./contracts/agent-input-delivery.mjs";
+import { backendRefusalCode, providerFailureText } from "./backend-transport-error.mjs";
+import { agentInputOutcome, DELIVERED, isTurnBoundaryRefusal, settleAgentInput } from "./contracts/agent-input-delivery.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { OUTCOME_UNKNOWN, SendFailure } from "./send-failure.mjs";
@@ -36,9 +36,6 @@ const REFUSALS = new Set(["agent_conversation_not_found", "agent_conversation_re
  * conversation keeps under the input's ID: other text, or nothing and no way
  * to take it now. They say what became of an earlier attempt as well. */
 const LOOKED_UP = new Set(["agent_conversation_conflict", "agent_conversation_runtime_unavailable"]);
-
-/** Where `deliver_input` says input went, as `dure send` reports it. */
-const DELIVERED = { started: "sent", steered: "steered", queued: "queued", relaunching: "queued" };
 
 /** A request to the backend that owns a conversation, as every read and
  * write of one makes it: `(operation, body, capability?)` → its result. */
@@ -98,7 +95,7 @@ function delivery(input, ids) {
 export function providerFailure(providerReceipt) {
   const code = typeof providerReceipt?.errorCode === "string" ? providerReceipt.errorCode : null;
   const detail = typeof providerReceipt?.errorDetail === "string" ? providerReceipt.errorDetail : null;
-  return [code, detail].filter(Boolean).join(": ") || "no reason given";
+  return providerFailureText(code, detail) || "no reason given";
 }
 
 /** What `deliver_input` answered for the input with `body`'s ID. */

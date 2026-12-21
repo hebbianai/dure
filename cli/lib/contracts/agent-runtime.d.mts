@@ -176,10 +176,18 @@ export interface AgentRuntimeChange {
   done(stable: RuntimeTransitionEnvelope): boolean;
 }
 export function agentRuntimeChangeOutcome(value: unknown, change: AgentRuntimeChange): AgentRuntimeChangeOutcome;
+export function agentRuntimeSelectionChange(change: {
+  readonly sourceRevision: number;
+  readonly interactionProfile: RuntimeInteractionProfile;
+  readonly executionProfile?: unknown;
+  readonly launchSelection?: { readonly model: string | null; readonly effort: string | null; readonly permissionMode?: string };
+}): AgentRuntimeChange;
 
 export function agentRuntimeRestartableClosedSource(
   value: unknown,
-): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile } | undefined;
+): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile;
+  readonly executionProfile?: { readonly kind: string; readonly reference_id?: string;
+    readonly credential_generation?: string | null } } | undefined;
 
 export interface AgentRuntimeFence {
   readonly runtimeGeneration: string;

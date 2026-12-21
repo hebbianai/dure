@@ -126,3 +126,14 @@ export async function conversationHolders({ providerId, conversationId, backend,
   return { agents: [...agents], complete: recorded.complete, recorded: recorded.agents.map(({ agentId }) => agentId), running, mayHaveIt, mayBe,
     hmuxAnswered: sessions !== null || backend.profile.transport?.kind !== "local" };
 }
+
+/** The ID of the one Agent that runs the conversation here now besides
+ * `except`: the only Agent bound to the only healthy session that runs it,
+ * leaving out the sessions `except` is bound to. Undefined when nothing here
+ * establishes one: none or several run it, or the backend or Hmux here can't
+ * say. A refusal by the conversation's writer claim names it (#2883, #2880). */
+export async function agentRunningConversation({ except, ...scope }) {
+  const found = await conversationHolders(scope);
+  const [only, ...more] = (found?.running ?? []).filter(({ agentIds }) => !agentIds.includes(except));
+  return only && more.length === 0 && only.agentIds.length === 1 ? only.agentIds[0] : undefined;
+}

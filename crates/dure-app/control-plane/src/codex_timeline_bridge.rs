@@ -841,7 +841,9 @@ mod tests {
                     .unwrap();
             }
         });
-        let (client, incoming) = JsonRpcSocketClient::connect(socket_path).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(socket_path, Default::default())
+            .await
+            .unwrap();
         let bridge = CodexTimelineBridge::new(
             binding.clone(),
             client,
@@ -1042,7 +1044,9 @@ mod tests {
                     .unwrap();
             }
         });
-        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+            .await
+            .unwrap();
         let bridge = CodexTimelineBridge::new(
             binding.clone(),
             client,
@@ -1219,7 +1223,9 @@ mod tests {
         CodexTimelineBridge<crate::SqliteDomainStore>,
         JsonRpcSocketIncoming,
     ) {
-        let (client, incoming) = JsonRpcSocketClient::connect(socket_path).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(socket_path, Default::default())
+            .await
+            .unwrap();
         let bridge = CodexTimelineBridge::new(
             binding.clone(),
             client,
@@ -2322,7 +2328,9 @@ mod tests {
                     .unwrap();
             }
         });
-        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+            .await
+            .unwrap();
         let bridge = CodexTimelineBridge::new(
             binding.clone(),
             client,
@@ -2461,7 +2469,9 @@ mod tests {
             ),
         )
         .unwrap();
-        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+            .await
+            .unwrap();
         let picked = |model: &str, effort: &str| {
             ProviderTurnSettings::new(
                 ProviderPermissionModeV1::Default,
@@ -2630,7 +2640,9 @@ mod tests {
                 }
             }
         });
-        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+            .await
+            .unwrap();
         let bridge = Arc::new(
             CodexTimelineBridge::new(
                 binding.clone(),

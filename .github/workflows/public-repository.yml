@@ -115,6 +115,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/pull-request-turn.mjs
+      # A merge queue run whose entry GitHub replaced or removed stops here, before
+      # its jobs take machines that the entries in the queue wait for (#2866). The
+      # plan fails, so every job below is skipped and the required result fails for
+      # a commit that nothing waits for. merge-queue-cleanup.yml cancels the runs of
+      # entries replaced later. When GitHub can't be read, the run goes on.
+      - name: Stop if GitHub replaced this merge queue entry
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_HEAD_SHA: ${{ github.sha }}
+        run: node scripts/public-ci.mjs replaced
       # Pushes and dispatches, also on a tag or another branch, check from the
       # newest earlier main commit that a successful run checked. When GitHub
       # can't be read, nothing counts as checked, so the base never moves past an
@@ -148,6 +159,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: node scripts/public-ci.mjs macos-request
+      # A merge queue entry leaves out a long job that its pull request's own run
+      # passed on the same head in the last six hours, unless the change touches
+      # that part's sensitive ground (onSensitiveGround in
+      # scripts/lib/push-gate-scope.mjs). The run after the merge runs it on main
+      # (#2866). When GitHub can't be read, all of them run.
+      - name: Look for the long jobs the pull request's own run passed
+        id: passed
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/public-ci.mjs pull-request-passes
       # A push base that no successful run checked selects every check.
       - name: Classify the complete change
         id: plan
@@ -157,6 +179,7 @@ jobs:
           CI_HEAD_SHA: ${{ github.sha }}
           CI_MACOS_REQUEST: ${{ steps.macos.outputs.reason }}
           CI_STALE_MAIN_CACHES: ${{ steps.main-caches.outputs.stale }}
+          CI_PASSED_IN_PULL_REQUEST: ${{ steps.passed.outputs.jobs }}
           CI_TIER: ${{ inputs.tier }}
         run: node scripts/public-ci.mjs plan
 
@@ -721,8 +744,8 @@ jobs:
     name: Hmux checks
     needs: [plan, macos-turn]
     if: ${{ needs.plan.outputs.run_hmux_checks == 'true' }}
-    # The terminal-state tests and lints link the exact-pin Ghostty core, whose
-    # pinned build inputs carry a macOS ARM64 Zig. Linux cannot prepare it.
+    # The terminal-state tests link the exact-pin Ghostty core for macOS, which
+    # only a Mac prepares and runs. Its lints also run in `linux-lints`.
     runs-on: macos-15
     # A green run takes about 20 minutes, at most 31. The merge queue merges
     # nothing while the entry at its front waits for this job, so a hang stops
@@ -1047,9 +1070,10 @@ jobs:
     # The jobs that compile, check types and lint. In the merge queue, once one of
     # them failed, the rest of the run only holds up the entries behind it: the
     # run is cancelled, and the required result below fails at once (#2866). A pull
-    # request's run goes on, so that its author sees everything that fails.
-    needs: [frontend-types, linux-lints, app-lints, windows]
-    if: ${{ github.event_name == 'merge_group' && failure() }}
+    # request's run goes on, so that its author sees everything that fails. A run
+    # whose plan stopped it has nothing left to cancel.
+    needs: [plan, frontend-types, linux-lints, app-lints, windows]
+    if: ${{ github.event_name == 'merge_group' && failure() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions:

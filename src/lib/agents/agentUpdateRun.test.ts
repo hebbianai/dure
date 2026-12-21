@@ -11,6 +11,7 @@ import {
 } from "@/lib/agents/agentUpdateAsk";
 import {
 	AGENT_UPDATE_CHECK_MS,
+	AGENT_UPDATE_ASK_MS,
 	AGENT_UPDATE_RETRY_MS,
 	type AgentUpdateDependencies,
 	addAgentUpdate,
@@ -20,7 +21,6 @@ import {
 	agentUpdateRowInHand,
 	isAgentUpdateRunning,
 	resetAgentUpdateRunForTest,
-	resumeAskedAgents,
 	startAgentAgain,
 	startAgentUpdate,
 	startAutomaticAgentUpdate,
@@ -43,6 +43,7 @@ const candidate = (agentId: string) => ({
 	agentId,
 	sessionId: `session-${agentId}`,
 	name: agentId,
+	profileId: "local",
 	fromVersion: "0.2.142",
 	toVersion: "0.2.150",
 });
@@ -582,7 +583,11 @@ describe("Update agents after each update", () => {
 
 	it("takes each agent once per session, each restart waiting for its scheduled tasks", async () => {
 		const backend = fakeBackend({});
-		startAutomaticAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		startAutomaticAgentUpdate(
+			[candidate("a"), candidate("b")],
+			backend.deps,
+			true,
+		);
 		await settled();
 
 		expect(states()).toEqual({ a: "updated", b: "updated" });
@@ -590,27 +595,31 @@ describe("Update agents after each update", () => {
 			["a", true],
 			["b", true],
 		]);
-		expect(getAgentUpdateRun().automaticVersion).toBe("0.2.150");
+		expect(getAgentUpdateRun().automatic).toBe(true);
 		expect(getAgentUpdateRun().cardAnswered).toBe(false);
 
 		// A row that ended is not taken again; a new release is.
-		startAutomaticAgentUpdate([candidate("a")], backend.deps);
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
 		await settled();
 		expect(backend.calls).toEqual(["a", "b"]);
 		startAutomaticAgentUpdate(
 			[{ ...candidate("a"), toVersion: "0.2.151" }],
 			backend.deps,
+			true,
 		);
 		await settled();
 		expect(backend.calls).toEqual(["a", "b", "a"]);
-		expect(getAgentUpdateRun().automaticVersion).toBe("0.2.151");
 	});
 
 	it("leaves an agent a person or its pane handed over as it was asked", async () => {
 		const backend = fakeBackend({ a: [WORKING] });
 		startAgentUpdate([candidate("a")], backend.deps);
 		await settled();
-		startAutomaticAgentUpdate([candidate("a"), candidate("b")], backend.deps);
+		startAutomaticAgentUpdate(
+			[candidate("a"), candidate("b")],
+			backend.deps,
+			true,
+		);
 		await settled();
 
 		expect(holdsAsked(backend)).toEqual([
@@ -623,7 +632,7 @@ describe("Update agents after each update", () => {
 		const backend = fakeBackend({
 			a: [{ kind: "refused", message: "no" }, { kind: "updated" }],
 		});
-		startAutomaticAgentUpdate([candidate("a")], backend.deps);
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
 		await settled();
 		expect(states()).toEqual({ a: "refused" });
 
@@ -638,7 +647,7 @@ describe("Update agents after each update", () => {
 
 	it("waits at scheduled tasks until the agent rests again, not on a timer", async () => {
 		const backend = fakeBackend({ a: [SCHEDULED, { kind: "updated" }] });
-		startAutomaticAgentUpdate([candidate("a")], backend.deps);
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
 		await settled();
 		expect(states()).toEqual({ a: "waiting" });
 
@@ -660,7 +669,7 @@ describe("Update agents after each update", () => {
 
 	it("restarts an agent its scheduled tasks hold when the person says Update now", async () => {
 		const backend = fakeBackend({ a: [SCHEDULED, { kind: "updated" }] });
-		startAutomaticAgentUpdate([candidate("a")], backend.deps);
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
 		await settled();
 		// Only a row its scheduled tasks hold takes Update now.
 		updateAgentNow("b");
@@ -1032,6 +1041,211 @@ describe("Ask to finish", () => {
 		expect(rowState("a")).toEqual(ASKED);
 	});
 
+	it("asks an agent the run took by itself once it waited 10 minutes for its background work, also over turns in between", async () => {
+		const backend = fakeBackend({
+			a: [BACKGROUND, WORKING, BACKGROUND, BACKGROUND],
+		});
+		backend.hosts.a = { revision: "1", resting: BACKGROUND };
+		const look = async (ms: number) => {
+			backend.advance(ms);
+			backend.tick();
+			await settled();
+		};
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		await look(AGENT_UPDATE_RETRY_MS);
+		expect(rowState("a")).toEqual(WORKING);
+		await look(AGENT_UPDATE_ASK_MS - AGENT_UPDATE_RETRY_MS - 1);
+		expect(rowState("a")).toEqual(BACKGROUND);
+		expect(backend.messages).toEqual([]);
+
+		await look(1);
+		expect(backend.messages).toEqual([
+			["a", "session-a", finishUpText(candidate("a"))],
+		]);
+		expect(rowState("a")).toEqual(ASKED);
+		await look(AGENT_UPDATE_ASK_MS);
+		expect(backend.messages).toHaveLength(1);
+	});
+
+	it("tries again by itself an agent it is to ask whose restart was refused for no known reason, and asks it", async () => {
+		const backend = fakeBackend({ a: [BACKGROUND, REFUSED, BACKGROUND] });
+		backend.hosts.a = { revision: "1", resting: BACKGROUND };
+		const look = async (ms: number) => {
+			backend.advance(ms);
+			backend.tick();
+			await settled();
+		};
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		await look(AGENT_UPDATE_RETRY_MS);
+		expect(rowState("a")).toEqual(TRYING_AGAIN);
+		await look(AGENT_UPDATE_RETRY_MS);
+		expect(rowState("a")).toEqual(BACKGROUND);
+		expect(backend.calls).toEqual(["a", "a", "a"]);
+		expect(backend.messages).toEqual([]);
+
+		await look(AGENT_UPDATE_ASK_MS - 2 * AGENT_UPDATE_RETRY_MS);
+		expect(backend.messages).toEqual([
+			["a", "session-a", finishUpText(candidate("a"))],
+		]);
+		expect(rowState("a")).toEqual(ASKED);
+	});
+
+	it("gives an agent it asked by itself three tries after the ask, whatever was refused before", async () => {
+		const answers: Record<string, AgentUpdateRowState[]> = {
+			a: [BACKGROUND, REFUSED, REFUSED, BACKGROUND],
+		};
+		const backend = fakeBackend(answers);
+		backend.hosts.a = { revision: "1", resting: BACKGROUND };
+		const look = async (ms: number) => {
+			backend.advance(ms);
+			backend.tick();
+			await settled();
+		};
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		await look(AGENT_UPDATE_RETRY_MS);
+		await look(AGENT_UPDATE_RETRY_MS);
+		expect(rowState("a")).toEqual(TRYING_AGAIN);
+		await look(AGENT_UPDATE_ASK_MS - 2 * AGENT_UPDATE_RETRY_MS);
+		expect(rowState("a")).toEqual(ASKED);
+
+		answers.a.splice(0, answers.a.length, REFUSED, { kind: "updated" });
+		backend.hosts.a = { revision: "2", resting: READY, reported: false };
+		backend.hostReport();
+		await settled();
+		expect(rowState("a")).toEqual(TRYING_AGAIN);
+		expect(backend.messages).toHaveLength(1);
+	});
+
+	it("doesn't try again an agent it would ask by itself once the setting is off", async () => {
+		const backend = fakeBackend({ a: [BACKGROUND, REFUSED] });
+		backend.hosts.a = { revision: "1", resting: BACKGROUND };
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, false);
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(rowState("a")).toEqual(REFUSED);
+		expect(backend.messages).toEqual([]);
+	});
+
+	it("doesn't ask by itself an agent the person handed over", async () => {
+		const backend = busy(BACKGROUND);
+		startAgentUpdate([candidate("a")], backend.deps);
+		await settled();
+		backend.advance(AGENT_UPDATE_ASK_MS);
+		backend.tick();
+		await settled();
+		expect(rowState("a")).toEqual(BACKGROUND);
+		expect(backend.messages).toEqual([]);
+	});
+
+	it("asks an agent by itself once a turn at the due time ends, without 10 more minutes", async () => {
+		const backend = busy(WORKING, BACKGROUND);
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		backend.hosts.a = { revision: "2", resting: WORKING };
+		backend.advance(AGENT_UPDATE_ASK_MS);
+		backend.tick();
+		await settled();
+		expect(rowState("a")).toEqual(WORKING);
+		expect(backend.messages).toEqual([]);
+
+		backend.hosts.a = { revision: "3", resting: BACKGROUND };
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(backend.messages).toEqual([
+			["a", "session-a", finishUpText(candidate("a"))],
+		]);
+		expect(rowState("a")).toEqual(ASKED);
+	});
+
+	it("doesn't carry an ask time over to an agent taken anew", async () => {
+		const backend = busy({ kind: "updated" }, BACKGROUND);
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(rowState("a")).toEqual({ kind: "updated" });
+
+		backend.advance(AGENT_UPDATE_ASK_MS);
+		startAgentUpdate(
+			[{ ...candidate("a"), toVersion: "0.2.151" }],
+			backend.deps,
+		);
+		await settled();
+		expect(rowState("a")).toEqual(BACKGROUND);
+		expect(backend.messages).toEqual([]);
+	});
+
+	it("asks nobody by itself once the setting is turned off, though the person still can", async () => {
+		const backend = busy(WORKING, BACKGROUND);
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		// Its ask came due during a turn.
+		backend.hosts.a = { revision: "2", resting: WORKING };
+		backend.advance(AGENT_UPDATE_ASK_MS);
+		backend.tick();
+		await settled();
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, false);
+		backend.hosts.a = { revision: "3", resting: BACKGROUND };
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(rowState("a")).toEqual(BACKGROUND);
+		expect(backend.messages).toEqual([]);
+
+		askAgentsToFinish([candidate("a")], backend.deps);
+		await settled();
+		expect(backend.messages).toHaveLength(1);
+		expect(rowState("a")).toEqual(ASKED);
+	});
+
+	it("asks by itself again once the setting is back on", async () => {
+		const backend = busy();
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, false);
+		backend.advance(AGENT_UPDATE_ASK_MS);
+		backend.tick();
+		await settled();
+		expect(backend.messages).toEqual([]);
+
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		backend.tick();
+		await settled();
+		expect(backend.messages).toHaveLength(1);
+		expect(rowState("a")).toEqual(ASKED);
+	});
+
+	it("doesn't ask by itself an agent the person updates now", async () => {
+		const scheduled: AgentUpdateRowState = {
+			kind: "waiting",
+			reason: "scheduled_tasks",
+			message: "",
+		};
+		const backend = busy(scheduled, BACKGROUND);
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(rowState("a")).toEqual(scheduled);
+
+		updateAgentNow("a");
+		await settled();
+		backend.advance(AGENT_UPDATE_ASK_MS);
+		backend.tick();
+		await settled();
+		expect(rowState("a")).toEqual(BACKGROUND);
+		expect(backend.messages).toEqual([]);
+	});
+
 	it("tells a restarted agent although the run stops at another", async () => {
 		const backend = fakeBackend(
 			{ a: [BACKGROUND], b: [NOT_STARTED] },
@@ -1057,7 +1271,11 @@ describe("Ask to finish", () => {
 		backend.asks.a = ask;
 		backend.asks.b = { sessionId: "session-b", version: "0.2.150" };
 		backend.hosts.b = restartedOn("session-b2");
-		resumeAskedAgents([candidate("a"), candidate("c")], backend.deps);
+		startAutomaticAgentUpdate(
+			[candidate("a"), candidate("c")],
+			backend.deps,
+			false,
+		);
 		await settled();
 		expect(backend.calls).toEqual(["a"]);
 		expect(rowState("a")).toEqual(ASKED);
@@ -1072,9 +1290,29 @@ describe("Ask to finish", () => {
 		backend.hostReport();
 		await settled();
 		expect(states()).toEqual({ a: "updated" });
-		resumeAskedAgents([candidate("a")], backend.deps);
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, false);
 		await settled();
 		expect(backend.calls).toEqual(["a", "a"]);
+	});
+
+	it("takes an asked agent as it was told, its restart waiting for no scheduled tasks, also with the setting on", async () => {
+		const backend = busy();
+		backend.asks.a = ask;
+		startAutomaticAgentUpdate(
+			[candidate("a"), candidate("c")],
+			backend.deps,
+			true,
+		);
+		await settled();
+		expect(
+			getAgentUpdateRun().rows.map((row) => [
+				row.agentId,
+				row.scheduledWorkHolds,
+			]),
+		).toEqual([
+			["a", false],
+			["c", true],
+		]);
 	});
 
 	it("may ask again for a newer release, and names that one after the restart", async () => {
@@ -1090,7 +1328,7 @@ describe("Ask to finish", () => {
 		const backend = fakeBackend({});
 		backend.asks.a = ask;
 		backend.hosts.a = { session: undefined, resting: READY };
-		resumeAskedAgents([], backend.deps);
+		startAutomaticAgentUpdate([], backend.deps, false);
 		await settled();
 		expect(backend.asks).toEqual({});
 		expect(backend.messages).toEqual([]);

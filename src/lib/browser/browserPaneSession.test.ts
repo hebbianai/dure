@@ -1487,3 +1487,81 @@ for (const outcome of ["cancel", "page", "failure"] as const) {
 		await session.dispose(false);
 	});
 }
+
+describe("Browser pane reads of a still page (#1207)", () => {
+	const within = (read: Promise<void>, ms = 150) =>
+		Promise.race([
+			read.then(() => "read"),
+			new Promise((resolve) => setTimeout(() => resolve("waited"), ms)),
+		]);
+
+	it("pauses its reads once frames repeat, and ends the pause on the person's input", async () => {
+		const { session } = fixture();
+		await session.refresh();
+		expect(await within(session.nextRead())).toBe("read");
+		for (let read = 0; read < 3; read++) await session.refresh();
+		const paused = session.nextRead();
+		expect(await within(paused)).toBe("waited");
+		await session.input({ kind: "reload" });
+		expect(await within(paused)).toBe("read");
+		await session.dispose(false);
+	});
+
+	it("reads at full rate while the frames differ", async () => {
+		const { session, client } = fixture();
+		let image = 0;
+		client.frame.mockImplementation(async (page: BrowserPageIdentity) => ({
+			...frame(page),
+			base64: btoa(`image ${++image}`),
+		}));
+		for (let read = 0; read < 6; read++) {
+			await session.refresh();
+			expect(await within(session.nextRead())).toBe("read");
+		}
+		await session.dispose(false);
+	});
+
+	it("a tab switch ends the pause, and the next read is of the other page", async () => {
+		const { session, client } = fixture();
+		for (let read = 0; read < 4; read++) await session.refresh();
+		const paused = session.nextRead();
+		expect(await within(paused)).toBe("waited");
+		session.selectPage(second.page_id);
+		expect(await within(paused)).toBe("read");
+		await session.refresh();
+		expect(client.frame).toHaveBeenLastCalledWith(second);
+		expect(await within(session.nextRead())).toBe("read");
+		await session.dispose(false);
+	});
+
+	it("keeps full rate while the person's input is under way, and for a while after", async () => {
+		const { session, client } = fixture();
+		for (let read = 0; read < 4; read++) await session.refresh();
+		expect(await within(session.nextRead())).toBe("waited");
+		const loading = deferred<Awaited<ReturnType<typeof client.action>>>();
+		client.action.mockReturnValueOnce(loading.promise);
+		const navigating = session.input({ kind: "reload" });
+		// A slow load shows the old frame again and again: no pause meanwhile.
+		for (let read = 0; read < 8; read++) {
+			await session.refresh();
+			expect(await within(session.nextRead())).toBe("read");
+		}
+		loading.resolve({
+			control: { ...initial, revision: "2", next_command_sequence: "2" },
+			response: { success: true },
+			observation: null,
+		});
+		await navigating;
+		for (let read = 0; read < 4; read++) await session.refresh();
+		expect(await within(session.nextRead())).toBe("read");
+		await session.dispose(false);
+	});
+
+	it("a disposed view ends its pause", async () => {
+		const { session } = fixture();
+		for (let read = 0; read < 4; read++) await session.refresh();
+		const paused = session.nextRead();
+		await session.dispose(false);
+		expect(await within(paused)).toBe("read");
+	});
+});

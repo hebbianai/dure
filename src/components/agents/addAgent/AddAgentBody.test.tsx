@@ -130,10 +130,6 @@ vi.mock("@/lib/agents/agentInstalls", async (original) => ({
 	...(await original<typeof import("@/lib/agents/agentInstalls")>()),
 	useAvailableProviders: () => ["claude", "codex"],
 }));
-// A project without a recipe file, so no test here sees the VM choice.
-vi.mock("@/lib/ipc/dureWorkspaceEnvironment", () => ({
-	environmentRecipes: async () => ({ proAvailable: true, recipes: [] }),
-}));
 // The registry read is its own module's subject; these tests count requests.
 vi.mock("@/lib/agents/registeredAccountSync", () => ({
 	useRegisteredAccountSync: mocks.registeredAccountSync,
@@ -587,6 +583,18 @@ describe("location", () => {
 		await waitForSubmitEnabled();
 		expect((query as HTMLInputElement).value).toBe("feature/kept");
 		expect(screen.getByRole("switch", { name: t("agents.worktree.isolateDedicated") }).getAttribute("aria-checked")).toBe("true");
+	});
+
+	it("offers no VM choice, so it asks the backend for no environment recipes, even in Beta (#2838)", async () => {
+		renderBody();
+		await screen.findByRole("switch", { name: t("agents.worktree.isolateDedicated") });
+		await waitForSubmitEnabled();
+		const environmentRequests = invokeMock.mock.calls.filter(
+			([command, arguments_]) =>
+				command === "dure_backend_request" &&
+				(arguments_ as { operation?: string }).operation === "workspace_environment.invoke",
+		);
+		expect(environmentRequests).toEqual([]);
 	});
 
 	it("routes an empty SSH host location control to that host browser", () => {
