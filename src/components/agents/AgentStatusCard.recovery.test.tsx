@@ -154,6 +154,7 @@ async function updating() {
 				agentId: agent.id,
 				sessionId: agent.sessionId,
 				name: "Fix the build",
+				profileId: "local",
 				fromVersion: "0.2.142",
 				toVersion: "0.2.150",
 			},

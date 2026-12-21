@@ -45,6 +45,17 @@ describe("AgentActivityGlyph", () => {
 		expect(badge.className).toContain("absolute");
 	});
 
+	it("gives an agent whose provider isn't known the agent's mark with its state, not a terminal's", () => {
+		const { container } = render(<AgentActivityGlyph agent activity="input" />);
+		const slot = slotOf(container);
+		expect(slot.querySelector("svg.lucide-bot")).toBeTruthy();
+		expect(slot.querySelector(".terminal-glyph")).toBeNull();
+		expect((slot.querySelector('[role="img"]') as HTMLElement).dataset.agentTone).toBe("attention");
+		// A plain terminal keeps its own.
+		cleanup();
+		expect(slotOf(render(<AgentActivityGlyph />).container).querySelector(".terminal-glyph")).toBeTruthy();
+	});
+
 	it("draws no badge for the waiting state", () => {
 		const { container } = render(
 			<AgentActivityGlyph provider="claude" activity="waiting" unread />,

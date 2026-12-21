@@ -46,6 +46,7 @@ export const work: Record<string, string> = {
 	"work.conversations.yours": "나: {text}",
 	"work.conversations.files": "파일 있음",
 	"work.conversations.unread": "읽지 않음 {count}개",
+	"work.conversations.notSent": "보내지 못한 답이 있음",
 	"work.conversation.showWork": "작업 보기",
 	"work.conversation.nothingYet": "아직 아무것도 없습니다. 이 에이전트가 하는 말이 여기에 표시됩니다.",
 	"work.conversation.reading": "읽는 중…",

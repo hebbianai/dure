@@ -520,6 +520,7 @@ async fn a_parent_reads_no_new_outcome_for_the_turn_a_chat_child_lost_to_its_res
             target_execution_profile: chat.binding.execution_profile.clone(),
             provider_conversation_ref: chat.binding.provider_conversation_ref.clone(),
             replaced_at_ms: chat.at_ms() + 1,
+            target_provider_id: None,
         })
         .await
         .unwrap();

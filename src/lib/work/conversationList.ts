@@ -1,6 +1,8 @@
 // The new Work screen's one list (#2651): one row per conversation with an
 // agent, in the order the person works through them.
 import { compareRecentActivity } from "@/lib/agents/agentIdle";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { waitsForPerson } from "@/lib/team/recentConversations";
@@ -123,6 +125,18 @@ export function findWorkConversations<A extends ListAgent>(
 		const party = each.direct?.with.find((one) => one.kind === "agent");
 		return matchesSpacesQuery(normalized, [name, project, party?.name, each.direct?.newest.text]);
 	});
+}
+
+/** What a row's mark carries on its corner: its session's state, and orange
+ * while the row waits for the person. Words not read yet and a question
+ * still open wait too, and no session state knows them. A session that
+ * asks for the person itself, or failed, keeps its own sign and name. */
+export function rowMarkState(
+	waits: boolean,
+	session: AgentDisplayState | undefined,
+): AgentDisplayState | undefined {
+	const tone = session && AGENT_STATUS_MARK[session].tone;
+	return !waits || tone === "attention" || tone === "danger" ? session : "input";
 }
 
 /** What waits comes first, then the newest words. Among those that said
