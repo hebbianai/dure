@@ -210,13 +210,12 @@ export async function accountSwitchFailure(
 	error: unknown,
 	client: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
 ): Promise<unknown> {
-	// The login the switch would start on can't be used, and nothing changed,
-	// as the read after the refusal found (#2662). A refusal that names a check
-	// keeps it, for its own words or the dialog that makes a new account. A
-	// login added again meanwhile isn't broken: the next switch reads it anew.
+	// The login the switch would start on can't be used, also read anew, and
+	// nothing changed, as the read after the refusal found (#2662). A refusal
+	// naming a check keeps it, for its words or the new-account dialog.
 	if (
 		error instanceof DureAgentRuntimeChangeRefusal &&
-		ownLoginFailure(error.code) === "managed_provider_credential_unavailable" &&
+		ownLoginFailure(error.code) &&
 		error.message === error.code
 	) {
 		return new AccountSwitchFailure(

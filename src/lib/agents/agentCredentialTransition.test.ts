@@ -472,33 +472,31 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 			sourcePanelId: `agent:${agent.id}`,
 		}).catch((error: unknown) => error);
 
-	it("says a login that can't be used changed nothing, once the runtime read as it was", async () => {
-		mocks.switchRuntime.mockRejectedValueOnce(
-			new DureAgentRuntimeChangeRefusal(
-				refusal("provider_credential_profile_unavailable"),
-			),
-		);
-		const failure = await toAccount2();
-		const said = t("agents.accountSwitch.unchanged", {
-			reason: t("agents.chat.runtimeRepair.signInCause"),
-		});
-		expect(accountSwitchFailureSentence(failure)).toBe(said);
-		// As text too, so a waiting switch and the phone say the same.
-		expect(accountSwitchFailureSentence(String(failure))).toBe(said);
-	});
+	// A login added again is read anew and sent once more before this.
+	it.each([
+		"provider_credential_profile_unavailable",
+		"provider_credential_profile_stale_generation",
+	])(
+		"says %s changed nothing, once the runtime read as it was",
+		async (code) => {
+			mocks.switchRuntime.mockRejectedValueOnce(
+				new DureAgentRuntimeChangeRefusal(refusal(code)),
+			);
+			const failure = await toAccount2();
+			const said = t("agents.accountSwitch.unchanged", {
+				reason: t("agents.chat.runtimeRepair.signInCause"),
+			});
+			expect(accountSwitchFailureSentence(failure)).toBe(said);
+			// As text too, so a waiting switch and the phone say the same.
+			expect(accountSwitchFailureSentence(String(failure))).toBe(said);
+		},
+	);
 
 	it.each([
 		// Under way, or not read: it may still finish.
 		[
 			"while it may still finish",
 			refusal("provider_credential_profile_unavailable"),
-		],
-		// Added again since this switch read it: the next switch reads it anew.
-		[
-			"for a login added again",
-			new DureAgentRuntimeChangeRefusal(
-				refusal("provider_credential_profile_stale_generation"),
-			),
 		],
 		// The check it names has its own words or the new-account dialog.
 		[
