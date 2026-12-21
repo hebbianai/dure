@@ -1333,6 +1333,8 @@ mod tests {
                 "Prompt 5",
             ]
         );
+        // A page asks for its turns without items (#3099); this server
+        // answers whole turns anyway, so none is asked for apart.
         assert_eq!(
             requests.recv().await.unwrap()["params"],
             json!({
@@ -1340,7 +1342,7 @@ mod tests {
                 "cursor": null,
                 "limit": 8,
                 "sortDirection": "desc",
-                "itemsView": "full",
+                "itemsView": "notLoaded",
             })
         );
         assert_eq!(
