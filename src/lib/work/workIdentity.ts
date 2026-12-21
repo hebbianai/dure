@@ -1,14 +1,6 @@
-import { pinnedAgents } from "@/lib/agents/agentPin";
 import { recentAgent } from "@/lib/team/recentConversations";
-import { agentKey, type WorkConversationRow } from "@/lib/work/conversationList";
-import type { PinnedPanes } from "@/lib/workspace/pane/panePin";
+import type { WorkConversationRow } from "@/lib/work/conversationList";
 import { beginsWith, idBeginning, shortIds } from "../../../cli/lib/short-id.mjs";
-
-/** The rows of the agents the person pinned, by their keys in the list, in
- * the order they were pinned. */
-export function pinnedWorkRows(pinned: PinnedPanes): string[] {
-	return pinnedAgents(pinned).map(({ profile, agentId }) => agentKey(profile, agentId));
-}
 
 export function workIdentity({ direct, agent }: WorkConversationRow) {
 	return {

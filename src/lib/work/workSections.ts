@@ -104,21 +104,18 @@ export function rowChoices(row: WorkConversationRow, choices: WorkListChoices) {
 }
 
 /** Questions and unread messages stay at the top, out of their group. The
- * rest stands in groups: the rows the person pinned (`pinned`: their keys in
- * the order they were pinned), the person's sections by name, then each
- * project by name with its agents, then the conversations of no known
- * project. A row is in one place only: pinned, else its section if the
- * person gave it one, else its project. A pin or a move out of a search
- * result makes that row visible. `rows` is all of it in that order; search
- * keeps its own. */
+ * rest stands in groups: the agents the person pinned, in the order they
+ * were pinned, the person's sections by name, then each project by name
+ * with its agents, then the conversations of no known project. A row is in
+ * one place only: pinned, else its section if the person gave it one, else
+ * its project. A pin or a move out of a search result makes that row
+ * visible. `rows` is all of it in that order; search keeps its own. */
 export function organizeWorkRows<R extends WorkConversationRow>(
 	list: { rows: readonly R[]; every: readonly R[] },
 	choices: WorkListChoices,
 	projectOf: (row: R) => WorkRowProject | undefined = () => undefined,
-	pinned: readonly string[] = [],
 ) {
 	const listed = new Set(list.rows.map((row) => row.key));
-	const pinnedAt = new Map(pinned.map((key, at) => [key, at]));
 	const pins: R[] = [];
 	const urgent: R[] = [];
 	const hidden: R[] = [];
@@ -129,7 +126,7 @@ export function organizeWorkRows<R extends WorkConversationRow>(
 		if (section && !sections.has(section)) sections.set(section, []);
 		if (hide) hidden.push(row);
 		else if (row.waits || markedUnread) urgent.push(row);
-		else if (pinnedAt.has(row.key)) pins.push(row);
+		else if (row.agent?.pinned !== undefined) pins.push(row);
 		else if (section) sections.get(section)?.push(row);
 		else if (listed.has(row.key)) {
 			const project = projectOf(row);
@@ -142,7 +139,7 @@ export function organizeWorkRows<R extends WorkConversationRow>(
 	const names = [...sections.keys()].sort((a, b) => a.localeCompare(b));
 	const groups: WorkGroup<R>[] = [];
 	if (pins.length) {
-		pins.sort((a, b) => (pinnedAt.get(a.key) ?? 0) - (pinnedAt.get(b.key) ?? 0));
+		pins.sort((a, b) => (a.agent?.pinned ?? 0) - (b.agent?.pinned ?? 0));
 		groups.push({ key: PINNED_GROUP, section: false, pinned: true, rows: pins, under: new Set() });
 	}
 	for (const name of names) {
@@ -195,9 +192,8 @@ export function placedWorkRows<R extends WorkConversationRow>(
 	list: { rows: readonly R[]; every: readonly R[] },
 	choices: WorkListChoices,
 	projectOf?: (row: R) => WorkRowProject | undefined,
-	pinned?: readonly string[],
 ): { row: R; place: WorkRowPlace }[] {
-	const { urgent, groups } = organizeWorkRows(list, choices, projectOf, pinned);
+	const { urgent, groups } = organizeWorkRows(list, choices, projectOf);
 	const placed = [
 		...urgent.map((row) => ({ row, place: { kind: "waiting" } as WorkRowPlace })),
 		...groups.flatMap(({ key, name, section, pinned: pins, rows }) => {

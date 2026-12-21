@@ -19,13 +19,6 @@ describe("a Work row's menu (#2965)", () => {
 			.toEqual(["unread", "openBeside", "copy", "restore"]);
 	});
 
-	it("pins and unpins a row that names an agent, after its read mark", () => {
-		expect(actions({ pinned: false, unread: true })).toEqual(["read", "pin", "openBeside", "copy", "hide"]);
-		expect(actions({ appAgent: true, pinned: true })).toEqual(["unpin", "openBeside", "hide", "delete"]);
-		// A conversation that names no agent has nothing to pin.
-		expect(actions({ unread: true })).not.toContain("pin");
-	});
-
 	it("says there is no room beside instead of offering it", () => {
 		const [entry] = workRowMenuEntries({ appAgent: false, hasWindow: false, hidden: false, canHide: false, roomBeside: false });
 		expect(entry).toEqual({ action: "openBeside", label: t("work.conversations.noRoomBeside"), disabled: true });

@@ -13,6 +13,8 @@ export interface ListAgent {
 	id: string;
 	/** The backend that runs it, as a direct conversation's source names it. */
 	profile: string;
+	/** The person pinned it: its place among the pinned ones, from 0. */
+	pinned?: number;
 	/** It has a manager. */
 	managed: boolean;
 	/** The row (`agentKey`) of the agent that manages it. That one may run on

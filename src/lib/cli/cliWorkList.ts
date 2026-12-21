@@ -14,7 +14,7 @@ import {
 } from "@/lib/work/conversationList";
 import { changeWorkRow } from "@/lib/work/workListActions";
 import { workListAgents } from "@/lib/work/workListAgents";
-import { pinnedWorkRows, selectWorkRow, workIdentity } from "@/lib/work/workIdentity";
+import { selectWorkRow, workIdentity } from "@/lib/work/workIdentity";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
 import { placedWorkRows, repositoryProject, rowChoices, sectionName, type WorkRowPlace } from "@/lib/work/workSections";
@@ -81,13 +81,9 @@ export async function workListCommand(
 	const of = (row: WorkConversationRow) => profile === undefined || workIdentity(row).profile === profile;
 	if (operation === "list") {
 		// The list's own groups, in its order (`organizeWorkRows`).
-		const { projects, pinnedPanes } = useStore.getState();
-		const placed = placedWorkRows(
-			readList(),
-			useWorkListChoices.getState(),
-			(row) => repositoryProject(projects, row.agent?.app?.projectId),
-			pinnedWorkRows(pinnedPanes),
-		);
+		const { projects } = useStore.getState();
+		const placed = placedWorkRows(readList(), useWorkListChoices.getState(), (row) =>
+			repositoryProject(projects, row.agent?.app?.projectId));
 		return { schemaVersion, operation, rows: placed.filter(({ row }) => of(row)).map(({ row, place }) => describe(row, place)) };
 	}
 	const rows = readList().every.filter(of);
