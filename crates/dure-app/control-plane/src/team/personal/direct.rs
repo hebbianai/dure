@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dure_team::ask::Question;
 use dure_team::conversation::{Message, Range};
 use dure_team::home::HomeChange;
-use dure_team::host::{Among, Command, Reply, Served};
+use dure_team::host::{Among, Caller, Command, Host, IdSource, Reply, Served, serve_held_command};
 use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, ResourceId};
 
 use super::{Decided, Opened, PersonalError, Who, refused_as_unavailable};
@@ -28,6 +28,9 @@ pub(crate) struct Said {
     pub(crate) text: String,
     pub(crate) attachments: Vec<AttachmentId>,
     pub(crate) ask: Option<Question>,
+    /// Asked by `dure secret run` through this backend, which will hold the
+    /// value: only that way may a message ask for a secret.
+    pub(crate) held: bool,
 }
 
 impl Opened {
@@ -122,7 +125,16 @@ impl Opened {
             answers: None,
             signed: None,
         };
-        Ok(match self.run(home, Who::Agent(agent), post).await? {
+        let who = Who::Agent(agent);
+        let ran = if said.held {
+            let serve = move |host: &Host<'_>, caller: &Caller, ids: &mut dyn IdSource| {
+                serve_held_command(host, ids, caller, &post)
+            };
+            self.serve_as(home, &who, serve, Vec::new()).await?
+        } else {
+            self.run(home, who, post).await?
+        };
+        Ok(match ran {
             Decided::Done(Reply::Posted { seq, .. }) => Decided::Done((conversation, seq)),
             Decided::Done(other) => return Err(unexpected(&other)),
             Decided::Refused(refusal) => Decided::Refused(refusal),
@@ -289,6 +301,6 @@ impl Opened {
     }
 }
 
-fn unexpected(reply: &Reply) -> PersonalError {
+pub(super) fn unexpected(reply: &Reply) -> PersonalError {
     PersonalError::Unavailable(format!("the workspace answered {reply:?}"))
 }

@@ -950,6 +950,7 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
                 text: request.text,
                 attachments,
                 ask,
+                held: false,
             };
             from_agent(state, said, sender).await
         }
@@ -972,7 +973,7 @@ fn check_short(text: &str) -> Result<(), BackendDispatchError> {
 /// secret; the answer carries it too (`shown`), for an app the feed does
 /// not reach. The sender's budget is charged only for a notice that was
 /// kept or shown.
-async fn from_agent(
+pub(super) async fn from_agent(
     state: &ServiceState,
     said: Said,
     sender: Sender,

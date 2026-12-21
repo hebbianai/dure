@@ -639,7 +639,7 @@ async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
     });
     for (ask, why) in [
         (single, "not_2_to_6_options"),
-        (secret, "no_secret_card_yet"),
+        (secret, "by_dure_secret_run"),
     ] {
         let mut asking = from(LEAD, "Which way?");
         asking["ask"] = ask;

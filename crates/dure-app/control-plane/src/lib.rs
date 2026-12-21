@@ -4912,6 +4912,13 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
     if peer_uid(&stream)? != unsafe { libc::geteuid() } {
         return Ok(());
     }
+    // Which process this is: an agent's secret goes only to its own session
+    // (#2843).
+    let process = stream
+        .peer_cred()
+        .ok()
+        .and_then(|credentials| credentials.pid())
+        .and_then(|pid| u32::try_from(pid).ok());
     let mut reader = BufReader::new(stream);
     let mut persistent = false;
     loop {
@@ -4937,6 +4944,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
             Ok(request) => request,
             Err(_) => return Ok(()),
         };
+        // What may hold a secret's value is zeroed once read (#2843).
+        let secret = request.operation == phone_hub::personal_secret::OPERATION;
+        if secret {
+            phone_hub::personal_secret::wipe_bytes(&mut source);
+        }
         if request.operation == agent_conversation_api::SUBSCRIBE_OPERATION {
             return agent_conversation_api::handle_subscription(state, reader, request).await;
         }
@@ -4984,6 +4996,19 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         let gone = request_execution::client_gone(reader.get_ref());
                         execution_result(
                             request_execution::execute(policy, permit, gone, async move {
+                                // Served on this socket alone, where the
+                                // caller's process is known.
+                                if secret {
+                                    let mut request = request;
+                                    let served = phone_hub::personal_secret::dispatch(
+                                        &dispatch_state,
+                                        process,
+                                        &request.body,
+                                    )
+                                    .await;
+                                    phone_hub::personal_secret::wipe_json(&mut request.body);
+                                    return served;
+                                }
                                 dispatch_authorized(&dispatch_state, authority, &request).await
                             })
                             .await,
@@ -5003,7 +5028,11 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         };
         let should_shutdown =
             request_operation == "backend.shutdown" && response["kind"] == BACKEND_RESPONSE_KIND;
-        let mut response = serde_json::to_vec(&response)?;
+        let mut answered = response;
+        let mut response = serde_json::to_vec(&answered)?;
+        if secret {
+            phone_hub::personal_secret::wipe_json(&mut answered);
+        }
         if request_persistent {
             response.push(b'\n');
         }
@@ -5018,6 +5047,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         })
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend response timed out"))??;
+        if secret {
+            phone_hub::personal_secret::wipe_bytes(&mut response);
+        }
         if should_shutdown {
             state.shutdown.notify_one();
             return Ok(());

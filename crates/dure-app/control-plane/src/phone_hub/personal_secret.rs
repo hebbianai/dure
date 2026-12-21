@@ -1,0 +1,756 @@
+//! `team.personal_secret` (#2843): a password, key or code the person gives
+//! one of this backend's agents for one command. The command gets it; the
+//! agent never reads it.
+//!
+//! - `run`, from the agent: with a value held for that agent, name, command
+//!   and folder, the value, handed to the calling process. Otherwise the
+//!   secret's card is kept in the agent's direct conversation with the
+//!   person, as `dure notify` keeps a message, and nothing waits for it.
+//! - `give`, from the person: the value is held here, in memory only, and
+//!   this backend says on the card that it was given. `takeBack` drops it,
+//!   and `held` says what became of each card given.
+//! - `used`, from the agent: the command succeeded, and "once" is over.
+//!
+//! **Who may fetch a held value.** A process that reached this backend over
+//! this computer's socket, as its user, whose parents include the root
+//! process of the named agent's own terminal session as Hmux started it,
+//! and that names the same name, command and folder the card showed. A
+//! process outside that session is refused whatever agent it names. The
+//! operation is served nowhere else: a phone's requests and a server's
+//! never reach it, and nothing logs its body.
+//!
+//! A value goes when the command succeeded, when the person takes it back,
+//! an hour after the give, or when this backend stops. Nothing runs to
+//! drop it: what is past its time is dropped the next time it is looked at.
+
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use std::sync::Mutex;
+
+use dure_team::ask::{AskResponse, Question};
+use dure_team::id::{AgentRef, ClientId, ResourceId};
+use serde::de::{Deserializer, Visitor};
+use serde::{Deserialize, de};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::notices::{self, Sender};
+use super::personal_ops::{opened, personal_error};
+use crate::agent_spawn_parent_claim::{CurrentBinding, current_binding};
+use crate::caller_agent_claim::CallerAgentClaimV1;
+use crate::team::{Decided, Said};
+use crate::{BackendDispatchError, ServiceState};
+
+pub(crate) const OPERATION: &str = "team.personal_secret";
+/// What a backend that serves [`OPERATION`] advertises.
+pub(crate) const CAPABILITY: &str = "team.personal_secret.v1";
+
+/// How long a given value lasts: an hour from the give (#2843).
+const LASTS_MS: i64 = 60 * 60 * 1000;
+/// The most given cards remembered, what became of each included.
+const MOST_KEPT: usize = 64;
+/// The length of a value, in bytes: one line, as the output filter takes it.
+const VALUE_BYTES: RangeInclusive<usize> = 4..=4096;
+
+/// What the card's message says to whoever cannot draw the card: Dure's
+/// words, which invite nothing to be typed back.
+const ASKS: &str = "Asks for a password, key or code for one command. \
+Give it in Dure's Work screen on this computer.";
+
+/// A value held for one command. Nothing shows it: it has no `Debug`,
+/// `Display` or `Serialize`, and its bytes are zeroed when it goes.
+pub(crate) struct Secret(Vec<u8>);
+
+impl Secret {
+    fn new(text: &str) -> Self {
+        Self(text.as_bytes().to_vec())
+    }
+
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+impl Secret {
+    fn wipe(&mut self) {
+        wipe_bytes(&mut self.0);
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+impl<'de> Deserialize<'de> for Secret {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Text;
+        impl Visitor<'_> for Text {
+            type Value = Secret;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a string")
+            }
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Secret, E> {
+                Ok(Secret::new(text))
+            }
+        }
+        deserializer.deserialize_str(Text)
+    }
+}
+
+/// What became of a given card's value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Ended {
+    Used,
+    TakenBack,
+    TimeUp,
+}
+
+impl Ended {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Used => "used",
+            Self::TakenBack => "taken_back",
+            Self::TimeUp => "time_up",
+        }
+    }
+}
+
+/// A card the person gave, with its value while it lasts.
+struct Given {
+    conversation: ResourceId,
+    seq: u64,
+    agent: AgentRef,
+    name: String,
+    command: String,
+    folder: String,
+    given_at_ms: i64,
+    until_ms: i64,
+    value: Option<Secret>,
+    ended: Option<(Ended, i64)>,
+}
+
+impl Given {
+    fn is(&self, conversation: &ResourceId, seq: u64) -> bool {
+        &self.conversation == conversation && self.seq == seq
+    }
+
+    fn end(&mut self, how: Ended, at_ms: i64) {
+        if self.ended.is_none() {
+            self.value = None;
+            self.ended = Some((how, at_ms));
+        }
+    }
+
+    fn json(&self) -> Value {
+        let (state, ended_at_ms) = match self.ended {
+            None => ("held", None),
+            Some((how, at_ms)) => (how.name(), Some(at_ms)),
+        };
+        let mut card = json!({
+            "seq": self.seq,
+            "givenAtMs": self.given_at_ms,
+            "untilMs": self.until_ms,
+            "state": state,
+        });
+        if let Some(at_ms) = ended_at_ms {
+            card["endedAtMs"] = json!(at_ms);
+        }
+        card
+    }
+}
+
+/// A test's computer: its clock, each agent's session root and each
+/// process's parent. Tests never read this computer's processes.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestComputer {
+    pub(crate) now_ms: Option<i64>,
+    pub(crate) roots: HashMap<String, u32>,
+    pub(crate) parents: HashMap<u32, u32>,
+}
+
+/// The values this backend holds, and what became of each card given.
+#[derive(Default)]
+pub(crate) struct Secrets {
+    kept: Mutex<Vec<Given>>,
+    #[cfg(test)]
+    pub(crate) test: Mutex<TestComputer>,
+}
+
+impl Secrets {
+    fn now_ms(&self) -> i64 {
+        #[cfg(test)]
+        if let Some(now_ms) = lock(&self.test).now_ms {
+            return now_ms;
+        }
+        (crate::team::system_clock())()
+    }
+
+    /// The cards remembered, with what is past its time dropped.
+    fn kept(&self) -> (std::sync::MutexGuard<'_, Vec<Given>>, i64) {
+        let now_ms = self.now_ms();
+        let mut kept = lock(&self.kept);
+        for given in kept.iter_mut().filter(|given| now_ms >= given.until_ms) {
+            let until_ms = given.until_ms;
+            given.end(Ended::TimeUp, until_ms);
+        }
+        (kept, now_ms)
+    }
+
+    /// Holds a value for its card, unless the card has one already: the
+    /// first give counts. Whether it held this one.
+    fn hold(&self, mut given: Given) -> Result<bool, &'static str> {
+        let (mut kept, now_ms) = self.kept();
+        if kept.iter().any(|it| it.is(&given.conversation, given.seq)) {
+            return Ok(false);
+        }
+        if kept.len() >= MOST_KEPT {
+            let ended = kept.iter().position(|it| it.ended.is_some());
+            kept.remove(ended.ok_or("too_many_held")?);
+        }
+        given.given_at_ms = now_ms;
+        given.until_ms = now_ms.saturating_add(LASTS_MS);
+        kept.push(given);
+        Ok(true)
+    }
+
+    /// Forgets a card whose give the host refused.
+    fn forget(&self, conversation: &ResourceId, seq: u64) {
+        lock(&self.kept).retain(|it| !it.is(conversation, seq));
+    }
+
+    fn holds(&self, conversation: &ResourceId, seq: u64) -> Option<Value> {
+        let (kept, _) = self.kept();
+        kept.iter()
+            .find(|it| it.is(conversation, seq))
+            .map(Given::json)
+    }
+
+    /// The value held for exactly this agent, name, command and folder, and
+    /// its card.
+    fn value_for(&self, run: &Run, agent: &AgentRef) -> Option<(Value, Value)> {
+        let (kept, _) = self.kept();
+        let given = kept.iter().find(|it| {
+            &it.agent == agent
+                && it.name == run.name
+                && it.command == run.command
+                && it.folder == run.folder
+        })?;
+        let value = given.value.as_ref()?;
+        let card = json!({ "conversation": given.conversation, "seq": given.seq });
+        Some((json!(value.text()), card))
+    }
+
+    fn end(
+        &self,
+        conversation: &ResourceId,
+        seq: u64,
+        agent: Option<&AgentRef>,
+        how: Ended,
+    ) -> bool {
+        let (mut kept, now_ms) = self.kept();
+        let given = kept
+            .iter_mut()
+            .find(|it| it.is(conversation, seq) && agent.is_none_or(|agent| &it.agent == agent));
+        match given {
+            Some(given) if given.ended.is_none() => {
+                given.end(how, now_ms);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn cards_in(&self, conversation: &ResourceId) -> Vec<Value> {
+        let (kept, _) = self.kept();
+        kept.iter()
+            .filter(|it| &it.conversation == conversation)
+            .map(Given::json)
+            .collect()
+    }
+
+    /// Whether `process` belongs to `agent`'s own session: its root process,
+    /// as Hmux started it in the agent's pane, is the process or one of its
+    /// parents.
+    #[cfg(not(test))]
+    async fn of_the_agent(
+        &self,
+        state: &ServiceState,
+        agent: &Sender,
+        process: Option<u32>,
+    ) -> Result<(), &'static str> {
+        let process = process.ok_or("not_the_agent")?;
+        let root = session_root(state, agent).await?;
+        let descended = tokio::task::spawn_blocking(move || {
+            let sampler = hebbian_process_sampler::SharedProcessSampler::host_default();
+            let snapshot = sampler.and_then(|sampler| sampler.fresh_process_snapshot());
+            let snapshot = snapshot.map_err(|_| "processes_unreadable")?;
+            let parents: HashMap<u32, u32> = snapshot
+                .processes
+                .iter()
+                .map(|it| (it.pid, it.parent_pid))
+                .collect();
+            Ok::<_, &'static str>(descends(process, root, &parents))
+        })
+        .await
+        .map_err(|_| "processes_unreadable")??;
+        descended.then_some(()).ok_or("not_the_agent")
+    }
+
+    /// [`Self::of_the_agent`] on the test's computer.
+    #[cfg(test)]
+    #[allow(clippy::unused_async)]
+    async fn of_the_agent(
+        &self,
+        _state: &ServiceState,
+        agent: &Sender,
+        process: Option<u32>,
+    ) -> Result<(), &'static str> {
+        let process = process.ok_or("not_the_agent")?;
+        let computer = lock(&self.test);
+        let root = computer.roots.get(agent.agent_id.as_str());
+        let root = root.ok_or("not_in_a_terminal")?;
+        descends(process, *root, &computer.parents)
+            .then_some(())
+            .ok_or("not_the_agent")
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether `root` is `process` or one of its parents in `parents`.
+fn descends(process: u32, root: u32, parents: &HashMap<u32, u32>) -> bool {
+    let mut at = process;
+    for _ in 0..=parents.len() {
+        if at == root {
+            return true;
+        }
+        match parents.get(&at) {
+            Some(&parent) if parent != at && parent != 0 => at = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The root process of the agent's own terminal session, as Hmux started
+/// it there and still runs it: the same process, not one that took its id.
+#[cfg(not(test))]
+async fn session_root(state: &ServiceState, agent: &Sender) -> Result<u32, &'static str> {
+    use hmux_client::{LocalSessionCatalog, SessionSelector, exact_local_process_generation};
+    let CurrentBinding::Terminal(session) = current_binding(state, &agent.agent_id).await else {
+        return Err("not_in_a_terminal");
+    };
+    let authority = state
+        .store
+        .agent_checkpoint_binding_authority(&agent.agent_id)
+        .await
+        .ok()
+        .flatten()
+        .ok_or("not_in_a_terminal")?;
+    let discovery_root = state.hmux_identity.discovery_root.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        let catalog = LocalSessionCatalog::new(&discovery_root);
+        let selector = SessionSelector::new(&session.session_id, Some(session.workspace_id));
+        let descriptor = catalog.find(&selector).ok()?;
+        let same = descriptor.exit.is_none()
+            && descriptor.host_instance_id == authority.host_instance_id
+            && descriptor.terminal_epoch == authority.terminal_epoch;
+        let provider = descriptor.provider_process;
+        let running = exact_local_process_generation(provider.process_id).ok()?;
+        (same && running.start_marker == provider.start_marker).then_some(provider.process_id)
+    });
+    found.await.ok().flatten().ok_or("not_in_a_terminal")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Request {
+    schema_version: u16,
+    #[serde(default)]
+    run: Option<Run>,
+    #[serde(default)]
+    used: Option<Used>,
+    #[serde(default)]
+    give: Option<Give>,
+    #[serde(default)]
+    take_back: Option<CardRef>,
+    #[serde(default)]
+    held: Option<HeldIn>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Run {
+    agent: CallerAgentClaimV1,
+    name: String,
+    label: String,
+    command: String,
+    folder: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Used {
+    agent: CallerAgentClaimV1,
+    conversation: ResourceId,
+    seq: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Give {
+    conversation: ResourceId,
+    seq: u64,
+    value: Secret,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CardRef {
+    conversation: ResourceId,
+    seq: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HeldIn {
+    conversation: ResourceId,
+}
+
+/// Serves one request that came over this computer's socket from
+/// `process`. A body that can't be read is refused without a word of it.
+pub(crate) async fn dispatch(
+    state: &ServiceState,
+    process: Option<u32>,
+    body: &Value,
+) -> Result<Value, BackendDispatchError> {
+    let request = Request::deserialize(body).map_err(|_| invalid("request"))?;
+    if request.schema_version != 1 {
+        return Err(invalid("request"));
+    }
+    match request {
+        Request {
+            run: Some(run),
+            used: None,
+            give: None,
+            take_back: None,
+            held: None,
+            ..
+        } => run_command(state, process, run).await,
+        Request {
+            used: Some(used),
+            run: None,
+            give: None,
+            take_back: None,
+            held: None,
+            ..
+        } => {
+            let agent = the_agent(state, process, &used.agent).await?;
+            let agent = agent_ref(&agent)?;
+            let ended = secrets(state).end(&used.conversation, used.seq, Some(&agent), Ended::Used);
+            Ok(json!({ "schemaVersion": 1, "used": ended }))
+        }
+        Request {
+            give: Some(give),
+            run: None,
+            used: None,
+            take_back: None,
+            held: None,
+            ..
+        } => give_value(state, give).await,
+        Request {
+            take_back: Some(card),
+            run: None,
+            used: None,
+            give: None,
+            held: None,
+            ..
+        } => {
+            let taken = secrets(state).end(&card.conversation, card.seq, None, Ended::TakenBack);
+            Ok(json!({ "schemaVersion": 1, "takenBack": taken }))
+        }
+        Request {
+            held: Some(held),
+            run: None,
+            used: None,
+            give: None,
+            take_back: None,
+            ..
+        } => {
+            let cards = secrets(state).cards_in(&held.conversation);
+            Ok(json!({ "schemaVersion": 1, "cards": cards }))
+        }
+        _ => Err(invalid("request")),
+    }
+}
+
+fn secrets(state: &ServiceState) -> &Secrets {
+    &state.phone_hub.secrets
+}
+
+fn invalid(reason: &str) -> BackendDispatchError {
+    BackendDispatchError::terminal("team_secret_invalid").with_details(json!({ "reason": reason }))
+}
+
+fn refused(reason: &str) -> BackendDispatchError {
+    BackendDispatchError::terminal("team_secret_refused").with_details(json!({ "reason": reason }))
+}
+
+fn agent_ref(agent: &Sender) -> Result<AgentRef, BackendDispatchError> {
+    AgentRef::new(agent.agent_id.as_str()).map_err(|_| refused("not_an_agent"))
+}
+
+/// The agent `claim` names, once the process that sent it is shown to run
+/// in that agent's own session.
+async fn the_agent(
+    state: &ServiceState,
+    process: Option<u32>,
+    claim: &CallerAgentClaimV1,
+) -> Result<Sender, BackendDispatchError> {
+    if !claim.is_valid() {
+        return Err(invalid("agent"));
+    }
+    let agent = notices::resolve(state, claim)
+        .await
+        .ok_or_else(|| refused("not_an_agent"))?;
+    secrets(state)
+        .of_the_agent(state, &agent, process)
+        .await
+        .map_err(refused)?;
+    Ok(agent)
+}
+
+/// The agent's run: the value held for it, or its card asked for.
+async fn run_command(
+    state: &ServiceState,
+    process: Option<u32>,
+    run: Run,
+) -> Result<Value, BackendDispatchError> {
+    let agent = the_agent(state, process, &run.agent).await?;
+    let agent_ref = agent_ref(&agent)?;
+    if let Some((value, card)) = secrets(state).value_for(&run, &agent_ref) {
+        return Ok(json!({ "schemaVersion": 1, "value": value, "card": card }));
+    }
+    let (opened, home) = opened(state, None).await?;
+    let open = opened
+        .open_secret_cards(&home, agent_ref)
+        .await
+        .map_err(personal_error)?;
+    if let Some((seq, card)) = open.into_iter().find(|(_, card)| card.name == run.name) {
+        let same = card.command == run.command && card.folder == run.folder;
+        let waiting = json!({ "conversation": card.conversation, "seq": seq, "same": same });
+        return Ok(json!({ "schemaVersion": 1, "waiting": waiting }));
+    }
+    let question = Question {
+        response: Some(AskResponse::Secret {
+            label: run.label,
+            name: run.name,
+            command: run.command,
+            folder: run.folder,
+        }),
+        ..Question::default()
+    };
+    let said = Said {
+        text: ASKS.to_string(),
+        attachments: Vec::new(),
+        ask: Some(question),
+        held: true,
+    };
+    let receipt = notices::from_agent(state, said, agent).await?;
+    let kept = &receipt["kept"];
+    if kept.is_object() {
+        let asked = json!({ "conversation": kept["conversation"], "seq": kept["seq"] });
+        return Ok(json!({ "schemaVersion": 1, "asked": asked }));
+    }
+    Ok(json!({ "schemaVersion": 1, "notAsked": receipt }))
+}
+
+/// The person's give: held for its card, and said on it.
+async fn give_value(state: &ServiceState, give: Give) -> Result<Value, BackendDispatchError> {
+    let text = give.value.text();
+    if text.contains(['\n', '\r']) {
+        return Err(invalid("value_lines"));
+    }
+    if !VALUE_BYTES.contains(&text.len()) || text.chars().any(char::is_control) {
+        return Err(invalid("value"));
+    }
+    let (opened, home) = opened(state, None).await?;
+    let card = opened
+        .secret_card(&home, give.conversation.clone(), give.seq)
+        .await
+        .map_err(personal_error)?
+        .ok_or_else(|| refused("not_a_card"))?;
+    let secrets = secrets(state);
+    let Give {
+        conversation,
+        seq,
+        value,
+    } = give;
+    let given = Given {
+        conversation: conversation.clone(),
+        seq,
+        agent: card.agent.clone(),
+        name: card.name,
+        command: card.command,
+        folder: card.folder,
+        given_at_ms: 0,
+        until_ms: 0,
+        value: Some(value),
+        ended: None,
+    };
+    // The same give sent again, or a second one: the first counts.
+    if !secrets.hold(given).map_err(refused)? {
+        let held = secrets.holds(&conversation, seq);
+        return Ok(json!({ "schemaVersion": 1, "given": held }));
+    }
+    if !card.open {
+        secrets.forget(&conversation, seq);
+        return Err(refused("settled"));
+    }
+    let client_id = given_client_id(&conversation, seq)?;
+    let said = opened
+        .say_given(&home, conversation.clone(), seq, card.agent, client_id)
+        .await;
+    match said {
+        Ok(Decided::Done(_)) => {
+            let held = secrets.holds(&conversation, seq);
+            Ok(json!({ "schemaVersion": 1, "given": held }))
+        }
+        Ok(Decided::Refused(refusal)) => {
+            secrets.forget(&conversation, seq);
+            Ok(json!({ "schemaVersion": 1, "refused": refusal }))
+        }
+        Ok(Decided::RefusedAtHome(refusal)) => {
+            secrets.forget(&conversation, seq);
+            Ok(json!({ "schemaVersion": 1, "refusedAtHome": refusal }))
+        }
+        Err(error) => {
+            secrets.forget(&conversation, seq);
+            Err(personal_error(error))
+        }
+    }
+}
+
+/// The client id of the person's answer to one card: the same each time,
+/// so the answer is kept once however often the give is sent.
+fn given_client_id(conversation: &ResourceId, seq: u64) -> Result<ClientId, BackendDispatchError> {
+    let digest = Sha256::digest(format!("{}:{seq}", conversation.as_str()));
+    let hex: String = digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    ClientId::new(format!("s-{hex}")).map_err(|_| invalid("card"))
+}
+
+/// Zeroes bytes that may have held a value, in a way the compiler keeps.
+pub(crate) fn wipe_bytes(bytes: &mut [u8]) {
+    for byte in bytes {
+        // SAFETY: `byte` is a valid, aligned reference this owns alone.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Zeroes every string of a request or an answer that may have held a
+/// value. Zero bytes are still UTF-8, so each stays a string.
+pub(crate) fn wipe_json(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            // SAFETY: only zero bytes are written, which are valid UTF-8.
+            wipe_bytes(unsafe { text.as_bytes_mut() });
+        }
+        Value::Array(items) => items.iter_mut().for_each(wipe_json),
+        Value::Object(fields) => fields.values_mut().for_each(wipe_json),
+        _ => {}
+    }
+}
+
+/// Takes each secret's card out of what is sent to a client that can't
+/// draw it: a phone (#2843). The message's own words stay.
+pub(super) fn without_secret_cards(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            let secret = fields
+                .get("ask")
+                .and_then(|ask| ask.pointer("/response/kind"))
+                .is_some_and(|kind| kind == "secret");
+            if secret {
+                fields.remove("ask");
+            }
+            fields.values_mut().for_each(without_secret_cards);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_secret_cards),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_descends_from_its_parents_only() {
+        let parents = HashMap::from([(30, 20), (20, 10), (10, 1), (40, 1)]);
+        assert!(descends(30, 10, &parents));
+        assert!(descends(10, 10, &parents));
+        assert!(!descends(40, 10, &parents));
+        assert!(!descends(10, 30, &parents));
+        assert!(!descends(99, 10, &parents), "a process not in the table");
+        let looped = HashMap::from([(5, 6), (6, 5)]);
+        assert!(!descends(5, 7, &looped));
+    }
+
+    /// The process table this computer has: a child descends from this
+    /// test, and this test from no child.
+    #[test]
+    fn the_computers_process_table_shows_a_childs_parents() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .expect("a child");
+        let snapshot = hebbian_process_sampler::SharedProcessSampler::host_default()
+            .and_then(|sampler| sampler.fresh_process_snapshot())
+            .expect("the process table");
+        let parents: HashMap<u32, u32> = snapshot
+            .processes
+            .iter()
+            .map(|it| (it.pid, it.parent_pid))
+            .collect();
+        let (own, theirs) = (std::process::id(), child.id());
+        assert!(descends(theirs, own, &parents));
+        assert!(!descends(own, theirs, &parents));
+        child.kill().expect("stopped");
+        child.wait().expect("reaped");
+    }
+
+    /// What drops a value zeroes it first.
+    #[test]
+    fn a_value_is_zeroed_when_it_goes() {
+        let mut secret = Secret::new("tok-3141-marker");
+        assert_eq!(secret.text(), "tok-3141-marker");
+        secret.wipe();
+        assert!(secret.0.iter().all(|byte| *byte == 0));
+        assert_eq!(secret.0.len(), "tok-3141-marker".len());
+    }
+
+    #[test]
+    fn a_phone_reads_a_secrets_message_without_its_card() {
+        let mut page = json!({"items": [
+            {"seq": 4, "body": "Asks for a password", "ask": {"response": {"kind": "secret",
+             "label": "npm token", "name": "NPM_TOKEN", "command": "npm publish", "folder": "/w"},
+             "state": "open"}},
+            {"seq": 5, "body": "Which?", "ask": {"response": {"kind": "select"}, "state": "open"}},
+        ]});
+        without_secret_cards(&mut page);
+        assert_eq!(page["items"][0].get("ask"), None);
+        assert_eq!(page["items"][0]["body"], "Asks for a password");
+        assert_eq!(page["items"][1]["ask"]["response"]["kind"], "select");
+    }
+}
