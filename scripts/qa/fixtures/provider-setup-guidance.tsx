@@ -20,6 +20,7 @@ const backend = createAgentRunBackendFixture({ projectId: project.id });
 const receipt = {
 	closed: 0, copied: [] as string[], commands: [] as string[],
 	starts: [] as unknown[],
+	statusKeys: [] as unknown[],
 	reasonCode: "provider_executable_not_found",
 };
 const fixtureWindow = window as unknown as {
@@ -36,6 +37,7 @@ fixtureWindow.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
             return { ...envelope, result: { schemaVersion: 1, name: "check-provider" } };
         }
         if (args.operation === "agent_spawn.status") {
+            receipt.statusKeys.push((args.body as Record<string, unknown>).idempotencyKey);
             const envelope = await backend.invokeCommand(command, { ...args, operation: "provider_launch_defaults.get" }) as Record<string, unknown>;
             return { ...envelope, result: { schemaVersion: 1, receipt: null } };
         }

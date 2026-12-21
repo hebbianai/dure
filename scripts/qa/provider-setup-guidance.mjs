@@ -66,14 +66,27 @@ try {
   assert.deepEqual(receipt.starts[1], receipt.starts[0]);
   assert.equal(receipt.starts[1].providerId, "claude");
   assert.equal(await page.getByRole("textbox").inputValue(), "Check provider setup");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => window.__DURE_PROVIDER_GUIDE__?.receipt.statusKeys.length === 1);
+  await page.waitForFunction(() => {
+    const input = document.querySelector("textarea");
+    return input?.readOnly && input.value === "Check provider setup";
+  });
+  const reopened = await page.evaluate(() => window.__DURE_PROVIDER_GUIDE__.receipt);
+  assert.deepEqual(reopened.statusKeys, [receipt.starts[0].idempotencyKey]);
+  assert.equal(reopened.starts.length, 0);
+  await retry.click();
+  await page.waitForFunction(() => window.__DURE_PROVIDER_GUIDE__.receipt.starts.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.__DURE_PROVIDER_GUIDE__.receipt.starts[0]), receipt.starts[0]);
+  await guide.waitFor({ state: "visible" });
   await page.evaluate(() => { window.__DURE_PROVIDER_GUIDE__.receipt.reasonCode = "provider_executable_lookup_failed"; });
   await retry.click();
-  await page.waitForFunction(() => window.__DURE_PROVIDER_GUIDE__.receipt.starts.length === 3);
+  await page.waitForFunction(() => window.__DURE_PROVIDER_GUIDE__.receipt.starts.length === 2);
   await guide.waitFor({ state: "detached" });
   const commands = await page.evaluate(() => window.__DURE_PROVIDER_GUIDE__.receipt.commands);
   assert.equal(commands.some((command) => /^(hmux_|run_shell|provider_preflight)/.test(command)), false);
   assert.deepEqual(errors, []);
-  Object.assign(report, { passed: true, copiedCommand: command, sameRequest: receipt.starts[0], checks: ["disclosure", "copy", "keyboard", "retained-form", "same-run-retry", "unknown-is-not-missing", "no-native-launch"] });
+  Object.assign(report, { passed: true, copiedCommand: command, sameRequest: receipt.starts[0], checks: ["disclosure", "copy", "keyboard", "retained-form", "same-run-retry", "reload-status-first", "frozen-submitted-note", "unknown-is-not-missing", "no-native-launch"] });
 } catch (error) {
   report.error = String(error.stack ?? error);
   process.exitCode = 1;
