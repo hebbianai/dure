@@ -56,8 +56,8 @@ const NOTIFY_HELP = `dure notify <message...> [--file PATH]... [--json]
 Send the person one short message through this host's Dure backend. The Dure
 app shows it as a desktop notification, and paired phones get it too when
 their notifications are set to All. Inside an agent's pane it is titled with
-that agent and project, and clicking it opens the agent; anywhere else it is
-titled "Message from a command". On a
+that agent and project, and clicking it opens the agent's conversation in
+Work; anywhere else it is titled "Message from a command". On a
 server or SSH host it reaches the person while the Dure app on their computer
 runs an agent through that host's Dure backend, and an agent's message reaches
 their phones through that computer (the receipt there says phone not_sent).

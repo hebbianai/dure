@@ -12,6 +12,7 @@ import type {
 
 /** The reason a request gets when its host could not be reached. */
 const UNAVAILABLE = "unavailable";
+
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 
 /** A delivery's reason (a limit name, or what became of it) → its words.
@@ -20,6 +21,9 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 const NOT_DELIVERED: ReadonlyMap<string, string> = new Map([
 	["agent.incoming", "team.notDelivered.agentIncoming"],
 	["agent.queued", "team.notDelivered.agentQueued"],
+	["agent.step", "team.notDelivered.agentStep"],
+	["agent.approval", "team.notDelivered.agentApproval"],
+	["agent.question", "team.notDelivered.agentQuestion"],
 	["conversation.agent_run", "team.notDelivered.agentRun"],
 	["member.mentions", "team.notDelivered.memberMentions"],
 	["agent.posts", "team.notDelivered.agentPosts"],

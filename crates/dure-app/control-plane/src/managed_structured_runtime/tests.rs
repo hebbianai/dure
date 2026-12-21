@@ -62,6 +62,8 @@ mod goal_conversation_smoke;
 #[path = "left_login_tests.rs"]
 mod left_login_tests;
 
+#[path = "refused_attach_tests.rs"]
+mod refused_attach_tests;
 #[path = "unanswered_attach_tests.rs"]
 mod unanswered_attach_tests;
 

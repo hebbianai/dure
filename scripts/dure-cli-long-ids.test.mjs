@@ -1,0 +1,183 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
+
+// Every ID Dure prints as text is short (#2924). The real CLI, answered by a
+// backend whose IDs are as long as the store's, prints no run of 20 or more
+// hex characters, or of 32 or more letters and digits, outside --json, where
+// the same IDs stay whole. Each command that prints IDs is run here.
+const LONG_RUN = /[0-9a-f]{20,}|[0-9A-Za-z]{32,}/u;
+
+// What text prints whole on purpose, each with why.
+const WHOLE_ON_PURPOSE = [
+  // A removal is permanent, and the app takes a name before the beginning of
+  // an ID, so the Agent a stopped hold names is removed by its whole ID.
+  /dure remove agent-[0-9a-f]{32}\b/gu,
+];
+
+const hex = (seed, length) => seed.repeat(Math.ceil(length / seed.length)).slice(0, length);
+const APP = hex("711e9f4d", 64);
+const DOCS = hex("4cce086b", 64);
+const TOOLS = hex("4cce08ff", 64);
+const project = (id, displayName, seed) =>
+  ({ id, displayName, rootId: `root_${hex(seed, 32)}`, repositoryId: `repo_${hex(seed, 32)}` });
+const PROJECTS = [project(DOCS, "docs", "b0"), project(TOOLS, "tools", "c0"), project(APP, "app", "a0")]
+  .sort((one, other) => one.id.localeCompare(other.id));
+const STOPPED = `agent-${hex("970661a0", 32)}`;
+
+const checkout = (name, bytes, reclaim, reason = null) => ({
+  path: `/work/app/.worktrees/${name}`, branch: name, main: false, buildOutputBytes: bytes,
+  reclaim: { instance: { schemaVersion: 1, instanceToken: `dwt1_${name}`, canonicalPath: `/work/app/.worktrees/${name}` },
+    branch: name, sizeBytes: bytes, hold: null, ...reclaim },
+  reclaimReason: reason,
+});
+
+/** What `storage.inspect` answers for `projectId` among `projects`, or for
+ * every project: the first repository's last worktree left unmeasured, so
+ * text offers to measure it alone. */
+function inspected(projectId, projects) {
+  const app = {
+    projects: projects.filter(({ id }) => id === APP),
+    storage: {
+      repositoryPath: "/work/app",
+      volume: { id: "16777230", freeBytes: 40 * 1024 ** 3, totalBytes: 400 * 1024 ** 3 },
+      checkouts: [
+        { path: "/work/app", branch: "main", main: true, buildOutputBytes: 8 * 1024 ** 3, reclaim: null, reclaimReason: null },
+        checkout("shipped", 3 * 1024 ** 3, {}, "merged"),
+        checkout("held", 2 * 1024 ** 3, { hold: "in_use", heldBy: { agents: [{ agentId: STOPPED, name: "worker", stopped: true }], more: 0 } }),
+      ],
+      ...(projectId ? {} : { unmeasured: [{ path: "/work/app/.worktrees/late", branch: "late", main: false, buildOutputAtLeastBytes: 0 }] }),
+    },
+  };
+  const docs = { projects: projects.filter(({ id }) => id !== APP), error: { code: "worktree_git_failed", message: "not a git repository" } };
+  return { schemaVersion: 1, repositories: projectId ? [app] : [app, docs] };
+}
+
+const roots = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+const cli = resolve(import.meta.dirname, "../cli/dure.mjs");
+
+function run(root, args) {
+  return new Promise((done, reject) => {
+    const child = spawn(process.execPath, [cli, ...args], {
+      env: { PATH: process.env.PATH, HOME: root, DURE_HOME: root, DURE_APP_CHANNEL: "stable",
+        HMUX_DISCOVERY_ROOT: join(root, "discovery") },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", (status) => done({ status, stdout, stderr }));
+  });
+}
+
+/** Runs each command against the backend and returns what it printed, as
+ * `{ status, text }`. */
+async function withBackend(projects, commands) {
+  const root = mkdtempSync(join(tmpdir(), "dure-long-ids-"));
+  roots.push(root);
+  const { profile, socketPath } = managedLocalCatalog(root, ["projects.list", "projects.show", "storage.v1", "storage.time_limit.v1"],
+    { backendId: "fixture" });
+  const backend = localBackendServer(profile, ({ operation, body }) => {
+    if (operation === "projects.list") return { schemaVersion: 1, complete: true, projects };
+    if (operation === "projects.show") return { schemaVersion: 1, project: projects.find(({ id }) => id === body.projectId) };
+    if (operation === "storage.inspect") return inspected(body.projectId, projects);
+    throw new Error(`unexpected ${operation}`);
+  });
+  await listen(backend.server, socketPath);
+  try {
+    const printed = [];
+    for (const args of commands) {
+      const { status, stdout, stderr } = await run(root, args);
+      printed.push({ args, status, text: `${stdout}${stderr}` });
+    }
+    return { printed, requests: backend.requests };
+  } finally {
+    await new Promise((done) => backend.server.close(done));
+  }
+}
+
+const longRuns = (text) => WHOLE_ON_PURPOSE.reduce((rest, pattern) => rest.replace(pattern, ""), text)
+  .split("\n").filter((line) => LONG_RUN.test(line));
+
+describe("text names every ID by its beginning, and --json keeps it whole", () => {
+  const TEXT = [
+    ["projects", "list"],
+    ["projects", "show", "app"],
+    ["projects", "show", "4cce086b"],
+    ["storage"],
+    ["storage", "--project", "app"],
+    ["storage", "--project", APP],
+    ["storage", "reclaim"],
+    ["storage", "reclaim", "--project", "711e9f4d"],
+    ["storage", "--project", "4cce08"],
+    ["projects", "show", "4cce08"],
+  ];
+
+  it("prints no long run of hex or of letters and digits", async () => {
+    const { printed } = await withBackend(PROJECTS, TEXT);
+    for (const { args, status, text } of printed) {
+      // The last two are refusals that name each project that fits.
+      expect(status === 0 || args.includes("4cce08"), `${args.join(" ")}\n${text}`).toBe(true);
+      expect(longRuns(text), `dure ${args.join(" ")}`).toEqual([]);
+    }
+  });
+
+  it("says the same in --json with the whole IDs", async () => {
+    const { printed } = await withBackend(PROJECTS, [["projects", "list", "--json"], ["storage", "--json"]]);
+    expect(JSON.parse(printed[0].text).projects.map(({ id }) => id)).toEqual(PROJECTS.map(({ id }) => id));
+    expect(printed[1].text).toContain(APP);
+    expect(printed[1].text).toContain(STOPPED);
+  });
+});
+
+describe("--project takes a project's name or the beginning of its ID", () => {
+  it("sends the whole ID of the project a name or beginning selects", async () => {
+    const { printed, requests } = await withBackend(PROJECTS, [
+      ["storage", "--project", "app"], ["storage", "--project", "711e9f4d"], ["storage", "--project", APP],
+      ["projects", "show", "tools"]]);
+    expect(printed.map(({ status }) => status)).toEqual([0, 0, 0, 0]);
+    expect(requests.filter(({ operation }) => operation !== "projects.list").map(({ operation, body }) =>
+      [operation, body.projectId])).toEqual([
+      ["storage.inspect", APP], ["storage.inspect", APP], ["storage.inspect", APP], ["projects.show", TOOLS]]);
+  });
+
+  it("names a project in a suggested command by its name, or by its ID where two share the name", async () => {
+    const { printed: [unique] } = await withBackend(PROJECTS, [["storage"]]);
+    expect(unique.text).toContain("Measure it alone: dure storage --project app --backend local");
+    const twins = [...PROJECTS.filter(({ id }) => id !== DOCS), project(DOCS, "app", "b0")];
+    const { printed: [shared] } = await withBackend(twins.sort((one, other) => one.id.localeCompare(other.id)), [["storage"]]);
+    expect(shared.text).toContain("Measure it alone: dure storage --project 711e9f4d --backend local");
+  });
+
+  it("refuses a name or a beginning that fits several, naming each, and sends nothing for it", async () => {
+    const twins = [...PROJECTS.filter(({ id }) => id !== DOCS), project(DOCS, "app", "b0")]
+      .sort((one, other) => one.id.localeCompare(other.id));
+    const { printed, requests } = await withBackend(twins, [
+      ["storage", "--project", "app"], ["storage", "--project", "4cce08"], ["storage", "--project", "4cce08", "--json"],
+      ["projects", "show", "app", "--json"]]);
+    expect(printed[0]).toEqual({ args: ["storage", "--project", "app"], status: 2,
+      text: "2 projects are named app. Retry with one of them:\n  4cce086b  app\n  711e9f4d  app\n" });
+    expect(printed[1].status).toBe(2);
+    expect(printed[1].text).toBe("2 projects begin with 4cce08. Retry with one of them:\n  4cce086b  app\n  4cce08ff  tools\n");
+    expect(JSON.parse(printed[2].text).error.code).toBe("backend_projects_request_invalid");
+    // --json says so in JSON, as for any other refusal.
+    expect(printed[3].status).toBe(2);
+    expect(JSON.parse(printed[3].text).error).toMatchObject({ code: "backend_projects_request_invalid",
+      message: expect.stringMatching(/^2 projects are named app\./u) });
+    expect(requests.map(({ operation }) => operation)).toEqual(["projects.list", "projects.list", "projects.list", "projects.list"]);
+  });
+
+  it("leaves a project that fits none to the backend, as before", async () => {
+    const { requests } = await withBackend(PROJECTS, [["storage", "--project", "gone"]]);
+    expect(requests.map(({ operation, body }) => [operation, body.projectId])).toEqual([
+      ["projects.list", undefined], ["storage.inspect", "gone"]]);
+  });
+});

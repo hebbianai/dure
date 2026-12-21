@@ -36,6 +36,8 @@ pub(crate) struct AgentSpawnStatusBody {
     /// watcher such as `dure wait` (`agent_spawn.conversation_observation.v1`).
     #[serde(default)]
     pub(crate) observe_conversation: bool,
+    #[serde(default)]
+    pub(crate) include_start: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -152,6 +154,7 @@ struct PreviewInput<'a> {
     request: AgentSpawnPreviewIntentV1,
     worktree_base_reconciliation: WorktreeBaseReconciliation,
     recorded_at_ms: i64,
+    nonce: Option<&'a str>,
 }
 
 pub(crate) fn runtime_kind_id() -> RuntimeKindIdV1 {
@@ -214,6 +217,7 @@ pub(crate) async fn preview(
             request,
             worktree_base_reconciliation: WorktreeBaseReconciliation::Exact,
             recorded_at_ms,
+            nonce: None,
         },
     )
     .await
@@ -238,6 +242,39 @@ pub(crate) async fn preview_with_service_resolved_base(
             request,
             worktree_base_reconciliation: WorktreeBaseReconciliation::ServiceResolved,
             recorded_at_ms,
+            nonce: None,
+        },
+    )
+    .await
+}
+
+/// New uses the same journal, with an identity reserved before its owned
+/// directory is created. The nonce is deterministic for this backend and key.
+pub(crate) async fn preview_for_start(
+    store: &SqliteDomainStore,
+    agent_providers: &AgentProviderRegistry,
+    authority: &crate::BackendRequestAuthority,
+    project: ProjectProjection,
+    request: AgentSpawnPreviewIntentV1,
+    recorded_at_ms: i64,
+    identity: (&str, bool),
+) -> Result<AgentSpawnJournalReceiptV1, String> {
+    let (nonce, service_resolved_base) = identity;
+    preview_inner(
+        store,
+        agent_providers,
+        PreviewInput {
+            backend_id: &authority.backend_id,
+            backend_generation: &authority.generation,
+            project,
+            request,
+            recorded_at_ms,
+            nonce: Some(nonce),
+            worktree_base_reconciliation: if service_resolved_base {
+                WorktreeBaseReconciliation::ServiceResolved
+            } else {
+                WorktreeBaseReconciliation::Exact
+            },
         },
     )
     .await
@@ -255,6 +292,7 @@ async fn preview_inner(
         request,
         worktree_base_reconciliation,
         recorded_at_ms,
+        nonce,
     } = input;
     let authority = spawn_authority(backend_id, backend_generation, project)?;
     let runtime = spawn_runtime_plan();
@@ -290,7 +328,7 @@ async fn preview_inner(
         );
     }
 
-    let nonce = random_nonce()?;
+    let nonce = nonce.map(str::to_owned).map_or_else(random_nonce, Ok)?;
     let draft = build_intent_draft(
         authority.clone(),
         request.clone(),
@@ -980,6 +1018,7 @@ mod tests {
                 operation_id: None,
                 idempotency_key: Some("spawn-request-1".into()),
                 observe_conversation: false,
+                include_start: false,
             },
         )
         .await

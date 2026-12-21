@@ -11,6 +11,8 @@ import type { Agent } from "@/types";
 
 export function useAgentDisplayState(agent: Agent): {
   state: AgentDisplayState;
+  /** Distinguishes an observed exit from the unobserved display default. */
+  observed: boolean;
   unread: boolean;
 } {
   // Before the app-lifetime watcher publishes its first projection, present
@@ -21,6 +23,7 @@ export function useAgentDisplayState(agent: Agent): {
   const unread = useAgentAttention((s) => isAgentUnread(s, agent.id));
   return {
     state: presentedAgentDisplayState(resolved, activity),
+    observed: resolved !== undefined || activity !== undefined,
     unread,
   };
 }
