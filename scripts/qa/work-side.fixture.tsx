@@ -2,6 +2,7 @@
 // over the canned backend of `pnpm ui:capture`. `?scene=` picks the open tab:
 // `work` (the default) shows a real live session transcript with a running step
 // beside the conversation; `about` shows the agent's details and actions.
+// `restore` uses the window's saved state, including a closed panel.
 import { useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -158,11 +159,6 @@ useStore.setState({
 	},
 });
 
-useWorkSideStore.setState({
-	open: true,
-	tab: scene === "about" ? "about" : "work",
-});
-
 const SEEDED: FakeOrganization = {
 	workspace: { id: ORG, name: "Personal", principal: "prn-me", personal: true },
 	granted: ["organization.read"],
@@ -239,6 +235,10 @@ const ROW: WorkRow = {
 		notSent: false,
 	},
 };
+
+if (scene !== "restore") {
+	useWorkSideStore.getState().openTab(ROW.key, scene === "about" ? "about" : "work");
+}
 
 const host = createFakeTeamHost([SEEDED]);
 const store = createTeamClientStore(host.client);
