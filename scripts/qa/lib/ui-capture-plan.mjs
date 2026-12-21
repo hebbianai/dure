@@ -86,6 +86,13 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     scenes: ["chosen", "picker", "files", "sending", "refused", "none", "short", "short-picker"],
     about: "The quick message box over a made-up main window: its recipient, picker, files, Send, a refusal, and a window too short for it",
   },
+  "quick-message-settings": {
+    page: "scripts/qa/quick-message-settings.fixture.html",
+    viewport: { width: 720, height: 260 },
+    scenes: ["not-set", "recording", "held", "taken", "unsupported", "invalid", "pending", "conflict"],
+    about:
+      "Settings → Shortcuts → Quick message: no key, recording, held, held by another app, no system-wide keys, refused, not answered yet, and a conflict",
+  },
   "schedule-workspace": {
     page: "scripts/qa/schedule-workspace.fixture.html",
     viewport: { width: 1000, height: 900 },
