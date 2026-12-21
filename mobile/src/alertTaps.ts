@@ -8,17 +8,19 @@
 
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow } from "@/lib/team/recentConversations";
-import type { ListingInput, UnifiedRow, UnifiedSource } from "./allSessions";
-import type { NeedsYouCard } from "./homeProjection";
+import type { UnifiedRow, UnifiedSource } from "./allSessions";
+import { homeRows, type NeedsYouCard, needsYou } from "./homeProjection";
 import { t } from "./i18n";
 import type { Unsent } from "./personalKept";
 import { activatedApproval, activatedRow, type PushActivation, saidTheWhole } from "./pushActivation";
+import { askingTalk, type WorkListing, workNow } from "./talkAsk";
 
 /** What of the app a tap reads and moves. */
 interface AlertTapsApp {
-	readonly listing: () => ListingInput;
+	/** What home lists: the agents, where they wait on the person, and their
+	 * conversations with them. */
+	readonly listing: () => WorkListing;
 	readonly rows: () => readonly UnifiedRow[];
-	readonly needsYou: () => readonly NeedsYouCard[];
 	/** Reads every computer's listing again. */
 	readonly readHubs: () => Promise<unknown>;
 	/** The screen that is up: another one means that the person moved on. */
@@ -26,9 +28,6 @@ interface AlertTapsApp {
 	/** The agent's own screen is up already. */
 	readonly shows: (activation: PushActivation) => boolean;
 	readonly openAgent: (source: UnifiedSource) => void;
-	/** The conversation with the row's agent while that agent asks the person
-	 * there, or none (`talkAsk.askingTalk`). */
-	readonly asking: (row: UnifiedRow) => RecentListRow | undefined;
 	/** The conversation as its computer lists it, or none. */
 	readonly talk: (hubId: string, conversation: string) => Promise<RecentListRow | undefined>;
 	readonly openTalk: (talk: RecentListRow) => void;
@@ -70,7 +69,7 @@ export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation)
 		const row = await look(() => activatedRow(app.rows(), activation, app.listing()));
 		if (row === null) app.say(t("notifications.push.open.unavailable"));
 		if (!row) return;
-		const talk = app.asking(row);
+		const talk = askingTalk(workNow(app.listing()), row.key);
 		if (talk) app.openTalk(talk);
 		else app.openAgent(row.source);
 	}
@@ -98,7 +97,10 @@ export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation)
 	 * the whole request opens the agent instead, as a tap does.
 	 */
 	async function answer(activation: PushActivation, press: NonNullable<PushActivation["answer"]>): Promise<void> {
-		const card = await look(() => activatedApproval(app.needsYou(), activation, app.listing()));
+		const card = await look(() => {
+			const listing = app.listing();
+			return activatedApproval(needsYou(homeRows(listing, Date.now()).rows), activation, listing);
+		});
 		if (card === undefined) return;
 		if (!card?.approval) app.say(t("notifications.push.answer.gone"));
 		else if (press.choice === "approve" && !saidTheWhole(press, card.approval.request)) await openAgent(activation);

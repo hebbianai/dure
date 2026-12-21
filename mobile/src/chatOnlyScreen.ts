@@ -19,6 +19,7 @@ import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
 import { type RemoteSession, sessionTitle } from "./sessions";
+import { type TalkAskApp, talkAskCard } from "./talkAsk";
 import { seenPictures } from "./talkFiles";
 import { createTalkView } from "./talkView";
 
@@ -49,6 +50,7 @@ interface ChatOnlyController {
 
 function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
   const { source, row } = talk;
+  const asks = deps.asks;
   return createTalkView({
     row,
     computer: source.label,
@@ -64,7 +66,7 @@ function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
     showFile: personalCommands.showReceivedFile,
     pictures: seenPictures,
     holdBack: deps.holdBack,
-    asks: () => deps.asks?.(talk),
+    ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
   });
 }
 
@@ -103,9 +105,9 @@ interface ChatOnlyDeps {
   readonly agent: (agentId: string) => { readonly project?: string; readonly open?: () => void };
   /** A conversation with an agent of this computer is open, or none. */
   readonly talking: (hubId: string | undefined) => void;
-  /** What the agent of a conversation asks the person now, as its card, or
-   * nothing (`talkAsk.ts`). */
-  readonly asks?: (talk: RecentListRow) => HTMLElement | undefined;
+  /** What the card above a conversation's box reads and acts through: what
+   * its agent asks the person now (`talkAsk.ts`). */
+  readonly asks?: TalkAskApp;
 }
 
 /**

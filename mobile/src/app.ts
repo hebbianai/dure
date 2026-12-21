@@ -3,8 +3,7 @@ import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifica
 import { createAlertTaps } from "./alertTaps";
 import { alertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation } from "./lastConversation";
-import { projectWork, type WorkSearch } from "./workList";
-import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
+import type { WorkSearch } from "./workList";
 import { preserveHomeScroll } from "./homeScroll";
 import {
   type RememberedListing,
@@ -846,7 +845,7 @@ export function startApp(root: HTMLElement): () => void {
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
     agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId),
-    asks: talkAskCard });
+    asks: { listing: () => home.current(), answers: () => state.homeApprovals, open: actionsOpenSession, answer: answerHomeCard } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -2449,7 +2448,6 @@ export function startApp(root: HTMLElement): () => void {
   const tapAlert = createAlertTaps({
     listing: homeListing,
     rows: listedRows,
-    needsYou: () => projectedHome().needsYou,
     readHubs: () => readHubs(),
     screen: () => (disposed ? undefined : state.screen),
     shows: ({ hub, sessionId }) => {
@@ -2458,7 +2456,6 @@ export function startApp(root: HTMLElement): () => void {
         && screen.source.id === hub && screen.session.session_id === sessionId;
     },
     openAgent: (source) => actionsOpenSession(source),
-    asking: (row) => askingTalk(workNow(), row.key),
     talk: home.talk,
     openTalk,
     putBack: chatOnly.putBack,
@@ -4315,23 +4312,6 @@ export function startApp(root: HTMLElement): () => void {
   /** Home as it is drawn now, for the surfaces that act on what it shows. */
   function projectedHome() {
     return projectHome(homeListing(), SWITCHER_VIEW_OPTIONS, Date.now());
-  }
-
-  /** The Work list as it is drawn now: which agent each conversation is
-   * with, and what it waits on. */
-  function workNow() {
-    return projectWork(homeListing(), Date.now()).list;
-  }
-
-  /** What the agent of a conversation asks the person, as the card above its
-   * box (#3113): answered as its row in the Work list is. */
-  function talkAskCard(talk: RecentListRow): HTMLElement | undefined {
-    const card = talkAsk(workNow(), talk.key);
-    return card && renderTalkAsk(card, state.homeApprovals, {
-      open: actionsOpenSession,
-      openTerminal: (source) => actionsOpenSession(source, "terminal"),
-      answerApproval: (asked, choice) => void answerHomeCard(asked, choice),
-    });
   }
 
   /** The approval sheet, as every surface that answers an approval asks it. */

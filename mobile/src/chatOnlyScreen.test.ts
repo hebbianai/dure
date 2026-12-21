@@ -6,7 +6,10 @@ import type { TalkController } from "./talkView";
 const made = vi.hoisted(() => ({
 	views: [] as { row: string; view: TalkController; end: () => void; asks?: () => HTMLElement | undefined }[],
 	sends: false,
+	/** The card the conversation's agent asks with, as `talkAsk.ts` draws it. */
+	askCard: vi.fn(),
 }));
+vi.mock("./talkAsk", () => ({ talkAskCard: made.askCard }));
 vi.mock("./talkView", () => ({
 	createTalkView: ({ row, asks }: { row: { conversation: string }; asks?: () => HTMLElement | undefined }) => {
 		let end = () => {};
@@ -86,7 +89,8 @@ describe("the conversation on screen", () => {
 
 	it("draws again what its agent asks after each render, from the conversation it is (#3113)", () => {
 		const card = document.createElement("li");
-		const asks = vi.fn((_talk: RecentListRow) => card);
+		made.askCard.mockReturnValue(card);
+		const asks = { listing: vi.fn(), answers: () => ({}), open: vi.fn(), answer: vi.fn() };
 		const screens = createChatOnlyScreens({
 			copyText: async () => true,
 			openLink: vi.fn(),
@@ -101,6 +105,6 @@ describe("the conversation on screen", () => {
 		screens.sync(talk("cnv-1"));
 		expect(made1!.view.asked).toHaveBeenCalledTimes(2);
 		expect(made1!.asks?.()).toBe(card);
-		expect(asks).toHaveBeenCalledWith(talk("cnv-1").talk);
+		expect(made.askCard).toHaveBeenCalledWith(asks, talk("cnv-1").talk);
 	});
 });

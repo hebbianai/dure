@@ -10,13 +10,15 @@
  * as the row does: nothing here decides that a request was answered.
  */
 
+import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow } from "@/lib/team/recentConversations";
+import type { UnifiedSource } from "./allSessions";
 import type { ApprovalAnswer } from "./chat";
 import { element } from "./dom";
 import type { NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
 import { drawParts } from "./textParts";
-import { type WorkList, workItems } from "./workList";
+import { projectWork, type WorkList, workItems } from "./workList";
 import {
 	needsYouKey,
 	renderApprovalRow,
@@ -26,6 +28,24 @@ import {
 	waitsOnApproval,
 } from "./workWaits";
 import "./workList.css";
+
+/** What home lists, as the Work list is made of it (`projectWork`). */
+export type WorkListing = Parameters<typeof projectWork>[0];
+
+/** The Work list as it is drawn now. */
+export const workNow = (listing: WorkListing): WorkList => projectWork(listing, Date.now()).list;
+
+/** What of the app a conversation's card reads and acts through: the Work
+ * list's own answers, so its row and the card answer as one. */
+export interface TalkAskApp {
+	readonly listing: () => WorkListing;
+	/** This phone's answers to approvals, by `needsYouKey`. */
+	readonly answers: () => Readonly<Record<string, ApprovalAnswer>>;
+	/** Opens the agent, or its terminal. */
+	readonly open: (source: UnifiedSource, intent?: "terminal") => void;
+	/** Answers the card, past the approval sheet. */
+	readonly answer: (card: NeedsYouCard, choice: AgentApprovalChoice) => Promise<void>;
+}
 
 /** Whether the agent asks the person something its conversation shows: an
  * approval, or an answer it waits for. Any other wait, such as an error or
@@ -79,4 +99,17 @@ export function renderTalkAsk(
 	line.append(ask, open);
 	item.append(line);
 	return item;
+}
+
+/** The card above the box of `talk`, as home lists its agent now, or none. */
+export function talkAskCard(app: TalkAskApp, talk: RecentListRow): HTMLElement | undefined {
+	const card = talkAsk(workNow(app.listing()), talk.key);
+	return (
+		card &&
+		renderTalkAsk(card, app.answers(), {
+			open: (source) => app.open(source),
+			openTerminal: (source) => app.open(source, "terminal"),
+			answerApproval: (asked, choice) => void app.answer(asked, choice),
+		})
+	);
 }
