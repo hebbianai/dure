@@ -9,6 +9,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { compactDuration } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -127,7 +128,7 @@ describe("a Work row whose agent works (#2651)", () => {
 		runsHere(["busy"], 3 * MINUTE);
 		listed.rows = [{ ...agentRow("busy", 0, "working"), direct: { ...row("busy", 0).direct, ...asked(12 * MINUTE + 5_000) } as DirectConversation }];
 		render(<WorkConversationList />);
-		expect(words("busy")).toBe(`${t("common.working")} · 12m`);
+		expect(words("busy")).toBe(`${t("common.working")} · ${compactDuration([[12, "minute"]])}`);
 	});
 
 	it("says only that it works in the first minute, and counts from its running turn once it wrote back", () => {
@@ -138,14 +139,14 @@ describe("a Work row whose agent works (#2651)", () => {
 		];
 		render(<WorkConversationList />);
 		expect(words("busy")).toBe(t("common.working"));
-		expect(words("wrote")).toBe(`${t("common.working")} · 34m`);
+		expect(words("wrote")).toBe(`${t("common.working")} · ${compactDuration([[34, "minute"]])}`);
 	});
 
 	it("says its Host has had no sign of activity for long, in the pane's own words", () => {
 		runsHere(["wrote"], 34 * MINUTE, true);
 		listed.rows = [agentRow("wrote", 0, "working")];
 		render(<WorkConversationList />);
-		expect(words("wrote")).toBe(`${t("agents.progress.unconfirmed")} · 34m`);
+		expect(words("wrote")).toBe(`${t("agents.progress.unconfirmed")} · ${compactDuration([[34, "minute"]])}`);
 	});
 
 	it("keeps the newest words while they wait for the person, at rest, and for any wait", () => {

@@ -106,8 +106,8 @@ fn run_replacement_fixture(root: &Path, failure: ActivationFailure) {
     fs::create_dir(root.join("hmux-discovery")).unwrap();
     let capabilities = [
         "agent_checkpoint.binding.ensure",
-        "agent_checkpoint.read",
-        "agent_checkpoint.write",
+        "agent_runtime.inspect",
+        "agent_runtime.stop",
     ];
     let source = start_backend_fixture(
         root,

@@ -188,7 +188,8 @@ fn plain(raw: &str) -> String {
                     chars.by_ref().find(|c| ('@'..='~').contains(c));
                 }
                 Some(']') => {
-                    if chars.by_ref().find(|c| *c == '\x07' || *c == '\x1b') == Some('\x1b') {
+                    let end = chars.by_ref().find(|c| *c == '\x07' || *c == '\x1b');
+                    if end == Some('\x1b') {
                         chars.next();
                     }
                 }
