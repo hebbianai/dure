@@ -25,7 +25,7 @@ use super::personal_route::mention_ids;
 
 /// Waits only while the backend owns queued input. Streamed prose does not
 /// refresh Work; a committed input/request change coalesces for one second.
-pub(super) async fn changed(state: &ServiceState) -> Result<(), BackendDispatchError> {
+pub(crate) async fn changed(state: &ServiceState) -> Result<(), BackendDispatchError> {
     use crate::agent_conversation::AgentConversationNotificationKindV1 as Kind;
     use dure_app::AgentTimelineStore;
     let mut notifications = state.agent_conversations.notifications();
