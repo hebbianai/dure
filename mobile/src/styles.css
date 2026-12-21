@@ -66,12 +66,6 @@
   --agent-status-breath-scale: 2;
   --agent-status-rest: 55%;
 
-  --agent-claude-icon: #e08769;
-  --agent-claude-fill: #e0876924;
-  --agent-codex-icon: #a5b4fc;
-  --agent-codex-fill: #a5b4fc24;
-  --agent-kimi-icon: #38bdf8;
-  --agent-kimi-fill: #38bdf824;
   --link: #60a5fa;
 
   /* --- phone-only, and only where a desktop token has no counterpart --- */
@@ -619,10 +613,6 @@ body {
   }
 }
 
-.list__open:disabled {
-  opacity: 0.55;
-}
-
 /* 대답하지 못한 서버. 목록 아래에 붙지만 회색으로 묻히면 안 된다 — 이 블록이
    없으면 짧아진 목록이 "세션이 죽었다"로 읽힌다. */
 .failures {
@@ -697,127 +687,6 @@ body {
  * 행 사이는 머리카락 선. 카드마다 그림자를 주지 않는 이유는 데스크탑이 그렇게
  * 하기 때문이고, 폰 화면에서 그림자 여러 겹은 대비만 흐린다.
  */
-
-.app-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 16px 4px;
-}
-
-.app-bar__title {
-  flex: 1;
-  margin: 0;
-  font-size: calc(19 * var(--type-chrome));
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-/* 아이콘 버튼. 보이는 크기는 작아도 누르는 면적은 --tap-min을 지킨다. */
-.icon-button {
-  display: grid;
-  place-items: center;
-  min-width: var(--tap-min);
-  min-height: var(--tap-min);
-  padding: 0;
-  border: 0;
-  border-radius: 12px;
-  background: none;
-  color: var(--muted-foreground);
-  font-size: calc(18 * var(--type-chrome));
-}
-
-.icon-button:active {
-  background: var(--muted);
-}
-
-.card__row-title {
-  display: block;
-  font-weight: 600;
-  /* 브랜치 이름은 길고 화면은 좁다. 줄바꿈보다 잘림이 낫다 — 두 줄로 늘어난
-     행은 목록의 리듬을 깨고, 어차피 뒷부분이 아니라 앞부분이 구별점이다. */
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.card__row-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-  color: var(--muted-foreground);
-  font-size: calc(13 * var(--type));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.card__row-mono {
-  font-family: var(--font-mono);
-  font-size: calc(12 * var(--type));
-}
-
-/* 제공자 뱃지. 알려진 에이전트만 색을 갖고, 나머지는 회색으로 남는다. */
-.agent-badge {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: calc(12 * var(--type-chrome));
-}
-
-.agent-badge__dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--muted-foreground);
-}
-
-.agent-badge--claude .agent-badge__dot {
-  background: var(--agent-claude-icon);
-}
-
-.agent-badge--codex .agent-badge__dot {
-  background: var(--agent-codex-icon);
-}
-
-.agent-badge--kimi .agent-badge__dot {
-  background: var(--agent-kimi-icon);
-}
-
-/* 목록 위 필터 칩. 가로 스크롤로 두는 이유: 칩이 줄바꿈되면 목록이 아래로
-   밀려 첫 행이 접히는데, 사용자가 보러 온 것은 칩이 아니라 첫 행이다. */
-.chips {
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  padding: 2px 0 10px;
-  scrollbar-width: none;
-}
-
-.chips::-webkit-scrollbar {
-  display: none;
-}
-
-.chip {
-  flex: none;
-  min-height: 34px;
-  padding: 0 14px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: none;
-  color: var(--muted-foreground);
-  font-family: var(--font-ui);
-  font-size: calc(13 * var(--type-chrome));
-}
-
-.chip[aria-pressed="true"] {
-  border-color: transparent;
-  background: var(--primary);
-  color: var(--primary-foreground);
-  font-weight: 600;
-}
 
 /* 묶음 제목. 개수를 오른쪽이 아니라 제목 옆에 두는 이유는 데스크탑과 같다 —
    눈이 제목에서 개수로 가는 거리가 짧을수록 목록을 훑기 쉽다. */
@@ -2372,19 +2241,6 @@ img.session-row__provider { border-radius: 3px; }
   height: 6px;
   border-radius: 50%;
   background: currentColor;
-}
-
-/* A session that cannot be attached (2026-09-15 승연, 안 3): the server list
-   (sessionListView) mutes its title and gathers it under "연결할 수 없음". No
-   sentence. */
-.card__row--unattachable .card__row-title {
-  color: var(--muted-foreground);
-}
-
-/* The heading is a list item so the list stays a list; the heading itself
-   is the group heading every other list uses. */
-.list__heading {
-  list-style: none;
 }
 
 /* ── One session, and the tray that drives it ───────────────────────────────
