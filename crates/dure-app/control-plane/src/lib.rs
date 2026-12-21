@@ -4631,8 +4631,11 @@ fn agent_conversation_api_error(
         | AgentConversationApiErrorV1::SteerUnsupported
         | AgentConversationApiErrorV1::ProviderFailed(_)
         | AgentConversationApiErrorV1::HistoryUnavailable => BackendFailureDispositionV1::Terminal,
-        AgentConversationApiErrorV1::Conflict => BackendFailureDispositionV1::StaleGeneration,
+        AgentConversationApiErrorV1::Conflict | AgentConversationApiErrorV1::LoginStale(_) => {
+            BackendFailureDispositionV1::StaleGeneration
+        }
         AgentConversationApiErrorV1::RuntimeUnavailable
+        | AgentConversationApiErrorV1::LoginUnavailable(_)
         | AgentConversationApiErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
     };
     BackendDispatchError {
@@ -4644,6 +4647,10 @@ fn agent_conversation_api_error(
         details: match error {
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
+            }
+            AgentConversationApiErrorV1::LoginStale(reason)
+            | AgentConversationApiErrorV1::LoginUnavailable(reason) => {
+                Some(json!({ "reasonCode": reason }))
             }
             _ => None,
         },

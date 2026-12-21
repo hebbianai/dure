@@ -739,7 +739,8 @@ fn login_failure_codes_are_the_clients_list() {
 
     // A change that restarts the session on its own login is refused by the
     // account registry before anything stops; the clients word that refusal
-    // as the failure this runtime maps it to.
+    // as the failure this runtime maps it to. Claude's runtime maps the same
+    // refusal to its own code, which a Resume names (#2662).
     let map = module
         .split_once("OWN_LOGIN_REFUSALS = Object.freeze({")
         .and_then(|(_, rest)| rest.split_once("});"))
@@ -760,6 +761,21 @@ fn login_failure_codes_are_the_clients_list() {
             super::super::map_credential_error(refusal).code.to_string(),
         ]
     })
+    .chain(
+        [
+            ProviderCredentialProfileErrorV1::Unavailable,
+            ProviderCredentialProfileErrorV1::StaleGeneration,
+        ]
+        .into_iter()
+        .flat_map(|refusal| {
+            let claude = crate::structured_provider_runtime::claude_error(
+                crate::claude_structured_runtime::map_credential_error(refusal),
+            );
+            let managed = super::super::map_credential_error(refusal);
+            assert_eq!(claude.kind, managed.kind, "{refusal:?}");
+            [claude.code, managed.code]
+        }),
+    )
     .collect();
     assert_eq!(mapped, expected);
 }
