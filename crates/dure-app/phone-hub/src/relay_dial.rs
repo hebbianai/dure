@@ -819,6 +819,7 @@ mod tests {
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
                 personal: None,
+                agent_spawn: None,
             }
         }
     }
@@ -1309,6 +1310,7 @@ mod tests {
                 ssh_key_asks: Vec::new(),
                 ssh_key_answer: false,
                 personal: None,
+                agent_spawn: None,
             }
         }
     }
@@ -1414,33 +1416,43 @@ mod tests {
         // own), with some 20 registrations.
         std::thread::sleep(Duration::from_secs(8));
         let settled = registrations();
+        // Six seconds by the clock, not as a count of short sleeps: a hosted
+        // Mac lets a 25 ms sleep last several times as long (#2862).
+        let sampling = Instant::now();
         let mut held = [0usize; 2];
-        let samples = 240;
-        for _ in 0..samples {
+        let mut samples = 0;
+        while sampling.elapsed() < Duration::from_secs(6) {
             for (hub, held) in hubs.iter().zip(&mut held) {
                 *held += usize::from(hub.status().registered);
             }
+            samples += 1;
             std::thread::sleep(Duration::from_millis(25));
         }
         let window = registrations() - settled;
+        let sampled = sampling.elapsed();
         for hub in &hubs {
             hub.stop();
             hub.join();
         }
 
+        // Fewer samples would make the share below mean nothing.
+        assert!(
+            samples >= 20,
+            "{samples} samples in {sampled:?}: the test barely ran"
+        );
         // The copy that waits takes the route and the other takes it back: two
         // registrations every 1.5 s to 3 s.
         assert!(
             window >= 2,
-            "no hub replaced the other in 6 s: the relay keeps both"
+            "no hub replaced the other in {sampled:?}: the relay keeps both"
         );
         assert!(
             window <= 8,
-            "{window} registrations in 6 s: the hubs keep replacing each other"
+            "{window} registrations in {sampled:?}: the hubs keep replacing each other"
         );
         let most = held.iter().max().copied().unwrap_or_default();
         assert!(
-            most >= samples * 9 / 10,
+            most * 10 >= samples * 9,
             "neither hub held the route: {held:?} of {samples}"
         );
     }

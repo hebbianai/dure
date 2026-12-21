@@ -70,3 +70,5 @@ pub use git_status::{
 };
 pub use hello::{HUB_HELLO_VERSION, HubHello, HubHelloAck, HubRequest};
 pub use offer::{HubOffer, OfferError, OfferGrant};
+
+pub mod agent_spawn;

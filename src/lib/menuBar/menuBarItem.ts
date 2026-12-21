@@ -29,6 +29,7 @@ import {
 	type MenuBarTarget,
 	menuBarCopy,
 	menuBarModel,
+	menuBarWorkRows,
 	unreadAsCounted,
 } from "@/lib/menuBar/menuBarModel";
 import { drawMenuBarPicture, type MenuBarPicture } from "@/lib/menuBar/menuBarPictures";
@@ -38,9 +39,11 @@ import { directConversations, watchDirectConversations } from "@/lib/team/direct
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
-import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
 import { workPreviewOn } from "@/lib/work/workPreview";
 import { readWorkConversationList, readWorkRowName } from "@/lib/work/workRows";
+import { repositoryProject } from "@/lib/work/workSections";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { type DesktopPlatform, detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
@@ -226,8 +229,12 @@ function readMenuBarList(): MenuBarList {
 	// The conversations list rests while no window is seen, when the menu is
 	// looked at, and the number does not: the dots read the number's unread.
 	const { unreadFrom } = useTeamUnread.getState();
+	const choices = useWorkListChoices.getState();
 	const inputs = [
 		state.agents,
+		state.pinnedPanes,
+		state.projects,
+		choices,
 		agentRelationsOfState(state),
 		readNeedsPerson(),
 		useAgentAttention.getState().displayStates,
@@ -242,7 +249,12 @@ function readMenuBarList(): MenuBarList {
 		currentLang(),
 	];
 	if (!listed || inputs.some((input, index) => input !== listed?.inputs[index])) {
-		const list = readWorkConversationList(unreadAsCounted(direct.getState().rows, unreadFrom));
+		const rows = menuBarWorkRows(
+			readWorkConversationList(unreadAsCounted(direct.getState().rows, unreadFrom)),
+			choices,
+			(row) => repositoryProject(state.projects, row.agent?.app.projectId),
+			startedRowKey(useWorkNewStore.getState()),
+		);
 		const { sources } = direct.getState();
 		const computerOf = (profile: string) =>
 			profile === LOCAL_BACKEND_PROFILE
@@ -251,7 +263,7 @@ function readMenuBarList(): MenuBarList {
 		listed = {
 			inputs,
 			// Only those the menu lists are named.
-			rows: list.rows.slice(0, MENU_BAR_ROWS).map((row): MenuBarConversation => {
+			rows: rows.slice(0, MENU_BAR_ROWS).map(({ row, waits }): MenuBarConversation => {
 				const profile = row.agent?.profile ?? row.direct?.source.profile ?? LOCAL_BACKEND_PROFILE;
 				const organization = row.direct && direct.workspaceOf(row.direct.source.profile)?.organization;
 				const app = row.agent?.app;
@@ -266,11 +278,11 @@ function readMenuBarList(): MenuBarList {
 								agent: { name: app.name, branch: app.branch, worktreePath: app.worktreePath },
 							}
 						: {}),
-					waits: row.waits,
+					waits,
 					...(row.direct && organization ? { place: { organization, conversation: row.direct.conversation } } : {}),
 				};
 			}),
-			waiting: list.rows.filter((row) => row.waits).length,
+			waiting: rows.filter(({ waits }) => waits).length,
 		};
 	}
 	return {
@@ -291,6 +303,8 @@ function followMenuBarList(changed: () => void): () => void {
 		useStore.subscribe((state, previous) => {
 			if (
 				state.agents !== previous.agents ||
+				state.pinnedPanes !== previous.pinnedPanes ||
+				state.projects !== previous.projects ||
 				state.layouts !== previous.layouts ||
 				state.spaces !== previous.spaces ||
 				state.sessionActivity !== previous.sessionActivity ||
@@ -308,6 +322,8 @@ function followMenuBarList(changed: () => void): () => void {
 		useWorkNewStore.subscribe((state, previous) => {
 			if (state.started !== previous.started) changed();
 		}),
+		// The rows the person hid, marked unread or put in a section.
+		useWorkListChoices.subscribe(changed),
 		subscribeConversationPresentation(changed),
 		directConversations().subscribe(changed),
 		watchDirectConversations(),

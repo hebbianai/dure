@@ -21,3 +21,18 @@ export function agentManagerBackendProfileId(agent: Agent): string | undefined {
 		? profile.backendProfileId
 		: managedBackendProfileId(agent);
 }
+
+/** The backend that runs an Agent, as a direct conversation's source, its
+ * row in the Work list, its pin and the notice feed name it: an Agent no
+ * backend runs is the local one's. */
+export function agentBackendProfileId(agent: Agent): string {
+	return agentManagerBackendProfileId(agent) ?? "local";
+}
+
+/** The backends whose notices this window shows: this computer's own, and
+ * each one an Agent of this app runs on. */
+export function noticeProfiles(state: { readonly agents: readonly Agent[] }): Set<string> {
+	const profiles = new Set(["local"]);
+	for (const agent of state.agents) profiles.add(agentBackendProfileId(agent));
+	return profiles;
+}

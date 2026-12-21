@@ -6,7 +6,8 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentPlacement, matchingAgents, placedOnHostOnly } from "./client-registry.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { inspectAgentRuntime, resolveRunAgent } from "./run-agent-selection.mjs";
+import { inspectAgentRuntime, resolveRunAgent, wholeAgentId } from "./run-agent-selection.mjs";
+import { shortForm } from "./short-id.mjs";
 
 /** The month from which a plain `dure stop` keeps the Agent (#2424). */
 const STOP_KEEPS_AGENT_FROM = "2027-01";
@@ -140,6 +141,14 @@ export async function collectAgentStop({ selector, targetPanelId, keep = false, 
   /** The commands for this exact Agent, on the backend asked about it. A name
    * gets none: the app could take it for another Agent than the one meant. */
   const commands = (id, backend) => ({ keep: ["stop", id, "--keep", ...on(backend)], remove: ["remove", id, ...on(backend), "--yes"] });
+  // A beginning becomes the whole ID it selects, and a word that names one
+  // Agent and begins another's ID selects neither, as for dure remove. With
+  // the list read in part, any selector but an exact ID is refused below.
+  const whole = targetPanelId || !shortForm(selector) || ["partial", "invalid"].includes(registry?.state) ? {}
+    : await resolveBackend(backendId).then((backend) => wholeAgentId({ selector, registry, backend, requestBackend,
+      retry: (agentId) => retry(agentId, backendId) })).catch(() => ({}));
+  if (whole.error) return refuse(whole.error);
+  selector = whole.agentId ?? selector;
   let listed;
   let target;
   try {

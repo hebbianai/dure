@@ -90,6 +90,26 @@ fn serving(backend: &Arc<Backend>) -> TestHub {
     TestHub::start(move |services| services.serving_personal(backend))
 }
 
+#[test]
+fn personal_pages_relay_optional_and_unknown_receipt_fields_unchanged() {
+    for with in [
+        json!({ "messages": [], "more": false }),
+        json!({ "messages": [{ "seq": 1 }], "more": false,
+            "receipts": [{ "seq": 1, "status": "newer-state", "future": true }],
+            "futurePageField": { "value": 7 } }),
+    ] {
+        let said = json!({ "schemaVersion": 1, "answer": { "answer": "messages", "with": with } });
+        let backend = Backend::saying(Ok(said.clone()));
+        let hub = serving(&backend);
+        let timeline =
+            json!({ "read": "timeline", "conversation": "cnv-1", "range": "latest", "limit": 20 });
+        assert_eq!(
+            answered(&hub, query(BOX_ID), &timeline),
+            HubPersonalAnswer::result(said)
+        );
+    }
+}
+
 fn watch() -> HubRequest {
     HubRequest::PersonalWatchV1 {
         box_id: BOX_ID.into(),

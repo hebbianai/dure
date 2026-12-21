@@ -20,9 +20,8 @@ import {
   releaseCargoWorkspacesAt,
 } from "./lib/release-candidate.mjs";
 import { releasePushRemote } from "./lib/release-push.mjs";
-import { isReleaseTooling, normalizeFullCommitSha, releaseCiEvidence } from "./lib/release-gate.mjs";
-import { mainChecksReach, readCheckedMain } from "./public-ci.mjs";
-import { decidesChecks, parseNullDelimitedGitPaths } from "./lib/push-gate-scope.mjs";
+import { normalizeFullCommitSha } from "./lib/release-gate.mjs";
+import { BETA_SOURCE_DEPTH, releaseSourceChecks } from "./lib/release-source-checks.mjs";
 import {
   COMPATIBILITY_REPOSITORY,
   LINUX_SIGNING_JOB,
@@ -207,55 +206,9 @@ function requireReleaseAdmin() {
   }
 }
 
-// Main's checked commits, read once, for a Beta's commits.
-let checkedMain;
-const { exactCi, betaCi, betaWorkflowCi, newestBetaSource, releaseCommitsCi } = releaseCiEvidence({
-  gh,
-  api,
-  repository: RELEASE_REPOSITORY,
-  checksReach: (head) =>
-    mainChecksReach({ head, ...(checkedMain ??= readCheckedMain({ repository: RELEASE_REPOSITORY })) }),
-  // The tag as this checkout has it, never a branch of the same name.
-  checkFilesChanged: (since, head) => {
-    let tag;
-    try {
-      tag = git("rev-parse", "--verify", "--quiet", `refs/tags/${since}^{commit}`);
-    } catch {
-      return null;
-    }
-    return parseNullDelimitedGitPaths(run("git", ["diff", "--name-only", "-z", `${tag}...${head}`])).filter(decidesChecks);
-  },
-  // The two trees compared, not their merge base: what the workflow commit
-  // runs against what the source's check ran. Root package.json counts only
-  // beyond Dure's own version, which every release's bookkeeping writes.
-  toolingFilesChanged: (from, to) => {
-    let changed;
-    try {
-      changed = parseNullDelimitedGitPaths(run("git", ["diff", "--name-only", "-z", "--no-renames", from, to]));
-    } catch {
-      return null;
-    }
-    const withoutVersion = (sha) => {
-      const manifest = JSON.parse(run("git", ["show", `${sha}:package.json`]));
-      delete manifest.version;
-      return JSON.stringify(manifest);
-    };
-    return changed.filter((file) => {
-      if (!isReleaseTooling(file)) return false;
-      if (file !== "package.json") return true;
-      try {
-        return withoutVersion(from) !== withoutVersion(to);
-      } catch {
-        return true;
-      }
-    });
-  },
+const { exactCi, newestBetaSource, releaseCommitsCi, firstParents, sourceCi } = releaseSourceChecks({
+  gh, api, git, run, repository: RELEASE_REPOSITORY,
 });
-
-// How far below main's head a Beta looks for a checked commit to build.
-const BETA_SOURCE_DEPTH = 30;
-const firstParents = (sha, depth) =>
-  git("rev-list", "--first-parent", ...(depth ? [`--max-count=${depth}`] : []), sha).split("\n");
 
 function checkVersionCommit(tagSha, sourceSha, tag) {
   const version = releaseVersion(tag);
@@ -337,13 +290,9 @@ function preflight() {
     "",
     "release_clean_source_required",
   );
-  if (selected.verification === "beta") {
-    const since = `v${selected.published ?? versions[0]}`;
-    betaCi(sourceSha, { since });
-    betaWorkflowCi(workflowSha, sourceSha, { since });
-  } else {
-    for (const sha of new Set([sourceSha, workflowSha])) exactCi(sha);
-  }
+  sourceCi({
+    beta: selected.verification === "beta", since: `v${selected.published ?? versions[0]}`, sourceSha, workflowSha,
+  });
   // A release of main's own history hands its compiled dependencies on (#2866).
   const releaseOfMain = firstParents(workflowSha).includes(sourceSha);
   for (const repository of [RELEASE_REPOSITORY, COMPATIBILITY_REPOSITORY]) {

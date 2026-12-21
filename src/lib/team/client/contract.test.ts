@@ -12,6 +12,15 @@ import {
 	readUnsent,
 } from "@/lib/team/client/contract";
 
+it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }, { seq: 9, status: "answered" }] }])(
+	"reads an old or newer personal receipt page without dropping its message: %j", ({ receipts }) => {
+		const result = readHostAnswer({ answer: "messages", with: {
+			messages: [{ id: "m", conversation: "c", seq: 1, author: "p", body: "My question", mentions: [], clientId: "q", createdAtMs: 1, replies: 0 }],
+			more: false, ...(receipts ? { receipts } : {}),
+		} }, () => "local");
+		expect(result).toMatchObject({ answer: "messages", messages: [{ body: "My question", ...(receipts ? { receipt: "sent" } : {}) }] });
+	});
+
 // Documents as the core writes them (`crates/dure-app/team/testdata/wire-v1.json`),
 // inside the forms the device client hands them over in
 // (`src-tauri/src/team/commands.rs`): a read with how it was checked, each

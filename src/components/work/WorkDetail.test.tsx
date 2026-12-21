@@ -24,6 +24,7 @@ import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
@@ -100,6 +101,7 @@ vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 	revealAgent: mocks.revealAgent,
 }));
 
+import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkList } from "@/components/work/WorkList";
 import { WorkMain } from "@/components/work/WorkMain";
@@ -2457,7 +2459,7 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 
 	afterEach(() => {
 		if (workPreviewOn()) turnWorkPreview();
-		useWorkConversationStore.setState({ selected: null, all: false });
+		useWorkConversationStore.setState({ columns: [], selected: null, all: false });
 	});
 
 	it("shows the agent's work with its timeline and a place to write, not an empty page", async () => {
@@ -2472,6 +2474,25 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		// Its work is what shows: no second head with a way to show it.
 		expect(screen.queryByRole("button", { name: t("work.conversation.showWork") })).toBeNull();
 		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
+	});
+
+	it("shares the title menu pin with the agent and its Work list row", () => {
+		const agy = agent("agy", { provider: "antigravity" });
+		useStore.setState({ agents: [...useStore.getState().agents, agy], pinnedPanes: {} });
+		useWorkConversationStore.setState({ selected: "local\nagy", all: true });
+		render(
+			<>
+				<WorkConversationList />
+				<WorkMain />
+			</>,
+		);
+		const title = within(screen.getByRole("heading", { name: "Agent agy" })).getByRole("button");
+		fireEvent.keyDown(title, { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.pin") }));
+		expect(screen.getByLabelText(t("spaces.pane.pinned")).closest("button")?.textContent).toContain("Agent agy");
+		fireEvent.keyDown(title, { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.unpin") }));
+		expect(screen.queryByLabelText(t("spaces.pane.pinned"))).toBeNull();
 	});
 
 	it("gives an agent whose provider shows no box here a box to write to it first (#3111)", () => {
@@ -2489,5 +2510,31 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		expect(mocks.open).not.toHaveBeenCalled();
 		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
 		expect(screen.queryByTestId("terminal")).toBeNull();
+	});
+
+	it("opens the right side in the one asked of those open side by side, which keeps room for it (#2651)", () => {
+		useStore.setState({
+			agents: [
+				...useStore.getState().agents,
+				agent("agy", { provider: "antigravity" }),
+				agent("agz", { provider: "antigravity" }),
+			],
+		});
+		useWorkConversationStore.setState({ columns: ["local\nagy", "local\nagz"], selected: "local\nagy", all: false });
+		render(<WorkMain />);
+		const showWork = { name: t("work.conversation.showWork") };
+		const column = (key: string) => document.querySelector(`[data-work-column="${CSS.escape(key)}"]`);
+		expect(screen.getAllByRole("button", showWork)).toHaveLength(2);
+		fireEvent.click(screen.getAllByRole("button", showWork)[1]);
+		// In that one alone, which the click also selects; the other still
+		// offers its own and keeps its width.
+		expect(screen.getAllByTestId("terminal").map((each) => each.textContent)).toEqual(["s-agz"]);
+		expect(useWorkConversationStore.getState().selected).toBe("local\nagz");
+		expect(screen.getAllByRole("button", showWork)).toHaveLength(1);
+		expect(column("local\nagz")?.className).toContain("min-w-[45rem]");
+		expect(column("local\nagy")?.className).toContain("min-w-[22.5rem]");
+		act(() => useWorkSideStore.getState().close("local\nagz"));
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(column("local\nagz")?.className).toContain("min-w-[22.5rem]");
 	});
 });

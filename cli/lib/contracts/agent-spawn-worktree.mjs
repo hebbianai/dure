@@ -31,8 +31,21 @@ export function checkoutRegistrationMatches(worktree, registration) {
     sameGitCheckoutInstanceV1(worktree.instance, registration.instance);
 }
 
-export function validWorktree(value, { allowUnresolvedBase = false } = {}) {
+// A provider configuration ID, including its scope when present. Never
+// strip the scope or accept a base environment, token or settings URL.
+export function validCloudEnvironment(providerId, id) {
+  return providerId === "codex" && typeof id === "string" && id.length <= 256 &&
+    /^(?:[a-zA-Z0-9][a-zA-Z0-9_-]*~)?asenvcfg_[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(id) &&
+    !/(?:^|~)asenvcfg_base$/.test(id);
+}
+
+export function validWorktree(value, { allowUnresolvedBase = false, allowCloud = !allowUnresolvedBase } = {}) {
   if (exactKeys(value, ["kind"]) && value.kind === "project_root") return true;
+  if (value?.kind === "cloud") {
+    return allowCloud && exactKeysWithOptional(value, ["kind"], ["environmentId"]) &&
+      (value.environmentId === undefined || (typeof value.environmentId === "string" &&
+        /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,255}$/.test(value.environmentId)));
+  }
   // A preview may name an existing linked worktree only by its root folder;
   // the backend observes it and plans the same existing checkout.
   if (value?.kind === "existing_checkout_path") {

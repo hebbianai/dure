@@ -402,7 +402,7 @@ describe("which Runs may take dure send only through their inbox", () => {
   /** Releases that never carry the agy launcher's inbox: none may pass.
    * 0.2.130, 0.2.131, 0.2.134, 0.2.135, 0.2.136 and 0.2.138 were published
    * without it; the 0.2.132, 0.2.133 and 0.2.137 tags were burned. If one more is published without it before this
-   * lands, add it here and raise AGY_INBOX_FIRST_RELEASE in send-delivery.mjs
+   * lands, add it here and raise its firstBackendRelease in orchestration-launch-integration.mjs
    * (#1925). */
   const RELEASES_WITHOUT_AGY_INBOX = [
     "0.2.130", "0.2.131", "0.2.132", "0.2.133", "0.2.134", "0.2.135", "0.2.136", "0.2.137",
@@ -411,6 +411,22 @@ describe("which Runs may take dure send only through their inbox", () => {
 
   it.each(RELEASES_WITHOUT_AGY_INBOX)("refuses agy's inbox on %s, which never carries it", async (version) => {
     expect((await check("antigravity", { profile: profile(unix) }, reported(version)))?.code)
+      .toBe("run_send_delivery_unsupported");
+  });
+
+  it("requires Cursor's own inbox release, not merely a backend with Antigravity's inbox", async () => {
+    const backend = { profile: profile(unix) };
+    for (const version of ["0.2.139", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5"]) {
+      const refusal = await check("cursor", backend, reported(version));
+      expect(refusal?.code).toBe("run_send_delivery_unsupported");
+      expect(refusal.message).toContain("which a backend on Dure 0.3.6 or later has.");
+    }
+    for (const version of ["0.3.6", "1.0.0"]) {
+      expect(await check("cursor", backend, reported(version))).toBeNull();
+    }
+    expect((await check("cursor", { profile: profile(pipe, "local") }, reported("1.0.0")))?.message)
+      .toContain("runs only on a macOS or Linux host");
+    expect((await check("cursor", backend, vi.fn(async () => ({ state: "unknown" }))))?.code)
       .toBe("run_send_delivery_unsupported");
   });
 });

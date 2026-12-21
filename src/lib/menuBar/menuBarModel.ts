@@ -15,8 +15,19 @@ import {
 	trayBadge,
 } from "@/lib/menuBar/menuBarPictures";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
-import { partyAgentId, type WorkRowPlace, workRowDetails } from "@/lib/work/conversationList";
+import {
+	type NamedWorkRow,
+	partyAgentId,
+	type WorkConversationRow,
+	workRowDetails,
+} from "@/lib/work/conversationList";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
+import {
+	organizeWorkRows,
+	rowChoices,
+	type WorkListChoices,
+	type WorkRowProject,
+} from "@/lib/work/workSections";
 import type { DesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 /** The most conversations the menu lists. */
@@ -26,7 +37,7 @@ export const MENU_BAR_ROWS = 8;
 const NAME_LIMIT = 48;
 
 /** One of Work's rows, as the menu shows it. */
-export interface MenuBarConversation extends WorkRowPlace {
+export interface MenuBarConversation extends NamedWorkRow {
 	provider?: string;
 	/** Unread words, a question still open, or a question or approval in the
 	 * agent's own dialog: one mark for all. */
@@ -101,6 +112,23 @@ const APP_NAME = "Dure";
 function menuBarTitle(count: number): string | null {
 	if (count <= 0) return null;
 	return count > 99 ? "99+" : String(count);
+}
+
+/** Work's rows in the order the menu lists them, each with whether it waits:
+ * as Work shows them (`organizeWorkRows`), what waits or the person marked
+ * unread first, then the groups, without the rows the person hid; and the
+ * conversation New has just started (`startedKey`) before all, as Work's
+ * list puts it. A row marked unread waits, as its row in Work shows it. */
+export function menuBarWorkRows<R extends WorkConversationRow>(
+	list: { rows: readonly R[]; every: readonly R[] },
+	choices: WorkListChoices,
+	projectOf: (row: R) => WorkRowProject | undefined,
+	startedKey: string | undefined,
+): { row: R; waits: boolean }[] {
+	const { rows } = organizeWorkRows(list, choices, projectOf);
+	return [...rows.filter((row) => row.key === startedKey), ...rows.filter((row) => row.key !== startedKey)].map(
+		(row) => ({ row, waits: row.waits || rowChoices(row, choices).markedUnread }),
+	);
 }
 
 /** A name past the limit, cut to end in "…". Counted in code points, so no

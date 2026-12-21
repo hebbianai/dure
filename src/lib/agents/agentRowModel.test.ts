@@ -110,7 +110,7 @@ describe("agentRowModel", () => {
 		});
 		expect(waiting.continuesAtMs).toBe(9_000);
 		expect(waiting.status).toBeUndefined();
-		expect(waiting.dot).toEqual({ state: "error", unread: false });
+		expect(waiting.dot).toEqual({ state: "waiting", unread: false });
 		// A person answered before the reset: the agent works again.
 		expect(
 			agentRowModel({ agentId: "a", title: "t", state: "working", continuesAtMs: 9_000 }),
@@ -349,5 +349,19 @@ describe("the activity line", () => {
 			activity: { kind: "asked", text: "Fix the build" },
 		});
 		expect(agentRowModel({ ...base, hostWait }).status).toBeUndefined();
+	});
+
+	it("marks an unreported quiet state as unnamed on the dot", () => {
+		const row = agentRowModel({
+			agentId: "shell:1",
+			title: "app",
+			state: "waiting",
+			stateUnreported: true,
+		});
+		expect(row.dot).toEqual({
+			state: "waiting",
+			unread: false,
+			unnamed: true,
+		});
 	});
 });

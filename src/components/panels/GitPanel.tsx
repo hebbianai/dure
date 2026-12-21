@@ -159,7 +159,7 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
   if (unreadable) {
     return (
       <div className="flex h-full flex-col">
-        <GitFailureScreen failure={unreadable} onRefresh={refresh} />
+        <GitFailureScreen failure={unreadable} hostId={project.sshHostId} onRefresh={refresh} />
       </div>
     );
   }
@@ -237,7 +237,7 @@ export function GitPanel(props: IDockviewPanelProps<Record<string, unknown>>) {
           {log.text}
         </pre>
       )}
-      {unanswered && <GitFailureNote failure={unanswered} className="shrink-0 border-t px-3 py-2" />}
+      {unanswered && <GitFailureNote failure={unanswered} hostId={project.sshHostId} className="shrink-0 border-t px-3 py-2" />}
     </div>
   );
 }

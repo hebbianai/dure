@@ -136,14 +136,12 @@ fn validate_captured_worktree(
     let (git, current_root) = rooted(worktree_path)
         .map_err(|error| format!("The review worktree is unavailable: {error}"))?;
     if current_root != worktree_path {
-        return Err(format!(
-            "The review worktree path changed: {worktree_path} → {current_root}"
-        ));
+        return Err("git_read:worktree_replaced".to_string());
     }
     let current_git_dir = resolve_worktree_git_dir(&git)
         .map_err(|error| format!("The review worktree is unavailable: {error}"))?;
     if current_git_dir != worktree_git_dir {
-        return Err("The review worktree identity no longer matches".to_string());
+        return Err("git_read:worktree_replaced".to_string());
     }
     Ok(git)
 }
@@ -552,12 +550,13 @@ pub fn agent_diff_review_at_target(
 ) -> Result<AgentDiffReview, String> {
     let git = validate_captured_worktree(worktree_path, worktree_git_dir)?;
     let base_spec = format!("{base_commit_sha}^{{commit}}");
-    let resolved_base = read(&git, &["rev-parse", "--verify", "--quiet", &base_spec])
-        .map_err(|_| "Could no longer find the review base commit".to_string())?
-        .trim()
-        .to_string();
+    let resolved_base = match git.read(&["rev-parse", "--verify", "--quiet", &base_spec]) {
+        Ok(output) => output.trim().to_string(),
+        Err(failure) if failure.code().is_some() => return Err(failure.to_string()),
+        Err(_) => return Err("git_read:base_commit_missing".to_string()),
+    };
     if resolved_base != base_commit_sha {
-        return Err("The review base commit identity does not match".to_string());
+        return Err("git_read:base_commit_missing".to_string());
     }
 
     let idx = DiffIndex::create(&git)?;
@@ -973,6 +972,17 @@ mod tests {
     fn captured_review_fails_closed_when_worktree_identity_changes_or_disappears() {
         let repo = test_repo();
         let captured = capture_review_target(wt(&repo)).expect("capture");
+        let subdir = repo.path().join("sub");
+        fs::create_dir(&subdir).unwrap();
+        let path_error = agent_diff_review_at_target(
+            subdir.to_str().unwrap(),
+            &captured.worktree_git_dir,
+            &captured.base_ref,
+            &captured.base_commit_sha,
+        )
+        .unwrap_err();
+        assert_eq!(path_error, "git_read:worktree_replaced");
+
         let identity_error = agent_diff_review_at_target(
             &captured.worktree_path,
             "/different/git/dir",
@@ -980,16 +990,26 @@ mod tests {
             &captured.base_commit_sha,
         )
         .unwrap_err();
-        assert!(identity_error.contains("identity"));
+        assert_eq!(identity_error, "git_read:worktree_replaced");
+
+        let base_error = agent_diff_review_at_target(
+            &captured.worktree_path,
+            &captured.worktree_git_dir,
+            &captured.base_ref,
+            &"f".repeat(40),
+        )
+        .unwrap_err();
+        assert_eq!(base_error, "git_read:base_commit_missing");
 
         fs::remove_dir_all(repo.path()).unwrap();
-        assert!(agent_diff_review_at_target(
+        let gone_error = agent_diff_review_at_target(
             &captured.worktree_path,
             &captured.worktree_git_dir,
             &captured.base_ref,
             &captured.base_commit_sha,
         )
-        .is_err());
+        .unwrap_err();
+        assert!(gone_error.contains("git_read:directory_missing"), "{gone_error}");
     }
 
     /// 저장소가 아닌 폴더와 사라진 폴더는 git 의 말이 아니라 화면과 폰이

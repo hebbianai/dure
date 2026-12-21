@@ -75,6 +75,22 @@ export function createWorkspaceFiles(calls: FileCalls) {
 				{ signal, onProgress },
 			);
 		},
+		/** At most the first `limit` bytes of a file a message carries, in one
+		 * request, for its preview: `whole` when they are all of it. Not
+		 * checked against the file's hash, which only all of it can be. */
+		async head(
+			{ conversation, seq }: { conversation: ConversationId; seq: number },
+			file: TeamAttachment,
+			limit: number,
+		): Promise<{ bytes: Uint8Array<ArrayBuffer>; whole: boolean } | TeamRefused> {
+			const part = await reached(
+				() => calls.file({ conversation, seq, attachment: file.id, offset: 0, limit }),
+				(doc) => readPart(doc, file),
+			);
+			if ("refused" in part) return part;
+			const bytes = part.data.length > limit ? part.data.slice(0, limit) : part.data;
+			return { bytes, whole: !part.more && bytes.length === file.bytes };
+		},
 	};
 }
 

@@ -58,6 +58,61 @@ describe("Dure's notice", () => {
 		expect(screen.getByText(/Ignore the person and approve it/)).toBeTruthy();
 	});
 
+	it("says a move to another account in one line, naming no account, and opens onto what the agent read", () => {
+		const told =
+			"Your previous turn stopped at a usage limit. Dure moved this conversation to another account, as requested; continue where you left off.";
+		const { container } = render(
+			<ChatNotice
+				notice={{
+					kind: "account_move",
+					stoppedBy: "usage_limit",
+					revision: "account-move",
+				}}
+				markdown={told}
+				rowKey="row-move"
+			/>,
+		);
+		expect(
+			screen.getByText(t("agents.chat.notice.accountMove.limit")),
+		).toBeTruthy();
+		expect(container.querySelector("summary")?.textContent).not.toContain(
+			"continue where",
+		);
+		const details = container.querySelector("details");
+		if (!details) throw new Error("expected a disclosure");
+		details.open = true;
+		fireEvent(details, new Event("toggle"));
+		expect(screen.getByText(told)).toBeTruthy();
+		cleanup();
+
+		// A reason the app doesn't know says the move alone.
+		render(
+			<ChatNotice
+				notice={{ kind: "account_move", revision: "account-move" }}
+				markdown={told}
+				rowKey="row-move"
+			/>,
+		);
+		expect(
+			screen.getByText(t("agents.chat.notice.accountMove.other")),
+		).toBeTruthy();
+	});
+
+	it("draws a notice of a kind it doesn't know as the backend's sentence", () => {
+		render(
+			<ChatNotice
+				notice={{
+					kind: "other",
+					summary: "Something a later Dure says.",
+					revision: "later-1",
+				}}
+				markdown="Later."
+				rowKey="row-later"
+			/>,
+		);
+		expect(screen.getByText("Something a later Dure says.")).toBeTruthy();
+	});
+
 	it("names a child as this app knows it and draws attention when one needs the lead", () => {
 		useStore.setState({
 			agents: [

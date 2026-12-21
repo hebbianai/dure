@@ -153,10 +153,6 @@ interface AgentChatSessionActions {
 		input: string,
 		restore?: (input: string, error: unknown) => void,
 	): Promise<void>;
-	/** Sends retained text again, such as the last message after an account
-	 * handoff, as `send` does; unlike typed input, it is not the person's new
-	 * message. */
-	resend(input: string): Promise<void>;
 	dequeueMessage(
 		clientMessageId: string,
 		restore?: (input: string) => boolean,

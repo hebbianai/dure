@@ -3027,3 +3027,73 @@ async fn a_move_to_another_provider_never_resumes_a_named_conversation() {
     );
     assert_eq!(tail(&store).await.binding, source);
 }
+
+#[tokio::test]
+async fn active_turn_reads_lifecycle_index_without_parsing_message_history() {
+    use sqlx::Row;
+
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("indexed-timeline.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let binding = interaction_binding();
+    sqlx::query(
+        "WITH RECURSIVE numbers(n) AS (SELECT 100 UNION ALL SELECT n + 1 FROM numbers WHERE n < 10100) \
+         INSERT INTO agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, item_id, body_json, created_at_ms) \
+         SELECT ?1, ?2, n, 'large-message-' || n, \
+         json_object('type', 'message', 'role', 'assistant', 'markdown', printf('%8192s', 'history')), n FROM numbers",
+    )
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .execute(&store.pool).await.unwrap();
+    // A corrupt non-lifecycle row is ignored by the active-turn lookup, as
+    // before the index; a page that actually reads it still reports corruption.
+    sqlx::query("UPDATE agent_timeline_rows SET body_json = '{' WHERE sequence = 100")
+        .execute(&store.pool)
+        .await
+        .unwrap();
+    let mut connection = store.pool.acquire().await.unwrap();
+    let active = super::agent_timeline::active_turn_for_session(&mut connection, &binding)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.turn_id, start_turn().turn_id);
+
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        super::agent_timeline::ACTIVE_TURN_SQL
+    )))
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    assert_eq!(
+        details
+            .iter()
+            .filter(|line| line.contains("INDEX agent_timeline_rows_lifecycle"))
+            .count(),
+        5,
+        "{details:?}"
+    );
+
+    let program = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN {}",
+        super::agent_timeline::ACTIVE_TURN_SQL
+    )))
+    .bind(binding.interaction_session_id.as_str())
+    .bind(binding.timeline_epoch.as_str())
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+    for instruction in program {
+        let function: Option<String> = instruction.get("p4");
+        assert!(
+            !function.is_some_and(|name| name.starts_with("json_")),
+            "the indexed lookup must not parse payloads"
+        );
+    }
+}

@@ -10,6 +10,7 @@ import {
 	nullableDomainId,
 	token,
 } from "./agentConversationGuards";
+import { parseTurnFailureReason } from "./turnFailureReason";
 
 /** What can become of a child Run, as the backend names it. The phone reads
  * the same list. */
@@ -73,10 +74,28 @@ export function parseNoticeSender(
 	};
 }
 
-/** Dure's notice as a v8 or v9 backend writes it, or `undefined`. */
+/** Dure's notice as a v8, v9 or v10 backend writes it, or `undefined`. From
+ * v10 each carries its summary, one English sentence that stands alone: a
+ * kind this app doesn't know, or can't read, is drawn as that sentence,
+ * never refused with the page it is in (#2790). */
 export function parseAgentNoticeV1(value: unknown): AgentNoticeV1 | undefined {
 	const notice = record(value);
-	if (notice?.kind === "remote_message") {
+	if (!notice) return undefined;
+	const { summary, ...rest } = notice;
+	const known = parseKnownNotice(rest);
+	// A summary is one line of at most 512 bytes, as the backend bounds it.
+	if (known || !token(summary)) return known;
+	return {
+		kind: "other",
+		summary,
+		revision: token(notice.revision) ? notice.revision : "unknown",
+	};
+}
+
+function parseKnownNotice(
+	notice: Record<string, unknown>,
+): AgentNoticeV1 | undefined {
+	if (notice.kind === "remote_message") {
 		const sender = parseNoticeSender(notice.sender);
 		if (
 			!sender ||
@@ -88,14 +107,30 @@ export function parseAgentNoticeV1(value: unknown): AgentNoticeV1 | undefined {
 			return undefined;
 		return { kind: "remote_message", sender, revision: notice.revision };
 	}
+	if (notice.kind === "account_move") {
+		if (
+			!hasOnlyKeys(notice, ["kind", "parts", "revision", "stoppedBy"]) ||
+			!token(notice.revision) ||
+			!Array.isArray(notice.parts) ||
+			notice.parts.length !== 0
+		)
+			return undefined;
+		const stoppedBy = parseTurnFailureReason(
+			typeof notice.stoppedBy === "string" ? notice.stoppedBy : undefined,
+		);
+		return {
+			kind: "account_move",
+			revision: notice.revision,
+			...(stoppedBy ? { stoppedBy } : {}),
+		};
+	}
 	return parseChildResultsNotice(notice);
 }
 
 function parseChildResultsNotice(
-	notice: Record<string, unknown> | undefined,
+	notice: Record<string, unknown>,
 ): AgentNoticeV1 | undefined {
 	if (
-		!notice ||
 		!hasOnlyKeys(notice, ["kind", "parts", "revision"]) ||
 		notice.kind !== "child_results" ||
 		!token(notice.revision) ||

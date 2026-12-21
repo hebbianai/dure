@@ -68,7 +68,7 @@ pub(crate) async fn prepare(
         at_ms,
     )
     .await?;
-    let prepared = record_steer_intent_on(&mut tx, &intent).await?;
+    let prepared = record_steer_intent_on(&mut tx, &intent, None).await?;
     tx.commit()
         .await
         .map_err(|error| map_sqlx("prepare_queued_steer", error))?;

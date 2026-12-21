@@ -11,6 +11,7 @@ import {
 	encodeTerminalPointerIntent,
 	encodeTerminalResizeIntent,
 	encodeTerminalViewportWheelIntent,
+	isTerminalPasteKey,
 	shouldSendTerminalKey,
 } from "./terminalInputIntent";
 
@@ -204,6 +205,89 @@ describe("structured terminal input intents", () => {
 			).toBe(expected);
 		},
 	);
+
+	it("leaves Ctrl+Shift+V and Shift+Insert to browser paste on Windows and Linux while keeping Ctrl+V for the terminal (#2523)", () => {
+		const keyEvent = (
+			overrides: Partial<{
+				key: string;
+				code: string;
+				ctrlKey: boolean;
+				shiftKey: boolean;
+				altKey: boolean;
+				metaKey: boolean;
+				isComposing: boolean;
+			}>,
+		) => ({
+			key: "v",
+			code: "KeyV",
+			shiftKey: false,
+			altKey: false,
+			ctrlKey: false,
+			metaKey: false,
+			repeat: false,
+			isComposing: false,
+			getModifierState: () => false,
+			...overrides,
+		});
+
+		for (const platform of ["windows", "linux", "unknown"] as const) {
+			const ctrlShiftV = keyEvent({ key: "V", ctrlKey: true, shiftKey: true });
+			const shiftInsert = keyEvent({
+				key: "Insert",
+				code: "Insert",
+				shiftKey: true,
+			});
+			expect(isTerminalPasteKey(ctrlShiftV, platform)).toBe(true);
+			expect(shouldSendTerminalKey(ctrlShiftV, platform)).toBe(false);
+			expect(isTerminalPasteKey(shiftInsert, platform)).toBe(true);
+			expect(shouldSendTerminalKey(shiftInsert, platform)).toBe(false);
+
+			// Bare Ctrl+V stays with the terminal (Vim visual block, readline quoted-insert).
+			const ctrlV = keyEvent({ key: "v", ctrlKey: true });
+			expect(isTerminalPasteKey(ctrlV, platform)).toBe(false);
+			expect(shouldSendTerminalKey(ctrlV, platform)).toBe(true);
+
+			// Bare Insert and modified variants stay with the terminal.
+			expect(
+				shouldSendTerminalKey(
+					keyEvent({ key: "Insert", code: "Insert" }),
+					platform,
+				),
+			).toBe(true);
+			expect(
+				shouldSendTerminalKey(
+					keyEvent({ key: "Insert", code: "Insert", ctrlKey: true, shiftKey: true }),
+					platform,
+				),
+			).toBe(true);
+			expect(
+				shouldSendTerminalKey(
+					keyEvent({ key: "V", ctrlKey: true, shiftKey: true, altKey: true }),
+					platform,
+				),
+			).toBe(true);
+		}
+
+		// macOS pastes with Cmd+V; Ctrl+Shift+V and Shift+Insert stay terminal keys.
+		expect(
+			shouldSendTerminalKey(
+				keyEvent({ key: "v", metaKey: true }),
+				"macos",
+			),
+		).toBe(false);
+		expect(
+			shouldSendTerminalKey(
+				keyEvent({ key: "V", ctrlKey: true, shiftKey: true }),
+				"macos",
+			),
+		).toBe(true);
+		expect(
+			shouldSendTerminalKey(
+				keyEvent({ key: "Insert", code: "Insert", shiftKey: true }),
+				"macos",
+			),
+		).toBe(true);
+	});
 
 	it("orders resize by its connection record instead of terminal output", () => {
 		const decoded = decodeTerminalStateRecord(

@@ -246,11 +246,13 @@ async fn the_same_lead_goes_on(key: &str, end: End, account: Option<usize>) {
         .filter(|event| event["kind"]["kind"] == "interaction_opened")
         .count();
     assert_eq!(opened, 2, "{inbox}");
-    // The unread wake of the ended session stands for both for two minutes.
-    // Then the lead is woken where it runs now.
-    assert_eq!(wakes.requests().len(), 1);
+    // Moving the inbox to the resumed session re-queues the old session's
+    // unread wake so it no longer blocks the new session (#2429); the new
+    // result wakes `current` right away.
+    assert_eq!(wakes.requests().len(), 2);
     assert_eq!(wakes.requests()[0].session, source);
-    assert_eq!(queued_for, std::slice::from_ref(&current));
+    assert_eq!(wakes.requests()[1].session, current);
+    assert!(queued_for.is_empty());
 
     hmux.stop(&current);
     hmux.stop(&worker);

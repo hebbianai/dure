@@ -6,10 +6,12 @@ import { RUN_LAUNCH_SELECTION_HELP } from "./run-launch-selection.mjs";
 export const RUN_MESSAGE_OPTIONS = {
   "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--name": 1, "--worktree": 1,
   "--base-commit": 1, "--branch": 1, "--setup-command": 1, "--account": 1, "--no-recovery": 0,
+  "--cloud": 0, "--env": 1,
   "--model": 1, "--effort": 1, "--runtime": 1, "--send-delivery": 1,
   "--permission-override": 1, "--skip-permissions": 0, "--space": 1, "--idempotency-key": 1,
   "--backend": 1, "--json": 0, "--verbose": 0, "--lead": 0, "--merge-policy": 1,
   "--parent": 1, "--parent-workspace": 1, "--no-parent": 0, "--notify": 1, "--deadline-ms": 1,
+  "--prompt-file": 1,
   "--credential-reference": 1, "--credential-generation": 1, "--no-worktree": 0, "--help": 0, "-h": 0,
 };
 
@@ -17,7 +19,7 @@ export const RUN_HELP = `dure run — backend-owned Run + optional connected-cli
 
 Usage:
   dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
-           [--worktree NAME [--base-commit SHA] [--branch REF]]
+           [--cloud [--env ID] | --worktree NAME [--base-commit SHA] [--branch REF]]
            [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery]
            [--model MODEL] [--effort EFFORT]
            [--runtime chat|terminal] [--send-delivery inbox]
@@ -26,15 +28,15 @@ Usage:
            [--space ID|NAME] [--idempotency-key KEY] [--backend ID] [--json] [--verbose]
            [--lead [--merge-policy auto|review]]
            [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent]
-           [--notify all|attention|none] <prompt>
-  dure spawn [run options] [prompt]
+           [--notify all|attention|none] (<prompt> | --prompt-file PATH | -)
+  dure spawn [run options] [prompt | --prompt-file PATH | -]
   dure spawn --reuse --project PROJECT --name AGENT
              [--agent PROVIDER | --provider PROVIDER]
-             [--prompt TEXT] [--window-label LABEL]
+             [--prompt TEXT | --prompt-file PATH] [--window-label LABEL]
              [--idempotency-key KEY] [--json]
 
-Put options before the prompt or before --. A separate own option after the
-prompt is refused even after --; quote it inside the prompt to send it as text.
+Options may follow the prompt before --. After --, a separate own option
+following prompt text is refused; put options before -- or quote them inside the prompt.
 
 --project selects a registered backend project by name or ID, or by 6+ characters of an ID
 dure projects list shows short. --path selects the registered project containing the
@@ -48,12 +50,17 @@ Local paths resolve from the current directory; SSH paths must be absolute on th
 For explicit --project or --path, register the project first with
 dure projects register <project-id> --path PATH, keeping the same --backend selection.
 Use dure projects register --help for flags.
+--cloud runs a text-only Work agent on Codex Cloud with Codex CLI 0.179.0 or later.
+It starts from what's pushed to GitHub. Review changes in Codex. Use --account to select
+the login that owns the environment. Pass the complete published configuration ID, including
+its scope, to --env or omit it for Default. Follow up with dure send, dure read and dure runs.
+Local worktree, setup, permission, model, effort, terminal and inbox options do not apply.
 --worktree NAME starts a new branch in its own checkout: agent/NAME, or the name --branch gives.
 A branch that already exists is refused before anything starts.
 --name NAME names the agent, and the app titles its pane and rows with that name ahead of the
 provider's title; --worktree NAME without --name names it the same. Without either, Dure makes a
 short kebab-case name from the note, unique among live agents on that backend.
-When --space is omitted inside an exact Hmux pane, the new pane opens in the same Space.
+An agent started by another agent opens no pane and appears in Work under its lead; pass --space to open one. Closing a pane never stops its agent. When a person omits --space inside a plain Hmux terminal pane, the new pane opens in that Space.
 ${RUN_HEADLESS_HELP}
 --runtime chat|terminal chooses the interface wherever the command runs, overriding those defaults.
 chat stops before anything starts when the host has no chat runtime for the provider (it cannot
@@ -83,7 +90,8 @@ Run from inside an agent's terminal pane on the local backend, the new Run recor
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's
 tool shell, it records that agent's ID (summary.parentAgent). --no-parent records none.
 --parent links another agent on the same backend by name, Agent ID or Session ID through
-the app's Agent list; with --parent-workspace it takes an exact Session ID. The backend
+the app's Agent list; with --parent-workspace it takes a Session and workspace as dure ls
+shows them, whole or by their first 6 or more characters. The backend
 records the parent Agent beside the Session its own records bind it to now, even when the
 app hasn't shown a rehost yet (an older backend records what the caller names). An explicit
 parent the backend can't record is refused before anything starts. The parent waits for
