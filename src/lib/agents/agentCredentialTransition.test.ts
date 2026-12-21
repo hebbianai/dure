@@ -498,6 +498,10 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 			"while it may still finish",
 			refusal("provider_credential_profile_unavailable"),
 		],
+		[
+			"for a login added again while it may still finish",
+			refusal("provider_credential_profile_stale_generation"),
+		],
 		// The check it names has its own words or the new-account dialog.
 		[
 			"naming a check of its own",

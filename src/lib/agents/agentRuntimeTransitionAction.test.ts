@@ -228,6 +228,15 @@ describe("a change the backend refused, read once after it (#2662)", () => {
 		await expect(toChat(answer, after)).resolves.toBe(answer);
 		expect(mocks.transition).toHaveBeenCalledOnce();
 	});
+
+	// Sent again, it would name the same login and be refused the same way.
+	it("sends a change that names no login once, refused for the agent's own login added again", async () => {
+		const answer = refused("provider_credential_profile_stale_generation");
+		await expect(toChat(answer, asItWas)).resolves.toBeInstanceOf(
+			DureAgentRuntimeChangeRefusal,
+		);
+		expect(mocks.transition).toHaveBeenCalledOnce();
+	});
 });
 
 describe("a switch whose new login was added again since it read it (#2662, #2877)", () => {
@@ -237,8 +246,15 @@ describe("a switch whose new login was added again since it read it (#2662, #287
 		reference_id: "work",
 		credential_generation: generation,
 	});
-	/** The backend answers the first send with `first`, after which the
-	 * runtime reads as `after`, and a second send with `second`. */
+	// This switch, admitted: it may still finish.
+	const switching = {
+		...admitted,
+		targetInteractionProfile: "native_cli",
+		targetExecutionProfile: login(1),
+	};
+	/** From the runtime as it was, the backend answers the first send with
+	 * `first`, after which the runtime reads as `after`, and a second send
+	 * with `second`. */
 	const switchToWork = (
 		first: Error,
 		after: object,
@@ -246,7 +262,7 @@ describe("a switch whose new login was added again since it read it (#2662, #287
 	) => {
 		let generation = 0;
 		mocks.prepare.mockImplementation(async () => login(++generation));
-		// A second send starts from the runtime as it was, which the store holds.
+		mocks.inspect.mockResolvedValue(asItWas);
 		mocks.project.mockReturnValue({
 			selectionRevision: asItWas.selectionRevision,
 		});
@@ -289,7 +305,7 @@ describe("a switch whose new login was added again since it read it (#2662, #287
 			asItWas,
 		],
 		// It may still finish: a second send could apply it twice.
-		["a switch still under way", refused(STALE), admitted],
+		["a switch still under way", refused(STALE), switching],
 		[
 			"an answer the backend did not give",
 			new Error("transport response lost"),

@@ -99,9 +99,9 @@ export async function observeRuntimeChange(
 	throw failure;
 }
 
-/** Sends a change, and once more when the backend refused a login it names as
- * added again since the change read it, and nothing changed: #2877's "changed
- * since I looked". Sent anew, it reads that login anew (#2662). */
+/** Sends a change that names a login, and once more when the backend refused
+ * that login as added again since the change read it, and nothing changed:
+ * #2877's "changed since I looked". Sent anew, it reads the login anew (#2662). */
 export const sendOnceMoreForANewLogin = <T>(send: () => Promise<T>) =>
 	send().catch((error: unknown) =>
 		error instanceof DureAgentRuntimeChangeRefusal &&

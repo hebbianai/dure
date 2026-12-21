@@ -90,11 +90,15 @@ export interface AgentRuntimeTransitionObserver {
 
 /** Executes one explicit runtime mutation against the backend-owned revision.
  * Every UI surface calls this action and observes the one atomic store
- * projection written from its backend receipt. */
+ * projection written from its backend receipt. A change that names a login
+ * prepares it anew when sent once more. */
 export const transitionAgentRuntime = (
 	request: AgentRuntimeTransitionRequest,
 	observer?: AgentRuntimeTransitionObserver,
-) => sendOnceMoreForANewLogin(() => transitionOnce(request, observer));
+) =>
+	request.credentialAction
+		? sendOnceMoreForANewLogin(() => transitionOnce(request, observer))
+		: transitionOnce(request, observer);
 
 async function transitionOnce(
 	{
