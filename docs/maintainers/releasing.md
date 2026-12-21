@@ -548,8 +548,12 @@ The Release workflow adds Linux x86_64 and arm64 AppImage and Debian packages
 to the same draft as the macOS app while the repository variable
 `DURE_RELEASE_LINUX` is `true`, as it has been since v0.2.63. They are a public
 beta. With the variable off, the `linux-packages` and `linux-sign` jobs are
-skipped and the draft holds the four macOS files only. The macOS jobs never
-depend on the Linux jobs either way.
+skipped and the draft holds the four macOS files only, and the macOS build
+builds its Linux SSH host programs itself. With it on, the macOS build takes
+them from this run's Linux supply (step 1), so both apps ship one build of
+them under one id. No macOS job lists a Linux job in `needs`, but a supply
+that fails, or does not match its receipt, fails the macOS build too: it never
+builds them itself under that id.
 
 How the packages are made:
 
@@ -558,7 +562,11 @@ How the packages are made:
    `scripts/linux-desktop-supply.mjs supply` cross-builds the Hmux sidecars,
    the Linux SSH host runtimes and the remote checkout helper for both
    architectures: they compile C code with the pinned Ghostty Zig toolchain,
-   which only runs on macOS ARM64. Hosted `ubuntu-22.04` and `ubuntu-22.04-arm`
+   which only runs on macOS ARM64. Meanwhile the macOS build's SSH lane
+   builds the macOS SSH host programs, then waits for this supply's artifact
+   and stages its Linux SSH host runtimes and checkout helper. The macOS app
+   and both Linux packages each check those trees against the supply's
+   receipt. Hosted `ubuntu-22.04` and `ubuntu-22.04-arm`
    runners stage that supply, build the packages with the beta updater
    configuration and start each AppImage under a virtual display. The build
    also stages the Dure CLI payload (CLI, its Node runtime, the control-plane
@@ -611,7 +619,8 @@ A run with Linux on asks for `macos-release` approval once more, for
 run; fix the cause and use **Re-run failed jobs**, which repeats only the failed
 Linux jobs and the draft. The four macOS files stay in their own
 `release-assets-vX.Y.Z` artifact meanwhile; nothing is rebuilt or re-signed for
-macOS.
+macOS. A failed supply also fails the macOS build; the same re-run repeats
+both, and the macOS build takes the new supply.
 
 `verify`, `publish`, `metadata-only` and `recover-draft` detect Linux from the
 run itself: when `linux-sign` succeeded they also download
