@@ -4767,7 +4767,31 @@ fn backend_observation(descriptor: &ServiceDescriptor) -> Value {
     })
 }
 
+/// The longest `message` of a refusal that the app's and the CLI's readers
+/// take. They call a longer one, or one with a control character, a malformed
+/// response, and the refusal it carries is lost (#2653).
+const MAX_ERROR_MESSAGE_BYTES: usize = 512;
+
+/// `message` on one line and within [`MAX_ERROR_MESSAGE_BYTES`]: a provider's
+/// own text can be longer, or span lines.
+fn wire_error_message(message: &str, code: &str) -> String {
+    let line = message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>();
+    let line = line.trim();
+    if line.is_empty() {
+        return code.to_owned();
+    }
+    if line.len() <= MAX_ERROR_MESSAGE_BYTES {
+        return line.to_owned();
+    }
+    let (kept, _) = agent_final_response::cut(line, MAX_ERROR_MESSAGE_BYTES - '…'.len_utf8());
+    format!("{kept}…")
+}
+
 fn backend_error_body(error: BackendDispatchError) -> Value {
+    let message = wire_error_message(&error.message, &error.code);
     let mut details = match error.details {
         Some(Value::Object(details)) => details,
         Some(value) => {
@@ -4780,7 +4804,7 @@ fn backend_error_body(error: BackendDispatchError) -> Value {
     details.insert("disposition".into(), json!(error.disposition));
     json!({
         "code": error.code,
-        "message": error.message,
+        "message": message,
         "details": Value::Object(details),
     })
 }
