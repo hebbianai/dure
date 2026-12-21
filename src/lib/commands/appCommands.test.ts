@@ -10,6 +10,7 @@ import { t } from "@/lib/i18n";
 import { rankNativeSearchItems } from "@/lib/search/nativeSearch";
 import { appCommandSearchItems } from "@/lib/search/nativeSearchAppCommands";
 import { resolveShortcuts } from "@/lib/settings/shortcutBindings";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { allShortcuts } from "@/lib/settings/settingsShortcuts";
 
 const SPACES = [
@@ -75,8 +76,8 @@ describe("app command registry", () => {
 			if (shortcut.id === "switch-desktop") {
 				// The range is listed once per Space, each row with its own step.
 				expect(spaceRows().map((item) => item.shortcut)).toEqual([
-					[["⌘", "2"]],
-					[["⌘", "3"]],
+					[["Ctrl", "2"]],
+					[["Ctrl", "3"]],
 				]);
 				continue;
 			}
@@ -88,6 +89,10 @@ describe("app command registry", () => {
 		const remapped = {
 			"split-right": { mod: true, shift: false, alt: true, key: "r" },
 		};
+		expect(itemFor("split-right", EVERYTHING, remapped)?.shortcut).toEqual([
+			["Ctrl", "Alt", "R"],
+		]);
+		setDesktopPlatform("macos");
 		expect(itemFor("split-right", EVERYTHING, remapped)?.shortcut).toEqual([
 			["⌘", "⌥", "R"],
 		]);
@@ -215,9 +220,15 @@ describe("Space commands", () => {
 				shortcut,
 			]),
 		).toEqual([
-			["desk-main", [["⌘", "1"]]],
-			["desk-plan", [["⌘", "3"]]],
+			["desk-main", [["Ctrl", "1"]]],
+			["desk-plan", [["Ctrl", "3"]]],
 		]);
+		setDesktopPlatform("macos");
+		expect(
+			spaceRows({ ...EVERYTHING, activeSpaceId: "desk-api" }).map(
+				({ shortcut }) => shortcut,
+			),
+		).toEqual([[["⌘", "1"]], [["⌘", "3"]]]);
 	});
 
 	it("has no Space to switch to in a one-Space app", () => {

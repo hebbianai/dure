@@ -2248,7 +2248,7 @@ describe("public CI change planning", () => {
     [".github/workflows/public-repository.yml", true],
     // Modules the phone's build of these crates leaves out with their features.
     ["hmux/crates/hmux-client/src/runtime_broker.rs", false],
-    ["hmux/crates/hmux-host/src/terminal_replay/terminal_model.rs", false],
+    ["hmux/crates/hmux-host/src/terminal_replay/ghostty_core.rs", false],
     // Crates the phone doesn't link.
     ["crates/hebbian-process-sampler/src/lib.rs", false],
     ["crates/dure-app/src/lib.rs", false],

@@ -10,10 +10,10 @@ import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGen
 import { t } from "@/lib/i18n";
 import {
 	createDureBackendRequester,
-	type DureBackendIdentity,
-	type DureBackendInvoke,
+	type DureBackendIdentity, type DureBackendInvoke,
 	DureBackendRequestError,
 	type DureBackendResponse,
+	projectRootRefusalMessage,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
@@ -138,7 +138,7 @@ export class DureAgentRunError extends Error {
 			code === "agent_spawn_provider_unavailable" && typeof reason === "string"
 				? PROVIDER_SETUP_MESSAGES.get(reason)
 				: undefined;
-		super(key ? t(key) : message);
+		super(key ? t(key) : (projectRootRefusalMessage(code) ?? message));
 		this.name = "DureAgentRunError";
 	}
 }

@@ -7,24 +7,23 @@ import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { isAgentPinned } from "@/lib/agents/agentPin";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
 	conversationPresentationRevision,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
-import type { DirectConversationsState } from "@/lib/team/direct/directConversations";
 import { workRowKeyOf } from "@/lib/work/agentInWork";
 import {
 	type ListAgent,
 	shownWorkRow,
-	type WorkConversationList,
 	type WorkConversationRow,
 	workConversationList,
 } from "@/lib/work/conversationList";
 import type { AppAgent } from "@/lib/work/directConversationView";
+import { workListAgents } from "@/lib/work/workListAgents";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { organizeWorkRows } from "@/lib/work/workSections";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -39,13 +38,7 @@ export type WorkRow = WorkConversationRow<WorkListAgent>;
 /** The new Work screen's one list (#2651), over the person's conversations
  * with their agents on every backend and the agents this app runs, and the
  * row it shows (`shownWorkRow`). */
-export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
-	selected: WorkRow | undefined;
-	/** A conversation asked for is not in the list yet while a backend is
-	 * still read. */
-	waiting: boolean;
-	direct: DirectConversationsState;
-} {
+export function useWorkConversations() {
 	const direct = useDirectConversations();
 	const pins = useStore((state) => state.pinnedPanes);
 	const agents = useStore((state) => state.agents);
@@ -57,30 +50,17 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 	const startedKey = started ? `${started.profile}\n${started.agentId}` : undefined;
 	const chosen = useWorkConversationStore((state) => state.selected);
 	const opening = useWorkConversationStore((state) => state.opening);
-	const list = useMemo(
+	const base = useMemo(
 		() =>
 			workConversationList(
-				agents.map((agent): WorkListAgent => {
-					const activityAt = activityTimes.get(agent);
-					const profile = agentBackendProfileId(agent);
-					return {
-						id: agent.id,
-						profile,
-						pinned: isAgentPinned(pins, profile, agent.id),
-						managed: relations.managerOf(agent.id) !== undefined,
-						leads: relations.managedBy(agent.id).length > 0,
-						needsPerson: needsPerson.has(agent.id),
-						session: sessionOf(displayStates[agent.id]),
-						...(activityAt === undefined ? {} : { activityAt }),
-						...(agent.startedAtMs === undefined ? {} : { startedAt: agent.startedAtMs }),
-						app: agent,
-					};
-				}),
+				workListAgents(agents, relations, needsPerson, displayStates, activityTimes, pins),
 				direct.rows,
 				startedKey,
 			),
 		[agents, pins, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey],
 	);
+	const choices = useWorkListChoices();
+	const list = useMemo(() => ({ ...base, ...organizeWorkRows(base, choices) }), [base, choices]);
 	// One that search found stays the one that shows, though the list
 	// leaves it out.
 	const { row: selected, waiting } = shownWorkRow(list, {
@@ -89,7 +69,7 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 		organizationOf: (profile) => directConversations().workspaceOf(profile)?.organization,
 		reading: direct.sources.length === 0 || direct.sources.some(({ state }) => state === "reading"),
 	});
-	return { ...list, selected, waiting, direct };
+	return { ...list, choices, selected, waiting, direct };
 }
 
 export { workRowKeyOf };
@@ -97,12 +77,6 @@ export { workRowKeyOf };
 /** Work and the agent's pane share the pin on its backend. */
 export function setWorkRowPinned(row: WorkRow, pinned: boolean): void {
 	if (row.agent) useStore.getState().setAgentPinned(row.agent.profile, row.agent.id, pinned);
-}
-
-/** An agent this window can't reach, or hasn't yet, is not called ended. */
-function sessionOf(state: AgentDisplayState | undefined): ListAgent["session"] {
-	if (state === "exited") return "ended";
-	return state === undefined || state === "unknown" ? "unreached" : "live";
 }
 
 /** What a row calls its agent: the app's title for it, else the name its
