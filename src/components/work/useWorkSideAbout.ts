@@ -432,5 +432,7 @@ export function useWorkSideResume(agent: Agent): () => Promise<void> {
 		signIn: () => void revealAgent(agent.id),
 		close: () => {},
 	});
-	return recovery.resume;
+	return useCallback(async () => {
+		await recovery.resume();
+	}, [recovery]);
 }

@@ -624,12 +624,17 @@ describe("transitionAgentRuntime with two hosts sharing an agent ID", () => {
 		provider: "claude",
 		projectId: remoteProject.id,
 		sessionId: "sess-remote",
-		runtimeBinding: managedBindingFixture({
+		runtimeBinding: {
+			schemaVersion: 1,
+			runtime: "hmux_managed_v1",
 			source: "ssh",
 			hostId: "ssh-dev",
 			backendProfileId: "ssh-dev",
 			sessionId: "sess-remote",
-		}),
+			workspaceId: "ws-remote",
+			createIdempotencyKey: "create-remote-1",
+			commandBridgeNonce: "nonce-remote-1",
+		},
 	});
 
 	beforeEach(() => {
