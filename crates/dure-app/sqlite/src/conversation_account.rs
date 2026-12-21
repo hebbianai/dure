@@ -30,8 +30,9 @@ impl SqliteDomainStore {
     ) -> Result<bool, DomainStoreErrorV1> {
         let transitions: Vec<AgentRuntimeTransitionRecordV1> =
             self.records_of(COMMITTED_TRANSITIONS, conversation).await?;
+        // A move to another provider (#2857) resumes no conversation there.
         if transitions.iter().any(|transition| {
-            &transition.intent.source.provider_id == provider_id
+            transition.intent.target_provider_id() == provider_id
                 && transition.intent.moves_account()
         }) {
             return Ok(true);

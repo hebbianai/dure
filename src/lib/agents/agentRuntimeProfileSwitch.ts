@@ -86,7 +86,8 @@ function matchesCommittedWorkspaceMove(
 			profile.interactionSessionId === source.interactionSessionId &&
 			source.agentId === agent.id &&
 			source.providerId === agent.provider &&
-			source.providerConversationRef === agent.conversationId
+			(agent.conversationId === undefined ||
+				source.providerConversationRef === agent.conversationId)
 		);
 	}
 	const binding = agent.runtimeBinding;

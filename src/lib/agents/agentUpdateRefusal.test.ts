@@ -49,6 +49,20 @@ describe("agentUpdateRefusal", () => {
 		expect(warn).not.toHaveBeenCalled();
 	});
 
+	it("says that another session's claim on the conversation kept a session, in the app's sentence (#2880)", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const kept = new DureAgentRuntimeSourceActiveError(
+			refusal("agent_runtime_source_retained", {
+				reasonCode: "hmux_managed_conversation_writer_conflict",
+			}),
+		);
+
+		expect(agentUpdateRefusal("agent-1", kept)).toBe(
+			t("agents.runtime.sourceKeptWriter"),
+		);
+		expect(warn).not.toHaveBeenCalled();
+	});
+
 	it("says nothing of a code or text it has no sentence for, and logs them instead", () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 

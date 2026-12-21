@@ -51,6 +51,14 @@ new version of Dure in a manifest or lockfile is no such change. For a change th
 only reaches the part, through a crate it links or a shared file, the lints, types
 and compile checks run before the merge and the job after it.
 
+A merge queue entry also leaves out such a job when its pull request's own run
+passed it on the same head in the last six hours. It runs the job again when the
+change touches the part's own files on the ground where a later fix can't take a
+mistake back: saved data and its steps, protocols between versions, sign-in and
+accounts, remote access and keys, the updater, and starting and stopping sessions
+(`onSensitiveGround` in the scope classifier). What two changes break only
+together then shows in the run after the merge.
+
 [after-merge.yml](../../.github/workflows/after-merge.yml) runs the three jobs on
 `main`, for everything since its last successful run, whether or not the queue ran
 them. One run goes on while a newer push replaces the one waiting behind it. Its
@@ -323,7 +331,9 @@ dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the
 [merge queue cleanup](../../.github/workflows/merge-queue-cleanup.yml) then cancels the
-old ones, which nothing waits for. It also removes the copies of `main`'s caches
+old ones, which nothing waits for. A run whose entry was replaced before its
+plan job started stops in that job, before its other jobs take machines: the
+cleanup waits for a machine like any other job. It also removes the copies of `main`'s caches
 that a newer copy of the same cache replaced, so that they don't push the ones in
 use out of GitHub's room for a repository's caches. It has a
 [switch](ci-switches.md) as well.

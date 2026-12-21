@@ -73,10 +73,9 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
     settings: &ProviderTurnSettings,
     conversation_service: Arc<AgentConversationService<S>>,
 ) -> Result<AttachedProviderConnection, Error> {
-    let (client, incoming) = JsonRpcSocketClient::connect(endpoint)
+    let (client, incoming) = JsonRpcSocketClient::connect(endpoint, login.patience())
         .await
         .map_err(failed_at("connect"))?;
-    let client = client.with_patience(login.patience());
     // What arrives before the replies, as a busy turn's notifications and
     // those the connection driver kept while no backend was attached, is
     // taken out while the attach waits: a full incoming channel stops the
@@ -521,7 +520,9 @@ mod tests {
         service: &Arc<AgentConversationService<crate::SqliteDomainStore>>,
         turns: Value,
     ) {
-        let (client, incoming) = JsonRpcSocketClient::connect(socket_path).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(socket_path, Default::default())
+            .await
+            .unwrap();
         let earlier = CodexTimelineBridge::new(
             binding.clone(),
             client,

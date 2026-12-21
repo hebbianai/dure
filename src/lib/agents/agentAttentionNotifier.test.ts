@@ -65,6 +65,7 @@ import {
   notifyAgentExited,
 } from "@/lib/agents/agentAttentionNotifier";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { windowChatViews } from "@/lib/team/chatViews";
 
 function mountedPane(panelId: string, component = "agent", params: Record<string, unknown> = { agentRef: { agentId: "agent-a" } }) {
   const panel = { id: panelId, params, api: { component, getParameters: () => params, isActive: true, isVisible: true } };
@@ -638,6 +639,43 @@ describe("agent messages (dure notify)", () => {
       desktop: { status: "shown" },
       phone: { status: "not_sent", reason: "unsupported" },
     });
+  });
+
+  it("holds back a kept message while a window shows the newest of its conversation", async () => {
+    const kept = { organization: "org-1", conversation: `cnv-${"a".repeat(32)}` };
+    const elsewhere = { organization: "org-1", conversation: `cnv-${"b".repeat(32)}` };
+    windowChatViews.said("main", { ...kept, latest: true });
+    try {
+      mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: true });
+      expect(await notifyAgentEvent("agent-a", "message", "Done", { eventId: "notify:k.1", kept })).toEqual({
+        agent: { id: "agent-a", name: "Codex", project: "Workspace" },
+        desktop: { status: "not_sent", reason: "visible" },
+        phone: { status: "not_sent", reason: "unsupported" },
+      });
+      expect(mocks.systemNotify).not.toHaveBeenCalled();
+      // Another conversation, or one not kept, is shown.
+      expect((await notifyAgentEvent("agent-a", "message", "Done", { eventId: "notify:k.2", kept: elsewhere })).desktop)
+        .toEqual({ status: "shown" });
+      expect((await notifyAgentEvent("agent-a", "message", "Done", { eventId: "notify:k.3" })).desktop)
+        .toEqual({ status: "shown" });
+      // Scrolled up from its newest message, the person has not seen it.
+      windowChatViews.said("main", { ...kept, latest: false });
+      expect((await notifyAgentEvent("agent-a", "message", "Done", { eventId: "notify:k.4", kept })).desktop)
+        .toEqual({ status: "shown" });
+      // With "Suppress while focused" off it is shown in view too.
+      windowChatViews.said("main", { ...kept, latest: true });
+      mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: false });
+      expect((await notifyAgentEvent("agent-a", "message", "Done", { eventId: "notify:k.5", kept })).desktop)
+        .toEqual({ status: "shown" });
+      // The person's mute is named before what is in view.
+      mocks.storeState.agents = [{ id: "agent-a", name: "Codex", projectId: "project-a", notificationsMuted: true }];
+      mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: true });
+      expect((await notifyAgentEvent("agent-a", "message", "Done", { eventId: "notify:k.6", kept })).desktop)
+        .toEqual({ status: "not_sent", reason: "muted" });
+      expect(mocks.systemNotify).toHaveBeenCalledTimes(4);
+    } finally {
+      windowChatViews.said("main", null);
+    }
   });
 
   it("lets a dispatched worker's explicit message through", async () => {

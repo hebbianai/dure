@@ -168,9 +168,16 @@ export function sendBackend({
       : input.receipt.intent.turnId === body.turnId ? "started" : "steered" };
   };
   const defaults = {
-    "agent_spawn.list": (request) => ({ schemaVersion: 1, nextCursor: null,
-      runs: runs.filter((entry) => [entry.name, entry.agentId, entry.operationId].includes(request.body.selector))
-        .sort((left, right) => (left.operationId < right.operationId ? -1 : 1)) }),
+    // As the backend lists them: Runs the selector names, if any, after the
+    // cursor, in operation ID order, 64 a page.
+    "agent_spawn.list": ({ body: { selector, after } }) => {
+      const listed = runs.filter((entry) => (selector === undefined ||
+          [entry.name, entry.agentId, entry.operationId].includes(selector)) &&
+          (after === undefined || entry.operationId > after))
+        .sort((left, right) => (left.operationId < right.operationId ? -1 : 1));
+      const page = listed.slice(0, 64);
+      return { schemaVersion: 1, runs: page, nextCursor: listed.length > 64 ? page.at(-1).operationId : null };
+    },
     "projects.list": () => projectsOf(projects),
     "agent_runtime.projection.inspect": (request) => runtimeOf(request.body.agentId, running[request.body.agentId]),
     "agent_runtime.wake": ({ body: { agentId, operationId, expectedJournalRevision } }) => {

@@ -25,6 +25,7 @@ mod checkout_handoff;
 mod deferred;
 mod idle_candidates;
 mod in_place;
+mod provider_move;
 mod queued_input;
 mod recorded_session_agents;
 mod request_replay;
@@ -144,6 +145,7 @@ fn intent(operation: &str, idempotency_key: &str) -> AgentRuntimeTransitionInten
         requested_at_ms: 110,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
+        target_provider_id: None,
     }
 }
 

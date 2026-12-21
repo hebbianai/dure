@@ -11,14 +11,15 @@
 // minutes after its run. So each time it looks at all recent runs that failed.
 // It comments only when the queue took the pull request out for this run's
 // commit, once per run. A run of an entry that GitHub replaced before it failed
-// says nothing about the pull request, which then stands in the queue again. A
+// says nothing about the pull request, which then stands in the queue again, and
+// neither does a run that stopped because its entry was already gone. A
 // change that does not compile cancels its own run (stop-early in
 // public-repository.yml), so a cancelled run counts once one of its jobs failed.
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { gitHubApi, gitHubGraphql } from "./lib/github-api.mjs";
-import { lastQueueRemoval, mergeQueueEntryPullRequest, readQueueState } from "./lib/main-merge-queue.mjs";
+import { lastQueueRemoval, mergeQueueEntryPullRequest, readQueueState, REPLACED_ENTRY_STEP } from "./lib/main-merge-queue.mjs";
 import { RELEASE_CI_REQUIRED_JOB } from "./lib/release-gate.mjs";
 
 // GitHub records a removal within 20 seconds after a run of the queue ends: the
@@ -30,6 +31,9 @@ export const LOOK_MS = 15_000;
 const RECENT_RUNS = 50;
 const STOPPED = new Set(["failure", "cancelled"]);
 const PASSED = new Set(["success", "skipped", "neutral"]);
+// The step that stops a run whose entry GitHub had already replaced or removed.
+const stoppedAsReplaced = (job) =>
+  job.steps?.some((step) => step.name === REPLACED_ENTRY_STEP && step.conclusion === "failure") ?? false;
 // The required result fails in every cancelled queue run, whatever the reason.
 const failedItself = (job) =>
   !PASSED.has(job.conclusion) && job.conclusion !== "cancelled" && job.name !== RELEASE_CI_REQUIRED_JOB;
@@ -87,6 +91,7 @@ export async function commentOnRemovals({ api, graphql, gh, repository, sleep = 
     if (!forThisRun || removal.reason === "manual") return `The merge queue did not take #${number} out for run ${run.id}.`;
     if (hasComment(run, number)) return `#${number} has the comment for run ${run.id}.`;
     const jobs = latestRunJobs(api, repository, run.id);
+    if (jobs.some(stoppedAsReplaced)) return `Run ${run.id} stopped because GitHub had already replaced or removed its entry.`;
     if (run.conclusion === "cancelled" && !jobs.some(failedItself)) return `Run ${run.id} was cancelled before one of its jobs failed.`;
     const body = removalComment({ run, jobs, reason: removal.reason });
     gh(["api", "--method", "POST", `repos/${repository}/issues/${number}/comments`, "-f", `body=${body}`]);
