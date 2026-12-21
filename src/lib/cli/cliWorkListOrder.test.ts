@@ -42,6 +42,26 @@ describe("the Work list the CLI reads stands in the screen's order (#2651)", () 
 		expect(await ids()).toEqual([second.id, first.id]);
 	});
 
+	it("reads each backend's agent by its own sessions, though two have one id (#3259)", async () => {
+		const there = agentFixture({
+			id: first.id,
+			sessionId: "s-second",
+			interactionProfile: {
+				schemaVersion: 1,
+				kind: "structured_protocol",
+				backendProfileId: "server",
+				interactionSessionId: "interaction-there",
+			},
+		});
+		useStore.setState({ agents: [first, there] });
+		const profiles = async () =>
+			(await workListCommand({ schemaVersion: 1, operation: "list" })).rows.map((row) => row.profile);
+		active(at + 1_000, at);
+		expect(await profiles()).toEqual(["local", "server"]);
+		active(at, at + 1_000);
+		expect(await profiles()).toEqual(["server", "local"]);
+	});
+
 	it("puts the conversation the person just started from New first", async () => {
 		active(at + 1_000, at);
 		useWorkNewStore.setState({ started: { profile: "local", agentId: second.id } as StartedNewAgent });
