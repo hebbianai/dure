@@ -11,6 +11,7 @@ import {
 } from "@/lib/agents/programStatus";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
+import { compactDuration } from "@/lib/ui/moment";
 
 export type AgentNow =
 	/** It works, as its mark names it: what its program reports it is doing
@@ -70,12 +71,12 @@ export function unansweredSinceMs(
 }
 
 /** How long a working agent has worked, for a list's row: the line's own
- * time without its seconds ("9m", "1h 05m"), and nothing in its first
- * minute. A row is read at a glance and its clock ticks twice a minute. */
+ * time without its seconds ("9m", "1h 05m" in English), and nothing in its
+ * first minute. A row is read at a glance and its clock ticks twice a minute. */
 export function workedFor(sinceMs: number | undefined, nowMs: number): string {
 	const ms = sinceMs === undefined ? 0 : nowMs - sinceMs;
 	if (ms < 60_000) return "";
-	return ms < 3_600_000 ? `${Math.floor(ms / 60_000)}m` : formatWorkedDuration(ms);
+	return ms < 3_600_000 ? compactDuration([[Math.floor(ms / 60_000), "minute"]]) : formatWorkedDuration(ms);
 }
 
 /** At rest there is no line. */

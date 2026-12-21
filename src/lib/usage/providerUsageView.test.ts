@@ -519,6 +519,17 @@ describe("the Codex usage view: notices", () => {
 		expect(codex(u5, { credentialId }).notices).toEqual(notices);
 	});
 
+	it("says how long ago it was measured in the reader's language", () => {
+		setLang("ko");
+		try {
+			expect(codex(report({ codexAccountSnapshots: [codexSnapshot()] })).notices[0]).toBe(
+				t("usage.source.appServerCaptured", { ago: "3분" }),
+			);
+		} finally {
+			setLang("en");
+		}
+	});
+
 	it("never offers the Claude collector", () => {
 		expect(codex(report()).offerCollectorInstall).toBe(false);
 	});

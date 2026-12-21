@@ -7,6 +7,7 @@
 // folded line counts, as semantic values; each client turns them into its own
 // copy. It imports no store, i18n or React, so the phone's build can share it.
 import type { ProviderTaskStatus } from "@/lib/agents/providerTaskStatus";
+import { compactDurationIn } from "@/lib/ui/compactDuration";
 
 /** Where one piece of the work stands. */
 export type BackgroundWorkStatus = Exclude<ProviderTaskStatus, "unknown">;
@@ -85,12 +86,12 @@ function backgroundWorkRunning(counts: BackgroundWorkCounts): number {
 	return counts.subagents + counts.workflows + counts.shells + counts.monitors;
 }
 
-/** How long something has run, compactly: "45s", "9m", "1h05m". */
-export function formatBackgroundWorkElapsed(ms: number): string {
+/** How long something has run, compactly, in `language`: "45s", "9m",
+ * "1h 05m" in English. */
+export function formatBackgroundWorkElapsed(ms: number, language: string): string {
 	const seconds = Math.max(0, Math.floor(ms / 1000));
-	if (seconds < 60) return `${seconds}s`;
+	if (seconds < 60) return compactDurationIn(language, [[seconds, "second"]]);
 	const minutes = Math.floor(seconds / 60);
-	if (minutes < 60) return `${minutes}m`;
-	const hours = Math.floor(minutes / 60);
-	return `${hours}h${String(minutes % 60).padStart(2, "0")}m`;
+	if (minutes < 60) return compactDurationIn(language, [[minutes, "minute"]]);
+	return compactDurationIn(language, [[Math.floor(minutes / 60), "hour"], [minutes % 60, "minute"]], true);
 }

@@ -1,6 +1,7 @@
 // A moment as a clock shows it, in the reader's language (`clockMoment.ts`).
 import { currentLang } from "@/lib/i18n";
 import { CLOCK, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
+import { compactDurationIn, type DurationPart } from "@/lib/ui/compactDuration";
 
 export { daysBefore } from "@/lib/ui/clockMoment";
 
@@ -20,4 +21,9 @@ export function clockTime(ms: number): string {
 /** `momentLabelIn` the reader's language. */
 export function momentLabel(ms: number, nowMs: number): string {
 	return momentLabelIn(currentLang(), ms, nowMs);
+}
+
+/** `compactDurationIn` the reader's language. */
+export function compactDuration(parts: readonly DurationPart[], padded = false): string {
+	return compactDurationIn(currentLang(), parts, padded);
 }

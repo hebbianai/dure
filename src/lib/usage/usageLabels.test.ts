@@ -8,6 +8,7 @@ import {
 	codexCreditsLabel,
 	codexResetCreditsLabel,
 	uncheckedUsageNote,
+	withInlineReset,
 } from "./usageLabels";
 
 function snapshot(
@@ -170,6 +171,30 @@ describe("Codex credit labels", () => {
 		expect(
 			codexCreditsLabel({ ...value, attemptedAt: 110, error: "failed" }, 110),
 		).toBe(t("usage.credits.lastKnown", { credits: label }));
+	});
+});
+
+describe("a reset said after a line", () => {
+	it("says the time until the reset in the reader's language", () => {
+		// Each test leaves the language as it found it: the suites around this
+		// one set theirs once, when the file is read.
+		const shown = currentLang();
+		try {
+			setLang("ko");
+			expect(withInlineReset("x", "1d 2h")).toBe(
+				`x ${t("usage.reset.inlineDotted", { reset: "1일 2시간" })}`,
+			);
+			setLang("en");
+			expect(withInlineReset("x", "1d 2h")).toBe(
+				`x ${t("usage.reset.inlineDotted", { reset: "1d 2h" })}`,
+			);
+		} finally {
+			setLang(shown);
+		}
+	});
+
+	it("leaves the line as it is with no reset", () => {
+		expect(withInlineReset("x", null)).toBe("x");
 	});
 });
 

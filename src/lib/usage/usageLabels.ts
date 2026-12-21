@@ -79,6 +79,13 @@ export function usageResetLabel(value: string | null): string | null {
 	return value ? t("usage.reset.standalone", { reset: value }) : null;
 }
 
+/** `line`, then when the limit resets: `reset` is the raw duration (`1d 2h`),
+ * said here in the reader's language. */
+export function withInlineReset(line: string, reset: string | null): string {
+	const said = usageDurationLabel(reset);
+	return said ? `${line} ${t("usage.reset.inlineDotted", { reset: said })}` : line;
+}
+
 /** How a list shows a separate limit (a model's own budget): its weekly
  * window when the provider reports one, else the window that binds, under
  * the period and the provider's name for it. `resetLabel` is the raw
@@ -267,8 +274,6 @@ export function separateLimitTipLines(
 	meters: readonly NamedLimitMeter[],
 	fallbackName: string,
 ): string[] {
-	const withReset = (line: string, reset: string | null) =>
-		reset ? `${line} ${t("usage.reset.inlineDotted", { reset })}` : line;
 	return meters.flatMap((meter) => {
 		const model = meter.limitName ?? fallbackName;
 		const pct = Math.round(meter.pct ?? 0);
@@ -278,10 +283,10 @@ export function separateLimitTipLines(
 				: meter.window === "5h"
 					? t("usage.limit.tipModelFiveHourPct", { model, pct })
 					: t("usage.limit.tipNamedPct", { model, pct });
-		const lines = [withReset(primary, meter.resetLabel)];
+		const lines = [withInlineReset(primary, meter.resetLabel)];
 		if (meter.window === "5h" && meter.weeklyPct != null) {
 			lines.push(
-				withReset(
+				withInlineReset(
 					t("usage.limit.tipModelWeeklyPct", {
 						model,
 						pct: Math.round(meter.weeklyPct),
