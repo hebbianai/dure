@@ -146,6 +146,41 @@ async fn an_old_fallback_leaves_one_visible_person_or_remote_input() {
         assert!(dure_app::agent_input_is_unconfirmed(
             effect.provider_receipt.as_ref()
         ));
+        let projected = page
+            .rows
+            .iter()
+            .find(|row| row.item.client_message_id.as_ref() == Some(&fallback))
+            .unwrap()
+            .clone();
+        assert!(
+            matches!(&projected.item.body, AgentTimelineItemBodyV1::ProviderEvidence { namespace, kind, .. }
+            if namespace == "dure.delivery" && kind == "unconfirmed")
+        );
+        projected.item.body.validate().unwrap();
+        let before = AgentTimelineCursorV1 {
+            sequence: projected.cursor.sequence + 1,
+            ..projected.cursor.clone()
+        };
+        let one = read_page(
+            &store,
+            AgentTimelineReadDirectionV1::Before,
+            Some(before.clone()),
+            1,
+        )
+        .await;
+        assert_eq!(one.rows, [projected.clone()]);
+        store.close().await;
+        let store = SqliteDomainStore::open(&root.path().join("lost-ack-visible.sqlite"))
+            .await
+            .unwrap();
+        let reopened = read_page(
+            &store,
+            AgentTimelineReadDirectionV1::Before,
+            Some(before),
+            1,
+        )
+        .await;
+        assert_eq!(reopened.rows, [projected]);
         // The person can deliberately send the same words under a fresh ID.
         let resend = AgentStartTurnIntentV1 {
             input: input.input.clone(),
@@ -314,4 +349,30 @@ async fn the_unconfirmed_fallback_filter_uses_existing_queue_and_effect_indexes(
         !details.iter().any(|line| line.starts_with("SCAN ")),
         "{details:?}"
     );
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        crate::remote_message_notices::unconfirmed_fallback_sql(),
+    )))
+    .bind(interaction_binding().interaction_session_id.as_str())
+    .bind("queued-input-1-queued")
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    for table in ["queued", "source"] {
+        assert!(
+            details
+                .iter()
+                .any(|line| line.contains(&format!("SEARCH {table} USING"))
+                    && line.contains("interaction_session_id=? AND client_message_id=?")),
+            "{details:?}"
+        );
+        assert!(
+            !details
+                .iter()
+                .any(|line| line.contains(&format!("SCAN {table}"))),
+            "{details:?}"
+        );
+    }
 }
