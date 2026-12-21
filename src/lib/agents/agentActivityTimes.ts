@@ -7,7 +7,7 @@ import type { Agent } from "@/types";
 /** When an agent was last active: its latest prompt or its provider
  * conversation's latest activity, the time its rows show
  * (`agentRowActivityAt`). */
-export function agentActivityAt(
+function agentActivityAt(
 	agent: Agent,
 	promptActivity: AppState["sessionActivity"][string] | undefined,
 ): number | undefined {
