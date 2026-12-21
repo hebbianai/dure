@@ -4,13 +4,15 @@ import { runCommandLine, withAgentId } from "./run-reference.mjs";
 import { resumeLoginSteps } from "./runtime-source-busy.mjs";
 
 /** How to continue a conversation in the Agent that has it now (`heldBy` of
- * a refused Resume): open it while its session runs, else resume it. */
+ * a refused Resume): open it while its session runs, resume it once that
+ * ended, and look first when Hmux didn't say. */
 export const conversationHolderSteps = (heldBy, backendId) => {
   if (!heldBy) return [];
   const holder = { selector: heldBy.agentId, backendId };
-  return heldBy.running
-    ? [`Open: ${runCommandLine(holder, "open")} --space <space-id>`]
-    : [`Resume: ${runCommandLine(holder, "resume", "--confirm-restart")}`];
+  const open = `Open: ${runCommandLine(holder, "open")} --space <space-id>`;
+  if (heldBy.state === "running") return [open];
+  if (heldBy.state === "ended") return [`Resume: ${runCommandLine(holder, "resume", "--confirm-restart")}`];
+  return [`Status: ${runCommandLine(holder, "show")}`, open];
 };
 
 /** What to run next about one recovery. A preview is applied by name, and so
@@ -19,6 +21,9 @@ export const conversationHolderSteps = (heldBy, backendId) => {
 export function runRecoverySteps(recovery, reference) {
   const { continuation, state } = recovery;
   if (!continuation || (recovery.ok && state !== "preview")) return [];
+  // The conversation went on in another session: only its Agent continues it,
+  // and nothing of this Agent's restart is left to finish or retry.
+  if (state === "refused" && recovery.writer) return conversationHolderSteps(recovery.heldBy, reference.backendId);
   const guidance = recoveryGuidance(continuation);
   if (continuation.finish) return [
     guidance && continuation.retained ? guidance
@@ -36,8 +41,6 @@ export function runRecoverySteps(recovery, reference) {
   // for its conversation has no restart now that could help, and a Resume
   // refused for its own login names its own step.
   if (state === "refused") {
-    // The conversation went on in another session: only its Agent continues it.
-    if (recovery.writer) return conversationHolderSteps(recovery.heldBy, reference.backendId);
     return continuation.restartNow ? restartNowLines(continuation) : resumeLoginSteps(recovery.error, reference);
   }
   // The backend answered that nothing started; a new resume reads it again.

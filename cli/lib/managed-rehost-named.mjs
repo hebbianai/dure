@@ -12,8 +12,7 @@ import { collectAgentRuntimeCommand, restartRefusedBeforeStop, wakeAgentRuntime 
 import { recoverAgentConversation } from "./agent-conversation-recover.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
 import { isSourceBusyRefusal, resumeLoginSteps } from "./runtime-source-busy.mjs";
-import { readSourceSession } from "./managed-rehost-source-host.mjs";
-import { sessionAgentIds } from "./run-agent-selection.mjs";
+import { sessionHolder } from "./conversation-holders.mjs";
 import { conversationHolderSteps } from "./run-recovery.mjs";
 
 /** Hmux's refusal of a rehost because another session wrote the conversation
@@ -29,37 +28,33 @@ export function conversationWriter(native) {
   return sessionId ? { sessionId, workspaceId } : undefined;
 }
 
-/** The one Agent other than `except` the backend binds to the writer's
- * session, and whether that session runs, or undefined when there is no
- * single one or nothing can say. */
-async function conversationHolder({ writer, except, backend, requestBackend = performBackendProfileRequest, command, run }) {
-  const owners = (await sessionAgentIds({ sessionId: writer.sessionId, backend, requestBackend }) ?? [])
-    .filter((agentId) => agentId !== except);
-  if (owners.length !== 1) return undefined;
-  const session = await readSourceSession({ command, run, sessionId: writer.sessionId, workspaceId: writer.workspaceId });
-  return { agentId: owners[0], ...writer, running: session?.health === "healthy" };
-}
-
-/** What a refused Resume says about the session that has its conversation. */
+/** What a refused Resume says about the session that has its conversation,
+ * and its Agent when one is named. */
 function heldElsewhereMessage(writer, holder) {
   const session = `session ${writer.workspaceId}/${writer.sessionId}`;
+  const wrote = "wrote it after this Agent's, so Hmux started nothing here.";
   if (!holder) {
-    return `Another session, ${session}, wrote this conversation after this Agent's, so Hmux started nothing ` +
-      "here. No single Agent is bound to it yet; find it with dure ls.";
+    return `Another ${session} wrote this conversation after this Agent's, so Hmux started nothing here. ` +
+      "Find the Agent bound to it with dure ls.";
   }
-  return holder.running
-    ? `Agent ${holder.agentId} runs this conversation now: its ${session} wrote it after this Agent's, so Hmux ` +
-      "started nothing here. Open that Agent, below, to continue the conversation there."
-    : `Agent ${holder.agentId} has this conversation now: its ${session} wrote it after this Agent's, so Hmux ` +
-      "started nothing here. Resume that Agent instead, below.";
+  const agent = `Agent ${holder.agentId}`;
+  if (holder.state === "running") {
+    return `${agent} runs this conversation now: its ${session} ${wrote} Open that Agent, below, to continue there.`;
+  }
+  return holder.state === "ended"
+    ? `${agent} has this conversation now: its ${session} ${wrote} Its session ended; resume that Agent instead, below.`
+    : `${agent} has this conversation now: its ${session} ${wrote} Hmux didn't say whether that session still runs: ` +
+      "check it, below, before you resume that Agent.";
 }
 
 /** A Resume Hmux refused because the conversation went on elsewhere, leading
- * to the Agent that has it (`heldBy`) when one can be named. */
-async function leadToConversationHolder(outcome, { except, backend, requestBackend, command, run }) {
+ * to the Agent that has it (`heldBy`) when one can be named. Asking again,
+ * or finishing the operation Hmux kept, is refused the same way; the
+ * backend's sweep ends that operation (#3008). */
+async function leadToConversationHolder(outcome, { except, backend, requestBackend = performBackendProfileRequest, command, run }) {
   if (!outcome.writer) return outcome;
   // Naming the holder is a courtesy: a lookup that fails names nobody.
-  const holder = await conversationHolder({ writer: outcome.writer, except, backend, requestBackend, command, run })
+  const holder = await sessionHolder({ session: outcome.writer, except, backend, requestBackend, native: { command, run } })
     .catch(() => undefined);
   return { ...outcome, ...(holder ? { heldBy: holder } : {}),
     error: { ...outcome.error, message: heldElsewhereMessage(outcome.writer, holder) } };
@@ -263,11 +258,13 @@ export async function collectManagedRehostNamed({
     { except: prepared.agentId, backend, requestBackend, command, run }));
   // Hmux holds this operation now: Finish waits on exactly it and publishes once.
   const held = outcome.state === "running" || (outcome.state === "completed" && !outcome.ok);
+  // A held operation refused for a later writer has nothing left to finish.
+  const { finish: _finish, ...unfinished } = prepared.continuation;
   return {
     ...prepared, ...outcome,
     ...(held ? { continuation: { ...prepared.continuation, finish: managedRehostFinishCommand({
       agentId: prepared.agentId, operationId, sourceSessionId, sourceWorkspaceId, backendId: backend.profile.id,
-    }) } } : {}),
+    }) } } : outcome.writer ? { continuation: unfinished } : {}),
   };
 }
 
