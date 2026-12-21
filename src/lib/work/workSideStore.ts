@@ -76,8 +76,12 @@ export function createWorkSideStore(storage?: Storage) {
 				const byRow = panel?.open
 					? new Map(state.byRow).set(key, { ...panel, open: false })
 					: state.byRow;
-				const previewByRow = hasPreview ? new Map(state.previewByRow) : state.previewByRow;
-				if (hasPreview) previewByRow.delete(key);
+				let previewByRow = state.previewByRow;
+				if (hasPreview) {
+					const next = new Map(state.previewByRow);
+					next.delete(key);
+					previewByRow = next;
+				}
 				return { byRow, previewByRow };
 			}),
 	}));

@@ -89,7 +89,7 @@ function pictureReader(actions: TeamChannelsActions, conversation: ConversationK
 }
 
 /** A text file of message `seq`, as the viewer opens it. */
-function viewedText(
+export function viewedText(
 	actions: TeamChannelsActions,
 	conversation: ConversationKey,
 	seq: number,
@@ -233,6 +233,7 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 		</div>
 	);
 	// Outside a conversation that lists them, the message's own files are the
-	// ones the viewer steps through.
-	return inConversation ? shown : <MessagePictures pictures={own}>{shown}</MessagePictures>;
+	// ones the viewer steps through. When a surface previews files in its own
+	// side pane (Work), no fallback modal viewer mounts here.
+	return inConversation || previewInSide ? shown : <MessagePictures pictures={own}>{shown}</MessagePictures>;
 }

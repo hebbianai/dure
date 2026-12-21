@@ -7,12 +7,15 @@ import {
 	waitFor,
 	within,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import type { WorkRow } from "@/components/work/useWorkConversations";
+import { TEXT_PREVIEW_BYTES } from "@/lib/files/textPreview";
 import { t } from "@/lib/i18n";
+import { bytesToBase64 } from "@/lib/platform/base64";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import {
 	conversationKey,
@@ -21,6 +24,7 @@ import {
 	type TeamChannelsSnapshot,
 	type TeamMessage,
 } from "@/lib/team/teamModel";
+import { formatBytes } from "@/lib/usage/systemResources";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
 import type { Agent, Project } from "@/types";
@@ -28,7 +32,19 @@ import type { Agent, Project } from "@/types";
 const mocks = vi.hoisted(() => ({
 	openExternalUrl: vi.fn(),
 	readAttachment: vi.fn<
-		() => Promise<{ mime: string; dataB64: string }>
+		(
+			conversation: unknown,
+			attachment: TeamAttachment,
+			seq: number,
+		) => Promise<{ mime: string; dataB64: string }>
+	>(),
+	readAttachmentHead: vi.fn<
+		(
+			conversation: unknown,
+			attachment: TeamAttachment,
+			seq: number,
+			limit: number,
+		) => Promise<{ bytes: Uint8Array; whole: boolean }>
 	>(),
 	openAttachment: vi.fn<() => Promise<void>>(),
 }));
@@ -41,9 +57,48 @@ vi.mock("@/components/work/WorkConversation", () => ({
 	WorkConversation: () => <div data-testid="work-session" />,
 }));
 
+vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
+	AgentChatVirtualTimeline: ({
+		items,
+	}: {
+		items: { key: string; content: ReactNode }[];
+	}) => items.map((item) => <div key={item.key}>{item.content}</div>),
+}));
+
+vi.mock("@/components/editor/LazyCodeEditor", () => ({
+	LazyCodeEditor: ({
+		value,
+		fileName,
+		readOnly,
+		wordWrap,
+	}: {
+		value: string;
+		fileName: string;
+		readOnly?: boolean;
+		wordWrap?: boolean;
+	}) => (
+		<pre
+			data-testid="code-editor"
+			data-file={fileName}
+			data-readonly={String(readOnly)}
+			data-wordwrap={String(wordWrap)}
+		>
+			{value}
+		</pre>
+	),
+}));
+
 const ORG = "org-1";
 const CONV_ID = "dm-login-fix";
 const CONV_KEY = conversationKey(ORG, CONV_ID);
+
+const encode = (text: string) => new TextEncoder().encode(text);
+
+// Minimal valid 1x1 PNG header + body bytes for inlineImage validation.
+const VALID_PNG_BYTES = new Uint8Array([
+	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+	0x49, 0x48, 0x44, 0x52,
+]);
 
 const project: Project = {
 	id: "proj-dure",
@@ -64,11 +119,34 @@ const agent: Agent = {
 	branch: "agent/login-fix",
 };
 
+const NOTES_TEXT = [
+	"# Release 0.2.154",
+	"",
+	"**Ship** sign-in recovery with <script>alert(1)</script>.",
+	"- Clear stale refresh cookies.",
+	"- Surface a plain notice.",
+	"- Add regression tests.",
+	"- Line 7 forces Show more.",
+	"- Line 8 confirms full viewer.",
+].join("\n");
+
+const LOG_TEXT = Array.from(
+	{ length: 10 },
+	(_, index) =>
+		`18:30:1${index}.000 INFO auth.refresh line=${index + 1} detail=unwrapped_long_token_refresh_diagnostic_payload`,
+).join("\n");
+
+const CODE_TEXT = [
+	"export function clearRefreshToken(sessionId: string): boolean {",
+	"\treturn sessionId.trim().length > 0;",
+	"}",
+].join("\n");
+
 const notesFile: TeamAttachment = {
 	id: "file-notes",
 	name: "release-notes.md",
-	mediaType: "text/markdown",
-	bytes: 2048,
+	mediaType: "text/plain",
+	bytes: encode(NOTES_TEXT).length,
 	sha256: "a".repeat(64),
 };
 
@@ -76,11 +154,27 @@ const traceFile: TeamAttachment = {
 	id: "file-trace",
 	name: "auth-trace.log",
 	mediaType: "text/plain",
-	bytes: 512,
+	bytes: encode(LOG_TEXT).length,
 	sha256: "b".repeat(64),
 };
 
-function buildSource() {
+const codeFile: TeamAttachment = {
+	id: "file-code",
+	name: "tokens.ts",
+	mediaType: "text/plain",
+	bytes: encode(CODE_TEXT).length,
+	sha256: "c".repeat(64),
+};
+
+const imageFile: TeamAttachment = {
+	id: "file-shot",
+	name: "capture.png",
+	mediaType: "image/png",
+	bytes: VALID_PNG_BYTES.length,
+	sha256: "d".repeat(64),
+};
+
+function buildSource(extraAttachments: TeamAttachment[] = []) {
 	const messages: TeamMessage[] = [
 		{
 			id: "m-1",
@@ -108,7 +202,7 @@ function buildSource() {
 			replies: 0,
 			shownAs: "agent",
 			reactions: [],
-			attachments: [notesFile],
+			attachments: [notesFile, ...extraAttachments],
 		},
 	];
 	const snapshot: TeamChannelsSnapshot = {
@@ -175,14 +269,19 @@ function buildSource() {
 		takeDown: vi.fn(ok),
 		react: vi.fn(ok),
 		answer: vi.fn(ok),
-		readAttachment: () => mocks.readAttachment(),
-		readAttachmentHead: vi.fn(async () => ({
-			bytes: new Uint8Array(),
-			whole: true,
-		})),
+		readAttachment: (conversation, attachment, seq) =>
+			mocks.readAttachment(conversation, attachment, seq),
+		readAttachmentHead: (conversation, attachment, seq, limit) =>
+			mocks.readAttachmentHead(conversation, attachment, seq, limit),
 		openAttachment: () => mocks.openAttachment(),
-		createChannel: vi.fn(async () => ({ taken: true as const, conversation: CONV_KEY })),
-		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: CONV_KEY })),
+		createChannel: vi.fn(async () => ({
+			taken: true as const,
+			conversation: CONV_KEY,
+		})),
+		openDirectMessage: vi.fn(async () => ({
+			taken: true as const,
+			conversation: CONV_KEY,
+		})),
 		tryAgain: vi.fn(ok),
 		tryAllAgain: vi.fn(ok),
 		closeRefused: vi.fn(),
@@ -231,29 +330,80 @@ const row: WorkRow = {
 	},
 };
 
+function defaultReadHead(
+	_conversation: unknown,
+	attachment: TeamAttachment,
+): Promise<{ bytes: Uint8Array; whole: boolean }> {
+	if (attachment.id === notesFile.id) {
+		return Promise.resolve({ bytes: encode(NOTES_TEXT), whole: true });
+	}
+	if (attachment.id === traceFile.id) {
+		return Promise.resolve({ bytes: encode(LOG_TEXT), whole: true });
+	}
+	if (attachment.id === codeFile.id) {
+		return Promise.resolve({ bytes: encode(CODE_TEXT), whole: true });
+	}
+	return Promise.reject(new Error("unknown_file"));
+}
+
+function defaultReadAttachment(
+	_conversation: unknown,
+	attachment: TeamAttachment,
+): Promise<{ mime: string; dataB64: string }> {
+	if (attachment.id === imageFile.id) {
+		return Promise.resolve({
+			mime: "image/png",
+			dataB64: bytesToBase64(VALID_PNG_BYTES),
+		});
+	}
+	return Promise.resolve({
+		mime: attachment.mediaType,
+		dataB64: bytesToBase64(encode(NOTES_TEXT)),
+	});
+}
+
 describe("WorkSideFiles", () => {
 	beforeEach(() => {
 		mocks.openExternalUrl.mockReset();
-		mocks.readAttachment.mockReset();
-		mocks.readAttachment.mockResolvedValue({
-			mime: "text/markdown",
-			dataB64: btoa("# Release 0.2.154\n\nFixes sign-in error."),
-		});
-		mocks.openAttachment.mockReset();
-		mocks.openAttachment.mockResolvedValue(undefined);
+		mocks.readAttachment.mockReset().mockImplementation(defaultReadAttachment);
+		mocks.readAttachmentHead.mockReset().mockImplementation(defaultReadHead);
+		mocks.openAttachment.mockReset().mockResolvedValue(undefined);
 		useWorkSideStore.setState({ byRow: new Map(), previewByRow: new Map() });
 		useWorkSideStore.getState().openTab(row.key, "files");
 		useChannelsView.setState({ messageJump: null });
 		useStore.setState({ projects: [project], agents: [agent] });
+		vi.stubGlobal(
+			"IntersectionObserver",
+			class {
+				private readonly callback: IntersectionObserverCallback;
+				constructor(callback: IntersectionObserverCallback) {
+					this.callback = callback;
+				}
+				observe(target: Element) {
+					this.callback(
+						[
+							{
+								target,
+								isIntersecting: true,
+							} as IntersectionObserverEntry,
+						],
+						this as unknown as IntersectionObserver,
+					);
+				}
+				disconnect() {}
+				unobserve() {}
+			},
+		);
 	});
 
 	afterEach(() => {
+		vi.unstubAllGlobals();
 		cleanup();
 		useWorkSideStore.setState({ byRow: new Map(), previewByRow: new Map() });
 		useChannelsView.setState({ messageJump: null });
 	});
 
-	it("lists agent files newest first with PR/issue links, previews in the same side, and jumps to the message", async () => {
+	it("lists agent files newest first with PR/issue links, renders Markdown in the side preview, and jumps to the message", async () => {
 		render(
 			<TooltipProvider>
 				<TeamChannelsProvider source={buildSource()}>
@@ -281,13 +431,18 @@ describe("WorkSideFiles", () => {
 			"https://github.com/hebbianai/dure/pull/418",
 		);
 
-		// Clicking a file opens its preview inside the same right side.
+		// Clicking a Markdown file renders it via the shared viewer content (not raw # / pre-wrap),
+		// keeping raw HTML inert as text.
 		fireEvent.click(
 			within(aside).getByRole("button", { name: /release-notes\.md/ }),
 		);
 		expect(
-			await within(aside).findByText(/# Release 0\.2\.154/),
+			await within(aside).findByRole("heading", { name: "Release 0.2.154" }),
 		).toBeTruthy();
+		expect(aside.querySelector("strong")?.textContent).toBe("Ship");
+		expect(aside.querySelector("script")).toBeNull();
+		expect(aside.textContent).toContain("<script>alert(1)</script>");
+		expect(screen.queryByRole("dialog")).toBeNull();
 
 		// "Go to message" dispatches the shared jump request for seq 2.
 		const jumps: { conversation: string; seq: number }[] = [];
@@ -309,7 +464,6 @@ describe("WorkSideFiles", () => {
 			conversation: String(CONV_KEY),
 			seq: 2,
 		});
-		// TeamTimeline consumes and clears the jump request for the mounted conversation.
 		await waitFor(() => {
 			expect(useChannelsView.getState().messageJump).toBeNull();
 		});
@@ -325,5 +479,160 @@ describe("WorkSideFiles", () => {
 			within(aside).getByRole("button", { name: t("work.side.tab.files") }),
 		);
 		expect(within(aside).getByText("auth-trace.log")).toBeTruthy();
+	});
+
+	it("renders code and logs unwrapped in the side preview and shows the 64 KB cut notice when truncated", async () => {
+		mocks.readAttachmentHead.mockImplementation(
+			(_conversation, attachment) => {
+				if (attachment.id === traceFile.id) {
+					return Promise.resolve({ bytes: encode(LOG_TEXT), whole: false });
+				}
+				return defaultReadHead(_conversation, attachment);
+			},
+		);
+
+		render(
+			<TooltipProvider>
+				<TeamChannelsProvider source={buildSource([codeFile])}>
+					<WorkDirectConversation row={row} />
+				</TeamChannelsProvider>
+			</TooltipProvider>,
+		);
+
+		const aside = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+
+		// Code uses LazyCodeEditor readOnly without line wrapping.
+		fireEvent.click(within(aside).getByRole("button", { name: /tokens\.ts/ }));
+		const editor = await within(aside).findByTestId("code-editor");
+		expect(editor.dataset.file).toBe("tokens.ts");
+		expect(editor.dataset.readonly).toBe("true");
+		expect(editor.dataset.wordwrap).toBe("false");
+		expect(editor.textContent).toContain("clearRefreshToken");
+
+		// Back, then open log file: unwrapped monospace lines + truncation notice.
+		fireEvent.click(
+			within(aside).getByRole("button", { name: t("work.side.tab.files") }),
+		);
+		fireEvent.click(
+			within(aside).getByRole("button", { name: /auth-trace\.log/ }),
+		);
+		const pre = await waitFor(() => {
+			const node = aside.querySelector('[data-slot="text-viewer"] pre');
+			expect(node).toBeTruthy();
+			return node as HTMLElement;
+		});
+		expect(pre.className).toContain("whitespace-pre");
+		expect(pre.className).not.toContain("whitespace-pre-wrap");
+		expect(
+			within(aside).getByText(
+				t("files.message.cut", { size: formatBytes(TEXT_PREVIEW_BYTES) }),
+			),
+		).toBeTruthy();
+	});
+
+	it("validates image bytes via inlineImage and renders ImageViewerBody, rejecting invalid bytes", async () => {
+		render(
+			<TooltipProvider>
+				<TeamChannelsProvider source={buildSource([imageFile])}>
+					<WorkDirectConversation row={row} />
+				</TeamChannelsProvider>
+			</TooltipProvider>,
+		);
+
+		const aside = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		fireEvent.click(
+			within(aside).getByRole("button", { name: /capture\.png/ }),
+		);
+		const img = await within(aside).findByRole("img", { name: "capture.png" });
+		expect(img.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
+
+		// Invalid image bytes fail closed with previewFailed.
+		mocks.readAttachment.mockResolvedValueOnce({
+			mime: "image/png",
+			dataB64: btoa("not-a-png"),
+		});
+		fireEvent.click(
+			within(aside).getByRole("button", { name: t("work.side.tab.files") }),
+		);
+		fireEvent.click(
+			within(aside).getByRole("button", { name: /capture\.png/ }),
+		);
+		expect(
+			await within(aside).findByText(t("work.side.files.previewFailed")),
+		).toBeTruthy();
+
+		// Clicking the image thumbnail in the message opens the side preview, never a dialog.
+		useWorkSideStore.setState({ byRow: new Map(), previewByRow: new Map() });
+		const openThumb = await screen.findByRole("button", {
+			name: t("agents.chat.image.open", { name: "capture.png" }),
+		});
+		fireEvent.click(openThumb);
+		const reopened = await screen.findByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		expect(
+			await within(reopened).findByRole("img", { name: "capture.png" }),
+		).toBeTruthy();
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("opens a file in the side preview (never a modal dialog) from the message card title and Show more", async () => {
+		// Start with the right side closed.
+		useWorkSideStore.setState({ byRow: new Map(), previewByRow: new Map() });
+		render(
+			<TooltipProvider>
+				<TeamChannelsProvider source={buildSource()}>
+					<WorkDirectConversation row={row} />
+				</TeamChannelsProvider>
+			</TooltipProvider>,
+		);
+
+		// Wait for both text attachment cards to load in the message timeline.
+		const moreButtons = await screen.findAllByRole("button", {
+			name: t("team.attachment.showMore"),
+		});
+		expect(moreButtons.length).toBeGreaterThanOrEqual(2);
+
+		// Clicking "Show more" on the Markdown card opens the side preview, not a dialog.
+		const cards = Array.from(
+			document.querySelectorAll('[data-slot="text-attachment"]'),
+		) as HTMLElement[];
+		const notesCard = cards.find((card) =>
+			card.textContent?.includes("release-notes.md"),
+		) as HTMLElement;
+		const logCard = cards.find((card) =>
+			card.textContent?.includes("auth-trace.log"),
+		) as HTMLElement;
+		expect(notesCard).toBeTruthy();
+		expect(logCard).toBeTruthy();
+
+		fireEvent.click(
+			within(notesCard).getByRole("button", {
+				name: t("team.attachment.showMore"),
+			}),
+		);
+		const aside = await screen.findByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		expect(
+			await within(aside).findByRole("heading", { name: "Release 0.2.154" }),
+		).toBeTruthy();
+		expect(screen.queryByRole("dialog")).toBeNull();
+
+		// Clicking the message card's file name opens that file in the same side preview.
+		const logNameButton = logCard.querySelector(
+			'[data-slot="text-attachment-name"]',
+		) as HTMLButtonElement;
+		fireEvent.click(logNameButton);
+		await waitFor(() => {
+			expect(
+				aside.querySelector('[data-slot="work-side-file-preview"]')?.textContent,
+			).toContain("auth-trace.log");
+		});
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 });

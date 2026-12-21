@@ -32,38 +32,6 @@ interface WorkSideFilesModel {
 const GITHUB_ITEM_URL_RE =
 	/https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/(pull|issues)\/(\d+)(?:[/?#][^\s)\]>'"]*)?/g;
 
-const MAX_TEXT_PREVIEW_BYTES = 512 * 1024;
-
-const TEXT_EXTENSIONS = new Set([
-	"md",
-	"markdown",
-	"txt",
-	"json",
-	"ts",
-	"tsx",
-	"js",
-	"jsx",
-	"mjs",
-	"cjs",
-	"py",
-	"rs",
-	"go",
-	"sh",
-	"bash",
-	"zsh",
-	"css",
-	"html",
-	"xml",
-	"yaml",
-	"yml",
-	"toml",
-	"sql",
-	"diff",
-	"patch",
-	"log",
-	"csv",
-]);
-
 function stripTrailingPunctuation(url: string): string {
 	return url.replace(/[.,;:!?]+$/, "");
 }
@@ -136,40 +104,4 @@ export function extractWorkSideFiles(
 	}
 
 	return { files, links };
-}
-
-/** Whether a non-image attachment is safe and small enough to preview as plain
- * text inside the Work right side. */
-export function canPreviewTextAttachment(
-	attachment: Pick<TeamAttachment, "name" | "mediaType" | "bytes">,
-): boolean {
-	if (attachment.bytes > MAX_TEXT_PREVIEW_BYTES) return false;
-	const mime = attachment.mediaType.toLowerCase();
-	if (
-		mime.startsWith("text/") ||
-		mime === "application/json" ||
-		mime === "application/xml" ||
-		mime === "application/javascript" ||
-		mime === "application/typescript"
-	) {
-		return true;
-	}
-	const dot = attachment.name.lastIndexOf(".");
-	if (dot <= 0) return false;
-	return TEXT_EXTENSIONS.has(attachment.name.slice(dot + 1).toLowerCase());
-}
-
-/** Decodes a base64 attachment payload into UTF-8 text. Returns `null` if the
- * base64 string is malformed. */
-export function decodeBase64Utf8(dataB64: string): string | null {
-	try {
-		const binary = atob(dataB64);
-		const bytes = new Uint8Array(binary.length);
-		for (let i = 0; i < binary.length; i += 1) {
-			bytes[i] = binary.charCodeAt(i);
-		}
-		return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-	} catch {
-		return null;
-	}
 }

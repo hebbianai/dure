@@ -7,23 +7,31 @@ import {
 	Image as ImageIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { TextViewerBody } from "@/components/agents/chat/MessagePictures";
+import { ImageViewerBody } from "@/components/files/ImageViewerBody";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { viewedText } from "@/components/team/TeamAttachments";
 import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
 import { Button } from "@/components/ui/button";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { ErrorText } from "@/components/ui/error-text";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import type { ShownText } from "@/lib/files/textPreview";
 import { t } from "@/lib/i18n";
 import { openExternalUrl } from "@/lib/platform/externalOpen";
-import { fileKindLabel, inlineImage, showsInline } from "@/lib/team/attachmentKind";
+import {
+	fileKindLabel,
+	inlineImage,
+	showsInline,
+	textPreviewOf,
+} from "@/lib/team/attachmentKind";
+import { textHead } from "@/lib/team/attachmentTextHeads";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type { ConversationKey, TeamAttachment } from "@/lib/team/teamModel";
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { formatBytes } from "@/lib/usage/systemResources";
 import {
-	canPreviewTextAttachment,
-	decodeBase64Utf8,
 	extractWorkSideFiles,
 	type WorkSideFileItem,
 	type WorkSideLinkItem,
@@ -255,7 +263,7 @@ function LinkRow({
 type PreviewContentState =
 	| { kind: "loading" }
 	| { kind: "image"; src: string }
-	| { kind: "text"; text: string }
+	| { kind: "text"; text: ShownText }
 	| { kind: "external" }
 	| { kind: "error" };
 
@@ -271,10 +279,25 @@ function FilePreviewPane({
 	const source = useOptionalTeamChannels();
 	const { attachment, conversation, seq } = target;
 	const isImage = showsInline(attachment);
-	const isText = !isImage && canPreviewTextAttachment(attachment);
-	const [content, setContent] = useState<PreviewContentState>(() =>
-		isImage || isText ? { kind: "loading" } : { kind: "external" },
+	const isText = !isImage && textPreviewOf(attachment) !== undefined;
+	const viewed = useMemo(
+		() =>
+			isText && source
+				? viewedText(source.actions, conversation, seq, attachment)
+				: null,
+		[isText, source, conversation, seq, attachment],
 	);
+	const head = useMemo(
+		() =>
+			isText && source
+				? textHead(source.actions, conversation, seq, attachment)
+				: null,
+		[isText, source, conversation, seq, attachment],
+	);
+	const [content, setContent] = useState<PreviewContentState>(() => {
+		if (head?.done) return { kind: "text", text: head.done };
+		return isImage || isText ? { kind: "loading" } : { kind: "external" };
+	});
 	const [opening, setOpening] = useState(false);
 	const [openFailed, setOpenFailed] = useState(false);
 
@@ -289,12 +312,12 @@ function FilePreviewPane({
 			return;
 		}
 		let cancelled = false;
-		setContent({ kind: "loading" });
-		void source.actions
-			.readAttachment(conversation, attachment, seq)
-			.then(({ dataB64 }) => {
-				if (cancelled) return;
-				if (isImage) {
+		if (isImage) {
+			setContent({ kind: "loading" });
+			void source.actions
+				.readAttachment(conversation, attachment, seq)
+				.then(({ dataB64 }) => {
+					if (cancelled) return;
 					const checked = inlineImage(attachment, dataB64);
 					setContent(
 						checked
@@ -304,11 +327,28 @@ function FilePreviewPane({
 								}
 							: { kind: "error" },
 					);
-					return;
-				}
-				const decoded = decodeBase64Utf8(dataB64);
+				})
+				.catch(() => {
+					if (!cancelled) setContent({ kind: "error" });
+				});
+			return () => {
+				cancelled = true;
+			};
+		}
+		if (!head) {
+			setContent({ kind: "error" });
+			return;
+		}
+		if (head.done) {
+			setContent({ kind: "text", text: head.done });
+			return;
+		}
+		setContent({ kind: "loading" });
+		void head.promise
+			.then((text) => {
+				if (cancelled) return;
 				setContent(
-					decoded !== null ? { kind: "text", text: decoded } : { kind: "error" },
+					text ? { kind: "text", text } : { kind: "external" },
 				);
 			})
 			.catch(() => {
@@ -317,7 +357,7 @@ function FilePreviewPane({
 		return () => {
 			cancelled = true;
 		};
-	}, [source, conversation, attachment, seq, isImage, isText]);
+	}, [source, conversation, attachment, seq, isImage, isText, head]);
 
 	const openExternally = async () => {
 		if (!source || opening) return;
@@ -376,49 +416,51 @@ function FilePreviewPane({
 				</Button>
 				{openFailed && <ErrorText>{t("team.attachment.notOpened")}</ErrorText>}
 			</div>
-			<ScrollArea className="min-h-0 flex-1">
-				<div className="flex min-h-full flex-col p-4">
-					{content.kind === "loading" && (
-						<div className="flex flex-1 items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
-							<DureLoader size={14} decorative />
-							<span>{t("work.conversation.reading")}</span>
-						</div>
-					)}
-					{content.kind === "image" && (
-						<div className="flex flex-1 items-center justify-center">
-							<img
-								src={content.src}
-								alt={attachment.name}
-								className="max-h-full max-w-full rounded-md border border-glass-hairline object-contain"
-							/>
-						</div>
-					)}
-					{content.kind === "text" && (
-						<pre className="m-0 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-foreground">
-							{content.text}
-						</pre>
-					)}
-					{content.kind === "external" && (
-						<div className="flex flex-1 flex-col items-center justify-center gap-2 py-10 text-center">
-							<FileText
-								aria-hidden="true"
-								className="size-8 text-muted-foreground"
-							/>
-							<p className="m-0 text-xs font-medium text-foreground">
-								{attachment.name}
-							</p>
-							<p className="m-0 text-meta text-muted-foreground tabular-nums">
-								{fileDetail(attachment)}
-							</p>
-						</div>
-					)}
-					{content.kind === "error" && (
-						<div className="flex flex-1 flex-col items-center justify-center gap-2 py-10 text-center">
-							<ErrorText>{t("work.side.files.previewFailed")}</ErrorText>
-						</div>
-					)}
-				</div>
-			</ScrollArea>
+			<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+				{content.kind === "loading" && (
+					<div className="flex flex-1 items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
+						<DureLoader size={14} decorative />
+						<span>{t("work.conversation.reading")}</span>
+					</div>
+				)}
+				{content.kind === "image" && (
+					<div className="min-h-0 flex-1 overflow-hidden">
+						<ImageViewerBody
+							key={attachment.id}
+							src={content.src}
+							name={attachment.name}
+						/>
+					</div>
+				)}
+				{content.kind === "text" && viewed && (
+					<TextViewerBody
+						key={attachment.id}
+						file={viewed}
+						text={content.text}
+						className="p-4"
+						wrap={false}
+					/>
+				)}
+				{content.kind === "external" && (
+					<div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+						<FileText
+							aria-hidden="true"
+							className="size-8 text-muted-foreground"
+						/>
+						<p className="m-0 text-xs font-medium text-foreground">
+							{attachment.name}
+						</p>
+						<p className="m-0 text-meta text-muted-foreground tabular-nums">
+							{fileDetail(attachment)}
+						</p>
+					</div>
+				)}
+				{content.kind === "error" && (
+					<div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+						<ErrorText>{t("work.side.files.previewFailed")}</ErrorText>
+					</div>
+				)}
+			</div>
 		</div>
 	);
 }

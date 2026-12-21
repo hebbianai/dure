@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TeamMessage, TeamPrincipal } from "@/lib/team/teamModel";
-import {
-	canPreviewTextAttachment,
-	decodeBase64Utf8,
-	extractWorkSideFiles,
-} from "@/lib/work/workSideFiles";
+import { extractWorkSideFiles } from "@/lib/work/workSideFiles";
 
 const directory = new Map<string, TeamPrincipal>([
 	["prn-me", { id: "prn-me", kind: "person", name: "You", handle: "you" }],
@@ -115,36 +111,5 @@ describe("extractWorkSideFiles", () => {
 				"https://github.com/hebbianai/dure/issues/412#issuecomment-12",
 			],
 		]);
-	});
-});
-
-describe("canPreviewTextAttachment & decodeBase64Utf8", () => {
-	it("allows small text and code files and rejects large or binary files", () => {
-		expect(
-			canPreviewTextAttachment({
-				name: "notes.md",
-				mediaType: "application/octet-stream",
-				bytes: 2048,
-			}),
-		).toBe(true);
-		expect(
-			canPreviewTextAttachment({
-				name: "report.pdf",
-				mediaType: "application/pdf",
-				bytes: 2048,
-			}),
-		).toBe(false);
-		expect(
-			canPreviewTextAttachment({
-				name: "huge.log",
-				mediaType: "text/plain",
-				bytes: 1024 * 1024,
-			}),
-		).toBe(false);
-	});
-
-	it("decodes UTF-8 base64 payloads", () => {
-		const encoded = btoa("hello\nworld");
-		expect(decodeBase64Utf8(encoded)).toBe("hello\nworld");
 	});
 });
