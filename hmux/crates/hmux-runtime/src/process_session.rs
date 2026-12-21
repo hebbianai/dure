@@ -988,9 +988,11 @@ mod tests {
         }
 
         /// A provider shell that runs `job` in the background, in its own
-        /// process group, and the job's process id.
+        /// process group, and the job's process id. The shell is bash, which
+        /// macOS runs for /bin/sh too: Linux's dash turns `set -m` off without
+        /// a terminal, as in CI, and leaves the job in the shell's group.
         fn with_background_job(job: &str) -> (Self, libc::pid_t) {
-            let mut command = std::process::Command::new("/bin/sh");
+            let mut command = std::process::Command::new("/bin/bash");
             command
                 .args([
                     "-c",

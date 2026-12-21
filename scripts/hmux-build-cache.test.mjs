@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -146,74 +146,6 @@ exec "$DURE_TEST_CARGO" "$@" --offline --message-format=json >"$DURE_TEST_ARTIFA
         await ended;
         output.close();
       }
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  }, 120_000,
-);
-
-test.skipIf(process.platform === "win32")(
-  "a runtime-only dev stage builds and stages hmux-runtime without the CLI",
-  () => {
-    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dure-hmux-runtime-only-")));
-    const environment = withoutLocalGitOverrides({
-      ...process.env,
-      ...toolchainEnvironment,
-      HOME: root,
-      DURE_HOME: path.join(root, "state"),
-      HMUX_DISCOVERY_ROOT: path.join(root, "discovery"),
-      HMUX_DEV_CHANNEL: "",
-      HMUX_SKIP_TAURI_STAGE: "1",
-      HMUX_GHOSTTY_VT_PROOF_PREFIX: path.join(root, "proof"),
-      HMUX_BUILD_ID: "runtime-only",
-      DURE_NATIVE_BUILD_SLOT_ROOT: path.join(root, "build-slot"),
-      CARGO_HOME: path.join(root, "cargo-home"),
-      CARGO_BUILD_JOBS: "1",
-      RUSTFLAGS: "",
-      CARGO_ENCODED_RUSTFLAGS: "",
-      RUSTC_WRAPPER: "",
-      RUSTC_WORKSPACE_WRAPPER: "",
-      DURE_POSIX_SHELL: "/bin/sh",
-    });
-    for (const name of ["CARGO_BUILD_TARGET", "CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_DIR"]) delete environment[name];
-    const stage = (overrides, profile = "debug") =>
-      spawnSync("/bin/sh", [stageScript, profile], {
-        cwd: root, env: { ...environment, ...overrides }, encoding: "utf8", timeout: 60_000,
-      });
-    try {
-      // Only a plain dev stage may leave the CLI out.
-      expect(stage({ HMUX_STAGE_RUNTIME_ONLY: "1" }, "release")).toMatchObject({ status: 2 });
-      expect(stage({ HMUX_STAGE_RUNTIME_ONLY: "1", HMUX_DEV_CHANNEL: "dev-runtime-only" })).toMatchObject({ status: 2 });
-      expect(stage({ HMUX_STAGE_RUNTIME_ONLY: "yes" })).toMatchObject({ status: 2 });
-
-      const cargo = execFileSync("/bin/sh", ["-c", "command -v cargo"], { env: environment, encoding: "utf8" }).trim();
-      write(root, "tools/cargo", `#!/bin/sh
-exec "$DURE_TEST_CARGO" "$@" --offline --message-format=json >"$DURE_TEST_ARTIFACT_LOG"
-`, 0o700);
-      environment.DURE_TEST_CARGO = cargo;
-      environment.PATH = `${path.join(root, "tools")}${path.delimiter}${environment.PATH}`;
-      write(root, "proof/hmux-ghostty-vt-proof.receipt", "fixture; no product source compiled\n");
-      write(root, "hmux/Cargo.toml", '[workspace]\nmembers = ["cli", "runtime", "dependency"]\nresolver = "2"\n');
-      write(root, "hmux/dependency/Cargo.toml", '[package]\nname = "cache_dependency"\nversion = "0.1.0"\nedition = "2021"\n');
-      write(root, "hmux/dependency/src/lib.rs", "pub fn answer() -> u32 { 41 }\n");
-      for (const [folder, name, binary] of [["cli", "hmux-cli", "hmux"], ["runtime", "hmux-runtime", "hmux-runtime"]]) {
-        write(root, `hmux/${folder}/Cargo.toml`, `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n` +
-          `[features]\nterminal-state-stream = []\n[dependencies]\ncache_dependency = { path = "../dependency" }\n[[bin]]\nname = "${binary}"\npath = "src/main.rs"\n`);
-        write(root, `hmux/${folder}/src/main.rs`, program("only"));
-      }
-      execFileSync(cargo, ["generate-lockfile", "--offline", "--manifest-path", "hmux/Cargo.toml"], {
-        cwd: root, env: environment, stdio: "pipe", timeout: 30_000,
-      });
-      const artifacts = path.join(root, "stage");
-      fs.mkdirSync(artifacts);
-      const log = path.join(root, "cargo.jsonl");
-      const staged = stage({ HMUX_STAGE_RUNTIME_ONLY: "1", HMUX_STAGE_ARTIFACT_DIR: artifacts, DURE_TEST_ARTIFACT_LOG: log });
-      expect(staged.status, staged.stderr).toBe(0);
-      expect(fs.readdirSync(artifacts)).toEqual(["hmux-runtime"]);
-      const built = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line))
-        .filter((item) => item.reason === "compiler-artifact").map((item) => item.target.name);
-      expect(built).toContain("hmux-runtime");
-      expect(built).not.toContain("hmux");
-    } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   }, 120_000,

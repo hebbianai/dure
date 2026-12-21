@@ -2,9 +2,9 @@
 // that save them once the merge queue checked the commit, so a push to main
 // runs a cache's job once more when main's copy no longer fits the commit.
 //
-// The Ghostty proof's and the Hmux runtime build's keys end in a hash this
-// module computes from git's own copy of their inputs (cacheHashes), so the job
-// that keeps a cache and the plan compute the same hash on any runner. Such a
+// The Ghostty proof's key ends in a hash this module computes from git's own
+// copy of its inputs (cacheHashes), so the job that keeps the cache and the plan
+// compute the same hash on any runner. Such a
 // cache is stale while main has no copy whose key ends in that hash: a change
 // that leaves the hash as it was needs no refill, nor does a revert while main
 // still has the older copy.
@@ -62,18 +62,6 @@ export const MAIN_CACHES = Object.freeze([
     prefix: "hmux-ghostty-vt-proof-",
     hash: ({ cwd, rev }) =>
       digest(treeEntries({ cwd, rev, paths: ["scripts/ensure-ghostty-vt-proof.mjs", "hmux/crates/terminal-core-ghostty"] })),
-  },
-  {
-    // The build's own crates rebuild anyway. A copy holds their dependencies,
-    // built with the toolchain: a new dependency or toolchain needs a new copy.
-    name: "hmux-runtime-build",
-    job: "runDesktopChecks",
-    prefix: "hmux-runtime-build-",
-    hash: ({ cwd, rev }) =>
-      digest(
-        `${externalLockEntries(git(cwd, ["show", `${rev}:hmux/Cargo.lock`]))}\0` +
-          treeEntries({ cwd, rev, paths: ["rust-toolchain.toml"] }),
-      ),
   },
   { name: "hub-protocol", job: "runSharedProtocolChecks", rustCache: "hub-protocol" },
   { name: "mobile-rust", job: "runMobileRustChecks", rustCache: "mobile-rust" },
