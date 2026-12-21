@@ -3,7 +3,7 @@ use dure_provider_profile::login_usage::{
     ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK,
     CODEX_LOGIN_EXPIRED, CODEX_USAGE_CHECK, GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1,
     OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1,
-    UsageWindowV1,
+    UsageSourceV1, UsageWindowV1,
 };
 use serde_json::json;
 
@@ -82,6 +82,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
         ProviderLoginObservationV1 {
             usage: LoginUsageV1 {
                 captured_at_ms: Some((NOW_S - 60) * 1000),
+                source: Some(UsageSourceV1::StatusLine),
                 five_hour: Some(window(30.0, Some(NOW_S + 600), NOW_S - 60)),
                 weekly: Some(window(72.5, Some(NOW_S + 6000), NOW_S - 60)),
                 ..LoginUsageV1::default()
@@ -213,6 +214,7 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
         work.usage,
         LoginUsageV1 {
             captured_at_ms: Some(captured * 1000),
+            source: Some(UsageSourceV1::Check),
             five_hour: None,
             weekly: Some(window(40.0, Some(NOW_S + 6000), captured)),
             model_weekly: [
@@ -736,6 +738,7 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
         ProviderLoginObservationV1 {
             usage: LoginUsageV1 {
                 captured_at_ms: Some(captured * 1000),
+                source: Some(UsageSourceV1::Check),
                 five_hour: Some(window(100.0, Some(NOW_S + 60), captured)),
                 weekly: Some(window(20.0, Some(NOW_S + 600), captured)),
                 separate_limits: vec![SeparateLimitV1 {
@@ -908,6 +911,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
         renewed_at_ms: Some(NOW_MS),
         usage: Some(LoginUsageV1 {
             captured_at_ms: Some(captured * 1000),
+            source: Some(UsageSourceV1::Check),
             five_hour: None,
             weekly: Some(window(40.0, None, captured)),
             model_weekly: vec![ModelUsageWindowV1 {
@@ -1290,6 +1294,7 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
         ProviderLoginObservationV1 {
             usage: LoginUsageV1 {
                 captured_at_ms: Some(captured * 1000),
+                source: Some(UsageSourceV1::Check),
                 group_windows: vec![
                     GroupUsageWindowV1 {
                         group: "Gemini Models".into(),

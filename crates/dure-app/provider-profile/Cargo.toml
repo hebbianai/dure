@@ -14,6 +14,7 @@ dure-git-checkout = { path = "../git-checkout" }
 dure-provider-adapter = { path = "../provider-adapter" }
 dure-provider-transcript = { path = "../provider-transcript" }
 fs2 = "0.4"
+hebbian-bounded-process = { path = "../../hebbian-bounded-process" }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

@@ -109,7 +109,7 @@ function listOf(there: ReturnType<typeof server>): DirectConversations {
 		status: () => there.status(),
 		calls: () => there.calls,
 		openWith: async () => ({ refused: { reason: "unsupported" } }),
-		kept: () => ({ list: () => [], put: () => {}, drop: () => {}, onChange: () => () => {} }),
+		kept: () => ({ list: () => [], put: () => {}, drop: () => {}, onChange: () => () => {}, alone: (work) => work() }),
 		onKept: () => () => {},
 		personName: "You",
 		shown: () => {},

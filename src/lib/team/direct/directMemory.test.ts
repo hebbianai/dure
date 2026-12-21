@@ -140,6 +140,16 @@ describe("what the app keeps of the conversations with agents", () => {
 		expect(keptPostsOf("build").list()).toEqual([]);
 	});
 
+	it("lets one window at a time settle a server's posts, and the others go on without waiting", async () => {
+		let done!: () => void;
+		const first = keptPostsOf("build").alone(() => new Promise<string>((resolve) => (done = () => resolve("first"))));
+		await expect(keptPostsOf("build").alone(async () => "second")).resolves.toBeUndefined();
+		await expect(keptPostsOf("other").alone(async () => "other")).resolves.toBe("other");
+		done();
+		await expect(first).resolves.toBe("first");
+		await expect(keptPostsOf("build").alone(async () => "later")).resolves.toBe("later");
+	});
+
 	describe("in two windows", () => {
 		/** Another window of this app: its own state over the same storage. */
 		const window2 = async () => {

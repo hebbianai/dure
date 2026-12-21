@@ -28,6 +28,7 @@ function made(posts: KeptPost[]) {
 			posts = posts.filter((each) => each.clientId !== clientId);
 		},
 		onChange: () => () => {},
+		alone: <T>(work: () => Promise<T>) => work(),
 	};
 	const settling = createPostSettling(
 		keeper,
