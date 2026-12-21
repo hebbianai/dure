@@ -855,3 +855,65 @@ fn a_resume_of_a_stopped_fresh_session_reserves_its_conversation_for_the_target(
         target.session_id()
     );
 }
+
+#[test]
+fn a_replayed_resume_reserves_nothing_once_its_target_let_the_conversation_go() {
+    let root = secure_root();
+    let observed = conversation("resumed-let-go");
+    let source = prepare(root.path(), 1, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 1, &observed),
+        ConversationContinuationClaim::Claimed
+    );
+    abandon(source);
+    let target = successor_naming("let-go-target", &observed);
+    let reserve = || {
+        reserve_successor_intent_with_conversation(
+            root.path(),
+            &identity(1),
+            Some(&observed),
+            || Ok(target.clone()),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        reserve(),
+        ManagedCreateSuccessorLedgerState::Created(target.clone())
+    );
+    // The target takes the conversation, then stops with no successor.
+    let ManagedCreateLedgerState::Prepared(admitted) =
+        reserve_successor_with_rehost_recipe_and_conversation(
+            root.path(),
+            identity(1).workspace_id(),
+            target.session_id(),
+            target.idempotency_key(),
+            &target.request_digest,
+            None,
+            Some(&observed),
+        )
+        .unwrap()
+    else {
+        panic!("the target must be prepared");
+    };
+    abandon(admitted);
+    // A fresh session observes it next and stops too, so no claim is left.
+    let fresh = prepare(root.path(), 3, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 3, &observed),
+        ConversationContinuationClaim::Claimed
+    );
+    abandon(fresh);
+    let files = shard_files(root.path(), &observed);
+    assert!(claims_in(&files.ordinary).is_empty());
+    assert!(claims_in(&files.observed).is_empty());
+
+    // A replay of the source's Resume finds its target and reserves nothing
+    // for it again.
+    assert_eq!(
+        reserve(),
+        ManagedCreateSuccessorLedgerState::Existing(target.clone())
+    );
+    assert!(claims_in(&files.observed).is_empty());
+    assert_eq!(holder(root.path(), &observed), None);
+    prepare(root.path(), 4, Some(&observed)).unwrap();
+}

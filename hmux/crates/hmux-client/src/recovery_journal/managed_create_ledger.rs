@@ -3617,6 +3617,7 @@ where
                     conversation_writer_admission.as_mut(),
                     conversation_identity,
                     &source_record,
+                    &successor,
                 )?;
                 if !successor_has_direct_lineage(discovery_root, source, &successor)? {
                     let mut predecessor = reserve_successor_predecessor_projection(
@@ -3657,6 +3658,7 @@ where
         conversation_writer_admission.as_mut(),
         conversation_identity,
         &reservation.source_record,
+        &successor,
     )?;
     Ok(ManagedCreateSuccessorLedgerState::Created(successor))
 }
@@ -3761,6 +3763,7 @@ where
                     conversation_writer_admission.as_mut(),
                     conversation_identity,
                     &source_record,
+                    &successor,
                 )?;
                 if !successor_has_direct_lineage(discovery_root, source, &successor)? {
                     let mut predecessor = reserve_successor_predecessor_projection(
@@ -3805,6 +3808,7 @@ where
         conversation_writer_admission.as_mut(),
         conversation_identity,
         &reservation.source_record,
+        &successor,
     )?;
     Ok(ManagedCreateSuccessorLedgerState::Created(successor))
 }
@@ -5487,10 +5491,16 @@ fn forget_released_observation(directory: &Path, record: &ManagedCreateLedgerRec
 /// own claim went when it retired or abandoned, so with no claim left it
 /// writes it again, under the conversation shard lock the successor's
 /// reservation holds. The successor's own claim replaces it.
+///
+/// Only a successor not yet admitted needs it. Once the successor was
+/// admitted it held the conversation itself, under this lock, so no claim
+/// left means it let the conversation go, and a replayed Resume must not
+/// reserve it again.
 fn reserve_observed_conversation_for_successor(
     admission: Option<&mut ManagedConversationWriterAdmission>,
     identity: Option<&ProviderConversationIdentitySeed>,
     source_record: &ManagedCreateLedgerRecord,
+    successor: &ManagedCreateSuccessorIdentity,
 ) -> Result<(), String> {
     let (Some(admission), Some(identity)) = (admission, identity) else {
         return Ok(());
@@ -5499,6 +5509,23 @@ fn reserve_observed_conversation_for_successor(
         || source_record.conversation_identity.is_some()
         || source_record.observed_conversation_identity.as_ref() != Some(identity)
     {
+        return Ok(());
+    }
+    let target = ManagedCreateReconcileRequest::new(
+        successor.idempotency_key(),
+        successor.session_id(),
+        &source_record.workspace_id,
+    )
+    .map_err(|error| format!("hmux_managed_create_ledger_invalid: {error}"))?;
+    let awaits_admission = read_lineage_create_record_from_directory(&admission.directory, &target)
+        .map_err(|error| error.to_string())?
+        .is_some_and(|record| {
+            matches!(
+                record.state,
+                ManagedCreateLedgerRecordState::SuccessorLineagePending
+            )
+        });
+    if !awaits_admission {
         return Ok(());
     }
     admission.write_claim(ManagedConversationWriterClaim {
