@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::sync::OnceCell;
 
+use dure_team::host::MAX_PAGE_ITEMS;
+
 use crate::team::commands::TeamError;
 
 /// How long a page is kept for windows behind the others, and how many at
@@ -77,29 +79,30 @@ enum Next {
 }
 
 impl Place {
-    fn next_for(&mut self, from: Option<&str>, limit: usize, now: Instant) -> Next {
-        self.forget(now);
-        if let Some(asking) = self
-            .asking
-            .as_ref()
-            .filter(|asking| asking.from.as_deref() == from)
-        {
-            return Next::Join(Arc::clone(asking));
-        }
+    /// What a window asking from `from` is given. Where the kept pages since
+    /// its cursor told nothing, it is where the latest goes on: `from` is
+    /// moved there.
+    fn next_for(&mut self, from: &mut Option<String>, limit: usize) -> Next {
         if let Some(first) = self
             .told
             .iter()
-            .position(|told| Some(told.from.as_str()) == from)
+            .position(|told| Some(&told.from) == from.as_ref())
         {
-            return Next::Told(self.since(first, limit));
+            let (events, last) = self.chain(first, limit);
+            if !self.quiet_to_head(first, &events, last) {
+                return Next::Told(self.page_of(events, last));
+            }
+            *from = self.head.as_ref().map(|(head, _)| head.clone());
+        }
+        if let Some(asking) = self.asking.as_ref().filter(|asking| asking.from == *from) {
+            return Next::Join(Arc::clone(asking));
         }
         match (&self.asking, &self.head) {
-            (Some(asking), _) => match &asking.from {
-                Some(cursor) => Next::Told(gap_from(cursor)),
-                // One that starts is answered at once.
-                None => Next::Join(Arc::clone(asking)),
-            },
-            (None, Some((head, _))) if Some(head.as_str()) != from => Next::Told(gap_from(head)),
+            // Told to go on only from where an answer went on.
+            (_, Some((head, _))) if Some(head) != from.as_ref() => Next::Told(gap_from(head)),
+            // Any other, one that starts among them, is told what the watch
+            // being asked comes to.
+            (Some(asking), _) => Next::Join(Arc::clone(asking)),
             (None, _) => Next::Ask,
         }
     }
@@ -123,16 +126,15 @@ impl Place {
         }
     }
 
-    /// Everything the kept pages told from the `first` on, as one page of no
-    /// more than `limit` events, as the backend gives it: what is left over
-    /// says `more`. A gap is told by itself, as the page that read it.
-    fn since(&self, first: usize, limit: usize) -> Value {
-        let page = &self.told[first].page;
-        if is_gap(page) {
-            return page.clone();
-        }
+    /// What the kept pages told from the `first` on, no more than `limit`
+    /// events, and the last of them that told it. A gap is told by itself, as
+    /// the page that read it.
+    fn chain(&self, first: usize, limit: usize) -> (Vec<Value>, usize) {
+        let mut events = events_of(&self.told[first].page).to_vec();
         let mut last = first;
-        let mut events = events_of(page).to_vec();
+        if is_gap(&self.told[first].page) {
+            return (events, last);
+        }
         for (at, told) in self.told.iter().enumerate().skip(first + 1) {
             let goes_on = page_cursor(&self.told[at - 1].page) == Some(told.from.as_str());
             let more = events_of(&told.page);
@@ -142,7 +144,30 @@ impl Place {
             events.extend_from_slice(more);
             last = at;
         }
+        (events, last)
+    }
+
+    /// Whether the kept pages from the `first` to the `last` told nothing and
+    /// end where the latest goes on.
+    fn quiet_to_head(&self, first: usize, events: &[Value], last: usize) -> bool {
+        let page = &self.told[last].page;
+        let head = self.head.as_ref().map(|(head, _)| head.as_str());
+        events.is_empty()
+            && !is_gap(&self.told[first].page)
+            && last + 1 == self.told.len()
+            && page.pointer("/answer/with/more") != Some(&Value::Bool(true))
+            && head.is_some()
+            && page_cursor(page) == head
+    }
+
+    /// The `events` as one page, as the backend gives it: going on where the
+    /// `last` kept page does, and saying `more` when anything is left. A gap
+    /// is told as it was.
+    fn page_of(&self, events: Vec<Value>, last: usize) -> Value {
         let mut page = self.told[last].page.clone();
+        if is_gap(&page) {
+            return page;
+        }
         let left = last + 1 < self.told.len()
             || page.pointer("/answer/with/more") == Some(&Value::Bool(true));
         if let Some(with) = page
@@ -165,6 +190,11 @@ impl Place {
         now: Instant,
     ) {
         let Ok(answer) = answer else {
+            // The backend may have gone: where the latest went on may not
+            // hold at the next.
+            if latest {
+                self.head = None;
+            }
             return;
         };
         let Some(next) = page_cursor(answer) else {
@@ -189,6 +219,11 @@ impl Place {
                 self.told.pop_front();
             }
         }
+    }
+
+    /// Whether nothing of it is left to keep.
+    fn is_empty(&self) -> bool {
+        self.asking.is_none() && self.told.is_empty() && self.head.is_none()
     }
 
     /// Ends `held` as the watch being asked; whether it was.
@@ -219,23 +254,32 @@ impl HeldWatches {
         F: FnOnce(Value) -> Asking,
         Asking: Future<Output = Result<Value, TeamError>>,
     {
-        let from = body
+        let mut from = body
             .get("cursor")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        // No more than a server gives in a page.
         let limit = body
             .get("limit")
             .and_then(Value::as_u64)
-            .map_or(usize::MAX, |limit| {
-                usize::try_from(limit).unwrap_or(usize::MAX)
-            });
+            .and_then(|limit| usize::try_from(limit).ok())
+            .map_or(MAX_PAGE_ITEMS, |limit| limit.min(MAX_PAGE_ITEMS));
         let held = {
             let mut places = self.places();
+            let now = Instant::now();
+            places.retain(|_, place| {
+                place.forget(now);
+                !place.is_empty()
+            });
             let here = places.entry(place.clone()).or_default();
-            match here.next_for(from.as_deref(), limit, Instant::now()) {
+            match here.next_for(&mut from, limit) {
                 Next::Told(answer) => return Ok(answer),
                 Next::Join(held) => held,
                 Next::Ask => {
+                    let mut body = body;
+                    if let (Some(cursor), Some(fields)) = (&from, body.as_object_mut()) {
+                        fields.insert("cursor".to_owned(), Value::String(cursor.clone()));
+                    }
                     let held = Arc::new(Asked {
                         body,
                         from: from.clone(),
@@ -261,7 +305,8 @@ impl HeldWatches {
             })
             .await
             .clone();
-        // Only a window that starts joins a watch from elsewhere.
+        // A window that joins a watch from elsewhere reads again from where
+        // it goes on.
         if held.from == from {
             answer
         } else {
@@ -609,6 +654,134 @@ mod tests {
         let behind = ask_at(&watches, &asked, from("c-1"), watched("c-8")).await;
         assert_eq!(behind, Ok(gap_from("c-7")), "nothing of before is kept");
         assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// A window is told to go on only from where an answer here went on.
+    /// Once a watch failed, where it went on may not hold, so while the next
+    /// is asked from a window's own cursor, one that starts or is lost joins
+    /// it and reads again from where it goes on.
+    #[tokio::test]
+    async fn windows_go_on_only_from_where_an_answer_went_on() {
+        let watches = HeldWatches::default();
+        let asked = AtomicUsize::new(0);
+        ask_at(&watches, &asked, from("c-1"), watched("c-2"))
+            .await
+            .unwrap();
+        let failed = watches
+            .join("server a".into(), from("c-2"), |_| async {
+                Err(TeamError::unreachable())
+            })
+            .await;
+        assert_eq!(failed, Err(TeamError::unreachable()));
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let counted = &asked;
+        let held = watches.join("server a".into(), from("c-2"), |_| async move {
+            counted.fetch_add(1, Ordering::SeqCst);
+            answered.await.expect("the test answers");
+            Ok(watched("c-3"))
+        });
+        let later = {
+            let (watches, asked) = (&watches, &asked);
+            move |body: Value| async move {
+                tokio::task::yield_now().await;
+                ask_at(watches, asked, body, watched("never")).await
+            }
+        };
+        let (held, starts, lost, ()) =
+            tokio::join!(held, later(starting()), later(from("c-lost")), async {
+                tokio::task::yield_now().await;
+                tokio::task::yield_now().await;
+                answer.send(()).expect("the watch is held");
+            });
+        assert_eq!(held, Ok(watched("c-3")));
+        assert_eq!(starts, Ok(gap_from("c-3")));
+        assert_eq!(lost, Ok(gap_from("c-3")));
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// A window whose kept pages since its cursor told nothing is where the
+    /// others are: it asks from there, or waits with the watch held there,
+    /// as it would wait on its own, rather than be told at once that
+    /// nothing happened.
+    #[tokio::test]
+    async fn a_window_whose_kept_pages_told_nothing_waits_with_the_others() {
+        let watches = HeldWatches::default();
+        let asked = AtomicUsize::new(0);
+        ask_at(&watches, &asked, from("c-1"), page("c-2", vec![], false))
+            .await
+            .unwrap();
+        let mut sent = None;
+        let asks = watches
+            .join("server a".into(), from("c-1"), |body| {
+                sent = Some(body);
+                async { Ok(watched("c-3")) }
+            })
+            .await;
+        assert_eq!(asks, Ok(watched("c-3")));
+        let cursor = sent.map(|body| body["cursor"].clone());
+        assert_eq!(
+            cursor,
+            Some(json!("c-2")),
+            "asked from where the others are"
+        );
+        ask_at(&watches, &asked, from("c-3"), page("c-4", vec![], false))
+            .await
+            .unwrap();
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let counted = &asked;
+        let held = watches.join("server a".into(), from("c-4"), |_| async move {
+            counted.fetch_add(1, Ordering::SeqCst);
+            answered.await.expect("the test answers");
+            Ok(watched("c-5"))
+        });
+        let (held, waits) = tokio::join!(held, async {
+            tokio::task::yield_now().await;
+            let waits = ask_at(&watches, &asked, from("c-3"), watched("never"));
+            let ((), waits) =
+                tokio::join!(async { answer.send(()).expect("the watch is held") }, waits);
+            waits
+        });
+        assert_eq!(held, Ok(watched("c-5")));
+        assert_eq!(waits, held, "the same page, no gap");
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
+    }
+
+    /// No more is told at once than a server gives in a page, whatever limit
+    /// a window asks for.
+    #[tokio::test]
+    async fn no_more_is_told_at_once_than_a_server_gives_in_a_page() {
+        let watches = HeldWatches::default();
+        let asked = AtomicUsize::new(0);
+        let half = |seq: usize| vec![json!({ "seq": seq }); MAX_PAGE_ITEMS / 2 + 1];
+        ask_at(&watches, &asked, from("c-1"), page("c-2", half(1), false))
+            .await
+            .unwrap();
+        ask_at(&watches, &asked, from("c-2"), page("c-3", half(2), false))
+            .await
+            .unwrap();
+        let told = ask_at(&watches, &asked, from("c-1"), watched("never")).await;
+        assert_eq!(told, Ok(page("c-2", half(1), true)));
+    }
+
+    /// What was kept of a place nobody watched for a while is let go of
+    /// when any window watches.
+    #[tokio::test]
+    async fn a_place_nobody_watched_for_a_while_is_let_go_of() {
+        let watches = HeldWatches::default();
+        let asked = AtomicUsize::new(0);
+        ask_at(&watches, &asked, from("c-1"), watched("c-2"))
+            .await
+            .unwrap();
+        age(&watches, IDLE + Duration::from_secs(1));
+        let elsewhere = watches
+            .join("server b".into(), from("c-1"), |_| async {
+                Ok(watched("c-9"))
+            })
+            .await;
+        assert_eq!(elsewhere, Ok(watched("c-9")));
+        let places = watches.places();
+        assert!(!places.contains_key("server a"));
+        assert!(places.contains_key("server b"));
     }
 
     /// The watch of another backend or person is asked beside one held.
