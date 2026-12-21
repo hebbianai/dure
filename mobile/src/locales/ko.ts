@@ -1,7 +1,9 @@
 /** Korean translations for semantic message IDs. */
 export const ko: Record<string, string> = {
   "new.runBlocked": "내용을 저장했지만 실행에 조치가 필요합니다. 컴퓨터에서 복구 상태를 확인한 뒤 여기서 다시 확인하세요.",
-  "new.chooseProvider": "보내려면 실행 설정에서 제공자를 선택하세요.",
+  "new.chooseProvider": "제공자 선택…",
+  "new.defaultSettings": "기본 설정",
+  "new.reportsTo": "{name}에게 보고",
   "new.project": "프로젝트",
   "new.providerDefault": "제공자 기본 계정",
   "new.account.signed_out": "로그아웃됨",
@@ -9,7 +11,7 @@ export const ko: Record<string, string> = {
   "new.chooseThisFolder": "{folder} 선택",
   "new.chooseAFolder": "폴더 선택",
   "new.title": "새 대화",
-  "new.placeholder": "새 에이전트에게 보낼 내용을 적으세요…",
+  "new.placeholder": "새 에이전트에게 메시지",
   "new.send": "보내기",
   "new.to": "받는 사람 새 에이전트 · {place}",
   "new.named": "이름 {name}",
