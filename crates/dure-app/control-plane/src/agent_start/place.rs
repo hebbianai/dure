@@ -69,11 +69,12 @@ pub(super) async fn resolve(
                     .agent_directory_root
                     .parent()
                     .and_then(Path::parent)
-                    .and_then(|home| home.canonicalize().ok());
-                let agents = canonical_namespace_path(&state.agent_directory_root).ok();
+                    .map(|home| home.canonicalize().unwrap_or_else(|_| home.to_path_buf()));
+                let agents = canonical_namespace_path(&state.agent_directory_root)
+                    .unwrap_or_else(|_| state.agent_directory_root.clone());
                 if path.parent().is_none()
                     || home.as_deref() == Some(path.as_path())
-                    || agents.as_deref().is_some_and(|root| path.starts_with(root))
+                    || path.starts_with(&agents)
                 {
                     return owned(state, agent, name);
                 }

@@ -338,6 +338,7 @@ async fn an_unregistered_current_directory_is_used_exactly_and_home_uses_no_proj
     assert!(!state.agent_directory_root.exists());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_linked_home_uses_no_project_without_creating_the_folder_during_preparation() {
     let (root, mut state, launcher, _) = backend().await;
@@ -372,6 +373,7 @@ async fn a_linked_home_uses_no_project_without_creating_the_folder_during_prepar
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_current_directory_under_a_linked_agents_folder_stays_no_project() {
     let (_root, state, launcher, _) = backend().await;
