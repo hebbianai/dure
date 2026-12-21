@@ -547,6 +547,80 @@ async fn a_mention_of_a_stopped_agent_is_refused() {
     assert!(mentioned.wakes.requests().is_empty());
 }
 
+/// The stop of an agent being removed can still be refused, and the agent
+/// then runs on: its mention waits until the removal is done.
+#[tokio::test]
+async fn a_mention_of_an_agent_being_removed_waits_until_it_is_gone() {
+    let mentioned = Mentioned::start().await;
+    let agent = AgentIdV1::new(AGENT).unwrap();
+    let mut route = Route::default();
+    let (_, delivery) = mentioned.mention("@coordinator still there?", "c-1").await;
+
+    super::agent_stake_tests::remove(&mentioned.state, &agent).await;
+    let passed = pass(
+        &mentioned.state,
+        &mentioned.opened().await,
+        &mut route,
+        &Runtimes,
+    )
+    .await
+    .unwrap();
+    assert!(passed.waiting && !passed.moved, "{passed:?}");
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Pending)
+    );
+
+    super::agent_stake_tests::finish_stop(&mentioned.state, &agent).await;
+    pass(
+        &mentioned.state,
+        &mentioned.opened().await,
+        &mut route,
+        &Runtimes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Refused)
+    );
+    assert!(mentioned.wakes.requests().is_empty());
+}
+
+/// A removal whose stop is refused leaves its agent running: the mention
+/// that waited for it reaches it.
+#[tokio::test]
+async fn a_mention_of_an_agent_whose_removal_is_refused_reaches_it() {
+    let mentioned = Mentioned::start().await;
+    let agent = AgentIdV1::new(AGENT).unwrap();
+    let mut route = Route::default();
+    let (_, delivery) = mentioned.mention("@coordinator still there?", "c-1").await;
+
+    super::agent_stake_tests::remove(&mentioned.state, &agent).await;
+    pass(
+        &mentioned.state,
+        &mentioned.opened().await,
+        &mut route,
+        &Runtimes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Pending)
+    );
+
+    super::agent_stake_tests::refuse_stop(&mentioned.state, &agent).await;
+    // It runs on, between turns, as its Host would say.
+    let turns = Turns::new(counted(3, false));
+    mentioned.pass(&mut route, &turns).await;
+    assert_eq!(
+        mentioned.state_of(&delivery).await,
+        Some(DeliveryState::Taken)
+    );
+    assert_eq!(mentioned.wakes.requests().len(), 1);
+}
+
 /// While an agent's turns can't be told, nothing is decided for it: its
 /// mention waits, and goes once they can.
 #[tokio::test]
@@ -890,6 +964,10 @@ async fn a_word_in_a_direct_conversation_is_answered_with_dure_notify() {
     );
     let body = message["common"]["descriptionMarkdown"].as_str().unwrap();
     assert!(body.contains("`dure notify -- <text>`"), "{body}");
+    assert!(
+        body.contains("first say in one line what you are going to check"),
+        "{body}"
+    );
     assert!(!body.contains("--reply-to"), "{body}");
 }
 

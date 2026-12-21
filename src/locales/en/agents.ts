@@ -470,6 +470,9 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.accountSharing.failed.other": "The conversations couldn't be shared ({code}).",
 	"agents.accountSwitch.unfinished": "The account switch couldn't be finished.",
 	"agents.accountSwitch.stateUnknown": "Dure can't tell yet whether the agent is idle, because it has reported nothing since it started. Send it a message, and switch once it has answered.",
+	"agents.accountSwitch.accountFolder":
+		"The new account's folder has its own {entries} where Dure links the shared ones. Move them out of the folder, then switch again.",
+	"agents.accountSwitch.moreEntries": "{count} more",
 	"agents.accountSwitch.unchanged": "{reason} Nothing was changed.",
 	"agents.accountSwitch.stopped": "{reason} The agent has stopped. Resume brings it back on its previous account.",
 	"agents.accountSharing.oldFolders": "Sign-ins and project permissions stay with their accounts. Old folders stay as they were:",
@@ -802,4 +805,9 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.update.auto.title": "Update agents after each update",
 	"agents.update.auto.desc": "After Dure updates, agents restart on the new release once they rest. An agent with scheduled tasks, unsent text or a question waits for you.",
 	"agents.update.auto.needsBackend": "Needs a newer Dure backend on this computer.",
+	"agents.update.askOne": "Ask 1 to finish",
+	"agents.update.askMany": "Ask {count} to finish",
+	"agents.update.state.asked": "Asked to end its background work. Waits until it does.",
+	"agents.update.state.tryingAgain": "Restart refused. Trying again.",
+	"agents.update.state.updatedUntold": "Updated. Dure tells it to start its background work again.",
 };

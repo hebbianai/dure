@@ -267,7 +267,7 @@ export function SettingsDialog({
             {page === "appearance" && <AppearancePage />}
             {page === "shortcuts" && <ShortcutsPage />}
             {page === "storage" && <StoragePage />}
-            {page === "environments" && <EnvironmentsPage />}
+            {page === "environments" && <EnvironmentsPage onClose={onClose} />}
             {page === "backends" && <BackendsPage onClose={onClose} shown={shownBackend} />}
             {page === "usage" && <StatsPage />}
             {page === "agentTooling" && <AgentToolingPage />}
