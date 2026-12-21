@@ -231,9 +231,9 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						{PROVIDERS[agent.provider].label}
 					</Fact>
 					{launch.facts.model && (
-						<Fact label={t("agents.quickDispatch.modelLabel")}>
+						<Fact label={t("agents.chat.modelLabel")}>
 							<LaunchFactValue
-								label={t("agents.quickDispatch.modelLabel")}
+								label={t("agents.chat.modelLabel")}
 								field={launch.facts.model}
 								promptInsteadOfMenu={
 									Boolean(launch.computerChoices) || launch.duplicateTarget
@@ -250,9 +250,9 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 						</Fact>
 					)}
 					{launch.facts.effort && (
-						<Fact label={t("agents.quickDispatch.effortLabel")}>
+						<Fact label={t("agents.chat.effortLabel")}>
 							<LaunchFactValue
-								label={t("agents.quickDispatch.effortLabel")}
+								label={t("agents.chat.effortLabel")}
 								field={launch.facts.effort}
 								promptInsteadOfMenu={
 									Boolean(launch.computerChoices) || launch.duplicateTarget
@@ -414,6 +414,7 @@ function LaunchFactValue({
 	onOpenCatalog: () => void;
 	onSelect: (value: string | null) => void;
 }) {
+	const [menuOpen, setMenuOpen] = useState(false);
 	if (!field.editable) {
 		return <span>{field.display}</span>;
 	}
@@ -425,8 +426,13 @@ function LaunchFactValue({
 			value={field.checkedValue ?? ""}
 			display={field.display}
 			disabled={field.busy}
-			{...(promptInsteadOfMenu ? { open: false } : {})}
+			open={promptInsteadOfMenu ? false : menuOpen}
 			onOpenChange={(open) => {
+				if (promptInsteadOfMenu) {
+					if (open) onOpenCatalog();
+					return;
+				}
+				setMenuOpen(open);
 				if (open) onOpenCatalog();
 			}}
 			onValueChange={(next) => onSelect(next || null)}
