@@ -427,10 +427,22 @@ export interface WorkFootActions {
 /** What the foot says of the computers: how many answer of those paired. */
 function computersText({ paired, connected, away }: WorkFootModel["computers"]): (Node | string)[] {
 	if (connected === 0) return [t("work.foot.noComputer")];
-	// The name gives way; the words around it stay whole.
-	if (away !== undefined) return drawParts(partsAround("work.foot.cantReach", "name", away));
+	if (away !== undefined) return awayParts(away);
 	if (connected < paired) return [t("work.foot.someComputers", { n: connected, of: paired })];
 	return [connected === 1 ? t("work.foot.computers.one") : t("work.foot.computers.other", { n: connected })];
+}
+
+/** "Can't reach {name}": the name and the words around it each stay whole,
+ * so the line breaks only between them, and a name longer than the line
+ * breaks inside itself rather than being cut. */
+function awayParts(name: string): (Node | string)[] {
+	return partsAround("work.foot.cantReach", "name", name).flatMap((part) => {
+		if (part.whole) return drawParts([part]);
+		const words = part.text.trim();
+		const lead = part.text.startsWith(words) ? "" : " ";
+		const tail = part.text.endsWith(words) ? "" : " ";
+		return [lead, element("span", "work-foot__words", words), tail].filter((each) => each !== "");
+	});
 }
 
 /** Green while all answer, amber while some don't, grey while none does. */

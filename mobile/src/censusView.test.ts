@@ -1010,8 +1010,11 @@ describe("the foot", () => {
   it("is amber while some can't be reached, and names the only one", () => {
     const screen = renderHomeScreen(model({ computers: { paired: 3, connected: 2, away: "gpu-01" } }), noActions);
     expect(screen.querySelector(".work-foot__count")?.textContent).toBe(t("work.foot.cantReach", { name: "gpu-01" }));
-    // The name is a run of its own, which gives way at the line's end.
-    expect(screen.querySelector(".work-foot__count .text-whole")?.textContent).toContain("gpu-01");
+    // The name and the words around it are runs of their own: the line breaks only between them.
+    const whole = screen.querySelector(".work-foot__count .text-whole")?.textContent ?? "";
+    expect(whole).toContain("gpu-01");
+    const words = [...screen.querySelectorAll(".work-foot__count .work-foot__words")].map((each) => each.textContent);
+    expect(words).toEqual([screen.querySelector(".work-foot__count")?.textContent?.replace(whole, "").trim()]);
     expect(dot({ computers: { paired: 3, connected: 2, away: "gpu-01" } })).toEqual(["work-foot__dot", "work-foot__dot--away"]);
     expect(dot({ computers: { paired: 3, connected: 1 } })).toEqual(["work-foot__dot", "work-foot__dot--away"]);
     expect(dot({ computers: { paired: 3, connected: 0 } })).toEqual(["work-foot__dot"]);
