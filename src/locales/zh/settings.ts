@@ -601,6 +601,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.teamMessages.desc": "队友给你发私信，或在频道中提及你。",
 	"notifications.agentMessage.personTitle": "来自命令的消息",
 	"notifications.agentMessage.serverCommandTitle": "来自 {server} 上命令的消息",
+	"notifications.agentMessage.summaryOne": "工作中有 1 条新消息",
+	"notifications.agentMessage.summaryMany": "工作中有 {count} 条新消息",
 	"settings.notifications.enable.desc": "针对后台事件的基础系统通知。",
 	"settings.nav.keyword.version": "版本",
 	"settings.appearance.scheme.bundledCredit": "内置的 {n} 种配色方案由 iTerm2-Color-Schemes 提供（MIT 许可）",

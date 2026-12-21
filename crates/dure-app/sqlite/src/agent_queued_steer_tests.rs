@@ -1,0 +1,252 @@
+use super::*;
+use dure_app::{
+    AgentCompleteTurnEffectV1, AgentInputOriginV1, AgentInputReceiptV1, AgentNoticeSenderV1,
+    AgentNoticeV1,
+};
+use sqlx::Row as _;
+
+#[tokio::test]
+async fn a_refused_drain_keeps_origin_and_notice_through_retry_and_recovery() {
+    let from = AgentNoticeSenderV1 {
+        label: "build agent".into(),
+        remote: None,
+    };
+    for (person, notice) in [
+        (true, None),
+        (false, Some(AgentNoticeV1::remote_message(from))),
+        (
+            false,
+            Some(AgentNoticeV1::account_move(
+                dure_app::AgentTurnFailureReasonV1::UsageLimit,
+            )),
+        ),
+    ] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("refused-drain.sqlite")).await;
+        store
+            .record_agent_turn_intent(&start_turn(), None)
+            .await
+            .unwrap();
+        let input = queued_input(1);
+        store
+            .enqueue_agent_turn_from(
+                &input,
+                person.then_some(AgentInputOriginV1::Person),
+                notice.as_ref(),
+            )
+            .await
+            .unwrap();
+        let prepared = store
+            .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+                schema_version: 1,
+                interaction_session_id: input.interaction_session_id.clone(),
+                runtime: input.runtime.clone(),
+                client_message_id: input.client_message_id.clone(),
+                state: AgentTurnEffectStateV1::Failed,
+                provider_receipt: Some(json!({"code": "turn_not_running"})),
+                updated_at_ms: 201,
+            })
+            .await
+            .unwrap();
+        let page = tail(&store).await;
+        assert_eq!(page.queued_inputs.inputs.len(), 1);
+        let fallback = &page.queued_inputs.inputs[0];
+        assert_eq!(fallback.client_message_id.as_str(), "queued-input-1-queued");
+        assert_eq!(fallback.notice, notice);
+        for at in [205, 210] {
+            let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            crate::agent_queued_steer::requeue_refused_on(
+                &mut tx,
+                &interaction_binding(),
+                &prepared,
+                at,
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        assert_eq!(tail(&store).await, page, "retry changes no row or cursor");
+        let marked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_person_inputs")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(marked, if person { 2 } else { 0 });
+        assert_eq!(prepared.intent.turn_id, start_turn().turn_id);
+        for _ in 0..2 {
+            assert!(
+                store
+                    .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 202)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        // The refused first row does not block a later eligible message.
+        let second = queued_input(2);
+        store.enqueue_agent_turn(&second, None).await.unwrap();
+        let next = store
+            .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 203)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.intent.client_message_id, second.client_message_id);
+        store
+            .replace_agent_interaction_runtime(&AgentRuntimeReplacementV1 {
+                schema_version: 1,
+                interaction_session_id: input.interaction_session_id.clone(),
+                expected_binding_revision: 1,
+                source: runtime(1),
+                source_execution_profile: interaction_binding().execution_profile,
+                target: runtime(2),
+                target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
+                provider_conversation_ref: Some("conversation-1".into()),
+                replaced_at_ms: 250,
+                target_provider_id: None,
+            })
+            .await
+            .unwrap();
+        let recovered = store
+            .prepare_queued_agent_turn(&input.interaction_session_id, &runtime(2), 300)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            recovered.intent.client_message_id,
+            fallback.client_message_id
+        );
+        assert_eq!(recovered.intent.input, input.input);
+        if let Some(expected) = &notice {
+            assert!(tail(&store).await.rows.iter().any(|row|
+                row.item.client_message_id.as_ref() == Some(&fallback.client_message_id)
+                && matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. } if notice == expected)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_recorded_drain_survives_restart_as_unconfirmed_without_replaying() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("unconfirmed-drain.sqlite");
+    let store = provision(&path).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    let prepared = store
+        .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    store.close().await;
+    let reopened = SqliteDomainStore::open(&path).await.unwrap();
+    assert!(
+        reopened
+            .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 201)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let effect = reopened
+        .agent_input_effect(&input.interaction_session_id, &input.client_message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Prepared);
+    assert_eq!(effect.intent, prepared.intent);
+    let kept = reopened
+        .inspect_agent_input(&input.interaction_session_id, &input.client_message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(kept, AgentInputReceiptV1::Queued { receipt }
+        if receipt.intent.input == input.input && receipt.state == AgentQueuedTurnStateV1::Dispatched));
+    let replay = reopened
+        .record_agent_steer_intent(&prepared.intent, None)
+        .await
+        .unwrap();
+    assert_eq!(replay.state, AgentTurnEffectStateV1::Uncertain);
+    assert!(!replay.newly_prepared);
+    let inputs = tail(&reopened)
+        .await
+        .rows
+        .into_iter()
+        .filter(|row| {
+            row.item.client_message_id.as_ref() == Some(&input.client_message_id)
+                && row.item.body.is_turn_input()
+        })
+        .count();
+    assert_eq!(inputs, 1);
+}
+
+#[tokio::test]
+async fn the_drain_selects_one_input_through_existing_indexes() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("drain-plan.sqlite")).await;
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        crate::agent_queued_steer::NEXT_INPUT
+    )))
+    .bind(interaction_binding().interaction_session_id.as_str())
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    println!("{}", details.join("\n"));
+    assert!(
+        details
+            .iter()
+            .any(|line| line.contains("SEARCH queued USING INDEX agent_queued_turns_pending")),
+        "{details:?}"
+    );
+    assert!(
+        details
+            .iter()
+            .any(|line| line.contains("SEARCH failed USING INDEX")
+                && line.contains("interaction_session_id=? AND client_message_id=?")),
+        "{details:?}"
+    );
+    assert!(
+        !details.iter().any(|line| line.starts_with("SCAN ")),
+        "{details:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_later_notice_kind_drains_its_words_without_writing_that_kind_back() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("future-notice-drain.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    sqlx::query("INSERT INTO remote_message_notices (interaction_session_id, client_message_id, record_json) VALUES (?1, ?2, ?3)")
+        .bind(input.interaction_session_id.as_str())
+        .bind(input.client_message_id.as_str())
+        .bind(json!({"kind": "later_kind", "parts": [], "revision": "later", "summary": "A notice from a later Dure."}).to_string())
+        .execute(&store.pool).await.unwrap();
+    let taken = store
+        .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(taken.intent.input, input.input);
+    let page = tail(&store).await;
+    assert!(page.queued_inputs.inputs.is_empty());
+    let row = page
+        .rows
+        .iter()
+        .find(|row| row.cursor == taken.timeline_cursor)
+        .unwrap();
+    assert!(
+        matches!(&row.item.body, AgentTimelineItemBodyV1::Message { markdown, .. } if markdown == &input.input)
+    );
+}

@@ -3,7 +3,9 @@ import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifica
 import { createAlertTaps } from "./alertTaps";
 import { alertActions } from "./pushActivation";
 import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation } from "./lastConversation";
-import type { WorkSearch } from "./workList";
+import { projectWork, type WorkSearch } from "./workList";
+import { countListBack } from "./listBack";
+import { swipeOpensList } from "./swipeToList";
 import { preserveHomeScroll } from "./homeScroll";
 import {
   type RememberedListing,
@@ -141,7 +143,7 @@ import type { RowFilter } from "./sessionRows";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { type SheetComputer, renderComputersSheet } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
-import { behindKey, type ConversationBehind, conversationBehind, drawerParts } from "./workDrawer";
+import { behindKey, type ConversationBehind, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -843,7 +845,8 @@ export function startApp(root: HTMLElement): () => void {
   let chatKey: string | undefined;
   /** The chat-only screen's chat: a chat-owned agent's, or an ended one's. */
   const chatOnly = createChatOnlyScreens({ copyText, openLink: (url) => void openLink(url), holdBack: nativeBack.hold,
-    agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId) });
+    agent: (id) => home.agentWay(id, actionsOpenSession), talking: (hubId) => home.showTalk(hubId),
+    asks: { listing: () => home.current(), answers: () => state.homeApprovals, open: actionsOpenSession, answer: answerHomeCard } });
   let transcriptScroll = { scrollTop: 0, scrollLeft: 0 };
   let sessionOpenGeneration = 0;
   /**
@@ -1068,8 +1071,8 @@ export function startApp(root: HTMLElement): () => void {
     return { ...state.hubSessions, [hub.id]: hubListing(hub, probe) };
   }
 
-  const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" ||
-    Boolean(view.querySelector(".workspace__list")?.getClientRects().length)) && !state.computersSheet &&
+  const listBeside = () => Boolean(view.querySelector(".workspace__list")?.getClientRects().length);
+  const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" || listBeside()) && !state.computersSheet &&
     !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.workSearch && !state.opening &&
     document.visibilityState !== "hidden";
   /**
@@ -1082,6 +1085,7 @@ export function startApp(root: HTMLElement): () => void {
       return;
     }
     writeState(patch);
+    for (const back of view.querySelectorAll<HTMLElement>(".list-back")) countListBack(back, listWaiting(state.screen.kind === "key-strip" ? state.screen.returnTo : state.screen));
     if (!visible) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
@@ -1496,8 +1500,8 @@ export function startApp(root: HTMLElement): () => void {
         break;
       case "agent-chat":
       case "talk": {
-        const { returnTo } = state.screen;
-        detail.append(chatOnly.render(state.screen, nativeBack.bind(() => setState({ screen: returnTo }))));
+        const { returnTo } = state.screen, back = nativeBack.bind(() => setState({ screen: returnTo }));
+        detail.append(swipeOpensList(chatOnly.render(state.screen, back, listWaiting(state.screen)), swipeToList(returnTo, back)));
         break;
       }
     }
@@ -2038,14 +2042,13 @@ export function startApp(root: HTMLElement): () => void {
     });
   }
 
-  /**
-   * Every session on the home list, as the list itself derives them.
-   *
-   * The same merge `currentBranch` uses — the remembered listings folded in, so
-   * a machine that stopped answering still yields its rows. A menu opened over
-   * one of those rows has to find it again, and finding nothing would close a
-   * menu that is standing over a row still on screen.
-   */
+  /** A back to the Work list counts what waits besides the conversation `open`; a swipe right opens it unless the list shows beside or a drawer is open. */
+  const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
+  const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing(), Date.now()).list, conversationOf(open)) : 0);
+  const swipeToList = (to: Screen, back: () => void) => (toList(to) ? () => { if (!listBeside() && (state.screen.kind !== "terminal" || state.panel === "none")) back(); } : undefined);
+
+  /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):
+   * a menu over a row of a machine that stopped answering must still find that row, or it would close. */
   function listedRows() {
     return flattenRows(homeListing());
   }
@@ -2452,7 +2455,6 @@ export function startApp(root: HTMLElement): () => void {
   const tapAlert = createAlertTaps({
     listing: homeListing,
     rows: listedRows,
-    needsYou: () => projectedHome().needsYou,
     readHubs: () => readHubs(),
     screen: () => (disposed ? undefined : state.screen),
     shows: ({ hub, sessionId }) => {
@@ -4099,9 +4101,11 @@ export function startApp(root: HTMLElement): () => void {
       attached.role === "controller" && liveAttachment(state.screen) === attachmentId &&
       state.terminalUnavailable?.attachmentId !== attachmentId;
 
-    return renderSessionScreen(
+    const back = nativeBack.bind(() => leaveForHomeAction(() => setState({ screen: returnTo, panel: "none", armed: undefined })));
+    return swipeOpensList(renderSessionScreen(
       {
         machineLabel: source.label,
+        waiting: listWaiting(screenState),
         trail: sessionTrail(session.session_id),
         branch: currentBranch(session.session_id),
         ...(screenState.watchReason === undefined ? {} : { watchReason: screenState.watchReason }),
@@ -4123,11 +4127,7 @@ export function startApp(root: HTMLElement): () => void {
         ...(screenState.view === undefined ? {} : { view: screenState.view }),
       },
       {
-        back: nativeBack.bind(() => {
-          leaveForHomeAction(() => {
-            setState({ screen: returnTo, panel: "none", armed: undefined });
-          });
-        }),
+        back,
         transcript: stage => transcriptHost(attached, session, stage),
         chat: container => chatFor(screenState)?.mount(container),
         switchView: next => switchSessionView(next),
@@ -4211,7 +4211,7 @@ export function startApp(root: HTMLElement): () => void {
           void loadChanges(screen);
         },
       },
-    );
+    ), swipeToList(returnTo, back));
   }
 
   /** Put the reset question away, optionally alongside the answer to it. */

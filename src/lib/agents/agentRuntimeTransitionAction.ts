@@ -15,8 +15,6 @@ import {
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
 	agentRuntimeTransitionRoute,
-	assertAgentRuntimeProjectionContext,
-	resolveAgentRuntimeProjectionProject,
 	withAgentRuntimeProjectionContext,
 } from "@/lib/agents/agentRuntimeProfileSwitch";
 import {
@@ -38,6 +36,12 @@ import {
 } from "@/lib/agents/agentRuntimeReplacementTarget";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { createStructuredAgentRuntimeProjectionRecovery } from "@/lib/agents/agentRuntimeStructuredProjectionRecovery";
+import {
+	currentCredentialActionContext,
+	getAgentRuntimeRouteKey,
+	resolveTargetAgent,
+	validateAgentRuntimeProjection,
+} from "@/lib/agents/agentRuntimeTransitionTarget";
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import {
 	createDureAgentRuntimeClient,
@@ -67,6 +71,9 @@ import { agentRuntimeSelectionChange } from "../../../cli/lib/contracts/agent-ru
 
 export interface AgentRuntimeTransitionRequest {
 	agentId: string;
+	/** Owning backend profile (`local` or remote profile id) when known, so an
+	 * agent ID shared across two backends targets only this one. */
+	backendProfileId?: string;
 	targetInteractionProfile: "preserve" | "native_cli" | "structured_protocol";
 	targetExecutionProfile?: AgentExecutionProfileV1;
 	sourceStopPolicy?: DureAgentRuntimeSourceStopPolicyV1;
@@ -103,6 +110,7 @@ export const transitionAgentRuntime = (
 async function transitionOnce(
 	{
 		agentId,
+		backendProfileId,
 		targetInteractionProfile,
 		targetExecutionProfile,
 		sourceStopPolicy = "preserve",
@@ -118,8 +126,7 @@ async function transitionOnce(
 	}: AgentRuntimeTransitionRequest,
 	observer?: AgentRuntimeTransitionObserver,
 ): Promise<DureAgentRuntimeTransitionResultV1> {
-	const initialAgent = getAgentById(agentId);
-	if (!initialAgent) throw new Error("client_agent_runtime_transition_missing");
+	const initialAgent = resolveTargetAgent(agentId, backendProfileId);
 	// A setting edit names the conversation visible at invocation. Runtime
 	// generations may converge, but inspection must not turn the edit into a
 	// conversation-selection action before its revision is even submitted.
@@ -155,6 +162,7 @@ async function transitionOnce(
 		agentId,
 		assertConversation,
 		rehostConvergence,
+		backendProfileId,
 	);
 	if (
 		expectedRouteAuthority &&
@@ -184,18 +192,17 @@ async function transitionOnce(
 		if (assertSelectedAuthority) await assertSelectedAuthority();
 		checkpoint();
 		assertConversation(result.providerConversationRef);
-		projectAgentRuntimeTransition(
-			agentId,
-			withAgentRuntimeProjectionContext(
-				result,
-				observation.routeAuthority,
-				projectionContext,
-			),
+		const projected = withAgentRuntimeProjectionContext(
+			result,
+			observation.routeAuthority,
+			projectionContext,
 		);
-		const committedAgent = getAgentById(agentId);
-		if (!committedAgent) {
-			throw new Error("client_agent_runtime_transition_missing");
+		if (backendProfileId === undefined) {
+			projectAgentRuntimeTransition(agentId, projected);
+		} else {
+			projectAgentRuntimeTransition(agentId, projected, backendProfileId);
 		}
+		resolveTargetAgent(agentId, backendProfileId);
 		return result;
 	};
 	let transitionIntent: DureAgentRuntimeTransitionIntentV1 | undefined;
@@ -226,7 +233,10 @@ async function transitionOnce(
 				mutationSource.launchSelection,
 			)
 		: targetLaunchSelection;
-	const credentialContext = currentCredentialActionContext(agentId);
+	const credentialContext = currentCredentialActionContext(
+		agentId,
+		backendProfileId,
+	);
 	const resolvedTargetInteractionProfile =
 		targetInteractionProfile === "preserve"
 			? mutationSource.interactionProfile
@@ -385,7 +395,7 @@ async function transitionOnce(
 			error,
 			EXPLICIT_RUNTIME_INSPECTION_LIMIT,
 		);
-		validateAgentRuntimeProjection(agentId, converged);
+		validateAgentRuntimeProjection(agentId, converged, backendProfileId);
 		return commit(converged);
 	}
 }
@@ -583,16 +593,6 @@ function getAgentById(agentId: string) {
 		.agents.find((candidate) => candidate.id === agentId);
 }
 
-function getAgentRuntimeRouteKey(agentId: string) {
-	const state = useStore.getState();
-	const agent = state.agents.find((candidate) => candidate.id === agentId);
-	if (!agent) return undefined;
-	const project = state.projects.find(
-		(candidate) => candidate.id === agent.projectId,
-	);
-	return agentRuntimeTransitionRoute(agent, project)?.key;
-}
-
 function isRestartableClosedObservation(
 	observation: AgentRuntimeInspection,
 ): observation is RestartableClosedAgentRuntimeInspection {
@@ -629,6 +629,7 @@ export async function observeAgentRuntimeAction(
 	agentId: string,
 	assertConversation: (observed: string | null | undefined) => void,
 	rehostConvergence: Promise<unknown>,
+	backendProfileId?: string,
 ): Promise<{
 	client: ReturnType<typeof createDureAgentRuntimeClient>;
 	observation: ActionableAgentRuntimeInspection;
@@ -638,14 +639,12 @@ export async function observeAgentRuntimeAction(
 	sourcePresentation?: AgentRuntimeLaunchPresentation;
 }> {
 	const state = useStore.getState();
-	const agent = state.agents.find((candidate) => candidate.id === agentId);
+	const agent = resolveTargetAgent(agentId, backendProfileId);
 	const project = state.projects.find(
-		(candidate) => candidate.id === agent?.projectId,
+		(candidate) => candidate.id === agent.projectId,
 	);
-	if (!agent) throw new Error("client_agent_runtime_transition_missing");
 	const assertCurrentConversation = () => {
-		const current = getAgentById(agentId);
-		if (!current) throw new Error("client_agent_runtime_transition_missing");
+		const current = resolveTargetAgent(agentId, backendProfileId);
 		assertConversation(
 			hmuxPaneConversationId(current.runtimeBinding) ?? current.conversationId,
 		);
@@ -722,7 +721,11 @@ export async function observeAgentRuntimeAction(
 		throw new Error("client_agent_runtime_transition_unavailable");
 	}
 	const actionableObservation = observation;
-	validateAgentRuntimeProjection(agentId, actionableObservation);
+	validateAgentRuntimeProjection(
+		agentId,
+		actionableObservation,
+		backendProfileId,
+	);
 	const projectionContext = actionableObservation.projectionContext;
 	const routeLessAction =
 		initialRouteKey === undefined && projectionContext !== undefined;
@@ -741,21 +744,33 @@ export async function observeAgentRuntimeAction(
 	let sourcePresentation: AgentRuntimeLaunchPresentation | undefined;
 	if (actionableObservation.state === "stable") {
 		if (routeLessAction) {
-			if (getAgentRuntimeRouteKey(agentId) !== initialRouteKey) {
+			if (
+				getAgentRuntimeRouteKey(agentId, backendProfileId) !== initialRouteKey
+			) {
 				throw new Error("client_agent_runtime_transition_conflict");
 			}
 			await assertCurrentSelectedAuthority();
-			if (getAgentRuntimeRouteKey(agentId) !== initialRouteKey) {
+			if (
+				getAgentRuntimeRouteKey(agentId, backendProfileId) !== initialRouteKey
+			) {
 				throw new Error("client_agent_runtime_transition_conflict");
 			}
-			validateAgentRuntimeProjection(agentId, actionableObservation);
+			validateAgentRuntimeProjection(
+				agentId,
+				actionableObservation,
+				backendProfileId,
+			);
 		}
 		assertCurrentConversation();
 		assertConversation(actionableObservation.providerConversationRef);
-		sourcePresentation = projectAgentRuntimeTransition(
-			agentId,
-			actionableObservation,
-		);
+		sourcePresentation =
+			backendProfileId === undefined
+				? projectAgentRuntimeTransition(agentId, actionableObservation)
+				: projectAgentRuntimeTransition(
+						agentId,
+						actionableObservation,
+						backendProfileId,
+					);
 		// A late committed observation can converge, but cannot authorize a new
 		// mutation from a source older than the projector's current selection.
 		if (
@@ -765,13 +780,13 @@ export async function observeAgentRuntimeAction(
 			throw new Error("client_agent_runtime_transition_conflict");
 		}
 	}
-	const routeKey = getAgentRuntimeRouteKey(agentId);
+	const routeKey = getAgentRuntimeRouteKey(agentId, backendProfileId);
 	if (!routeKey && !projectionContext) {
 		throw new Error("client_agent_runtime_transition_conflict");
 	}
 	const checkpoint = () => {
 		assertCurrentConversation();
-		const currentRouteKey = getAgentRuntimeRouteKey(agentId);
+		const currentRouteKey = getAgentRuntimeRouteKey(agentId, backendProfileId);
 		if (routeKey) {
 			if (currentRouteKey !== routeKey) {
 				throw new Error("client_agent_runtime_transition_conflict");
@@ -781,7 +796,11 @@ export async function observeAgentRuntimeAction(
 		if (currentRouteKey !== undefined) {
 			throw new Error("client_agent_runtime_transition_conflict");
 		}
-		validateAgentRuntimeProjection(agentId, actionableObservation);
+		validateAgentRuntimeProjection(
+			agentId,
+			actionableObservation,
+			backendProfileId,
+		);
 	};
 	const assertSelectedAuthority = routeLessAction
 		? async () => {
@@ -844,40 +863,4 @@ async function consumeRuntimeReplacement(
 		}
 		throw error;
 	}
-}
-
-function currentCredentialActionContext(agentId: string) {
-	const state = useStore.getState();
-	const agent = state.agents.find((candidate) => candidate.id === agentId);
-	return {
-		agent,
-		accounts: state.accounts,
-	};
-}
-
-function validateAgentRuntimeProjection(
-	agentId: string,
-	observation: AgentRuntimeInspection,
-) {
-	const projectionContext = observation.projectionContext;
-	if (!projectionContext) return;
-	const state = useStore.getState();
-	const agent = state.agents.find((candidate) => candidate.id === agentId);
-	const project = agent
-		? resolveAgentRuntimeProjectionProject(
-				agent,
-				state.projects,
-				projectionContext,
-				observation.routeAuthority,
-				state.sshHosts,
-			)
-		: undefined;
-	if (!agent || !project) {
-		throw new Error("client_agent_runtime_transition_conflict");
-	}
-	assertAgentRuntimeProjectionContext(agent, project, {
-		projectionContext,
-		routeAuthority: observation.routeAuthority,
-		sshHosts: state.sshHosts,
-	});
 }

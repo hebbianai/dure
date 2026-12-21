@@ -1,4 +1,3 @@
-#[cfg(feature = "ghostty-core")]
 use super::cold_history::ColdHistoryProjectionSource;
 use super::terminal_core::TerminalCore;
 use super::{TerminalReplay, TerminalReplayError};
@@ -59,7 +58,6 @@ impl TerminalReplay {
         &self,
         profile: ScreenSnapshotProfile,
     ) -> Result<ScreenSnapshot, TerminalReplayError> {
-        #[cfg(feature = "ghostty-core")]
         let cold_history = if self.terminal.alternate_screen() {
             None
         } else {
@@ -78,7 +76,6 @@ impl TerminalReplay {
             self.output_seq,
             self.limits.max_snapshot_bytes,
             profile,
-            #[cfg(feature = "ghostty-core")]
             cold_history.as_ref(),
             self.projections(),
             self.recovered_presentation.as_ref(),
@@ -93,17 +90,12 @@ fn capture(
     sequence_through: u64,
     max_snapshot_bytes: usize,
     profile: ScreenSnapshotProfile,
-    #[cfg(feature = "ghostty-core")] cold_history: Option<&ColdHistoryProjectionSource>,
+    cold_history: Option<&ColdHistoryProjectionSource>,
     projections: TerminalProjections<'_>,
     recovered_presentation: Option<&RecoveredPresentation>,
 ) -> Result<ScreenSnapshot, TerminalReplayError> {
     let (rows, columns) = terminal.size();
-    let repaint = terminal.repaint(
-        profile,
-        max_snapshot_bytes,
-        #[cfg(feature = "ghostty-core")]
-        cold_history,
-    )?;
+    let repaint = terminal.repaint(profile, max_snapshot_bytes, cold_history)?;
     Ok(ScreenSnapshot {
         fence: fence.clone(),
         sequence_through,

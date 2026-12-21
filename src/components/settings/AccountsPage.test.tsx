@@ -316,7 +316,7 @@ describe("AccountsPage", () => {
 		const scope = within(codexSection as HTMLElement);
 		expect(scope.getByText("7%")).toBeTruthy();
 		expect(scope.getByText("18%")).toBeTruthy();
-		expect(scope.getByText(/3일 후 재설정|resets in 3d/i)).toBeTruthy();
+		expect(scope.getByText(/3일 후 재설정|resets in 3 days/i)).toBeTruthy();
 	});
 
 	it("shows each Antigravity account's groups of models, and no usage line for the person's own login", () => {

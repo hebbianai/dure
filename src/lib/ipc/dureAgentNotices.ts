@@ -28,6 +28,7 @@ export interface DureAgentNoticeV1 {
 	readonly kind: "notice";
 	readonly id: string;
 	readonly text: string;
+	readonly summaryCount?: number;
 	readonly subscriber: string;
 	readonly sender: DureAgentNoticeSenderV1 | null;
 	/** The conversation an agent's notice is kept in as its message (#2651). */
@@ -105,13 +106,18 @@ function parseDureAgentNoticeEvent(
 		return undefined;
 	}
 	const from = sender(notice.sender);
+	const place = kept(notice.kept);
+	const count = notice.summaryCount;
 	return {
 		kind: "notice",
 		id: notice.id,
 		text: notice.text,
+		...(place && typeof count === "number" && Number.isSafeInteger(count) && count > 0
+			? { summaryCount: count }
+			: {}),
 		subscriber: event.subscriber,
 		sender: from,
-		kept: kept(notice.kept),
+		kept: place,
 	};
 }
 

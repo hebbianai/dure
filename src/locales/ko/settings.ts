@@ -601,6 +601,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.teamMessages.desc": "팀원이 다이렉트 메시지를 보내거나 채널에서 나를 멘션합니다.",
 	"notifications.agentMessage.personTitle": "명령에서 보낸 메시지",
 	"notifications.agentMessage.serverCommandTitle": "{server}의 명령이 보낸 메시지",
+	"notifications.agentMessage.summaryOne": "작업에 새 메시지 1개",
+	"notifications.agentMessage.summaryMany": "작업에 새 메시지 {count}개",
 	"settings.notifications.enable.desc": "백그라운드 이벤트에 대한 기본 시스템 알림입니다.",
 	"settings.nav.keyword.version": "버전",
 	"settings.appearance.scheme.bundledCredit": "번들 스킴 {n}종은 iTerm2-Color-Schemes(MIT 라이선스)에서 제공됩니다",
