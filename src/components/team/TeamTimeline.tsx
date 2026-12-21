@@ -123,7 +123,7 @@ export function TeamTimeline({
 			return {
 				key: row.key,
 				// A question keeps its unsent choice while it scrolls away.
-				keepMounted: row.message.question !== undefined && !row.message.question.answer,
+				keepMounted: row.message.ask?.response !== undefined && row.message.ask.state === "open",
 				content: (
 					<TeamMessageRow
 						conversation={conversation}

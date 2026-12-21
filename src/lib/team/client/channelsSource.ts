@@ -326,8 +326,20 @@ export function channelsActions(
 			),
 		markRead: (key, seq) =>
 			inConversation(key, (organization, conversation) => store.markRead(organization, conversation, seq)),
-		// Questions are not in the contract at the people-only milestone.
-		answer: async () => ({ taken: false, notice: { reason: "unsupported" } }),
+		// An answer is one of the person's messages with no words of its own:
+		// the host writes them from what was chosen or filled in (#2651).
+		answer: (key, seq, value) =>
+			inConversation(key, async (organization, conversation) => {
+				const outcome = await store.send(organization, {
+					do: "post",
+					conversation,
+					body: "",
+					mentions: [],
+					clientId: crypto.randomUUID(),
+					answers: { seq, value },
+				});
+				return outcome.taken ? { taken: true } : outcome;
+			}),
 		readAttachment: async (key, attachment, seq) => ({
 			mime: attachment.mediaType,
 			dataB64: bytesToBase64(await readFile(key, attachment, seq)),
