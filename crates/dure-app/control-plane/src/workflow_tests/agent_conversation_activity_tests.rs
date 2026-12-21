@@ -502,8 +502,18 @@ async fn a_chat_row_carries_the_background_work_its_provider_reports() {
         activity,
     };
     let reports = ProviderActivity::background_work;
+    // Claude began a turn by itself, which the conversation has not
+    // recorded yet (#2836).
+    let own_turn = ProviderActivity::Reports(Some(
+        crate::hmux_session_inspection::AgentActivityEvidence {
+            background_work: Some(false),
+            working: true,
+            ..Default::default()
+        },
+    ));
     for (provider, activity, shown) in [
         (reports(Some(true)), "working", Some(true)),
+        (own_turn, "working", None),
         (reports(Some(false)), "waiting", Some(false)),
         (reports(None), "waiting", None),
         (ProviderActivity::Reports(None), "waiting", None),

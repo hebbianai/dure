@@ -14,8 +14,9 @@ type AgentSessionProjectMovePlanStep = (typeof PLAN_STEPS)[number];
 const STATUSES: readonly AgentProjectMoveStatus[] = [
 	"completed",
 	"repair_required",
-	"unconfirmed",
-	"not_submitted",
+	"under_way",
+	"not_changed",
+	"unknown",
 ];
 const RECEIPT_INVALID =
 	"The project move receipt is invalid; the outcome is uncertain.";

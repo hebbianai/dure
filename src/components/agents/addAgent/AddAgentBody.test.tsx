@@ -130,6 +130,10 @@ vi.mock("@/lib/agents/agentInstalls", async (original) => ({
 	...(await original<typeof import("@/lib/agents/agentInstalls")>()),
 	useAvailableProviders: () => ["claude", "codex"],
 }));
+// A project without a recipe file, so no test here sees the VM choice.
+vi.mock("@/lib/ipc/dureWorkspaceEnvironment", () => ({
+	environmentRecipes: async () => ({ proAvailable: true, recipes: [] }),
+}));
 // The registry read is its own module's subject; these tests count requests.
 vi.mock("@/lib/agents/registeredAccountSync", () => ({
 	useRegisteredAccountSync: mocks.registeredAccountSync,

@@ -46,7 +46,8 @@ function conversation(key: string): HTMLElement | null {
 
 /** The file links in the conversation as a person meets them: the words
  * they open, whether they sit in a code span or a code block, and the
- * weight of their words beside the message's own; and the web links. */
+ * weight of their words beside the message's own; the web links; and the
+ * files the person sent that open from their names. */
 function linkFacts(key: string) {
 	const root = conversation(key);
 	const links = Array.from(
@@ -72,6 +73,10 @@ function linkFacts(key: string) {
 				),
 			};
 		}),
+		sent: Array.from(
+			root?.querySelectorAll('[data-slot="message-files"] button') ?? [],
+			(button) => button.textContent ?? "",
+		),
 		blocks: Array.from(
 			root?.querySelectorAll("pre") ?? [],
 			(block) => block.textContent ?? "",

@@ -103,8 +103,8 @@ export function sayChatView(view: ChatView | null): void {
 }
 
 /** Keeps what the other windows tell of their views in `views` until the
- * returned stop. A window that is destroyed shows nothing, also when it went
- * before it could say so. */
+ * returned stop, which forgets them: unheard, they would go stale. A window
+ * that is destroyed shows nothing, also when it went before it could say so. */
 export function listenChatViews(
 	views: ChatViews = windowChatViews,
 ): () => void {
@@ -132,7 +132,31 @@ export function listenChatViews(
 	);
 	return () => {
 		stopTold();
-		for (const stop of destroyed.values()) stop();
+		// This window's own view is kept by sayChatView, heard or not.
+		const own = currentWindowLabel();
+		for (const [window, stop] of destroyed) {
+			stop();
+			if (window !== own) views.said(window, null);
+		}
 		destroyed.clear();
+	};
+}
+
+let following: { stop: () => void; users: number } | undefined;
+
+/** One listener keeps the other windows' views in `windowChatViews` while
+ * anything here reads them: chat alerts, agents' notices (#2968). Each stop
+ * lets go of its own share, once. */
+export function followWindowChatViews(): () => void {
+	following ??= { stop: listenChatViews(windowChatViews), users: 0 };
+	following.users += 1;
+	let held = true;
+	return () => {
+		if (!held || !following) return;
+		held = false;
+		following.users -= 1;
+		if (following.users > 0) return;
+		following.stop();
+		following = undefined;
 	};
 }

@@ -457,7 +457,12 @@ describe("resume --conversation keeps the Agent that has the conversation", () =
       expect(result(report)).toMatchObject({ ok: false, state: "restored" });
       const text = formatRunsCommand(report);
       expect(text).toContain("It runs again on its own account. It did not move to account Second.");
-      expect(text).toContain("Retry: dure runtime switch lead terminal --account acc-2");
+      // Its runtime, read after that refusal, is as it was: nothing changed,
+      // and the switch is named again (#2662, #2877).
+      expect(text).toContain("agent_runtime_provider_preflight_failed: the backend rejected the request. " +
+        "Nothing was stopped or switched.");
+      expect(text).toContain("Retry once the session is idle: dure runs switch-account lead --account Second --confirm-restart");
+      expect(text).not.toContain("may have happened");
     });
 
     it("says that the move waits, not that it did not happen, when Hmux cannot confirm the restored session stopped", async () => {

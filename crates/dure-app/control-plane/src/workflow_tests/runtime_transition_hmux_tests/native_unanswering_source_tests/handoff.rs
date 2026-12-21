@@ -7,6 +7,8 @@ use hmux_client::recovery_journal::managed_create_ledger::{
     PendingConversationWriterHandoff, pending_conversation_writer_handoffs,
 };
 
+mod other_writer;
+
 /// The backend dies after it handed the conversation to the switch's target
 /// and before it stopped the source, and a person then ends the source by
 /// hand. No other create can take the conversation; the backend's next start
@@ -165,8 +167,11 @@ async fn hand_off(state: &ServiceState, agent_id: &AgentIdV1) {
         )
         .await
         .unwrap();
-    agent_runtime_transition_apply::native::hand_off_before_stop(state, &transition, &prepared)
-        .await;
+    assert!(
+        agent_runtime_transition_apply::native::hand_off_before_stop(state, &transition, &prepared)
+            .await
+            .is_ok()
+    );
     assert_eq!(
         pending_conversation_writer_handoffs(&state.hmux_identity.discovery_root)
             .unwrap()

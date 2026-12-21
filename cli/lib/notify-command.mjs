@@ -66,6 +66,13 @@ person in Dure until they read it, and they can answer there. It may be up to
 with notifications off, it is kept without a notification. A message from
 anywhere else is shown and not kept.
 
+The conversation shows an agent's message as Markdown, as Chat does:
+headings, lists, tables, **bold**, \`code\` and links. Put a command the person
+should paste in a fenced code block (\`\`\`sh on its own line, the command,
+then \`\`\`), which gets a copy button, and begin with a plain sentence: the
+notification shows the beginning as written. Pass several lines as one
+argument, for example "$(cat file.md)".
+
 --file PATH sends a file with an agent's message, up to 10 files of at most
 32 MiB each. This command reads each one and sends it to this host's Dure
 backend, which keeps it with the message; the person opens it there.
@@ -80,8 +87,9 @@ a minute. Settings > Notifications > Messages from agents turns them off, on the
 desktop and the phones.
 
 Exit 0 when the message was kept for the person, shown, or queued for a phone;
-1 when none of those (notifications off, rate limited, failed, or nothing to
-show it); 2 for a usage error.
+1 when none of those (notifications off, rate limited, failed, nothing to show
+it, or an app that did not say in time whether it did: "unconfirmed"); 2 for a
+usage error.
 --json prints the receipt; put -- before a message that starts with -.`;
 
 /** The app's admission rules, checked first so a mistake is reported at
@@ -284,12 +292,13 @@ function describeNotifyReceipt(receipt) {
     ? [receipt.agent.name, receipt.agent.project].filter(Boolean).join(" · ")
     : "a command";
   const surfaces = `desktop ${surface(receipt.desktop)}, phone ${surface(receipt.phone)}`;
+  // An app was told and has not said what it did: it may still show it.
+  const unconfirmed = receipt.desktop.status === "unconfirmed";
   if (receipt.kept) {
-    return receipt.status === "delivered"
-      ? `Kept for the person and delivered from ${sender}: ${surfaces}.`
-      : `Kept for the person from ${sender}, with no notification: ${surfaces}.`;
+    if (receipt.status === "delivered") return `Kept for the person and delivered from ${sender}: ${surfaces}.`;
+    return `Kept for the person from ${sender}${unconfirmed ? "" : ", with no notification"}: ${surfaces}.`;
   }
-  const outcome = receipt.status === "delivered" ? "Delivered" : "Not delivered";
+  const outcome = receipt.status === "delivered" ? "Delivered" : unconfirmed ? "Sent" : "Not delivered";
   const line = `${outcome} from ${sender}: ${surfaces}.`;
   return notKept ? `Not kept: ${notKept}. ${line}` : line;
 }

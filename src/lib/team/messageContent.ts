@@ -1,16 +1,18 @@
 // The one parser for a team message body (#1286 design v2, section 12).
 // Teammates' and agents' text is untrusted: it becomes a small typed tree,
 // never HTML. The subset is what chat needs: paragraphs and line breaks,
-// strong, emphasis, inline code, fenced code, quotes, lists, links and
-// mentions. Links survive only for https, http and mailto; anything else
-// stays the text it was. The hostile inputs and the tree each one gives
-// are in crates/dure-app/team/testdata/content-v1.json, for every client
-// and the core to share.
+// headings, strong, emphasis, strikethrough, inline code, fenced code,
+// quotes, lists, tables, rules, links and mentions (#3014). Links survive
+// only for https, http and mailto; anything else stays the text it was.
+// The tree never leaves the client that reads it: each client parses the
+// body it receives. The hostile inputs and the tree each one gives are in
+// crates/dure-app/team/testdata/content-v1.json.
 
 export type ContentInline =
 	| { type: "text"; text: string }
 	| { type: "strong"; children: ContentInline[] }
 	| { type: "emphasis"; children: ContentInline[] }
+	| { type: "strike"; children: ContentInline[] }
 	| { type: "code"; text: string }
 	| { type: "link"; href: string; children: ContentInline[] }
 	| { type: "mention"; handle: string }
@@ -18,6 +20,8 @@ export type ContentInline =
 
 export type ContentBlock =
 	| { type: "paragraph"; children: ContentInline[] }
+	/** A `#` to `######` heading, its level as written. */
+	| { type: "heading"; level: number; children: ContentInline[] }
 	| { type: "code_block"; language?: string; text: string }
 	| { type: "quote"; children: ContentBlock[] }
 	| {
@@ -25,7 +29,16 @@ export type ContentBlock =
 			ordered: boolean;
 			start?: number;
 			items: ContentInline[][];
-	  };
+	  }
+	/** A table: its header's cells, each column's alignment (null where
+	 * none is asked), and its rows, each as wide as the header. */
+	| {
+			type: "table";
+			align: ("left" | "center" | "right" | null)[];
+			head: ContentInline[][];
+			rows: ContentInline[][][];
+	  }
+	| { type: "rule" };
 
 /** How deep strong, emphasis and links may nest; deeper markers are text. */
 const MAX_INLINE_DEPTH = 6;
@@ -45,6 +58,14 @@ const FENCE_CLOSE = /^ {0,3}```\s*$/;
 const BULLET = /^ {0,3}[-*+] +(.*)$/;
 const ORDERED = /^ {0,3}(\d{1,9})[.)] +(.*)$/;
 const QUOTE = /^ {0,3}> ?(.*)$/;
+/** At most six marks, then a space or the end of the line: `#hashtag` and
+ * `#5` stay text, and so does a line of a thousand marks. */
+const HEADING = /^ {0,3}(#{1,6})(?=[ \t]|$)/;
+/** The widest table; a wider one stays the text it was. */
+const MAX_TABLE_COLUMNS = 64;
+/** What a table's second line holds: pipes, colons, dashes and spaces. */
+const DELIMITER_ROW = /^[ \t|:-]+$/;
+const DELIMITER_CELL = /^:?-+:?$/;
 const ESCAPABLE = "\\`*_[]()@>#-+.!~|";
 const WORD = /[\p{L}\p{N}_]/u;
 
@@ -82,6 +103,23 @@ function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] 
 			});
 			continue;
 		}
+		const heading = headingOf(line);
+		if (heading) {
+			blocks.push({ type: "heading", level: heading.level, children: parseInlines(heading.text) });
+			index += 1;
+			continue;
+		}
+		if (isRule(line)) {
+			blocks.push({ type: "rule" });
+			index += 1;
+			continue;
+		}
+		const table = tableAt(lines, index, quotes);
+		if (table) {
+			blocks.push(table.block);
+			index = table.end;
+			continue;
+		}
 		if (quotes && QUOTE.test(line)) {
 			const quoted: string[] = [];
 			while (index < lines.length) {
@@ -99,7 +137,8 @@ function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] 
 			const items: ContentInline[][] = [];
 			while (index < lines.length) {
 				const match = pattern.exec(lines[index]);
-				if (!match) break;
+				// `- - -` is a rule, not an item.
+				if (!match || isRule(lines[index])) break;
 				items.push(parseInlines(match[ordered ? 2 : 1]));
 				index += 1;
 			}
@@ -113,7 +152,7 @@ function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] 
 			continue;
 		}
 		const paragraph: string[] = [];
-		while (index < lines.length && !startsBlock(lines[index], quotes)) {
+		while (index < lines.length && !startsBlock(lines, index, quotes)) {
 			paragraph.push(lines[index]);
 			index += 1;
 		}
@@ -125,14 +164,148 @@ function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] 
 	return blocks;
 }
 
-function startsBlock(line: string, quotes: boolean): boolean {
+/** Whether the line at `index` ends a paragraph: a blank line, or the
+ * start of another block. A table's two first lines start one, so a table
+ * may follow a paragraph's last line. */
+function startsBlock(lines: readonly string[], index: number, quotes: boolean): boolean {
+	return endsTable(lines[index], quotes) || tableHead(lines, index) !== undefined;
+}
+
+/** Whether `line` ends a table's rows: a blank line, or the start of any
+ * block but another table. */
+function endsTable(line: string, quotes: boolean): boolean {
 	return (
 		line.trim() === "" ||
 		FENCE.test(line) ||
 		(quotes && QUOTE.test(line)) ||
 		BULLET.test(line) ||
-		ORDERED.test(line)
+		ORDERED.test(line) ||
+		HEADING.test(line) ||
+		isRule(line)
 	);
+}
+
+/** A heading's level and its words, without the marks that may close it
+ * (`## Title ##`). Read in one pass: no pattern looks for the closing
+ * marks. */
+function headingOf(line: string): { level: number; text: string } | undefined {
+	const marks = HEADING.exec(line);
+	if (!marks) return undefined;
+	let text = trimSpaces(line.slice(marks[0].length));
+	let end = text.length;
+	while (end > 0 && text[end - 1] === "#") end -= 1;
+	if (end === 0) text = "";
+	else if (end < text.length && (text[end - 1] === " " || text[end - 1] === "\t")) text = trimSpaces(text.slice(0, end));
+	return { level: marks[1].length, text };
+}
+
+/** Three or more of one of `-`, `*` and `_`, spaces between them allowed,
+ * after at most three spaces. */
+function isRule(line: string): boolean {
+	let at = 0;
+	while (at < 3 && line[at] === " ") at += 1;
+	const mark = line[at];
+	if (mark !== "-" && mark !== "*" && mark !== "_") return false;
+	let marks = 0;
+	for (; at < line.length; at += 1) {
+		if (line[at] === mark) marks += 1;
+		else if (line[at] !== " " && line[at] !== "\t") return false;
+	}
+	return marks >= 3;
+}
+
+type TableBlock = Extract<ContentBlock, { type: "table" }>;
+
+/** The alignment each column's delimiter asks for, when `line` is a
+ * table's second line as wide as its first: a pipe, and in each cell
+ * dashes with an optional colon at either end. */
+function delimiterRow(line: string | undefined, columns: number): TableBlock["align"] | undefined {
+	if (line === undefined || !line.includes("|") || !DELIMITER_ROW.test(line)) return undefined;
+	const cells = splitRow(line);
+	if (cells.length !== columns || !cells.every((cell) => DELIMITER_CELL.test(cell))) return undefined;
+	return cells.map((cell) => {
+		const left = cell.startsWith(":");
+		const right = cell.endsWith(":");
+		return left && right ? "center" : right ? "right" : left ? "left" : null;
+	});
+}
+
+/** A table's header and alignment, when one starts at `index`: a row with
+ * a pipe, then a delimiter row of as many cells, at most the widest
+ * table. */
+function tableHead(
+	lines: readonly string[],
+	index: number,
+): { cells: string[]; align: TableBlock["align"] } | undefined {
+	const line = lines[index];
+	const next = lines[index + 1];
+	// The cheap test first: most lines are no table's second line.
+	if (!line.includes("|") || next === undefined || !next.includes("|") || !DELIMITER_ROW.test(next)) return undefined;
+	const cells = splitRow(line);
+	if (cells.length === 0 || cells.length > MAX_TABLE_COLUMNS) return undefined;
+	const align = delimiterRow(next, cells.length);
+	return align && { cells, align };
+}
+
+/** A table and the line after it. Its rows run to a blank line or another
+ * block; a row with fewer cells than the header gets empty ones, and cells
+ * past the header's are left out, as GitHub reads a table. */
+function tableAt(
+	lines: readonly string[],
+	index: number,
+	quotes: boolean,
+): { block: TableBlock; end: number } | undefined {
+	const head = tableHead(lines, index);
+	if (!head) return undefined;
+	const columns = head.cells.length;
+	const rows: ContentInline[][][] = [];
+	let end = index + 2;
+	while (end < lines.length && !endsTable(lines[end], quotes)) {
+		const cells = splitRow(lines[end]);
+		rows.push(Array.from({ length: columns }, (_, column) => parseInlines(cells[column] ?? "")));
+		end += 1;
+	}
+	return {
+		block: { type: "table", align: head.align, head: head.cells.map(parseInlines), rows },
+		end,
+	};
+}
+
+/** A row's cells, split at each pipe a backslash does not escape, with the
+ * pipes at either end left out. `\|` becomes a `|` of its cell, in code
+ * too; any other escape stays for the cell's own reading. */
+function splitRow(row: string): string[] {
+	const line = trimSpaces(row);
+	const cells: string[] = [];
+	let cell = "";
+	let endsWithPipe = false;
+	for (let at = 0; at < line.length; at += 1) {
+		const char = line[at];
+		endsWithPipe = false;
+		if (char === "\\" && at + 1 < line.length) {
+			cell += line[at + 1] === "|" ? "|" : char + line[at + 1];
+			at += 1;
+		} else if (char === "|") {
+			cells.push(trimSpaces(cell));
+			cell = "";
+			endsWithPipe = true;
+		} else {
+			cell += char;
+		}
+	}
+	const last = trimSpaces(cell);
+	if (!endsWithPipe || last !== "") cells.push(last);
+	if (line.startsWith("|") && cells[0] === "") cells.shift();
+	return cells;
+}
+
+/** `text` without spaces and tabs at either end. */
+function trimSpaces(text: string): string {
+	let start = 0;
+	let end = text.length;
+	while (start < end && (text[start] === " " || text[start] === "\t")) start += 1;
+	while (end > start && (text[end - 1] === " " || text[end - 1] === "\t")) end -= 1;
+	return text.slice(start, end);
 }
 
 /** Every handle the tree mentions, read the same way for every reader. */
@@ -141,15 +314,19 @@ export function mentionedHandles(blocks: readonly ContentBlock[]): Set<string> {
 	const inlines = (nodes: readonly ContentInline[]) => {
 		for (const node of nodes) {
 			if (node.type === "mention") handles.add(node.handle);
-			else if (node.type === "strong" || node.type === "emphasis")
+			else if (node.type === "strong" || node.type === "emphasis" || node.type === "strike")
 				inlines(node.children);
 		}
 	};
 	const visit = (list: readonly ContentBlock[]) => {
 		for (const block of list) {
-			if (block.type === "paragraph") inlines(block.children);
+			if (block.type === "paragraph" || block.type === "heading") inlines(block.children);
 			else if (block.type === "list") block.items.forEach(inlines);
 			else if (block.type === "quote") visit(block.children);
+			else if (block.type === "table") {
+				block.head.forEach(inlines);
+				for (const row of block.rows) row.forEach(inlines);
+			}
 		}
 	};
 	visit(blocks);
@@ -182,10 +359,21 @@ function plainLines(blocks: readonly ContentBlock[]): string[] {
 }
 
 function blockLines(block: ContentBlock): string[] {
-	if (block.type === "quote") return plainLines(block.children);
-	if (block.type === "code_block") return block.text.split("\n");
-	if (block.type === "list") return block.items.flatMap((item) => plainInline(item).split("\n"));
-	return plainInline(block.children).split("\n");
+	switch (block.type) {
+		case "quote":
+			return plainLines(block.children);
+		case "code_block":
+			return block.text.split("\n");
+		case "list":
+			return block.items.flatMap((item) => plainInline(item).split("\n"));
+		case "table":
+			// A row reads as its cells with a dot between them.
+			return [block.head, ...block.rows].map((row) => row.map(plainInline).join(" · "));
+		case "rule":
+			return [];
+		default:
+			return plainInline(block.children).split("\n");
+	}
 }
 
 function plainInline(nodes: readonly ContentInline[]): string {
@@ -210,7 +398,9 @@ function parseInlines(text: string): ContentInline[] {
 	return new InlineParser(text).run(0, text.length, 0);
 }
 
-type Delimiter = "**" | "*" | "_";
+type Delimiter = "**" | "~~" | "*" | "_";
+
+const DELIMITED = { "**": "strong", "~~": "strike", "*": "emphasis", _: "emphasis" } as const;
 
 /** Inline markup over one paragraph. Each search for a closing marker that
  * fails is remembered, so a body full of openers is still read in one
@@ -263,7 +453,7 @@ class InlineParser {
 					if (close >= 0) {
 						flush();
 						out.push({
-							type: delimiter === "**" ? "strong" : "emphasis",
+							type: DELIMITED[delimiter],
 							children: this.run(index + delimiter.length, close, depth + 1),
 						});
 						index = close + delimiter.length;
@@ -307,21 +497,25 @@ class InlineParser {
 		return out;
 	}
 
-	/** The marker that opens here, if one may: a closer must follow, and an
-	 * underscore inside a word (`snake_case`) is a letter. */
+	/** The marker that opens here, if one may: a closer must follow, an
+	 * underscore inside a word (`snake_case`) is a letter, and strikethrough
+	 * is two tildes, never one or three. */
 	private opener(index: number, to: number): Delimiter | undefined {
 		const text = this.text;
 		const delimiter: Delimiter | undefined = text.startsWith("**", index)
 			? "**"
-			: text[index] === "*"
-				? "*"
-				: text[index] === "_"
-					? "_"
-					: undefined;
+			: text.startsWith("~~", index)
+				? "~~"
+				: text[index] === "*"
+					? "*"
+					: text[index] === "_"
+						? "_"
+						: undefined;
 		if (!delimiter) return undefined;
 		const next = text[index + delimiter.length];
 		if (index + delimiter.length >= to || next === undefined || /\s/.test(next)) return undefined;
 		if (delimiter === "_" && WORD.test(text[index - 1] ?? " ")) return undefined;
+		if (delimiter === "~~" && (next === "~" || text[index - 1] === "~")) return undefined;
 		return delimiter;
 	}
 
@@ -331,6 +525,7 @@ class InlineParser {
 			if (at === from || /\s/.test(text[at - 1])) return false;
 			if (delimiter === "*" && (text[at + 1] === "*" || text[at - 1] === "*"))
 				return false;
+			if (delimiter === "~~" && (text[at + 2] === "~" || text[at - 1] === "~")) return false;
 			if (delimiter === "_" && WORD.test(text[at + 1] ?? " ")) return false;
 			return true;
 		});
@@ -389,7 +584,7 @@ function bareLink(text: string, index: number, to: number): string | undefined {
 	BARE_LINK.lastIndex = index;
 	const match = BARE_LINK.exec(text)?.[0].slice(0, to - index);
 	if (!match || match.length > MAX_LINK) return undefined;
-	let link = match.replace(/[.,;:!?'"*_]+$/, "");
+	let link = match.replace(/[.,;:!?'"*_~]+$/, "");
 	let unmatched = count(link, ")") - count(link, "(");
 	while (unmatched > 0 && link.endsWith(")")) {
 		link = link.slice(0, -1);
@@ -436,7 +631,7 @@ function flattenLinks(nodes: ContentInline[]): ContentInline[] {
 			for (const child of flattenLinks(node.children)) pushNode(out, child);
 		} else if (node.type === "mention") {
 			pushText(out, `@${node.handle}`);
-		} else if (node.type === "strong" || node.type === "emphasis") {
+		} else if (node.type === "strong" || node.type === "emphasis" || node.type === "strike") {
 			out.push({ ...node, children: flattenLinks(node.children) });
 		} else {
 			pushNode(out, node);

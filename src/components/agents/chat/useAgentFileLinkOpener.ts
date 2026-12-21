@@ -1,5 +1,4 @@
 import { useMemo } from "react";
-import type { FileLinkOpener } from "@/components/common/SafeMarkdown";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import { agentLocation } from "@/lib/agents/agentHostReferences";
 import {
@@ -34,8 +33,12 @@ async function openAgentFile(
 		: undefined;
 	const file = locatedFile(location, { ...context, homeDirectory });
 	if (file && desktopId !== undefined) openFileViewer(desktopId, { ...file.target, reveal: file.reveal });
-	else if (file?.target.source === "local") await presentLocalFile(file.target.path, sessionId, file.reveal);
+	else if (file?.target.source === "local") await presentLocalFile(file.target.path, sessionId, { reveal: file.reveal });
 }
+
+/** Opens a file an Agent's conversation names: a Markdown link's destination,
+ * or a file it holds by path, which no suffix such as `:30` changes. */
+export type AgentFileOpener = (file: string | FileLocation) => (() => void) | null;
 
 /** Opens the files an Agent's messages link, read where the Agent runs and
  * relative to its folder, as paths in its terminal are. Undefined outside a
@@ -43,7 +46,7 @@ async function openAgentFile(
  * read, and while nothing says which computer the Agent runs on. */
 export function useAgentFileLinkOpener(
 	agent: Pick<Agent, "runtimeBinding" | "projectId" | "worktreePath" | "sessionId">,
-): FileLinkOpener | undefined {
+): AgentFileOpener | undefined {
 	const desktopId = useWorkspaceRuntimeDesktopId();
 	// A string, so the opener stays the same while the place does: the Host's
 	// ID, or "" for this computer.
@@ -59,8 +62,8 @@ export function useAgentFileLinkOpener(
 			backend: hostId ? { source: "ssh", hostId } : { source: "local" },
 			workingDirectory,
 		};
-		return (href) => {
-			const location = fileLocationFromHref(href);
+		return (file) => {
+			const location = typeof file === "string" ? fileLocationFromHref(file) : file;
 			if (!location) return null;
 			const opens =
 				readsHomeFolder(location, context) || locatedFile(location, context);

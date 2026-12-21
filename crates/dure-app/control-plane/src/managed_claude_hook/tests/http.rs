@@ -142,13 +142,15 @@ async fn exact_delivery_preserves_prompt_and_only_coalesces_tool_reports_in_one_
         "UserPromptSubmit",
         "PreToolUse",
         "PreToolUse",
-        "Stop",
     ] {
         send(root.path(), event, "epoch-1", true).await.unwrap();
     }
+    // A report besides a tool call ends the coalescing (see below), so the
+    // next generation's tool call comes first.
     send(root.path(), "PreToolUse", "epoch-2", true)
         .await
         .unwrap();
+    send(root.path(), "Stop", "epoch-2", true).await.unwrap();
     let posts = server.posts.lock().unwrap();
     let events: Vec<Value> = posts
         .iter()
@@ -163,8 +165,8 @@ async fn exact_delivery_preserves_prompt_and_only_coalesces_tool_reports_in_one_
             "SessionStart",
             "UserPromptSubmit",
             "PreToolUse",
-            "Stop",
-            "PreToolUse"
+            "PreToolUse",
+            "Stop"
         ]
     );
     assert_eq!(events[1]["prompt"], "fixture-prompt");
@@ -178,6 +180,33 @@ async fn exact_delivery_preserves_prompt_and_only_coalesces_tool_reports_in_one_
             }
         }
     }
+}
+
+/// A turn its Stop hook keeps going: the tool call after the Stop reports,
+/// though the turn's last one was reported moments before.
+#[tokio::test]
+async fn the_turns_stop_ends_the_coalescing_of_its_tool_calls() {
+    let server = server(ping(), 200).await;
+    let root = tempfile::tempdir().unwrap();
+    publish(root.path(), server.port);
+    for event in [
+        "PreToolUse",
+        "PreToolUse",
+        "Stop",
+        "PreToolUse",
+        "PreToolUse",
+    ] {
+        send(root.path(), event, "epoch-1", true).await.unwrap();
+    }
+    let posts = server.posts.lock().unwrap();
+    let events: Vec<String> = posts
+        .iter()
+        .map(|(_, body)| {
+            let event: Value = serde_json::from_slice(body).unwrap();
+            event["hook_event_name"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(events, ["PreToolUse", "Stop", "PreToolUse"]);
 }
 
 #[tokio::test]

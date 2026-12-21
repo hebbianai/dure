@@ -46,5 +46,9 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.updatesNeedAction": "{count} 个更新需要处理",
 	"sidebar.rail.hideSidebar": "隐藏侧边栏",
 	"sidebar.rail.showSidebar": "显示侧边栏",
+	"sidebar.rail.more": "更多",
+	"sidebar.rail.moreEmpty": "所有视图均已显示。右键点击图标即可隐藏。",
+	"sidebar.rail.hide": "隐藏",
+	"sidebar.rail.hideWhenNothingWaits": "没有等待事项时隐藏",
 	"sidebar.recentFiles.title": "最近文件",
 };

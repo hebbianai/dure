@@ -22,7 +22,8 @@ export function validRunPage(value) {
     value.runs.every((run) => [run.agentId, run.operationId, run.name, run.providerId, run.workspaceId, run.projectId]
       .every(isDureDomainIdV1) && RUN_LAUNCH_STATES.has(run.launchState) &&
       Number.isSafeInteger(run.createdAtMs) && run.createdAtMs >= 0 &&
-      Number.isSafeInteger(run.updatedAtMs) && run.updatedAtMs >= run.createdAtMs) &&
+      Number.isSafeInteger(run.updatedAtMs) && run.updatedAtMs >= run.createdAtMs &&
+      (run.givenName === undefined || typeof run.givenName === "string")) &&
     value.runs.every((run, i) => i === 0 || run.operationId > value.runs[i - 1].operationId) &&
     (value.nextCursor === null || (value.runs.length === 64 && value.nextCursor === value.runs.at(-1).operationId));
 }

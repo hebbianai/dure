@@ -224,6 +224,39 @@ describe("Dure Agent runtime client", () => {
 		});
 	});
 
+	it("says what became of a change from one read of the answer as sent (#2662)", async () => {
+		const source = envelope();
+		const context = projectionContext();
+		const result = {
+			state: "stable",
+			schemaVersion: 1,
+			projectionContext: context,
+			receipt: source.result.receipt,
+		};
+		const invokeCommand = vi.fn().mockResolvedValue({ ...source, result });
+		const done = vi.fn(() => false);
+
+		const read = await createDureAgentRuntimeClient({
+			invokeCommand,
+		}).inspectChange("agent-1", source.routeAuthority, {
+			sourceRevision: 1,
+			ours: () => true,
+			done,
+		});
+
+		expect(read).toMatchObject({
+			outcome: "not_changed",
+			observed: { state: "stable", projectionContext: context },
+		});
+		expect(done).toHaveBeenCalledWith(result);
+		expect(invokeCommand).toHaveBeenCalledOnce();
+		expect(invokeCommand).toHaveBeenCalledWith("dure_backend_request", {
+			route: { kind: "exact", authority: source.routeAuthority },
+			operation: "agent_runtime.projection.inspect",
+			body: { schemaVersion: 1, agentId: "agent-1" },
+		});
+	});
+
 	it("parses one authoritative source snapshot for a stopped runtime", async () => {
 		const envelopeSource = envelope();
 		const context = projectionContext();
@@ -265,6 +298,42 @@ describe("Dure Agent runtime client", () => {
 				},
 			},
 			projectionContext: context,
+		});
+	});
+
+	it("reads a stopped runtime whose source also names its account (#2733)", async () => {
+		const envelopeSource = envelope();
+		const source = {
+			selectionRevision: 7,
+			interactionProfile: "native_cli",
+			launchSelection: { model: "gpt-5.6-sol", permissionMode: "default" },
+			executionProfile: {
+				kind: "credential_reference",
+				reference_id: "work",
+				credential_generation: "generation-2",
+			},
+		};
+		const invokeCommand = vi.fn().mockResolvedValue({
+			...envelopeSource,
+			result: {
+				state: "closed",
+				schemaVersion: 1,
+				agentId: "agent-1",
+				operationId: "runtime-close-1",
+				stage: "stopped",
+				source,
+				projectionContext: projectionContext(),
+			},
+		});
+
+		await expect(
+			createDureAgentRuntimeClient({ invokeCommand }).inspectExact(
+				"agent-1",
+				envelopeSource.routeAuthority,
+			),
+		).resolves.toMatchObject({
+			state: "closed",
+			source: { selectionRevision: 7, interactionProfile: "native_cli" },
 		});
 	});
 

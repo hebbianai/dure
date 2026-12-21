@@ -107,6 +107,8 @@ const HMUX_TESTED_CLI_PATHS = new Set([
   "cli/lib/managed-rehost-status.mjs",
   "cli/lib/program-launch.mjs",
 ]);
+const PUSH_SERVICE_PREFIX = "mobile/push-service/";
+const BACKEND_CLIENT_VECTORS_PREFIX = "crates/dure-app/backend-client/testdata/";
 const SCRIPT_TEST_PREFIX = "scripts/";
 const SCRIPT_NATIVE_PREFIX = "scripts/native/";
 const SCRIPT_TEST_SUFFIX = ".test.mjs";
@@ -207,6 +209,23 @@ const VERIFICATION_AUTHORITY_PATHS = new Set([
   "scripts/run-changed-script-tests.mjs",
   "scripts/run-push-gates.mjs",
 ]);
+
+// The public workflow and the workflows it calls run the checks the modules
+// above choose.
+const CHECK_WORKFLOW_PATHS = new Set([
+  ".github/workflows/dependency-advisories.yml",
+  ".github/workflows/hosted-macos-turn.yml",
+  ".github/workflows/public-repository.yml",
+]);
+
+/**
+ * Whether a change to `path` changes which checks run or what they accept. A
+ * Beta built on such a change waits for main's run of every suite instead of
+ * the merge queue's check, which that change judged itself (#2866).
+ */
+export function decidesChecks(path) {
+  return VERIFICATION_AUTHORITY_PATHS.has(path) || CHECK_WORKFLOW_PATHS.has(path);
+}
 
 const ROOT_DOCUMENTS = new Set([
   "CLAUDE.md",
@@ -450,9 +469,9 @@ function scopesForKnownPath(path) {
     return ["frontend"];
   }
 
-  // The CLI's SSH reference tests read the backend client's vectors too.
-  if (path.startsWith("crates/dure-app/backend-client/testdata/")) {
-    return ["app-core", "desktop", "frontend", "script-tests"];
+  // The CLI's SSH tests and Hmux's SSH route test read the backend client's vectors too.
+  if (path.startsWith(BACKEND_CLIENT_VECTORS_PREFIX)) {
+    return ["app-core", "desktop", "frontend", "hmux-core", "script-tests"];
   }
   if (path.startsWith("crates/dure-app/")) {
     const scopes = ["app-core", "desktop", "frontend"];
@@ -539,7 +558,7 @@ function scopesForKnownPath(path) {
   if (path.startsWith("mobile/src-tauri/")) return ["mobile-rust"];
   // The service's Node suite runs with mobile tests. The phone hub, which the
   // desktop links, sends real signed requests through it in its own tests.
-  if (path.startsWith("mobile/push-service/")) return ["app-core", "desktop", "mobile-web"];
+  if (path.startsWith(PUSH_SERVICE_PREFIX)) return ["app-core", "desktop", "mobile-web"];
   if (path.startsWith("mobile/")) return ["mobile-web"];
 
   if (path.startsWith("hmux/")) {
@@ -610,6 +629,40 @@ export function classifyChangedPaths(paths, evidence = {}) {
     for (const scope of pathScopes) scopes.add(scope);
   }
   return canonicalScopeSet(scopes);
+}
+
+// What the tests of the three largest suites cover themselves: their own code, and
+// the files elsewhere that they start, read or compile in.
+const SUITE_OWNS = Object.freeze({
+  "app-core": (path) =>
+    path.startsWith("crates/dure-app/") ||
+    // The bundled plugins' manifests, and what the `dure` CLI runs and reads.
+    path.startsWith("plugins/") ||
+    ((CLI_SCRIPT_PATHS.has(path) || CLI_SCRIPT_PREFIXES.some((prefix) => path.startsWith(prefix))) &&
+      ![SCRIPT_TEST_SUFFIX, ".d.mts"].some((suffix) => path.endsWith(suffix))) ||
+    // The phone hub is the other end of this protocol.
+    path.startsWith("crates/dure-hub-protocol/") ||
+    path.startsWith(PUSH_SERVICE_PREFIX) ||
+    APP_CORE_TEST_FIXTURES_IN_QA.has(path) ||
+    APP_CORE_TEST_SOURCES_IN_DESKTOP.has(path),
+  // Nothing else builds the crate for Touch ID or tests the process sampler on macOS.
+  desktop: (path) =>
+    ["src-tauri/", "plugins/", "crates/dure-app/presence/", "crates/hebbian-process-sampler/"].some((prefix) =>
+      path.startsWith(prefix),
+    ),
+  "hmux-core": (path) =>
+    path.startsWith("hmux/") ||
+    path.startsWith(BACKEND_CLIENT_VECTORS_PREFIX) ||
+    path === MANAGED_CLAUDE_HOOK_PATH ||
+    HMUX_TESTED_CLI_PATHS.has(path),
+});
+
+/**
+ * Whether a suite's tests cover a path themselves. Any other path that selects the
+ * suite reaches it through a crate it links or an input it shares.
+ */
+export function suiteOwnsPath(suite, path) {
+  return !isEmptyScopePath(path) && SUITE_OWNS[suite](path);
 }
 
 /**
