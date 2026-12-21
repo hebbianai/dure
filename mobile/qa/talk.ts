@@ -12,7 +12,8 @@
  *   `given-back-unsure`: and may have arrived after all;
  * - `empty`: nothing was read yet and the computer can't be reached;
  * - `markdown`: an answer with a heading, a list, a command, a table and a
- *   link (#3014); `&picture`: and a picture with it.
+ *   link (#3014); `&picture`: and a picture with it; `&scrolled`: its table
+ *   scrolled to the end.
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
@@ -115,6 +116,13 @@ document.getElementById("root")!.append(
 	),
 );
 view.setVisible(true);
+if (query.has("scrolled")) {
+	// Once the answer is drawn.
+	setTimeout(() => {
+		const table = document.querySelector(".chat__table");
+		if (table) table.scrollLeft = table.scrollWidth;
+	}, 900);
+}
 if (scene === "unreachable") {
 	const input = document.querySelector<HTMLTextAreaElement>(".chat__input")!;
 	input.value = "B, please.";

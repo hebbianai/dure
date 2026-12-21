@@ -1,7 +1,8 @@
 /**
  * An agent's answer written in Markdown, in the page's language, for design
  * captures of how a conversation draws one (#3014): a heading, a numbered
- * list, a command to copy, a table, a quote, struck words and a link.
+ * list, a command to copy, a table wider than the phone, a quote, struck
+ * words and a link.
  */
 const FENCE = "```";
 
@@ -18,11 +19,11 @@ const ANSWERS = {
 		"pnpm test -- login",
 		FENCE,
 		"",
-		"| Check | Result | Time |",
-		"| --- | --- | ---: |",
-		"| Login suite | 42 passed | 38 s |",
-		"| Two windows | ~~flaky~~ passes | 4 s |",
-		"| Release notes | added | — |",
+		"| Check | Result | Time | Notes |",
+		"| --- | --- | ---: | --- |",
+		"| Login suite | 42 passed | 38 s | runs on every push |",
+		"| Two windows | ~~flaky~~ passes | 4 s | signs in from two windows at once, then reads the session cookie |",
+		"| Release notes | added | — | under Fixes |",
 		"",
 		"> Old tokens stop working at the next sign-in.",
 		"",
@@ -40,11 +41,11 @@ const ANSWERS = {
 		"pnpm test -- login",
 		FENCE,
 		"",
-		"| 확인 | 결과 | 시간 |",
-		"| --- | --- | ---: |",
-		"| 로그인 테스트 | 42개 통과 | 38초 |",
-		"| 두 창 동시 로그인 | ~~불안정~~ 통과 | 4초 |",
-		"| 릴리스 노트 | 추가함 | — |",
+		"| 확인 | 결과 | 시간 | 메모 |",
+		"| --- | --- | ---: | --- |",
+		"| 로그인 테스트 | 42개 통과 | 38초 | 푸시마다 실행 |",
+		"| 두 창 동시 로그인 | ~~불안정~~ 통과 | 4초 | 두 창에서 동시에 로그인한 뒤 세션 쿠키를 읽습니다 |",
+		"| 릴리스 노트 | 추가함 | — | 수정 사항에 추가 |",
 		"",
 		"> 기존 토큰은 다음 로그인부터 쓰이지 않습니다.",
 		"",
