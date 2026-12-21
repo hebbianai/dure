@@ -6,8 +6,6 @@ import {
 } from "./censusView";
 import type { HubProbeSession } from "./ipc";
 import { t } from "./i18n";
-import { projectHome } from "./homeProjection";
-import { renderSessionSwitcher, SWITCHER_VIEW_OPTIONS } from "./sessionSwitcher";
 
 const actions: CensusActions = {
 	open: () => {},
@@ -259,12 +257,5 @@ describe("A computer that sends no agent's state (#1750)", () => {
 		expect(notices(screen)).toEqual([silentNotice]);
 		const bySsh = screen.querySelector('[data-session-id="two"]')!;
 		expect(badge(bySsh)?.getAttribute("aria-label")).toBe(t("agents.status.unknown"));
-	});
-	it("is said above the same rows in the session switcher", () => {
-		const projected = projectHome(listing([["one", undefined], ["two", undefined]]), SWITCHER_VIEW_OPTIONS, Date.now());
-		const panel = renderSessionSwitcher(projected.groups, SWITCHER_VIEW_OPTIONS, "one", undefined, Date.now(), () => {});
-		const list = panel.querySelector(".session-switcher__list")!;
-		expect(list.firstElementChild?.matches("li.silent-computer")).toBe(true);
-		expect(notices(panel)).toEqual([silentNotice]);
 	});
 });

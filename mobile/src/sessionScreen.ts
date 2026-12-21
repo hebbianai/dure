@@ -22,9 +22,7 @@
 
 import type { AttachedSession } from "./ipc";
 import type { SentCommand } from "./commandHistory";
-import type { UnifiedRow } from "./allSessions";
 import iconGitBranch from "./assets/icon-git-branch.svg";
-import iconArrowLeftRight from "./assets/icon-arrow-left-right.svg";
 import iconArrowRight from "./assets/icon-arrow-right.svg";
 import iconChevronsLeft from "./assets/icon-chevrons-left.svg";
 import iconCommand from "./assets/icon-command.svg";
@@ -45,15 +43,13 @@ import { attachTerminalKeyboard } from "./terminalKeyboard";
 import type { TerminalKeyEvent } from "@/lib/terminal/state/terminalInputIntent";
 import type { RemoteSession } from "./sessions";
 import { sessionTitle } from "./sessions";
-import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
-import { renderSessionSwitcher, type SessionSibling, SWITCHER_VIEW_OPTIONS } from "./sessionSwitcher";
 import type { TerminalPasteContent } from "./terminalPaste";
 import { showTerminalPasteMenu } from "./terminalPasteMenu";
 import { hasTerminalTextSelection } from "./terminalTextSelection";
 import type { SessionView } from "./chat";
 
 /** Which drawer is open under the input, if any. */
-export type SessionPanel = "none" | "history" | "sessions" | "keys";
+export type SessionPanel = "none" | "history" | "keys";
 
 export interface SessionModel {
   readonly machineLabel: string;
@@ -101,10 +97,6 @@ export interface SessionModel {
   /** The modifier waiting for the next press, by id. */
   readonly armed?: string;
   readonly history: readonly SentCommand[];
-  /** Every other session this phone can open right now. */
-  readonly siblings: readonly SessionSibling[];
-  readonly viewOptions?: SpacesViewOptions;
-  readonly nowMs: number;
   /** The session being attached to right now, if any. */
   readonly opening?: string;
   /** A tick under the finger on every tray key, arrow and cap. */
@@ -139,7 +131,6 @@ export interface SessionActions {
   readonly submit: () => void;
   readonly togglePanel: (panel: Exclude<SessionPanel, "none">) => void;
   readonly runCommand: (text: string) => void;
-  readonly openSession: (row: UnifiedRow) => void;
   /** The git button. Figma 3042:80841 — Source control. */
   readonly openSourceControl: () => void;
   /**
@@ -202,27 +193,16 @@ function header(model: SessionModel, actions: SessionActions): HTMLElement {
   text.append(details);
   bar.append(text);
 
-  // Two icons, as 3017:81400 draws them: the connection's own terms, and the
-  // way to another session. The switcher lived in the tray until this design
-  // gave the tray's three slots to History, Command and Keyboard — so it comes
-  // up here, into the slot the older mockup left undecided.
+  // The connection's own terms (3017:81400). Another session is on the Work
+  // list, one tap on the back or a swipe right away (#3089): the switcher
+  // that stood beside this, grouped by Space, is gone with the Spaces.
   const icons = element("div", "session__icons");
   const branch = element("button", "icon-tap session__icon--connection");
   branch.type = "button";
   branch.setAttribute("aria-label", t("소스 컨트롤"));
   branch.append(glyph(iconGitBranch, 20));
   branch.addEventListener("click", actions.openSourceControl);
-  const switcher = element("button", "icon-tap session__icon--sessions");
-  switcher.type = "button";
-  switcher.setAttribute("aria-label", t("다른 세션"));
-  switcher.setAttribute("aria-pressed", String(model.panel === "sessions"));
-  switcher.append(glyph(iconArrowLeftRight, 20));
-  // Which way this press goes is decided where the panel lives, not from the
-  // model this render closed over: the drawer can be closed out from under it
-  // when the keyboard takes its space, and a stale copy would then read the
-  // press as "close" and light nothing.
-  switcher.addEventListener("click", () => actions.togglePanel("sessions"));
-  icons.append(branch, switcher);
+  icons.append(branch);
   bar.append(icons);
   return bar;
 }
@@ -340,8 +320,8 @@ function panelButton(
   button.setAttribute("aria-pressed", String(model.panel === panel));
   if (model.panel === panel) button.classList.add("tray__toggle--on");
   button.append(glyph(source, 16));
-  // See the switcher above: the open/close decision belongs to the panel's
-  // owner, because this model can be a render behind.
+  // The open/close decision belongs to the panel's owner, because this model
+  // can be a render behind.
   button.addEventListener("click", () => actions.togglePanel(panel));
   return button;
 }
@@ -402,9 +382,6 @@ export function closeTrayDrawer(scope: ParentNode): void {
     toggle.classList.remove("tray__toggle--on");
     toggle.setAttribute("aria-pressed", "false");
   }
-  // The session switcher opens into the same tray; it just sits in the header
-  // rather than the pill (3017:81400).
-  scope.querySelector(".session__icon--sessions")?.setAttribute("aria-pressed", "false");
 }
 
 /** The command history drawer. Figma 2829:75893. */
@@ -647,9 +624,8 @@ export function renderSessionScreen(
   pill.append(element("div", "tray__divider"));
   const toggles = element("div", "tray__toggles");
   // History and Command, in the frames' order; the keyboard toggle the frames
-  // put third has moved out to the seat beside the pill. The session switcher
-  // that used to lead this row moved up to the header, into the slot
-  // 3017:81400 fills; the arrow pad has no seat here at all.
+  // put third has moved out to the seat beside the pill, and the arrow pad has
+  // no seat here at all.
   toggles.append(panelButton("history", iconHistory, t("최근 명령"), model, actions));
   toggles.append(panelButton("keys", iconCommand, t("키"), model, actions));
   const inputRow = element("div", "tray__input");
@@ -746,10 +722,6 @@ export function renderSessionScreen(
   showSend();
 
   if (model.panel === "history") tray.append(historyPanel(model, actions));
-  if (model.panel === "sessions") tray.append(renderSessionSwitcher(
-    model.siblings, model.viewOptions ?? SWITCHER_VIEW_OPTIONS,
-    model.session.session_id, model.opening, model.nowMs, actions.openSession,
-  ));
   if (model.panel === "keys") tray.append(keysPanel(model, actions));
 
   screen.append(tray);

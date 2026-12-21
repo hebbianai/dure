@@ -207,7 +207,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   body.append(pullStrip(model, actions));
   // A computer that sends no agent's state is said once, above the rows,
   // and its rows keep their mark.
-  for (const computer of silentComputers(projected.rows)) body.append(renderSilentComputerNotice(computer, "p"));
+  for (const computer of silentComputers(projected.rows)) body.append(renderSilentComputerNotice(computer));
   // Then the paired computers that have features this version can't show:
   // it is about this phone, not about these rows.
   const update = renderPhoneUpdateLine(model.hubs, model.unread?.outdated ?? [], actions);
