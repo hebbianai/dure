@@ -1,0 +1,167 @@
+/** Isolated fixtures of the real New and conversation views, with invented data. */
+import "../src/styles.css";
+import { createNewAgentView } from "../src/newAgentView";
+import { keepNew } from "../src/newAgent";
+import {
+	DEFAULT_SETTINGS_PREFERENCES,
+	saveSettingsPreferences,
+} from "../src/settingsPreferences";
+import { createTalkView } from "../src/talkView";
+import { renderAgentChatScreen } from "../src/agentChatView";
+import { newOffer, newResult, answered } from "./newAgentFixture";
+
+const query = new URLSearchParams(location.search);
+const scene = query.get("scene") ?? "empty";
+const korean = query.get("lang") === "ko";
+localStorage.clear();
+saveSettingsPreferences({
+	...DEFAULT_SETTINGS_PREFERENCES,
+	language: korean ? "ko" : "en",
+});
+document.documentElement.lang = korean ? "ko" : "en";
+const root = document.querySelector<HTMLElement>("#app");
+if (!root) throw new Error("Fixture root missing");
+const host = root;
+const note = korean
+	? "로그인 화면을 개선하고 작은 화면에서도 읽기 쉽게 해 주세요."
+	: "Improve the sign-in page and make it easy to read on small screens.";
+const chosenProfile = {
+	kind: "credential_reference" as const,
+	reference_id: "demo-work",
+};
+const captureOffer = {
+	...newOffer,
+	defaults: { permissionOverride: "require_approvals" as const },
+};
+keepNew(localStorage, {
+	version: 1,
+	draft: {
+		hubId: "demo-computer",
+		placeLabel: "Website",
+		note: ["lead", "after", "offline"].includes(scene) ? note : "",
+		place: { kind: "project", projectId: "demo-project" },
+		providerId: "claude",
+		executionProfile: chosenProfile,
+		model: "opus",
+		effort: "high",
+	},
+	...(["offline", "older"].includes(scene)
+		? {
+				offer: {
+					hubId: "demo-computer",
+					selection: JSON.stringify(["claude", chosenProfile]),
+					value: captureOffer,
+				},
+			}
+		: {}),
+});
+let opened = false;
+function conversation(): void {
+	opened = true;
+	const now = Date.now();
+	const row = {
+		conversation: "conversation-demo",
+		kind: "dm" as const,
+		with: [
+			{
+				principal: "principal-demo-agent",
+				kind: "agent" as const,
+				agentId: "agent-demo",
+				name: "improve-the-sign-in",
+			},
+		],
+		newest: {
+			seq: 1,
+			atMs: now,
+			author: "principal-demo-person",
+			text: note,
+			files: 0,
+		},
+		unread: 0,
+		lastReadSeq: 1,
+	};
+	const talk = createTalkView({
+		row,
+		computer: "MacBook Pro",
+		query: async () => ({
+			result: {
+				answer: {
+					answer: "messages",
+					with: {
+						messages: [
+							{
+								id: "message-demo",
+								conversation: row.conversation,
+								seq: 1,
+								author: "principal-demo-person",
+								body: note,
+								createdAtMs: now,
+							},
+						],
+						more: false,
+					},
+				},
+			},
+		}),
+		command: async () => ({ result: { reply: { reply: "done" } } }),
+		keep: () => {},
+		draft: { read: () => undefined, write: () => {} },
+		copyText: async () => true,
+		showFile: async () => {},
+	});
+	host.replaceChildren(
+		renderAgentChatScreen(
+			{ title: row.with[0].name, machine: "Website · MacBook Pro" },
+			{ back: () => location.reload(), chat: talk.mount },
+		),
+	);
+	talk.setVisible(true);
+}
+const view = createNewAgentView({
+	storage: localStorage,
+	computers: () => [
+		{
+			id: "demo-computer",
+			label: "MacBook Pro",
+			reachable: scene !== "offline",
+			offered: scene !== "older",
+		},
+		{ id: "demo-server", label: "Studio", reachable: true, offered: true },
+	],
+	refresh: async () => {},
+	offer: async () => answered(captureOffer),
+	start: async () => answered(newResult),
+	status: async () => answered(newResult),
+	browse: async () => ({
+		ok: true,
+		path: "/Users/demo/Projects",
+		entries: [{ name: "Website", path: "/Users/demo/Projects/Website" }],
+		code: null,
+		detail: null,
+	}),
+	createFolder: async (_hub, parent, name) => ({
+		ok: true,
+		path: `${parent}/${name}`,
+		entries: [],
+		code: null,
+		detail: null,
+	}),
+	opened: async () => conversation(),
+	moveToLead: async () => {},
+	close: () => {},
+	changed: () => {
+		if (!opened) host.replaceChildren(view.render());
+	},
+});
+host.replaceChildren(view.render());
+view.open();
+// The fixture takes the same visible actions as a person. Screenshots exercise
+// the production view; no duplicated screen markup is used here.
+setTimeout(() => {
+	if (scene === "run")
+		host.querySelector<HTMLButtonElement>(".new-agent__run")?.click();
+	if (scene === "place")
+		host.querySelector<HTMLButtonElement>(".new-agent__to")?.click();
+	if (scene === "after")
+		host.querySelector<HTMLButtonElement>(".chat__send")?.click();
+}, 100);

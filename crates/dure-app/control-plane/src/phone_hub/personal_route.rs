@@ -837,6 +837,6 @@ fn message(
         } else {
             Hearing::OwnTurn
         },
-        chat_notice: false,
+        chat_notice: None,
     }
 }

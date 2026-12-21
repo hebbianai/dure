@@ -60,7 +60,7 @@ export function useAgentManagerOptions(
 				name: agent.name,
 				branch: agent.branch,
 				worktreePath: agent.worktreePath,
-				activityAt: activityAt.get(agent.id),
+				activityAt: activityAt.get(agent),
 			})),
 		);
 		const option = ({ id }: { id: string }): AgentManagerOption => ({
