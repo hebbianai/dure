@@ -51,6 +51,9 @@ interface TeamOrganization {
 	/** The actions the host grants the reader on the organization itself,
 	 * such as `conversation.create` and `dm.open`. */
 	granted: readonly string[];
+	/** Its host keeps which message a message answers: one can be replied
+	 * to in a direct conversation there. */
+	answers?: true;
 	/** This app's own record of what it checked there was changed outside
 	 * it: nothing shows as signed until the person resets it. `prompt` says
 	 * whether the system then asks them to confirm it's them, as it does on
@@ -264,15 +267,6 @@ export interface TeamNotDelivered {
 	untilMs?: number;
 }
 
-/** What became of the person's words for one agent they were for. */
-export interface TeamDelivery {
-	agent: PrincipalId;
-	/** `waiting` for the agent's turn, `taken` by it, or `undelivered`. */
-	state: "waiting" | "taken" | "undelivered";
-	/** Why it was not delivered, by the host's word. */
-	reason?: string;
-}
-
 /** One choice an agent offers: the option shape Dure's Decisions use. */
 export type TeamAskOption = Extract<DecisionResponseProjection, { kind: "select" }>["options"][number];
 
@@ -356,9 +350,6 @@ export interface TeamMessage {
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
-	/** What became of the person's words in their personal workspace, one per
-	 * agent they were for. */
-	deliveries?: readonly TeamDelivery[];
 	ask?: TeamAsk;
 	answers?: TeamAnswers;
 }
@@ -494,6 +485,8 @@ interface TeamDraft {
 	body: string;
 	mentions: readonly PrincipalId[];
 	files: readonly TeamDraftFile[];
+	/** The message it replies to, by its number. */
+	answers?: number;
 }
 
 /** What the host says about a request: a refusal (`denied`,
@@ -539,6 +532,8 @@ export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current. */
 	show(conversation: ConversationKey, threadRoot?: number): void;
+	/** Reads the displayed page again while a delivery wait line is visible. */
+	refreshMessages?(conversation: ConversationKey, threadRoot?: number): Promise<unknown>;
 	/** Lists more of the conversation's members, while `moreMembers` says
 	 * the host has more. */
 	showMoreMembers(conversation: ConversationKey): Promise<TeamOutcome>;

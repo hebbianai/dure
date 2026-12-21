@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { type Draft, keepDraft, keepLists, keepTalk, keptDraft, keptLists, keptTalk, putBack, type Unsent } from "./personalKept";
+import { type Draft, forgetLeftItems, keepDraft, keepLists, keepTalk, keptDraft, keptLists, keptTalk, putBack, type Unsent } from "./personalKept";
 
 const page = (...bodies: string[]) => ({
 	answer: "messages",
@@ -65,6 +65,29 @@ describe("personalKept", () => {
 		keepDraft(localStorage, "hub-2", "cnv-1", { text: "Later." });
 		keepTalk(localStorage, "hub-2", "cnv-1", { readAtMs: 1, answer: page("Later.") });
 		expect(JSON.stringify({ ...localStorage })).not.toContain("Later.");
+	});
+
+	it("keeps the files left in a field while the app runs, and only with it", () => {
+		const items = [{ id: "c-1", name: "plan.pdf", file: new Blob(["plan"]) }];
+		const answer = { text: "", clientId: "answer-1", files: ["c-1"] };
+		keepDraft(localStorage, "hub-1", "cnv-1", { text: "", answer, items });
+		keepDraft(localStorage, "hub-1", "cnv-2", { text: "Here.", items });
+		expect(keptDraft(localStorage, "hub-1", "cnv-1")).toMatchObject({ text: "", answer, items });
+		putBack(localStorage, "hub-1", "cnv-2", { text: "B." });
+		expect(keptDraft(localStorage, "hub-1", "cnv-2")).toMatchObject({ text: "B.\nHere.", items });
+		expect(JSON.stringify({ ...localStorage })).not.toContain("plan.pdf");
+
+		forgetLeftItems();
+		// The app was started again: the words are there, and that there were files.
+		expect(keptDraft(localStorage, "hub-1", "cnv-1")).toEqual({ text: "", answer, filesLost: ["c-1"] });
+		expect(keptDraft(localStorage, "hub-1", "cnv-2")).toEqual({ text: "B.\nHere.", filesLost: ["c-1"] });
+		putBack(localStorage, "hub-1", "cnv-2", { text: "A." });
+		expect(keptDraft(localStorage, "hub-1", "cnv-2")).toEqual({ text: "A.\nB.\nHere.", filesLost: ["c-1"] });
+
+		keepDraft(localStorage, "hub-1", "cnv-2", { text: "Here.", items });
+		keepDraft(localStorage, "hub-1", "cnv-2", { text: "" });
+		keepDraft(localStorage, "hub-1", "cnv-2", { text: "Here." });
+		expect(keptDraft(localStorage, "hub-1", "cnv-2")).toEqual({ text: "Here." });
 	});
 
 	it("puts an answer back for a paired computer whose list this phone doesn't have yet", () => {

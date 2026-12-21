@@ -8,7 +8,8 @@ import { useConversationTitle } from "@/components/agents/chat/useConversationTi
 import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import { conversationActivityAt, conversationPrompt } from "@/lib/agents/chat/conversationPresentationState";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
-import { isPanePinned, panePinKey } from "@/lib/workspace/pane/panePin";
+import { pinKeyOfPane } from "@/lib/agents/agentPin";
+import { isPanePinned } from "@/lib/workspace/pane/panePin";
 import type { Agent } from "@/types";
 import { useStore } from "@/store";
 
@@ -36,9 +37,13 @@ export function useOpenSpaceRowState(space: { desktopId: string; key: string }) 
 
 /** Pane pin and move targets — subscribed only while a row menu is open
  *  (OpenSpaceRowMenu mounts inside the Radix content). */
-export function useOpenSpaceMenuState(space: { desktopId: string; key: string }) {
+export function useOpenSpaceMenuState(space: { desktopId: string; key: string; agentId?: string }) {
   const desktops = useStore((state) => state.desktops);
-  const pinKey = panePinKey(space.desktopId, space.key);
+  // The pin of a pane that shows an agent is the agent's (agentPin).
+  const agent = useStore((state) =>
+    space.agentId === undefined ? undefined : state.agents.find((each) => each.id === space.agentId),
+  );
+  const pinKey = pinKeyOfPane(space.desktopId, space.key, agent);
   const pinned = useStore((state) => isPanePinned(state.pinnedPanes, pinKey));
   const togglePanePin = useStore((state) => state.togglePanePin);
   return { desktops, pinned, togglePin: () => togglePanePin(pinKey) };

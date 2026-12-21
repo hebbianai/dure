@@ -28,8 +28,6 @@ import { isMacPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs, useStore } from "@/store";
 
 const eventRows = [
-	["agentDone", "taskComplete"],
-	["managedAgentDone", "managedAgentDone"],
 	["approvalRequired", "approvalRequired"],
 	["agentExited", "sessionExited"],
 	["agentMessage", "agentMessage"],

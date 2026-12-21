@@ -216,8 +216,7 @@ function nextWorkCandidate(overrides = {}) {
   };
 }
 
-function installedCliFixture(root, buildId = "0.1.4+remote-fixture") {
-  const sourceDigest = "b".repeat(64);
+function installedCliFixture(root, buildId = "0.1.4+remote-fixture", sourceDigest = "b".repeat(64)) {
   const versionRoot = path.join(root, "cli-payload", "versions", buildId);
   const bin = path.join(versionRoot, "bin");
   fs.mkdirSync(bin, { recursive: true });
@@ -241,8 +240,8 @@ function installedCliFixture(root, buildId = "0.1.4+remote-fixture") {
   };
 }
 
-function idleWorkerCliFixture(root, buildId, channel = "test") {
-  const installed = installedCliFixture(root, buildId);
+function idleWorkerCliFixture(root, buildId, channel = "test", sourceDigest = undefined) {
+  const installed = installedCliFixture(root, buildId, sourceDigest);
   const bin = path.dirname(installed.cli);
   const versionRoot = path.dirname(bin);
   fs.cpSync(path.join(path.dirname(CLI), "skills"), path.join(bin, "skills"), { recursive: true });
@@ -1751,6 +1750,63 @@ with open(lock_path, "a+") as lock:
     ]);
   });
 
+  it("sends an orchestration request again while the backend refuses it at admission, and nothing else (#3152)", async () => {
+    const root = fixture();
+    fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
+      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
+        id: "local", default: true,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: path.join(root, "control-plane.sock") } },
+        auth: { kind: "peer" }, trust: { kind: "local_peer" },
+        expected: {
+          backendId: "dure-local", generation: "local-generation-1",
+          protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+          capabilities: ["orchestration.invoke"],
+        },
+      }],
+    }), { mode: 0o600 });
+    const semantic = createOrchestrationRequest({
+      method: "events.read",
+      body: { schemaVersion: 1, authority: { workspaceId: "workspace-1" }, after: 0, limit: 10 },
+    });
+    const read = { apiVersion: "dure.orchestration/v1", method: "events.read",
+      receipt: { events: [], deliveries: [], nextCursor: 0 } };
+    const refused = (code) => new BackendTransportError("backend_transport_remote_error", {
+      details: { code, disposition: "retry_same" },
+    });
+    const ask = (answers) => {
+      const asked = [];
+      const pauses = [];
+      const result = requestOrchestrationThroughBackendProfile("backend-profile:local", semantic, {
+        environment: { DURE_HOME: root },
+        pause: async (ms) => { pauses.push(ms); },
+        performRequest: async (profile, transportRequest) => {
+          asked.push(transportRequest);
+          const answer = answers[asked.length - 1];
+          if (answer instanceof Error) throw answer;
+          return { result: answer };
+        },
+      });
+      return { result, asked, pauses };
+    };
+
+    const busy = ask([refused("backend_busy"), refused("recovering"), read]);
+    await expect(busy.result).resolves.toEqual(read);
+    expect(busy.asked.map((request) => request.body)).toEqual([semantic, semantic, semantic]);
+    expect(busy.pauses).toEqual([250, 1_000]);
+
+    const stays = ask(Array.from({ length: 4 }, () => refused("backend_busy")));
+    await expect(stays.result).rejects.toThrow(
+      "All its request slots stayed in use for about 4 s; run the same command again shortly");
+    expect(stays.asked).toHaveLength(4);
+
+    // Past admission the backend may have acted: that is never sent again.
+    for (const failure of [new BackendTransportError("backend_transport_timeout"), refused("orchestration_request_invalid")]) {
+      const once = ask([failure, read]);
+      await expect(once.result).rejects.toBe(failure);
+      expect(once.asked).toHaveLength(1);
+    }
+  });
+
   it("keeps the Dure CLI a thin client of the selected canonical authority", async () => {
     const observed = [];
     const output = [];
@@ -2177,6 +2233,69 @@ with open(lock_path, "a+") as lock:
     );
     expect(fs.existsSync(remote.remoteLog)).toBe(false);
     expect(fs.existsSync(path.join(remote.remoteHome, ".codex"))).toBe(false);
+  });
+
+  /** `dure integration install --global` run on the SSH worker by its own Dure CLI. */
+  function installedByTheServer(root, remote, server, provider) {
+    const serverDureHome = path.join(root, "server-dure-home");
+    fs.mkdirSync(serverDureHome, { recursive: true, mode: 0o700 });
+    const result = spawnSync(process.execPath, [server.cli, "integration", "install", "--global", "--provider", provider, "--approve-global-config", "--json"], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...remote.environment, HOME: remote.remoteHome, DURE_HOME: serverDureHome },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout).receipts[0];
+  }
+
+  function remoteStatus(root, remote, desktop, provider) {
+    // The fixture's first delivery stands for a lost connection; a status has none.
+    fs.writeFileSync(remote.disconnectMarker, "applied\n");
+    const result = spawnSync(process.execPath, [desktop.cli, "integration", "status", "--remote", "--backend", "ssh-worker", "--global", "--provider", provider, "--json"], {
+      cwd: root, encoding: "utf8", env: remote.environment,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout).receipts[0];
+  }
+
+  it.each(["codex", "claude"])("reads the %s integration a server's own build of the same release installed as current (#3093)", (provider) => {
+    const root = fixture();
+    const remote = sshWorkerFixture(root);
+    const server = idleWorkerCliFixture(root, "0.1.4+linux-build", "stable", "c".repeat(64));
+    const desktop = idleWorkerCliFixture(root, "0.1.4+mac-build", "stable", "d".repeat(64));
+    const installed = installedByTheServer(root, remote, server, provider);
+    expect(installed).toMatchObject({ status: "current", version: server.buildId, transportRef: "direct-outbound" });
+    expect(orchestrationPayloadIdentity(desktop.cli).digest).toBe(installed.digest);
+
+    expect(remoteStatus(root, remote, desktop, provider)).toMatchObject({
+      provider,
+      status: "current",
+      version: server.buildId,
+      cliDigest: server.sourceDigest,
+      digest: installed.digest,
+      transportRef: "direct-outbound",
+    });
+  });
+
+  it("still reads a server's own install of an older payload as outdated", () => {
+    const root = fixture();
+    const remote = sshWorkerFixture(root);
+    const server = idleWorkerCliFixture(root, "0.1.3+linux-build", "stable", "c".repeat(64));
+    fs.appendFileSync(path.join(path.dirname(server.cli), "lib", "jev.mjs"), "\n// an older release\n");
+    const versionRoot = path.dirname(path.dirname(server.cli));
+    const metadata = JSON.parse(fs.readFileSync(path.join(versionRoot, "install.json"), "utf8"));
+    metadata.bundle.orchestration = orchestrationPayloadIdentity(server.cli);
+    metadata.bundle.artifactDigest = artifactDigest(versionRoot);
+    fs.writeFileSync(path.join(versionRoot, "install.json"), JSON.stringify(metadata));
+    const desktop = idleWorkerCliFixture(root, "0.1.4+mac-build", "stable", "d".repeat(64));
+    const installed = installedByTheServer(root, remote, server, "codex");
+    expect(orchestrationPayloadIdentity(desktop.cli).digest).not.toBe(installed.digest);
+
+    expect(remoteStatus(root, remote, desktop, "codex")).toMatchObject({
+      status: "outdated",
+      version: server.buildId,
+      digest: installed.digest,
+    });
   });
 
   it("reconnects from the last acknowledged cursor after a disconnect", async () => {

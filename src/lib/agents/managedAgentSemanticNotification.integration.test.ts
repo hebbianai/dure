@@ -155,7 +155,6 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.notifyPrefs.mockReturnValue({
 		enabled: true,
-		agentDone: true,
 		approvalRequired: true,
 		agentExited: true,
 		suppressWhenVisible: false,
@@ -196,7 +195,14 @@ afterEach(() => {
 	resetAttentionStore();
 });
 
-it("turns one background Host completion into exactly one allowed desktop notification", async () => {
+it.each([
+	["a finished turn, which alerts nothing by itself (#3124)", { turnCompletedCount: "1" }, 0],
+	[
+		"an approval, which alerts once",
+		{ attention: "approval_required", attentionId: "approval-a" },
+		1,
+	],
+] as const)("turns one background Host episode, %s, into one episode and its notifications", async (_name, change, notifications) => {
 	let reconnectSnapshot = working;
 	const { client, connections } = fakeClient(() => reconnectSnapshot);
 	const stopWatch = installAgentAttentionWatch();
@@ -212,19 +218,19 @@ it("turns one background Host completion into exactly one allowed desktop notifi
 		observedThroughOutputSeq: "14",
 		activity: "waiting",
 		source: "provider_event",
-		turnCompletedCount: "1",
+		...change,
 	};
 	connections[0].emit(completed);
 
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
-	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
-	expect(mocks.systemNotify).toHaveBeenCalledWith(
-		"background · Background Project",
-		expect.any(String),
-		expect.objectContaining({
-			eventId: "hmux:session-background:terminal-a:turn:1",
-		}),
-	);
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
+	if (notifications > 0) {
+		expect(mocks.systemNotify).toHaveBeenCalledWith(
+			"background · Background Project",
+			expect.any(String),
+			expect.objectContaining({ eventId: expect.any(String) }),
+		);
+	}
 
 	// Duplicate reports and a reconnect snapshot carry the same revision/count.
 	connections[0].emit(completed);
@@ -234,7 +240,7 @@ it("turns one background Host completion into exactly one allowed desktop notifi
 	await flushMicrotasks();
 	expect(connections).toHaveLength(2);
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
-	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
 
 	// Reinstalling the main-window runtime models a frontend reload. The exact
 	// attach snapshot is a baseline, not a second completion episode.
@@ -244,7 +250,7 @@ it("turns one background Host completion into exactly one allowed desktop notifi
 	await flushMicrotasks();
 	expect(connections).toHaveLength(3);
 	expect(useAgentAttention.getState().episodes[agent.id]).toBe(1);
-	expect(mocks.systemNotify).toHaveBeenCalledTimes(1);
+	expect(mocks.systemNotify).toHaveBeenCalledTimes(notifications);
 
 	stopRuntime();
 	stopNotifier();

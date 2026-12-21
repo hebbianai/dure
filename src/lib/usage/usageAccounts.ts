@@ -1,29 +1,19 @@
 /**
- * 계정별 사용량 선택 로직 (hebbian-frontend-55o4).
+ * Which usage the report attributes to one account (hebbian-frontend-55o4).
  *
- * 두 provider가 계정 귀속에서 알 수 있는 것이 다르고, 그 차이가 그대로 타입에
- * 드러난다 — 억지로 같은 모양으로 맞추면 없는 숫자를 지어내게 된다.
+ * The providers differ in what can be attributed to an account, and the
+ * types show it: forcing them into one shape would invent numbers.
  *
- * - Codex: conversation→credential 저널(wa6s)로 세션 단위 귀속이 되므로 토큰과
- *   한도 % 모두 계정별. 저널 근거가 없는 세션은 '미분류'로 남고 활성 계정
- *   것으로 접히지 않는다.
- * - Claude: transcript 저장소(~/.claude/projects)를 계정 오버레이가 심링크로
- *   공유해 토큰 귀속이 원천 불가. 계정별로 알 수 있는 건 statusLine 수집기가
- *   프로필별로 남긴 실측 한도뿐이다.
+ * - Codex: the conversation→credential journal (wa6s) attributes each
+ *   session, so tokens and limit percentages are per account. A session the
+ *   journal has no evidence for stays unattributed and never folds into the
+ *   active account's.
+ * - Claude: the account overlays share one transcript store
+ *   (~/.claude/projects) through symlinks, so tokens cannot be attributed at
+ *   all. Each account's limits come on the usage report as the backend
+ *   reads them (`claudeLogins`), not from here.
  */
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
-
-/** 수집기가 캐시 파일 이름으로 쓰는 프로필 키 — 계정 디렉터리 이름 또는 "default". */
-const DEFAULT_PROFILE_KEY = "default";
-
-export interface ClaudeAccountRateLimit {
-	profileKey: string;
-	usedPercent: number | null;
-	usedPercentWeekly: number | null;
-	resetsAt: number | null;
-	weeklyResetsAt: number | null;
-	usedPercentCapturedAt: number | null;
-}
 
 export interface CodexAccountUsage {
 	/** attributed=true이면서 null이면 기본 credential. */
@@ -36,24 +26,6 @@ export interface CodexAccountUsage {
 	 *  비어 보인다. 숫자는 쓰되 UI가 근거 등급을 밝힌다. */
 	observedOnly: boolean;
 	usage: ProviderUsage;
-}
-
-/** 계정 디렉터리 절대경로 → 수집기 프로필 키. 계정 미선택(기본 로그인)이면
- *  "default" — 수집기가 CLAUDE_CONFIG_DIR 없이 돌 때 쓰는 키와 같아야 한다. */
-export function profileKeyForDir(dir: string | undefined | null): string {
-	if (!dir) return DEFAULT_PROFILE_KEY;
-	const leaf = dir.replace(/\/+$/, "").split("/").pop();
-	return leaf || DEFAULT_PROFILE_KEY;
-}
-
-/** 이 계정의 Claude 실측 한도. 수집 이력이 없으면 undefined —
- *  호출자는 0%로 위장하지 말고 "수집 없음"으로 보여야 한다. */
-export function claudeAccountRateLimit(
-	accounts: ClaudeAccountRateLimit[] | undefined,
-	dir: string | undefined | null,
-): ClaudeAccountRateLimit | undefined {
-	const key = profileKeyForDir(dir);
-	return accounts?.find((entry) => entry.profileKey === key);
 }
 
 /** 이 계정으로 귀속된 Codex 사용량. 귀속 근거가 없으면 undefined. */
@@ -84,7 +56,8 @@ export interface ScopedUsage {
 	observedOnly?: boolean;
 }
 
-const NO_RATE_LIMIT = {
+/** A provider's usage with no limit read. */
+export const NO_RATE_LIMIT = {
 	usedPercent: null,
 	usedPercentWeekly: null,
 	resetsAt: null,
@@ -92,34 +65,6 @@ const NO_RATE_LIMIT = {
 	usedPercentCapturedAt: null,
 	rateLimits: [],
 } as const;
-
-/** Claude 헤드라인: 토큰은 계정 공유 저장소라 합계 그대로 두고 한도만 활성
- *  계정 것으로 바꾼다. 계정별 캐시가 하나라도 있는데 이 계정 것이 없으면
- *  '수집 없음'이다 — 다른 계정 값을 빌려오지 않는다. 아직 아무 계정도 수집되지
- *  않았으면(구버전 수집기 등) 레거시 전역 캐시로 폴백한다. */
-export function claudeUsageForAccount(
-	total: ProviderUsage,
-	accounts: ClaudeAccountRateLimit[] | undefined,
-	dir: string | undefined | null,
-): ScopedUsage {
-	if (!accounts || accounts.length === 0)
-		return { usage: total, scoped: false };
-	const entry = claudeAccountRateLimit(accounts, dir);
-	return {
-		usage: {
-			...total,
-			...NO_RATE_LIMIT,
-			...(entry && {
-				usedPercent: entry.usedPercent,
-				usedPercentWeekly: entry.usedPercentWeekly,
-				resetsAt: entry.resetsAt,
-				weeklyResetsAt: entry.weeklyResetsAt,
-				usedPercentCapturedAt: entry.usedPercentCapturedAt,
-			}),
-		},
-		scoped: true,
-	};
-}
 
 /** Codex 헤드라인: 저널로 이 계정에 귀속된 세션만. 귀속 근거가 하나도 없으면
  *  (저널 도입 전 세션뿐) 전체 합계로 폴백하되 scoped=false로 알린다. */

@@ -463,6 +463,10 @@ async fn replace_runtime_on(
         && current.runtime == replacement.target
         && current.execution_profile == replacement.target_execution_profile
         && current.provider_conversation_ref == replacement.provider_conversation_ref
+        && replacement
+            .target_provider_id
+            .as_ref()
+            .is_none_or(|provider| provider == &current.provider_id)
     {
         let retired_source = sqlx::query_scalar::<_, i64>(
             r#"
@@ -593,6 +597,9 @@ async fn replace_runtime_on(
         "agent_execution_profile",
         &replacement.target_execution_profile,
     )?;
+    // Another provider's runtime starts a new conversation with no history
+    // of its own: the earlier provider's rows stay in this epoch, and
+    // nothing is seeded after them (#2857).
     sqlx::query(
         r#"
         UPDATE agent_interaction_sessions SET
@@ -603,7 +610,12 @@ async fn replace_runtime_on(
             updated_at_ms = ?6,
             execution_profile_json = ?7,
             timeline_epoch = ?8,
-            history_complete = CASE WHEN ?9 THEN 0 ELSE history_complete END
+            history_complete = CASE
+                WHEN ?9 THEN 0
+                WHEN ?10 IS NOT NULL THEN 1
+                ELSE history_complete
+            END,
+            provider_id = COALESCE(?10, provider_id)
         WHERE interaction_session_id = ?1
         "#,
     )
@@ -616,6 +628,12 @@ async fn replace_runtime_on(
     .bind(target_execution_profile)
     .bind(target_timeline_epoch.as_str())
     .bind(opens_timeline)
+    .bind(
+        replacement
+            .target_provider_id
+            .as_ref()
+            .map(dure_app::ProviderIdV1::as_str),
+    )
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("replace_agent_interaction_runtime", error))?;
@@ -2822,7 +2840,7 @@ pub(crate) async fn record_steer_intent(
 
 /// A steer joins the RUNNING turn: one durable user row under the active
 /// turn's id, no TurnStarted lifecycle row, same idempotent effect tracking.
-async fn record_steer_intent_on(
+pub(crate) async fn record_steer_intent_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
@@ -3132,6 +3150,15 @@ async fn complete_turn_effect_on(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
+    if completion.state == AgentTurnEffectStateV1::Failed {
+        crate::agent_queued_steer::requeue_refused_on(
+            connection,
+            &binding,
+            &receipt.intent,
+            completion.updated_at_ms,
+        )
+        .await?;
+    }
     turn_effect_on(
         connection,
         &completion.interaction_session_id,

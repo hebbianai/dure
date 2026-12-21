@@ -137,6 +137,13 @@ impl AgentDeliverInputV1 {
     }
 }
 
+/// The ID an input waits in the queue under after its provider refused it as
+/// a steer: the conversation keeps that steer under the input's own ID.
+#[must_use]
+pub fn refused_steer_queue_id(client_message_id: &str) -> String {
+    format!("{client_message_id}-queued")
+}
+
 /// Where the backend delivered one input.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -217,6 +224,16 @@ pub trait AgentQueuedTurnStore: Send + Sync {
     /// Atomically claims the oldest input and prepares its existing turn effect.
     /// A replay never obtains permission to execute that effect again.
     fn prepare_queued_agent_turn<'a>(
+        &'a self,
+        session: &'a AgentInteractionSessionIdV1,
+        runtime: &'a AgentProviderRuntimeFenceV1,
+        dispatched_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>>;
+
+    /// Claims the oldest queued person input that can join the running turn.
+    /// Input already refused as a steer waits for a new turn.
+    /// The claim and steering intent commit together.
+    fn prepare_queued_agent_steer<'a>(
         &'a self,
         session: &'a AgentInteractionSessionIdV1,
         runtime: &'a AgentProviderRuntimeFenceV1,

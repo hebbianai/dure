@@ -37,8 +37,9 @@ const MAX_TOOL_ID_BYTES: usize = 256;
 
 /// The fields a reader scans a tool row for. When a whole input is too long,
 /// these survive (each only while short) so the row still names its file,
-/// command or query.
-const SUMMARY_FIELDS: [&str; 11] = [
+/// command or query. The first one present names a step in the handover an
+/// agent moved to another provider is told (#2857).
+pub const TOOL_SUMMARY_FIELDS: [&str; 11] = [
     "file_path",
     "notebook_path",
     "path",
@@ -194,7 +195,7 @@ pub fn bounded_input(input: &Value) -> Value {
     }
     let mut summary = Map::new();
     if let Some(fields) = input.as_object() {
-        for field in SUMMARY_FIELDS {
+        for field in TOOL_SUMMARY_FIELDS {
             let Some(value) = fields.get(field) else {
                 continue;
             };

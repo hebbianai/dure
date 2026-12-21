@@ -49,7 +49,7 @@ const SELECTING = 3;
  * browsers don't allow from inside a control. The control after the last word
  * (a web link's icon; nothing for a file), named by the words, lets the
  * keyboard open the link too. */
-function MarkdownLink({
+export function MarkdownLink({
 	icon: Icon,
 	onOpen,
 	children,

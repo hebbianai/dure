@@ -26,7 +26,10 @@ opt-level = 2
 opt-level = 3
 
 [workspace.package]
-version = "0.3.1"
+# The release version. Only the programs take it, hmux-cli and hmux-runtime:
+# the libraries keep version = "0.1.0", so a release recompiles none of them
+# unless their code changed (#2866).
+version = "0.3.3"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"

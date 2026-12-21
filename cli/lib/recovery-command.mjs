@@ -60,8 +60,9 @@ one-time notice (a new default or an offer) that waits for a person.
 IDs registered for the same login select the same credential. get --json
 returns the policy, the registered profile handles and this summary as
 registeredAccounts, where signedIn is true, false (signed out) or null (not
-known), agentRan is true, false or null (a backend that predates it), and
-usage holds fiveHour, weekly, modelWeekly ({model, usedPercent,
+known), agentRan is true, false or null (a backend that predates it),
+recoveryListed is true or false (whether the recovery list names the login)
+or null (recovery switches no account), and usage holds fiveHour, weekly, modelWeekly ({model, usedPercent,
 resetsAtMs, pace}), otherWindows ({name, usedPercent, resetsAtMs, pace}),
 groupWindows (a window over one group of models, such as Antigravity's:
 {group, window, usedPercent, resetsAtMs}) and resetWindows ({kind, name, resetAtMs}: a window of the last reading that has
@@ -79,6 +80,9 @@ The list names the accounts that share agents both ways: recovery moves agents
 on listed accounts, and on the provider's own login, among them. An agent on a
 registered account the list leaves out stays on it (status shows held
 "unlisted") unless dure runs recovery NAME on turned recovery on for it.
+While recovery switches accounts, get marks each account the list leaves out
+"not on the recovery list", and dure runs switch-account says so when it
+moves an agent to one.
 Recovery keeps an agent's work inside its organization. It moves an agent only
 to an account whose provider reports the same organization as the agent's own
 account (Claude's organization, Codex's ChatGPT workspace), or between two
