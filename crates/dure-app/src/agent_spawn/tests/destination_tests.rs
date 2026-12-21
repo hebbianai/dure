@@ -55,3 +55,37 @@ fn existing_branch_mode_binds_the_plan_without_changing_legacy_defaults() {
     document["request"]["worktree"]["branch_mode"] = json!("create");
     assert!(serde_json::from_value::<AgentSpawnPlanV1>(document).is_err());
 }
+
+#[test]
+fn cloud_environment_is_bounded_and_bound_to_the_plan() {
+    let mut selected = draft();
+    selected.launch = AgentSpawnLaunchPlanV1::StructuredProtocol;
+    selected.request.worktree = AgentSpawnWorktreePolicyV1::Cloud {
+        environment_id: None,
+    };
+    let default = create_agent_spawn_plan_v1(selected.clone()).unwrap();
+    for id in [
+        "",
+        "https://example.com",
+        "--option",
+        "two words",
+        &"a".repeat(257),
+    ] {
+        selected.request.worktree = AgentSpawnWorktreePolicyV1::Cloud {
+            environment_id: Some(id.into()),
+        };
+        assert!(create_agent_spawn_plan_v1(selected.clone()).is_err());
+    }
+    selected.request.worktree = AgentSpawnWorktreePolicyV1::Cloud {
+        environment_id: Some("ws~asenvcfg_saved".into()),
+    };
+    let plan = create_agent_spawn_plan_v1(selected).unwrap();
+    assert_ne!(default.plan_token, plan.plan_token);
+    let mut wire = serde_json::to_value(&plan).unwrap();
+    assert_eq!(
+        serde_json::from_value::<AgentSpawnPlanV1>(wire.clone()).unwrap(),
+        plan
+    );
+    wire["request"]["worktree"]["environmentId"] = json!("ws~asenvcfg_other");
+    assert!(serde_json::from_value::<AgentSpawnPlanV1>(wire).is_err());
+}

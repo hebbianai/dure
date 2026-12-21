@@ -16,7 +16,7 @@ import {
 	type WorkSideTab,
 	workSideTabs,
 } from "@/lib/work/workSideState";
-import { useWorkSideStore } from "@/lib/work/workSideStore";
+import type { WorkSidePreviewTarget } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
 const TAB_LABEL_KEY: Readonly<Record<WorkSideTab, string>> = {
@@ -33,14 +33,22 @@ const TAB_LABEL_KEY: Readonly<Record<WorkSideTab, string>> = {
 export function WorkSide({
 	agent,
 	conversation,
+	tab: remembered,
+	previewFile = null,
+	onSelectTab: selectTab,
+	onOpenFilePreview,
+	onClearFilePreview,
 	onClose,
 }: {
 	agent: Agent;
 	conversation?: ConversationKey;
+	tab: WorkSideTab;
+	previewFile?: WorkSidePreviewTarget | null;
+	onSelectTab: (tab: WorkSideTab) => void;
+	onOpenFilePreview?: (target: WorkSidePreviewTarget) => void;
+	onClearFilePreview?: () => void;
 	onClose: () => void;
 }) {
-	const remembered = useWorkSideStore((state) => state.tab);
-	const selectTab = useWorkSideStore((state) => state.selectTab);
 	const hasTeam = useAgentRelations().managedBy(agent.id).length > 0;
 	const available = workSideTabs({ hasTeam });
 	const active = resolveWorkSideTab(remembered, available);
@@ -127,7 +135,12 @@ export function WorkSide({
 				) : active === "team" ? (
 					<WorkSideTeam agent={agent} />
 				) : active === "files" ? (
-					<WorkSideFiles conversation={conversation} />
+					<WorkSideFiles
+						conversation={conversation}
+						previewFile={previewFile}
+						onOpenFilePreview={onOpenFilePreview}
+						onClearFilePreview={onClearFilePreview}
+					/>
 				) : (
 					<WorkSideAbout agent={agent} />
 				)}

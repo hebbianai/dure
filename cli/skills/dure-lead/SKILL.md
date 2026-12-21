@@ -164,7 +164,9 @@ lead. Instead:
    `<project>/.worktrees/<name>` under it. Opening one Claude session in the
    project root with the same account and answering the prompt there is
    enough; so is answering it in the parked worker's pane (`dure read work-123`
-   shows it).
+   shows it). The receipt's `summary.error.message` (text form: the lines after
+   the receipt) gives the `dure attach` and `dure runs open` commands that show
+   the person that worker's terminal; pass them on.
 3. Once trusted, Dure types the held brief into the parked worker by itself:
    watch for `activity: working` and continue. A Host that cannot hold the
    brief (a Windows Host, or a remote Host older than the hold) writes

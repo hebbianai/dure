@@ -237,14 +237,15 @@ describe("WorkSideFiles", () => {
 		});
 		mocks.openAttachment.mockReset();
 		mocks.openAttachment.mockResolvedValue(undefined);
-		useWorkSideStore.setState({ open: true, tab: "files", previewFile: null });
+		useWorkSideStore.setState({ byRow: new Map(), previewByRow: new Map() });
+		useWorkSideStore.getState().openTab(row.key, "files");
 		useChannelsView.setState({ messageJump: null });
 		useStore.setState({ projects: [project], agents: [agent] });
 	});
 
 	afterEach(() => {
 		cleanup();
-		useWorkSideStore.setState({ open: false, tab: "work", previewFile: null });
+		useWorkSideStore.setState({ byRow: new Map(), previewByRow: new Map() });
 		useChannelsView.setState({ messageJump: null });
 	});
 

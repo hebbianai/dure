@@ -1,9 +1,11 @@
-// The Work conversation's right side (#2651) with its tabs Work, Team, and
-// About, over the canned backend of `pnpm ui:capture`. `?scene=` picks what
+// The Work conversation's right side (#2651) with its tabs Work, Team, Files,
+// and About, over the canned backend of `pnpm ui:capture`. `?scene=` picks what
 // shows: `work` (the default) shows a real live session transcript with a
 // running step; `about` shows the agent's details and actions; `team` shows a
 // lead agent's Team tab with one row per job (Waits for you, In progress, and
-// Finished folded).
+// Finished folded); `files` shows the Files tab; `file-preview` shows an
+// in-side file preview; `restore` uses the window's saved state, including a
+// closed panel.
 import { useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -480,26 +482,6 @@ const shownAgent = isTeam ? leadAgent : loginFix;
 const conversationId = isTeam ? "dm-dure-lead" : "dm-login-fix";
 const principalId = isTeam ? "prn-dure-lead" : "prn-login-fix";
 
-useWorkSideStore.setState({
-	open: true,
-	tab:
-		scene === "about"
-			? "about"
-			: isTeam
-				? "team"
-				: isFiles
-					? "files"
-					: "work",
-	previewFile:
-		scene === "file-preview"
-			? {
-					conversation: conversationKey(ORG, conversationId),
-					attachment: RELEASE_NOTES_ATTACHMENT,
-					seq: 3,
-				}
-			: null,
-});
-
 const SEEDED: FakeOrganization = {
 	workspace: { id: ORG, name: "Personal", principal: "prn-me", personal: true },
 	granted: ["organization.read"],
@@ -626,6 +608,27 @@ const ROW: WorkRow = {
 		notSent: false,
 	},
 };
+
+if (scene === "file-preview") {
+	useWorkSideStore.getState().openFilePreview(ROW.key, {
+		conversation: conversationKey(ORG, conversationId),
+		attachment: RELEASE_NOTES_ATTACHMENT,
+		seq: 3,
+	});
+} else if (scene !== "restore") {
+	useWorkSideStore
+		.getState()
+		.openTab(
+			ROW.key,
+			scene === "about"
+				? "about"
+				: isTeam
+					? "team"
+					: isFiles
+						? "files"
+						: "work",
+		);
+}
 
 const host = createFakeTeamHost([SEEDED]);
 const store = createTeamClientStore(host.client);

@@ -28,10 +28,7 @@ import {
 	type WorkSideFileItem,
 	type WorkSideLinkItem,
 } from "@/lib/work/workSideFiles";
-import {
-	useWorkSideStore,
-	type WorkSidePreviewTarget,
-} from "@/lib/work/workSideStore";
+import type { WorkSidePreviewTarget } from "@/lib/work/workSideStore";
 
 function formatItemTime(atMs: number, nowMs: number): string {
 	return daysBefore(atMs, nowMs) === 0
@@ -51,13 +48,16 @@ function fileDetail(attachment: Pick<TeamAttachment, "name" | "bytes">): string 
  * that brought it. */
 export function WorkSideFiles({
 	conversation,
+	previewFile = null,
+	onOpenFilePreview,
+	onClearFilePreview,
 }: {
 	conversation?: ConversationKey;
+	previewFile?: WorkSidePreviewTarget | null;
+	onOpenFilePreview?: (target: WorkSidePreviewTarget) => void;
+	onClearFilePreview?: () => void;
 }) {
 	const source = useOptionalTeamChannels();
-	const previewFile = useWorkSideStore((state) => state.previewFile);
-	const openFilePreview = useWorkSideStore((state) => state.openFilePreview);
-	const clearFilePreview = useWorkSideStore((state) => state.clearFilePreview);
 	const dayStart = useLocalDayTick();
 
 	const messages =
@@ -85,7 +85,7 @@ export function WorkSideFiles({
 		return (
 			<FilePreviewPane
 				target={activePreview}
-				onBack={clearFilePreview}
+				onBack={() => onClearFilePreview?.()}
 				onGoToMessage={() =>
 					useChannelsView
 						.getState()
@@ -124,7 +124,7 @@ export function WorkSideFiles({
 									item={item}
 									nowMs={nowMs}
 									onOpen={() =>
-										openFilePreview({
+										onOpenFilePreview?.({
 											conversation,
 											attachment: item.attachment,
 											seq: item.seq,

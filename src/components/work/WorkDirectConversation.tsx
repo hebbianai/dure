@@ -56,7 +56,7 @@ import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { grantedBetweenTwo, withAnswers, withAppAgents, withParties } from "@/lib/work/directConversationView";
-import { useWorkSideStore } from "@/lib/work/workSideStore";
+import { useWorkSideStore, type WorkSidePreviewTarget } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
@@ -124,38 +124,46 @@ function ConversationArea({
 	name: string;
 	children?: ReactNode;
 }) {
-	const sideOpen = useWorkSideStore((state) => state.open);
+	const side = useWorkSideStore((state) => state.byRow.get(row.key));
+	const previewFile = useWorkSideStore((state) => state.previewByRow.get(row.key) ?? null);
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const openFilePreview = useWorkSideStore((state) => state.openFilePreview);
+	const clearFilePreview = useWorkSideStore((state) => state.clearFilePreview);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const source = useOptionalTeamChannels();
 	const headRef = useRef<HTMLElement>(null);
 	const closeSideAndFocusTrigger = useCallback(() => {
-		flushSync(() => closeSide());
+		flushSync(() => closeSide(row.key));
 		headRef.current?.querySelector<HTMLButtonElement>('[data-slot="work-show-work"]')?.focus();
-	}, [closeSide]);
+	}, [closeSide, row.key]);
 	const organization = source?.snapshot.organizations[0]?.id;
 	const activeConversation =
 		organization !== undefined && row.direct
 			? conversationKey(organization, row.direct.conversation)
 			: undefined;
 	const agent = row.agent?.app;
+	const showWork = agent ? () => openSideTab(row.key, "work") : undefined;
+	const previewInSide = useMemo(
+		() =>
+			agent
+				? (target: WorkSidePreviewTarget) => openFilePreview(row.key, target)
+				: null,
+		[agent, openFilePreview, row.key],
+	);
 	return (
-		<WorkConversationArea openWork={agent ? () => openSideTab("work") : undefined}>
+		<WorkConversationArea openWork={showWork}>
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
 				<WorkConversationHead
 					row={row}
 					name={name}
 					headRef={headRef}
-					onOpenAbout={agent ? () => openSideTab("about") : undefined}
-					onShowWork={agent && !sideOpen ? () => openSideTab("work") : undefined}
+					onOpenAbout={agent ? () => openSideTab(row.key, "about") : undefined}
+					onShowWork={side?.open ? undefined : showWork}
 				/>
 				{row.direct ? (
 					// What the agent wrote opens the files it names, as its Chat does.
 					<ChatFileLinks agent={agent}>
-						<TeamAttachmentPreviewProvider
-							onPreview={agent ? openFilePreview : null}
-						>
+						<TeamAttachmentPreviewProvider onPreview={previewInSide}>
 							<DirectConversationBody
 								profile={row.direct.source.profile}
 								conversation={row.direct.conversation}
@@ -169,10 +177,16 @@ function ConversationArea({
 					children
 				)}
 			</section>
-			{agent && sideOpen && (
+			{agent && side?.open && (
 				<WorkSide
+					key={row.key}
 					agent={agent}
 					conversation={activeConversation}
+					tab={side.tab}
+					previewFile={previewFile}
+					onSelectTab={(tab) => openSideTab(row.key, tab)}
+					onOpenFilePreview={(target) => openFilePreview(row.key, target)}
+					onClearFilePreview={() => clearFilePreview(row.key)}
 					onClose={closeSideAndFocusTrigger}
 				/>
 			)}
