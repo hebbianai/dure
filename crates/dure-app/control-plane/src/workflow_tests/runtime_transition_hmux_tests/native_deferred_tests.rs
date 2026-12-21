@@ -23,22 +23,16 @@ async fn runtime_observed_idle_uses_real_hmux() {
 #[tokio::test]
 #[ignore = "requires isolated current Hmux binaries and the real backend idle coordinator"]
 async fn runtime_idle_coordinator_hibernates_without_a_cleanup_request() {
-    automatic_idle_coordinator(false, true).await;
+    automatic_idle_coordinator(false).await;
 }
 
 #[tokio::test]
 #[ignore = "requires isolated current Hmux binaries and the real backend idle coordinator"]
 async fn runtime_idle_coordinator_hibernates_across_passive_output() {
-    automatic_idle_coordinator(true, true).await;
+    automatic_idle_coordinator(true).await;
 }
 
-#[tokio::test]
-#[ignore = "requires isolated legacy Hmux with semantic stop but no Host idle clock"]
-async fn runtime_idle_coordinator_resets_legacy_policy_credit() {
-    automatic_idle_coordinator(false, false).await;
-}
-
-async fn automatic_idle_coordinator(passive_output: bool, host_clock: bool) {
+async fn automatic_idle_coordinator(passive_output: bool) {
     use agent_runtime_transition_apply::deferred::idle::{IdleRuntime, run};
     use std::time::Duration;
     let (root, mut state, _, _) = fixture(Vec::new()).await;
@@ -65,17 +59,14 @@ async fn automatic_idle_coordinator(passive_output: bool, host_clock: bool) {
     // Verify the actual Host guarantee before enabling the disposable policy.
     let original = observe_idle_body(&state, &hmux, &agent_id, &source).await;
     let source_descriptor = hmux.session(&source);
-    assert_eq!(
+    assert!(
         source_descriptor
-            .capabilities
-            .iter()
-            .any(|capability| { capability == "semantic_idle_observation_v1" }),
-        host_clock,
-        "each clock contract requires its deliberately selected real Host"
+            .lists_capability(hmux_session_protocol::SEMANTIC_IDLE_OBSERVATION_CAPABILITY),
+        "the coordinator reads the real Host's own idle clock"
     );
     // A Host clock starts with provider activity, before policy installation.
     // Leave room for the first two scans without depending on sub-second setup.
-    let after_ms = if host_clock { 60_000 } else { 1000 };
+    let after_ms = 60_000;
     state.runtime_idle = IdleRuntime::default();
     let configured = state
         .runtime_idle
@@ -107,8 +98,8 @@ async fn automatic_idle_coordinator(passive_output: bool, host_clock: bool) {
     })
     .await
     .unwrap();
-    // A policy revision invalidates backend observation windows, not the
-    // Host-owned semantic activity epoch. No manual cleanup participates.
+    // A policy revision does not reset the Host-owned semantic activity
+    // epoch. No manual cleanup participates.
     for (revision, policy) in [
         (1, json!({"mode": "disabled"})),
         (2, json!({"mode": "enabled", "afterMs": after_ms})),
@@ -140,18 +131,12 @@ async fn automatic_idle_coordinator(passive_output: bool, host_clock: bool) {
     .await
     .unwrap();
     assert_eq!(new_scan["agents"][0]["state"], "observing");
-    if host_clock {
-        assert_eq!(new_scan["agents"][0]["clockSource"], "host");
-        assert!(
-            new_scan["agents"][0]["observedIdleMs"].as_u64().unwrap()
-                > first_scan["agents"][0]["observedIdleMs"].as_u64().unwrap(),
-            "policy re-enable must retain the unchanged Host semantic idle clock: {first_scan} -> {new_scan}"
-        );
-    } else {
-        assert_eq!(new_scan["agents"][0]["clockSource"], "backend_observed");
-        assert_eq!(new_scan["agents"][0]["observedIdleMs"], 0);
-        assert_eq!(new_scan["agents"][0]["restoredFromCheckpoint"], false);
-    }
+    assert_eq!(new_scan["agents"][0]["clockSource"], "host");
+    assert!(
+        new_scan["agents"][0]["observedIdleMs"].as_u64().unwrap()
+            > first_scan["agents"][0]["observedIdleMs"].as_u64().unwrap(),
+        "policy re-enable must retain the unchanged Host semantic idle clock: {first_scan} -> {new_scan}"
+    );
     assert_eq!(hmux.requests().len(), 1);
     if passive_output {
         let current = observe_idle_body(&state, &hmux, &agent_id, &source).await;

@@ -670,6 +670,123 @@ async fn a_session_starts_once_while_the_timeline_reads_as_running() {
     ));
 }
 
+/// hebbianai/dure#2836: Claude begins a turn by itself when a background task
+/// reports back. The store starts that turn unless one is active, and reads
+/// it as running until it ends: a prompt sent meanwhile steers it rather than
+/// starting a second. A prompt's turn the store admitted first holds the
+/// provider's, whose start then adds nothing.
+#[tokio::test]
+async fn a_turn_its_provider_began_runs_unless_a_turn_is_active() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = provision(&temp_dir.path().join("domain.sqlite")).await;
+    let turn_row = |item_id: &str, turn: &str, state, created_at_ms| AgentTimelineItemDraftV1 {
+        item_id: AgentTimelineItemIdV1::new(item_id).unwrap(),
+        turn_id: Some(AgentTurnIdV1::new(turn).unwrap()),
+        client_message_id: Some(AgentClientMessageIdV1::new(turn).unwrap()),
+        provider_message_id: None,
+        body: AgentTimelineItemBodyV1::Lifecycle {
+            state,
+            detail: None,
+        },
+        created_at_ms,
+    };
+    let own = |item_id: &str, turn: &str| AgentTimelineMutationV1::StartTurn {
+        item: turn_row(
+            item_id,
+            turn,
+            AgentTimelineLifecycleStateV1::TurnStarted,
+            130,
+        ),
+    };
+    // The bridge ends a turn under its client message alone.
+    let ended = |item_id: &str, turn: &str| AgentTimelineMutationV1::Append {
+        item: AgentTimelineItemDraftV1 {
+            turn_id: None,
+            ..turn_row(
+                item_id,
+                turn,
+                AgentTimelineLifecycleStateV1::TurnCompleted,
+                135,
+            )
+        },
+    };
+    let active = |page: dure_app::AgentTimelinePageV1| {
+        page.active_turn
+            .map(|turn| turn.client_message_id.as_str().to_owned())
+    };
+    store
+        .apply_agent_provider_event(&provider_event(
+            1,
+            vec![session_lifecycle(
+                "session-ready",
+                AgentTimelineLifecycleStateV1::SessionReady,
+                100,
+            )],
+        ))
+        .await
+        .unwrap();
+
+    let started = store
+        .apply_agent_provider_event(&provider_event(
+            2,
+            vec![own("own-start-1", "provider-turn-1")],
+        ))
+        .await
+        .unwrap();
+    assert!(started.timeline_changed);
+    assert_eq!(
+        active(tail(&store).await).as_deref(),
+        Some("provider-turn-1")
+    );
+    assert!(matches!(
+        store.record_agent_turn_intent(&start_turn(), None).await,
+        Err(DomainStoreErrorV1::IdentityConflict { .. })
+    ));
+    let steer = AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new("provider-turn-1").unwrap(),
+        ..start_turn()
+    };
+    store.record_agent_steer_intent(&steer, None).await.unwrap();
+    store
+        .apply_agent_provider_event(&provider_event(
+            3,
+            vec![ended("own-end-1", "provider-turn-1")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(active(tail(&store).await), None);
+
+    let prompt = AgentStartTurnIntentV1 {
+        turn_id: AgentTurnIdV1::new("turn-2").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new("client-message-2").unwrap(),
+        requested_at_ms: 140,
+        ..start_turn()
+    };
+    store.record_agent_turn_intent(&prompt, None).await.unwrap();
+    let held = store
+        .apply_agent_provider_event(&provider_event(
+            4,
+            vec![own("own-start-2", "provider-turn-2")],
+        ))
+        .await
+        .unwrap();
+    assert!(!held.timeline_changed);
+    assert_eq!(
+        active(tail(&store).await).as_deref(),
+        Some("client-message-2")
+    );
+
+    let mut unnamed = provider_event(5, vec![own("unnamed-start", "provider-turn-3")]);
+    let AgentTimelineMutationV1::StartTurn { item } = &mut unnamed.mutations[0] else {
+        unreachable!()
+    };
+    item.turn_id = None;
+    assert!(matches!(
+        store.apply_agent_provider_event(&unnamed).await,
+        Err(DomainStoreErrorV1::InvalidRecord { .. })
+    ));
+}
+
 /// What stays true until the provider says otherwise is kept when it changed:
 /// beside the newest evidence of its own namespace and kind, whatever else the
 /// timeline holds since.

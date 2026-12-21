@@ -13,6 +13,7 @@ import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import type { PluginCatalogResourceSnapshot } from "@/lib/plugins/pluginCatalogResource";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { t } from "@/lib/i18n";
+import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import {
 	createWindowSidebarStore,
 	useWindowSidebarStore,
@@ -134,8 +135,13 @@ function setCatalog(
 
 beforeEach(() => {
 	// Shared plugin flows run in Pro; Basic and production are covered below.
+	// The install keeps every icon (#2847), GitHub's view included.
 	useStore.setState((state) => ({
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
+		uiPrefs: {
+			...state.uiPrefs,
+			interfaceMode: "pro" as const,
+			railViews: normalizeRailViewMarks(undefined, true),
+		},
 	}));
 	setCatalog("idle");
 	mocks.pluginEnabled = true;
