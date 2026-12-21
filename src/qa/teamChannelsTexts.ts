@@ -1,11 +1,12 @@
-// The text files the design conversation carries (#3114): a long Markdown
-// note with raw HTML that must show as text, a code file, and a log longer
-// than the 64 KB a preview reads.
+// The text files Atlas sends in its conversation with the person (#3114): a
+// long Markdown note with raw HTML that must show as text, a code file, and a
+// log longer than the 64 KB a preview reads, both with lines wider than a
+// card.
 import type { TeamAttachment } from "@/lib/team/teamModel";
 
 const NOTES = `# Rules for message text
 
-Messages and the Markdown files they carry read alike: one parser, no HTML.
+Messages and the Markdown files they carry read alike: **one parser**, _no HTML_, as [the policy](https://example.com/policy) says.
 
 ## What renders
 
@@ -37,7 +38,7 @@ Raw HTML shows as the text it is: <b>not bold</b>, and
 - Who reviews a fixture's copy?
 `;
 
-const CODE = `import { parseMessageContent } from "@/lib/team/messageContent";
+const CODE = `import { parseMessageContent, type MessageBlock, type MessageContentOptions } from "@/lib/team/messageContent";
 
 /** A message body as the one parser reads it: never HTML, links only to
  * the web or a mail address. */
@@ -64,7 +65,7 @@ export function renderMessage(body: string): string[] {
 const LOG = Array.from(
 	{ length: 1800 },
 	(_, index) =>
-		`2026-12-21T09:${String(Math.floor(index / 60) % 60).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}Z build step ${index + 1}: compiled src/module-${index % 97}.ts in ${(index * 7) % 113} ms`,
+		`2026-12-21T09:${String(Math.floor(index / 60) % 60).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}Z build step ${index + 1}: compiled src/module-${index % 97}.ts in ${(index * 7) % 113} ms${index % 3 === 1 ? ` (warning: src/components/team/module-${index % 97}.tsx:42:7 'lines' is declared but its value is never read)` : ""}`,
 ).join("\n");
 
 const TEXTS: ReadonlyMap<string, string> = new Map([

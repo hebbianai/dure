@@ -15,9 +15,10 @@ import { t } from "@/lib/i18n";
 const NO_MENTIONS: [] = [];
 
 /** A text, Markdown or code file a message carries, as a card with its name
- * and its first lines (#3114): Markdown as a message reads, through the same
- * parser, which renders no HTML; code and other text as monospace lines.
- * Where there is more, a fade and Show more open it in the viewer. Until its
+ * and its first six lines (#3114): Markdown as a message reads, through the
+ * same parser, which renders no HTML, no taller than six lines of code; code
+ * and other text as monospace lines, cut at the card's edge rather than
+ * wrapped. Where there is more, a fade and Show more open it in the viewer. Until its
  * first bytes prove it is text, and where they cannot be read, it is a chip
  * like any other file. */
 export function TeamTextAttachment({ viewed, head, file }: { viewed: ViewedText; head: TextHead; file: MessageFile }) {
@@ -68,13 +69,16 @@ function TextCard({ viewed, file, text }: { viewed: ViewedText; file: MessageFil
 						<MessageFileActions file={file} />
 					</span>
 				</div>
-				<div ref={body} data-slot="text-attachment-lines" className="relative max-h-60 overflow-hidden px-3 py-2">
+				{/* Six monospace lines of 1.2em, and their padding. */}
+				<div
+					ref={body}
+					data-slot="text-attachment-lines"
+					className="relative max-h-[calc(7.2em+1rem)] overflow-hidden px-3 py-2"
+				>
 					{viewed.preview === "markdown" ? (
 						<TeamMessageContent body={lines} mentions={NO_MENTIONS} viewer="" className="text-[0.9em]" />
 					) : (
-						<pre
-							className={`m-0 font-mono text-[0.8em] leading-[1.5] text-foreground [tab-size:4] ${viewed.preview === "code" ? "whitespace-pre" : "break-words whitespace-pre-wrap"}`}
-						>
+						<pre className="m-0 overflow-hidden font-mono text-[0.8em] leading-[1.5] whitespace-pre text-foreground [tab-size:4]">
 							{lines}
 						</pre>
 					)}

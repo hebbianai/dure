@@ -7,7 +7,7 @@
  * - `files`: pictures and other files, from both; `files-opening`: one is being
  *   read; `files-failed`: each reason why one did not open; `text-files`: a
  *   long Markdown note, a code file and a log over 64 KB, as their first
- *   lines (#3114);
+ *   lines, under a message with emphasis and a link (#3114);
  * - `unreachable`: the computer can't be reached, and an answer was refused;
  * - `gone`: the agent was removed; `gone-away`: and its computer can't be
  *   reached;
@@ -103,7 +103,7 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 	],
 	"text-files": async () => [
 		me(40, "Can you write down how fixtures are named?"),
-		agent(31, "The rules, the renderer and today's build log:", {
+		agent(31, "The rules, the renderer and _today's_ build log, as [the policy](https://example.com/policy) asks:", {
 			attachments: [await text("message-rules.md"), await text("renderMessage.ts"), await text("build.log")],
 		}),
 	],

@@ -19,7 +19,7 @@ export interface ShownText {
 export const TEXT_PREVIEW_BYTES = 64 * 1024;
 
 /** The lines a message shows of a text file, before "Show more". */
-const TEXT_PREVIEW_LINES = 10;
+const TEXT_PREVIEW_LINES = 6;
 
 /** How a text file shows, by its name. */
 export function textPreviewOfName(name: string): TextPreview {

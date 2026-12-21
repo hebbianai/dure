@@ -22,9 +22,9 @@ describe("a text file's preview", () => {
 	});
 
 	it("shows the first lines, and says when there is more", () => {
-		const text = Array.from({ length: 12 }, (_, index) => `line ${index + 1}`).join("\r\n");
+		const text = Array.from({ length: 8 }, (_, index) => `line ${index + 1}`).join("\r\n");
 		expect(firstLines(text)).toEqual({
-			lines: Array.from({ length: 10 }, (_, index) => `line ${index + 1}`).join("\n"),
+			lines: Array.from({ length: 6 }, (_, index) => `line ${index + 1}`).join("\n"),
 			more: true,
 		});
 		expect(firstLines("one\ntwo\n\n\n")).toEqual({ lines: "one\ntwo", more: false });

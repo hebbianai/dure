@@ -1,9 +1,12 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { messageRow } from "./chatMessageRow";
+import { openExternal } from "./openExternal";
 import {
 	DEFAULT_SETTINGS_PREFERENCES,
 	saveSettingsPreferences,
 } from "./settingsPreferences";
+
+vi.mock("./openExternal", () => ({ openExternal: vi.fn(async () => null) }));
 
 const copyText = async () => true;
 const row = (role: "user" | "agent", text: string, truncated = false) =>
@@ -62,5 +65,17 @@ describe("messageRow", () => {
 		expect(
 			tagged.querySelector(".chat__truncated")?.closest("[lang]"),
 		).toBeNull();
+	});
+});
+
+describe("an agent's message", () => {
+	it("draws emphasis, and a link the system browser opens, never an anchor", () => {
+		const drawn = row("agent", "It is _done_: see [the policy](https://example.com/policy).");
+		expect(drawn.querySelector("em")?.textContent).toBe("done");
+		expect(drawn.querySelector("a")).toBeNull();
+		const link = drawn.querySelector(".chat__link") as HTMLButtonElement;
+		expect(link.textContent).toBe("the policy");
+		link.click();
+		expect(openExternal).toHaveBeenCalledWith("https://example.com/policy");
 	});
 });

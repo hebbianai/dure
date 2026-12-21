@@ -132,13 +132,13 @@ describe("a text file a message carries", () => {
 		expect(screen.queryByRole("button", { name: t("team.attachment.showMore") })).toBeNull();
 	});
 
-	it("shows a code file's first ten lines, and Show more opens all of it in the viewer", async () => {
+	it("shows a code file's first six lines, and Show more opens all of it in the viewer", async () => {
 		const code = Array.from({ length: 30 }, (_, index) => `const line${index + 1} = ${index + 1};`).join("\n");
 		show([attachment("m", "main.ts", encode(code).length)], { "main.ts": encode(code) });
 		const more = await screen.findByRole("button", { name: t("team.attachment.showMore") });
 		const lines = document.querySelector('[data-slot="text-attachment-lines"] pre') as HTMLElement;
-		expect(lines.textContent).toContain("const line10 = 10;");
-		expect(lines.textContent).not.toContain("const line11 = 11;");
+		expect(lines.textContent).toContain("const line6 = 6;");
+		expect(lines.textContent).not.toContain("const line7 = 7;");
 		fireEvent.click(more);
 		const viewer = await screen.findByRole("dialog");
 		expect(within(viewer).getByText("main.ts")).toBeTruthy();

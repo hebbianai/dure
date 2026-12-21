@@ -282,8 +282,8 @@ describe("a message's files", () => {
 			expect(query).toHaveBeenCalledTimes(1);
 			expect(query).toHaveBeenCalledWith({ read: "file", conversation: "cnv-1", seq: 4, attachment: "att-6", offset: 0, limit: 64 * 1024 });
 			const pre = shown.querySelector(".chat__text-pre")?.textContent;
-			expect(pre).toContain("line 10");
-			expect(pre).not.toContain("line 11");
+			expect(pre).toContain("line 6");
+			expect(pre).not.toContain("line 7");
 			expect(changed).toHaveBeenCalled();
 			// Drawn again, it is the card at once, read no more.
 			expect(files.others(message(log))[0].classList.contains("chat__text")).toBe(true);

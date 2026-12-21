@@ -6,11 +6,23 @@ import { type ChatBlock, type ChatInline, chatBlocks } from "./chatMarkdown";
 import { element } from "./dom";
 import { fileChip } from "./fileChip";
 import { messageLang, t } from "./i18n";
+import { openExternal } from "./openExternal";
+
+/** A link in a message: a button that hands its address to the system
+ * browser, never an anchor the app's own view could follow. */
+function link(text: string, url: string): HTMLElement {
+  const button = element("button", "chat__link", text);
+  button.type = "button";
+  button.addEventListener("click", () => void openExternal(url));
+  return button;
+}
 
 function inline(spans: readonly ChatInline[]): Node[] {
   return spans.map((span) => {
     if (span.kind === "code") return element("code", "chat__inline-code", span.text);
     if (span.kind === "strong") return element("strong", undefined, span.text);
+    if (span.kind === "em") return element("em", undefined, span.text);
+    if (span.kind === "link") return link(span.text, span.url);
     return document.createTextNode(span.text);
   });
 }

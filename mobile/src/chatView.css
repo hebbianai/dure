@@ -220,8 +220,9 @@
   background: transparent;
 }
 
+/* Six monospace lines, and Markdown no taller. */
 .chat__text-lines {
-  max-height: 220px;
+  max-height: calc(104.4 * var(--type) + 10px);
   overflow: hidden;
   padding: 0 12px 10px;
   color: var(--foreground);
@@ -238,16 +239,13 @@
   mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
 }
 
+/* Code and logs are cut at the card's edge, never wrapped. */
 .chat__text-pre {
   margin: 0;
+  overflow: hidden;
   font: 400 calc(12 * var(--type))/1.45 var(--font-mono);
   tab-size: 4;
   white-space: pre;
-}
-
-.chat__text-lines--text .chat__text-pre {
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
 }
 
 .chat__text-more {
@@ -315,6 +313,18 @@
 
 .chat__code-copy:active {
   color: var(--foreground);
+}
+
+.chat__link {
+  display: inline;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--link);
+  font: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .chat__inline-code {
