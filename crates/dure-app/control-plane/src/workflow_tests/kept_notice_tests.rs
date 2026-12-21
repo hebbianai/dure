@@ -170,8 +170,9 @@ async fn a_server_with_no_phone_and_no_app_keeps_what_its_agent_says() {
 }
 
 /// This computer's pace and day hold back only the alert: past them an
-/// agent's notice is kept all the same, and the agent is told. The sender's
-/// own budget still refuses, with nothing kept.
+/// agent's notice is kept all the same, and the agent is told which limit
+/// held it and when the next alert can go. The sender's own budget still
+/// refuses, with nothing kept.
 #[tokio::test(flavor = "multi_thread")]
 async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() {
     let (root, state) = hosting().await;
@@ -191,12 +192,21 @@ async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() 
         assert_eq!(result["status"], "kept", "{index}: {result}");
         assert_eq!(result["alerted"], false, "{index}: {result}");
         assert!(result["kept"]["seq"].is_u64(), "{index}: {result}");
-        let reason = if index < 6 {
-            "no_app"
-        } else {
-            "computer_limit"
-        };
-        assert_eq!(result["desktop"]["reason"], reason, "{index}: {result}");
+        let held = &result["computerLimit"];
+        if index < 6 {
+            assert_eq!(result["desktop"]["reason"], "no_app", "{index}: {result}");
+            assert_eq!(*held, Value::Null, "{index}: {result}");
+            continue;
+        }
+        assert_eq!(
+            result["desktop"]["reason"], "computer_limit",
+            "{index}: {result}"
+        );
+        assert_eq!(held["limit"], "pace", "{index}: {result}");
+        assert_eq!(held["sentToday"], 6, "{index}: {result}");
+        assert_eq!(held["dayLimit"], notices::DAY_LIMIT, "{index}: {result}");
+        let wait = held["nextAlertInMs"].as_u64().unwrap();
+        assert!((1..=60_000).contains(&wait), "{index}: {result}");
     }
     assert_eq!(
         answers[8]["phone"],

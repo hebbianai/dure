@@ -1694,9 +1694,13 @@ refused with exit 2. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour, and while 256 senders have each sent within the hour, a
 new sender waits; past that the message is neither kept nor shown, and its
 receipt carries `retryAfterMs`. A computer shows at most 6 at once, then 1 a
-minute, and 100 a day; past that, an agent's message is still kept, without a
-notification. So is one from a muted agent, or while notifications are off: do
-not retry or route around a mute. The command exits 0 when the message was kept
+minute, and 100 a UTC day; past that, an agent's message is still kept, without
+a notification, and its receipt carries `computerLimit`: the `limit` reached
+(`pace` or `day`), `nextAlertInMs` until the next notification can go, and
+`sentToday` of `dayLimit`. Until then every message is kept without one, an
+urgent one too: do not send it again. A message from a muted agent, or sent
+while notifications are off, is kept the same way: do not retry or route around
+a mute. The command exits 0 when the message was kept
 or shown, and 1 when neither. `--json` prints the receipt: `status`
 (`delivered`, `kept` for kept with no notification known of, `not_delivered` or
 `rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with

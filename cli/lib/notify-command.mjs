@@ -8,6 +8,7 @@ import { recordedLocalBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { BackendTransportError, backendRefusalCode } from "./backend-transport-error.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { formatDuration } from "./hub-run-records.mjs";
 
 const NOTIFY_CAPABILITY = "agent.notify_v1";
 /** The backend's phone hub, which takes notices once it lists `notices.v1`
@@ -63,7 +64,8 @@ their phones through that computer (the receipt there says phone not_sent).
 An agent's message is kept: it stays in the agent's conversation with the
 person in Dure until they read it, and they can answer there. It may be up to
 16 KiB; the notification shows its beginning. Over this computer's limits, or
-with notifications off, it is kept without a notification. A message from
+with notifications off, it is kept without a notification; over a limit, the
+answer names it and says when the next notification can go. A message from
 anywhere else is shown and not kept.
 
 The conversation shows an agent's message as Markdown, as Chat does:
@@ -280,6 +282,26 @@ const NOT_KEPT = {
   refused: "Dure refused to keep it",
 };
 
+/** What holds back the notification of a kept message, by the limit this
+ *  host's backend names in `computerLimit` (`ComputerLimit` in
+ *  crates/dure-app/control-plane/src/phone_hub/notices.rs). */
+const COMPUTER_LIMITS = {
+  day: ({ dayLimit }) => `This computer has sent its ${dayLimit} notifications for this UTC day`,
+  pace: ({ sentToday, dayLimit }) =>
+    `This computer has sent too many notifications in a short time (${sentToday} of ${dayLimit} this UTC day)`,
+};
+
+/** Which of this computer's limits held the notification back and when the
+ *  next one can go, as a sentence after the receipt; nothing from a backend
+ *  that does not say. */
+function computerLimitSentence(held) {
+  const words = COMPUTER_LIMITS[held?.limit];
+  const counts = [held?.nextAlertInMs, held?.sentToday, held?.dayLimit];
+  if (!words || !counts.every((count) => Number.isSafeInteger(count) && count >= 0)) return "";
+  const wait = formatDuration(Math.ceil(held.nextAlertInMs / 1000) * 1000);
+  return ` ${words(held)}; the next can go in ${wait}. Until then, messages are kept without one.`;
+}
+
 /** One line for a person reading the terminal. */
 function describeNotifyReceipt(receipt) {
   const notKept = NOT_KEPT[receipt.notKept];
@@ -296,7 +318,8 @@ function describeNotifyReceipt(receipt) {
   const unconfirmed = receipt.desktop.status === "unconfirmed";
   if (receipt.kept) {
     if (receipt.status === "delivered") return `Kept for the person and delivered from ${sender}: ${surfaces}.`;
-    return `Kept for the person from ${sender}${unconfirmed ? "" : ", with no notification"}: ${surfaces}.`;
+    return `Kept for the person from ${sender}${unconfirmed ? "" : ", with no notification"}: ${surfaces}.`
+      + computerLimitSentence(receipt.computerLimit);
   }
   const outcome = receipt.status === "delivered" ? "Delivered" : unconfirmed ? "Sent" : "Not delivered";
   const line = `${outcome} from ${sender}: ${surfaces}.`;

@@ -21,7 +21,9 @@
 //!   conversation with the person, in the personal workspace of the backend
 //!   that runs it, which every backend hosts. Only the sender's own budget
 //!   can stop that; this computer's pace and day, alerts turned off or a
-//!   muted agent only hold back the alert. It may be as long as a message,
+//!   muted agent only hold back the alert, and an answer held back by this
+//!   computer's limits names the one that held it and when the next alert
+//!   can go (`computerLimit`). It may be as long as a message,
 //!   and what alerts and the feed carry is its beginning, with what looks
 //!   like a secret taken out. A command's notice is shown as before and not
 //!   kept.
@@ -361,6 +363,27 @@ impl PhonePart {
     }
 }
 
+/// Which of this computer's limits holds back an alert: its pace
+/// ([`HUB_PACE`]) or its UTC day ([`DAY_LIMIT`]), how long until one more
+/// fits in both, and how many it admitted today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ComputerLimit {
+    limit: &'static str,
+    wait: Duration,
+    today: u32,
+}
+
+impl ComputerLimit {
+    fn json(self) -> Value {
+        json!({
+            "limit": self.limit,
+            "nextAlertInMs": wait_ms(self.wait),
+            "sentToday": self.today,
+            "dayLimit": DAY_LIMIT,
+        })
+    }
+}
+
 /// Why a notice was not admitted.
 #[derive(Debug, PartialEq, Eq)]
 enum Refused {
@@ -476,15 +499,20 @@ impl Notices {
     }
 
     /// Charge this computer's pace and day: what a kept notice's alert
-    /// takes.
-    async fn admit_computer(&self, now: Instant, wall: SystemTime) -> Result<(), Refused> {
+    /// takes. Otherwise the limit that holds it back, none when the day's
+    /// count could not be kept.
+    async fn admit_computer(
+        &self,
+        now: Instant,
+        wall: SystemTime,
+    ) -> Result<(), Option<ComputerLimit>> {
         let admission = Arc::clone(&self.admission);
         tokio::task::spawn_blocking(move || {
             let mut admission = admission.lock().unwrap_or_else(PoisonError::into_inner);
             admission.admit_computer(now, wall)
         })
         .await
-        .unwrap_or(Err(Refused::Unavailable))
+        .unwrap_or(Err(None))
     }
 
     /// Tell every subscribed app of `event`, without waiting on any. What it
@@ -694,13 +722,29 @@ fn busy() -> Value {
 }
 
 impl Admission {
-    /// Charges this computer's pace and day together, or neither.
-    fn admit_computer(&mut self, now: Instant, wall: SystemTime) -> Result<(), Refused> {
-        let wait = self.hub.wait("hub", now).max(self.day.wait(wall));
+    /// Charges this computer's pace and day together, or neither: the one
+    /// that waits longer holds it back, none when the day's count could not
+    /// be kept.
+    fn admit_computer(
+        &mut self,
+        now: Instant,
+        wall: SystemTime,
+    ) -> Result<(), Option<ComputerLimit>> {
+        let pace = self.hub.wait("hub", now);
+        let day = self.day.wait(wall);
+        let (limit, wait) = if day >= pace {
+            ("day", day)
+        } else {
+            ("pace", pace)
+        };
         if !wait.is_zero() {
-            return Err(Refused::RateLimited(wait));
+            return Err(Some(ComputerLimit {
+                limit,
+                wait,
+                today: self.day.count,
+            }));
         }
-        self.day.charge().map_err(|()| Refused::Unavailable)?;
+        self.day.charge().map_err(|()| None)?;
         let _ = self.hub.spend("hub", now);
         Ok(())
     }
@@ -949,11 +993,15 @@ async fn from_agent(
                     alerted(&id, sender.json(), &desktop, &phone)
                 }
                 // Kept all the same: this computer's limits hold back only
-                // its alert.
-                Err(_) => {
+                // its alert, and the agent is told which and until when.
+                Err(limit) => {
                     let held = DesktopReceipt::not_sent("computer_limit");
                     let phone = PhonePart::NotSent("computer_limit");
-                    alerted(&at.notice(), sender.json(), &held, &phone)
+                    let mut answer = alerted(&at.notice(), sender.json(), &held, &phone);
+                    if let Some(limit) = limit {
+                        answer["computerLimit"] = limit.json();
+                    }
+                    answer
                 }
             }
         }
@@ -1180,11 +1228,16 @@ fn rate_limited(wait: Duration, agent: Value) -> Value {
     json!({
         "schemaVersion": 1,
         "status": "rate_limited",
-        "retryAfterMs": u64::try_from(wait.as_millis().max(1)).unwrap_or(u64::MAX),
+        "retryAfterMs": wait_ms(wait),
         "agent": agent,
         "desktop": limited,
         "phone": limited,
     })
+}
+
+/// A wait as an answer says it: whole milliseconds, never zero.
+fn wait_ms(wait: Duration) -> u64 {
+    u64::try_from(wait.as_millis().max(1)).unwrap_or(u64::MAX)
 }
 
 fn day_unavailable() -> BackendDispatchError {

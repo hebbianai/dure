@@ -147,6 +147,49 @@ fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
     ));
 }
 
+/// A kept notice's alert held back names what holds it: this computer's
+/// pace while its day has room, its day once that is full, with the day's
+/// count and how long until one more fits in both.
+#[test]
+fn a_held_alert_names_the_computers_limit_and_its_wait() {
+    let home = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let mut admission = admission(home.path(), noon());
+    for _ in 0..6 {
+        assert_eq!(admission.admit_computer(now, noon()), Ok(()));
+    }
+    let paced = ComputerLimit {
+        limit: "pace",
+        wait: Duration::from_secs(60),
+        today: 6,
+    };
+    assert_eq!(admission.admit_computer(now, noon()), Err(Some(paced)));
+    assert_eq!(
+        day_file(home.path())["count"],
+        6,
+        "a held alert is not counted"
+    );
+
+    put_day_file(
+        home.path(),
+        br#"{"version":1,"date":"2026-12-14","count":100}"#,
+    );
+    let full = ComputerLimit {
+        limit: "day",
+        wait: Duration::from_secs(12 * 60 * 60),
+        today: 100,
+    };
+    let paced_again = now + Duration::from_secs(60);
+    assert_eq!(
+        admission.admit_computer(paced_again, noon()),
+        Err(Some(full))
+    );
+    assert_eq!(
+        full.json(),
+        json!({ "limit": "day", "nextAlertInMs": 43_200_000, "sentToday": 100, "dayLimit": 100 })
+    );
+}
+
 #[test]
 fn a_count_that_cannot_be_written_admits_nothing() {
     let home = tempfile::tempdir().unwrap();
@@ -160,6 +203,8 @@ fn a_count_that_cannot_be_written_admits_nothing() {
         admission.admit("agent-a", now, noon()),
         Err(Refused::Unavailable)
     );
+    // A kept notice's alert names no limit then: none was reached.
+    assert_eq!(admission.admit_computer(now, noon()), Err(None));
     // Nothing was charged: once the count can be kept, the sender still has
     // its three and the hub its six.
     std::fs::create_dir(home.path().join("missing")).unwrap();

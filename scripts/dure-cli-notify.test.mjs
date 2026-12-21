@@ -446,6 +446,37 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(words.output.stdout).toBe("Kept for the person and delivered from Builder: desktop shown, phone queued.\n");
   });
 
+  it("names the limit that held the notification back, the day's count and when the next can go", async () => {
+    const held = (computerLimit) => ({ schemaVersion: 1, status: "kept", alerted: false, notice: "cnv-1:9", kept,
+      agent: builder, desktop: notSent("computer_limit"), phone: notSent("computer_limit"), computerLimit });
+    const receipt = "Kept for the person from Builder, with no notification: desktop not sent (computer_limit), "
+      + "phone not sent (computer_limit).";
+    const day = { limit: "day", nextAlertInMs: 52_680_000, sentToday: 100, dayLimit: 100 };
+    const fullDay = withBackend({ answer: () => ({ result: held(day) }) });
+    expect(await fullDay.run(["Results"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(fullDay.output.stdout).toBe(`${receipt} This computer has sent its 100 notifications for this UTC day; `
+      + "the next can go in 14h 38m. Until then, messages are kept without one.\n");
+
+    const paced = withBackend({ answer: () => ({ result: held({ limit: "pace", nextAlertInMs: 41_200, sentToday: 7,
+      dayLimit: 100 }) }) });
+    expect(await paced.run(["Results"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(paced.output.stdout).toBe(`${receipt} This computer has sent too many notifications in a short time `
+      + "(7 of 100 this UTC day); the next can go in 42s. Until then, messages are kept without one.\n");
+
+    const json = withBackend({ answer: () => ({ result: held(day) }) });
+    expect(await json.run(["Results", "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(JSON.parse(json.output.stdout).computerLimit).toEqual(day);
+
+    // A backend from before names no limit, and one this CLI does not know
+    // adds nothing.
+    for (const unnamed of [undefined, { limit: "hour", nextAlertInMs: 1_000, sentToday: 1, dayLimit: 100 },
+      { ...day, nextAlertInMs: "soon" }]) {
+      const quiet = withBackend({ answer: () => ({ result: held(unnamed) }) });
+      expect(await quiet.run(["Results"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+      expect(quiet.output.stdout).toBe(`${receipt}\n`);
+    }
+  });
+
   it("says when nothing was kept, and why", async () => {
     const spent = { status: "rate_limited", retryAfterMs: 4_000, kept: null, notKept: "rate_limited", agent: builder,
       desktop: notSent("rate_limited"), phone: notSent("rate_limited") };
