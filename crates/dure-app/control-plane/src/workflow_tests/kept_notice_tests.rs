@@ -671,8 +671,25 @@ async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
 /// nor for a question that asks leave.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_question_waits_until_its_agent_read_what_the_person_decided() {
-    let (_root, state) = hosting().await;
+    let (root, state) = hosting().await;
     seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    seed_native_agent(&state, "older-agent", "older-session", WORKSPACE, None).await;
+    // Where the agents run: a folder outside Git is its own project.
+    let folder = root.path().join("site");
+    std::fs::create_dir(&folder).unwrap();
+    state
+        .store
+        .upsert_workspace(&WorkspaceRecordV1 {
+            workspace_id: WorkspaceIdV1::new("lookup-workspace").unwrap(),
+            project_id: ProjectIdV1::new("lookup-project").unwrap(),
+            root_path: folder.to_string_lossy().into_owned(),
+            base_commit_sha: None,
+            created_at_ms: 1,
+            updated_at_ms: 2,
+        })
+        .await
+        .unwrap();
+    let project = std::fs::canonicalize(&folder).unwrap();
     let choice = json!({
         "response": {
             "kind": "select",
@@ -698,11 +715,11 @@ async fn a_question_waits_until_its_agent_read_what_the_person_decided() {
     let asked = messages
         .iter()
         .find(|message| message["seq"] == kept["seq"]);
-    let project = asked.expect("the question is kept")["ask"]["project"].clone();
-    assert!(project.is_string(), "{project}");
-    assert_ne!(
-        project, "/somewhere/else/.git",
-        "the request does not name it"
+    let named = &asked.expect("the question is kept")["ask"]["project"];
+    assert_eq!(
+        *named,
+        json!(project.to_string_lossy()),
+        "the backend names it, not the request"
     );
 
     let answer = json!({
@@ -747,7 +764,6 @@ async fn a_question_waits_until_its_agent_read_what_the_person_decided() {
     assert_ne!(permission["result"]["kept"], Value::Null, "{permission}");
 
     // An agent from before names nothing it read, and its question goes.
-    seed_native_agent(&state, "older-agent", "older-session", WORKSPACE, None).await;
     let mut older = from("older-agent", "Which way?");
     older["ask"] = choice.clone();
     let older = notify(&state, older).await;

@@ -287,6 +287,7 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
                 name: "Builder".into(),
                 project: None,
                 provider: None,
+                workspace_id: None,
             }),
             told_by_host: &[],
             unless_read: None,

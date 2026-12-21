@@ -334,7 +334,8 @@ statements! {
     DECISION = decision_where!("number = ?1");
     DECISION_FROM = decision_where!("conversation = ?1 AND seq = ?2");
     /// The highest number a decision was given, also one taken away since.
-    LAST_DECISION = "SELECT seq FROM sqlite_sequence WHERE name = 'decision'";
+    LAST_DECISION = "SELECT decided FROM organization WHERE one = 1";
+    DECIDED = "UPDATE organization SET decided = max(decided, ?1) WHERE one = 1";
     ADD_DECISION =
         "INSERT INTO decision (number, project, question, answer, asked_by, decided_at_ms,
                                conversation, seq)

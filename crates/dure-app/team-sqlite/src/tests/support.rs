@@ -683,9 +683,10 @@ pub(super) fn named(facts: &dyn HostFacts, name: &str) -> Option<ResourceId> {
 
 /// What step 13 (#2651) and the steps after it made, taken away again:
 /// first in what takes a file back to any version before it. Step 14's
-/// indexes go with the table they are on, and step 15's `decision` goes
-/// first.
+/// indexes go with the table they are on, and step 15's `decision` and
+/// `organization.decided` go first.
 pub(super) const UNDO_13: &str = "
+    ALTER TABLE organization DROP COLUMN decided;
     DROP TABLE decision;
     DROP TABLE open_ask;
     ALTER TABLE message DROP COLUMN answers;

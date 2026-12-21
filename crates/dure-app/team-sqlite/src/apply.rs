@@ -193,7 +193,8 @@ impl Writer<'_> {
                     decision.conversation.as_str(),
                     bound(decision.seq),
                 ];
-                sql::ADD_DECISION.write_one(self.connection, values)
+                sql::ADD_DECISION.write_one(self.connection, values)?;
+                sql::DECIDED.write_one(self.connection, params![bound(decision.number)])
             }
             Change::DropDecision { number } => {
                 sql::DROP_DECISION.write_one(self.connection, params![bound(*number)])

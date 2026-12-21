@@ -111,4 +111,5 @@ VALUES ('conversation.id', 1, 'principal.id', 1700000040000);
 -- step 14 -> 15
 INSERT INTO decision (number, project, question, answer, asked_by, decided_at_ms, conversation, seq)
 VALUES (2, 'decision.project', 'decision.question', 'decision.answer', 'principal.id', 1700000040000, 'conversation.id', 1);
+UPDATE organization SET decided = 2;
 UPDATE message SET ask = '{"response":{"kind":"select","options":[{"id":"o1","label":"Keep the old tokens"},{"id":"o2","label":"Start fresh"}],"minSelections":1,"maxSelections":1},"permission":true,"project":"/work/harbor/.git","state":"answered","settledBy":1,"settledAtMs":1700000040000}';

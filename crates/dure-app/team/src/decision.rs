@@ -56,7 +56,12 @@ pub(crate) fn check_project(project: &str) -> Result<(), &'static str> {
 /// The words of an answer on one line, each of its lines apart: the labels
 /// chosen, or each field with its value. None when nothing of it shows.
 pub(crate) fn answer_line(words: &str) -> Option<String> {
-    quoted(&words.replace('\n', "; "))
+    let lines: Vec<&str> = words
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    quoted(&lines.join("; "))
 }
 
 #[cfg(test)]
