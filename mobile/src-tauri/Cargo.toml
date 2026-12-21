@@ -1,6 +1,6 @@
 [package]
 name = "dure-mobile"
-version = "0.1.15"
+version = "0.1.16"
 description = "Dure mobile attach client"
 authors = ["kattpish"]
 edition = "2021"
