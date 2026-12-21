@@ -6,7 +6,7 @@ import type { TeamClient } from "@/lib/team/client/teamClient";
 import type { PageVisibility } from "@/lib/team/client/readMarks";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import { flowsWorkspaces } from "@/lib/team/flows/workspaceHalf";
-import { conversationKey, conversationOf, type TeamMessage } from "@/lib/team/teamModel";
+import { conversationKey, conversationOf, conversationTitle, type TeamMessage } from "@/lib/team/teamModel";
 
 const DESIGN = conversationKey("org-studio", "cnv-design");
 const POST = ["conversation.read", "message.post", "thread.reply", "reaction.add", "mention.person"];
@@ -289,6 +289,35 @@ describe("the team client store over a fake host", () => {
 		await new Promise((resolve) => setTimeout(resolve, 0));
 		expect(query).toHaveBeenCalledTimes(1);
 		expect(held()?.people.get("prn-ray")?.name).toBe("Ray");
+	});
+
+	it("names an agent the host let in without telling, once it writes to the person (#2958)", async () => {
+		const { host, store } = await started();
+		host.register("org-studio", { kind: "agent", id: "prn-scout", name: "Scout", handle: "scout", owner: "prn-mina" });
+		const opened = host.act("org-studio", "prn-scout", { do: "open_dm", with: "prn-mina", via: "cnv-design" }) as {
+			id: string;
+		};
+		host.act("org-studio", "prn-scout", { do: "post", conversation: opened.id, body: "done", mentions: [], clientId: "s-1" });
+		await vi.waitFor(() => {
+			const snapshot = channelsSnapshot(store.getState(), "org-studio");
+			const dm = snapshot.conversations.get("org-studio")?.find((listed) => listed.conversation.id === opened.id);
+			expect(dm && conversationTitle(snapshot, dm.conversation)).toBe("Scout");
+		});
+	});
+
+	it("asks who is in once about an author the people never name, however often it writes", async () => {
+		const { host, store, held } = await started();
+		const query = vi.spyOn(host.client, "query");
+		const peopleReads = () => query.mock.calls.filter(([, asked]) => asked.read === "people").length;
+		const post = (clientId: string) =>
+			host.act("org-studio", "prn-ghost", { do: "post", conversation: "cnv-design", body: "hi", mentions: [], clientId });
+		post("g-1");
+		await vi.waitFor(() => expect(peopleReads()).toBe(1));
+		post("g-2");
+		await vi.waitFor(() => expect(held()?.listed.get("cnv-design")?.conversation.lastSeq).toBe(4));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(peopleReads()).toBe(1);
+		store.stop();
 	});
 
 	it("asks again for who is in while the host is busy", async () => {
