@@ -514,4 +514,7 @@ export const ko: Record<string, string> = {
   "agentChat.wait.unknown": "대화를 읽지 못했습니다. Dure가 다시 시도합니다.",
   "agentChat.fallback.updateDesktop": "폰에서 이 에이전트와 채팅하려면 컴퓨터의 Dure를 업데이트하세요.",
   "agentChat.fallback.updatePhone": "이 에이전트와 채팅하려면 이 폰의 Dure를 업데이트하세요.",
+  "talk.receipt.sent": "전송됨",
+  "talk.receipt.read": "읽음",
+  "talk.receipt.answered": "답변됨",
 };

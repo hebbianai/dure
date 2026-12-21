@@ -408,5 +408,8 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notDelivered.agentStep": "{agent} reads this when its current step ends.",
 	"team.notDelivered.agentApproval": "{agent} reads this after you answer its approval request.",
 	"team.notDelivered.agentQuestion": "{agent} reads this after you answer its question.",
+	"team.message.receipt.sent": "Sent",
+	"team.message.receipt.read": "Read",
+	"team.message.receipt.answered": "Answered",
 	"team.notDelivered.unconfirmed": "{agent} may not have received this. You can send it again.",
 };

@@ -1296,6 +1296,7 @@ fn a_refusal_and_an_answer_say_what_they_are() {
     // A timeline's page does not say whether a thread is followed.
     let timeline = MessagePage {
         messages: Vec::new(),
+        receipts: Vec::new(),
         more: false,
         following: None,
     };

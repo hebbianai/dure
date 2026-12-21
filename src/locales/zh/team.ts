@@ -405,4 +405,7 @@ export const team: Record<string, string> = {
 	"team.alert.summary": "{conversations} 个对话中有 {count} 条新消息",
 	"team.alert.summaryMore": "还有 {count} 条",
 	"team.rail.unread": "{count} 条未读",
+	"team.message.receipt.sent": "已发送",
+	"team.message.receipt.read": "已读",
+	"team.message.receipt.answered": "已回复",
 };

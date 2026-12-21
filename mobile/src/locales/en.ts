@@ -907,5 +907,8 @@ export const en: Record<string, string> = {
   "talk.delivery.approval": "{agent} reads this after you answer its approval request.",
   "talk.delivery.question": "{agent} reads this after you answer its question.",
   "talk.delivery.other": "{agent} has not received this message yet.",
+  "talk.receipt.sent": "Sent",
+  "talk.receipt.read": "Read",
+  "talk.receipt.answered": "Answered",
   "talk.delivery.unconfirmed": "{agent} may not have received this. You can send it again.",
 };
