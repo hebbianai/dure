@@ -695,3 +695,30 @@ describe("schedule workspace policy", () => {
     expect(existsSync(fixture.requestLog)).toBe(false);
   });
 });
+
+
+describe("schedule argv prompt option placement", () => {
+  it.each(["create", "put"])("checks %s options before recording a schedule", (action) => {
+    const fixture = installRemoteFixture();
+    const run = (args) => spawnSync(process.execPath, [cliPath, "schedule", action, ...args], {
+      encoding: "utf8", env: { ...process.env, HOME: fixture.root, DURE_HOME: fixture.root,
+        HMUX_DISCOVERY_ROOT: join(fixture.root, "hmux"), DURE_APP_CHANNEL: "stable",
+        DURE_SCHEDULE_REQUEST_LOG: fixture.requestLog, PATH: `${fixture.bin}:${process.env.PATH}` },
+    });
+    for (const separator of [[], ["--"]]) {
+      const result = run([...separator, "hello", "--json"]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toBe("--json came after the message; put options before the message or before --\n");
+      expect(existsSync(fixture.requestLog)).toBe(false);
+    }
+    for (const [args, text] of [
+      [["use --json here"], "use --json here"],
+      [["--", "-dash", "--unknown"], "-dash --unknown"],
+    ]) {
+      const result = run(["--project", "dure", "--cron", "0 9 * * *", "--backend", "remote", "--json", ...args]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).schedule.runTemplate.prompt).toBe(text);
+      rmSync(fixture.requestLog);
+    }
+  });
+});
