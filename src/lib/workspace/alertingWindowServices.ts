@@ -12,6 +12,7 @@ import { publishHubAlertRules } from "@/lib/hub/alertRules";
 import { followHostAlertChoices } from "@/lib/hub/hostAlertChoices";
 import { hubPublishAlertRules, hubTellHostAlertChoices } from "@/lib/ipc/system";
 import { installMenuBarItem } from "@/lib/menuBar/menuBarItem";
+import { installQuickMessageHost } from "@/lib/quickMessage/quickMessageHost";
 import type { AlertingWindowRole } from "@/lib/workspace/window/alertingWindow";
 import { startWindowServices } from "@/lib/workspace/windowServices";
 
@@ -30,6 +31,8 @@ interface AlertingWindowServices {
 	/** The menu bar item, or the tray icon, with the badge's number and Work's
 	 * conversations (#3098). */
 	installMenuBarItem(): () => void;
+	/** Holds the quick message box's draft and Send, Work's own (#3098). */
+	installQuickMessageHost(): () => void;
 	/** Observes each managed agent's Host for this window. */
 	installHostObservation(): () => void;
 }
@@ -48,6 +51,7 @@ const alertingWindowServices: AlertingWindowServices = {
 	installAlertRules: () => publishHubAlertRules(hubPublishAlertRules),
 	installAppIconBadge: () => installAppIconBadge(),
 	installMenuBarItem: () => installMenuBarItem(),
+	installQuickMessageHost: () => installQuickMessageHost(),
 	installHostObservation: () => installManagedAgentSemanticObserverRuntime(),
 };
 
@@ -69,6 +73,8 @@ export function startAlertingWindowServices(
 		own(services.installAlertRules());
 		own(services.installAppIconBadge());
 		own(services.installMenuBarItem());
+		// Beside the menu bar item: the box is the app's, not a window's.
+		own(services.installQuickMessageHost());
 		// What the alerts read: main observes each managed agent's Host among
 		// its global services, where it also feeds main's runtime projection.
 		// A window standing in for main observes it for the alerts alone, once
