@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { resolveAgentState } from "@/lib/agents/agentStateModel";
 import { agentNow, unansweredSinceMs } from "./agentNow";
 
 const running = (programStatus: HmuxAgentRuntimeState["programStatus"]) => ({
@@ -11,6 +12,20 @@ describe("agentNow", () => {
 	it("says an agent responds while it works or connects, since the person's message waits for its answer", () => {
 		expect(agentNow("working", { askedAtMs: 1_000 })).toEqual({ kind: "responding", sinceMs: 1_000 });
 		expect(agentNow("connecting")).toEqual({ kind: "responding" });
+	});
+
+	/** The Host settles a turn its account's limit stopped as an error, also
+	 * beside work the turn left: nothing answers until the limit resets or
+	 * the agent moves to another account (#2662). */
+	it("never says an agent responds once its turn settled on its account's limit", () => {
+		for (const backgroundWork of [false, true]) {
+			const display = resolveAgentState({
+				heuristic: "working",
+				hmux: { lifecycle: "running", activity: "waiting", attention: "error", backgroundWork },
+			});
+			expect(display).toBe("error");
+			expect(agentNow(display)).toEqual({ kind: "waits", display: "error" });
+		}
 	});
 
 	it("repeats what a working program reports, only while a live stream supports it", () => {

@@ -222,6 +222,8 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
 }
 
 export async function collectAgentRun({
+  newAgent = false,
+  implicitProject = false,
   projectId,
   projectPath,
   providerId,
@@ -290,8 +292,10 @@ export async function collectAgentRun({
     const { code, message } = project.error;
     return { report: failed("preview", code, { disposition: "terminal", message }), presentationProject: null };
   }
-  const preview = (selectedPreference) => collectAgentSpawnQuery({
-    action: "preview",
+  const preview = (selectedPreference, action = "preview") => collectAgentSpawnQuery({
+    action,
+    newAgent,
+    implicitProject,
     projectId: project.projectId,
     projectPath,
     providerId,
@@ -377,7 +381,7 @@ export async function collectAgentRun({
     }
   }
 
-  const report = await collectAgentSpawnQuery({
+  const report = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply") : await collectAgentSpawnQuery({
     action: "apply",
     operationId: previewReport.receipt.operationId,
     planToken: previewReport.receipt.plan.planToken,

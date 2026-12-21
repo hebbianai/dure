@@ -210,10 +210,13 @@ export function ChatComposer({
 			}),
 		[rows, runtime, session.providerResume],
 	);
-	// While a runtime change did not start the session, nothing runs until
-	// its Resume, which replaces the exit's.
+	// While the session ended, or a runtime change did not start it, no turn
+	// runs for a queued message to follow: it sends once the session runs
+	// again (#3099).
 	const queuedHint = t(
-		runtimeRepair ? "agents.chat.queuedUntilRunning" : "agents.chat.queuedHint",
+		runtimeRepair || providerExit
+			? "agents.chat.queuedUntilRunning"
+			: "agents.chat.queuedHint",
 	);
 	const [returnedExitedSendFor, setReturnedExitedSendFor] = useState<
 		string | null
