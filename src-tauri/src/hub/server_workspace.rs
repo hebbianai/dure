@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use dure_phone_hub::host::LOCAL_PROFILE;
+use dure_team::ask::AskAnswer;
 use dure_team::conversation::{ConversationKind, Message, Range};
 use dure_team::file::{check_file, Attachment, Received, MAX_PART_BYTES};
 use dure_team::foreign::{is_file, Foreign};
@@ -293,8 +294,10 @@ fn reading(query: Query) -> Result<Query, TeamError> {
 
 /// Whether `command` is one that answering takes: words and files of the
 /// person's in one conversation, and how far they read there. A post's fields
-/// are all named, so that one the core adds is decided here: it neither asks
-/// nor answers a question until a server's questions are shown (#2825).
+/// are all named, so that one the core adds is decided here. It asks nothing,
+/// and answers a question of that conversation with a choice, fields or its
+/// words alone: a secret is given to the backend that holds it, never said
+/// given by a client (#2825).
 fn answers(command: &Command) -> bool {
     match command {
         Command::MarkRead { .. } => true,
@@ -306,9 +309,19 @@ fn answers(command: &Command) -> bool {
             attachments: _,
             client_id: _,
             ask: None,
-            answers: None,
+            answers,
             signed,
-        } => thread.is_none() && mentions.is_empty() && signed.is_none(),
+        } => {
+            thread.is_none()
+                && mentions.is_empty()
+                && signed.is_none()
+                && answers.as_ref().is_none_or(|answers| {
+                    matches!(
+                        answers.value,
+                        None | Some(AskAnswer::Select { .. } | AskAnswer::Fields { .. })
+                    )
+                })
+        }
         _ => false,
     }
 }
@@ -874,6 +887,42 @@ mod tests {
         ] {
             body["agent"] = json!({ "agentId": "agent-1" });
             refused(operation, &body);
+        }
+    }
+
+    /// The person answers a server agent's question with a choice or fields,
+    /// or in words alone, and the answer names the question it answers as it
+    /// was asked. A secret's `given` never goes: only the backend that holds
+    /// a secret says it was given. The person asks no question.
+    #[test]
+    fn an_answer_to_a_server_s_question_goes_with_a_choice_or_fields_alone() {
+        for answers in [
+            json!({ "seq": 4 }),
+            json!({ "seq": 4, "value": { "kind": "select", "optionIds": ["a"] } }),
+            json!({ "seq": 4, "value": { "kind": "fields",
+                "values": [{ "id": "f", "value": "main" }] } }),
+        ] {
+            let mut body = post();
+            body["command"]["answers"] = answers.clone();
+            let went = sent(PersonalOperation::Command, &body).expect("it goes");
+            assert_eq!(went["command"]["answers"], answers);
+            assert_eq!(went["command"]["conversation"], "cnv-1");
+        }
+        for (field, value) in [
+            (
+                "answers",
+                json!({ "seq": 4, "value": { "kind": "secret", "given": true } }),
+            ),
+            ("answers", json!({ "seq": 4, "value": { "kind": "later" } })),
+            (
+                "ask",
+                json!({ "response": { "kind": "fields",
+                    "fields": [{ "id": "f", "label": "Branch" }] } }),
+            ),
+        ] {
+            let mut body = post();
+            body["command"][field] = value;
+            refused(PersonalOperation::Command, &body);
         }
     }
 
