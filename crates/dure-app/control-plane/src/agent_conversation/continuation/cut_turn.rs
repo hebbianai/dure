@@ -103,9 +103,6 @@ pub(crate) async fn cut_to_tell(
     // person's Stop, or a move to another account or project, does: what the
     // person or the agent chose, which this never undoes. Only a turn its
     // recovery cut is told of.
-    if std::env::var("RUST_LOG").as_deref() == Ok("mut1") {
-        return Ok(Some(cut));
-    }
     let (transitions, partial) = store
         .recent_agent_runtime_transitions()
         .await
