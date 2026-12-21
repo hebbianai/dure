@@ -29,6 +29,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.message.edited": "edited",
 	"team.message.deleted": "This message was deleted.",
 	"team.message.removed": "This message was removed.",
+	"team.message.notHere": "That message is no longer in this conversation.",
 	"team.message.react": "Add a reaction",
 	"team.message.reply": "Reply in thread",
 	"team.message.answer": "Reply",
@@ -403,4 +404,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.alert.summary": "{count} new messages in {conversations} conversations",
 	"team.alert.summaryMore": "{count} more",
 	"team.rail.unread": "{count} unread",
+	"team.notDelivered.agentStep": "{agent} reads this when its current step ends.",
+	"team.notDelivered.agentApproval": "{agent} reads this after you answer its approval request.",
+	"team.notDelivered.agentQuestion": "{agent} reads this after you answer its question.",
 };

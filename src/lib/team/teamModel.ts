@@ -421,6 +421,9 @@ export interface TeamChannelsSnapshot {
 	moreMembers?: ReadonlySet<ConversationKey>;
 	/** Top-level messages and replies, in sequence order. */
 	messages: ReadonlyMap<ConversationKey, readonly TeamMessage[]>;
+	/** Conversations with messages before the first one held: the host
+	 * gives them a page at a time (`showEarlier`). */
+	earlier?: ReadonlySet<ConversationKey>;
 	/** Where messages are missing that could not be checked: at a
 	 * conversation's top level, and in each of its threads. */
 	missing?: ReadonlyMap<ConversationKey, readonly TeamMissingMessages[]>;
@@ -532,9 +535,14 @@ export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current. */
 	show(conversation: ConversationKey, threadRoot?: number): void;
+	/** Reads the displayed page again while a delivery wait line is visible. */
+	refreshMessages?(conversation: ConversationKey, threadRoot?: number): Promise<unknown>;
 	/** Lists more of the conversation's members, while `moreMembers` says
 	 * the host has more. */
 	showMoreMembers(conversation: ConversationKey): Promise<TeamOutcome>;
+	/** Reads the page of messages before the first one held, while
+	 * `earlier` says the host has one: `came` says whether any did. */
+	showEarlier(conversation: ConversationKey): Promise<TeamOutcome<{ came: boolean }>>;
 	post(
 		conversation: ConversationKey,
 		draft: TeamDraft,

@@ -253,7 +253,10 @@ async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     assert_eq!(held["computerLimit"]["limit"], "day", "{unasked}");
     assert_eq!(held["computerLimit"]["most"], 100, "{unasked}");
     let until_midnight = held["computerLimit"]["againInMs"].as_u64().unwrap();
-    assert!((1..=24 * 60 * 60 * 1000).contains(&until_midnight), "{unasked}");
+    assert!(
+        (1..=24 * 60 * 60 * 1000).contains(&until_midnight),
+        "{unasked}"
+    );
 
     command(&state, None, &post(&conversation, "Which one?", "c-ask"))
         .await

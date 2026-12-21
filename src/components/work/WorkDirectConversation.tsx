@@ -49,11 +49,12 @@ import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSou
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
+import { followDeliveryWait, hasDeliveryWait } from "@/lib/team/deliveryWait";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
-import { conversationKey, conversationOf, type TeamListedConversation } from "@/lib/team/teamModel";
+import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
-import { grantedBetweenTwo, withAnswers, withAppAgents } from "@/lib/work/directConversationView";
+import { grantedBetweenTwo, withAnswers, withAppAgents, withParties } from "@/lib/work/directConversationView";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
@@ -253,13 +254,15 @@ function WorkConversationHead({
 export function WorkConversationSource({ profile, children }: { profile?: string; children: ReactNode }) {
 	const list = directConversations();
 	// The workspace is known once the list reached that backend.
-	useSyncExternalStore(list.subscribe, list.getState);
+	const { rows } = useSyncExternalStore(list.subscribe, list.getState);
+	const parties = useMemo(() => rows.flatMap((row) => (row.source.profile === profile ? row.with : [])), [rows, profile]);
 	const there = profile === undefined ? undefined : list.workspaceOf(profile);
 	return there && profile !== undefined ? (
 		<ClientSource
 			client={there.client}
 			organization={there.organization}
 			profile={profile}
+			parties={parties}
 			files={there.files}
 			answers={there.answers === true}
 		>
@@ -274,6 +277,7 @@ function ClientSource({
 	client,
 	organization,
 	profile,
+	parties,
 	files,
 	answers,
 	children,
@@ -281,6 +285,8 @@ function ClientSource({
 	client: TeamClient;
 	organization: string;
 	profile: string;
+	/** Whom that backend's conversations are with, as the list read them. */
+	parties: readonly TeamParty[];
 	/** Absent while that backend keeps no files. */
 	files?: WorkspaceFiles;
 	/** That backend keeps which message a message answers. */
@@ -311,10 +317,11 @@ function ClientSource({
 		() => channelsActions(store, client, files && { files, show: (file, bytes) => showReceivedFile(file.name, bytes) }),
 		[store, client, files],
 	);
-	const snapshot = useMemo(
-		() => withAnswers(withAppAgents(channelsSnapshot(state, organization, files !== undefined), agents), answers),
-		[state, organization, agents, files, answers],
-	);
+	const read = useMemo(() => channelsSnapshot(state, organization, files !== undefined), [state, organization, files]);
+	// The same snapshot while the people hold every party: the list changes
+	// more often than who is in.
+	const named = useMemo(() => withParties(read, parties), [read, parties]);
+	const snapshot = useMemo(() => withAnswers(withAppAgents(named, agents), answers), [named, agents, answers]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	return <TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>;
 }
@@ -366,6 +373,11 @@ function DirectTimeline({
 	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
+	const waiting = hasDeliveryWait(messages ?? []);
+	useEffect(() => {
+		if (!waiting || !actions.refreshMessages) return;
+		return followDeliveryWait(() => actions.refreshMessages!(key), () => document.visibilityState !== "hidden");
+	}, [actions, key, waiting]);
 	const milestones = snapshot.milestones.get(key);
 	const missing = snapshot.missing?.get(key)?.find((each) => each.thread === undefined)?.seq;
 	const rows = useMemo(

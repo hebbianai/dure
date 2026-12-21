@@ -171,7 +171,10 @@ fn this_computers_limit_is_named_with_how_long_it_holds() {
     );
     let mut full = self::admission(home.path(), noon());
     let day = full.admit_computer(start, noon());
-    assert_eq!(day, Err(ComputerLimit::Day(Duration::from_secs(12 * 60 * 60))));
+    assert_eq!(
+        day,
+        Err(ComputerLimit::Day(Duration::from_secs(12 * 60 * 60)))
+    );
     assert_eq!(
         day.unwrap_err().json(),
         json!({ "limit": "day", "most": 100, "againInMs": 43_200_000 })
