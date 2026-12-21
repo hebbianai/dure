@@ -14,7 +14,6 @@ import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-paren
 import { exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { registryAgent } from "./run-parent.mjs";
-import { shortIds } from "./short-id.mjs";
 
 export const AGENT_MANAGER_CAPABILITY = "agent_manager.v1";
 export const AGENT_MANAGER_SERVERS_CAPABILITY = "agent_manager.servers.v1";
@@ -284,8 +283,9 @@ export async function collectAgentManager({ agentId, backend, resolveAppBackend,
   return { managerLink, manager: manager?.agentId ? named(manager) : manager };
 }
 
-/** The line `dure runs show` prints for collectAgentManager's facts, if any. */
-export function formatAgentManager({ managerLink, manager, managerLinkError }) {
+/** The line `dure runs show` prints for collectAgentManager's facts, if any,
+ * naming a shell's Session as `show` gives the lines beside it (#2924). */
+export function formatAgentManager({ managerLink, manager, managerLinkError }, show) {
   if (managerLinkError) return [`Manager: not read now (${managerLinkError.remoteCode ?? managerLinkError.code})`];
   if (!managerLink) return [];
   const { managerChoice } = managerLink;
@@ -293,10 +293,6 @@ export function formatAgentManager({ managerLink, manager, managerLinkError }) {
     return [`Manager: ${manager.selector ?? manager.agentId}, ` +
       (managerChoice?.agentId ? "where a person put it" : "the parent its Run recorded")];
   }
-  if (manager) {
-    // By the beginnings that read and send take (#2924).
-    const show = shortIds([manager.sessionId, manager.workspaceId]);
-    return [`Manager: the shell in Session ${show(manager.sessionId)} --workspace ${show(manager.workspaceId)}`];
-  }
+  if (manager) return [`Manager: the shell in Session ${show(manager.sessionId)} --workspace ${show(manager.workspaceId)}`];
   return [managerChoice?.topLevel ? "Manager: none; a person put it at the top level" : "Manager: none"];
 }

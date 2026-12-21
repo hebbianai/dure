@@ -3,7 +3,6 @@
 // Antigravity, Codex's sign-in screen and its question about hooks that are new
 // or changed, and Claude's one-time question whether to turn on Code Mode.
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { shortIds } from "./short-id.mjs";
 
 const STARTUP_GATES = ["workspace_trust", "login", "code_mode", "hook_review"];
 
@@ -101,10 +100,10 @@ export function startupGateGuidance({ receipt, source }, presentation = null) {
 
 /** What a person does about each listed Session whose Agent stands at its
  * provider's folder question. Only text shows these, which names each Session
- * by the beginning attach takes among the listed ones (#2924); a Run's
- * guidance keeps whole IDs, since --json carries its message. */
-export function folderQuestionNotices(sessions) {
-  const show = shortIds(sessions.flatMap(({ sessionId, workspaceId }) => [sessionId, workspaceId]));
+ * as `show` gives it, the table beside them (sessionTableIds), by the
+ * beginning attach takes (#2924); a Run's guidance keeps whole IDs, since
+ * --json carries its message. */
+export function folderQuestionNotices(sessions, show) {
   return sessions.flatMap(({ folderQuestion: question, sessionId, workspaceId }) =>
     question ? [`${question.name} is waiting at the folder question, which only a person answers. Show it to them with ` +
       `${waitingTerminalCommands({ ...question, sessionId, workspaceId }, show)}.`] : []);

@@ -48,7 +48,8 @@ export async function currentAgentSessionSuccessor({
 /** The note that a registry Agent now runs in the Session `current`, which
  * `doing` follows, by the beginnings that read and send take (#2924). */
 export function successorNote(agent, current, doing) {
-  const show = shortIds([current.sessionId, current.workspaceId, agent.sessionId]);
+  // The Agent's ID too, which read and send take by its beginning as well.
+  const show = shortIds([current.sessionId, current.workspaceId, agent.sessionId, agent.id].filter(Boolean));
   return `${agentDisplayName(agent)} now runs in Session ${show(current.sessionId)} ` +
     `(workspace ${show(current.workspaceId)}); the app's agent registry still lists ` +
     `${show(agent.sessionId)}. ${doing}\n`;

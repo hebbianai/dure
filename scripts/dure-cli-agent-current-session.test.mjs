@@ -121,5 +121,8 @@ describe("the note that an Agent runs in another Session now", () => {
     expect(successorNote(agent, { sessionId: `session-${part("970661a0ff")}`, workspaceId: "workspace-1" },
       "Sending to the current Session.")).toBe("lead now runs in Session 970661a0f (workspace workspace-1); the app's agent " +
       "registry still lists 970661a00. Sending to the current Session.\n");
+    // The Agent's ID counts too, which read and send take by its beginning.
+    expect(successorNote({ ...agent, id: `agent-${part("12345678ab")}` }, { sessionId: `session-${part("12345678")}`,
+      workspaceId: "workspace-1" }, "Reading the current Session.")).toContain("now runs in Session 123456780 ");
   });
 });

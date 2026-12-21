@@ -79,6 +79,16 @@ describe("dure ls says that an Agent stands at its folder question", () => {
     ]);
   });
 
+  it("names the Session as the table beside it does, which counts the listed Agents' IDs (#2924)", async () => {
+    const report = await list([waitingRow()], backend());
+    const other = { ...waitingRow({ sessionId: `session-${"f".repeat(32)}` }), folderQuestion: null,
+      clientProjection: { state: "current", agents: [{ id: `agent-01234567${"f".repeat(24)}`, name: "other", accountReference: null }] } };
+    const text = formatSessionQuery({ ...report, sessions: [report.sessions[0], other] });
+    const cell = text.split("\n")[1].split("\t")[0];
+    expect(cell).toBe("012345678");
+    expect(text).toContain(`dure attach ${cell} --workspace `);
+  });
+
   it("names it on one shown Session, and among several backends' rows", async () => {
     const fixture = backend();
     const shown = await withFolderQuestions(async () => ({ ...listing([]), kind: "dure.sessions.show", session: waitingRow() }))(fixture);

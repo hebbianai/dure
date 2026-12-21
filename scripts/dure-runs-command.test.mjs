@@ -4297,6 +4297,11 @@ describe("dure runs show prints the agent's manager", () => {
         workspaceId: `workspace-${"5e5e5e01".repeat(4)}` } },
       { sessionId: `session-${"12345678".repeat(4)}`, workspaceId: `workspace-${"5e5e5e01".repeat(4)}` },
       "Manager: the shell in Session 12345678 --workspace 5e5e5e01"],
+    ["the plain shell whose Session shares 8 characters with the Agent's own, as the lines beside it tell them apart",
+      { managerChoice: { runParent: true }, runParent: { sessionId: `session-01234567${"f".repeat(24)}`,
+        workspaceId: `workspace-${"5e5e5e01".repeat(4)}` } },
+      { sessionId: `session-01234567${"f".repeat(24)}`, workspaceId: `workspace-${"5e5e5e01".repeat(4)}` },
+      "Manager: the shell in Session 01234567f --workspace 5e5e5e01"],
     ["nobody, when the backend records nothing", undefined, null, "Manager: none"],
   ])("prints %s", async (_case, link, manager, line) => {
     const report = await collectRunsCommand(managed({ link }));
