@@ -401,3 +401,59 @@ async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
         );
     }
 }
+
+const WAITS: &str = "ZZ_CLAUDE_READER_CHILD_WAITS";
+
+/// Not a test of its own: the program the next test starts as `claude`. It
+/// is this test's own one because macOS ends a copy of a system program
+/// such as `sleep`.
+#[test]
+fn a_child_waits_for_its_input() {
+    if std::env::var_os(WAITS).is_some() {
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+}
+
+/// A running Claude Code is found by its program and the config directory
+/// in its environment, as this host's processes show them.
+#[test]
+fn a_running_claude_code_on_the_login_is_found() {
+    use std::io::BufRead as _;
+    use std::process::{Command, Stdio};
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let work = home.join(".dure/accounts/claude-work");
+    let other = home.join(".dure/accounts/claude-other");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let claude = home.join("claude");
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &claude).unwrap();
+    let mut child = Command::new(&claude)
+        .args([
+            "--exact",
+            "usage_check::claude_reader::tests::a_child_waits_for_its_input",
+        ])
+        .env_clear()
+        .env(WAITS, "1")
+        .env("CLAUDE_CONFIG_DIR", &work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Its first line: the test harness has started.
+    std::io::BufReader::new(child.stdout.as_mut().unwrap())
+        .read_line(&mut String::new())
+        .unwrap();
+    let uses = |login: &Path| {
+        claude_uses_login(
+            hebbian_process_sampler::running_programs().ok().as_deref(),
+            Some(login),
+            home,
+        )
+    };
+    let (found, other_clear) = (uses(&work), !uses(&other));
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(found);
+    assert!(other_clear);
+}

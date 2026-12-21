@@ -181,28 +181,37 @@ pub(crate) fn process_cpu_time(_pid: u32) -> Option<Duration> {
     None
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+/// The strings of a `/proc` block, in which each ends with a NUL. A program
+/// that wrote over its arguments may leave the last one unended.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn nul_ended(bytes: &[u8]) -> Vec<&[u8]> {
+    let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    bytes.split(|byte| *byte == 0).collect()
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn nul_separated_arguments(bytes: &[u8]) -> Option<Vec<String>> {
-    bytes
-        .split(|byte| *byte == 0)
+    text_arguments(nul_ended(bytes))
+}
+
+/// `arguments` as text, without the empty ones; `None` when one is not text.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn text_arguments(arguments: Vec<&[u8]>) -> Option<Vec<String>> {
+    arguments
+        .into_iter()
         .filter(|argument| !argument.is_empty())
         .map(|argument| std::str::from_utf8(argument).ok().map(ToString::to_string))
         .collect()
 }
 
-#[cfg(target_os = "macos")]
+/// The arguments of a `KERN_PROCARGS2` block, without the empty ones. They
+/// are the counted ones, so no entry of the environment is taken for one.
+#[cfg(any(target_os = "macos", test))]
 fn macos_process_arguments(bytes: &[u8]) -> Option<Vec<String>> {
-    let argc_bytes = bytes.get(..std::mem::size_of::<libc::c_int>())?;
-    let argc = libc::c_int::from_ne_bytes(argc_bytes.try_into().ok()?);
-    let argc = usize::try_from(argc).ok()?;
-    let mut offset = std::mem::size_of::<libc::c_int>();
-
-    offset += bytes.get(offset..)?.iter().position(|byte| *byte == 0)? + 1;
-    while bytes.get(offset) == Some(&0) {
-        offset += 1;
-    }
-    let arguments = nul_separated_arguments(bytes.get(offset..)?)?;
-    (arguments.len() >= argc).then(|| arguments.into_iter().take(argc).collect())
+    text_arguments(procargs2(bytes)?.arguments)
 }
 
 /// A `KERN_PROCARGS2` block's arguments and environment, exactly. It holds the
@@ -215,14 +224,13 @@ pub(crate) fn procargs2(bytes: &[u8]) -> Option<StartStrings<'_>> {
     let count = libc::c_int::from_ne_bytes(bytes.get(..4)?.try_into().ok()?);
     let count = usize::try_from(count).ok()?;
     let rest = bytes.get(4..)?;
-    let after_path = &rest[rest.iter().position(|byte| *byte == 0)?..];
-    let mut rest = &after_path[after_path
-        .iter()
-        .position(|byte| *byte != 0)
-        .unwrap_or(after_path.len())..];
+    let mut rest = past_nuls(&rest[rest.iter().position(|byte| *byte == 0)?..]);
     let arguments = (0..count)
         .map(|_| take_nul_ended(&mut rest))
         .collect::<Option<Vec<_>>>()?;
+    // A program that wrote its title over its arguments, as Node does, left
+    // NULs where the rest of them were.
+    let mut rest = past_nuls(rest);
     let mut environment = Vec::new();
     while let Some(entry) = take_nul_ended(&mut rest).filter(|entry| !entry.is_empty()) {
         environment.push(entry);
@@ -239,6 +247,14 @@ pub(crate) fn procargs2(bytes: &[u8]) -> Option<StartStrings<'_>> {
 pub(crate) struct StartStrings<'a> {
     pub(crate) arguments: Vec<&'a [u8]>,
     pub(crate) environment: Vec<&'a [u8]>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn past_nuls(bytes: &[u8]) -> &[u8] {
+    &bytes[bytes
+        .iter()
+        .position(|byte| *byte != 0)
+        .unwrap_or(bytes.len())..]
 }
 
 /// The string `rest` starts with, up to its NUL, which `rest` is moved past.
@@ -823,13 +839,17 @@ mod tests {
         let mut unended = (1_i32).to_ne_bytes().to_vec();
         unended.extend_from_slice(b"/bin/claude\0claude\0HOME=/h\0");
         assert_eq!(procargs2(&unended).unwrap().environment, [&b"HOME=/h"[..]]);
+        let mut titled = (2_i32).to_ne_bytes().to_vec();
+        titled.extend_from_slice(b"/bin/node\0\0claude\0\0\0\0\0\0\0\0CLAUDE_CONFIG_DIR=/a\0");
+        let strings = procargs2(&titled).unwrap();
+        assert_eq!(strings.arguments, [&b"claude"[..], b""]);
+        assert_eq!(strings.environment, [&b"CLAUDE_CONFIG_DIR=/a"[..]]);
         // Fewer arguments than counted are not read.
         let mut cut = (3_i32).to_ne_bytes().to_vec();
         cut.extend_from_slice(b"/bin/claude\0\0claude\0--resume");
         assert_eq!(procargs2(&cut), None);
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn macos_arguments_stop_at_argc_before_the_environment() {
         let mut bytes = (3_i32).to_ne_bytes().to_vec();
@@ -838,5 +858,24 @@ mod tests {
             macos_process_arguments(&bytes),
             Some(vec!["codex".into(), "resume".into(), "thread".into()])
         );
+        // An empty argument is one of them, not room for the environment.
+        let mut bytes = (3_i32).to_ne_bytes().to_vec();
+        bytes.extend_from_slice(b"/bin/codex\0\0codex\0\0thread\0SPOOFED=resume\0");
+        assert_eq!(
+            macos_process_arguments(&bytes),
+            Some(vec!["codex".into(), "thread".into()])
+        );
+    }
+
+    #[test]
+    fn a_proc_block_is_read_string_by_string() {
+        assert_eq!(
+            nul_ended(b"claude\0\0--resume\0"),
+            [&b"claude"[..], b"", b"--resume"]
+        );
+        assert_eq!(nul_ended(b"A=1\0B=2\0"), [&b"A=1"[..], b"B=2"]);
+        // A program that wrote over its arguments may leave no last NUL.
+        assert_eq!(nul_ended(b"claude"), [&b"claude"[..]]);
+        assert!(nul_ended(b"").is_empty());
     }
 }

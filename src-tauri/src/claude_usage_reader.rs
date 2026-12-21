@@ -194,55 +194,6 @@ mod tests {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// A running Claude Code is found by its program and the config
-    /// directory in its environment.
-    #[cfg(unix)]
-    #[test]
-    fn a_running_claude_code_on_the_login_is_found() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path();
-        let work = home.join(".dure/accounts/claude-work");
-        let other = home.join(".dure/accounts/claude-other");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
-        // A program named claude that forks nothing: `sleep` under that name.
-        let sleep = ["/bin/sleep", "/usr/bin/sleep"]
-            .into_iter()
-            .map(Path::new)
-            .find(|path| path.is_file())
-            .unwrap();
-        let claude = home.join("claude");
-        std::fs::copy(sleep, &claude).unwrap();
-        let mut child = std::process::Command::new(&claude)
-            .arg("30")
-            .env_clear()
-            .env("CLAUDE_CONFIG_DIR", &work)
-            .spawn()
-            .unwrap();
-        // A process caught while it starts reads as might-be-in-use, so
-        // each answer is awaited rather than read once.
-        let settles_to = |selected: &Path, expected: bool| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                let found = claude_reader::claude_uses_login(
-                    hebbian_process_sampler::running_programs().ok().as_deref(),
-                    Some(selected),
-                    home,
-                );
-                if found == expected || std::time::Instant::now() >= deadline {
-                    return found == expected;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        };
-        let found = settles_to(&work, true);
-        let other_clear = settles_to(&other, false);
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(found);
-        assert!(other_clear);
-    }
-
     /// One local HTTP exchange that answers `response` as written: returns
     /// the request head it received.
     async fn serve_raw(listener: tokio::net::TcpListener, response: String) -> String {

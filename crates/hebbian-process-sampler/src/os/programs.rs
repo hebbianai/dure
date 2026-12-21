@@ -8,7 +8,8 @@ use std::path::PathBuf;
 
 /// One of this user's live processes, as the kernel shows it. What the kernel
 /// does not show is empty: the arguments and environment of a process caught
-/// while it starts a program, or the file of one whose file was deleted.
+/// while it starts a program, or on macOS the file of one whose file was
+/// deleted. Linux names that file by the path it had.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RunningProgram {
     pub pid: u32,
@@ -93,6 +94,7 @@ mod imp {
 #[cfg(target_os = "linux")]
 mod imp {
     use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
     use std::os::unix::fs::MetadataExt as _;
     use std::path::PathBuf;
 
@@ -103,26 +105,29 @@ mod imp {
         std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|folder| folder.uid() == user)
     }
 
+    /// The kernel puts " (deleted)" after the path of a deleted file.
     pub(super) fn executable(pid: u32) -> Option<PathBuf> {
-        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+        let path = std::fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()?
+            .into_os_string()
+            .into_vec();
+        let path = match path.strip_suffix(b" (deleted)") {
+            Some(path) => path.to_vec(),
+            None => path,
+        };
+        Some(PathBuf::from(OsString::from_vec(path)))
     }
 
     pub(super) fn arguments_and_environment(pid: u32) -> (Vec<OsString>, Vec<OsString>) {
-        let strings = |file| {
-            crate::os::process_file(pid, file)
-                .map(|bytes| super::owned(nul_ended(&bytes)))
-                .unwrap_or_default()
-        };
-        (strings("cmdline"), strings("environ"))
-    }
-
-    /// The strings of a `/proc` block in which each ends with a NUL.
-    pub(super) fn nul_ended(bytes: &[u8]) -> Vec<&[u8]> {
-        let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
-        if bytes.is_empty() {
-            return Vec::new();
-        }
-        bytes.split(|byte| *byte == 0).collect()
+        let read = |file| crate::os::process_file(pid, file).unwrap_or_default();
+        let (arguments, environment) = (read("cmdline"), read("environ"));
+        let mut entries = crate::os::nul_ended(&environment);
+        // No entry is empty: NULs there are a program's writing over them.
+        entries.retain(|entry| !entry.is_empty());
+        (
+            super::owned(crate::os::nul_ended(&arguments)),
+            super::owned(entries),
+        )
     }
 }
 
@@ -225,7 +230,8 @@ mod tests {
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::MetadataExt as _;
-            if std::fs::metadata("/proc/1").unwrap().uid() != 0 {
+            // Not where `/proc` hides other users' processes.
+            if !std::fs::metadata("/proc/1").is_ok_and(|init| init.uid() == 0) {
                 return;
             }
         }
@@ -236,18 +242,5 @@ mod tests {
                 .iter()
                 .any(|program| program.pid == std::process::id())
         );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_proc_block_is_read_string_by_string() {
-        assert_eq!(
-            imp::nul_ended(b"claude\0\0--resume\0"),
-            [&b"claude"[..], b"", b"--resume"]
-        );
-        assert_eq!(imp::nul_ended(b"A=1\0B=2\0"), [&b"A=1"[..], b"B=2"]);
-        // A program that wrote over its arguments may leave no last NUL.
-        assert_eq!(imp::nul_ended(b"claude"), [&b"claude"[..]]);
-        assert!(imp::nul_ended(b"").is_empty());
     }
 }
