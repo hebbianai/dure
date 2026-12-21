@@ -24,7 +24,7 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { wakeManagedRuntime } from "./managed-runtime-recovery.mjs";
 import { refusalLabel, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 import { agentMayRunOn } from "./client-registry.mjs";
-import { formatRunCandidates, wholeAgentId } from "./run-agent-selection.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
 import { shortForm } from "./short-id.mjs";
 
 export const RUNTIME_HELP = `Usage:
@@ -400,6 +400,8 @@ async function wholeRuntimeAgentId({ selector, registry, backend, requestBackend
     ? { ...registry, agents: registry.agents.filter((agent) => agentMayRunOn(agent, backend)) } : undefined;
   let whole;
   try {
+    // Loaded here: Run selection reads runtimes through this command.
+    const { wholeAgentId } = await import("./run-agent-selection.mjs");
     whole = await wholeAgentId({ selector, registry: here, backend, requestBackend, retry });
   } catch (error) {
     return { error: backendRequestFailure(error, backend.profile) };

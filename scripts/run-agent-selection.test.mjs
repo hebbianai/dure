@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  ambiguousSelectionText, formatRunCandidates, listRunRecords, listedAgentsAmbiguity, resolveRunAgent, selectRunRecord,
+  ambiguousSelectionText, listRunRecords, listedAgentsAmbiguity, resolveRunAgent, selectRunRecord,
 } from "../cli/lib/run-agent-selection.mjs";
+import { formatRunCandidates } from "../cli/lib/run-candidates.mjs";
 import { matchingAgents } from "../cli/lib/client-registry.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 

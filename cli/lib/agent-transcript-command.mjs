@@ -6,7 +6,8 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentPlacement, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
-import { formatRunCandidates, resolveRunAgent } from "./run-agent-selection.mjs";
+import { resolveRunAgent } from "./run-agent-selection.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
 import { idFits, shortIds } from "./short-id.mjs";
 
 export const TRANSCRIPT_HELP = `dure transcript — copy-ready canonical conversation transcript

@@ -9,7 +9,8 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { listProjects } from "./project-selector.mjs";
-import { beginsWith, idBeginning, idFits, nameOrShortId, shortForm, shortIds } from "./short-id.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
+import { beginsWith, idBeginning, idFits, shortForm } from "./short-id.mjs";
 
 const MAX_INSPECTED_CANDIDATES = 8;
 // A Run's Agent and operation IDs carry this many random characters.
@@ -212,22 +213,6 @@ export function runtimeStateLabel(observation) {
   if (agentRuntimeWakeTarget(observation)) return "dormant";
   return ["closed", "transitioning"].includes(observation.state) && typeof observation.stage === "string"
     ? `${observation.state}:${observation.stage}` : observation.state;
-}
-
-/** Each candidate by name, with the command that selects only it: by its
- * `selector`, or, when no name can, by the Agent ID its exact `retry`
- * carries, whole unless `short` text asks for the beginning that fits no
- * other candidate and is none of the `besides` words, such as the one that
- * selected them all (short-id.mjs). A message --json also carries keeps it
- * whole. */
-export function formatRunCandidates(candidates = [], { short = false, besides = [] } = {}) {
-  const show = short ? shortIds(candidates.map((candidate) => candidate.agentId), besides) : (id) => id;
-  return candidates.flatMap((candidate) => [
-    `  ${candidate.name ?? "-"}\t${candidate.project ?? candidate.projectId ?? "-"}\t` +
-      `${candidate.state ?? candidate.launchState ?? "-"}`,
-    `    ${dureCommandLine(candidate.retry.map((arg) =>
-      arg === candidate.agentId ? nameOrShortId(candidate.selector ?? arg, arg, show) : arg))}`,
-  ]);
 }
 
 /** The Agent or Run with the name that selects it in the app's Agent list,
