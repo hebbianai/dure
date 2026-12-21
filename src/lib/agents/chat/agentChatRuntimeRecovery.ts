@@ -1,3 +1,4 @@
+import { clearsBySwitchingAgain } from "../../../../cli/lib/contracts/agent-login-failures.mjs";
 import { agentChatErrorMessage } from "@/lib/agents/chat/agentChatConnectionError";
 import type {
 	AgentChatProviderResume,
@@ -95,13 +96,27 @@ export interface AgentChatSessionPort {
 
 function refusalOf(error: unknown): AgentChatRefusal {
 	const message = agentChatErrorMessage(error);
-	return error instanceof DureBackendRequestError
-		? {
-				code: error.code,
-				message:
-					resumeLoginRefusal(error.code, error.details?.reasonCode) ?? message,
-			}
-		: { code: message, message };
+	if (!(error instanceof DureBackendRequestError))
+		return { code: message, message };
+	const login = resumeLoginRefusal(error.details?.reasonCode);
+	return login
+		? { code: error.code, message: login.message, loginFailure: login.failure }
+		: { code: error.code, message };
+}
+
+/** Whether the account menu takes the session's current account again: the
+ * Resume of the exit the conversation still has to answer was refused for a
+ * login that choosing its account again clears (#2662). A later exit, or a
+ * runtime running again, says nothing about that refusal. */
+export function resumeChoosesAccountAgain(
+	session: Parameters<typeof currentProviderExit>[0],
+): boolean {
+	const resume = session.providerResume;
+	return (
+		resume?.state === "failed" &&
+		clearsBySwitchingAgain(resume.refusal.loginFailure) &&
+		currentProviderExit(session)?.itemId === resume.exitItemId
+	);
 }
 
 /** Restarts the provider behind an exited conversation through the backend's

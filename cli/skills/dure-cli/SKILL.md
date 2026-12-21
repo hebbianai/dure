@@ -119,7 +119,10 @@ next command needs are the first keys in the output; a value the receipt cannot
 vouch for is `null`. `startupGate` names the first-run gate an unfinished
 Run is stopped at (`login` or `workspace_trust`, below). A Run that stopped
 short says why in `error` (`stage`, `code`, `detail`, and what to do in
-`message`, if known). A `--branch` that
+`message`, if known). At a first-run gate `message` gives the `dure attach` and
+`dure runs open` commands that show a person the agent's waiting terminal
+(unless its pane is open in the app) and says whether the task goes on by
+itself once they answer; the text form prints the same lines. A `--branch` that
 already exists is refused before anything starts
 (`agent_spawn_worktree_branch_exists`); pick a new branch or worktree name. The full
 `receipt`, `presentation` and `registration` follow unchanged. `source.backend`
@@ -607,7 +610,7 @@ the installed CLI.
 
 ## Track a sent message
 
-Use `dure send <agent-or-session> --track "message" --json` for a durable inbox message.
+Use `dure send <agent-or-session> --track --json "message"` for a durable inbox message.
 Use `--workspace ID` with an exact Session ID. This requires an observable managed
 Session and its orchestration context. The receipt contains `receiptPath`; keep that
 private local file, which holds the exact read capability but no message text.

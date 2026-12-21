@@ -26,6 +26,8 @@ export interface ListAgent {
 	/** When it was last active, the time its rows show; absent when nobody
 	 * saw it. */
 	activityAt?: number;
+	/** When it was made; absent on agents recorded before that was kept. */
+	startedAt?: number;
 }
 
 /** One row: an agent, its conversation with the person, or both. */
@@ -44,9 +46,9 @@ export interface WorkConversationList<A extends ListAgent = ListAgent> {
 	rows: readonly WorkConversationRow<A>[];
 	/** How many of `rows` show before "Show all". */
 	shown: number;
-	/** `rows`, and the agents the list leaves out: managed ones that said
-	 * nothing and ended ones. Search finds among these, and the one that
-	 * shows is one of them. In the same order. */
+	/** `rows`, and the agents the list leaves out: ended ones that said
+	 * nothing. Search finds among these, and the one that shows is one of
+	 * them. In the same order. */
 	every: readonly WorkConversationRow<A>[];
 }
 
@@ -64,13 +66,15 @@ function partyAgentId(direct: DirectConversation): string | undefined {
 	return direct.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
 }
 
-/** Every agent whose session didn't end that has no manager or leads
- * agents of its own, and any agent, on this computer or a server, that spoke
- * to the person or waits for them. A conversation whose agent this app
- * doesn't list stays in the list. In `compareRows`' order. */
+/** Every agent whose session didn't end: the person can talk to it. Nothing
+ * else decides, not who started it, its folder or whether it spoke yet. An
+ * ended one stays while it has words for the person or waits for them. A
+ * conversation whose agent this app doesn't list stays in the list. In
+ * `compareRows`' order. */
 export function workConversationList<A extends ListAgent>(
 	agents: readonly A[],
 	directs: readonly DirectConversation[],
+	startedKey?: string,
 ): WorkConversationList<A> {
 	const byAgent = new Map<string, DirectConversation>();
 	const unmatched: DirectConversation[] = [];
@@ -85,8 +89,7 @@ export function workConversationList<A extends ListAgent>(
 	const leftOut: WorkConversationRow<A>[] = [];
 	for (const agent of agents) {
 		const direct = byAgent.get(agentKey(agent.profile, agent.id));
-		const listed = (!agent.managed || agent.leads) && agent.session !== "ended";
-		const into = listed || direct || agent.needsPerson ? rows : leftOut;
+		const into = agent.session !== "ended" || direct || agent.needsPerson ? rows : leftOut;
 		into.push(row(agentKey(agent.profile, agent.id), agent, direct));
 	}
 	// The same key as when the app lists its agent: a row stays the one
@@ -95,12 +98,12 @@ export function workConversationList<A extends ListAgent>(
 		const agentId = partyAgentId(direct);
 		rows.push(row<A>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
 	}
-	rows.sort(compareRows);
+	rows.sort((a, b) => compareRows(a, b, startedKey));
 	const waiting = rows.filter((each) => each.waits).length;
 	return {
 		rows,
 		shown: Math.min(rows.length, waiting + RESTING_SHOWN),
-		every: leftOut.length === 0 ? rows : [...rows, ...leftOut].sort(compareRows),
+		every: leftOut.length === 0 ? rows : [...rows, ...leftOut].sort((a, b) => compareRows(a, b, startedKey)),
 	};
 }
 
@@ -140,15 +143,27 @@ export function rowMarkState(
 	return !waits || tone === "attention" || tone === "danger" ? session : "input";
 }
 
-/** What waits comes first, then the newest words. Among those that said
- * nothing yet: a session that goes on before one this app can't reach, then
- * agents that lead others, then the one active last. The sort is stable, so
- * the rest keep the order the agents started in. */
-function compareRows(a: WorkConversationRow, b: WorkConversationRow): number {
+/** Where a row stands among the others: by its newest words, or, until its
+ * agent has any, by when the agent was made. A new agent is so at the top
+ * until others have newer words; its work since doesn't move it. */
+function placedAt(row: WorkConversationRow): number | undefined {
+	return row.atMs ?? row.agent?.startedAt;
+}
+
+/** The conversation the person just started (`startedKey`) comes before
+ * all. Then what waits, then the newest words, a new agent among them by
+ * when it was made. Among those that said nothing yet and whose making
+ * wasn't recorded: a session that goes on before one this app can't reach,
+ * then agents that lead others, then the one active last. The sort is
+ * stable, so the rest keep the order the agents started in. */
+function compareRows(a: WorkConversationRow, b: WorkConversationRow, startedKey?: string): number {
+	const at = placedAt(a);
+	const other = placedAt(b);
 	return (
+		Number(b.key === startedKey) - Number(a.key === startedKey) ||
 		Number(b.waits) - Number(a.waits) ||
-		Number(a.atMs === undefined) - Number(b.atMs === undefined) ||
-		(b.atMs ?? 0) - (a.atMs ?? 0) ||
+		Number(at === undefined) - Number(other === undefined) ||
+		(other ?? 0) - (at ?? 0) ||
 		Number(b.agent?.session === "live") - Number(a.agent?.session === "live") ||
 		Number(b.agent?.leads === true) - Number(a.agent?.leads === true) ||
 		compareRecentActivity(a.agent ?? {}, b.agent ?? {})

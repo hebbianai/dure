@@ -125,13 +125,33 @@ pub enum AgentConversationApiErrorV1 {
     /// The provider history the read named could not be read: its
     /// transcript, or the credential profile holding it, is gone or changed.
     HistoryUnavailable,
-    /// The runtime's own login was registered again since the session
-    /// started (#2662). It answers as `Conflict` always did, with the
-    /// runtime's code beside it for the clients' words.
-    LoginStale(String),
-    /// The runtime's own login can't be used (#2662). It answers as
-    /// `RuntimeUnavailable` always did, with the runtime's code beside it.
-    LoginUnavailable(String),
+    /// The runtime's own login failed (#2662). It answers as its failure
+    /// always did and names the runtime's code beside it for the clients'
+    /// words.
+    OwnLogin {
+        failure: OwnLoginFailureV1,
+        reason_code: String,
+    },
+}
+
+/// How the runtime's own login failed (#2662).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnLoginFailureV1 {
+    /// The session no longer runs on the login its account names.
+    Stale,
+    /// The login can't be used.
+    Unavailable,
+}
+
+impl OwnLoginFailureV1 {
+    /// The error this failure answered as before it named its reason, whose
+    /// code and disposition it keeps.
+    pub fn answers_as(self) -> AgentConversationApiErrorV1 {
+        match self {
+            Self::Stale => AgentConversationApiErrorV1::Conflict,
+            Self::Unavailable => AgentConversationApiErrorV1::RuntimeUnavailable,
+        }
+    }
 }
 
 impl AgentConversationApiErrorV1 {
@@ -145,8 +165,7 @@ impl AgentConversationApiErrorV1 {
             Self::ProviderFailed(_) => "agent_conversation_provider_failed",
             Self::StoreFailed => "agent_conversation_store_failed",
             Self::HistoryUnavailable => "agent_conversation_history_unavailable",
-            Self::LoginStale(_) => "agent_conversation_conflict",
-            Self::LoginUnavailable(_) => "agent_conversation_runtime_unavailable",
+            Self::OwnLogin { failure, .. } => failure.answers_as().code(),
         }
     }
 }
