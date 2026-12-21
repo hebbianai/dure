@@ -59,10 +59,14 @@ export function AgentContextMenu({
   agent,
   children,
   presentFork,
+  more,
 }: {
   agent: Agent;
   children: ReactNode;
   presentFork: AgentForkPresenter;
+  /** The entries of the place that shows the menu, as ContextMenuItems:
+   *  they stand after Rename, before the fork entries. */
+  more?: ReactNode;
 }) {
   const { fork, busy } = useAgentFork(agent, presentFork);
   const availableProviders = useAvailableProviders();
@@ -79,6 +83,7 @@ export function AgentContextMenu({
           >
             <PencilLine /> {t("common.agentRename.menu")}
           </ContextMenuItem>
+          {more}
           <ContextMenuLabel className="flex items-center gap-1.5">
             <GitFork className="size-3" /> {t("common.sessionForkNewWorktree")}
           </ContextMenuLabel>
