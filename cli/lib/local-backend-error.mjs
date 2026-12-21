@@ -1,8 +1,15 @@
+import { BUNDLE_FAULT_REPAIRS } from "./claude-structured-runtime.mjs";
+
 /**
  * The typed failures of the local backend lifecycle (local-backend.mjs) and
  * the receipt a CLI prints for one. A lifecycle failure carries a status and,
  * when this CLI cannot go on, the action that replaces it.
  */
+
+const WRITABLE = BUNDLE_FAULT_REPAIRS.writable_by_others;
+const bundleWritable = (reason) =>
+  `${WRITABLE.problem}${reason ? ` (${reason})` : ""}, so the backend won't run it; ` +
+  `run \`${WRITABLE.command}\` to ${WRITABLE.remedy}`;
 
 const MESSAGES = Object.freeze({
   local_backend_login_environment_unavailable:
@@ -58,9 +65,6 @@ const MESSAGES = Object.freeze({
     "the local backend runs a newer Dure release than this CLI",
   cli_update_required:
     "update Dure App, then run `dure install --global` to refresh the verified CLI bundle",
-  cli_bundle_writable:
-    "other users of this computer can change a file of this Dure CLI bundle, so the backend won't run it; " +
-    "run `dure install --global` to take that access away",
   recovering: "the local backend is switching to a verified generation; retry this operation",
   local_backend_upgrade_rejected:
     "the owned local backend could not be upgraded safely",
@@ -82,6 +86,9 @@ const FINDINGS = Object.freeze({
   local_backend_release_downgrade: ({ releases }) => releases &&
     `the local backend runs Dure ${releases.running}, newer than this CLI's ${releases.target}; ` +
     `pass --allow-downgrade to activate ${releases.target} in its place anyway`,
+  cli_bundle_writable: ({ reason }) => bundleWritable(reason),
+  cli_update_required: ({ reason }) => reason &&
+    `this Dure CLI bundle's Claude runtime is invalid (${reason}); ${MESSAGES.cli_update_required}`,
 });
 
 export class LocalBackendError extends Error {
@@ -89,9 +96,10 @@ export class LocalBackendError extends Error {
    * another build (runtime-diagnostics.mjs `currentChannelLauncher`);
    * `releases` the `running` and `target` release of a refused downgrade;
    * `previousRunning` that the process of a replaced backend still runs;
-   * `reason` the token of the part this CLI refused, which names no path. */
+   * `reason` the token of the bundle part this CLI refused, which names no
+   * path. */
   constructor(code, { currentCli, releases, previousRunning, reason, ...options } = {}) {
-    super(localBackendMessage(code, { currentCli, releases, previousRunning }), options);
+    super(localBackendMessage(code, { currentCli, releases, previousRunning, reason }), options);
     this.code = code;
     if (currentCli) this.currentCli = currentCli;
     if (previousRunning) this.previousRunning = true;
@@ -137,7 +145,7 @@ const LIFECYCLE = Object.freeze({
   cli_bundle_writable: () => ({
     status: "cli_update_required",
     retryable: false,
-    action: { label: "Reinstall the Dure CLI", command: "dure install --global" },
+    action: { label: "Reinstall the Dure CLI", command: WRITABLE.command },
   }),
 });
 
@@ -155,10 +163,6 @@ export function localBackendErrorReport(error) {
       : "dure.local_backend.error",
     profile: null,
     ...boundary,
-    error: {
-      code: typed.code,
-      message: typed.message,
-      ...(typed.reason ? { reason: typed.reason } : {}),
-    },
+    error: { code: typed.code, message: typed.message },
   };
 }

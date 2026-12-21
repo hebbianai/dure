@@ -15,6 +15,16 @@ const RELAY_COMMAND =
     : "dure-claude-process-relay";
 const VERSION = /^\d+\.\d+\.\d+$/u;
 
+/** What a bundle with each fault has wrong, as a person reads it, and what
+ * repairs it in place of an update: run `command` to `remedy`. */
+export const BUNDLE_FAULT_REPAIRS = Object.freeze({
+  writable_by_others: Object.freeze({
+    problem: "a file of this Dure CLI bundle can be changed by its group or by other users",
+    command: "dure install --global",
+    remedy: "remove that write access",
+  }),
+});
+
 /** A bundled runtime this CLI refuses. `reason` names the part refused;
  * `fault`, when there is one, what is wrong with it that a repair other than
  * an update fixes: "writable_by_others" for a file its group or other users

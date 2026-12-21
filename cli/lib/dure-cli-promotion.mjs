@@ -1,11 +1,16 @@
 import {
   chmodSync,
+  closeSync,
+  constants,
   copyFileSync,
   cpSync,
   existsSync,
+  fchmodSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readlinkSync,
   readdirSync,
@@ -76,7 +81,22 @@ function settleInstalledModes(targetPath, sourcePath = targetPath) {
   } else {
     throw new Error("Dure CLI payload contains an unsupported entry");
   }
-  if (mode !== target.mode) chmodSync(targetPath, mode);
+  if (mode !== target.mode) chmodEntry(targetPath, target, mode);
+}
+
+// Sets the mode of the entry `seen` describes, never of one a link put in its
+// place: whoever can write the tree could swap one in.
+function chmodEntry(pathname, seen, mode) {
+  const descriptor = openSync(pathname, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = fstatSync(descriptor);
+    if (opened.dev !== seen.dev || opened.ino !== seen.ino) {
+      throw new Error("Dure CLI payload changed while its modes were settled");
+    }
+    fchmodSync(descriptor, mode);
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 // Existing installations prove ownership and their own immutable bytes. They

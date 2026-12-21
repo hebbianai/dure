@@ -744,14 +744,16 @@ describe("Dure CLI installation", () => {
       return { text: result.stderr, report: JSON.parse(result.stderr) };
     };
     const refused = reconcile();
+    // Exactly these keys: the app reads this receipt with no other allowed
+    // (src-tauri/src/dure_cli_install.rs `CliFailure`).
     expect(refused.report).toEqual({
       schemaVersion: 1,
       apiVersion: "dure.backend-reconcile/v1",
       kind: "dure.backend.reconcile_error",
       error: {
         code: "cli_bundle_writable",
-        message: expect.stringContaining("run `dure install --global` to take that access away"),
-        reason: "entrypoint_invalid",
+        message: "a file of this Dure CLI bundle can be changed by its group or by other users " +
+          "(entrypoint_invalid), so the backend won't run it; run `dure install --global` to remove that write access",
       },
     });
     expect(refused.text).not.toContain(root);
@@ -764,9 +766,10 @@ describe("Dure CLI installation", () => {
     expect(fs.statSync(entrypoint).mode & 0o777).toBe(0o644);
     expect(artifactDigest(versionRoot)).toBe(metadata.bundle.artifactDigest);
     // Past the bundle, the fixture control plane's empty preflight is what it refuses.
-    const accepted = reconcile().report;
-    expect(accepted.error.code).toBe("cli_update_required");
-    expect(accepted.error).not.toHaveProperty("reason");
+    expect(reconcile().report.error).toEqual({
+      code: "cli_update_required",
+      message: "update Dure App, then run `dure install --global` to refresh the verified CLI bundle",
+    });
   });
 
   it("rejects package-manager invocation drift before materializing the Claude SDK", () => {

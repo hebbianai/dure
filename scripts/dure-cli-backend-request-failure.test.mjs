@@ -45,9 +45,8 @@ describe("backend request failure projection", () => {
     );
     expect(backendRequestFailure(refusal)).toEqual({
       code: "cli_bundle_writable",
-      message: "other users of this computer can change a file of this Dure CLI bundle, so the backend " +
-        "won't run it; run `dure install --global` to take that access away",
-      reason: "entrypoint_invalid",
+      message: "a file of this Dure CLI bundle can be changed by its group or by other users " +
+        "(entrypoint_invalid), so the backend won't run it; run `dure install --global` to remove that write access",
       status: "cli_update_required",
       retryable: false,
       action: { label: "Reinstall the Dure CLI", command: "dure install --global" },
@@ -57,9 +56,12 @@ describe("backend request failure projection", () => {
       backendRequestFailure(
         bundleRuntimeError(new ClaudeStructuredRuntimeBundleError("payload_incomplete")),
       ),
-    ).toMatchObject({
+    ).toEqual({
       code: "cli_update_required",
-      reason: "payload_incomplete",
+      message: "this Dure CLI bundle's Claude runtime is invalid (payload_incomplete); " +
+        "update Dure App, then run `dure install --global` to refresh the verified CLI bundle",
+      status: "cli_update_required",
+      retryable: false,
       action: { label: "Update Dure App", command: "dure install --global" },
     });
   });
