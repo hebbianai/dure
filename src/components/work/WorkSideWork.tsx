@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentRevealTargets } from "@/components/agents/useNextUp";
+import { WorkBackgroundWork } from "@/components/work/WorkBackgroundWork";
 import { WorkConversation } from "@/components/work/WorkConversation";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
 import { openAgentSessionWindow } from "@/lib/workspace/window/windows";
@@ -19,6 +20,7 @@ export function WorkSideWork({ agent }: { agent: Agent }) {
 		: undefined;
 	return (
 		<div data-slot="work-side-work" className="flex min-h-0 flex-1 flex-col">
+			<WorkBackgroundWork agent={agent} />
 			<WorkConversation
 				agent={agent}
 				paneId={pane?.panelId}

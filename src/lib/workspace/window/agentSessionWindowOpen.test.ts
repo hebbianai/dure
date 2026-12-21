@@ -49,7 +49,7 @@ import {
 	restoreWindowAfterSecondaryClose,
 } from "@/lib/workspace/window/windows";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import {
 	followedSessionWindowLabel,
 	followSessionWindow,
@@ -293,11 +293,11 @@ describe("agent session secondary window", () => {
 	it("opens and reveals it from the Work view without moving the main window", async () => {
 		useStore.setState({ activeSpaceId: "desktop-1" });
 		useWindowSidebarStore.getState().setTab("work");
-		useWorkViewStore.getState().select("agent-1");
+		useWorkConversationStore.getState().select("local\nagent-1");
 		const place = () => ({
 			tab: useWindowSidebarStore.getState().tab,
 			activeSpaceId: useStore.getState().activeSpaceId,
-			selected: useWorkViewStore.getState().selected,
+			selected: useWorkConversationStore.getState().selected,
 		});
 		try {
 			await openAgentSessionWindow(
@@ -320,7 +320,7 @@ describe("agent session secondary window", () => {
 			expect(place()).toEqual({
 				tab: "work",
 				activeSpaceId: "desktop-1",
-				selected: "agent-1",
+				selected: "local\nagent-1",
 			});
 		} finally {
 			useWindowSidebarStore.getState().setTab("spaces");

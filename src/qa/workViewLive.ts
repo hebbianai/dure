@@ -2,6 +2,7 @@ import { addAgent } from "@/lib/agents/agentRegistration";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { qaLog } from "@/lib/qa/qaLog";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import {
@@ -9,7 +10,8 @@ import {
 	sendHmuxInitialAgentPrompt,
 } from "@/lib/sessions/managed/managedAgentInput";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { agentKey } from "@/lib/work/conversationList";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { openAgentPanel } from "@/lib/workspace/dock";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
 import { useStore } from "@/store";
@@ -94,7 +96,7 @@ async function holdTheme(theme: "light" | "dark") {
 function conversationOf(agentId: string): HTMLElement | null {
 	return (
 		document
-			.querySelector<HTMLElement>(`[data-work-column="${CSS.escape(agentId)}"]`)
+			.querySelector<HTMLElement>(`[data-work-agent="${CSS.escape(agentId)}"]`)
 			?.querySelector<HTMLElement>('[data-slot="work-conversation"]') ?? null
 	);
 }
@@ -262,7 +264,9 @@ async function run(report: (phase: string, facts?: object) => void) {
 		first.prompt,
 	);
 	useWindowSidebarStore.getState().setTab("work");
-	useWorkViewStore.getState().select(agent.id);
+	useWorkConversationStore
+		.getState()
+		.select(agentKey(LOCAL_BACKEND_PROFILE, agent.id));
 	await followTurn(agent.id, first, "light", report);
 	await marker(home, "work-view-live-captured-light");
 

@@ -12,7 +12,6 @@ import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { resolveNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
 import { openTeamConversation } from "@/lib/team/openTeamConversation";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
-import { workPreviewOn } from "@/lib/work/workPreview";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
 import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
@@ -28,7 +27,7 @@ async function openPane(
 	window: CurrentWindow,
 ): Promise<boolean> {
 	if (target.windowLabel && target.windowLabel !== window.label) return false;
-	if (target.work && workPreviewOn()) {
+	if (target.work) {
 		await openWorkConversation(target.work);
 		return true;
 	}
@@ -83,18 +82,15 @@ export function agentAlertTarget({
 	pane,
 	kept,
 	windowLabel,
-	workShown,
 }: {
 	pane?: Pick<NotificationPaneTarget, "desktopId" | "panelId">;
 	kept?: { organization: string; conversation: string };
 	/** The window that sends the alert. */
 	windowLabel: string;
-	workShown: boolean;
 }): NotificationTarget | undefined {
-	const work =
-		kept && workShown
-			? { organization: kept.organization, conversation: kept.conversation }
-			: undefined;
+	const work = kept
+		? { organization: kept.organization, conversation: kept.conversation }
+		: undefined;
 	if (pane) {
 		return {
 			kind: "pane",

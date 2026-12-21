@@ -32,7 +32,7 @@ vi.mock("./largeViewReturnHandoff", () => ({
 }));
 
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { onDesktopPrewarmRequest } from "@/lib/workspace/desktop/desktopPrewarm";
 import {
 	registerDockview,
@@ -115,7 +115,7 @@ function windowPlace() {
 	return {
 		tab: useWindowSidebarStore.getState().tab,
 		activeSpaceId: useStore.getState().activeSpaceId,
-		selected: useWorkViewStore.getState().selected,
+		selected: useWorkConversationStore.getState().selected,
 	};
 }
 
@@ -137,7 +137,7 @@ beforeEach(() => {
 		activeSpaceId: HERE,
 	});
 	useWindowSidebarStore.getState().setTab("spaces");
-	useWorkViewStore.getState().select("agent-a");
+	useWorkConversationStore.getState().select("local\nagent-a");
 });
 
 afterEach(() => {

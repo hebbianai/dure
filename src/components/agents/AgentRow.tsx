@@ -177,11 +177,11 @@ export function agentRowManagedText(managed: AgentRowManagedSummary): string {
 export type AgentRowVariant = "list" | "compact" | "card" | "line";
 
 /** The variants that lay a row out over several lines. */
-export type AgentListRowVariant = Exclude<AgentRowVariant, "line">;
+type AgentListRowVariant = Exclude<AgentRowVariant, "line">;
 
 /** A list row that holds the agents it manages, as a tree does: whether it
  * shows them, and the person opening or closing it. */
-export interface AgentRowManagedFold {
+interface AgentRowManagedFold {
 	readonly open: boolean;
 	readonly onOpenChange: (open: boolean) => void;
 }

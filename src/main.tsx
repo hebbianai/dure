@@ -129,9 +129,7 @@ const imePreeditQa =
 const renderAppRoot = () =>
 	root.render(
 		<AppErrorBoundary label="app">
-			<WindowMotion
-				always={import.meta.env.DEV && qaParams.has("qaAgentStatusMarks")}
-			>
+			<WindowMotion>
 				<TeamSpaceRoot>
 					<App />
 				</TeamSpaceRoot>
@@ -140,16 +138,6 @@ const renderAppRoot = () =>
 	);
 // Design Mode B단계 실기 프로브 — qa.autorun에 designmode가 있을 때만 돈다.
 if (import.meta.env.DEV) {
-	if (qaParams.has("qaWorkViewFolds")) {
-		void import("./qa/workViewFolds").then((probe) =>
-			probe.runWorkViewFoldsProbe(),
-		);
-	}
-	if (qaParams.has("qaWorkViewPicks")) {
-		void import("./qa/workViewPicks").then((probe) =>
-			probe.runWorkViewPicksProbe(),
-		);
-	}
 	if (qaParams.has("qaProgramStatusSpaces")) {
 		void import("./qa/programStatusSpaces").then((probe) =>
 			probe.runProgramStatusSpacesProbe(),
@@ -170,11 +158,6 @@ if (import.meta.env.DEV) {
 			probe.runLaunchFeatureSettingsProbe(),
 		);
 	}
-	if (qaParams.has("qaWorkDetailLayout")) {
-		void import("./qa/workDetailLayout").then((probe) =>
-			probe.runWorkDetailLayoutProbe(),
-		);
-	}
 	if (qaParams.has("qaWorkConversationImages")) {
 		void import("./qa/workConversationImages").then((probe) =>
 			probe.runWorkConversationImagesProbe(),
@@ -187,35 +170,14 @@ if (import.meta.env.DEV) {
 			probe.runConversationRhythmProbe(),
 		);
 	}
-	if (qaParams.has("qaAgentStatusMarks")) {
-		void import("./qa/agentStatusMarks").then((probe) =>
-			probe.runAgentStatusMarksProbe(),
-		);
-	}
 	if (qaParams.has("qaBackendReleaseChip")) {
 		void import("./qa/backendReleaseChip").then((probe) =>
 			probe.runBackendReleaseChipProbe(),
 		);
 	}
-	if (qaParams.has("qaHeldPromptsWait")) {
-		void import("./qa/heldPromptsWait").then((probe) =>
-			probe.runHeldPromptsWaitProbe(),
-		);
-	}
-	if (qaParams.has("qaShellLead")) {
-		void import("./qa/shellLead").then((probe) => probe.runShellLeadProbe());
-	}
-	if (qaParams.has("qaAgentLead")) {
-		void import("./qa/agentLead").then((probe) => probe.runAgentLeadProbe());
-	}
 	if (qaParams.has("qaCliRehostWindow")) {
 		void import("./qa/cliRehostWindow").then((probe) =>
 			probe.runCliRehostWindowProbe(),
-		);
-	}
-	if (qaParams.has("qaRunNameTitles")) {
-		void import("./qa/runNameTitles").then((probe) =>
-			probe.runRunNameTitlesProbe(),
 		);
 	}
 	if (qaParams.has("qaHeavyAgentSeed")) {

@@ -6,13 +6,15 @@ import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { readFile } from "@/lib/ipc/files";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { qaLog } from "@/lib/qa/qaLog";
 import {
 	type AttachmentsFixture,
 	runAttachments,
 } from "@/qa/workComposerAttachments";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { agentKey } from "@/lib/work/conversationList";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { durableAppStorage, useStore } from "@/store";
 
@@ -104,10 +106,10 @@ async function holdTheme(theme: "light" | "dark") {
 	});
 }
 
-/** The Work detail's conversation of one agent and its composer. */
+/** The Work conversation of one agent and its composer. */
 function column(agentId: string) {
 	const conversation = document
-		.querySelector<HTMLElement>(`[data-work-column="${CSS.escape(agentId)}"]`)
+		.querySelector<HTMLElement>(`[data-work-agent="${CSS.escape(agentId)}"]`)
 		?.querySelector<HTMLElement>('[data-slot="work-conversation"]');
 	const composer = conversation?.querySelector<HTMLFormElement>('form[data-slot="chat-composer"]');
 	const transcript = conversation?.textContent?.replace(
@@ -621,7 +623,9 @@ async function run(report: Report) {
 		useStore.getState().agents.some((candidate) => candidate.id === id),
 	);
 	useWindowSidebarStore.getState().setTab("work");
-	useWorkViewStore.getState().select(id);
+	useWorkConversationStore
+		.getState()
+		.select(agentKey(LOCAL_BACKEND_PROFILE, id));
 	const binding = useStore
 		.getState()
 		.agents.find((candidate) => candidate.id === id)?.runtimeBinding;

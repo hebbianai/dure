@@ -4,8 +4,10 @@ import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
+import { WorkStarts } from "@/components/work/WorkStarts";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
 import { useWorkFound } from "@/components/work/useWorkFound";
+import { useWorkStarts } from "@/components/work/useWorkStarts";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { dayLabel } from "@/lib/team/teamTime";
@@ -24,15 +26,19 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const select = useWorkConversationStore((state) => state.select);
 	// Times say "Yesterday" from midnight on.
 	useLocalDayTick();
+	const starts = useWorkStarts();
 	const found = useWorkFound(list);
 	const rows = found ?? (all ? list.rows : list.rows.slice(0, list.shown));
 	return (
 		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
 			<WorkListHead />
+			{!found && <WorkStarts starts={starts} />}
 			{rows.length === 0 ? (
-				<p className="px-3 py-2 text-meta text-muted-foreground">
-					{t(found ? "work.conversations.noMatches" : "work.list.empty")}
-				</p>
+				starts.length === 0 || found ? (
+					<p className="px-3 py-2 text-meta text-muted-foreground">
+						{t(found ? "work.conversations.noMatches" : "work.list.empty")}
+					</p>
+				) : null
 			) : (
 				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pb-3">
 					<ul className="flex flex-col gap-px px-1.5">

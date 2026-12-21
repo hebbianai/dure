@@ -23,8 +23,7 @@ import {
 } from "@/lib/sessions/recovery/conversationContinuationProof";
 import { useConversationWriterChecks } from "@/lib/sessions/recovery/conversationWriterCheck";
 import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
-import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import {
 	registerDockview,
 	unregisterDockview,
@@ -145,7 +144,7 @@ beforeEach(() => {
 	useContinuedConversationNotes.setState({ agentIds: new Set() });
 	useContinuedConversations.setState({ continued: {} });
 	useHiddenPanes.setState({ hidden: {} });
-	useWorkViewStore.setState(WORK_VIEW_DEFAULT);
+	useWorkConversationStore.setState({ selected: null, opening: null, all: false });
 	registerDockview(SPACE, dock);
 	dock.addPanel({
 		id: "pane:lead",
@@ -350,16 +349,13 @@ describe("a pane whose conversation moved to another account", () => {
 	});
 });
 
-describe("a Work column whose conversation moved", () => {
-	it("follows it in the selection and in its place among the pins", async () => {
-		useWorkViewStore.setState({ selected: "lead", pinned: ["x", "lead", "y"] });
+describe("a Work conversation whose session moved", () => {
+	it("follows it in the selection", async () => {
+		useWorkConversationStore.setState({ selected: "local\nlead", opening: null });
 		renderHook(() => useFollowConversationInWork(lead));
 		continueIt();
 		await act(async () => {});
-		expect(useWorkViewStore.getState()).toMatchObject({
-			selected: "claude-1",
-			pinned: ["x", "claude-1", "y"],
-		});
+		expect(useWorkConversationStore.getState().selected).toBe("local\nclaude-1");
 	});
 
 	it("reads what another window wrote about it", async () => {
@@ -370,35 +366,32 @@ describe("a Work column whose conversation moved", () => {
 				version: 1,
 			}),
 		);
-		useWorkViewStore.setState({ selected: "lead", pinned: [] });
+		useWorkConversationStore.setState({ selected: "local\nlead", opening: null });
 		renderHook(() => useFollowConversationInWork(lead));
 		continueIt();
 		await act(async () => {});
-		expect(useWorkViewStore.getState().selected).toBe("lead");
+		expect(useWorkConversationStore.getState().selected).toBe("local\nlead");
 		localStorage.clear();
 	});
 
 	it("leaves a person with an ended record the app moved on from before", async () => {
-		// Opened from the Ended list, or restored as they left it at a relaunch:
-		// nothing has been observed yet when the column mounts.
+		// Opened or restored as they left it at a relaunch:
+		// nothing has been observed yet when the view mounts.
 		useContinuedConversations.setState({
 			continued: { lead: { nextAgentId: "claude-1" } },
 		});
-		useWorkViewStore.setState({ selected: "lead", pinned: ["lead", "claude-1"] });
+		useWorkConversationStore.setState({ selected: "local\nlead", opening: null });
 		renderHook(() => useFollowConversationInWork(lead));
 		continueIt();
 		await act(async () => {});
-		expect(useWorkViewStore.getState()).toMatchObject({
-			selected: "lead",
-			pinned: ["lead", "claude-1"],
-		});
+		expect(useWorkConversationStore.getState().selected).toBe("local\nlead");
 	});
 
-	it("follows again once the Agent ran in the column", async () => {
+	it("follows again once the Agent ran in the view", async () => {
 		useContinuedConversations.setState({
 			continued: { lead: { nextAgentId: "claude-0" } },
 		});
-		useWorkViewStore.setState({ selected: "lead", pinned: [] });
+		useWorkConversationStore.setState({ selected: "local\nlead", opening: null });
 		renderHook(() => useFollowConversationInWork(lead));
 		// A person resumed it there, and it ended and moved once more.
 		act(() =>
@@ -410,7 +403,7 @@ describe("a Work column whose conversation moved", () => {
 		act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
 		continueIt();
 		await act(async () => {});
-		expect(useWorkViewStore.getState().selected).toBe("claude-1");
+		expect(useWorkConversationStore.getState().selected).toBe("local\nclaude-1");
 	});
 
 	describe("asking again who holds the conversation", () => {

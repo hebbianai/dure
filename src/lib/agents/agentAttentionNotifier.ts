@@ -31,7 +31,6 @@ import {
   agentPaneLocations,
   isAgentPaneSeen,
 } from "@/lib/workspace/layout/agentPaneLocations";
-import { workPreviewOn } from "@/lib/work/workPreview";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
@@ -302,7 +301,6 @@ export async function notifyAgentEvent(
       pane: agent ? agentPaneTarget(st, agent.id) : undefined,
       kept: options?.kept,
       windowLabel: getCurrentWebviewWindow().label,
-      workShown: workPreviewOn(),
     }),
   });
   return { agent: sender, desktop: desktopReceipt(receipt), phone };
