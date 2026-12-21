@@ -40,7 +40,7 @@ describe("dure send help", () => {
     const result = runSessionCli(root, hmux, args);
 
     expect(result).toMatchObject({ status: 0, stderr: "" });
-    expect(result.stdout).toContain("Usage: dure send <name> <text...>");
+    expect(result.stdout).toContain("Usage: dure send <name> [options] [--] <text...>");
     expect(existsSync(marker)).toBe(false);
     expect(readFileSync(registry, "utf8")).toBe("invalid registry");
   });

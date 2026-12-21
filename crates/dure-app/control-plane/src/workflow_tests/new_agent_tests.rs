@@ -338,6 +338,78 @@ async fn an_unregistered_current_directory_is_used_exactly_and_home_uses_no_proj
     assert!(!state.agent_directory_root.exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_home_uses_no_project_without_creating_the_folder_during_preparation() {
+    let (root, mut state, launcher, _) = backend().await;
+    let aliases = tempfile::tempdir().unwrap();
+    let home = aliases.path().join("home");
+    std::os::unix::fs::symlink(root.path(), &home).unwrap();
+    state.agent_directory_root = home.join("Dure/Agents");
+    let expected_root = root.path().canonicalize().unwrap().join("Dure/Agents");
+    let request = note(
+        "linked-home",
+        json!({"kind":"current_directory","path":home}),
+    );
+    let mut prepare = request.clone();
+    prepare["prepareOnly"] = json!(true);
+    let planned = start(&state, prepare).await.unwrap();
+    assert_eq!(planned["place"]["kind"], "no_project", "{planned}");
+    assert!(!expected_root.exists());
+    assert!(launcher.requests().is_empty());
+
+    let sent = start(&state, request).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    assert_eq!(sent["place"], planned["place"]);
+    let folder = PathBuf::from(sent["place"]["path"].as_str().unwrap());
+    assert_eq!(folder.parent(), Some(expected_root.as_path()));
+    assert!(folder.is_dir());
+    assert!(
+        projects_catalog(&state)
+            .await
+            .unwrap()
+            .projections()
+            .is_empty()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_current_directory_under_a_linked_agents_folder_stays_no_project() {
+    let (_root, state, launcher, _) = backend().await;
+    let target = tempfile::tempdir().unwrap();
+    fs::create_dir_all(state.agent_directory_root.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target.path(), &state.agent_directory_root).unwrap();
+    fs::create_dir(target.path().join("previous-agent")).unwrap();
+    let request = note(
+        "linked-agents",
+        json!({"kind":"current_directory","path":state.agent_directory_root.join("previous-agent")}),
+    );
+    let mut prepare = request.clone();
+    prepare["prepareOnly"] = json!(true);
+    let planned = start(&state, prepare).await.unwrap();
+    assert_eq!(planned["place"]["kind"], "no_project", "{planned}");
+    assert_eq!(fs::read_dir(target.path()).unwrap().count(), 1);
+    assert!(launcher.requests().is_empty());
+
+    let sent = start(&state, request).await.unwrap();
+    assert_eq!(sent["receipt"]["state"], "succeeded", "{sent}");
+    assert_eq!(sent["place"], planned["place"]);
+    let folder = PathBuf::from(sent["place"]["path"].as_str().unwrap());
+    assert_eq!(
+        folder.parent(),
+        Some(target.path().canonicalize().unwrap().as_path())
+    );
+    assert!(folder.is_dir());
+    assert!(
+        projects_catalog(&state)
+            .await
+            .unwrap()
+            .projections()
+            .is_empty()
+    );
+}
+
 #[tokio::test]
 async fn work_keeps_the_original_note_and_uses_the_existing_file_uploader_once() {
     let (root, state, launcher, _) = backend().await;
