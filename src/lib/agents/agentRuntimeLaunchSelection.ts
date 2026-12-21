@@ -104,16 +104,21 @@ export function agentRuntimeLaunchRejected(
 	// A kept source, or a refusal after which nothing changed (#2662).
 	const refused =
 		error instanceof DureAgentRuntimeSourceActiveError
-			? error.requestError.code
+			? { code: error.requestError.code, retryable: true }
 			: error instanceof DureAgentRuntimeChangeRefusal
-				? error.code
+				? {
+						code: error.code,
+						retryable:
+							error.failure.kind === "operation" &&
+							error.failure.disposition !== "terminal",
+					}
 				: undefined;
 	return {
 		outcome: refused ? "refused" : "failed",
 		error: {
-			code: refused ?? "agent_runtime_switch_unconfirmed",
+			code: refused?.code ?? "agent_runtime_switch_unconfirmed",
 			message: error instanceof Error ? error.message : String(error),
-			retryable: refused !== undefined,
+			retryable: refused?.retryable ?? false,
 			nextAction: refused
 				? "Inspect the current pane before requesting another change."
 				: "Inspect the current runtime before retrying; the outcome is not confirmed.",

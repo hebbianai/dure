@@ -32,6 +32,20 @@ describe("a launch-settings change the backend refused (#2662)", () => {
 		});
 	});
 
+	it("says a refusal the backend calls final can't be tried again", () => {
+		const final = new DureBackendRequestError(
+			"agent_runtime_window_refused",
+			"Refused here.",
+			{ kind: "operation", disposition: "terminal" },
+		);
+		expect(
+			agentRuntimeLaunchRejected(new DureAgentRuntimeChangeRefusal(final)),
+		).toMatchObject({
+			outcome: "refused",
+			error: { code: final.code, retryable: false },
+		});
+	});
+
 	it("leaves the outcome open otherwise", () => {
 		expect(agentRuntimeLaunchRejected(answer)).toMatchObject({
 			outcome: "failed",

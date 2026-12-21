@@ -411,14 +411,15 @@ export const sameAgentExecutionProfile = (left, right) =>
 /** A change of an agent's mode, login or launch settings, asked from
  * `sourceRevision`, as agentRuntimeChangeOutcome reads it, for `dure runs
  * switch-account` and the app alike (#2662). Unnamed targets are kept. A
- * stable runtime is its result once a later revision runs the targets. */
+ * stable runtime is its result when the next revision runs the targets: a
+ * later one may be another change's. */
 export const agentRuntimeSelectionChange = ({ sourceRevision, interactionProfile, executionProfile, launchSelection }) => {
   const runs = (mode, profile) => mode === interactionProfile &&
     (!executionProfile || sameAgentExecutionProfile(profile, executionProfile));
   return {
     sourceRevision,
     ours: (transition) => runs(transition.targetInteractionProfile, transition.targetExecutionProfile),
-    done: ({ receipt }) => receipt.selectionRevision > sourceRevision &&
+    done: ({ receipt }) => receipt.selectionRevision === sourceRevision + 1 &&
       runs(receipt.authority?.interactionProfile, receipt.executionProfile) &&
       (!launchSelection || ((receipt.model ?? null) === launchSelection.model &&
         (receipt.effort ?? null) === launchSelection.effort &&

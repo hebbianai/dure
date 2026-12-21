@@ -178,7 +178,10 @@ export function unqueuedSwitchFailure(
 	}
 	const login = error.loginFailure;
 	return login
-		? new AccountSwitchFailure("account_switch_current_login_failed", unchanged(login))
+		? new AccountSwitchFailure(
+				"account_switch_current_login_failed",
+				unchanged(login),
+			)
 		: error;
 }
 
@@ -207,12 +210,13 @@ export async function accountSwitchFailure(
 	error: unknown,
 	client: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
 ): Promise<unknown> {
-	// The login the switch would start on, refused while nothing changed, as
-	// the read after the refusal found (#2662). A refusal that names a check
-	// keeps it, for its own words or the dialog that makes a new account.
+	// The login the switch would start on can't be used, and nothing changed,
+	// as the read after the refusal found (#2662). A refusal that names a check
+	// keeps it, for its own words or the dialog that makes a new account. A
+	// login added again meanwhile isn't broken: the next switch reads it anew.
 	if (
 		error instanceof DureAgentRuntimeChangeRefusal &&
-		ownLoginFailure(error.code) &&
+		ownLoginFailure(error.code) === "managed_provider_credential_unavailable" &&
 		error.message === error.code
 	) {
 		return new AccountSwitchFailure(

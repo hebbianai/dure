@@ -180,7 +180,11 @@ describe("requestAgentCredentialTransition", () => {
 				targetCredentialId: "account-2",
 				sourcePanelId: `agent:${agent.id}`,
 			});
-			expect(mocks.switchRuntime).toHaveBeenCalledWith(agent.id, "account-2", {});
+			expect(mocks.switchRuntime).toHaveBeenCalledWith(
+				agent.id,
+				"account-2",
+				{},
+			);
 			expect(mocks.switchManaged).not.toHaveBeenCalled();
 		},
 	);
@@ -468,12 +472,11 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 			sourcePanelId: `agent:${agent.id}`,
 		}).catch((error: unknown) => error);
 
-	it.each([
-		"provider_credential_profile_unavailable",
-		"provider_credential_profile_stale_generation",
-	])("says %s changed nothing, once the runtime read as it was", async (code) => {
+	it("says a login that can't be used changed nothing, once the runtime read as it was", async () => {
 		mocks.switchRuntime.mockRejectedValueOnce(
-			new DureAgentRuntimeChangeRefusal(refusal(code)),
+			new DureAgentRuntimeChangeRefusal(
+				refusal("provider_credential_profile_unavailable"),
+			),
 		);
 		const failure = await toAccount2();
 		const said = t("agents.accountSwitch.unchanged", {
@@ -486,7 +489,17 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 
 	it.each([
 		// Under way, or not read: it may still finish.
-		["while it may still finish", refusal("provider_credential_profile_unavailable")],
+		[
+			"while it may still finish",
+			refusal("provider_credential_profile_unavailable"),
+		],
+		// Added again since this switch read it: the next switch reads it anew.
+		[
+			"for a login added again",
+			new DureAgentRuntimeChangeRefusal(
+				refusal("provider_credential_profile_stale_generation"),
+			),
+		],
 		// The check it names has its own words or the new-account dialog.
 		[
 			"naming a check of its own",

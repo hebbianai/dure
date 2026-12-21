@@ -43,7 +43,7 @@ describe("a change of mode, login or launch settings, as `dure runs switch-accou
   const work = { kind: "credential_reference", reference_id: "work", credential_generation: "g2" };
   const home = { ...work, reference_id: "home" };
   const switchToWork = agentRuntimeSelectionChange({ sourceRevision: 7, interactionProfile: "structured_protocol",
-    executionProfile: work, launchSelection: { model: "m2", effort: null } });
+    executionProfile: work, launchSelection: { model: "m2", effort: null, permissionMode: "default" } });
   const runs = (selectionRevision, executionProfile, extra = {}) => ({ schemaVersion: 1, state: "stable",
     receipt: { selectionRevision, executionProfile, authority: { interactionProfile: "structured_protocol" },
       model: "m2", permissionMode: "default", ...extra } });
@@ -52,13 +52,15 @@ describe("a change of mode, login or launch settings, as `dure runs switch-accou
 
   it.each([
     ["on the new login", runs(8, work), "completed"],
-    ["on it after a later change too", runs(9, work), "completed"],
+    // A later revision may be another change's, ending on the same targets.
+    ["on it after a later change", runs(9, work), "unknown"],
     ["still on the old login", runs(7, home), "not_changed"],
     // Nothing changed: it ran so at the revision the switch was asked from.
     ["on the new login already when asked", runs(7, work), "not_changed"],
     ["on the new login but in Terminal", runs(8, work, { authority: { interactionProfile: "native_cli" } }), "unknown"],
     ["on the new login with another model", runs(8, work, { model: "m1" }), "unknown"],
     ["on the new login with an effort set", runs(8, work, { effort: "high" }), "unknown"],
+    ["on the new login in another permission mode", runs(8, work, { permissionMode: "plan" }), "unknown"],
     ["on another login since", runs(8, home), "unknown"],
     ["switching to the new login", under(work), "under_way"],
     ["switching to another login", under(home), "unknown"],
@@ -69,7 +71,8 @@ describe("a change of mode, login or launch settings, as `dure runs switch-accou
 
   it("keeps the settings it does not name", () => {
     const toChat = agentRuntimeSelectionChange({ sourceRevision: 7, interactionProfile: "structured_protocol" });
-    expect(agentRuntimeChangeOutcome(runs(8, home, { model: "m9", effort: "low" }), toChat)).toBe("completed");
+    expect(agentRuntimeChangeOutcome(runs(8, home, { model: "m9", effort: "low", permissionMode: "plan" }), toChat))
+      .toBe("completed");
     expect(agentRuntimeChangeOutcome(under(home), toChat)).toBe("under_way");
   });
 });
