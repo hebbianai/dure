@@ -133,9 +133,9 @@ function runtimePids() {
 }
 
 // Linux names a process's program only in /proc/<pid>/exe. A process that ended
-// meanwhile has none, and another user's (pid 1, sshd on a CI runner) cannot be
-// read; neither is a runtime this user started.
-const NOT_THIS_USERS_PROCESS = new Set(["EACCES", "ENOENT", "EPERM", "ESRCH"]);
+// meanwhile has none, and another user's (such as pid 1) cannot be read;
+// neither is a runtime this user started.
+const ENDED_OR_ANOTHER_USERS = new Set(["EACCES", "ENOENT", "EPERM", "ESRCH"]);
 
 export function isRuntimeProcess(
   { command, pid },
@@ -149,7 +149,7 @@ export function isRuntimeProcess(
   try {
     return readExecutable(pid) === expected;
   } catch (error) {
-    if (NOT_THIS_USERS_PROCESS.has(error?.code)) return false;
+    if (ENDED_OR_ANOTHER_USERS.has(error?.code)) return false;
     throw error;
   }
 }

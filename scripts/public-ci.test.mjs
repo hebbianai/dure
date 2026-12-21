@@ -1724,8 +1724,14 @@ describe("public CI workflow wiring", () => {
         runner: { environment },
         steps: { "ghostty-proof": { outputs: { cacheHit: "" } } },
       });
-    // One part keeps the proof on main.
+    // A hosted runner restores the proof, or its inputs on a miss, in each part.
     const save = proofCaches.find((step) => step.uses.startsWith("actions/cache/save@"));
+    for (const step of proofCaches.filter((step) => step !== save))
+      for (const part of ["ghostty:managed", "ghostty:rest"]) expect(runs(step, "github-hosted", part), step.name).toBe(true);
+    const keys = job.steps.find((step) => step.id === "main-cache-keys");
+    expect(runs(keys, "github-hosted", "ghostty:rest")).toBe(true);
+    expect(runs(keys, "self-hosted", "ghostty:rest")).toBe(false);
+    // One part keeps the proof on main.
     expect(runs(save, "github-hosted", "ghostty:managed")).toBe(true);
     expect(runs(save, "github-hosted", "ghostty:rest")).toBe(false);
     // A queue runner's runner.temp differs from a hosted one's, so GitHub would

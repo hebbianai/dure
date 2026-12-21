@@ -906,7 +906,7 @@ jobs:
           fi
       - name: Name the caches only main keeps
         # As in the Hmux checks.
-        if: matrix.target
+        if: matrix.target && runner.environment == 'github-hosted'
         id: main-cache-keys
         run: node scripts/public-ci.mjs cache-keys
       - name: Restore the finished Ghostty VT proof
