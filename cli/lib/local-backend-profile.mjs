@@ -42,11 +42,69 @@ export function servedProfile(descriptor, backend) {
     backend.capabilities.includes(capability)));
 }
 
+const MAX_CATALOG_WRITE_ATTEMPTS = 5;
+
+/** Whether two canonical managed local profiles name the same backend
+ * generation and socket path. */
+export function sameLocalAuthority(left, right) {
+  return left?.expected?.backendId === right?.expected?.backendId &&
+    left?.expected?.generation === right?.expected?.generation &&
+    left?.transport?.endpoint?.path === right?.transport?.endpoint?.path;
+}
+
 /** Whether the catalog's `recorded` profile still says what `current` does. A
  * newer client may have recorded more of what the same service serves. */
 export function recordsProfile(recorded, current) {
-  return recorded.expected.generation === current.expected.generation &&
+  return sameLocalAuthority(recorded, current) &&
     current.expected.capabilities.every((capability) => recorded.expected.capabilities?.includes(capability));
+}
+
+/**
+ * Record `currentProfile` into the live `backend-profiles.json` catalog as it
+ * is now, preserving unrelated profile additions, updates or removals made
+ * while the backend was switching. Still fails with
+ * `local_backend_catalog_changed` when the catalog vanished, when the `local`
+ * profile was removed or replaced by a non-managed profile, or when another
+ * command recorded a different backend for the `local` profile meanwhile.
+ */
+export function recordCanonicalLocalProfile({
+  expectedPrevious,
+  currentProfile,
+  isCanonical,
+  parseCatalog,
+  readCatalogSource,
+  replaceCatalogSource,
+  fail,
+}) {
+  for (let attempt = 0; ; attempt += 1) {
+    const source = readCatalogSource();
+    if (source === null) fail("local_backend_catalog_changed");
+    const observed = parseCatalog(source);
+    const selected = observed.profiles.find((candidate) => candidate.id === LOCAL_PROFILE_ID);
+    if (!selected || !isCanonical(selected)) {
+      fail("local_backend_catalog_changed");
+    }
+    if (recordsProfile(selected, currentProfile)) {
+      return observed;
+    }
+    if (!sameLocalAuthority(selected, expectedPrevious) && !sameLocalAuthority(selected, currentProfile)) {
+      fail("local_backend_catalog_changed");
+    }
+    const document = JSON.parse(source);
+    const updated = { ...currentProfile, default: selected.default };
+    document.profiles = document.profiles.map((candidate) =>
+      candidate.id === LOCAL_PROFILE_ID ? updated : candidate,
+    );
+    const next = `${JSON.stringify(document, null, 2)}\n`;
+    try {
+      replaceCatalogSource(next, source);
+      return parseCatalog(next);
+    } catch (error) {
+      if (error?.code !== "local_backend_catalog_changed" || attempt === MAX_CATALOG_WRITE_ATTEMPTS - 1) {
+        throw error;
+      }
+    }
+  }
 }
 
 // What another command that switches the backend changes under a read.
