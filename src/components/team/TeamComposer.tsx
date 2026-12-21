@@ -358,7 +358,11 @@ export function TeamComposer({
 							/>
 							<TeamMessageQuote
 								quote={replyTo}
-								onGo={() => useChannelsView.getState().goToMessage(conversation, replyTo.seq)}
+								// The person is writing: the focus and the caret stay in the box.
+								onGo={() => {
+									useChannelsView.getState().goToMessage(conversation, replyTo.seq, { focusStays: true });
+									inputRef.current?.focus();
+								}}
 								className="flex-1 border-l-0 pl-0"
 							/>
 							<IconButton

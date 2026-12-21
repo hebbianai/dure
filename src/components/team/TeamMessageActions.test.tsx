@@ -253,9 +253,13 @@ describe("replying to one message", () => {
 		expect(quoteInBox()).toBe(t("team.message.quote", { name: "Theo", words: "The login work is split in three." }));
 		expect(screen.getByRole("img", { name: t("team.message.answer") })).toBeTruthy();
 		expect(document.activeElement).toBe(field);
-		// A press on it goes to the message, and the reply stays as it is.
-		fireEvent.click(document.querySelector('[data-slot="team-reply-to"] [data-slot="team-quote"]') as HTMLElement);
-		expect(useChannelsView.getState().messageJump).toMatchObject({ conversation: C, seq: 1 });
+		// A press on it goes to the message; the reply stays as it is, and the
+		// focus in the box, where the person is writing.
+		const inBox = document.querySelector('[data-slot="team-reply-to"] [data-slot="team-quote"]') as HTMLElement;
+		inBox.focus();
+		fireEvent.click(inBox);
+		expect(useChannelsView.getState().messageJump).toMatchObject({ conversation: C, seq: 1, focusStays: true });
+		expect(document.activeElement).toBe(field);
 		useChannelsView.setState({ messageJump: null });
 		expect(quoteInBox()).toBe(t("team.message.quote", { name: "Theo", words: "The login work is split in three." }));
 		// Another one picked takes its place.
@@ -350,7 +354,7 @@ describe("a message that replies to one", () => {
 			// A button named by what it says.
 			expect(screen.getByRole("button", { name: quote() ?? "" })).toBe(line);
 			fireEvent.click(line);
-			expect(asked()).toMatchObject({ conversation: C, seq: 1 });
+			expect(asked()).toMatchObject({ conversation: C, seq: 1, focusStays: false });
 			cleanup();
 		}
 		useChannelsView.setState({ messageJump: null });
