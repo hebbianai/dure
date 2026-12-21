@@ -171,24 +171,25 @@ impl Computer {
     }
 
     /// A continuation the older Host verifies, sent through its own attach
-    /// broker. Its receipt may project the identity in an older shape, so
-    /// this build's client does not match it; [`Self::projected`] reads what
-    /// the Host projects instead.
+    /// broker. `None` when the Host answered with a receipt this build's
+    /// client can't match to the fence, as an older Host's receipt shape is:
+    /// the Host took the report all the same, and the claim it writes shows
+    /// whether it accepted the continuation.
     fn report_continuation(
         &self,
         source: &SessionDescriptor,
         conversation: &str,
         previous: &str,
         sequence: u64,
-    ) -> AgentStateReportOutcome {
+    ) -> Option<AgentStateReportOutcome> {
         let fence = source.fence().unwrap();
         let identity = ProviderConversationIdentity {
             provider_id: PROVIDER.into(),
             conversation_id: conversation.into(),
             previous_conversation_id: Some(previous.into()),
-            expected_fence: None,
+            expected_fence: Some(fence.clone()),
         };
-        ManagedAgentStateReporter::new(&self.older, &self.cwd)
+        match ManagedAgentStateReporter::new(&self.older, &self.cwd)
             .with_discovery_root(self.discovery_root())
             .report_agent_state_for_fence(
                 ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
@@ -201,13 +202,22 @@ impl Computer {
                     ..AgentStateReport::identity_only(identity)
                 },
                 fence,
-            )
-            .unwrap_or_else(|error| {
-                panic!(
-                    "{}: reporting {previous} -> {conversation}: {error}",
+            ) {
+            Ok(outcome) => Some(outcome),
+            Err(crate::ClientError::InconsistentStream { reason })
+                if reason.contains("receipt does not match") =>
+            {
+                eprintln!(
+                    "{}: {previous} -> {conversation} answered with an older receipt",
                     self.older.display()
-                )
-            })
+                );
+                None
+            }
+            Err(error) => panic!(
+                "{}: reporting {previous} -> {conversation}: {error}",
+                self.older.display()
+            ),
+        }
     }
 
     /// The conversation the Host of `session` projects, when it projects one.
@@ -424,15 +434,15 @@ fn every_shipped_runtime_resumes_conversations_beside_an_observed_claim() {
         {
             // Its provider continues into the other observed conversation,
             // and the older Host claims it as it claims any continuation.
-            assert_eq!(
-                computer.report_continuation(
-                    &older_writer,
-                    "conversation-observed-continued",
-                    "conversation-older-own",
-                    1,
-                ),
-                AgentStateReportOutcome::Applied,
-                "{}",
+            let outcome = computer.report_continuation(
+                &older_writer,
+                "conversation-observed-continued",
+                "conversation-older-own",
+                1,
+            );
+            assert!(
+                outcome.is_none_or(|outcome| outcome == AgentStateReportOutcome::Applied),
+                "{}: {outcome:?}",
                 older.display()
             );
             let projected = computer.projected("older-writer");
@@ -454,14 +464,20 @@ fn every_shipped_runtime_resumes_conversations_beside_an_observed_claim() {
                 older.display()
             );
             // `/clear` still goes through.
+            let outcome = computer.report_continuation(
+                &older_writer,
+                "conversation-older-cleared",
+                "conversation-observed-continued",
+                2,
+            );
+            assert!(
+                outcome.is_none_or(|outcome| outcome == AgentStateReportOutcome::Applied),
+                "{}: {outcome:?}",
+                older.display()
+            );
             assert_eq!(
-                computer.report_continuation(
-                    &older_writer,
-                    "conversation-older-cleared",
-                    "conversation-observed-continued",
-                    2,
-                ),
-                AgentStateReportOutcome::Applied,
+                computer.holder("conversation-older-cleared").as_deref(),
+                Some("older-writer"),
                 "{}",
                 older.display()
             );
