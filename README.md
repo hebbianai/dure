@@ -1,7 +1,10 @@
-# Work place history baseline
+# Work place history evidence — #3256 / #3267
 
-Source: current main 2050d20fc51c27cf570a8b7b36b5e3ecf483cbf6.
+The same Chromium journey in two full windows, with the actual frontend and canned backend data.
 
-Chromium on Linux, real frontend components with canned backend data, two full windows. No native app claim. 49 observations: 44 failures, 5 passes, no page errors. Captures show Back leaving conversation B and the Cedar project in place.
+- Before: main `5b92c77ca8e9134496cca2d3866e2b0bfe4055bb`, 51 observations: 46 failures and 5 correct controls.
+- After: `f90d1a4429fde2db2a1993b4eaac43e2fa9c7900`, all 51 observations pass, no page errors.
 
-See issue #3256 for the case list.
+Both captures use the full application stylesheet. `work-back.png` follows A → B → Back; `space-back.png` follows New → Desk → Cedar → Back. Reports include sends, reorder, removed conversations/panes, brackets, mouse Back/Forward and window isolation. The start counter remains one after history restores the newly created conversation.
+
+This is Linux Chromium evidence, not native application evidence. The original investigation captures remain at the branch root; use `before/` and `after/` for the final paired evidence.
