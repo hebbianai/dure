@@ -127,7 +127,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.nativeChat.error.showBackends": "Show backends",
 	"agents.nativeChat.reason.request": "Answer the request above to continue.",
 	"agents.nativeChat.approval.title": "Allow {tool}?",
-	"agents.nativeChat.approval.inTerminal": "Answer this request in the terminal.",
+	"agents.nativeChat.approval.inTerminal": "Answer this request in the terminal. Dure answers here only a request it sees whole there, with nothing typed since it asked.",
 	"agents.nativeChat.answer.openTerminal": "Open the terminal",
 	"agents.nativeChat.question.inTerminal": "Answer this question in the terminal.",
 	"agents.nativeChat.approval.unshown.file_change": "Only the file is shown. The change is in the terminal.",
