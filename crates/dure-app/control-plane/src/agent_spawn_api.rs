@@ -68,6 +68,7 @@ pub(crate) async fn list(
     let (receipts, next_cursor) = run_page(store, body.after.as_ref(), listing).await?;
     let mut runs: Vec<_> = receipts.iter().map(run_entry).collect();
     pull_requests::attach_to_runs(store, &receipts, &mut runs).await;
+    crate::agent_name::attach_to_runs(store, &mut runs).await;
     let mut page =
         serde_json::json!({ "schemaVersion": 1, "runs": runs, "nextCursor": next_cursor });
     if let Some(notices) = pull_requests::observation_json(observations) {
@@ -1058,6 +1059,60 @@ mod tests {
         );
         // Every repository is observed, so the page carries no notices.
         assert!(listed.get("pullRequestObservation").is_none());
+    }
+
+    /// `dure runs list` and `show` read an Agent's given name from its Runs
+    /// (#1978); the handle the Run started with stays its `name`.
+    #[tokio::test]
+    async fn a_listed_run_carries_the_name_somebody_gave_its_agent() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+            .await
+            .unwrap();
+        let providers = crate::provider_extension::test_local_agent_provider_registry();
+        let receipt = preview(
+            &store,
+            &providers,
+            "dure-local",
+            "generation-1",
+            project(),
+            request("worker"),
+            1,
+        )
+        .await
+        .unwrap();
+        crate::agent_spawn_records::prepare(
+            &store,
+            &receipt,
+            std::path::Path::new("/workspace/dure"),
+            "Dure",
+            "/workspace/dure",
+            2,
+        )
+        .await
+        .unwrap();
+        let listed = async || {
+            let body = AgentSpawnListBody {
+                schema_version: 1,
+                after: None,
+                selector: None,
+            };
+            list(&store, &Default::default(), body).await.unwrap()["runs"][0].clone()
+        };
+        assert!(listed().await.get("givenName").is_none());
+
+        let name = dure_app::AgentNameInputV1::new("서버 메시지").unwrap();
+        store
+            .rename_agent(
+                &receipt.plan.agent_id,
+                &name,
+                dure_app::AgentNamedByV1::Person,
+            )
+            .await
+            .unwrap();
+        let run = listed().await;
+        assert_eq!(run["givenName"], "서버 메시지");
+        assert_eq!(run["name"], "worker");
     }
 
     #[tokio::test]

@@ -470,6 +470,9 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "Não foi possível compartilhar as conversas ({code}).",
 	"agents.accountSwitch.unfinished": "Não foi possível concluir a troca de conta.",
 	"agents.accountSwitch.stateUnknown": "O Dure ainda não sabe se o agente está ocioso, porque ele não informou nada desde que iniciou. Envie uma mensagem e troque de conta quando ele responder.",
+	"agents.accountSwitch.accountFolder":
+		"A pasta da nova conta já tem {entries} onde o Dure vincula o que é compartilhado. Tire esses itens da pasta e troque de conta de novo.",
+	"agents.accountSwitch.moreEntries": "mais {count}",
 	"agents.accountSwitch.unchanged": "{reason} Nada foi alterado.",
 	"agents.accountSwitch.stopped": "{reason} O agente parou. Ao retomar, ele volta com a conta anterior.",
 	"agents.accountSharing.oldFolders": "Os logins e as permissões dos projetos continuam em suas contas. As pastas antigas ficam como estavam:",
@@ -801,6 +804,11 @@ export const agents: Record<string, string> = {
 	"agents.update.updateNow": "Atualizar agora",
 	"agents.update.state.scheduledTasks": "Tem tarefas agendadas, então espera por você.",
 	"agents.update.auto.title": "Atualizar agentes após cada atualização",
-	"agents.update.auto.desc": "Depois que o Dure atualiza, os agentes reiniciam na nova versão quando descansam. Um agente com tarefas agendadas, texto não enviado ou uma pergunta espera por você.",
+	"agents.update.auto.desc": "Depois que o Dure atualiza, os agentes reiniciam na nova versão quando descansam. Um agente com tarefas agendadas, texto não enviado ou uma pergunta espera por você. Um agente que ainda tenha trabalho em segundo plano após 10 minutos recebe uma vez o pedido de encerrá-lo.",
 	"agents.update.auto.needsBackend": "Precisa de um backend do Dure mais recente neste computador.",
+	"agents.update.askOne": "Pedir a 1 que termine",
+	"agents.update.askMany": "Pedir a {count} que terminem",
+	"agents.update.state.asked": "Foi pedido que encerre o trabalho em segundo plano. Aguarda até que encerre.",
+	"agents.update.state.tryingAgain": "Reinício recusado. Tentando de novo.",
+	"agents.update.state.updatedUntold": "Atualizado. O Dure diz a ele para retomar o trabalho em segundo plano.",
 };

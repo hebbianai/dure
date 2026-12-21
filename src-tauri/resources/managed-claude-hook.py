@@ -883,9 +883,13 @@ def slim_event(native, tool_input):
     return minimal
 
 
+def pre_tool_use_stamp(root, session_id):
+    return os.path.join(root, "hook-throttle", "pretooluse-{}.stamp".format(session_id))
+
+
 def pre_tool_use_coalesced(root, session_id):
-    stamp_dir = os.path.join(root, "hook-throttle")
-    stamp = os.path.join(stamp_dir, "pretooluse-{}.stamp".format(session_id))
+    stamp = pre_tool_use_stamp(root, session_id)
+    stamp_dir = os.path.dirname(stamp)
     now = time.time()
     try:
         if now - os.lstat(stamp).st_mtime < PRE_TOOL_USE_COALESCE_SECONDS:
@@ -901,6 +905,16 @@ def pre_tool_use_coalesced(root, session_id):
     except Exception:
         pass
     return False
+
+
+def pre_tool_use_forgotten(root, session_id):
+    """Anything else the main thread reports, such as the turn's Stop, is
+    newer than the tool call the stamp stands for: the next one reports again,
+    so a turn its Stop hook keeps going reads as working."""
+    try:
+        os.unlink(pre_tool_use_stamp(root, session_id))
+    except OSError:
+        pass
 
 
 def absolute_git_path(path):
@@ -1015,15 +1029,14 @@ def main():
     root, writable = app_root()
     # Subagent tool calls coalesce apart: they must never suppress the
     # parent's own tool call, which starts foreground work.
-    if (
-        native.get("hook_event_name") == "PreToolUse"
-        and writable
-        and pre_tool_use_coalesced(
+    if writable and native.get("hook_event_name") == "PreToolUse":
+        if pre_tool_use_coalesced(
             root,
             fence["session_id"] + (".subagent" if claude_subagent(native) else ""),
-        )
-    ):
-        return
+        ):
+            return
+    elif writable and not claude_subagent(native):
+        pre_tool_use_forgotten(root, fence["session_id"])
     if os.path.isabs(HMUX_RUNTIME_EXECUTABLE):
         report_claude(native, fence, deadline, root if writable else None)
         return

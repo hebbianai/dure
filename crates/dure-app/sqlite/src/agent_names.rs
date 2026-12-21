@@ -1,0 +1,106 @@
+//! The name in plain words somebody gave an Agent (#1978), and who. Its
+//! display name stays the one it is registered and addressed by: link
+//! delivery and the client outbox take it as a token.
+
+use dure_app::{AgentIdV1, AgentNameInputV1, AgentNamedByV1, AgentRenameV1, DomainStoreErrorV1};
+use sqlx::{QueryBuilder, Row, Sqlite};
+
+use crate::SqliteDomainStore;
+use crate::agent_runtime_removal::PRESENT_AGENT;
+use crate::error::{corrupt_identifier, corrupt_row, map_sqlx};
+
+/// NULL while nobody named the Agent.
+pub(crate) const ADD_GIVEN_NAME: &str = "ALTER TABLE agents ADD COLUMN given_name TEXT";
+pub(crate) const ADD_NAMED_BY: &str =
+    "ALTER TABLE agents ADD COLUMN named_by TEXT CHECK (named_by IN ('person', 'agent'))";
+
+impl SqliteDomainStore {
+    /// The names somebody gave those of `agent_ids` that have one.
+    pub async fn given_agent_names(
+        &self,
+        agent_ids: &[AgentIdV1],
+    ) -> Result<Vec<(AgentIdV1, String)>, DomainStoreErrorV1> {
+        if agent_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut query = QueryBuilder::<Sqlite>::new(
+            "SELECT agent_id, given_name FROM agents WHERE given_name IS NOT NULL AND agent_id IN (",
+        );
+        {
+            let mut ids = query.separated(", ");
+            for agent_id in agent_ids {
+                ids.push_bind(agent_id.as_str());
+            }
+        }
+        query.push(")");
+        let rows = query
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("read_given_agent_names", error))?;
+        rows.iter()
+            .map(|row| {
+                let column = |error| corrupt_row("agents", error);
+                let agent_id =
+                    AgentIdV1::new(row.try_get::<String, _>("agent_id").map_err(column)?)
+                        .map_err(|error| corrupt_identifier("named agent", error))?;
+                Ok((agent_id, row.try_get("given_name").map_err(column)?))
+            })
+            .collect()
+    }
+
+    /// Gives the Agent `name`, as `by` asks. An Agent this store does not know,
+    /// or whose removal finished, is not found.
+    pub async fn rename_agent(
+        &self,
+        agent_id: &AgentIdV1,
+        name: &AgentNameInputV1,
+        by: AgentNamedByV1,
+    ) -> Result<AgentRenameV1, DomainStoreErrorV1> {
+        const OPERATION: &str = "rename_agent";
+        let mut transaction = self.begin_immediate_with_retry(OPERATION).await?;
+        let present: bool = sqlx::query_scalar(PRESENT_AGENT)
+            .bind(agent_id.as_str())
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(|error| map_sqlx(OPERATION, error))?;
+        if !present {
+            return Err(DomainStoreErrorV1::NotFound {
+                entity: "agent",
+                id: agent_id.as_str().to_owned(),
+            });
+        }
+        let (held, held_by): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT given_name, named_by FROM agents WHERE agent_id = ?1")
+                .bind(agent_id.as_str())
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(|error| map_sqlx(OPERATION, error))?;
+        let held_by = held_by.as_deref();
+        if by == AgentNamedByV1::Agent && held_by == Some(AgentNamedByV1::Person.as_str()) {
+            return Ok(AgentRenameV1::NamedByPerson);
+        }
+        // A person giving an agent's words again only takes them over.
+        let changed = held.as_deref() != Some(name.as_str());
+        if changed || held_by != Some(by.as_str()) {
+            // `updated_at_ms` stays the registration's: upsert refuses a
+            // registration older than it.
+            sqlx::query("UPDATE agents SET given_name = ?2, named_by = ?3 WHERE agent_id = ?1")
+                .bind(agent_id.as_str())
+                .bind(name.as_str())
+                .bind(by.as_str())
+                .execute(&mut *transaction)
+                .await
+                .map_err(|error| map_sqlx(OPERATION, error))?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(|error| map_sqlx(OPERATION, error))?;
+        Ok(AgentRenameV1::Renamed { changed })
+    }
+}
+
+#[cfg(test)]
+#[path = "agent_name_tests.rs"]
+mod tests;

@@ -9,6 +9,7 @@ import { installQaErrorCapture } from "@/lib/qa/installQaErrorCapture";
 import { qaRuntimeErrorLedger } from "@/lib/qa/qaRuntimeErrorLedger";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { qaLog } from "@/lib/qa/qaLog";
+import { isTerminalInput } from "@/lib/terminal/interaction/terminalInputMarker";
 
 export { qaLog } from "@/lib/qa/qaLog";
 
@@ -627,7 +628,7 @@ function runImeLiveOverlay() {
     const el = t as HTMLElement | null;
     if (!el) return "?";
     if (el === ta) return "PLAIN";
-    if (el.matches(".structured-terminal-host textarea")) return "TERMINAL";
+    if (isTerminalInput(el)) return "TERMINAL";
     return `${el.tagName}.${el.className?.toString().slice(0, 20)}`;
   };
 

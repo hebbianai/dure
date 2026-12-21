@@ -297,7 +297,7 @@ export function SettingsDialog({ onClose, initialPage = "appearance" }: {
               {page === "servers" && (
                 <>
                   {backends ? <BackendsPage onClose={onClose} shown={server} /> : <PageTitle title={t("settings.nav.servers")} />}
-                  <div data-section="environments" className="flex flex-col gap-6"><EnvironmentsPage /></div>
+                  <div data-section="environments" className="flex flex-col gap-6"><EnvironmentsPage onClose={onClose} /></div>
                 </>
               )}
               {page === "storage" && (

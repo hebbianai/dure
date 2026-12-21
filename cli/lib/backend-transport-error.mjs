@@ -3,6 +3,7 @@
 // importing the whole transport.
 
 import { normalizeBackgroundWork } from "./background-work-summary.mjs";
+import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { sharingRefusalSentence } from "./contracts/conversation-sharing-refusal.mjs";
 
 const MAX_TOKEN_LENGTH = 128;
@@ -103,11 +104,33 @@ export function integrationRefusalDetails(details) {
   };
 }
 
+/** A provider's failure as the CLI says it: its code, then its own sentence,
+ * as the app's Chat shows them. Control characters become spaces, so the
+ * provider's words can't steer the terminal. */
+export function providerFailureText(code, detail) {
+  return [code, detail].filter(Boolean).join(": ").replace(/\p{Cc}+/gu, " ");
+}
+
+const PROVIDER_FAILED = "agent_conversation_provider_failed";
+
+/** Why a Chat's provider failed a command the backend refused (#2653). */
+function providerFailure({ code, message, details }) {
+  const providerCode = details?.providerCode;
+  if (code !== PROVIDER_FAILED || !validTransportToken(providerCode)) return undefined;
+  // The backend says `provider command <code>: <the provider's sentence>`.
+  const prefix = `provider command ${providerCode}: `;
+  const sentence = message.startsWith(prefix) ? message.slice(prefix.length) : "";
+  return { providerCode, remoteMessage: providerFailureText(providerCode, sentence) };
+}
+
 /** What the CLI keeps of the refusal `error` that the backend behind `profile`
  * answered with. The transport has checked its shape and its disposition. */
 export function remoteRefusalDetails(profile, error) {
   const { disposition, reasonCode, throughProfileId } = error.details ?? {};
-  const remoteMessage = sharingRefusalSentence(error);
+  const provider = providerFailure(error);
+  // Remote text stays private but for sentences a reviewed contract reads.
+  const remoteMessage = sharingRefusalSentence(error) ?? accountFolderSentence(error) ??
+    provider?.remoteMessage;
   const backgroundWork = normalizeBackgroundWork(error.details?.backgroundWork);
   const waits = parseWaitsForPrevious(error.details?.waitsForPrevious);
   return {
@@ -115,6 +138,7 @@ export function remoteRefusalDetails(profile, error) {
     ...(waits ? { waitsForPrevious: waits, nextStep: waitsForPreviousSentence(profile, waits) } : {}),
     ...(disposition ? { disposition } : {}),
     ...(validTransportToken(reasonCode) ? { reasonCode } : {}),
+    ...(provider ? { providerCode: provider.providerCode } : {}),
     ...integrationRefusalDetails(error.details),
     ...(remoteMessage ? { remoteMessage } : {}),
     ...(backgroundWork ? { backgroundWork } : {}),

@@ -12,7 +12,7 @@ import {
 } from "@/components/team/TeamMessageParts";
 import { TeamName } from "@/components/team/TeamName";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
-import { TeamQuestion } from "@/components/team/TeamQuestion";
+import { TeamAsk } from "@/components/team/TeamAsk";
 import { TeamRefusedChanges, TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -206,7 +206,7 @@ export function TeamMessageRow({
 				mode !== "read" && "bg-glass-tint-hover/60",
 			)}
 		>
-			{!grouped && <TeamAvatar principal={author} size={24} className="row-span-2 mt-0.5" />}
+			{!grouped && <TeamAvatar principal={author} size={24} live={false} className="row-span-2 mt-0.5" />}
 			{!grouped && (
 				<header className="col-start-2 flex h-6 min-w-0 items-baseline gap-1.5 pt-0.5">
 					<span className="truncate text-xs font-medium text-foreground">
@@ -260,7 +260,7 @@ export function TeamMessageRow({
 					/>
 				)}
 				{!deleted && <TeamAttachments conversation={conversation} message={message} />}
-				{!deleted && message.question && <TeamQuestion conversation={conversation} message={message} />}
+				{!deleted && message.ask?.response && <TeamAsk conversation={conversation} message={message} />}
 				{!deleted && (
 					<Reactions
 						message={message}

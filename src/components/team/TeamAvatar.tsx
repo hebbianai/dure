@@ -18,15 +18,19 @@ function tintStyle(id: string): CSSProperties {
 
 /** Who a row is about. 24 leads an author row; 16 sits in a list beside a
  * name. An agent is its provider glyph with its live state on the corner,
- * the mark every agent surface draws; a person is their initial; someone
- * not known yet is blank. */
+ * the mark every agent surface draws, unless `live` is false; a person is
+ * their initial; someone not known yet is blank. */
 export function TeamAvatar({
 	principal,
 	size,
+	live = true,
 	className,
 }: {
 	principal: TeamPrincipal | undefined;
 	size: 16 | 24;
+	/** Its live state on the corner. A message says who wrote it, not how
+	 * they are now: the list and the head show that. */
+	live?: boolean;
 	className?: string;
 }) {
 	const box = size === 24 ? "size-6" : "size-4";
@@ -35,7 +39,7 @@ export function TeamAvatar({
 		const glyph = (
 			<AgentActivityGlyph
 				provider={principal.provider}
-				activity={agentDisplayState(state)}
+				activity={live ? agentDisplayState(state) : undefined}
 				size={14}
 			/>
 		);

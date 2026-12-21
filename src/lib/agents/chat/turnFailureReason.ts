@@ -150,7 +150,11 @@ export function presentTurnFailure(
 			? PROVIDER_ERROR_CAUSES.find((rule) => rule.matches(cause))
 			: undefined;
 	const { copy, recoveries } = refined ?? REASON_COPY[reason];
-	return { copy, detail: causeDetail(cause), recoveries };
+	// A usage limit's sentence says why the turn was refused; its status
+	// adds nothing.
+	const detail =
+		reason === "usage_limit" ? (cause?.words ?? null) : causeDetail(cause);
+	return { copy, detail, recoveries };
 }
 
 /** Store-derived current failure, independent of the displayed row window. */
