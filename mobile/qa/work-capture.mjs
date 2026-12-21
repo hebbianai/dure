@@ -41,7 +41,7 @@ const WORK = [
 	["incoming-plain", "work.html?scene=incoming-plain"],
 ];
 // `name=page` names a scene; a bare name picks the Work list's by name.
-const named = args.filter((arg) => arg.includes("=")).map((arg) => arg.split("=", 2));
+const named = args.filter((arg) => arg.includes("=")).map((arg) => [arg.slice(0, arg.indexOf("=")), arg.slice(arg.indexOf("=") + 1)]);
 const picked = args.filter((arg) => !arg.includes("="));
 const SCENES = [...named, ...WORK.filter(([name]) => picked.includes(name))];
 if (!args.length) SCENES.push(...WORK);

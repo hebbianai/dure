@@ -1,7 +1,9 @@
 /** Canonical English copy. New messages use semantic IDs; legacy source keys remain supported. */
 export const en: Record<string, string> = {
   "new.runBlocked": "The note is saved, but the run needs attention. Check its recovery on the computer, then check again here.",
-  "new.chooseProvider": "Choose a provider in Run to send this note.",
+  "new.chooseProvider": "Choose a provider…",
+  "new.defaultSettings": "default settings",
+  "new.reportsTo": "reports to {name}",
   "new.project": "Project",
   "new.providerDefault": "Provider default",
   "new.account.signed_out": "Signed out",
@@ -9,7 +11,7 @@ export const en: Record<string, string> = {
   "new.chooseThisFolder": "Choose {folder}",
   "new.chooseAFolder": "Choose folder",
   "new.title": "New",
-  "new.placeholder": "Write a note to start a new agent…",
+  "new.placeholder": "Message a new agent",
   "new.send": "Send",
   "new.to": "To New agent · {place}",
   "new.named": "named {name}",

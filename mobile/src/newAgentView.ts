@@ -13,13 +13,17 @@ import { folderName } from "./folderBrowser";
 import { t } from "./i18n";
 import type { FolderBrowserOutcome } from "./ipc";
 import {
+	changedRunSettings,
 	currentLead,
 	finished,
 	freezeNew,
 	keepNew,
+	lastNewProvider,
 	NEW_DRAFT_KEY,
+	preselectProvider,
 	readNew,
 	recoverNew,
+	rememberNewProvider,
 	type KeptNew,
 	type NewAnswer,
 	type NewAttempt,
@@ -91,6 +95,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	let notice: string | undefined;
 	let unreadable = false;
 	let nameEditing = false;
+	/** The provider is still to be preselected for this New on its computer. */
+	let preselect = false;
 	const to = element("button", "new-agent__to");
 	to.type = "button";
 	const named = element("div", "new-agent__named");
@@ -100,16 +106,16 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	lead.type = "button";
 	const feedback = element("div", "new-agent__feedback");
 	feedback.setAttribute("role", "status");
-	const leading = element("div", "new-agent__address");
-	leading.append(to, named);
-	const controls = element("div", "new-agent__settings");
-	controls.append(run, feedback);
+	const address = element("div", "new-agent__address");
+	address.append(to, named);
+	// Who the note is to and how it runs are quiet lines over the field; the
+	// field holds only the note and Send, as every conversation's does.
+	const head = element("div", "new-agent__head");
+	head.append(address, run);
 	const frame = createChatFrame({
 		className: "new-agent",
 		top: element("div"),
-		aboveComposer: [lead],
-		composerLeading: [leading],
-		composerControls: [controls],
+		aboveComposer: [lead, feedback, head],
 		refresh: () => void refresh(),
 	});
 	frame.input.placeholder = t("new.placeholder");
@@ -191,6 +197,61 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		offer?.models.find(({ id }) => id === defaulted("model"))?.label ??
 		defaulted("model") ??
 		inherit();
+	const reportsTo = () =>
+		offer?.agents.find(
+			({ agentId }) => agentId === kept.draft.parentClaim?.agentId,
+		)?.name;
+	/**
+	 * One line naming only what differs from the computer's defaults, or that
+	 * none does; an action when there is nothing to run on yet.
+	 */
+	function runLine(hub: NewComputer | undefined): {
+		text: string;
+		action: boolean;
+	} {
+		if (!hub) return { text: t("new.chooseComputer"), action: true };
+		if (!offer) return { text: hub.label, action: false };
+		if (!defaulted("providerId"))
+			return {
+				text: `${hub.label} · ${t("new.chooseProvider")}`,
+				action: true,
+			};
+		const labels = {
+			providerId: providerLabel,
+			executionProfile: accountLabel,
+			model: modelLabel,
+			effort: () => defaulted("effort") ?? inherit(),
+			permissionOverride: () =>
+				permissionLabel(defaulted("permissionOverride")),
+		};
+		const parent = reportsTo();
+		const changed = [
+			...changedRunSettings(kept.draft, offer.defaults).map((key) =>
+				labels[key](),
+			),
+			...(parent ? [t("new.reportsTo", { name: parent })] : []),
+		];
+		return {
+			text: [
+				hub.label,
+				...(changed.length ? changed : [t("new.defaultSettings")]),
+			].join(" · "),
+			action: false,
+		};
+	}
+	/** Once per opened New or changed computer: the provider it starts with. */
+	function preselectOnce(next: NewOffer): boolean {
+		if (!preselect || frozen() || unreadable) return false;
+		preselect = false;
+		if (kept.draft.providerId) return false;
+		const providerId = preselectProvider(
+			next,
+			lastNewProvider(ports.storage, kept.draft.hubId),
+		);
+		if (!providerId || providerId === next.defaults.providerId) return false;
+		kept = { ...kept, draft: { ...kept.draft, providerId } };
+		return true;
+	}
 	function paint(): void {
 		frame.input.placeholder = t("new.placeholder");
 		frame.send.setAttribute("aria-label", t("new.send"));
@@ -222,25 +283,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			};
 			named.replaceChildren(button);
 		}
-		const parts = [
-			hub?.label ?? t("new.chooseComputer"),
-			accountLabel(),
-			providerLabel(),
-			modelLabel(),
-			defaulted("effort") ?? inherit(),
-			permissionLabel(defaulted("permissionOverride")),
-		];
-		run.replaceChildren(
-			...parts.map((part, index) => {
-				const item = element(
-					"span",
-					"new-agent__run-part",
-					`${index ? "· " : ""}${part}`,
-				);
-				return item;
-			}),
-		);
-		run.setAttribute("aria-label", t("new.run"));
+		const line = runLine(hub);
+		run.textContent = line.text;
+		run.classList.toggle("new-agent__run--action", line.action);
 		run.hidden = !!hub?.reachable && !hub.offered;
 		const target =
 			hub?.reachable && hub.offered
@@ -274,9 +319,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 						? t("new.updateBackend")
 						: loading
 							? t("new.loading")
-							: !defaulted("providerId")
-								? t("new.chooseProvider")
-								: undefined);
+							: undefined);
 		if (text) feedback.append(element("p", undefined, text));
 		if (!busy && (frozen() || !hub?.reachable)) {
 			feedback.append(
@@ -361,6 +404,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		}
 		loading = true;
 		redraw();
+		let preselected = false;
 		try {
 			const answer = await ports.offer(kept.draft.hubId, {
 				schemaVersion: 1,
@@ -375,6 +419,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 					...kept,
 					offer: { hubId: kept.draft.hubId, selection, value: offer },
 				};
+				preselected = preselectOnce(offer);
 				save();
 			} else failure = answer.error;
 		} catch {
@@ -385,6 +430,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				redraw();
 			}
 		}
+		// The preselected provider's own accounts, models and defaults.
+		if (preselected) await loadOffer();
 	}
 	async function refresh(): Promise<void> {
 		try {
@@ -463,6 +510,12 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				: await startAttempt(attempt);
 			if ("error" in answer) failure = answer.error;
 			else {
+				if (attempt.input.providerId)
+					rememberNewProvider(
+						ports.storage,
+						attempt.hubId,
+						attempt.input.providerId,
+					);
 				kept = {
 					...kept,
 					attempt: {
@@ -528,7 +581,10 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			});
 			folders = undefined;
 			show(undefined);
-			if (changed) void loadOffer();
+			if (changed) {
+				preselect = true;
+				void loadOffer();
+			}
 		},
 		show: (next) => {
 			folders = next;
@@ -623,12 +679,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				["model", modelLabel()],
 				["effort", defaulted("effort") ?? inherit()],
 				["permissions", permissionLabel(defaulted("permissionOverride"))],
-				[
-					"reports",
-					offer?.agents.find(
-						({ agentId }) => agentId === kept.draft.parentClaim?.agentId,
-					)?.name ?? t("new.nobody"),
-				],
+				["reports", reportsTo() ?? t("new.nobody")],
 			];
 			for (const [key, value] of rows) {
 				const row = button("", () => show(key));
@@ -643,7 +694,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			}
 		} else if (active === "computer") {
 			for (const hub of ports.computers())
-				choose(hub.label, () =>
+				choose(hub.label, () => {
+					preselect = true;
 					selected(
 						{
 							hubId: hub.id,
@@ -656,8 +708,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 							parentClaim: undefined,
 						},
 						true,
-					),
-				);
+					);
+				});
 		} else if (active === "provider") {
 			if (offer?.defaults.providerId)
 				choose(inherit(), () =>
@@ -748,7 +800,11 @@ export function createNewAgentView(ports: NewAgentPorts) {
 				unreadable = true;
 				notice = t("new.storageFailed");
 			}
+			preselect = true;
 			frame.input.value = kept.draft.note;
+			// Still in the tap that opened New: iOS raises the keyboard only for a
+			// focus the person's own tap caused.
+			if (!frozen() && !unreadable) frame.input.focus({ preventScroll: true });
 			void refresh().then(() => {
 				if (kept.attempt) void send();
 			});
