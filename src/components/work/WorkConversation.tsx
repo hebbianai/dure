@@ -48,12 +48,15 @@ import type { Agent } from "@/types";
  * the last conversation it recorded, read only. Otherwise a note that there
  * is none. It never mounts a terminal, so showing it or sending from it
  * never changes a terminal's size, and it never takes focus on its own:
- * what the composer cannot answer goes to the large window. */
+ * what the composer cannot answer goes to the large window. `readOnly` is
+ * the conversation alone, beside the place the person writes to the agent:
+ * no composer, goal or request card, only an ended session's way back. */
 export function WorkConversation({
 	agent,
 	paneId,
 	launchPaneId = paneId,
 	onOpenLargeWindow,
+	readOnly = false,
 }: {
 	agent: Agent;
 	/** The agent's pane in a Space of this window; absent when it has none. */
@@ -63,6 +66,7 @@ export function WorkConversation({
 	launchPaneId?: string;
 	/** Absent when the agent has no large window. */
 	onOpenLargeWindow?: () => void;
+	readOnly?: boolean;
 }) {
 	const target = agentSessionWindowTarget(agent);
 	return (
@@ -77,6 +81,7 @@ export function WorkConversation({
 						agent={agent}
 						profile={target.profile}
 						launchPaneId={launchPaneId}
+						readOnly={readOnly}
 					/>
 				) : (
 					<WorkNativeConversation
@@ -84,6 +89,7 @@ export function WorkConversation({
 						paneId={paneId}
 						launchPaneId={launchPaneId}
 						onOpenLargeWindow={onOpenLargeWindow}
+						readOnly={readOnly}
 					/>
 				)}
 			</ChatFileLinks>
@@ -95,10 +101,12 @@ function WorkChatConversation({
 	agent,
 	profile,
 	launchPaneId,
+	readOnly,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	launchPaneId?: string;
+	readOnly: boolean;
 }) {
 	// The window's shared lease on the session: the pane, its large window
 	// and this column read and send through the same controller.
@@ -125,6 +133,15 @@ function WorkChatConversation({
 	// recovery or new conversation, and its team is the managed list above,
 	// so there is no team line.
 	const launchSelection = useAgentPaneLaunchSelection(launchPaneId);
+	if (readOnly) {
+		return (
+			<AgentChatTranscript
+				session={session}
+				typography={{ fontSize, lineHeight }}
+				attachmentTarget={attachmentTarget}
+			/>
+		);
+	}
 	return (
 		<AgentChatTranscript
 			session={session}
@@ -156,11 +173,13 @@ function WorkNativeConversation({
 	paneId,
 	launchPaneId,
 	onOpenLargeWindow,
+	readOnly,
 }: {
 	agent: Agent;
 	paneId?: string;
 	launchPaneId?: string;
 	onOpenLargeWindow?: () => void;
+	readOnly: boolean;
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
 	// view reads them.
@@ -179,7 +198,7 @@ function WorkNativeConversation({
 	// A signed-out provider takes no prompt: the composer's place says what
 	// holds it, in the words its phone card uses.
 	const held =
-		state === "signedOut" ? (
+		!readOnly && state === "signedOut" ? (
 			<WorkQuietLine slot="work-signed-out">
 				{t("agents.status.signedOutGuidance")}
 			</WorkQuietLine>
@@ -195,11 +214,12 @@ function WorkNativeConversation({
 			paneId={paneId}
 			launchSelection={launchSelection}
 			onOpenLargeWindow={onOpenLargeWindow}
+			readOnly={readOnly}
 		/>
 	) : (
 		<>
 			<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
-			<WorkContinuedNote agent={agent} />
+			{!readOnly && <WorkContinuedNote agent={agent} />}
 			{held}
 		</>
 	);
@@ -214,6 +234,7 @@ function WorkNativeTranscript({
 	paneId,
 	launchSelection,
 	onOpenLargeWindow,
+	readOnly,
 }: {
 	agent: Agent;
 	record: NativeConversationRecordV1;
@@ -226,6 +247,7 @@ function WorkNativeTranscript({
 	 * them the composer offers the way to that pane. */
 	launchSelection?: AgentLaunchSelectionSurface;
 	onOpenLargeWindow?: () => void;
+	readOnly: boolean;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const live = record.kind === "live" ? record : undefined;
@@ -244,8 +266,11 @@ function WorkNativeTranscript({
 	const { fontSize, lineHeight } = useChatContentTypography();
 	// Under the transcript: a live session takes a prompt, also when its
 	// record can't be read. The terminal lives in the large window: what the
-	// composer cannot answer continues there.
-	const prompt = live ? (
+	// composer cannot answer continues there. Read only, a live session has
+	// nothing under it.
+	const prompt = !live ? (
+		<WorkEndedSession agent={agent} paneId={paneId} />
+	) : readOnly ? null : (
 		<>
 			<WorkContinuedNote agent={agent} />
 			{held ?? (
@@ -261,8 +286,6 @@ function WorkNativeTranscript({
 				/>
 			)}
 		</>
-	) : (
-		<WorkEndedSession agent={agent} paneId={paneId} />
 	);
 	if (page === undefined && !readFailure) {
 		return <PanelStatus role="status">{t("common.loading")}</PanelStatus>;
