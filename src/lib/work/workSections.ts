@@ -1,4 +1,4 @@
-import type { WorkConversationRow } from "@/lib/work/conversationList";
+import { RESTING_SHOWN, type WorkConversationRow } from "@/lib/work/conversationList";
 
 /** A row keeps its backend-qualified key even when the agent has no pane.
  * The two marks apply only to the message the person acted on. */
@@ -35,6 +35,41 @@ export function rowChoices(row: WorkConversationRow, choices: WorkListChoices) {
 		canHide: !attention,
 		markedUnread: choices.unread[key] === stamp,
 	};
+}
+
+/** Keep questions and unread messages at the top, even in a section.
+ * A move out of a search result makes that row visible. Only the ordinary
+ * ungrouped tail is shortened by "Show all". Search keeps its original order. */
+export function organizeWorkRows<R extends WorkConversationRow>(
+	list: { rows: readonly R[]; every: readonly R[] },
+	choices: WorkListChoices,
+) {
+	const listed = new Set(list.rows.map((row) => row.key));
+	const urgent: R[] = [];
+	const ordinary: R[] = [];
+	const hidden: R[] = [];
+	const sections = new Map<string, R[]>();
+	for (const row of list.every) {
+		const { section, markedUnread, hidden: hide } = rowChoices(row, choices);
+		if (section && !sections.has(section)) sections.set(section, []);
+		if (hide) hidden.push(row);
+		else if (row.waits || markedUnread) urgent.push(row);
+		else if (section) sections.get(section)?.push(row);
+		else if (listed.has(row.key)) ordinary.push(row);
+	}
+	const names = [...sections.keys()].sort((a, b) => a.localeCompare(b));
+	const rows = urgent;
+	const headings = new Map<string, string | null>();
+	for (const name of names) {
+		const group = sections.get(name);
+		if (!group?.length) continue;
+		headings.set(group[0].key, name);
+		rows.push(...group);
+	}
+	if (ordinary.length && headings.size) headings.set(ordinary[0].key, null);
+	const shown = rows.length + Math.min(ordinary.length, RESTING_SHOWN);
+	rows.push(...ordinary);
+	return { rows, shown, hidden, headings, names };
 }
 
 /** New section and Move to both set one membership. A section has no

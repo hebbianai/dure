@@ -2,7 +2,16 @@ import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { shareReadMark } from "@/lib/team/readMarkSharing";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
 import { useWorkListChoices, workListStorage } from "@/lib/work/workListStore";
-import { changeRow, type WorkListChange } from "@/lib/work/workSections";
+import { changeRow, rowChoices, type WorkListChange } from "@/lib/work/workSections";
+
+/** Opening a row clears its own reminder. The timeline still owns what was
+ * actually visible and how far to advance the backend read mark. */
+export function clearWorkReminder(row: WorkConversationRow): void {
+	const state = useWorkListChoices.getState();
+	if (rowChoices(row, state).markedUnread) {
+		useWorkListChoices.setState(changeRow(state, row, { operation: "read" }));
+	}
+}
 
 /** The row menu and the connected client's commands act on the same row.
  * Mark read advances the host through the message that was on screen.

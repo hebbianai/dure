@@ -5,6 +5,7 @@ import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { workListCommand } from "@/lib/cli/cliWorkList";
 import { workConversationList } from "@/lib/work/conversationList";
 import { workShortIds } from "@/lib/work/workIdentity";
+import { clearWorkReminder } from "@/lib/work/workListActions";
 import { useWorkListChoices, workListStorage } from "@/lib/work/workListStore";
 import { noChoices } from "@/lib/work/workSections";
 
@@ -106,6 +107,19 @@ describe("Work list controls", () => {
 		await expect(run("hide")).rejects.toThrow("attention");
 		directs[1] = direct("server", 2);
 		expect((await run("get")).rows[0].hidden).toBe(false);
+		expect(backend.command).not.toHaveBeenCalled();
+	});
+
+	it("opening a row only clears the local reminder for the message opened", async () => {
+		directs[1] = { ...directs[1], unread: 0, lastReadSeq: 1 };
+		const first = rows().find((row) => row.direct?.source.profile === "server");
+		if (!first) throw new Error("Missing server row");
+		directs[1] = { ...direct("server", 2), unread: 0, lastReadSeq: 2 };
+		await run("unread");
+		clearWorkReminder(first);
+		expect((await run("get")).rows[0].unread).toBe(true);
+		for (const current of rows()) clearWorkReminder(current);
+		expect((await run("get")).rows[0].unread).toBe(false);
 		expect(backend.command).not.toHaveBeenCalled();
 	});
 });
