@@ -47,6 +47,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversations.unread": "{count} unread",
 	"work.conversations.notSent": "An answer of yours wasn't sent",
 	"work.conversation.showWork": "Show its work",
+	"work.conversation.openPane": "Open agent pane",
 	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",
 	"work.conversation.reading": "Reading…",
 	"work.side.label": "Agent work and details",
