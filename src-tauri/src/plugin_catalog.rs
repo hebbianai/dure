@@ -2141,8 +2141,8 @@ mod tests {
     fn bundled_catalog_negotiates_both_agent_integrations() {
         let state = DurePluginState::default();
         let registry = state.registry();
-        // Beads, Core, GitHub, Slack.
-        assert_eq!(registry.available_len(), 4);
+        // Beads, Core, GitHub.
+        assert_eq!(registry.available_len(), 3);
         let package = registry
             .package(&PluginIdV2::new("dure.beads").unwrap())
             .unwrap();
@@ -2199,7 +2199,7 @@ mod tests {
         assert!(legacy_wire[0].get("settings_contribution").is_none());
         let snapshot = plugin_catalog_v2(&state);
         assert_eq!(snapshot.schema_version, PLUGIN_CATALOG_SCHEMA_VERSION_V2);
-        assert_eq!(snapshot.outcomes.len(), 4);
+        assert_eq!(snapshot.outcomes.len(), 3);
         assert!(snapshot.outcomes.iter().any(|outcome| matches!(
             outcome,
             DurePluginCatalogOutcomeV2::Available { identity, entry }
@@ -2473,8 +2473,8 @@ mod tests {
         let state = DurePluginState::from_app_root(app_root.path());
         let snapshot = plugin_catalog_v2(&state);
 
-        // The four bundled packages plus the installed one.
-        assert_eq!(state.registry().available_len(), 5);
+        // The three bundled packages plus the installed one.
+        assert_eq!(state.registry().available_len(), 4);
         assert!(snapshot.outcomes.iter().any(|outcome| matches!(
             outcome,
             DurePluginCatalogOutcomeV2::Available { identity, entry }
@@ -2491,8 +2491,8 @@ mod tests {
         let state = DurePluginState::from_app_root(app_root.path());
         let snapshot = plugin_catalog_v2(&state);
 
-        // The shadowed Beads id is a conflict; Core, GitHub and Slack stay available.
-        assert_eq!(state.registry().available_len(), 3);
+        // The shadowed Beads id is a conflict; Core and GitHub stay available.
+        assert_eq!(state.registry().available_len(), 2);
         assert!(snapshot.outcomes.iter().any(|outcome| matches!(
             outcome,
             DurePluginCatalogOutcomeV2::Conflict { plugin_id, candidates }

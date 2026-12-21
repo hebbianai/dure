@@ -1,6 +1,5 @@
 import { useSurfaceCommit } from "@/components/common/usePageWork";
 import {
-	AtSign,
 	Bot,
 	Download,
 	Ellipsis,
@@ -75,7 +74,6 @@ const RAIL_ICONS: Record<RailViewId, ComponentType<{ className?: string }>> = {
 	work: Bot,
 	spaces: LayoutGrid,
 	channels: MessagesSquare,
-	tag: AtSign,
 	recovery: History,
 	files: Folder,
 	ssh: SshRailIcon,

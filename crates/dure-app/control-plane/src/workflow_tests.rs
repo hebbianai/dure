@@ -126,8 +126,6 @@ mod runtime_transition_noop_tests;
 mod runtime_transition_repair_tests;
 mod runtime_transition_resume_tests;
 mod schedule_runtime_tests;
-mod slack_connector_tests;
-mod slack_spawn_smoke;
 mod spawn_children_tests;
 mod spawn_destination_tests;
 mod spawn_parent_agent_tests;
@@ -1542,12 +1540,6 @@ async fn fixture_with_source_launch_authority(
             ensure_backend_root(root.path()).unwrap().durable(),
         )
         .unwrap(),
-        slack: crate::slack_connector::SlackConnectorService::new(
-            ensure_backend_root(root.path()).unwrap().durable(),
-            root.path(),
-            root.path().join("dure.mjs"),
-            hmux_identity.clone(),
-        ),
         browser: crate::browser_service::BrowserService::new(
             ensure_backend_root(root.path()).unwrap(),
             &descriptor.generation,
@@ -1857,14 +1849,6 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         FakePromptActivityObserver::new(vec![ActivityOutcome::Observed("9")]);
     let reopened = ServiceState {
         scope_id: state.scope_id.clone(),
-        slack: crate::slack_connector::SlackConnectorService::new(
-            ensure_backend_root(database_path.parent().unwrap())
-                .unwrap()
-                .durable(),
-            database_path.parent().unwrap(),
-            database_path.parent().unwrap().join("dure.mjs"),
-            state.hmux_identity.clone(),
-        ),
         browser: crate::browser_service::BrowserService::new(
             ensure_backend_root(database_path.parent().unwrap()).unwrap(),
             &state.descriptor.generation,
