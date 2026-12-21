@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
 import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
-import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { ownLoginFailure, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
@@ -142,6 +142,14 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
  * that login can't be used; undefined for any other error (#2662). */
 export function ownLoginReason(error) {
   const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
+  return failure && LOGIN_FAILURES[failure];
+}
+
+/** Why a Resume was refused, when the backend names the session's own login
+ * as its reason; undefined for any other reason, which reads as before
+ * (#2662). */
+export function resumeLoginReason(error) {
+  const failure = resumeLoginFailure(error?.reasonCode);
   return failure && LOGIN_FAILURES[failure];
 }
 
