@@ -301,6 +301,47 @@ describe("Dure Chat failed-message action", () => {
   });
 });
 
+describe("Work list commands", () => {
+  const agentId = "agent-12345678aaaaaaaa";
+  const conversationId = "cnv-123456789bbbbbbb";
+  const row = { profile: "server", agentId, conversationId, hidden: false, unread: true };
+
+  it("uses a single connected-client call, with short IDs in text and full IDs in JSON", async () => {
+    const fixture = await fixtureClient(({ body }) => ({ status: 200, body: {
+      ok: true, work: { schemaVersion: 1, operation: body.operation, rows: [{ ...row, section: body.section }] },
+    } }), ["work.list_v1"]);
+    const list = await runCli(["client", "work", "list"], fixture.environment);
+    expect(list.code, list.stderr).toBe(0);
+    expect(list.stdout).toContain("agent 12345678a · conversation 123456789");
+    expect(list.stdout).not.toContain(agentId);
+    const move = await runCli(["client", "work", "move", "123456789", "--section", "My work", "--profile", "server", "--json"], fixture.environment);
+    expect(move.code, move.stderr).toBe(0);
+    expect(JSON.parse(move.stdout)).toMatchObject({ work: { rows: [{ ...row, section: "My work" }] } });
+    expect(fixture.requests).toMatchObject([
+      { url: "/work/list", body: { schemaVersion: 1, operation: "list" } },
+      { url: "/work/list", body: { schemaVersion: 1, operation: "move", id: "123456789", profile: "server", section: "My work" } },
+    ]);
+  });
+
+  it("does not report a different target or retry an uncertain change", async () => {
+    const fixture = await fixtureClient(() => ({ status: 200, body: {
+      ok: true, work: { schemaVersion: 1, operation: "hide", rows: [row] },
+    } }), ["work.list_v1"]);
+    const wrong = await runCli(["client", "work", "hide", "aaaaaaaa", "--json"], fixture.environment);
+    expect(JSON.parse(wrong.stderr)).toMatchObject({ error: { code: "client_response_invalid" } });
+    expect(fixture.requests).toHaveLength(1);
+  });
+
+  it("sends nothing for a missing name or an older app", async () => {
+    const fixture = await fixtureClient(undefined, []);
+    const missing = await runCli(["client", "work", "move", agentId, "--json"], fixture.environment);
+    expect(missing.code).toBe(2);
+    const old = await runCli(["client", "work", "read", conversationId, "--json"], fixture.environment);
+    expect(JSON.parse(old.stderr)).toMatchObject({ kind: "dure.client_work.error", error: { code: "client_capability_missing" } });
+    expect(fixture.requests).toHaveLength(0);
+  });
+});
+
 describe("Dure unopened-agent visibility CLI", () => {
   it("rejects a mismatched or non-durable receipt and never retries a refused change", async () => {
     const fixture = await fixtureClient(({ body }) => ({ status: 200, body: {
