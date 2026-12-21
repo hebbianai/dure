@@ -6,6 +6,7 @@ import {
 	loadLastConversation,
 	sameConversation,
 	saveLastConversation,
+	shownConversation,
 } from "./lastConversation";
 
 const KEY = "dure.work.lastConversation";
@@ -119,5 +120,18 @@ describe("holdsConversation", () => {
 		// A row this phone reaches by its own SSH is not one a paired computer lists.
 		expect(holdsConversation(session("ssh", "laptop", "s-1"), { hubId: "laptop", sessionId: "s-1" })).toBe(false);
 		expect(holdsConversation({ talk: { key: "laptop\ncnv-1" } }, undefined)).toBe(false);
+	});
+});
+
+describe("shownConversation", () => {
+	it("names a talk, and a session's conversation of a computer or of an SSH host, apart", () => {
+		const session = { session_id: "s-1" };
+		const hub = shownConversation({ kind: "terminal", source: { kind: "hub", id: "laptop" }, session } as { kind: string });
+		const ssh = shownConversation({ kind: "terminal", source: { kind: "ssh", id: "laptop" }, session } as { kind: string });
+		const chat = shownConversation({ kind: "agent-chat", source: { kind: "hub", id: "laptop" }, session } as { kind: string });
+		expect(shownConversation({ kind: "talk", talk: { key: "k" } } as { kind: string })).toBe("k");
+		expect(new Set([hub, ssh])).toHaveProperty("size", 2);
+		expect(chat).toBe(hub);
+		expect(shownConversation({ kind: "home" })).toBeUndefined();
 	});
 });

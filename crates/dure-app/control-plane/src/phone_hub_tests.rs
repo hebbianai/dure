@@ -2121,6 +2121,7 @@ fn notice_sender() -> notices::Sender {
         name: "Builder".into(),
         project: None,
         provider: Some("claude".into()),
+        workspace_id: None,
     }
 }
 

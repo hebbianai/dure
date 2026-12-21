@@ -118,6 +118,7 @@ function NewComposer({
 		state.choices.cloud,
 		shown.files.length,
 		Boolean(state.project || state.choices.folderPath),
+		state.choices.accountId,
 	);
 	const [editingName, setEditingName] = useState(false);
 	const [serverOpen, setServerOpen] = useState(false);
