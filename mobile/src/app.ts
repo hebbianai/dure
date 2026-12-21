@@ -896,7 +896,7 @@ export function startApp(root: HTMLElement): () => void {
   });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
-  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing(), Date.now()).list),
+  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
     open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
@@ -911,7 +911,7 @@ export function startApp(root: HTMLElement): () => void {
   function writeState(next: Partial<State>): void {
     state = { ...state, ...next };
     // Every write of what home lists or of the screen passes here, with or without a redraw,
-    // so this is where the phone notes who came to rest and which result the person sees.
+    // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) home.landed();
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
@@ -2049,7 +2049,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** A back to the Work list counts what waits besides the conversation `open`; a swipe right opens it unless the list shows beside or a drawer is open. */
   const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
-  const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing(), Date.now()).list, conversationOf(open)) : 0);
+  const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing()).list, conversationOf(open)) : 0);
   const swipeToList = (to: Screen, back: () => void) => (toList(to) ? () => { if (!listBeside() && (state.screen.kind !== "terminal" || state.panel === "none")) back(); } : undefined);
 
   /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):

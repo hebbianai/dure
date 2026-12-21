@@ -107,7 +107,7 @@ it("uses the hub presentation when the preferred attach route is direct SSH", ()
 			},
 		],
 	};
-	const row = homeRows(model, now).rows.find((value) => value.row.sessionId === "three");
+	const row = homeRows(model).rows.find((value) => value.row.sessionId === "three");
 	expect(row?.row.source.kind).toBe("ssh");
 	expect(row?.activityAt).toBe(now - 3600_000);
 	expect(row?.detail).toBe("Detail three");
@@ -120,14 +120,12 @@ it("keeps a row no Space seats when every row is asked for", () => {
 		...model,
 		hubs: [{ ...model.hubs[0], sessions: [...model.hubs[0].sessions, session("four", now - 1_000, "claude")] }],
 	};
-	const seated = homeRows(model, now);
+	const seated = homeRows(model);
 	expect(seated.rows.map((view) => view.row.sessionId)).not.toContain("four");
-	expect(seated.hidden).toBe(1);
-	const every = homeRows(model, now, true);
+	const every = homeRows(model, true);
 	expect(every.rows.map((view) => view.row.sessionId).sort()).toEqual(["four", "one", "three", "two"]);
-	expect(every.hidden).toBe(0);
 	// With no Space laid out, every row is listed either way.
 	const unplaced = { ...model, layout: { placements: {}, desktop_order: [] } };
-	expect(homeRows(unplaced, now).rows).toHaveLength(4);
-	expect(homeRows(unplaced, now, true).rows).toHaveLength(4);
+	expect(homeRows(unplaced).rows).toHaveLength(4);
+	expect(homeRows(unplaced, true).rows).toHaveLength(4);
 });
