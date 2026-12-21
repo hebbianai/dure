@@ -181,6 +181,11 @@ async fn chat(
             }
             let turn = completed.as_mut().expect("the completion was read");
             if item.turn_id != turn.chat_turn_id {
+                if item.turn_id.is_some() && turn.started_at_ms.is_some() {
+                    turn.inputs_complete = true;
+                    turn.inputs.reverse();
+                    return Ok(completed);
+                }
                 continue;
             }
             match &item.body {
@@ -188,10 +193,10 @@ async fn chat(
                     state: AgentTimelineLifecycleStateV1::TurnStarted,
                     ..
                 } => {
+                    // The runtime can repeat TurnStarted after the kept
+                    // user input. Read the whole stable turn ID, not just
+                    // the rows after its latest start notification.
                     turn.started_at_ms = Some(item.created_at_ms);
-                    turn.inputs_complete = true;
-                    turn.inputs.reverse();
-                    return Ok(completed);
                 }
                 AgentTimelineItemBodyV1::Message {
                     role: AgentTimelineMessageRoleV1::Assistant,
@@ -234,7 +239,14 @@ async fn chat(
         let Some(first) = page.rows.first() else {
             break;
         };
-        if !page.has_more || first.cursor.sequence >= before {
+        if !page.has_more {
+            if let Some(turn) = completed.as_mut() {
+                turn.inputs_complete = turn.started_at_ms.is_some();
+                turn.inputs.reverse();
+            }
+            return Ok(completed);
+        }
+        if first.cursor.sequence >= before {
             break;
         }
         before = first.cursor.sequence;
