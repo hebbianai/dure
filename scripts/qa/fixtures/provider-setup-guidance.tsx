@@ -35,6 +35,10 @@ fixtureWindow.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
             const envelope = await backend.invokeCommand(command, { ...args, operation: "provider_launch_defaults.get" }) as Record<string, unknown>;
             return { ...envelope, result: { schemaVersion: 1, name: "check-provider" } };
         }
+        if (args.operation === "agent_spawn.status") {
+            const envelope = await backend.invokeCommand(command, { ...args, operation: "provider_launch_defaults.get" }) as Record<string, unknown>;
+            return { ...envelope, result: { schemaVersion: 1, receipt: null } };
+        }
         if (args.operation === "agent_spawn.start") {
             receipt.starts.push(args.body);
             throw {

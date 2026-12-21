@@ -91,4 +91,23 @@ describe("shared New transport", () => {
 			createAgentStartClient(invoke).suggestName("note", authority),
 		).rejects.toMatchObject({ code: "agent_run_receipt_invalid" });
 	});
+	it("reads recovery for the same key without applying a start", async () => {
+		const invoke = vi.fn(async () =>
+			response({ schemaVersion: 1, receipt: null }),
+		);
+		await createAgentStartClient(invoke).status(body.idempotencyKey, authority);
+		expect(invoke).toHaveBeenCalledOnce();
+		expect(invoke).toHaveBeenCalledWith(
+			"dure_backend_request",
+			expect.objectContaining({
+				operation: "agent_spawn.status",
+				body: {
+					schemaVersion: 1,
+					idempotencyKey: body.idempotencyKey,
+					includeStart: true,
+				},
+				route: { kind: "exact", authority },
+			}),
+		);
+	});
 });

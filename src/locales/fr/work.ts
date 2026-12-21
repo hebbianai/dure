@@ -78,4 +78,8 @@ export const work: Record<string, string> = {
 	"work.new.history": "Historique",
 	"work.new.providerRules": "Les règles du fournisseur s’appliquent",
 	"work.new.account": "Compte",
+	"work.new.recoveryReadFailed": "Impossible de lire le démarrage enregistré. Votre demande est conservée.",
+	"work.new.recoverySaveFailed": "Impossible d’enregistrer ce démarrage pour le récupérer. Gardez cette fenêtre ouverte et réessayez.",
+	"work.new.notStarted": "Rien n’a démarré. Vous pouvez modifier ce brouillon et le renvoyer.",
+	"work.new.promptUncertain": "L’agent a démarré, mais n’a pas confirmé la note. Consultez sa conversation avant de la renvoyer.",
 };

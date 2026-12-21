@@ -15,6 +15,7 @@ await mkdir(output, { recursive: true });
 const runRoot = await mkdtemp(resolve(output, "run-"));
 const server = await createServer({
   root: repo, configFile: resolve(repo, "vite.config.ts"), logLevel: "warn",
+  cacheDir: resolve(runRoot, "vite-cache"),
   optimizeDeps: { entries: ["scripts/qa/fixtures/provider-setup-guidance.tsx"] },
   server: { host: "127.0.0.1", port: 0, strictPort: false, hmr: false },
 });

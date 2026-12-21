@@ -79,4 +79,8 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.new.history": "History",
 	"work.new.providerRules": "Provider rules apply",
 	"work.new.account": "Account",
+	"work.new.recoveryReadFailed": "Could not read the saved start. Your request is still kept.",
+	"work.new.recoverySaveFailed": "Could not keep this start for recovery. Keep this window open and try again.",
+	"work.new.notStarted": "Nothing started. You can edit this draft and send it again.",
+	"work.new.promptUncertain": "The agent started, but has not confirmed the note. Check its conversation before sending again.",
 };

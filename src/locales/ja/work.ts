@@ -78,4 +78,8 @@ export const work: Record<string, string> = {
 	"work.new.history": "履歴",
 	"work.new.providerRules": "プロバイダーの規則を適用",
 	"work.new.account": "アカウント",
+	"work.new.recoveryReadFailed": "保存した開始リクエストを読み取れませんでした。リクエストは保持されています。",
+	"work.new.recoverySaveFailed": "復旧用に開始リクエストを保存できませんでした。このウィンドウを開いたまま、もう一度お試しください。",
+	"work.new.notStarted": "何も開始されていません。下書きを編集して再送できます。",
+	"work.new.promptUncertain": "エージェントは開始しましたが、メモはまだ確認されていません。再送する前に会話を確認してください。",
 };

@@ -78,4 +78,8 @@ export const work: Record<string, string> = {
 	"work.new.history": "Histórico",
 	"work.new.providerRules": "Aplicam-se as regras do provedor",
 	"work.new.account": "Conta",
+	"work.new.recoveryReadFailed": "Não foi possível ler o início guardado. O seu pedido continua guardado.",
+	"work.new.recoverySaveFailed": "Não foi possível guardar este início para recuperação. Mantenha esta janela aberta e tente novamente.",
+	"work.new.notStarted": "Nada foi iniciado. Pode editar este rascunho e enviá-lo novamente.",
+	"work.new.promptUncertain": "O agente iniciou, mas ainda não confirmou a nota. Verifique a conversa antes de a enviar novamente.",
 };

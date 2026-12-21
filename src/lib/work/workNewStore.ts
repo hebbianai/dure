@@ -16,6 +16,7 @@ interface WorkNewState {
 	started: StartedNewAgent | null;
 	setStarted(started: StartedNewAgent): void;
 	setAttempt(attempt: StartNewAgentRequest | null): void;
+	restoreAttempt(attempt: StartNewAgentRequest): void;
 	choices: NewAgentChoices | null;
 	show(initial: NewAgentChoices, prefill?: QuickDispatchPrefill): void;
 	change(patch: Partial<NewAgentChoices>): void;
@@ -30,6 +31,16 @@ export const useWorkNewStore = create<WorkNewState>((set) => ({
 	started: null,
 	setStarted: (started) => set({ started }),
 	setAttempt: (attempt) => set({ attempt }),
+	restoreAttempt: (attempt) => {
+		useComposerDrafts
+			.getState()
+			.change(NEW_AGENT_DRAFT, () => ({
+				body: attempt.body,
+				files: attempt.files,
+				sending: false,
+			}));
+		set({ attempt, choices: attempt });
+	},
 	choices: null,
 	show: (initial, prefill) => {
 		const drafts = useComposerDrafts.getState();

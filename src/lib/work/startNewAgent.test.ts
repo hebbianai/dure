@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { readNewAgentAttempt } from "./newAgentAttempt";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	startNewAgent,
+	NewAgentNotStarted,
 	suggestNewAgentName,
 	type StartNewAgentRequest,
 } from "./startNewAgent";
 
 const fixture = vi.hoisted(() => ({
 	request: vi.fn(),
+	status: vi.fn(),
 	route: vi.fn(),
 	save: vi.fn(),
 	credential: vi.fn(),
@@ -32,6 +36,7 @@ vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", () => ({
 }));
 vi.mock("@/lib/ipc/dureAgentStart", () => ({
 	createAgentStartClient: () => ({
+		status: fixture.status,
 		start: (body: unknown, authority: unknown) =>
 			fixture.request("agent_spawn.start", body, { kind: "exact", authority }),
 		suggestName: async (note: string, authority: unknown) =>
@@ -90,6 +95,11 @@ const response = (patch: Record<string, unknown> = {}) => ({
 });
 beforeEach(() => {
 	vi.clearAllMocks();
+	localStorage.clear();
+	fixture.status.mockResolvedValue({
+		...response(),
+		result: { schemaVersion: 1, receipt: null },
+	});
 	fixture.projects = [];
 	fixture.route.mockResolvedValue(route);
 	fixture.credential.mockResolvedValue({ kind: "provider_default" });
@@ -232,5 +242,112 @@ describe("New's shared start adapter", () => {
 		);
 		expect(fixture.credential).not.toHaveBeenCalled();
 		expect(fixture.open).not.toHaveBeenCalled();
+	});
+	it("checks the saved key after a reload without starting again", async () => {
+		fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+		const sent = request({
+			files: [
+				{
+					fileName: "note.txt",
+					dataB64: "YQ==",
+					bytes: 1,
+					mediaType: "text/plain",
+				},
+			],
+		});
+		await expect(startNewAgent(sent)).rejects.toThrow();
+		const kept = readNewAgentAttempt()!;
+		expect(kept.request).toMatchObject({
+			requestId: sent.requestId,
+			body: sent.body,
+		});
+		expect(kept.request.files[0]).not.toHaveProperty("dataB64");
+		expect(kept.prepared.body.attachments).toEqual(["/saved/note.txt"]);
+		fixture.status.mockResolvedValue(response());
+		await expect(
+			startNewAgent({ ...kept.request, checkOnly: true }),
+		).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.status).toHaveBeenCalledWith(sent.requestId, route);
+		expect(fixture.request).toHaveBeenCalledOnce();
+		expect(readNewAgentAttempt()).toBeNull();
+	});
+	it("unlocks only a terminal first attempt whose same-key status confirms no plan", async () => {
+		fixture.request.mockRejectedValueOnce(
+			new DureBackendRequestError(
+				"agent_spawn_request_invalid",
+				"Correct the name",
+				{ kind: "operation", disposition: "terminal" },
+			),
+		);
+		const sent = request();
+		await expect(startNewAgent(sent)).rejects.toBeInstanceOf(
+			NewAgentNotStarted,
+		);
+		expect(fixture.status).toHaveBeenCalledWith(sent.requestId, route);
+		expect(readNewAgentAttempt()).toBeNull();
+	});
+	it("checks the retained key on a successor generation of the same backend", async () => {
+		fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+		const sent = request();
+		await expect(startNewAgent(sent)).rejects.toThrow();
+		const successor = testDureBackendRouteAuthority(
+			"backend-1",
+			"generation-2",
+		);
+		fixture.route.mockResolvedValue(successor);
+		fixture.status.mockRejectedValueOnce(
+			new DureBackendRequestError(
+				"backend_route_changed",
+				"Backend restarted",
+				{ kind: "authority_changed" },
+			),
+		);
+		fixture.status.mockResolvedValueOnce({
+			...response(),
+			backend: successor.backend,
+			routeAuthority: successor,
+		});
+		await expect(
+			startNewAgent({ ...sent, checkOnly: true }),
+		).resolves.toMatchObject({ agentId: "agent-1" });
+		expect(fixture.status.mock.calls).toEqual([
+			[sent.requestId, route],
+			[sent.requestId, successor],
+		]);
+		expect(fixture.request).toHaveBeenCalledOnce();
+	});
+	it("keeps earlier uncertainty even when a later refusal and status find no plan", async () => {
+		fixture.request.mockRejectedValueOnce(new Error("Response lost"));
+		const sent = request();
+		await expect(startNewAgent(sent)).rejects.toThrow();
+		fixture.request.mockRejectedValueOnce(
+			new DureBackendRequestError(
+				"agent_spawn_request_invalid",
+				"Correct the name",
+				{ kind: "operation", disposition: "terminal" },
+			),
+		);
+		await expect(startNewAgent(sent)).rejects.not.toBeInstanceOf(
+			NewAgentNotStarted,
+		);
+		expect(readNewAgentAttempt()).toMatchObject({
+			uncertain: true,
+			request: { requestId: sent.requestId },
+		});
+		await expect(startNewAgent({ ...sent, checkOnly: true })).rejects.toThrow();
+		expect(fixture.request).toHaveBeenCalledTimes(2);
+	});
+	it("does not invoke start when its recovery record cannot be written", async () => {
+		const write = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+			throw new Error("Full");
+		});
+		try {
+			await expect(startNewAgent(request())).rejects.toBeInstanceOf(
+				NewAgentNotStarted,
+			);
+			expect(fixture.request).not.toHaveBeenCalled();
+		} finally {
+			write.mockRestore();
+		}
 	});
 });

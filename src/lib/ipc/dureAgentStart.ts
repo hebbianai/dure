@@ -23,6 +23,13 @@ export interface AgentStartRequestV1 extends Record<string, unknown> {
 export function createAgentStartClient(invokeCommand?: DureBackendInvoke) {
 	const request = createRunRequester(invokeCommand);
 	return {
+		status(idempotencyKey: string, authority: DureBackendRouteAuthorityV1) {
+			return request(
+				"agent_spawn.status",
+				{ schemaVersion: 1, idempotencyKey, includeStart: true },
+				{ kind: "exact", authority },
+			);
+		},
 		start(body: AgentStartRequestV1, authority: DureBackendRouteAuthorityV1) {
 			return request("agent_spawn.start", body, {
 				kind: "exact",

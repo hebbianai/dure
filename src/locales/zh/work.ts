@@ -78,4 +78,8 @@ export const work: Record<string, string> = {
 	"work.new.history": "历史记录",
 	"work.new.providerRules": "遵循提供方规则",
 	"work.new.account": "账户",
+	"work.new.recoveryReadFailed": "无法读取保存的启动请求。请求仍然保留。",
+	"work.new.recoverySaveFailed": "无法保存启动请求以供恢复。请保持此窗口打开，然后重试。",
+	"work.new.notStarted": "尚未启动任何内容。你可以编辑草稿并重新发送。",
+	"work.new.promptUncertain": "代理已启动，但尚未确认便笺。重新发送前请检查其对话。",
 };

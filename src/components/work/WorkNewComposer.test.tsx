@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import type { StartNewAgent } from "@/lib/work/startNewAgent";
+import { keepNewAgentAttempt } from "@/lib/work/newAgentAttempt";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	act,
 	cleanup,
@@ -48,7 +50,13 @@ vi.mock("./useNewAgentName", () => ({
 	useNewAgentName: () => "suggested-name",
 }));
 vi.mock("./WorkNewRunLine", () => ({
-	WorkNewRunLine: ({ error }: { error?: string }) => <span>{error}</span>,
+	WorkNewRunLine: ({
+		error,
+		checking,
+	}: {
+		error?: string;
+		checking?: boolean;
+	}) => <span>{checking ? t("common.checking") : error}</span>,
 }));
 vi.mock("./WorkNewRecovery", () => ({ WorkNewRecovery: () => null }));
 vi.mock("./useWorkConversations", () => ({ useRowName: () => "Cedar lead" }));
@@ -68,6 +76,7 @@ vi.mock("@/components/agents/quickDispatch/QuickDispatchFolderDialog", () => ({
 vi.mock("@/lib/spaces/projectAdd", () => ({ inspectLocalProject: vi.fn() }));
 
 beforeEach(() => {
+	localStorage.clear();
 	fixture.lead = undefined;
 	fixture.limited = false;
 	fixture.offline = false;
@@ -106,6 +115,39 @@ const result = {
 };
 
 describe("New's shared conversation box", () => {
+	it("restores an unsettled draft after a window reload and checks before any new send", async () => {
+		const request = {
+			...useWorkNewStore.getState().choices!,
+			requestId: "kept-key",
+			body: "Words from before the reload",
+			files: [],
+		};
+		await keepNewAgentAttempt({
+			schemaVersion: 1,
+			request,
+			uncertain: true,
+			prepared: {
+				route: testDureBackendRouteAuthority("backend-one", "generation-one"),
+				body: {
+					schemaVersion: 1,
+					idempotencyKey: request.requestId,
+					note: request.body,
+					attachments: [],
+					place: { kind: "no_project" },
+					providerId: request.provider,
+				},
+			},
+		});
+		const launch = vi.fn<StartNewAgent>(() => new Promise(() => {}));
+		await act(async () => {
+			render(<WorkNewComposer launch={launch} />);
+		});
+		expect(launch).toHaveBeenCalledOnce();
+		expect(launch).toHaveBeenCalledWith({ ...request, checkOnly: true });
+		expect((box() as HTMLTextAreaElement).value).toBe(request.body);
+		expect(box().hasAttribute("readonly")).toBe(true);
+		expect(screen.getByText(t("common.checking"))).toBeTruthy();
+	});
 	it("puts an injected recipient control inside the shared composer", () => {
 		render(
 			<WorkNewComposer to={<button type="button">Recipient menu</button>} />,
@@ -193,13 +235,24 @@ describe("New's shared conversation box", () => {
 		const original = launch.mock.calls[0]?.[0];
 		expect(box().hasAttribute("readonly")).toBe(true);
 		for (const label of ["work.new.chooseFolder", "work.new.useServer"])
-			expect(screen.getByRole("button", { name: t(label) }).hasAttribute("disabled")).toBe(true);
+			expect(
+				screen.getByRole("button", { name: t(label) }).hasAttribute("disabled"),
+			).toBe(true);
 		view.unmount();
-		render(<WorkNewComposer launch={launch} />);
+		await act(async () => {
+			render(<WorkNewComposer launch={launch} />);
+		});
+		expect(launch.mock.calls[1]?.[0]).toEqual({ ...original, checkOnly: true });
 		await act(async () => fireEvent.keyDown(box(), { key: "Enter" }));
-		expect(launch.mock.calls[1]?.[0]).toEqual(original);
+		expect(launch.mock.calls[2]?.[0]).toEqual(original);
+		act(() => {
+			useComposerDrafts
+				.getState()
+				.change(NEW_AGENT_DRAFT, () => ({ body: "A later draft mutation" }));
+		});
+		expect((box() as HTMLTextAreaElement).value).toBe("Keep these words");
 		expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe(
-			"Keep these words",
+			"A later draft mutation",
 		);
 	});
 	it("appends the note and files to a lead's existing draft and sends nothing", () => {

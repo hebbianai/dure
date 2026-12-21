@@ -1,3 +1,4 @@
+import type { TeamDraftFile } from "@/lib/team/teamModel";
 import type { Provider } from "@/types";
 import type { LaunchPermissionSelection } from "@/lib/agents/providerPermissions";
 import type { ComposerDraft } from "@/lib/team/composerDrafts";
@@ -85,4 +86,12 @@ export function changeNewAgentChoices(
 			: {}),
 		...patch,
 	};
+}
+
+export interface StartNewAgentRequest extends NewAgentChoices {
+	requestId: string;
+	/** Reopening an unsettled request only reads its receipt. */
+	checkOnly?: boolean;
+	body: string;
+	files: readonly TeamDraftFile[];
 }

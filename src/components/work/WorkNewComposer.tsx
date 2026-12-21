@@ -4,8 +4,15 @@ import {
 } from "@/components/ssh/SshHostDialogs";
 import { markOnboardingDismissed } from "@/lib/onboarding/onboardingEntry";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { readNewAgentAttempt } from "@/lib/work/newAgentAttempt";
 import { WorkNewRecovery } from "./WorkNewRecovery";
-import { type ReactNode, useRef, useState, useLayoutEffect } from "react";
+import {
+	type ReactNode,
+	useRef,
+	useState,
+	useLayoutEffect,
+	useEffect,
+} from "react";
 import { ChevronDown, Folder, Paperclip } from "lucide-react";
 import {
 	ChatComposerShell,
@@ -79,12 +86,21 @@ function NewComposer({
 	const state = useWorkNew();
 	useLayoutEffect(() => {
 		if (!state.choices || !state.open) state.show();
+		try {
+			const saved = readNewAgentAttempt();
+			if (saved && !state.attempt) state.restoreAttempt(saved.request);
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : String(cause));
+		}
 	}, []);
 	const draft = useComposerDrafts((state) => draftAt(state, NEW_AGENT_DRAFT));
 	const changeDraft = (patch: Partial<typeof draft>) =>
 		useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => patch);
 	const [cause, setCause] = useState<unknown>();
 	const [error, setError] = useState<string>();
+	const [checking, setChecking] = useState(false);
+	const checked = useRef<string | undefined>(undefined);
+	const shown = state.attempt ?? draft;
 	const [editingName, setEditingName] = useState(false);
 	const [serverOpen, setServerOpen] = useState(false);
 	const [folderOpen, setFolderOpen] = useState(false);
@@ -95,7 +111,7 @@ function NewComposer({
 	}, [state.focusRequest, autoFocus]);
 
 	const name = useNewAgentName(
-		draft.body,
+		shown.body,
 		state.choices.hostId,
 		state.choices.name,
 	);
@@ -123,17 +139,13 @@ function NewComposer({
 	const submit = async () => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
-			state.limited ||
-			state.offline ||
+			(!state.attempt && (state.limited || state.offline)) ||
 			current.sending ||
 			folderOpen ||
-			(!current.body.trim() && !current.files.length) ||
-			attachments.deferSubmit()
+			(!shown.body.trim() && !shown.files.length) ||
+			(!state.attempt && attachments.deferSubmit())
 		)
 			return;
-		changeDraft({ sending: true });
-		setError(undefined);
-		setCause(undefined);
 		const attempt = state.attempt ?? {
 			...state.choices,
 			requestId: crypto.randomUUID(),
@@ -141,8 +153,24 @@ function NewComposer({
 			files: current.files,
 		};
 		state.setAttempt(attempt);
+		checked.current = attempt.requestId;
+		await sendAttempt(
+			attempt,
+			Boolean(state.attempt && (state.limited || state.offline)),
+		);
+	};
+	const sendAttempt = async (
+		attempt: NonNullable<typeof state.attempt>,
+		checkOnly: boolean,
+	) => {
+		changeDraft({ sending: true });
+		setChecking(checkOnly);
+		setError(undefined);
+		setCause(undefined);
 		try {
-			const result = await launch(attempt);
+			const result = await launch(
+				checkOnly ? { ...attempt, checkOnly: true } : attempt,
+			);
 			state.setStarted(result);
 			markOnboardingDismissed();
 			changeDraft({ body: "", files: [], sending: false });
@@ -154,12 +182,25 @@ function NewComposer({
 					.getState()
 					.select(`${result.profile}\n${result.agentId}`);
 		} catch (cause) {
-			if (cause instanceof NewAgentNotStarted) state.setAttempt(null);
+			if (cause instanceof NewAgentNotStarted) {
+				state.setAttempt(null);
+				if (cause.draft)
+					changeDraft({ body: cause.draft.body, files: cause.draft.files });
+			}
 			setCause(cause instanceof NewAgentNotStarted ? cause.cause : cause);
 			setError(cause instanceof Error ? cause.message : String(cause));
 			changeDraft({ sending: false });
+		} finally {
+			setChecking(false);
 		}
 	};
+	useEffect(() => {
+		const attempt = state.attempt;
+		if (!attempt || draft.sending || checked.current === attempt.requestId)
+			return;
+		checked.current = attempt.requestId;
+		void sendAttempt(attempt, true);
+	}, [state.attempt?.requestId]);
 	const moveToLead = async () => {
 		const lead = state.lead;
 		if (!lead || draft.sending || state.attempt) return;
@@ -355,7 +396,7 @@ function NewComposer({
 				}
 				header={
 					<ChatComposerAttachments
-						attachments={draft.files}
+						attachments={shown.files}
 						onRemove={
 							draft.sending || state.attempt ? undefined : attachments.remove
 						}
@@ -364,7 +405,7 @@ function NewComposer({
 				input={{
 					ref: input,
 					autoFocus,
-					value: draft.body,
+					value: shown.body,
 					readOnly: draft.sending || Boolean(state.attempt),
 					placeholder: t("work.new.placeholder"),
 					onValueChange: (body) => changeDraft({ body }),
@@ -398,6 +439,7 @@ function NewComposer({
 						/>
 						<WorkNewRunLine
 							state={state}
+							checking={checking}
 							disabled={draft.sending || Boolean(state.attempt)}
 							error={
 								state.limited
@@ -417,12 +459,17 @@ function NewComposer({
 				}
 				action={
 					<ChatComposerSendButton
-						label={state.attempt ? t("common.retry") : undefined}
+						label={
+							checking
+								? t("common.checking")
+								: state.attempt
+									? t("common.retry")
+									: undefined
+						}
 						disabled={
-							state.limited ||
-							state.offline ||
+							(!state.attempt && (state.limited || state.offline)) ||
 							draft.sending ||
-							(!draft.body.trim() && !draft.files.length)
+							(!shown.body.trim() && !shown.files.length)
 						}
 					/>
 				}

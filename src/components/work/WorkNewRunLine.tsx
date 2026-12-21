@@ -38,11 +38,13 @@ type NewState = ReturnType<typeof useWorkNew>;
 export function WorkNewRunLine({
 	state,
 	disabled,
+	checking = false,
 	error,
 	onFolder,
 }: {
 	state: NewState;
 	disabled: boolean;
+	checking?: boolean;
 	error?: string;
 	onFolder(): void;
 }) {
@@ -87,7 +89,9 @@ export function WorkNewRunLine({
 						className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1 rounded-md px-1 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover"
 						aria-label={t("work.new.runSettings")}
 					>
-						{error ? (
+						{checking ? (
+							<span role="status">{t("common.checking")}</span>
+						) : error ? (
 							<span role="status" className="text-status-warn">
 								{error} ·{" "}
 								{t(
@@ -168,7 +172,10 @@ export function WorkNewRunLine({
 						}
 						loadFailure={
 							state.logins.failed
-								? { message: t("agents.account.hostLoginsFailed", { host }), retry: state.logins.retry }
+								? {
+										message: t("agents.account.hostLoginsFailed", { host }),
+										retry: state.logins.retry,
+									}
 								: undefined
 						}
 						provider={choices.provider}

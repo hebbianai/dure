@@ -1,14 +1,15 @@
-import {
-	createAgentStartClient,
-	type AgentStartRequestV1,
-} from "@/lib/ipc/dureAgentStart";
+import { createAgentStartClient } from "@/lib/ipc/dureAgentStart";
 import { createPromptAttachmentSave } from "@/lib/agents/promptAttachmentSave";
 import { resolveAgentRuntimeCredentialPreparation } from "@/lib/agents/agentRuntimeCredentialSwitch";
 import { resolveProjectBackend } from "@/lib/agents/projectBackend";
-import { saveQuickDispatchAttachments } from "@/lib/ipc";
+import { readFile, sshReadFile, saveQuickDispatchAttachments } from "@/lib/ipc";
+import { bytesToBase64 } from "@/lib/platform/base64";
 import { saveSessionFiles } from "@/lib/files/sessionFileTransfer";
 import {
 	assertDureBackendRouteAuthority,
+	DureBackendRequestError,
+	dureBackendAuthorityChanged,
+	type DureBackendResponse,
 	dureBackendCapabilityMissing,
 	dureBackendRefused,
 } from "@/lib/ipc/dureBackend";
@@ -19,20 +20,25 @@ import {
 	stageFailed,
 	agentRunTransportError,
 } from "@/lib/ipc/dureAgentRun";
-import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
-import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
+import { sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
+import {
+	readNewAgentAttempt,
+	keepNewAgentAttempt,
+	forgetNewAgentAttempt,
+	type PreparedNewAgent,
+	type NewAgentAttempt,
+} from "./newAgentAttempt";
+import {
+	isDureDomainIdV1,
+	isDureWireTokenV1,
+} from "@/lib/ipc/dureProtocolIdentity";
 import { asRecord } from "@/lib/payloadGuards";
 import { t } from "@/lib/i18n";
-import type { TeamDraftFile } from "@/lib/team/teamModel";
-import type { NewAgentChoices } from "./newAgentDraft";
+import type { StartNewAgentRequest } from "./newAgentDraft";
+export type { StartNewAgentRequest } from "./newAgentDraft";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { useStore } from "@/store";
 
-export interface StartNewAgentRequest extends NewAgentChoices {
-	requestId: string;
-	body: string;
-	files: readonly TeamDraftFile[];
-}
 export interface StartedNewAgent {
 	requestId: string;
 	agentId: string;
@@ -46,22 +52,22 @@ export type StartNewAgent = (
 	request: StartNewAgentRequest,
 ) => Promise<StartedNewAgent>;
 export class NewAgentNotStarted extends Error {
-	constructor(readonly cause: unknown) {
+	constructor(
+		readonly cause: unknown,
+		readonly draft?: StartNewAgentRequest,
+	) {
 		super(cause instanceof Error ? cause.message : String(cause));
 	}
-}
-interface PreparedStart {
-	route: DureBackendRouteAuthorityV1;
-	body: AgentStartRequestV1;
 }
 // An unanswered start retains its exact route, credential and saved files.
 const savedFiles = new Map<
 	string,
 	ReturnType<typeof createPromptAttachmentSave>
 >();
-const prepared = new Map<string, PreparedStart>();
 
-async function prepare(request: StartNewAgentRequest): Promise<PreparedStart> {
+async function prepare(
+	request: StartNewAgentRequest,
+): Promise<PreparedNewAgent> {
 	const state = useStore.getState();
 	const route = await resolveProjectBackend(
 		request.hostId
@@ -134,28 +140,145 @@ async function prepare(request: StartNewAgentRequest): Promise<PreparedStart> {
 
 /** The same backend operation as dure run. Its transport gates the capability;
  * no client fallback may create another agent after an uncertain response. */
+async function statusOf(attempt: NewAgentAttempt) {
+	const client = createAgentStartClient();
+	try {
+		return await client.status(
+			attempt.request.requestId,
+			attempt.prepared.route,
+		);
+	} catch (cause) {
+		if (!dureBackendAuthorityChanged(cause)) throw cause;
+		const previous = attempt.prepared.route;
+		const route = await resolveProjectBackend(
+			attempt.request.hostId
+				? { kind: "ssh", sshHostId: attempt.request.hostId }
+				: { kind: "local" },
+		);
+		if (
+			!route ||
+			route.profileId !== previous.profileId ||
+			route.backend.id !== previous.backend.id ||
+			!sameDureBackendRouteTarget(route.target, previous.target)
+		)
+			throw cause;
+		attempt.prepared = { ...attempt.prepared, route };
+		await keepNewAgentAttempt(attempt);
+		return client.status(attempt.request.requestId, route);
+	}
+}
+
+function missingReceipt(call: DureBackendResponse): boolean {
+	if (call.result.schemaVersion !== 1 || !("receipt" in call.result))
+		throw invalidRunReceipt();
+	return call.result.receipt === null;
+}
+
+async function unlock(
+	attempt: NewAgentAttempt,
+	cause: unknown,
+): Promise<never> {
+	const { request, prepared } = attempt;
+	if (request.files.some((file) => file.dataB64 === undefined))
+		await assertDureBackendRouteAuthority(prepared.route);
+	const files = await Promise.all(
+		request.files.map(async (file, index) => {
+			if (file.dataB64 !== undefined) return file;
+			const path = prepared.body.attachments?.[index];
+			if (!path) throw new Error(t("agents.chat.attachmentUnavailable"));
+			const saved = request.hostId
+				? await sshReadFile({ id: request.hostId, path })
+				: await readFile(path);
+			if (saved.truncated || saved.size !== file.bytes)
+				throw new Error(t("agents.chat.attachmentUnavailable"));
+			const dataB64 =
+				saved.kind === "text" || saved.kind === "markdown"
+					? bytesToBase64(new TextEncoder().encode(saved.content))
+					: saved.content;
+			return { ...file, dataB64 };
+		}),
+	);
+	await forgetNewAgentAttempt(request.requestId);
+	savedFiles.delete(request.requestId);
+	throw new NewAgentNotStarted(cause, { ...request, files });
+}
+
 export const startNewAgent: StartNewAgent = async (request) => {
-	let start = prepared.get(request.requestId);
-	if (!start) {
+	let attempt = readNewAgentAttempt();
+	if (attempt && attempt.request.requestId !== request.requestId)
+		throw new Error(t("work.new.startPending"));
+	if (attempt) {
+		if (attempt.request.body !== request.body) throw invalidRunReceipt();
+		const status = await statusOf(attempt).catch((cause: unknown) => {
+			throw agentRunTransportError(cause);
+		});
+		if (missingReceipt(status)) {
+			if (!attempt.uncertain)
+				return unlock(attempt, new Error(t("work.new.notStarted")));
+			if (request.checkOnly) throw new Error(t("work.new.startPending"));
+		} else if (
+			request.checkOnly ||
+			asRecord(status.result.receipt)?.state === "succeeded" ||
+			asRecord(status.result.receipt)?.state === "prompt_delivery_uncertain"
+		) {
+			return completeStart(request, attempt.prepared, status);
+		}
+	} else {
+		if (request.checkOnly)
+			throw new NewAgentNotStarted(new Error(t("work.new.notStarted")));
 		try {
-			start = await prepare(request);
-			prepared.set(request.requestId, start);
+			attempt = {
+				schemaVersion: 1,
+				request,
+				prepared: await prepare(request),
+				uncertain: false,
+			};
 		} catch (cause) {
 			throw new NewAgentNotStarted(cause);
 		}
 	}
+	const previousUncertainty = attempt.uncertain;
+	attempt.uncertain = true;
+	try {
+		await keepNewAgentAttempt(attempt);
+	} catch (cause) {
+		if (!previousUncertainty) throw new NewAgentNotStarted(cause);
+		throw cause;
+	}
+	const retained = attempt;
 	const call = await createAgentStartClient()
-		.start(start.body, start.route)
-		.catch((cause: unknown) => {
+		.start(attempt.prepared.body, attempt.prepared.route)
+		.catch(async (cause: unknown) => {
 			if (
-				dureBackendCapabilityMissing(cause, "agent_spawn.start.v1") ||
-				dureBackendRefused(cause, "backend_transport_operation_not_listed")
+				!previousUncertainty &&
+				(dureBackendCapabilityMissing(cause, "agent_spawn.start.v1") ||
+					dureBackendRefused(cause, "backend_transport_operation_not_listed"))
 			) {
-				prepared.delete(request.requestId);
-				throw new NewAgentNotStarted(new Error(t("work.new.backendRequired")));
+				return unlock(retained, new Error(t("work.new.backendRequired")));
+			}
+			if (
+				!previousUncertainty &&
+				cause instanceof DureBackendRequestError &&
+				cause.failure.kind === "operation" &&
+				cause.failure.disposition === "terminal"
+			) {
+				retained.uncertain = false;
+				await keepNewAgentAttempt(retained);
+				const status = await statusOf(retained);
+				if (missingReceipt(status))
+					return unlock(retained, agentRunTransportError(cause));
+				return status;
 			}
 			throw agentRunTransportError(cause);
 		});
+	return completeStart(request, attempt.prepared, call);
+};
+
+async function completeStart(
+	request: StartNewAgentRequest,
+	start: PreparedNewAgent,
+	call: DureBackendResponse,
+): Promise<StartedNewAgent> {
 	const receipt = asRecord(call.result.receipt);
 	const plan = asRecord(receipt?.plan);
 	const planned = asRecord(plan?.request);
@@ -171,7 +294,9 @@ export const startNewAgent: StartNewAgent = async (request) => {
 		receipt?.schemaVersion !== 1 ||
 		!lifecycle ||
 		authority?.backendId !== call.backend.id ||
-		authority?.backendGeneration !== call.backend.generation ||
+		!isDureWireTokenV1(authority?.backendGeneration) ||
+		(planned?.idempotencyKey !== undefined &&
+			planned.idempotencyKey !== request.requestId) ||
 		!isDureDomainIdV1(plan?.agentId) ||
 		typeof planned?.agentName !== "string" ||
 		!planned.agentName.trim()
@@ -198,10 +323,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 				lifecycle.terminalCode ??
 				"agent_run_start_pending",
 			lifecycle.state === "prompt_delivery_uncertain"
-				? t("ipc.dureRun.promptUncertain", {
-						code:
-							lifecycle.recovery.errorCode ?? "agent_spawn_prompt_uncertain",
-					})
+				? t("work.new.promptUncertain")
 				: t("work.new.startPending"),
 			details,
 		);
@@ -221,7 +343,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 	);
 	if ("refused" in opened || opened.conversation !== conversation.conversation)
 		throw new Error(t("work.conversation.reading"));
-	prepared.delete(request.requestId);
+	await forgetNewAgentAttempt(request.requestId);
 	savedFiles.delete(request.requestId);
 	return {
 		requestId: request.requestId,
@@ -232,7 +354,7 @@ export const startNewAgent: StartNewAgent = async (request) => {
 		seq: Number(conversation.seq),
 		place: place.path,
 	};
-};
+}
 
 /** A read on the chosen backend; naming has no client rule or launch side effect. */
 export async function suggestNewAgentName(
