@@ -143,24 +143,15 @@ function ConversationArea({
 					onShowWork={agent && !sideOpen ? () => openSideTab("work") : undefined}
 				/>
 				{row.direct ? (
-<<<<<<< HEAD
-					<DirectConversationBody
-						conversation={row.direct.conversation}
-						name={name}
-						// The right side is read-only, so approvals and questions stay answerable here.
-						asking={agent}
-					/>
-=======
 					// What the agent wrote opens the files it names, as its Chat does.
 					<ChatFileLinks agent={agent}>
 						<DirectConversationBody
 							conversation={row.direct.conversation}
 							name={name}
-							// Its work beside shows what it asks: the conversation keeps the line.
-							asking={workShown ? undefined : agent}
+							// The right side is read-only, so approvals and questions stay answerable here.
+							asking={agent}
 						/>
 					</ChatFileLinks>
->>>>>>> origin/main
 				) : (
 					children
 				)}
