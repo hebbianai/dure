@@ -70,6 +70,10 @@ function computer(personal = true) {
 		listed: true,
 		/** Whether it answers what is asked of its messages. */
 		answers: true,
+		/** The agent as the computer lists it now. */
+		session: session as Record<string, unknown>,
+		/** The approvals answered on the phone, as the computer was told them. */
+		approved: [] as unknown[],
 	};
 	native.invoke.mockImplementation(async (command, args) => {
 		const { channel, input } = (args ?? {}) as {
@@ -85,7 +89,10 @@ function computer(personal = true) {
 			case "take_session_census":
 				return [];
 			case "hub_open":
-				return probe(personal);
+				return { ...probe(personal), sessions: [state.session] };
+			case "hub_agent_approval_answer":
+				state.approved.push(input);
+				return { state: "written_to_pty", record_id: "record-1" };
 			case "attach_hub_session":
 				// The agent is being opened; how that ends is not this test's.
 				return new Promise(() => {});
@@ -290,6 +297,113 @@ describe("a conversation with an agent, from home to the answer", () => {
 		expect(native.invoke.mock.calls.filter(([command]) => command.startsWith("hub_personal"))).toEqual([]);
 		// The agent's row alone: no conversation was asked for.
 		expect(root.querySelectorAll(".work-row")).toHaveLength(1);
+	});
+});
+
+/** An alert about what an agent asks opens its conversation with the person,
+ * with what it asks above the box (#3113). */
+describe("an alert about what an agent asks", () => {
+	let root: HTMLElement;
+	let dispose: (() => void) | undefined;
+	const approval = {
+		attentionId: "attention-7",
+		request: {
+			toolName: "Bash",
+			summary: "cargo test -p dure",
+			choices: ["approve", "approve_always", "deny"],
+			dialogName: "approve Bash: cargo test -p dure",
+			whole: true,
+		},
+	};
+	/** The agent as its computer lists it, in `displayState`. */
+	const agent = (displayState: string, presentation: Record<string, unknown> = {}) => ({
+		...session,
+		terminal_epoch: "epoch-1",
+		approval_answer: true,
+		presentation: { ...session.presentation, displayState, ...presentation },
+	});
+	/** The app, once its computer listed the agent as `listed`. */
+	async function started(listed: Record<string, unknown>, talks = true): Promise<ReturnType<typeof computer>> {
+		const kept = computer();
+		kept.session = listed;
+		kept.listed = talks;
+		dispose = startApp(root);
+		await vi.waitFor(() => expect(kept.tap).toBeDefined());
+		await vi.waitFor(() => expect(kept.notify).toBeDefined());
+		kept.notify?.("changed");
+		await vi.waitFor(() => expect(root.querySelector('[data-needs-you="terminal-1"], .work-row--waits')).not.toBeNull());
+		return kept;
+	}
+	const tap = (kept: ReturnType<typeof computer>, sessionId = "terminal-1") => kept.tap?.({ hub: HUB.id, sessionId });
+	const asked = () => root.querySelector<HTMLElement>(".talk .talk__asks");
+	const button = (label: string) =>
+		[...(asked()?.querySelectorAll("button") ?? [])].find((each) => each.textContent === label);
+	const attached = () => native.invoke.mock.calls.map(([command]) => command).includes("attach_hub_session");
+
+	beforeEach(() => {
+		localStorage.clear();
+		native.invoke.mockReset();
+		root = document.createElement("div");
+		document.body.replaceChildren(root);
+	});
+	afterEach(() => {
+		dispose?.();
+		dispose = undefined;
+		root.remove();
+	});
+
+	it("opens on the approval above the box, answers it there, and the card goes once the computer took it", async () => {
+		const kept = await started(agent("blocked", { approval }));
+		tap(kept);
+		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))).toBeDefined());
+		await vi.waitFor(() => expect(root.querySelector(".talk .chat__bubble")?.textContent).toBe("A or B?"));
+		expect(asked()?.textContent).toContain("cargo test -p dure");
+		expect(attached()).toBe(false);
+
+		await vi.waitFor(() => expect(button(t("home.needsYou.approve"))?.disabled).toBe(false));
+		kept.session = agent("working");
+		button(t("home.needsYou.approve"))?.click();
+		await vi.waitFor(() =>
+			expect(kept.approved).toEqual([expect.objectContaining({ attentionId: "attention-7", choice: "approve" })]),
+		);
+		await vi.waitFor(() => expect(asked()?.hidden).toBe(true));
+		expect(asked()?.children).toHaveLength(0);
+		expect(root.querySelector(".talk")).not.toBeNull();
+	});
+
+	it("leads an approval the phone can't answer to the terminal, from its conversation", async () => {
+		const kept = await started({ ...agent("blocked"), approval_answer: false });
+		tap(kept);
+		await vi.waitFor(() => expect(button(t("chat.openTerminal"))).toBeDefined());
+		expect(asked()?.textContent).toContain(t("chat.approval.inTerminal"));
+		expect(button(t("home.needsYou.approve"))).toBeUndefined();
+	});
+
+	it("shows a question as its row says it, and the card goes once the computer says it was answered elsewhere", async () => {
+		const kept = await started(agent("input"));
+		tap(kept);
+		await vi.waitFor(() => expect(asked()?.textContent).toContain(t("home.needsYou.input")));
+		expect(attached()).toBe(false);
+
+		kept.session = agent("working");
+		// An alert for an agent the phone doesn't list reads every computer again.
+		tap(kept, "terminal-9");
+		await vi.waitFor(() => expect(asked()?.hidden).toBe(true));
+		expect(root.querySelector(".talk")).not.toBeNull();
+	});
+
+	it("opens the agent itself when it has no conversation with the person, or waits on something else", async () => {
+		const alone = await started(agent("blocked", { approval }), false);
+		tap(alone);
+		await vi.waitFor(() => expect(attached()).toBe(true));
+		expect(root.querySelector(".talk")).toBeNull();
+		dispose?.();
+		native.invoke.mockReset();
+
+		const failed = await started(agent("error"));
+		tap(failed);
+		await vi.waitFor(() => expect(attached()).toBe(true));
+		expect(root.querySelector(".talk")).toBeNull();
 	});
 });
 

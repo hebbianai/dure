@@ -334,6 +334,7 @@ describe("Work list commands", () => {
     const one = { kind: "project", key: "project:p-one", name: "web-app" };
     const grouped = await lines([
       at("waits000", { kind: "waiting" }, { agentId: "agent-0123456789abcdef", name: "Release lead", section: "Release", unread: true }),
+      at("pinned00", { kind: "pinned" }, { name: "Kept close", section: "Release", pinned: true }),
       at("release0", { kind: "section", key: "section:web-app", name: "web-app" }, { name: "Notes", section: "web-app" }),
       at("web00000", one, { name: "Web lead" }),
       at("web00001", one),
@@ -348,6 +349,9 @@ describe("Work list commands", () => {
       "Waiting for you",
       // Out of its section's group, so its row names the section.
       "  Release lead · local · agent · Release · unread",
+      // Under "Pinned" a row doesn't say again that it is pinned.
+      "Pinned",
+      "  Kept close · local · agent · Release · read",
       // A section and a project of one name are two groups, and so are two
       // projects of one name. A row under its group's heading repeats no
       // section and says no "Ungrouped".

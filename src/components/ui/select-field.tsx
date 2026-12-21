@@ -27,6 +27,7 @@ export function SelectField({
 	placeholder,
 	display,
 	toolbar,
+	variant = "default",
 	...triggerProps
 }: Omit<
 	ComponentProps<typeof SelectTrigger>,
@@ -48,6 +49,9 @@ export function SelectField({
 		ComponentProps<typeof ToolbarControl>,
 		"label" | "reveal" | "tone"
 	>;
+	/** `value` renders an inline text value with a trailing chevron, matching
+	 * detail rows such as Work's About tab. */
+	variant?: "default" | "value";
 }) {
 	const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
 	return (
@@ -72,6 +76,25 @@ export function SelectField({
 						<ChevronDown aria-hidden="true" className="size-3 opacity-60" />
 					</ToolbarControl>
 				</SelectPrimitive.Trigger>
+			) : variant === "value" ? (
+				<SelectPrimitive.Trigger ref={setTrigger} asChild {...triggerProps}>
+					<button
+						type="button"
+						className={cn(
+							"inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-sm text-xs text-foreground transition-colors outline-none hover:opacity-80 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-60",
+							className,
+						)}
+					>
+						{leadingIcon}
+						<span className="truncate">
+							<SelectValue placeholder={placeholder}>{display}</SelectValue>
+						</span>
+						<ChevronDown
+							aria-hidden="true"
+							className="size-3 shrink-0 text-muted-foreground"
+						/>
+					</button>
+				</SelectPrimitive.Trigger>
 			) : (
 				<SelectTrigger
 					ref={setTrigger}
@@ -85,7 +108,7 @@ export function SelectField({
 			<SelectContent
 				container={trigger?.ownerDocument.body}
 				className={cn(
-					toolbar &&
+					(toolbar || variant === "value") &&
 						"w-max min-w-44 max-w-[min(24rem,var(--radix-select-content-available-width))]",
 					contentClassName,
 				)}

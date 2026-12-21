@@ -4,7 +4,8 @@ import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { flattenRows, type HubSessions } from "./allSessions";
 import { t } from "./i18n";
 import type { HubProbeSession } from "./ipc";
-import { behindKey, conversationBehind, drawerParts } from "./workDrawer";
+import { behindKey, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
+import type { WorkItem, WorkList } from "./workList";
 
 const now = 1_700_000_000_000;
 
@@ -142,5 +143,26 @@ describe("drawerParts", () => {
 		expect(peek.getAttribute("aria-label")).toBe(t("work.peek", { name: "login-fix" }));
 		(peek as HTMLButtonElement).click();
 		expect(open).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("waitingElsewhere", () => {
+	const item = (key: string, waits: boolean, patch: Partial<WorkItem> = {}): WorkItem => ({ key, waits, pinned: false, ...patch });
+	const view = (hubId: string, sessionId: string) =>
+		({ row: { sessionId, source: { kind: "hub", hubId } } }) as unknown as WorkItem["view"];
+
+	it("counts the rows that wait, pinned or not, but the conversation open now", () => {
+		const talk = item("talk", true, { talk: { key: "laptop\ncnv-1" } as WorkItem["talk"] });
+		const session = item("session", true, { view: view("laptop", "session-a") });
+		const list: WorkList = {
+			pinned: [item("pinned", true, { pinned: true })],
+			rest: [talk, session, item("quiet", false)],
+			others: [item("ended", true)],
+			waiting: 3,
+		};
+		expect(waitingElsewhere(list, undefined)).toBe(3);
+		expect(waitingElsewhere(list, { talk: "laptop\ncnv-1" })).toBe(2);
+		expect(waitingElsewhere(list, { hubId: "laptop", sessionId: "session-a" })).toBe(2);
+		expect(waitingElsewhere(list, { hubId: "studio", sessionId: "session-a" })).toBe(3);
 	});
 });

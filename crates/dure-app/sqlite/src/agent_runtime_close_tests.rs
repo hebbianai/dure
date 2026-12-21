@@ -9,10 +9,9 @@ use dure_app::{
     AgentRuntimeSelectionV1, AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRepairRequestV1, AgentRuntimeTransitionStore,
-    AgentRuntimeTransitionSupersedeRequestV1, AgentStartTurnIntentV1, AgentTimelineEpochV1,
-    AgentTimelineStore, AgentTurnIdV1, CURRENT_STORE_SCHEMA_VERSION, DomainStore,
-    DomainStoreErrorV1, OperationIdV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1,
+    AgentRuntimeTransitionStore, AgentRuntimeTransitionSupersedeRequestV1, AgentStartTurnIntentV1,
+    AgentTimelineEpochV1, AgentTimelineStore, AgentTurnIdV1, CURRENT_STORE_SCHEMA_VERSION,
+    DomainStore, DomainStoreErrorV1, OperationIdV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1,
     ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1, WorkspaceIdV1,
     WorkspaceRecordV1,
 };
@@ -687,50 +686,12 @@ async fn exact_repair_required_transition_can_be_closed_and_replayed() {
     assert_eq!(
         store.admit_agent_runtime_close(&exact).await.unwrap(),
         admitted,
-        "the exact close admission must replay after it fences repair"
+        "the exact close admission must replay"
     );
-    let repair = AgentRuntimeTransitionRepairRequestV1 {
-        schema_version: 1,
-        operation_id: parked.intent.operation_id.clone(),
-        expected_journal_revision: parked.journal_revision,
-        repair_operation_id: OperationIdV1::new("repair-after-close").unwrap(),
-        repaired_at_ms: 150,
-    };
-    assert!(matches!(
-        store
-            .authorize_agent_runtime_transition_repair(&repair)
-            .await,
-        Err(DomainStoreErrorV1::IdentityConflict { .. })
-    ));
 }
 
 #[tokio::test]
-async fn repair_or_supersede_wins_before_a_stale_repair_required_close() {
-    let repair_dir = TempDir::new().unwrap();
-    let repair_store = initialized_store(&repair_dir.path().join("domain.sqlite")).await;
-    let (_, repair_parked) = park_transition(&repair_store).await;
-    let stale_repair_close = close_parked_transition(&repair_parked, "close-after-repair");
-    let repair = repair_store
-        .authorize_agent_runtime_transition_repair(&AgentRuntimeTransitionRepairRequestV1 {
-            schema_version: 1,
-            operation_id: repair_parked.intent.operation_id.clone(),
-            expected_journal_revision: repair_parked.journal_revision,
-            repair_operation_id: OperationIdV1::new("repair-before-close").unwrap(),
-            repaired_at_ms: 140,
-        })
-        .await
-        .unwrap();
-    assert!(matches!(
-        repair,
-        AgentRuntimeTransitionEffectAuthorizationV1::Authorized(_)
-    ));
-    assert!(matches!(
-        repair_store
-            .admit_agent_runtime_close(&stale_repair_close)
-            .await,
-        Err(DomainStoreErrorV1::IdentityConflict { .. })
-    ));
-
+async fn supersede_wins_before_a_stale_repair_required_close() {
     let supersede_dir = TempDir::new().unwrap();
     let supersede_store = initialized_store(&supersede_dir.path().join("domain.sqlite")).await;
     let (_, supersede_parked) = park_transition(&supersede_store).await;

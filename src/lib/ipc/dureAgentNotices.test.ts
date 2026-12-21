@@ -160,6 +160,25 @@ describe("subscribeDureAgentNotices", () => {
 		]);
 	});
 
+	it("reads the v1 text and Work target even with a summary count", async () => {
+		const { events, opened, channel } = subscribe(async () =>
+			envelope({ schemaVersion: 1, subscriber: SUBSCRIBER }),
+		);
+		const subscription = await opened;
+		const kept = { organizationId: "org-1", conversation: "cnv-1" };
+		const text = "3 new messages in Work";
+		for (const summaryCount of [3, -1, "2", undefined]) {
+			channel.onmessage(event({
+				subscriber: SUBSCRIBER,
+				notice: { id: "cnv-1:3", text, kept, summaryCount },
+			}));
+		}
+		const place = { organization: "org-1", conversation: "cnv-1" };
+		const normal = { kind: "notice", id: "cnv-1:3", text, kept: place, sender: null, subscriber: SUBSCRIBER };
+		expect(events).toEqual([{ ...normal, summaryCount: 3 }, normal, normal, normal]);
+		await subscription?.close();
+	});
+
 	it("ends its trust in a notice without a subscriber, an id or a sane sender", async () => {
 		for (const malformed of [
 			notice(null, { subscriber: undefined }),
