@@ -6,11 +6,28 @@ import { codeBlock, type CopyText } from "./chatCodeBlock";
 import { element } from "./dom";
 import { fileChip } from "./fileChip";
 import { messageLang, t } from "./i18n";
+import { openExternal } from "./openExternal";
 
-/** The attribute a link in a message carries its address in. The message
- * gives the WebView no `href` to follow: `onMessageLinks` hands the address
- * to the system browser. */
-const MESSAGE_LINK = "data-message-link";
+/** A link in a message: a button that hands its address to the system
+ * browser, never an anchor the app's own view could follow. If the browser
+ * can't take it, the line after it says why, until the next tap. */
+function link(words: readonly Node[], url: string): HTMLElement {
+  const button = element("button", "chat__link");
+  button.type = "button";
+  button.append(...words);
+  let failed: HTMLElement | undefined;
+  button.addEventListener("click", async () => {
+    failed?.remove();
+    failed = undefined;
+    const failure = await openExternal(url);
+    if (!failure) return;
+    failed = element("span", "chat__link-failed", t("링크를 열지 못했습니다: {message}", { message: failure }));
+    failed.setAttribute("role", "status");
+    button.after(failed);
+  });
+  return button;
+}
+
 const HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"] as const;
 
 function inlines(nodes: readonly ContentInline[]): Node[] {
@@ -24,18 +41,12 @@ function inlines(nodes: readonly ContentInline[]): Node[] {
         return element("code", "chat__inline-code", node.text);
       case "mention":
         return document.createTextNode(`@${node.handle}`);
-      case "link": {
+      case "link":
         // The phone opens the web; any other address is its words, as in
         // the desktop's Chat.
-        const words = element("span");
-        words.append(...inlines(node.children));
-        if (!/^https?:\/\//i.test(node.href)) return words;
-        words.className = "chat__link";
-        words.setAttribute("role", "link");
-        words.tabIndex = 0;
-        words.setAttribute(MESSAGE_LINK, node.href);
-        return words;
-      }
+        return /^https?:\/\//i.test(node.href)
+          ? link(inlines(node.children), node.href)
+          : withInlines(element("span"), node.children);
       case "file_link": {
         // The phone opens no file on its author's computer: the link is the
         // text it was written as, as the desktop shows one it can't open.
@@ -125,21 +136,6 @@ export function markdownBlocks(text: string, copyText: CopyText): HTMLElement[] 
     if (lang && item.type !== "code_block") node.lang = lang;
     return node;
   });
-}
-
-/** Hands a link a message shows under `root` to `open` when it is tapped,
- * or chosen from the keyboard, for as long as `root` lives. */
-export function onMessageLinks(root: HTMLElement, open: (url: string) => void): void {
-  const follow = (event: Event) => {
-    if (event instanceof KeyboardEvent && event.key !== "Enter") return;
-    const link = event.target instanceof Element ? event.target.closest(`[${MESSAGE_LINK}]`) : null;
-    const url = link?.getAttribute(MESSAGE_LINK);
-    if (!url) return;
-    event.preventDefault();
-    open(url);
-  };
-  root.addEventListener("click", follow);
-  root.addEventListener("keydown", follow);
 }
 
 /**

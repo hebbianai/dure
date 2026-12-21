@@ -117,8 +117,6 @@ export interface ChatViewOptions extends ChatWatchSources {
   readonly pictures?: "offered" | "unavailable";
   /** What a code block's copy button calls. */
   readonly copyText: CopyText;
-  /** Opens a page a message links to in the system browser. */
-  readonly openLink: (url: string) => void;
   /**
    * The computer asks the session's Host to take a prompt during a turn too
    * (the catalog entry's `prompt_while_working`). Without it a prompt sent
@@ -276,7 +274,6 @@ export function createChatView(options: ChatViewOptions): ChatController {
     ...(pictures ? { composerTray: pictures.tray } : {}),
     ...(pictures?.attach ? { composerLeading: [pictures.attach] } : {}),
     refresh: () => void refresh(true),
-    openLink: options.openLink,
   });
   const { list, outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
   pictures?.listen(input);

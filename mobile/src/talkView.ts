@@ -63,8 +63,6 @@ export interface TalkViewOptions {
 	readonly draft: { readonly read: () => Draft | undefined; readonly write: (draft: Draft) => void };
 	/** What a code block's copy button calls. */
 	readonly copyText: CopyText;
-	/** Opens a page a message links to in the system browser. */
-	readonly openLink: (url: string) => void;
 	/** Shows a file in the phone's own viewer. */
 	readonly showFile: TalkFilesOptions["show"];
 	/** Where the pictures seen are kept, past this conversation's screen. */
@@ -214,7 +212,6 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		...(picker.attach ? { composerLeading: [picker.attach] } : {}),
 		...(closed ? { closed } : {}),
 		refresh: () => void refresh(),
-		openLink: options.openLink,
 	});
 	const { input, send, note, outgoing, status } = frame;
 	const files = createTalkFiles({
@@ -223,6 +220,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		query: options.query,
 		show: options.showFile,
 		changed: () => frame.followEnd(),
+		copyText: options.copyText,
 	});
 	const images = createChatImages({
 		ask: files.ask,

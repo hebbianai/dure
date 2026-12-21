@@ -65,7 +65,6 @@ const chat = createEndedChatView({
     return answer();
   },
   copyText: async () => true,
-  openLink: () => {},
   activityAt: Date.now() - 22 * HOUR,
 });
 document.querySelector("#root")?.replaceChildren(

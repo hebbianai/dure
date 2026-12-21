@@ -58,7 +58,6 @@ function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyCon
       write: (draft) => keepDraft(localStorage, source.id, row.conversation, draft),
     },
     copyText: deps.copyText,
-    openLink: deps.openLink,
     showFile: personalCommands.showReceivedFile,
     pictures: seenPictures,
     holdBack: deps.holdBack,
@@ -85,7 +84,6 @@ function chatOf(screen: ChatOnlyScreen, deps: ChatOnlyDeps): ChatOnlyController 
     fetch: () => ipc.hubConversationTranscript(source.id, target, undefined, CHAT_TRANSCRIPT_LIMIT),
     readImage: (conversationId, image) => ipc.hubConversationImage(source.id, target, conversationId, image),
     copyText: deps.copyText,
-    openLink: deps.openLink,
     holdBack: deps.holdBack,
     ...(offers.presentation?.activityAt === undefined ? {} : { activityAt: offers.presentation.activityAt }),
   });

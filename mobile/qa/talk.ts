@@ -5,7 +5,9 @@
  * - `answered`: the person's answers after the question;
  * - `long`: two days of them, with a list, code and files;
  * - `files`: pictures and other files, from both; `files-opening`: one is being
- *   read; `files-failed`: each reason why one did not open;
+ *   read; `files-failed`: each reason why one did not open; `text-files`: a
+ *   long Markdown note, a code file and a log over 64 KB, as their first
+ *   lines, under a message with emphasis and a link (#3114);
  * - `markdown`: an answer with a heading, a list, a command, a table and a
  *   link (#3014); `&picture`: and a picture and a file with it; `&scrolled`:
  *   its table scrolled to the end;
@@ -31,6 +33,7 @@ import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/per
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
+import { fixtureText } from "@/qa/teamChannelsTexts";
 import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
 import { picturePng } from "./pictures";
 
@@ -62,6 +65,8 @@ const file = async (name: string, mediaType: string, bytes: Uint8Array<ArrayBuff
 };
 const shot = (index: number, name: string, width: number, height: number) =>
 	file(name, "image/png", base64ToBytes(picturePng(index, width, height)));
+/** A text file with real lines, as the backend marks one. */
+const text = (name: string) => file(name, "text/plain", new TextEncoder().encode(fixtureText(name) ?? ""));
 /** Of the types a backend finds by the bytes. */
 const other = (name: string, mediaType: "application/pdf" | "text/plain" | "application/octet-stream", size: number) =>
 	file(name, mediaType, new Uint8Array(size));
@@ -115,6 +120,12 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 				await other("summary.csv", "text/plain", 900),
 				await shot(2, "after.png", 1200, 800),
 			],
+		}),
+	],
+	"text-files": async () => [
+		me(40, "Can you write down how fixtures are named?"),
+		agent(31, "The rules, the renderer and _today's_ build log, as [the policy](https://example.com/policy) asks:", {
+			attachments: [await text("message-rules.md"), await text("renderMessage.ts"), await text("build.log")],
 		}),
 	],
 	long: async () => [
@@ -246,7 +257,6 @@ const view = createTalkView({
 	keep: () => {},
 	draft: { read: () => draft || undefined, write: () => {} },
 	copyText: async () => true,
-	openLink: () => {},
 	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
 document.getElementById("root")!.append(

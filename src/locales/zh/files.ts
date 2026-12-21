@@ -17,6 +17,7 @@ export const files: Record<string, string> = {
 		"无法将文件发送到服务器：Windows 版 Dure 目前还不支持在运行 SSH 的终端中发送文件。请用 scp 等其他方式复制到服务器。",
 	"files.message.more": "更多",
 	"files.message.saveFailed": "无法保存文件",
+	"files.message.cut": "仅显示前 {size}。保存文件即可阅读全部内容。",
 	"files.reveal.finder": "在 Finder 中显示",
 	"files.reveal.explorer": "在资源管理器中显示",
 	"files.reveal.folder": "在文件夹中显示",

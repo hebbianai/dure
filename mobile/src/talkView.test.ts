@@ -67,7 +67,6 @@ describe("talkView", () => {
 				},
 			},
 			copyText: async () => true,
-			openLink: () => {},
 			showFile,
 			now: () => AT + 60_000,
 			answerId: () => {

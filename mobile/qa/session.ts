@@ -119,7 +119,6 @@ const chat = createChatView({
 	// Only the scene that seeds a stored message reads storage, so no scene leaves one for the next.
 	...(lost !== null ? { storage: localStorage } : {}),
 	copyText: async () => true,
-	openLink: () => {},
 	openTerminal: () => {},
 	fallBack: () => {},
 });

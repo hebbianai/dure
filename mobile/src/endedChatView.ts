@@ -29,8 +29,6 @@ export interface EndedChatOptions {
   readonly readImage?: AskImage;
   /** What a code block's copy button calls. */
   readonly copyText: CopyText;
-  /** Opens a page a message links to in the system browser. */
-  readonly openLink: (url: string) => void;
   /** How an image's viewer takes the platform's Back while it is open. */
   readonly holdBack?: (close: () => void) => () => void;
   /** When the agent was last active, as its row dates it. */
@@ -59,7 +57,6 @@ export function createEndedChatView(options: EndedChatOptions): EndedChatControl
     top: older,
     closed: closedLine(options.activityAt, (options.now ?? Date.now)()),
     refresh: () => void ask(),
-    openLink: options.openLink,
   });
   const log = createTranscriptLog(frame, older, options);
 

@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { createChatFrame, logChange } from "./chatFrame";
-import { messageRow } from "./chatMessageRow";
 
 describe("logChange", () => {
 	it("keeps every row when nothing changed", () => {
@@ -48,7 +47,7 @@ describe("the composer", () => {
 	afterEach(() => document.body.replaceChildren());
 
 	const mounted = () => {
-		const frame = createChatFrame({ top: document.createElement("p"), refresh: () => {}, openLink: () => {} });
+		const frame = createChatFrame({ top: document.createElement("p"), refresh: () => {} });
 		document.body.append(frame.root);
 		const field = frame.root.querySelector<HTMLElement>(".chat__field");
 		if (!field) throw new Error("no field");
@@ -100,23 +99,11 @@ describe("a conversation that takes no message", () => {
 	it("stands its closed line where the composer stands, and has no composer", () => {
 		const closed = document.createElement("p");
 		closed.textContent = "This session ended";
-		const frame = createChatFrame({ top: document.createElement("p"), closed, refresh: () => {}, openLink: () => {} });
+		const frame = createChatFrame({ top: document.createElement("p"), closed, refresh: () => {} });
 		document.body.append(frame.root);
 		expect(frame.root.lastElementChild).toBe(closed);
 		expect(frame.root.querySelector(".chat__composer")).toBeNull();
 		expect(frame.root.querySelector(".chat__note")).toBeNull();
 		expect(frame.root.querySelector(".chat__hint")).toBeNull();
-	});
-});
-
-describe("a link in a message", () => {
-	it("opens through the chat's openLink, in every chat the frame draws", () => {
-		const openLink = vi.fn();
-		const frame = createChatFrame({ top: document.createElement("p"), refresh: () => {}, openLink });
-		frame.showRows([
-			{ key: "a", draw: () => messageRow("agent", "See [the PR](https://example.com/pull/1).", false, async () => true) },
-		]);
-		frame.root.querySelector<HTMLElement>("[data-message-link]")?.click();
-		expect(openLink).toHaveBeenCalledWith("https://example.com/pull/1");
 	});
 });

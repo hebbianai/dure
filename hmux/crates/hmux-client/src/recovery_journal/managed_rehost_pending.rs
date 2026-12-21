@@ -23,6 +23,10 @@
 //! to `not_found` again and the operation identity is free for a fresh
 //! admission. Any other operation that recorded progress can only be finished
 //! by reconciliation.
+//!
+//! Listing also exposes every rehost that ran to its receipt and is still
+//! journaled, so a supervisor can publish one whose client ended before it
+//! told the store (#2958).
 
 use super::*;
 use hmux_runtime_contract::{
@@ -69,6 +73,41 @@ impl PendingManagedRehostOperation {
     }
 }
 
+/// One managed rehost operation that ran to its receipt, read from its
+/// journal record. Journal GC retires it after a week at the earliest.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletedManagedRehostOperation {
+    pub operation_id: String,
+    pub source_session_id: String,
+    pub source_workspace_id: String,
+    pub created_unix_ms: u64,
+    /// When it completed; records from before completions kept their time
+    /// have none.
+    pub completed_unix_ms: Option<u64>,
+    /// The provider conversation its replacement resumes, when the journaled
+    /// payload names a valid one.
+    pub conversation: Option<ProviderConversationIdentitySeed>,
+}
+
+impl CompletedManagedRehostOperation {
+    /// Time since it completed, or since its admission when the record kept
+    /// no completion time; zero when the clock moved back.
+    #[must_use]
+    pub fn age(&self, now_unix_ms: u64) -> Duration {
+        let since = self.completed_unix_ms.unwrap_or(self.created_unix_ms);
+        Duration::from_millis(now_unix_ms.saturating_sub(since))
+    }
+}
+
+/// Every journaled managed rehost in one discovery root, each list oldest
+/// first. A completion that refused its precondition is in neither.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ManagedRehostOperations {
+    pub pending: Vec<PendingManagedRehostOperation>,
+    pub completed: Vec<CompletedManagedRehostOperation>,
+}
+
 /// Why a supervisor retires a reserved operation, which decides what the
 /// record may already have done.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,17 +140,25 @@ pub enum ManagedRehostExpiry {
 }
 
 /// List every reserved managed rehost operation in one discovery root.
+pub fn pending_managed_rehost_operations(
+    discovery_root: &Path,
+) -> Result<Vec<PendingManagedRehostOperation>, String> {
+    managed_rehost_operations(discovery_root).map(|operations| operations.pending)
+}
+
+/// List every reserved managed rehost operation in one discovery root, and
+/// every one that ran to its receipt.
 ///
 /// This is a read transaction under the shared admission lock, like latest
 /// successor resolution: concurrent readers proceed, writers wait until the
 /// scan finishes. A missing journal is empty.
-pub fn pending_managed_rehost_operations(
-    discovery_root: &Path,
-) -> Result<Vec<PendingManagedRehostOperation>, String> {
+pub fn managed_rehost_operations(discovery_root: &Path) -> Result<ManagedRehostOperations, String> {
     let directory = discovery_root.join(".recovery");
     match fs::symlink_metadata(&directory) {
         Ok(_) => validate_existing_private_directory(&directory)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ManagedRehostOperations::default());
+        }
         Err(_) => return Err("hmux_recovery_journal_invalid: directory is unreadable".into()),
     }
     let file = open_private_lock(&directory.join(ADMISSION_LOCK_NAME))?;
@@ -119,17 +166,35 @@ pub fn pending_managed_rehost_operations(
         .map_err(|_| "hmux_recovery_journal_failed: read admission lock failed".to_string())?;
     let _admission = RecoveryLock { file };
     let mut pending = Vec::new();
+    let mut completed = Vec::new();
     for entry in scan_journal(&directory, true)? {
         let Some(record) = entry.record else { continue };
         if record.action != MANAGED_REHOST_RECOVERY_ACTION {
             continue;
         }
-        let RecoveryRecordState::Reserved {
-            resume_checkpoint,
-            operation_checkpoint,
-        } = &record.state
-        else {
-            continue;
+        let (resume_checkpoint, operation_checkpoint) = match &record.state {
+            RecoveryRecordState::Reserved {
+                resume_checkpoint,
+                operation_checkpoint,
+            } => (resume_checkpoint, operation_checkpoint),
+            RecoveryRecordState::Completed {
+                outcome,
+                operation_checkpoint,
+                completed_unix_ms,
+                ..
+            } => {
+                if outcome == "rehosted" {
+                    completed.push(CompletedManagedRehostOperation {
+                        operation_id: rehost_operation_id(&record),
+                        conversation: journaled_conversation(operation_checkpoint.as_ref()),
+                        completed_unix_ms: *completed_unix_ms,
+                        source_session_id: record.source_session_id,
+                        source_workspace_id: record.source_workspace_id,
+                        created_unix_ms: record.created_unix_ms,
+                    });
+                }
+                continue;
+            }
         };
         pending.push(PendingManagedRehostOperation {
             operation_id: rehost_operation_id(&record),
@@ -148,7 +213,12 @@ pub fn pending_managed_rehost_operations(
             .cmp(&right.created_unix_ms)
             .then_with(|| left.operation_id.cmp(&right.operation_id))
     });
-    Ok(pending)
+    completed.sort_by(|left, right| {
+        left.created_unix_ms
+            .cmp(&right.created_unix_ms)
+            .then_with(|| left.operation_id.cmp(&right.operation_id))
+    });
+    Ok(ManagedRehostOperations { pending, completed })
 }
 
 /// Retire one reserved managed rehost operation whose progress `cause` may

@@ -250,7 +250,6 @@ export function createAgentChatView(options: AgentChatViewOptions): AgentChatCon
     aboveComposer: [cards],
     composerControls: [stop],
     refresh: () => void refresh(),
-    openLink: options.openLink,
   });
   const { outgoing, status, note: composerNote, input, send, followEnd, fitInput } = frame;
   input.placeholder = t("chat.composer.placeholder");

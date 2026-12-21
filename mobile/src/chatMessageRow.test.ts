@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import vectors from "../../crates/dure-app/team/testdata/content-v1.json";
 import { isAllowedLink } from "@/lib/team/messageContent";
-import { messageRow, onMessageLinks } from "./chatMessageRow";
+import { messageRow } from "./chatMessageRow";
+import { t } from "./i18n";
+import { openExternal } from "./openExternal";
 import {
 	DEFAULT_SETTINGS_PREFERENCES,
 	saveSettingsPreferences,
 } from "./settingsPreferences";
+
+vi.mock("./openExternal", () => ({ openExternal: vi.fn(async () => null) }));
 
 const copyText = async () => true;
 const row = (role: "user" | "agent", text: string, truncated = false) =>
@@ -83,11 +87,13 @@ describe("an agent's message on the phone", () => {
 			for (const { name } of node.attributes) {
 				expect(name.startsWith("on") || name === "href" || name === "src" && node.tagName !== "IMG", name).toBe(false);
 			}
-			const link = node.getAttribute("data-message-link");
-			if (link !== null) {
-				expect(isAllowedLink(link)).toBe(true);
-				expect(link).toMatch(/^https?:\/\//i);
-			}
+		}
+		// A link opens only the web, through the system browser.
+		vi.mocked(openExternal).mockClear();
+		for (const link of drawn.querySelectorAll<HTMLButtonElement>(".chat__link")) link.click();
+		for (const [url] of vi.mocked(openExternal).mock.calls) {
+			expect(isAllowedLink(url)).toBe(true);
+			expect(url).toMatch(/^https?:\/\//i);
 		}
 		// Only the copy buttons' own pictures are images.
 		for (const image of drawn.querySelectorAll("img")) expect(image.closest(".chat__code-copy")).not.toBeNull();
@@ -123,20 +129,6 @@ describe("an agent's message on the phone", () => {
 		expect(drawn.querySelector("hr.chat__rule")).not.toBeNull();
 	});
 
-	it("opens a web link outside the app on a tap or Enter, and leaves other addresses as words", () => {
-		const root = document.createElement("div");
-		root.append(row("agent", "[the spec](https://example.com/spec) or [mail](mailto:mina@example.com)"));
-		const open = vi.fn();
-		onMessageLinks(root, open);
-		const link = root.querySelector<HTMLElement>("[data-message-link]");
-		expect(link?.textContent).toBe("the spec");
-		expect(root.querySelectorAll("[data-message-link]")).toHaveLength(1);
-		link?.click();
-		link?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-		link?.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
-		expect(open.mock.calls).toEqual([["https://example.com/spec"], ["https://example.com/spec"]]);
-	});
-
 	// The desktop opens a Markdown link to a file (#2908); the phone opens no
 	// file on its author's computer, so the link is the text it was written as.
 	it("shows a Markdown link to a file as it was written, with nothing to tap", () => {
@@ -146,6 +138,40 @@ describe("an agent's message on the phone", () => {
 			"Changed [the parser](src/lib/parser.ts#L12) and [README.md](README.md).",
 		);
 		expect(drawn.querySelector(".chat__p strong")?.textContent).toBe("parser");
-		expect(drawn.querySelector("[data-message-link]")).toBeNull();
+		expect(drawn.querySelector(".chat__link")).toBeNull();
+	});
+
+	it("draws emphasis, and a link the system browser opens, never an anchor", () => {
+		const drawn = row("agent", "It is _done_: see [the policy](https://example.com/policy).");
+		expect(drawn.querySelector("em")?.textContent).toBe("done");
+		expect(drawn.querySelector("a")).toBeNull();
+		const link = drawn.querySelector(".chat__link") as HTMLButtonElement;
+		expect(link.textContent).toBe("the policy");
+		link.click();
+		expect(openExternal).toHaveBeenCalledWith("https://example.com/policy");
+	});
+
+	it("says why a link did not open, beside it, until the next tap", async () => {
+		const drawn = row("agent", "See [the policy](https://example.com/policy).");
+		const link = drawn.querySelector(".chat__link") as HTMLButtonElement;
+		vi.mocked(openExternal).mockResolvedValueOnce("Not allowed to open url");
+		link.click();
+		await vi.waitFor(() => expect(drawn.querySelector('[role="status"]')).not.toBeNull());
+		expect(drawn.querySelector('[role="status"]')?.textContent).toBe(
+			t("링크를 열지 못했습니다: {message}", { message: "Not allowed to open url" }),
+		);
+		link.click();
+		await vi.waitFor(() => expect(drawn.querySelector('[role="status"]')).toBeNull());
+	});
+
+	it("leaves any address but the web as its words, with nothing to tap", () => {
+		const drawn = row("agent", "[x](javascript:alert(1)) [mail](mailto:a@b.c) [file](/etc/passwd) [x]( https://a.b)");
+		expect(drawn.querySelector(".chat__link")).toBeNull();
+		expect(drawn.querySelector(".chat__p")?.textContent).toBe("[x](javascript:alert(1)) mail [file](/etc/passwd) [x]( https://a.b)");
+	});
+
+	it("reads emphasis, but never inside a word", () => {
+		expect(row("agent", "It is _done_ and *checked*.").querySelectorAll("em")).toHaveLength(2);
+		expect(row("agent", "call snake_case_name or 2 * 3 * 4").querySelector("em")).toBeNull();
 	});
 });

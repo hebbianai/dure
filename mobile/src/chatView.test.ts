@@ -82,7 +82,6 @@ function open(overrides: Partial<ChatViewOptions> = {}) {
       async (): Promise<AgentPromptAnswer> => ({ state: "written_to_pty", record_id: "r-1" }),
     ),
     copyText: vi.fn(async () => true),
-    openLink: vi.fn(),
     openTerminal: vi.fn(),
     fallBack: vi.fn(),
     storage: localStorage,
