@@ -39,6 +39,12 @@ export type AgentUpdateWaitReason =
 	/** Not a backend code: a restart asked to wait for the agent's scheduled
 	 * tasks was refused for them alone. It waits for the person. */
 	| "scheduled_tasks"
+	/** Not a backend code: background work holds the agent, and it was asked
+	 * to end it for this release (`agentUpdateAsk`). */
+	| "asked_to_finish"
+	/** Not a backend code: the restart of an agent asked to end its work was
+	 * refused for no known reason, and the run tries it again. */
+	| "trying_again"
 	/** Not backend codes: the person queued an account switch or a move to
 	 * Chat for when the agent rests. That restarts it on the installed
 	 * release itself, and a restart first would undo it. */
@@ -58,7 +64,9 @@ const WAIT_REASONS: ReadonlySet<string> = new Set<AgentUpdateWaitReason>([
 export type AgentUpdateRowState =
 	| { kind: "ready"; scheduled: boolean }
 	| { kind: "updating" }
-	| { kind: "updated" }
+	/** `untold`: it was asked to end its background work for the restart, and
+	 * the message to start it again didn't reach it so far. */
+	| { kind: "updated"; untold?: true }
 	/** `message` stands in for a reason this client does not know: a
 	 * sentence of the app's, or none. */
 	| { kind: "waiting"; reason: AgentUpdateWaitReason | null; message: string }
@@ -313,6 +321,12 @@ export function refusedForNow(
 	return typeof reasonCode === "string" && WAIT_REASONS.has(reasonCode)
 		? waiting(reasonCode as AgentUpdateWaitReason)
 		: { kind: "waiting", reason: null, message: "" };
+}
+
+/** Background work alone holds the agent: its own turn is over, and it was
+ * not asked to end that work. */
+export function waitsForBackgroundWork(state: AgentUpdateRowState): boolean {
+	return state.kind === "waiting" && state.reason === "agent_background_work";
 }
 
 /** A row the run still has to take. */

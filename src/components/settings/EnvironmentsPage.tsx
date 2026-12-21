@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { WorktreeAgentDialog } from "@/components/agents/WorktreeAgentDialog";
 import { PageTitle } from "@/components/settings/PageTitle";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -14,15 +15,20 @@ import {
 } from "@/lib/environments/workspaceEnvironmentContract";
 import { t } from "@/lib/i18n";
 import { transitionEnvironment } from "@/lib/ipc/dureWorkspaceEnvironment";
+import { errorMessage } from "@/lib/payloadGuards";
 import type { Project } from "@/types";
 import { useEnvironmentsPageState } from "./useEnvironmentsPageState";
 
-export function EnvironmentsPage() {
+export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 	const { desktopId } = useEnvironmentsPageState();
 	const { snapshot, error: loadError, refresh } = useWorkspaceEnvironments();
 	const pro = useInterfaceMode() === "pro" && Boolean(snapshot?.proAvailable);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState(false);
+	const [connectFailure, setConnectFailure] = useState<{
+		id: string;
+		message: string;
+	} | null>(null);
 	const [confirm, setConfirm] = useState<{
 		environment: WorkspaceEnvironment;
 		operation: EnvironmentOperation;
@@ -47,11 +53,11 @@ export function EnvironmentsPage() {
 	};
 	const connect = async (environment: WorkspaceEnvironment) => {
 		setBusy(true);
-		setError(false);
+		setConnectFailure(null);
 		try {
 			setProject(await connectWorkspaceEnvironment(environment));
-		} catch {
-			setError(true);
+		} catch (cause) {
+			setConnectFailure({ id: environment.id, message: errorMessage(cause) });
 		} finally {
 			setBusy(false);
 		}
@@ -106,6 +112,17 @@ export function EnvironmentsPage() {
 								{t("environments.providerFailed")}{" "}
 								<code>{environment.error}</code>
 							</ErrorText>
+						)}
+						{connectFailure?.id === environment.id && (
+							<SshFailure
+								error={connectFailure.message}
+								onRetry={() => void connect(environment)}
+								busy={busy}
+								leaveDialog={onClose}
+								className="max-w-none"
+							>
+								<ErrorText>{t("environments.failed")}</ErrorText>
+							</SshFailure>
 						)}
 						{confirm?.environment.id === environment.id ? (
 							<InlineConfirmRow

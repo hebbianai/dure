@@ -58,10 +58,11 @@ const LONGEST_REST: Duration = Duration::from_secs(10);
 pub(crate) enum AgentTurns {
     /// Its process is gone, or it was stopped.
     Ended,
-    /// It was removed from this backend, or is being removed.
+    /// It was removed from this backend: no record of it is kept, or its
+    /// removal stopped it.
     Removed,
-    /// Nothing can be told now: it is between runtimes, or its Host did not
-    /// answer or reports no state.
+    /// Nothing can be told now: it is between runtimes, being stopped or
+    /// removed, or its Host did not answer or reports no state.
     Unknown,
     /// A Chat Agent that hibernated: no turn runs, and its conversation
     /// takes a Message and wakes it.
