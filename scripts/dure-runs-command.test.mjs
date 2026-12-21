@@ -417,6 +417,97 @@ describe("durable Run commands", () => {
       expect(text).not.toContain("Retry after checking status");
       expect(hmux.calls.map(([subcommand]) => subcommand)).not.toContain("managed-rehost-start");
     });
+  it.each([[true, "Open: dure runs open agent-holder --backend local --space <space-id>"],
+    [false, "Resume: dure runs resume agent-holder --confirm-restart --backend local"]])(
+    "leads a Resume Hmux refused for a later writer to the Agent that has the conversation (running: %s)",
+    async (running, step) => {
+      const f = fixture();
+      const hmux = fakeHmuxJournal();
+      const newer = { sessionId: "session-newer", workspaceId: "workspace-newer" };
+      const backend = { profile: { ...f.backend.profile, expected: { capabilities: [NATIVE_SESSION_RESOLVE_CAPABILITY] } } };
+      f.requestBackend.mockImplementation(async (_profile, request) => {
+        if (request.operation === "agent_spawn.list") return { result: f.page };
+        if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime };
+        if (request.operation === NATIVE_SESSION_RESOLVE_CAPABILITY) {
+          // The resumed Agent itself is never its own conversation's holder.
+          return { result: { schemaVersion: 1, sessionId: request.body.sessionId, complete: true, agents: [
+            { agentId: f.entry.agentId, workspaceId: "workspace-1", bindingGeneration: 1 },
+            { agentId: "agent-holder", workspaceId: "workspace-1", bindingGeneration: 2 }] } };
+        }
+        throw new Error(`Unexpected operation: ${request.operation}`);
+      });
+      // Hmux's writer claim says the newer session wrote the conversation after this Agent's (#2958).
+      const message = "hmux_managed_rehost_target_conflict: hmux_managed_conversation_writer_conflict: provider " +
+        `claude conversation is already reserved by managed session ${newer.workspaceId}/${newer.sessionId}`;
+      const run = vi.fn(async (argv) => {
+        if (argv[1] === "managed-rehost-start") {
+          return { kind: "nonzero", stdout: JSON.stringify({ schema: "hmux-managed-rehost-v1", schemaVersion: 1,
+            state: "refused", error: { code: "hmux_managed_rehost_target_conflict", message } }) };
+        }
+        if (argv[3] === "show" && argv[4] === newer.sessionId) {
+          return { kind: "success", stdout: JSON.stringify({ health: running ? "healthy" : "exited" }) };
+        }
+        return hmux.run(argv);
+      });
+      const refused = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+        opts: { rest: ["resume", f.entry.name], confirmRestart: true }, command: "hmux", run, settle: fakeClock() });
+      expect(refused).toMatchObject({ ok: false, recovery: { state: "refused", nativeExecution: "refused",
+        publication: "not_requested", writer: newer, heldBy: { agentId: "agent-holder", ...newer, running } } });
+      expect(runsCommandExitCode(refused)).toBe(2);
+      // Nothing was published, and the one native call that could start anything was refused.
+      expect(f.requestBackend.mock.calls.map(([, request]) => request.operation)).toEqual([
+        "agent_spawn.list", "agent_runtime.projection.inspect", NATIVE_SESSION_RESOLVE_CAPABILITY]);
+      expect(run.mock.calls.filter(([argv]) => !readOnlyNative(argv)).map(([argv]) => argv[1]))
+        .toEqual(["managed-rehost-start"]);
+      const text = formatRunsCommand(refused);
+      expect(text).toContain(`Agent agent-holder ${running ? "runs" : "has"} this conversation now: its session ` +
+        `${newer.workspaceId}/${newer.sessionId} wrote it after this Agent's`);
+      expect(text).toContain(`${f.entry.name}: refused (native refused)`);
+      expect(text.split("\n")).toContain(step);
+      expect(text).not.toContain("Operation outcome is unknown");
+      expect(text).not.toContain("Retry after checking status");
+      // dure hmux rehost --name says the same, with no command that retries.
+      const named = formatManagedRehostNamed(refused.recovery, "local");
+      expect(named.split("\n")).toContain(step);
+      expect(named).not.toContain("Retry the original request");
+    });
+  it("says which session has the conversation when no single Agent is bound to it", async () => {
+    const f = fixture();
+    const hmux = fakeHmuxJournal();
+    const backend = { profile: { ...f.backend.profile, expected: { capabilities: [NATIVE_SESSION_RESOLVE_CAPABILITY] } } };
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime };
+      if (request.operation === NATIVE_SESSION_RESOLVE_CAPABILITY) {
+        return { result: { schemaVersion: 1, sessionId: request.body.sessionId, complete: true, agents: [] } };
+      }
+      throw new Error(`Unexpected operation: ${request.operation}`);
+    });
+    const message = "hmux_managed_rehost_target_conflict: hmux_managed_conversation_writer_conflict: provider " +
+      "claude conversation is already reserved by managed session workspace-newer/session-newer";
+    const run = vi.fn(async (argv) => argv[1] === "managed-rehost-start"
+      ? { kind: "nonzero", stdout: JSON.stringify({ schema: "hmux-managed-rehost-v1", schemaVersion: 1,
+        state: "refused", error: { code: "hmux_managed_rehost_target_conflict", message } }) }
+      : hmux.run(argv));
+    const refused = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["resume", f.entry.name], confirmRestart: true }, command: "hmux", run, settle: fakeClock() });
+    expect(refused).toMatchObject({ ok: false, recovery: { state: "refused", nativeExecution: "refused" } });
+    expect(refused.recovery.heldBy).toBeUndefined();
+    const text = formatRunsCommand(refused);
+    expect(text).toContain("Another session, workspace-newer/session-newer, wrote this conversation after this " +
+      "Agent's, so Hmux started nothing here. No single Agent is bound to it yet");
+    expect(text).not.toContain("Retry after checking status");
+    // Another conflict of the target keeps the uncertain answer it had.
+    const other = vi.fn(async (argv) => argv[1] === "managed-rehost-start"
+      ? { kind: "nonzero", stdout: JSON.stringify({ schema: "hmux-managed-rehost-v1", schemaVersion: 1,
+        state: "refused", error: { code: "hmux_managed_rehost_target_conflict",
+          message: "hmux_managed_rehost_target_conflict: managed rehost target logical session is retired" } }) }
+      : fakeHmuxJournal().run(argv));
+    const unknown = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["resume", f.entry.name], confirmRestart: true }, command: "hmux", run: other, settle: fakeClock() });
+    expect(unknown).toMatchObject({ ok: false, recovery: { state: "unknown", nativeExecution: "unknown" } });
+    expect(unknown.recovery.writer).toBeUndefined();
+  });
   it("does not report a restart as finished while Hmux still applies the confirmed rehost", async () => {
     const f = fixture();
     const source = f.runtime.receipt.authority.authority;

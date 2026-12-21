@@ -3,6 +3,16 @@ import { BACKEND_RECOVERY, formatRecoveryOutcome, recoveryGuidance, restartNowLi
 import { runCommandLine, withAgentId } from "./run-reference.mjs";
 import { resumeLoginSteps } from "./runtime-source-busy.mjs";
 
+/** How to continue a conversation in the Agent that has it now (`heldBy` of
+ * a refused Resume): open it while its session runs, else resume it. */
+export const conversationHolderSteps = (heldBy, backendId) => {
+  if (!heldBy) return [];
+  const holder = { selector: heldBy.agentId, backendId };
+  return heldBy.running
+    ? [`Open: ${runCommandLine(holder, "open")} --space <space-id>`]
+    : [`Resume: ${runCommandLine(holder, "resume", "--confirm-restart")}`];
+};
+
 /** What to run next about one recovery. A preview is applied by name, and so
  * is a recovery that is safe to repeat. Once any other operation may have been
  * admitted, only its exact command continues it without starting another. */
@@ -26,6 +36,8 @@ export function runRecoverySteps(recovery, reference) {
   // for its conversation has no restart now that could help, and a Resume
   // refused for its own login names its own step.
   if (state === "refused") {
+    // The conversation went on in another session: only its Agent continues it.
+    if (recovery.writer) return conversationHolderSteps(recovery.heldBy, reference.backendId);
     return continuation.restartNow ? restartNowLines(continuation) : resumeLoginSteps(recovery.error, reference);
   }
   // The backend answered that nothing started; a new resume reads it again.
