@@ -1,8 +1,11 @@
+import { agentsActivityAt } from "@/lib/agents/agentActivityTimes";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { isAgentPinned } from "@/lib/agents/agentPin";
+import { agentTitle } from "@/lib/agents/agentTitle";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { recentAgent } from "@/lib/team/recentConversations";
 import {
 	type ListAgent,
 	type WorkConversationList,
@@ -18,25 +21,45 @@ import { durableAppStorage, useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** The list as the command reads it: its rows, and those it leaves out. */
-type WorkList = Pick<WorkConversationList<ListAgent & { app?: Pick<Agent, "projectId"> }>, "rows" | "every">;
+type WorkList = Pick<WorkConversationList<ListAgent & { app?: Agent }>, "rows" | "every">;
+type WorkListRow = WorkList["every"][number];
 
 function currentList() {
 	if (!useStore.persist.hasHydrated() || !useWorkListChoices.persist.hasHydrated()) {
 		throw new Error("Work is still loading. Try again when the list opens.");
 	}
 	const state = useStore.getState();
-	const listed = workListAgents(state.agents, agentRelationsOfState(state), readNeedsPerson(), useAgentAttention.getState().displayStates);
+	// Every input the screen's list has (`useWorkConversations`), so both
+	// stand in one order.
+	const listed = workListAgents(
+		state.agents,
+		agentRelationsOfState(state),
+		readNeedsPerson(),
+		useAgentAttention.getState().displayStates,
+		agentsActivityAt(state.agents, state.sessionActivity),
+	);
 	return workConversationList(listed, directConversations().getState().rows);
 }
 
+/** What the list calls the row (`useRowName`): the app's title for its agent,
+ * else the name its conversation gives it. As text for a terminal: on one
+ * line, without control characters. */
+function rowName(row: WorkListRow): string | undefined {
+	const app = row.agent?.app;
+	const name = app ? agentTitle(app, useStore.getState()) : row.direct && recentAgent(row.direct)?.name;
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what goes
+	return name?.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim().slice(0, 200) || undefined;
+}
+
 /** `place` is where the row stands in the list; a list says it. */
-function describe(row: WorkConversationRow, place?: WorkRowPlace) {
+function describe(row: WorkListRow, place?: WorkRowPlace) {
 	const { section, hidden, markedUnread } = rowChoices(row, useWorkListChoices.getState());
 	const identity = workIdentity(row);
 	const pinned = !!identity.profile && !!identity.agentId &&
 		isAgentPinned(useStore.getState().pinnedPanes, identity.profile, identity.agentId);
+	const name = rowName(row);
 	return {
-		...identity, section, hidden, pinned, unread: markedUnread || (row.direct?.unread ?? 0) > 0,
+		...identity, ...(name ? { name } : {}), section, hidden, pinned, unread: markedUnread || (row.direct?.unread ?? 0) > 0,
 		...(place ? { place } : {}),
 	};
 }
