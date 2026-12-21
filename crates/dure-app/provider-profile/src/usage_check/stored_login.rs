@@ -28,9 +28,9 @@ pub enum StoredLoginStamp {
 /// The inode and its last status change, which a replace by rename or any
 /// rewrite moves even within one modification-time tick.
 #[cfg(unix)]
-type FileNode = (u64, i64, i64);
+pub type FileNode = (u64, i64, i64);
 #[cfg(not(unix))]
-type FileNode = ();
+pub type FileNode = ();
 
 /// A credential file's stamp, through a symlink as the provider reads it.
 pub fn credential_file_stamp(path: &Path) -> StoredLoginStamp {
