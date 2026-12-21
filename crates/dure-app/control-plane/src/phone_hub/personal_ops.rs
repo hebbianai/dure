@@ -37,7 +37,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::{PhoneHubService, personal_direct, personal_files, switch_not_kept};
-use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
+use crate::agent_runtime_projection::read_from;
 use crate::caller_agent_claim::CallerAgentClaimV1;
 use crate::team::{Decided, Opened, PersonalError, PersonalWorkspace, Who};
 use crate::{BackendDispatchError, ServiceState};
@@ -380,8 +380,9 @@ pub(super) async fn here(
 }
 
 /// Whether this backend no longer has `agent`: it keeps no record of it, or
-/// its removal was taken up, after which it never runs here again. A
-/// removed agent's record stays until its removal is finished.
+/// its removal has stopped it, after which it never runs here again. Until
+/// then the stop can be refused, and the agent runs on. A removed agent's
+/// record stays until its removal is finished.
 pub(super) async fn removed(
     state: &ServiceState,
     agent: &AgentIdV1,
@@ -393,10 +394,7 @@ pub(super) async fn removed(
         return Ok(true);
     }
     let observed = read_from(&state.store, agent).await.map_err(failed)?;
-    Ok(matches!(
-        observed,
-        AgentRuntimeObservedV1::Closed { owner, .. } if !owner.admits_successor()
-    ))
+    Ok(observed.is_removed())
 }
 
 /// What a request came to. A refusal is an answer, not a failure.

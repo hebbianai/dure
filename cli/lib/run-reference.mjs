@@ -5,13 +5,14 @@ import { dureCommandLine, quoteArgument } from "./dure-command-line.mjs";
  * IDs for --json; text leads with `name` and prints commands that take
  * `selector`, which selects the same Agent again: its name in the app's Agent
  * list, or what the person typed when the list does not hold it, because an
- * earlier Run's name may belong to another Agent now.
+ * earlier Run's name may belong to another Agent now. A name somebody gave
+ * the Agent on its backend (`givenName`) comes first.
  */
 export function runReference(report) {
   const owner = report.run ?? report.agent ?? report.projectMove ?? {};
   return {
     agentId: owner.agentId,
-    name: owner.selector ?? owner.name ?? report.selector,
+    name: owner.givenName ?? owner.selector ?? owner.name ?? report.selector,
     selector: owner.selector ?? report.selector,
     backendId: report.backendProfileId,
   };
@@ -20,6 +21,9 @@ export function runReference(report) {
 /** A `dure runs` command for this Agent, on the backend the person chose. */
 export const runCommandLine = ({ selector, backendId }, action, ...options) =>
   dureCommandLine(["runs", action, selector, ...options, ...(backendId ? ["--backend", backendId] : [])]);
+
+/** A backend's text as a sentence, for words that follow it. */
+export const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 /** An error for text. Messages are composed with the exact Agent ID. */
 export const namedMessage = (message, { agentId, selector }) =>

@@ -10,6 +10,7 @@ mod agent_goal;
 mod agent_integration;
 mod agent_manager_choice;
 mod agent_mute;
+mod agent_name;
 mod agent_notice;
 mod agent_plugin_cli;
 mod agent_plugin_cli_invocation;
@@ -90,6 +91,7 @@ pub use agent_integration::{
 };
 pub use agent_manager_choice::*;
 pub use agent_mute::*;
+pub use agent_name::*;
 pub use agent_notice::*;
 pub use agent_plugin_cli::{
     AgentNativePluginCliCapabilityV2, AgentNativePluginCliCommandV2, AgentNativePluginCliOutputV2,

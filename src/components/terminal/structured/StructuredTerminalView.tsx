@@ -20,6 +20,7 @@ import { t } from "@/lib/i18n";
 import { useHubTerminalWidth } from "@/lib/hub/useHubTerminalWidth";
 import { TerminalBoxCache } from "@/lib/terminal/geometry/terminalBoxCache";
 import { terminalDocumentResizePhase } from "@/lib/terminal/geometry/terminalDocumentResizeTransaction";
+import { terminalInputMarker } from "@/lib/terminal/interaction/terminalInputMarker";
 import { terminalWindowFocusProbeForSurface } from "@/lib/terminal/qa/terminalWindowFocusProbeRegistry";
 import { terminalFontStack } from "@/lib/terminal/renderer/terminalFont";
 import {
@@ -47,7 +48,6 @@ import { useStructuredTerminalHorizontalViewport } from "./useStructuredTerminal
 import { useStructuredTerminalAfterPaint } from "./useStructuredTerminalAfterPaint";
 import { useStructuredTerminalAttachmentLifecycle } from "./useStructuredTerminalAttachmentLifecycle";
 import { useStructuredTerminalClipboard } from "./useStructuredTerminalClipboard";
-import { useStructuredTerminalDefaultColorSync } from "./useStructuredTerminalDefaultColorSync";
 import { useStructuredTerminalDocumentResizeSurface } from "./useStructuredTerminalDocumentResizeSurface";
 import { useStructuredTerminalEvents } from "./useStructuredTerminalEvents";
 import { useStructuredTerminalFileDrop } from "./useStructuredTerminalFileDrop";
@@ -270,7 +270,6 @@ export function StructuredTerminalView({
 		...surfaceCallbacks,
 		onAttachmentRetired,
 	});
-	useStructuredTerminalDefaultColorSync(canvasTheme, viewportTransport);
 	const {
 		replica: viewportReplica,
 		readLatestCompleteFrame,
@@ -438,7 +437,6 @@ export function StructuredTerminalView({
 		sendFirstSize: () => void (attachmentLifecycle.hasIssuedGeometryRef.current || commitGeometryRef.current()),
 		focus: structuredTextInput.focusPaneInput,
 	});
-	const { compositionText, inputAttachmentKey } = structuredTextInput;
 	const reportAfterPresentationPainted = useStructuredTerminalAfterPaint({
 		presentationRoleRef,
 		recordTerminalProjection,
@@ -778,7 +776,7 @@ export function StructuredTerminalView({
 		sendPointerWheel: (event, wheelRowsX, wheelRowsY) =>
 			issuePointer(event, PointerKind.WHEEL, wheelRowsX, wheelRowsY),
 	});
-	const renderedView = (
+	return (
 		<TerminalViewChrome
 			surfaceId={paneHealthId ?? surfaceId}
 			containerRef={containerRef}
@@ -832,8 +830,9 @@ export function StructuredTerminalView({
 						onWheel={onWheel}
 					/>
 					<textarea
-						key={inputAttachmentKey}
+						key={structuredTextInput.inputAttachmentKey}
 						ref={inputRef}
+						{...terminalInputMarker}
 						aria-label={t("terminal.input.ariaLabel")}
 						disabled={!inputReady}
 						className="absolute size-px resize-none opacity-0"
@@ -863,9 +862,9 @@ export function StructuredTerminalView({
 						metrics={paintedPresentationRef.current?.paint.metrics ?? null}
 						color={canvasTheme.foreground}
 					/>
-					{compositionText && (
+					{structuredTextInput.compositionText && (
 						<StructuredTerminalCompositionOverlay
-							text={compositionText}
+							text={structuredTextInput.compositionText}
 							left={compositionLeft}
 							top={compositionTop}
 							fontFamily={resolvedFontFamily}
@@ -895,5 +894,4 @@ export function StructuredTerminalView({
 			<StructuredTerminalScrollToBottom frame={paintedAttachmentIsCurrent ? presentedFrame?.frame ?? null : null} sendViewportIntent={sendViewportIntent} />
 		</TerminalViewChrome>
 	);
-	return renderedView;
 }

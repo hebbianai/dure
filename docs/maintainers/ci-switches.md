@@ -1,6 +1,6 @@
 # CI switches
 
-Three parts of the CI can be switched off at once, without a merge. Use them when
+Four parts of the CI can be switched off at once, without a merge. Use them when
 the part misbehaves: a revert would have to pass the same checks, and for the
 first one it would wait in the very line it is meant to repair. They need write
 access, and a maintainer decides.
@@ -40,6 +40,25 @@ is running, not pending. There is one at the front of each line: the ordinary on
 and a second one while more than 80 runs wait. Its log names the run it waits for
 at every look.
 
+## Pull requests giving way
+
+Pull request runs plan in three lanes, one at a time in each, and give way while
+a job of `main`, its merge queue or a release waits for a hosted Linux or Windows
+machine ([rule](ci.md#pull-requests-give-way-to-merges-and-releases)). While the
+repository variable `PULL_REQUESTS_GIVE_WAY` is `off`, pull request runs plan at
+once again and don't give way.
+
+```sh
+# off
+gh variable set PULL_REQUESTS_GIVE_WAY --body off --repo hebbianai/dure
+# on again
+gh variable delete PULL_REQUESTS_GIVE_WAY --repo hebbianai/dure
+```
+
+A job reads it when GitHub creates it, so it counts for runs that start after the
+change. Runs already waiting in a lane keep their place; a run at the front of
+one goes on at the latest 15 minutes after it started.
+
 ## Leaving macOS checks to the merge queue
 
 Pull requests leave their macOS checks to the merge queue, and the Windows
@@ -57,7 +76,8 @@ gh label delete "ci: macos on every pull request" --repo hebbianai/dure --yes
 ```
 
 Runs read it when they start, so it counts for the next push, or for a rerun of
-all jobs. The merge queue and `main` run every check either way. If GitHub can't
+all jobs. The merge queue runs the checks a change waits for, and `main` the others
+after the merge, either way. If GitHub can't
 be read, a pull request runs its macOS checks itself.
 
 Go back to the old rule when real macOS failures take more than one in twenty

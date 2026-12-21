@@ -44,7 +44,7 @@ function backendRecordsParent(backend, claim) {
     : AGENT_SPAWN_PARENT_LINK_CAPABILITY);
 }
 
-function localBackend(backend) {
+export function localBackend(backend) {
   return backend?.profile?.transport?.kind === "local";
 }
 

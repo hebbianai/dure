@@ -22,7 +22,6 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.busy": "Outra operação do agente está em andamento.",
 	"usage.cleanup.notStable": "Não há runtime estável para esta observação.",
 	"usage.cleanup.noConversation": "A conversa necessária para retomar não foi confirmada.",
-	"usage.cleanup.capacity": "O observador atingiu o limite de acompanhamento.",
 	"usage.cleanup.unavailable": "As evidências necessárias do runtime estão indisponíveis.",
 	"usage.cleanup.otherReason": "O backend informou um motivo desconhecido nesta versão. Veja o código de diagnóstico.",
 	"usage.cleanup.reasonCode": "Código de diagnóstico",

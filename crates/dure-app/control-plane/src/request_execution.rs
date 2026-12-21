@@ -103,6 +103,7 @@ pub(super) fn policy_for(
         | agent_conversation_api::CONTINUE_TURN_OPERATION
         | agent_conversation_api::STEER_TURN_OPERATION
         | agent_conversation_api::ENQUEUE_TURN_OPERATION
+        | agent_conversation_api::DELIVER_INPUT_OPERATION
         | agent_conversation_api::CANCEL_QUEUED_TURN_OPERATION
         | agent_conversation_api::ANSWER_PENDING_OPERATION => RequestExecutionPolicy {
             response_deadline: workflow_deadline,
@@ -237,6 +238,7 @@ mod tests {
             agent_conversation_api::CONTINUE_TURN_OPERATION,
             agent_conversation_api::STEER_TURN_OPERATION,
             agent_conversation_api::ENQUEUE_TURN_OPERATION,
+            agent_conversation_api::DELIVER_INPUT_OPERATION,
             agent_conversation_api::CANCEL_QUEUED_TURN_OPERATION,
             agent_conversation_api::ANSWER_PENDING_OPERATION,
             agent_conversation_api::INTERRUPT_TURN_OPERATION,
@@ -300,6 +302,7 @@ mod tests {
             agent_conversation_api::CONTINUE_TURN_OPERATION,
             agent_conversation_api::STEER_TURN_OPERATION,
             agent_conversation_api::ENQUEUE_TURN_OPERATION,
+            agent_conversation_api::DELIVER_INPUT_OPERATION,
             agent_conversation_api::CANCEL_QUEUED_TURN_OPERATION,
             agent_conversation_api::ANSWER_PENDING_OPERATION,
         ] {

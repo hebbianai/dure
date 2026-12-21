@@ -46,5 +46,9 @@ export const sidebar: Record<string, string> = {
 	"sidebar.rail.updatesNeedAction": "조치가 필요한 업데이트 {count}개",
 	"sidebar.rail.hideSidebar": "사이드바 숨기기",
 	"sidebar.rail.showSidebar": "사이드바 보이기",
+	"sidebar.rail.more": "더 보기",
+	"sidebar.rail.moreEmpty": "모든 보기가 표시되어 있습니다. 아이콘을 오른쪽 클릭하면 숨길 수 있습니다.",
+	"sidebar.rail.hide": "숨기기",
+	"sidebar.rail.hideWhenNothingWaits": "기다리는 일이 없으면 숨기기",
 	"sidebar.recentFiles.title": "최근 파일",
 };

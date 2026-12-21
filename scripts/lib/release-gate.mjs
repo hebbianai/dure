@@ -10,8 +10,9 @@ export function normalizeFullCommitSha(value, label = "commit SHA") {
 }
 
 // Only a run that checked the commit itself is evidence: a push (main only) or
-// a manual dispatch, which runs every check on its exact commit, on main or on
-// another same-repository ref such as the release tag. A pull request run at
+// a manual dispatch, which runs every check on its exact commit. On main and on a
+// release's tag both leave out the long tests, which after-merge.yml runs on main
+// and no release waits for (#2866). A pull request run at
 // the same SHA checked a merge commit, planned from the pull request's base
 // instead of the last checked main commit.
 const EVIDENCE_EVENTS = new Set(["push", "workflow_dispatch"]);
@@ -83,4 +84,88 @@ export function ciEvidenceGaps(listing) {
     gaps.push(...(suite.length === 0 ? [`${prefix} missing`] : suite.flatMap(conclusionGaps)));
   }
   return gaps;
+}
+
+/**
+ * The public CI a release's commits need, read through `gh` (the CLI) and
+ * `api` (a REST route reader). `checksReach(sha)` says whether main's checks
+ * reached a commit, as public-ci.mjs's mainChecksReach does, and
+ * `checkFilesChanged(since, sha)` which files that decide the checks changed
+ * between a release tag and a commit (null when it can't tell). Each check
+ * throws a `release_…_required` error that says what is missing.
+ */
+export function releaseCiEvidence({ gh, api, repository, checksReach, checkFilesChanged }) {
+  function exactCi(sha) {
+    const runs = JSON.parse(gh(
+      "run", "list", "--repo", repository, "--commit", sha,
+      "--workflow", "public-repository.yml", "--limit", "30",
+      "--json", "headSha,status,conclusion,databaseId,event,headBranch",
+    ));
+    // Any of these runs may carry the evidence; one can conclude success with its
+    // code jobs skipped, as a documentation-only push run does.
+    const observed = [];
+    for (const candidate of exactCiEvidenceRuns(sha, runs)) {
+      if (!Number.isSafeInteger(candidate.databaseId) || candidate.databaseId <= 0) {
+        throw new Error("release_exact_ci_run_id_invalid");
+      }
+      const gaps = ciEvidenceGaps(
+        api(`repos/${repository}/actions/runs/${candidate.databaseId}/jobs?filter=latest&per_page=100`),
+      );
+      if (gaps.length === 0) return;
+      observed.push(`run ${candidate.databaseId}: ${gaps.join(", ")}`);
+    }
+    throw new Error(
+      `release_exact_ci_required: ${sha} (${observed.join("; ") || "no successful run"}); ` +
+        "run public-repository.yml on a ref at this commit and wait for it to succeed, " +
+        `for example \`gh workflow run public-repository.yml --repo ${repository} --ref main\` ` +
+        "while main points at it",
+    );
+  }
+
+  // A Beta waits for the checks of what each change touched, the long tests of
+  // sensitive ground among them, as main's runs and the merge queue ran them,
+  // not for a run of every suite on its own commit: that decides Stable (#2865,
+  // #2866). A change to the checks themselves since the version the Beta
+  // follows (`since`, its tag) is judged by a run of every suite on the Beta's
+  // commit, as a full version's is, not by its own queue run.
+  function betaCi(sha, { since } = {}) {
+    if (since) {
+      const changed = checkFilesChanged(since, sha);
+      if (changed === null || changed.length > 0) {
+        try {
+          return exactCi(sha);
+        } catch (error) {
+          const why = changed === null ? `what changed since ${since} is unreadable` : `the checks changed since ${since}: ${changed.join(", ")}`;
+          throw new Error(`release_beta_ci_required: ${sha} (${why}); ${error.message}`);
+        }
+      }
+    }
+    const { reached, base, checked } = checksReach(sha);
+    if (reached) return;
+    // A commit main's checks don't reach, as on another branch, can still
+    // have the evidence a full version needs.
+    try {
+      return exactCi(sha);
+    } catch (error) {
+      throw new Error(
+        `release_beta_ci_required: ${sha} (${checked ? `main's checks reach ${base}` : "no successful run of main within reach"}); ` +
+          "a Beta needs main's successful run on its commit, or the merge queue's successful check of every commit " +
+          "above main's newest successful run; for a commit put on main outside the queue, wait for main's run on it " +
+          `or on a later commit to succeed; ${error.message}`,
+      );
+    }
+  }
+
+  // The CI a staged or published version's commits need. A Beta's source and
+  // workflow commits passed betaCi in the release run's source job, which
+  // publication requires to have succeeded; the lists of recent runs it read
+  // reach back about a day, so it is not repeated. Its tag commit differs from
+  // its source only in the version files, which checkVersionCommit has just
+  // proved, so its own run is not waited for: it decides Stable.
+  function releaseCommitsCi({ sourceSha, workflowSha, tagSha, verification }) {
+    if (verification === "beta") return;
+    for (const sha of new Set([sourceSha, workflowSha, tagSha])) exactCi(sha);
+  }
+
+  return { exactCi, betaCi, releaseCommitsCi };
 }

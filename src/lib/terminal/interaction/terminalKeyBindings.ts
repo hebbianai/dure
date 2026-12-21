@@ -9,6 +9,10 @@ import {
   shortcutChord,
   type ShortcutOverrides,
 } from "@/lib/settings/shortcutBindings";
+import {
+  shouldSendTerminalKey,
+  type TerminalKeyEvent as TerminalKeydown,
+} from "@/lib/terminal/state/terminalInputIntent";
 
 export type TerminalKeyAction = "copy" | "kill-line" | "bol" | "eol" | "kill-word";
 
@@ -76,4 +80,18 @@ export function terminalEditingSequence(
   return action === null || action === "copy"
     ? null
     : TERMINAL_CONTROL_SEQUENCE[action];
+}
+
+/**
+ * Whether a focused terminal turns this keydown into input for its session:
+ * an editing chord becomes its control sequence, and any other key the Host
+ * encodes goes to the session as a key. The terminal's keydown handler and
+ * Settings › Shortcuts › Terminal first ask this same question, so Terminal
+ * first never hands over a chord the terminal would drop, such as ⌘W on macOS.
+ */
+export function terminalTakesKeydown(
+  event: TerminalKeydown,
+  overrides: ShortcutOverrides,
+): boolean {
+  return terminalEditingSequence(event, overrides) !== null || shouldSendTerminalKey(event);
 }
