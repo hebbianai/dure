@@ -27,6 +27,7 @@ export const app: Record<string, string> = {
 	"app.menuBar.empty": "아직 대화가 없습니다",
 	"app.menuBar.more": "작업에서 {count}개 더 보기…",
 	"app.menuBar.open": "Dure 열기",
+	"app.menuBar.quickMessage": "빠른 메시지…",
 	"app.menuBar.quit": "Dure 종료",
 	"app.menuBar.rowDetail": "{name} · {detail}",
 	"app.menuBar.settings": "설정…",

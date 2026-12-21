@@ -27,6 +27,7 @@ export const app: Record<string, string> = {
 	"app.menuBar.empty": "Aucune conversation pour l’instant",
 	"app.menuBar.more": "{count} de plus dans Travail…",
 	"app.menuBar.open": "Ouvrir Dure",
+	"app.menuBar.quickMessage": "Message rapide…",
 	"app.menuBar.quit": "Quitter Dure",
 	"app.menuBar.rowDetail": "{name} · {detail}",
 	"app.menuBar.settings": "Paramètres…",

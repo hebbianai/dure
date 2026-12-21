@@ -26,6 +26,7 @@ export const appEnglishTranslations: Record<string, string> = {
 	"app.menuBar.empty": "No conversations yet",
 	"app.menuBar.more": "{count} more in Work…",
 	"app.menuBar.open": "Open Dure",
+	"app.menuBar.quickMessage": "Quick message…",
 	"app.menuBar.quit": "Quit Dure",
 	"app.menuBar.rowDetail": "{name} · {detail}",
 	"app.menuBar.settings": "Settings…",
