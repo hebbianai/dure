@@ -1150,7 +1150,11 @@ describe("public CI workflow wiring", () => {
     const { part: parts } = job.strategy.matrix;
     // A failure in one part must not hide what the others find.
     expect(job.strategy["fail-fast"]).toBe(false);
-    expect(job.steps.at(-1)).toEqual({ name: "Test app core", run: "pnpm app:verify:${{ matrix.part }}" });
+    expect(job.steps.at(-1)).toEqual({
+      name: "Test app core",
+      env: { CARGO_INCREMENTAL: "0" },
+      run: "pnpm app:verify:${{ matrix.part }}",
+    });
     expect(parts).toEqual(["tests", "control-plane", "backends", "backend-replacement", "backend-links"]);
     const lints = workflow.jobs["app-lints"];
     expect([lints.needs].flat()).toEqual(["plan"]);
