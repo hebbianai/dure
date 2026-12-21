@@ -20,6 +20,7 @@ use dure_app::{
     AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _,
     AgentTurnFailureReasonV1,
 };
+use dure_app_sqlite::SqliteDomainStore;
 use sha2::{Digest, Sha256};
 
 use super::Stalled;
@@ -40,8 +41,8 @@ const INPUT_PREFIX: &str = "cut-turn-";
 /// A cut turn to tell: the input that tells it, its last step, and when it
 /// started, or, when its start is past the rows read, the oldest it may have.
 #[derive(Debug, Eq, PartialEq)]
-struct Cut {
-    input_id: String,
+pub(crate) struct Cut {
+    pub(crate) input_id: String,
     step: Option<(&'static str, String)>,
     since_ms: i64,
 }
@@ -56,40 +57,10 @@ pub(super) async fn tell(
     if state.agent_conversation_runtimes.resolve(binding).is_err() {
         return Ok(false);
     }
-    // The loop steps on each row a running turn writes: one row says that
-    // it runs, before the tail a cut is read from.
-    if tail(state, binding, 1).await?.is_none() {
-        return Ok(false);
-    }
-    let Some(page) = tail(state, binding, TAIL_ROWS).await? else {
-        return Ok(false);
-    };
     let now = now_ms().map_err(|_| Stalled::owed("agent_conversation_clock_unavailable"))?;
-    let Some(cut) = untold_cut(&page.rows, &binding.interaction_session_id, now) else {
+    let Some(cut) = cut_to_tell(&state.store, binding, now).await? else {
         return Ok(false);
     };
-    // A runtime transition replaced the runtime, as a Resume after the
-    // person's Stop, or a move to another account or project, does: what the
-    // person or the agent chose, which this never undoes. Only a turn its
-    // recovery cut is told of.
-    let (transitions, partial) = state
-        .store
-        .recent_agent_runtime_transitions()
-        .await
-        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
-    let transitions: Vec<_> = transitions
-        .iter()
-        .map(|record| {
-            (
-                &record.intent.source.agent_id,
-                record.created_at_ms,
-                record.updated_at_ms,
-            )
-        })
-        .collect();
-    if transitioned(&transitions, partial, &binding.agent_id, cut.since_ms) {
-        return Ok(false);
-    }
     AgentInbox::Conversation(binding.clone())
         .deliver(
             state,
@@ -110,15 +81,53 @@ pub(super) async fn tell(
     Ok(true)
 }
 
+/// The turn of `binding`'s conversation that its runtime's recovery cut off
+/// and that is still to be told of as of `now_ms`, when there is one.
+pub(crate) async fn cut_to_tell(
+    store: &SqliteDomainStore,
+    binding: &AgentInteractionBindingV1,
+    now_ms: i64,
+) -> Result<Option<Cut>, Stalled> {
+    // The loop steps on each row a running turn writes: one row says that
+    // it runs, before the tail a cut is read from.
+    if tail(store, binding, 1).await?.is_none() {
+        return Ok(None);
+    }
+    let Some(page) = tail(store, binding, TAIL_ROWS).await? else {
+        return Ok(None);
+    };
+    let Some(cut) = untold_cut(&page.rows, &binding.interaction_session_id, now_ms) else {
+        return Ok(None);
+    };
+    // A runtime transition replaced the runtime, as a Resume after the
+    // person's Stop, or a move to another account or project, does: what the
+    // person or the agent chose, which this never undoes. Only a turn its
+    // recovery cut is told of.
+    let (transitions, partial) = store
+        .recent_agent_runtime_transitions()
+        .await
+        .map_err(|_| Stalled::owed("agent_conversation_store_failed"))?;
+    let transitions: Vec<_> = transitions
+        .iter()
+        .map(|record| {
+            (
+                &record.intent.source.agent_id,
+                record.created_at_ms,
+                record.updated_at_ms,
+            )
+        })
+        .collect();
+    Ok((!transitioned(&transitions, partial, &binding.agent_id, cut.since_ms)).then_some(cut))
+}
+
 /// The newest `limit` rows of the conversation, while no turn runs and
 /// nothing waits in its queue.
 async fn tail(
-    state: &ServiceState,
+    store: &SqliteDomainStore,
     binding: &AgentInteractionBindingV1,
     limit: usize,
 ) -> Result<Option<Box<AgentTimelinePageV1>>, Stalled> {
-    let read = state
-        .store
+    let read = store
         .read_agent_timeline(&AgentTimelineReadRequestV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
             interaction_session_id: binding.interaction_session_id.clone(),

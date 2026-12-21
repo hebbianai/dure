@@ -18,7 +18,7 @@ use crate::{
     ServiceState, agent_goal, agent_recovery, agent_runtime_recovery, host_pass, now_ms, phone_hub,
 };
 
-mod cut_turn;
+pub(crate) mod cut_turn;
 
 /// The wait before the first retry of owed work; each further failure in a
 /// row doubles it, up to `RETRY_MAX_MS`.
