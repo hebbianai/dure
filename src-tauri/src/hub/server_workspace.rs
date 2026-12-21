@@ -15,8 +15,9 @@
 //!   does not know.
 //! - **In:** an answer is read as the core's types ([`heard`]) and made fit
 //!   to show ([`Foreign`]). Of a status and a refusal only names are left,
-//!   for which a window has this app's words. A message this build cannot
-//!   read costs a window that message alone ([`page_said`]).
+//!   for which a window has this app's words. A message, or a row of the
+//!   list, that this build cannot read costs a window that one alone
+//!   ([`page_said`]).
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -30,7 +31,7 @@ use dure_team::file::{check_file, Attachment, Received, MAX_PART_BYTES};
 use dure_team::foreign::{is_file, Foreign};
 use dure_team::frame::Cursor;
 use dure_team::home::HomeRefusal;
-use dure_team::host::{Answer, Command, Event, Query, Refusal, Reply, MAX_PAGE_ITEMS};
+use dure_team::host::{Answer, Command, Event, Query, Recent, Refusal, Reply, MAX_PAGE_ITEMS};
 use dure_team::id::{AgentRef, AttachmentId, ClientId, OrgId, PrincipalId, ResourceId};
 
 use super::backend_hub::{ask, PhoneHubRequests, ProfileBackend};
@@ -399,8 +400,8 @@ fn said<'a, T: Deserialize<'a>>(answer: &'a Value) -> Result<T, TeamError> {
 }
 
 /// A page, as [`said`] reads it. One that cannot be read whole is read
-/// without each message or event this build cannot read, as a server of a
-/// newer release may write: the window is shown the rest. With it comes the
+/// without each message, event or row this build cannot read, as a server
+/// of a newer release may write: the window is shown the rest. With it comes the
 /// newest number of the messages left out, for the window to mark there.
 fn page_said(answer: &Value) -> Result<(Answered, Option<u64>), TeamError> {
     if let Ok(whole) = said(answer) {
@@ -411,40 +412,42 @@ fn page_said(answer: &Value) -> Result<(Answered, Option<u64>), TeamError> {
     Ok((said(&answer)?, missing))
 }
 
-/// Takes out of a page of messages, or of a watch's, each one this build
-/// cannot read. A watch's page that left any out is a gap, as on the device
-/// client's watch (`team/watch.rs`): its window reads again, and a message
-/// is marked there. Of a page of messages, gives the newest number of those
-/// left out that still say theirs. A page longer than a page may be is left
-/// as it is, to be refused.
+/// Takes out of a page of messages, of a watch's or of the list, each item
+/// this build cannot read. A watch's page that left any out is a gap, as on
+/// the device client's watch (`team/watch.rs`): its window reads again, and
+/// a message is marked there. A row of the list goes without a mark, as the
+/// window's own reader leaves out one it can't read. Of a page of messages,
+/// gives the newest number of those left out that still say theirs. A page
+/// longer than a page may be is left as it is, to be refused.
 fn leave_out_unread(answer: &mut Value) -> Option<u64> {
-    let is_watch = match answer.pointer("/answer/answer").and_then(Value::as_str) {
-        Some("messages") => false,
-        Some("watched") => true,
+    let items = match answer.pointer("/answer/answer").and_then(Value::as_str) {
+        Some("messages") => "messages",
+        Some("watched") => "events",
+        Some("recent") => "items",
         _ => return None,
     };
     let with = answer
         .pointer_mut("/answer/with")
         .and_then(Value::as_object_mut)?;
-    let items = if is_watch { "events" } else { "messages" };
     let list = with
         .get_mut(items)
         .and_then(Value::as_array_mut)
         .filter(|list| list.len() <= MAX_PAGE_ITEMS)?;
     let total = list.len();
     let mut newest = None;
-    list.retain(|item| {
-        if is_watch {
-            return Event::deserialize(item).is_ok();
+    list.retain(|item| match items {
+        "events" => Event::deserialize(item).is_ok(),
+        "items" => Recent::deserialize(item).is_ok(),
+        _ => {
+            let read = Message::deserialize(item).is_ok();
+            if !read {
+                let seq = Numbered::deserialize(item).ok().map(|said| said.seq);
+                newest = newest.max(seq);
+            }
+            read
         }
-        let read = Message::deserialize(item).is_ok();
-        if !read {
-            let seq = Numbered::deserialize(item).ok().map(|said| said.seq);
-            newest = newest.max(seq);
-        }
-        read
     });
-    if is_watch && list.len() < total {
+    if items == "events" && list.len() < total {
         with.insert("gap".to_owned(), Value::Bool(true));
     }
     newest
@@ -1182,6 +1185,23 @@ mod tests {
         assert_eq!(page["next"]["atMs"], NOW + 60_000);
     }
 
+    /// A row of the list this build cannot read costs the window that row
+    /// alone, as the window's own reader leaves one out. A list has no mark
+    /// for it.
+    #[test]
+    fn a_row_of_the_list_this_build_cannot_read_is_left_out() {
+        let mut answer = list(2);
+        answer["answer"]["with"]["items"][0]["unread"] = json!("many");
+        let shown = hear(PersonalOperation::Query, answer).expect("it reads");
+        let page = &shown["answer"]["with"];
+        let rows = page["items"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["unread"], 1);
+        assert_eq!(rows[0]["with"][0]["name"], "Builder", "made fit to show");
+        assert_eq!(page.get("missing"), None);
+        assert_eq!(page["next"]["conversation"], "cnv-1");
+    }
+
     /// Only those with an agent were asked for.
     #[test]
     fn a_channel_is_no_row_of_the_list() {
@@ -1217,6 +1237,8 @@ mod tests {
         let too_many_told: Vec<Value> = too_many.iter().cloned().map(posted).collect();
         let mut broken = page(vec![message_at(1, false)]);
         broken["answer"]["with"]["more"] = json!("x");
+        let mut too_long = list(MAX_PAGE_ITEMS + 1);
+        too_long["answer"]["with"]["items"][0]["unread"] = json!("many");
         for (operation, answer) in [
             (
                 PersonalOperation::Query,
@@ -1242,6 +1264,7 @@ mod tests {
                 }),
             ),
             (PersonalOperation::Query, list(MAX_PAGE_ITEMS + 1)),
+            (PersonalOperation::Query, too_long),
             (PersonalOperation::Watch, list(1)),
             (PersonalOperation::Query, opened()),
             (PersonalOperation::Command, opened()),
