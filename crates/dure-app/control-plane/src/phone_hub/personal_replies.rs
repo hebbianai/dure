@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use agent_orchestration::domain::SenderOrigin;
-use dure_app::AgentIdV1;
+use dure_app::{AgentIdV1, AgentSpawnJournalStore, AgentSpawnStageEvidenceV1};
 use dure_provider_profile::transcript::final_turn::InputOrigin;
 use dure_team::conversation::ConversationKind;
 use dure_team::host::{Answer, Query};
@@ -131,6 +131,9 @@ pub(crate) async fn answer(
     {
         return Ok(false);
     }
+    if !answers_a_work_message(state, agent, turn).await? {
+        return Ok(false);
+    }
     let Some(text) = turn
         .response
         .as_deref()
@@ -191,12 +194,14 @@ pub(crate) async fn answer(
             }
         }
     }
+    let initial = initial_note(state, agent, turn, &candidates, &deliveries).await?;
     let mut received = inputs
         .iter()
         .filter_map(|input| {
             super::personal_nudges::received_seq(agent.as_str(), &conversation, input)
         })
         .filter(|seq| candidates.iter().any(|message| message.seq == *seq))
+        .chain(initial)
         .max();
     for delivery in &deliveries {
         if delivery.agent != agent_ref {
@@ -275,6 +280,104 @@ fn client_id(agent: &str, turn: &str, received: u64) -> ClientId {
     digest.update(turn.as_bytes());
     ClientId::new(format!("reply-{:x}-{received}", digest.finalize()))
         .expect("the reply ID uses at most 91 ASCII identifier characters")
+}
+
+/// New keeps its first Work note before the Run delivers it. Correlate that
+/// existing accepted input; never send the initial prompt a second time.
+async fn initial_note(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    turn: &turn::Completed,
+    candidates: &[dure_team::conversation::Message],
+    deliveries: &[dure_team::conversation::Delivery],
+) -> Result<Option<u64>, PersonalError> {
+    if !candidates
+        .iter()
+        .any(|message| message.client_id.as_str().starts_with("start-"))
+    {
+        return Ok(None);
+    }
+    let Some(receipt) = state
+        .store
+        .agent_spawn_receipt_by_agent_id(agent)
+        .await
+        .map_err(unavailable)?
+    else {
+        return Ok(None);
+    };
+    let client = format!("start-{}", receipt.operation_id.as_str());
+    let Some(message) = candidates
+        .iter()
+        .find(|message| message.client_id.as_str() == client)
+    else {
+        return Ok(None);
+    };
+    if !deliveries.iter().any(|delivery| {
+        delivery.seq == message.seq
+            && delivery.agent.as_str() == agent.as_str()
+            && delivery.state == dure_team::conversation::DeliveryState::Taken
+    }) {
+        return Ok(None);
+    }
+    Ok(received_initial(&receipt, turn).then_some(message.seq))
+}
+
+/// One source rule for automatic replies and answer-only alerts. The initial
+/// Run note stays identifiable after it has been answered. This reads only;
+/// an unreadable source must not authorize an additional alert.
+pub(crate) async fn answers_a_work_message(
+    state: &ServiceState,
+    agent: &AgentIdV1,
+    turn: &turn::Completed,
+) -> Result<bool, PersonalError> {
+    if turn.inputs.iter().any(|input| {
+        matches!(&input.origin, InputOrigin::InboxWake(_))
+            || input
+                .client_message_id
+                .as_ref()
+                .is_some_and(|id| id.starts_with("team-mention-"))
+    }) {
+        return Ok(true);
+    }
+    let Some(receipt) = state
+        .store
+        .agent_spawn_receipt_by_agent_id(agent)
+        .await
+        .map_err(unavailable)?
+    else {
+        return Ok(false);
+    };
+    if !received_initial(&receipt, turn) {
+        return Ok(false);
+    }
+    crate::agent_start::note_exists(state, &receipt)
+        .await
+        .map_err(unavailable)
+}
+
+fn received_initial(
+    receipt: &dure_app::AgentSpawnJournalReceiptV1,
+    turn: &turn::Completed,
+) -> bool {
+    receipt.completed.iter().any(|stage| match &stage.evidence {
+        AgentSpawnStageEvidenceV1::StructuredPromptDelivery {
+            turn_id,
+            client_message_id,
+            ..
+        } => {
+            turn.chat_turn_id.as_ref() == Some(turn_id)
+                && turn.inputs.iter().any(|input| {
+                    input.taken
+                        && input.client_message_id.as_deref() == Some(client_message_id.as_str())
+                })
+        }
+        AgentSpawnStageEvidenceV1::PromptDelivery { .. } => {
+            turn.chat_turn_id.is_none()
+                && turn.initial_prompt_digest.is_some()
+                && turn.initial_prompt_digest == receipt.plan.request.prompt_digest
+        }
+        _ => false,
+    })
 }
 
 fn unavailable(error: impl std::fmt::Display) -> PersonalError {

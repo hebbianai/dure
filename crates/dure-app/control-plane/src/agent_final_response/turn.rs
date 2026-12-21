@@ -30,6 +30,7 @@ pub(crate) struct Completed {
     pub(crate) inputs_complete: bool,
     pub(crate) response: Option<String>,
     pub(crate) chat_turn_id: Option<AgentTurnIdV1>,
+    pub(crate) initial_prompt_digest: Option<dure_app::AgentSpawnPromptDigestV1>,
 }
 
 pub(crate) async fn read(
@@ -88,6 +89,10 @@ pub(crate) async fn read(
                 started_at_ms: millis(turn.started_at.as_deref()),
                 finished_at_ms: millis(turn.finished_at.as_deref()),
                 inputs_complete: turn.inputs_complete && turn.started_at.is_some(),
+                initial_prompt_digest: turn
+                    .initial_prompt
+                    .as_ref()
+                    .map(dure_app::AgentSpawnPromptDigestV1::sha256),
                 inputs: turn
                     .inputs
                     .into_iter()
@@ -170,6 +175,7 @@ async fn chat(
                     inputs_complete: false,
                     response: None,
                     chat_turn_id: item.turn_id.clone(),
+                    initial_prompt_digest: None,
                 });
                 continue;
             }
