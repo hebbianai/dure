@@ -36,7 +36,7 @@ use dure_app::{
     AgentCheckpointBindingAuthorityV1, AgentIdV1, AgentRecoveryStore as _, DomainStore as _,
 };
 use dure_app_sqlite::{NativeTerminalAgentV1, SqliteDomainStore};
-use dure_hub_protocol::push::{PushApproval, PushId, PushReply};
+use dure_hub_protocol::push::{PushApproval, PushId};
 use dure_phone_hub::alerts::{
     AgentFacts, Alert, MAX_EVENT_ID_BYTES, Occasion, Producer, Raised, Subject,
 };
@@ -53,16 +53,10 @@ use super::Alerting;
 use super::alerts::{FirstLook, Runtime, WatchPass, now_ms};
 use super::chat_watch::{self, ChatFeed, ChatNews, Conversation, Untold};
 use super::live_states::RowsWriter;
+use crate::ServiceState;
 use crate::agent_conversation_activity::AgentActivityV1;
 use crate::agent_conversation_api::AgentConversationApi;
-use crate::agent_manager::{self, RowManager};
-use crate::agent_spawn_parents::{self, RunParent};
-use crate::hmux_session_inspection::AgentRuntimeActivity;
 use crate::host_pass::{Between, HostReader, HostReading, Nudges};
-use crate::{HmuxToolchainIdentity, ServiceState, query_hmux_sessions};
-
-/// The probe of the shell an agent was started from.
-const SHELL_PROBE_BUDGET_MS: &str = "2000";
 
 pub(super) type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
@@ -121,13 +115,11 @@ struct Shown {
     /// The request Allow once and Deny answer, when the Host holds one that
     /// can be answered now.
     answer: Option<PushApproval>,
-    /// Where a reply goes, while the agent is idle with nothing raised.
-    reply: Option<PushReply>,
 }
 
 impl Shown {
-    /// A chat agent. Its alert answers nothing and takes no reply: both name
-    /// a Host. A tap opens the conversation, where the person does either.
+    /// A chat agent. Its alert answers nothing: an answer names a Host. A
+    /// tap opens the conversation, where the person answers.
     fn chat(activity: &AgentActivityV1) -> Self {
         let (reading, conversation) = chat_watch::reading(activity);
         Self {
@@ -136,7 +128,6 @@ impl Shown {
             on: On::Chat(conversation),
             reading,
             answer: None,
-            reply: None,
         }
     }
 
@@ -155,7 +146,6 @@ impl Shown {
 
     fn of(host: &HostReading) -> Option<Self> {
         let reading = Reading::deserialize(&host.reported).ok()?;
-        let running = reading.lifecycle == AgentRuntimeLifecycle::Running;
         let epoch = || PushId::try_from(reading.terminal_epoch.clone()).ok();
         let answer = watched_rows::pending(&reading, &host.reported)
             .filter(|(_, request)| !request.offered_choices().is_empty())
@@ -165,13 +155,6 @@ impl Shown {
                     terminal_epoch: epoch()?,
                 })
             });
-        let idle = running
-            && reading.attention == AgentRuntimeAttention::None
-            && host.runtime.activity == AgentRuntimeActivity::Waiting;
-        let reply = idle
-            .then(epoch)
-            .flatten()
-            .map(|terminal_epoch| PushReply { terminal_epoch });
         Some(Self {
             key: host.authority.binding.session_id.clone(),
             agent_id: host.agent_id.clone(),
@@ -180,8 +163,20 @@ impl Shown {
             },
             reading,
             answer,
-            reply,
         })
+    }
+}
+
+/// What a phone is told of `episode`, or nothing: a finished turn alerts
+/// nothing by itself (#3124).
+fn occasion(episode: &Episode, shown: &Shown) -> Option<Occasion> {
+    match episode.kind {
+        EpisodeKind::Approval => Some(Occasion::Approval {
+            answer: shown.answer.clone(),
+        }),
+        EpisodeKind::Question => Some(Occasion::Question),
+        EpisodeKind::SignIn => Some(Occasion::SignIn),
+        EpisodeKind::TurnFinished => None,
     }
 }
 
@@ -353,7 +348,6 @@ struct Watch {
     chats: Option<ChatFeed>,
     /// The chat agents whose alert did not get out yet.
     untold: Untold,
-    hmux: HmuxToolchainIdentity,
     now_ms: Clock,
     /// The hub this pass raises through, while the watch runs.
     alerting: Option<Alerting>,
@@ -372,7 +366,6 @@ impl Watch {
             conversations: Arc::clone(&state.agent_conversations),
             chats: None,
             untold: Untold::new(),
-            hmux: state.hmux_identity.clone(),
             now_ms,
             alerting: None,
             pass: WatchPass::default(),
@@ -541,7 +534,11 @@ impl Watch {
             let (shows, _) = attention::due(&shown.reading, known.as_ref());
             due = shows.filter(|episode| owner.is_pending(&shown.event_id(episode)));
         }
-        if let (Some(episode), On::Chat(conversation)) = (&due, &shown.on) {
+        // A finished turn alerts nothing by itself (#3124): an agent that has
+        // something for the person writes to them, and that alerts. It is
+        // heard all the same, so it is never told later.
+        let mut due = due.and_then(|episode| Some((occasion(&episode, shown)?, episode)));
+        if let (Some((_, episode)), On::Chat(conversation)) = (&due, &shown.on) {
             let now = (self.now_ms)();
             let past = conversation
                 .already_past(&self.store, &shown.reading, episode, known.as_ref(), now)
@@ -550,7 +547,7 @@ impl Watch {
                 due = None;
             }
         }
-        let Some(episode) = due else {
+        let Some((occasion, episode)) = due else {
             owner.hear(runtime, &shown.key, &shown.agent_id, heard);
             owner.looked(&shown.key);
             return true;
@@ -566,16 +563,6 @@ impl Watch {
             owner.looked(&shown.key);
             return true;
         }
-        let occasion = match episode.kind {
-            EpisodeKind::Approval => Occasion::Approval {
-                answer: shown.answer.clone(),
-            },
-            EpisodeKind::Question => Occasion::Question,
-            EpisodeKind::SignIn => Occasion::SignIn,
-            EpisodeKind::TurnFinished => Occasion::TurnFinished {
-                reply: shown.reply.clone(),
-            },
-        };
         let facts = self.facts(&alerting, shown, &occasion).await;
         let provider = self
             .store
@@ -621,10 +608,9 @@ impl Watch {
     /// What the person's rules read of the agent: only what can hold
     /// `occasion` back. A fact the store cannot read now holds nothing back.
     async fn facts(&self, alerting: &Alerting, shown: &Shown, occasion: &Occasion) -> AgentFacts {
-        let finished = matches!(occasion, Occasion::TurnFinished { .. });
         AgentFacts {
             muted: alerting.muted(&shown.key, shown.agent_id.as_str()),
-            dispatched_worker: (finished || *occasion == Occasion::Question)
+            dispatched_worker: *occasion == Occasion::Question
                 && match &shown.on {
                     On::Terminal { workspace_id } => {
                         self.store
@@ -634,8 +620,6 @@ impl Watch {
                     On::Chat(_) => self.store.delegate_once_worker_agent(&shown.agent_id).await,
                 }
                 .unwrap_or(false),
-            managed: finished
-                && managed_by_an_agent(&self.store, &self.hmux, &shown.agent_id).await,
         }
     }
 
@@ -700,64 +684,6 @@ fn compare(reading: &Reading, known: Option<&Heard>, first: FirstLook) -> (Optio
             attention::due(reading, Some(&taken))
         }
     }
-}
-
-/// Whether another agent manages `agent_id`, by this backend's records:
-/// another Agent, or the plain shell its Run was started from while a
-/// provider runs there, as the desktop reads it. A record that cannot be read
-/// names no manager.
-pub(crate) async fn managed_by_an_agent(
-    store: &SqliteDomainStore,
-    hmux: &HmuxToolchainIdentity,
-    agent_id: &AgentIdV1,
-) -> bool {
-    match agent_manager::row_manager_of(store, agent_id).await {
-        Ok(Some(RowManager::Agent(_))) => true,
-        Ok(Some(RowManager::Session(_))) => provider_runs_in_its_shell(store, hmux, agent_id).await,
-        Ok(None) | Err(_) => false,
-    }
-}
-
-async fn provider_runs_in_its_shell(
-    store: &SqliteDomainStore,
-    hmux: &HmuxToolchainIdentity,
-    agent_id: &AgentIdV1,
-) -> bool {
-    let Ok(parents) = agent_spawn_parents::run_parents(store, [agent_id.clone()]).await else {
-        return false;
-    };
-    let Some((_, RunParent::Session { session, .. })) = parents.parents.into_iter().next() else {
-        return false;
-    };
-    let target = serde_json::json!([{
-        "sessionId": session.session_id,
-        "workspaceId": session.workspace_id,
-    }]);
-    let Ok(receipt) = query_hmux_sessions(
-        hmux,
-        &[
-            "session".into(),
-            "probe-batch".into(),
-            "--targets-json".into(),
-            target.to_string(),
-            "--probe-budget-ms".into(),
-            SHELL_PROBE_BUDGET_MS.into(),
-            "--include-runtime-state".into(),
-        ],
-    )
-    .await
-    else {
-        return false;
-    };
-    receipt["results"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|probe| {
-            probe["sessionId"] == session.session_id.as_str()
-                && probe["status"] == "healthy"
-                && probe["agentRuntimeState"]["lifecycle"] == "running"
-        })
 }
 
 /// Whether the person muted the agent, by its seat in the sidebar

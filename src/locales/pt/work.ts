@@ -83,4 +83,12 @@ export const work: Record<string, string> = {
 	"work.new.recoverySaveFailed": "Não foi possível guardar este início para recuperação. Mantenha esta janela aberta e tente novamente.",
 	"work.new.notStarted": "Nada foi iniciado. Pode editar este rascunho e enviá-lo novamente.",
 	"work.new.promptUncertain": "O agente iniciou, mas ainda não confirmou a nota. Verifique a conversa antes de a enviar novamente.",
+	"work.side.label": "Trabalho e detalhes do agente",
+	"work.side.tabsLabel": "Abas do agente",
+	"work.side.tab.work": "Trabalho",
+	"work.side.tab.about": "Sobre",
+	"work.side.about.agent": "Agente",
+	"work.side.about.account": "Conta",
+	"work.side.about.runsOn": "Executa em",
+	"work.side.about.worksFor": "Trabalha para",
 };

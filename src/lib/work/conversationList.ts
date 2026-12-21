@@ -26,6 +26,8 @@ export interface ListAgent {
 	/** When it was last active, the time its rows show; absent when nobody
 	 * saw it. */
 	activityAt?: number;
+	/** When it was made; absent on agents recorded before that was kept. */
+	startedAt?: number;
 }
 
 /** What the list needs of a conversation with the person: the desktop's
@@ -150,16 +152,27 @@ export function rowMarkState(
 	return !waits || tone === "attention" || tone === "danger" ? session : "input";
 }
 
-/** What waits comes first, then the newest words. Among those that said
- * nothing yet: a session that goes on before one this app can't reach, then
- * agents that lead others, then the one active last. The sort is stable, so
- * the rest keep the order the agents started in. */
+/** Where a row stands among the others: by its newest words, or, until its
+ * agent has any, by when the agent was made. A new agent is so at the top
+ * until others have newer words; its work since doesn't move it. */
+function placedAt(row: WorkConversationRow): number | undefined {
+	return row.atMs ?? row.agent?.startedAt;
+}
+
+/** The conversation the person just started (`startedKey`) comes before
+ * all. Then what waits, then the newest words, a new agent among them by
+ * when it was made. Among those that said nothing yet and whose making
+ * wasn't recorded: a session that goes on before one this app can't reach,
+ * then agents that lead others, then the one active last. The sort is
+ * stable, so the rest keep the order the agents started in. */
 function compareRows(a: WorkConversationRow, b: WorkConversationRow, startedKey?: string): number {
+	const at = placedAt(a);
+	const other = placedAt(b);
 	return (
 		Number(b.key === startedKey) - Number(a.key === startedKey) ||
 		Number(b.waits) - Number(a.waits) ||
-		Number(a.atMs === undefined) - Number(b.atMs === undefined) ||
-		(b.atMs ?? 0) - (a.atMs ?? 0) ||
+		Number(at === undefined) - Number(other === undefined) ||
+		(other ?? 0) - (at ?? 0) ||
 		Number(b.agent?.session === "live") - Number(a.agent?.session === "live") ||
 		Number(b.agent?.leads === true) - Number(a.agent?.leads === true) ||
 		compareRecentActivity(a.agent ?? {}, b.agent ?? {})
