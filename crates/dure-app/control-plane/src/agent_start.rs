@@ -154,7 +154,11 @@ pub(crate) async fn start(
     if incoming.schema_version != 1 || !crate::valid_token(&incoming.idempotency_key) {
         return Err(invalid());
     }
-    if incoming.launch.get("providerConversationRef").is_some_and(|value| !value.is_null()) {
+    if incoming
+        .launch
+        .get("providerConversationRef")
+        .is_some_and(|value| !value.is_null())
+    {
         return Err(invalid().with_message("New starts a new conversation."));
     }
     let prompt = prompt(&incoming.note, &incoming.attachments)?;
@@ -179,9 +183,12 @@ pub(crate) async fn start(
     }
     if let Some(existing) = &existing
         && (existing.plan.agent_id != agent_id
-            || existing.plan.request.prompt_digest != Some(AgentSpawnPromptDigestV1::sha256(&prompt)))
+            || existing.plan.request.prompt_digest
+                != Some(AgentSpawnPromptDigestV1::sha256(&prompt)))
     {
-        return Err(BackendDispatchError::terminal("agent_spawn_idempotency_conflict"));
+        return Err(BackendDispatchError::terminal(
+            "agent_spawn_idempotency_conflict",
+        ));
     }
     let name = match (&incoming.name, &existing) {
         (Some(name), _) => name.clone(),
@@ -326,10 +333,18 @@ pub(crate) async fn finish_note(
         .map_err(|_| BackendDispatchError::from("agent_spawn_first_note_settlement_failed"))
 }
 
-pub(crate) async fn note_exists(state: &ServiceState, receipt: &AgentSpawnJournalReceiptV1) -> Result<bool, BackendDispatchError> {
-    let Some(opened) = crate::phone_hub::personal_ops::existing(state).await? else { return Ok(false); };
-    opened.start_note(note_client_id(receipt)?).await
-        .map(|note| note.is_some()).map_err(|_| BackendDispatchError::from("team_storage_failed"))
+pub(crate) async fn note_exists(
+    state: &ServiceState,
+    receipt: &AgentSpawnJournalReceiptV1,
+) -> Result<bool, BackendDispatchError> {
+    let Some(opened) = crate::phone_hub::personal_ops::existing(state).await? else {
+        return Ok(false);
+    };
+    opened
+        .start_note(note_client_id(receipt)?)
+        .await
+        .map(|note| note.is_some())
+        .map_err(|_| BackendDispatchError::from("team_storage_failed"))
 }
 
 fn note_client_id(receipt: &AgentSpawnJournalReceiptV1) -> Result<ClientId, BackendDispatchError> {

@@ -2441,8 +2441,10 @@ async fn apply_agent_spawn(
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
     if agent_start::is_start(&receipt) && !agent_start::note_exists(state, &receipt).await? {
-        return Err(BackendDispatchError::terminal("agent_spawn_request_invalid")
-            .with_message("Complete this New request through agent_spawn.start."));
+        return Err(
+            BackendDispatchError::terminal("agent_spawn_request_invalid")
+                .with_message("Complete this New request through agent_spawn.start."),
+        );
     }
     let requires_external_context = agent_spawn_apply::requires_external_context(&receipt);
     let structured_launcher = state
