@@ -271,7 +271,9 @@ pub(super) fn requestable_capabilities() -> impl Iterator<Item = &'static str> {
         .values()
         .map(String::as_str)
         .chain(BODY_CAPABILITIES.iter().map(|variant| variant.capability))
-        .filter(|capability| !matches!(*capability, ONLY_HERE | CLOUD) && enabled_in_build(capability))
+        .filter(|capability| {
+            !matches!(*capability, ONLY_HERE | CLOUD) && enabled_in_build(capability)
+        })
 }
 
 /// Capabilities whose newer forms the app asks for wherever the backend
@@ -565,7 +567,8 @@ mod tests {
                     operation,
                     &serde_json::json!({"worktree":{"kind":"cloud"},"providerId":"antigravity"})
                 ),
-                None, "this build cannot send a remote terminal start or preview"
+                None,
+                "this build cannot send a remote terminal start or preview"
             );
             assert_eq!(
                 operation_body_capability(operation, &serde_json::json!({"worktree":{"kind":"cloud"}})),
