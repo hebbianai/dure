@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use super::cursors::PlainCursors;
 use super::keys::{Handed, NoKeys};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace, kibibytes};
+use crate::ask::AskState;
 use crate::audit::{AuditEntry, AuditRecord, Denial, Window};
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, Message, Range, looks_like, set_reaction,
@@ -569,6 +570,15 @@ impl MemoryHost {
                     self.places.insert(message.id.clone(), place.clone());
                     self.messages.insert(place, *message);
                 }
+                Change::SetAsk {
+                    conversation,
+                    seq,
+                    ask,
+                } => {
+                    if let Some(message) = self.messages.get_mut(&(conversation, seq)) {
+                        message.ask = Some(*ask);
+                    }
+                }
                 Change::EditMessage {
                     conversation,
                     seq,
@@ -1123,6 +1133,24 @@ impl HostFacts for MemoryHost {
 
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message> {
         self.messages.get(&(conversation.clone(), seq)).cloned()
+    }
+
+    fn open_asks(&self, conversation: &ResourceId, limit: usize) -> Vec<u64> {
+        let from = (conversation.clone(), 0);
+        let open = |message: &&Message| {
+            message
+                .ask
+                .as_ref()
+                .is_some_and(|ask| ask.state == AskState::Open)
+        };
+        self.messages
+            .range(from..)
+            .map(|(_, message)| message)
+            .take_while(|message| &message.conversation == conversation)
+            .filter(open)
+            .take(limit)
+            .map(|message| message.seq)
+            .collect()
     }
 
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message> {

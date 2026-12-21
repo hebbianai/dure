@@ -5,6 +5,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { isDureDomainIdV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { shortIds } from "./short-id.mjs";
 import { CODEX_LOGIN_UNAVAILABLE } from "./spawn-credential-refusal.mjs";
 import { isScheduleChatRuntime, isScheduleRuntime, scheduleRuntimeStatus, SCHEDULE_RUNTIME_CAPABILITY } from "./contracts/schedule-runtime.mjs";
 
@@ -506,6 +507,8 @@ export function formatScheduleCommand(report) {
   }
   const schedules = report.kind === "dure.schedules.list" ? report.schedules : [report.schedule];
   if (schedules.length === 0) return "No Dure schedules.";
+  // Project IDs as text shows them, told apart from each other (short-id.mjs).
+  const project = shortIds(schedules.map((item) => item.runTemplate.projectId));
   return [
     "SCHEDULE\tREVISION\tSTATE\tCRON\tTIMEZONE\tPROJECT\tPROVIDER\tWORKSPACE\tNAME",
     ...schedules.map((item) =>
@@ -515,7 +518,7 @@ export function formatScheduleCommand(report) {
         item.deletedAtMs === undefined ? (item.enabled ? "enabled" : "disabled") : "deleted",
         item.expression,
         item.timezone,
-        item.runTemplate.projectId,
+        project(item.runTemplate.projectId),
         item.runTemplate.providerId,
         item.runTemplate.worktree?.kind === "project_root" ? "project-root (no worktree)" : "isolated worktree",
         item.name,

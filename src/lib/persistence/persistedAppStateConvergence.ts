@@ -10,6 +10,8 @@ import {
 	type DurableFieldValue,
 	type DurableStateConvergence,
 } from "@/lib/persistence/durableWriteCoordinator";
+import { agentPinKey, pinnedAgents } from "@/lib/agents/agentPin";
+import { FIRST_START_HINTS, seenFirstStartHints } from "@/lib/onboarding/firstStartHistory";
 import type { PersistedAppState } from "@/lib/persistence/persistedAppState";
 import {
 	type PaneLayoutConvergenceContext,
@@ -49,6 +51,16 @@ function idEntityPolicy<T extends { id: string }>(): DurableFieldConvergence<
 > {
 	return convergeDurableIdEntities;
 }
+
+/** A concurrent preference write cannot bring a retired invitation back. */
+const convergeUiPrefs: DurableFieldConvergence<PersistedAppState["uiPrefs"]> = (base, local, remote) => {
+	const merged = recordPolicy<PersistedAppState["uiPrefs"]>()(base, local, remote);
+	if (merged === DURABLE_FIELD_MISSING) return merged;
+	const present = [base, local, remote].filter((value): value is PersistedAppState["uiPrefs"] => typeof value !== "symbol");
+	if (!present.some((value) => value.firstStartHintsSeen !== undefined)) return merged;
+	const seen = new Set(present.flatMap(seenFirstStartHints));
+	return { ...merged, firstStartHintsSeen: FIRST_START_HINTS.filter((id) => seen.has(id)) };
+};
 
 function panelIds(layout: unknown): Set<string> | undefined {
 	if (!layout || typeof layout !== "object" || Array.isArray(layout)) {
@@ -699,6 +711,12 @@ function deletionProvenPanePinKeys(
 		...remote.spaces.map((space) => space.id),
 	]);
 	const removed = new Set<string>();
+	// A removed agent's own pin goes with it, as its panes' pins do.
+	for (const source of [base, local, remote]) {
+		for (const { profile, agentId } of pinnedAgents(source?.pinnedPanes ?? {})) {
+			if (removedAgentIds.includes(agentId)) removed.add(agentPinKey(profile, agentId));
+		}
+	}
 	for (const spaceId of spaceIds) {
 		for (const agentId of removedAgentIds) {
 			const key = panePinKey(spaceId, `agent:${agentId}`);
@@ -788,7 +806,7 @@ const policies = {
 	fileTreeSelected: recordPolicy<PersistedAppState["fileTreeSelected"]>(),
 	terminalFontSize: convergeDurableCas,
 	terminalPrefs: recordPolicy<PersistedAppState["terminalPrefs"]>(),
-	uiPrefs: recordPolicy<PersistedAppState["uiPrefs"]>(),
+	uiPrefs: convergeUiPrefs,
 	notifyPrefs: recordPolicy<PersistedAppState["notifyPrefs"]>(),
 	stats: recordPolicy<PersistedAppState["stats"]>(),
 	accounts: idEntityPolicy<PersistedAppState["accounts"][number]>(),

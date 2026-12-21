@@ -9,6 +9,28 @@ use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+/// The pinned Zig 0.16.0 release for a Mac with Apple silicon, which builds
+/// every proof. The Windows recipe always names it.
+pub(crate) const MAC_ZIG_ARCHIVE_SHA256: &str =
+    "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489";
+pub(crate) const MAC_ZIG_EXECUTABLE_SHA256: &str =
+    "e6cd688d25664983833aae272f501d4bceeae304875b8f1741209d15fd13a4ec";
+
+/// The pinned Zig 0.16.0 release for the host that runs this code. The supply
+/// builder and the build script both execute it, so a Unix receipt names the
+/// Zig of the host it was built on. `scripts/ensure-ghostty-vt-proof.mjs` pins
+/// the same hashes to choose the download.
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) const ZIG_ARCHIVE_SHA256: &str = MAC_ZIG_ARCHIVE_SHA256;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+pub(crate) const ZIG_EXECUTABLE_SHA256: &str = MAC_ZIG_EXECUTABLE_SHA256;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) const ZIG_ARCHIVE_SHA256: &str =
+    "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00";
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) const ZIG_EXECUTABLE_SHA256: &str =
+    "2317bbb91798556d9d0f38aabdac23db83f0979b25f767259ae474546724087c";
+
 pub(crate) fn hermetic_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     command

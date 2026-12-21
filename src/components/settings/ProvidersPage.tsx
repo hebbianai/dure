@@ -4,7 +4,6 @@ import { ProviderInstallList } from "@/components/agents/ProviderInstallCommandR
 import { ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { Titled } from "@/components/ui/tooltip";
 import { CodeBlock } from "@/components/common/CodeBlock";
-import { PageTitle } from "@/components/settings/PageTitle";
 import { ProviderCliQuarantineNotice } from "@/components/settings/ProviderCliQuarantineNotice";
 import { ProviderCliUpdateRow } from "@/components/settings/ProviderCliUpdateRow";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingsSection";
@@ -44,7 +43,7 @@ import {
 import {
   preflightDisplay,
   type PreflightDisplay,
-} from "@/lib/settings/providerPreflightStatus";
+} from "@/lib/agents/providerPreflightStatus";
 import {
   providerCapabilities,
   type ProviderCapabilityKey,
@@ -465,12 +464,7 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
   }, [probe]);
 
   return (
-    <>
-      <PageTitle
-        title={t("settings.providers.title")}
-        desc={t("settings.providers.description")}
-      />
-      <div className="flex w-full flex-col">
+    <div className="flex w-full flex-col">
         {providers.map((provider, idx) => {
           const spec = PROVIDERS[provider];
           const preflight = preflights[provider];
@@ -678,6 +672,5 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
           </Button>
         </div>
       </div>
-    </>
   );
 }

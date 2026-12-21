@@ -8,9 +8,10 @@ import {
 	agentRuntimeRepair,
 	presentAgentRuntimeRepair,
 } from "@/lib/agents/agentRuntimeRepair";
-import { t } from "@/lib/i18n";
+import { listOf, t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
+	DureAgentRuntimeChangeRefusal,
 	type DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
@@ -18,6 +19,8 @@ import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { formatBytes } from "@/lib/usage/systemResources";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
+import { accountFolderEntries } from "../../../cli/lib/contracts/account-preparation-check.mjs";
+import { ownLoginFailure } from "../../../cli/lib/contracts/agent-login-failures.mjs";
 import {
 	isSharingRefusal,
 	SHARING_NOT_AGREED,
@@ -59,7 +62,9 @@ function textOf(failure: unknown): string {
 
 /** The sentence of a failure this module worded, from the error or from its
  * text; a bare code, as a waiting switch may have kept, is worded as far as it
- * goes. Undefined for any other failure. */
+ * goes. A new account whose folder has entries of its own where Dure links
+ * the shared ones names them and what to do, as a start does (#2733).
+ * Undefined for any other failure. */
 export function accountSwitchFailureSentence(
 	failure: unknown,
 ): string | undefined {
@@ -68,6 +73,18 @@ export function accountSwitchFailureSentence(
 	const worded = WORDED.exec(text);
 	if (worded) return worded[2];
 	if (text === PARKED) return stopped(t("agents.accountSwitch.unfinished"));
+	const entries = accountFolderEntries(text);
+	if (entries) {
+		const { names, more } = entries;
+		const listed = listOf(
+			more
+				? [...names, t("agents.accountSwitch.moreEntries", { count: more })]
+				: names,
+		);
+		return unchanged(
+			t("agents.accountSwitch.accountFolder", { entries: listed }),
+		);
+	}
 	return isSharingRefusal(text) ? unchanged(reason(text, {})) : undefined;
 }
 
@@ -147,21 +164,32 @@ function reason(code: string, { details, account, holderOf }: RefusalFacts) {
 
 /** Words a switch the agent's state refused, when waiting won't help: the
  * agent reported nothing since it started, as Antigravity after a restart, so
- * nothing would tell when it is idle; or its own account failed, so the stop
- * the switch needed kept it on that account (#2662). Another refusal is
- * returned as it is. */
+ * nothing would tell when it is idle; its own account failed, so the stop the
+ * switch needed kept it on that account (#2662); or another session has its
+ * conversation open, which only one session may write, so the switch kept it
+ * running (#2880). Another refusal is returned as it is. */
 export function unqueuedSwitchFailure(
 	error: DureAgentRuntimeSourceActiveError,
 ): Error {
-	if (error.requestError.details?.reasonCode === "agent_state_unavailable") {
+	const reasonCode = error.requestError.details?.reasonCode;
+	if (reasonCode === "agent_state_unavailable") {
 		return new AccountSwitchFailure(
 			"account_switch_state_unknown",
 			unchanged(t("agents.accountSwitch.stateUnknown")),
 		);
 	}
+	if (error.writerHeld) {
+		return new AccountSwitchFailure(
+			"account_switch_conversation_held",
+			error.message,
+		);
+	}
 	const login = error.loginFailure;
 	return login
-		? new AccountSwitchFailure("account_switch_current_login_failed", unchanged(login))
+		? new AccountSwitchFailure(
+				"account_switch_current_login_failed",
+				unchanged(login),
+			)
 		: error;
 }
 
@@ -190,6 +218,19 @@ export async function accountSwitchFailure(
 	error: unknown,
 	client: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
 ): Promise<unknown> {
+	// The login the switch would start on can't be used, also read anew, and
+	// nothing changed, as the read after the refusal found (#2662). A refusal
+	// naming a check keeps it, for its words or the new-account dialog.
+	if (
+		error instanceof DureAgentRuntimeChangeRefusal &&
+		ownLoginFailure(error.code) &&
+		error.message === error.code
+	) {
+		return new AccountSwitchFailure(
+			"account_switch_target_login_failed",
+			unchanged(t("agents.chat.runtimeRepair.signInCause")),
+		);
+	}
 	if (
 		!(error instanceof DureBackendRequestError) ||
 		!(error.code === PARKED || isSharingRefusal(error.code))

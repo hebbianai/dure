@@ -1,7 +1,7 @@
 // The client state as the Channels view reads it (`TeamChannelsSnapshot`),
 // and the view's requests as contract commands. The view's components do
 // not change between the fixture and the wire: this is where they meet.
-import { bytesToBase64 } from "@/lib/platform/base64";
+import { base64ToBytes, bytesToBase64 } from "@/lib/platform/base64";
 import type { TeamRefused } from "@/lib/team/client/contract";
 import { placeNotice } from "@/lib/team/client/placeConflicts";
 import { UNREACHABLE } from "@/lib/team/client/reads";
@@ -46,6 +46,7 @@ export function channelsSnapshot(
 	const members = new Map<ConversationKey, readonly PrincipalId[]>();
 	const moreMembers = new Set<ConversationKey>();
 	const messages = new Map<ConversationKey, readonly TeamMessage[]>();
+	const earlier = new Set<ConversationKey>();
 	const missing = new Map<ConversationKey, readonly TeamMissingMessages[]>();
 	const organizationMembers = new Map<OrganizationId, readonly PrincipalId[]>();
 	const unsent = new Map<ConversationKey, TeamUnsent[]>();
@@ -84,6 +85,7 @@ export function channelsSnapshot(
 		for (const conversation of held.moreMembers.keys()) moreMembers.add(keyOf(conversation));
 		for (const [conversation, window] of held.timelines) {
 			messages.set(keyOf(conversation), window.messages);
+			if (window.older) earlier.add(keyOf(conversation));
 			if (window.missing !== undefined) missing.set(keyOf(conversation), [{ seq: window.missing }]);
 		}
 		for (const [key, window] of held.threads) {
@@ -140,6 +142,7 @@ export function channelsSnapshot(
 		conversations,
 		members,
 		moreMembers,
+		earlier,
 		messages,
 		missing,
 		// Milestones are not in the contract at the people-only milestone.
@@ -186,19 +189,13 @@ export function channelsActions(
 				sent.push(draft.sent);
 				continue;
 			}
-			if (!draft.source) return { refused: { reason: "unknown_attachment" } };
-			// Not read at all past what a workspace keeps.
+			if (draft.dataB64 === undefined) return { refused: { reason: "unknown_attachment" } };
+			// Not decoded at all past what a workspace keeps.
 			if (draft.bytes > MAX_FILE_BYTES) return { refused: { reason: "invalid_file.too_large" } };
-			let bytes: Uint8Array<ArrayBuffer>;
-			try {
-				bytes = new Uint8Array(await draft.source.arrayBuffer());
-			} catch {
-				return { refused: { reason: "unreadable" } };
-			}
 			const one = await files.files.send(conversation, {
 				name: draft.fileName,
 				mediaType: draft.mediaType,
-				bytes,
+				bytes: base64ToBytes(draft.dataB64),
 				clientId: `${clientId}-f${at}`,
 			});
 			if ("refused" in one) return one;
@@ -256,8 +253,16 @@ export function channelsActions(
 			const { organization, conversation } = conversationOf(key);
 			void store.show(organization, conversation, threadRoot);
 		},
+		refreshMessages(key, threadRoot) {
+			const { organization, conversation } = conversationOf(key);
+			return store.refreshMessages(organization, conversation, threadRoot);
+		},
 		showMoreMembers: (key) =>
 			inConversation(key, (organization, conversation) => store.showMoreMembers(organization, conversation)),
+		showEarlier: (key) => {
+			const { organization, conversation } = conversationOf(key);
+			return store.older(organization, conversation);
+		},
 		post: (key, draft, threadRoot) =>
 			inConversation(key, async (organization, conversation) => {
 				// A reply answers the root the view shows.
@@ -273,6 +278,7 @@ export function channelsActions(
 					body: draft.body,
 					mentions: draft.mentions,
 					clientId,
+					...(draft.answers === undefined ? {} : { answers: { seq: draft.answers } }),
 					...(attachments.length ? { attachments } : {}),
 				});
 				if (!outcome.taken) return outcome;
@@ -326,12 +332,30 @@ export function channelsActions(
 			),
 		markRead: (key, seq) =>
 			inConversation(key, (organization, conversation) => store.markRead(organization, conversation, seq)),
-		// Questions are not in the contract at the people-only milestone.
-		answer: async () => ({ taken: false, notice: { reason: "unsupported" } }),
+		// An answer is one of the person's messages with no words of its own:
+		// the host writes them from what was chosen or filled in (#2651).
+		answer: (key, seq, value) =>
+			inConversation(key, async (organization, conversation) => {
+				const outcome = await store.send(organization, {
+					do: "post",
+					conversation,
+					body: "",
+					mentions: [],
+					clientId: crypto.randomUUID(),
+					answers: { seq, value },
+				});
+				return outcome.taken ? { taken: true } : outcome;
+			}),
 		readAttachment: async (key, attachment, seq) => ({
 			mime: attachment.mediaType,
 			dataB64: bytesToBase64(await readFile(key, attachment, seq)),
 		}),
+		readAttachmentHead: async (key, attachment, seq, limit) => {
+			if (!files) throw new Error("team_files_unsupported");
+			const head = await files.files.head({ conversation: conversationOf(key).conversation, seq }, attachment, limit);
+			if ("refused" in head) throw new Error(head.refused.reason);
+			return head;
+		},
 		openAttachment: async (key, attachment, seq) => {
 			if (!files) throw new Error("team_files_unsupported");
 			await files.show(attachment, await readFile(key, attachment, seq));

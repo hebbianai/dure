@@ -222,6 +222,7 @@ mod tests {
                 window_label: Some("main".to_string()),
                 desktop_id: "space".to_string(),
                 panel_id: "pane".to_string(),
+                work: None,
             });
         let identifier =
             crate::macos_notification_center::encode_activation_identifier(Some("event"), &target)

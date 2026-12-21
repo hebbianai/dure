@@ -2,6 +2,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { homeDir, type HmuxAgentRuntimeState } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -173,7 +174,10 @@ function detailFacts(seeded: Fixture, agentId: string) {
 		conversationShown: conversationText(agentId).includes(
 			seeded.lines[agentId] ?? "\u0000",
 		),
-		noConversation: text.includes(t("work.conversation.none")),
+		// Before the observer handoff, the detail had only its fallback.
+		noConversation: Boolean(column(agentId)?.querySelector(
+			'[data-slot="work-terminal"], [data-slot="work-no-conversation"]',
+		)),
 		statusUnavailable: text.includes(t("agents.status.unknown")),
 	};
 }
@@ -215,7 +219,7 @@ async function runDesktop(
 		180_000,
 	);
 	useWindowSidebarStore.setState({ open: true });
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	report("desktop-ready");
 	await marker(home, "main-ready");
 	const read = (agentId: string) => {

@@ -172,6 +172,24 @@ impl AgentStateReportObservation {
         self.background_work && !self.turn_completed
     }
 
+    /// The report says the provider's own turn works, not only its
+    /// background work: a turn that began, a step of it, or a turn its Stop
+    /// hook kept going.
+    pub(super) fn reports_own_turn_work(&self) -> bool {
+        self.activity == AgentRuntimeActivity::Working && !self.background_work
+    }
+
+    /// The report says the provider's own turn stopped: it ended, beside the
+    /// work it left or not, failed, or stopped at a gate such as its sign-in.
+    /// A question or approval does not say so: a background agent asks under
+    /// the provider's name, and the turn that asked goes on once it is
+    /// answered. Nor does a rest that names none of those, which a provider
+    /// that orders its reports cannot end a turn with
+    /// (`causal_report_matches`).
+    pub(super) fn stops_own_turn(&self) -> bool {
+        self.ends_foreground_turn() || self.turn_failure.is_some() || self.startup_gate.is_some()
+    }
+
     /// What the report says the provider's turn left as it ended: background
     /// work beside its ready prompt, or nothing once the turn completed.
     /// None for a report that ends no turn, or one that failed: its provider

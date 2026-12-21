@@ -1,7 +1,7 @@
-//! The desktop app as the phone hub's host (`dure_phone_hub`): the Tauri
-//! commands the screen drives it with, the round trips the screen answers,
-//! and what the hub reaches on this desktop. While the backend hosts the hub,
-//! the app answers it as its screen (`screen_answers`).
+//! The desktop app beside the phone hub its backend hosts (`dure_phone_hub`):
+//! the Tauri commands the windows drive it with, the round trips the screen
+//! answers, and what the hub reaches on this desktop. The app answers the hub
+//! as its screen (`screen_answers`); it hosts no hub of its own (#1246).
 
 mod autostart;
 mod backend_hub;
@@ -18,7 +18,6 @@ pub mod host_commands;
 mod host_hub;
 pub mod host_state;
 mod kept;
-mod last_phone;
 mod linked;
 mod open_codes;
 pub mod personal;

@@ -312,7 +312,9 @@ fn backend(
 /// does: an input write answered with a receipt is kept under the input's ID
 /// for `inspect_input`, as is anything a test keeps in `kept` itself, and the
 /// queue takes no ID that already has a turn effect ("this input already has
-/// a turn effect", `dure-app-sqlite`'s `enqueue_agent_turn`).
+/// a turn effect", `dure-app-sqlite`'s `enqueue_agent_turn`). Its backend
+/// predates `deliver_input`, so the app sends that to it no more than an
+/// older backend would; [`deciding`] is one that has it.
 fn conversation(
     active: bool,
     kept: Kept,
@@ -329,6 +331,7 @@ fn conversation(
         {
             Err(failure("agent_conversation_conflict"))
         }
+        "agent_conversation.deliver_input" => Err(failure("backend_transport_capability_missing")),
         other => {
             let answer = writes(other, body)?;
             if let Some(kind) = kept_as(other) {
@@ -525,9 +528,10 @@ fn an_agent_without_a_chat_is_not_found() {
 }
 
 /// Dure's notices cross as the messages they are, with the notice beside
-/// them (#2012, #1799): a child's results by name and outcome token, and who a
-/// remote message is from. An older phone ignores the notice and shows the
-/// message as it did.
+/// them (#2012, #1799, #2790): a child's results by name and outcome token,
+/// who a remote message is from, an account move by why its turn had stopped,
+/// and a later kind by its summary. An older phone ignores the notice and
+/// shows the message as it did.
 #[test]
 fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
     let framed =
@@ -555,6 +559,25 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
                 "profileId": "build-box", "agentId": "agent-remote-1", "name": "claude-3",
             }},
         }, "markdown": framed})
+        ),
+        row(
+            6,
+            json!({"type": "notice", "notice": {
+            "kind": "account_move",
+            "parts": [],
+            "revision": "account-move",
+            "stoppedBy": "usage_limit",
+            "summary": "Moved to another account after a usage limit. The agent continues.",
+        }, "markdown": "Your previous turn stopped at a usage limit."})
+        ),
+        row(
+            7,
+            json!({"type": "notice", "notice": {
+            "kind": "a_later_kind",
+            "parts": [],
+            "revision": "later-1",
+            "summary": "Something a later Dure says.",
+        }, "markdown": "Later."})
         ),
     ]);
     // The remote message waits for a turn to take it up, as the person's
@@ -610,6 +633,22 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
                     },
                 },
             ),
+            message(
+                6,
+                "Your previous turn stopped at a usage limit.",
+                AgentChatItemNotice::AccountMove {
+                    stopped_by: Some("usage_limit".to_string()),
+                    summary: "Moved to another account after a usage limit. The agent continues."
+                        .to_string(),
+                },
+            ),
+            message(
+                7,
+                "Later.",
+                AgentChatItemNotice::Other {
+                    summary: "Something a later Dure says.".to_string(),
+                },
+            ),
         ]
     );
     // On the wire: the message an older phone reads, the notice beside it.
@@ -622,6 +661,83 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
         wire["notice"]["sender"]["remote"]["profile_id"],
         "build-box"
     );
+}
+
+#[test]
+fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
+    for kind in ["remote_message", "child_results", "account_move"] {
+        let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+        let mut notice = row(
+            4,
+            json!({
+                "type": "notice", "notice": if kind == "remote_message" {
+                    json!({"kind": kind, "parts": [], "revision": "remote-message", "sender": {"label": "builder"}})
+                } else if kind == "child_results" {
+                    json!({"kind": kind, "parts": [{"name": "builder", "outcome": "turn_completed"}], "revision": "child-result"})
+                } else {
+                    serde_json::to_value(dure_app::AgentNoticeV1::account_move(dure_app::AgentTurnFailureReasonV1::UsageLimit)).unwrap()
+                }, "markdown": "The build is green."
+            }),
+        );
+        notice["item"]["clientMessageId"] = json!("remote-1");
+        notice["item"]["turnId"] = json!("running-turn");
+        let shown = |rows: Value, queued: Value| {
+            let mut read = page(false);
+            read["page"]["rows"] = rows;
+            read["page"]["liveText"] = json!([]);
+            read["page"]["queuedInputs"]["inputs"] = queued;
+            let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+                panic!("a page")
+            };
+            project(&chat_binding, *page, &BTreeSet::new())
+        };
+        let steered = shown(json!([notice]), json!([]));
+        let mut queued_notice = notice.clone();
+        queued_notice["item"]["turnId"] = json!("next-turn");
+        assert_eq!(
+            steered.items,
+            shown(json!([queued_notice]), json!([])).items
+        );
+        let AgentChatItem::Message {
+            notice: Some(shown_notice),
+            held: false,
+            ..
+        } = &steered.items[0]
+        else {
+            panic!("a visible notice");
+        };
+        assert!(matches!(
+            (kind, shown_notice),
+            ("remote_message", AgentChatItemNotice::RemoteMessage { .. })
+                | ("child_results", AgentChatItemNotice::ChildResults { .. })
+                | ("account_move", AgentChatItemNotice::AccountMove { .. })
+        ));
+
+        let waiting = shown(
+            json!([notice]),
+            json!([{
+                "clientMessageId": "remote-1-queued", "sequence": 5, "preview": "The build is green."
+            }]),
+        );
+        assert!(waiting.items.is_empty());
+        assert_eq!(waiting.queued.len(), 1);
+        let mut fallback = row(5, json!({"type": "queued_input", "state": "dispatched"}));
+        fallback["item"]["clientMessageId"] = json!("remote-1-queued");
+        queued_notice["item"]["clientMessageId"] = json!("remote-1-queued");
+        queued_notice["cursor"]["sequence"] = json!(6);
+        let taken = shown(json!([notice, fallback, queued_notice]), json!([]));
+        assert_eq!(taken.items.len(), 1);
+        assert!(taken.queued.is_empty());
+        notice["item"]["body"] = json!({
+            "type": "provider_evidence", "namespace": "dure.delivery", "kind": "refused_steer",
+            "value": {"queuedClientMessageId": "remote-1-queued"}
+        });
+        assert!(shown(json!([notice]), json!([])).items.is_empty());
+        assert_eq!(
+            shown(json!([notice, queued_notice]), json!([])).items,
+            taken.items
+        );
+    }
 }
 
 #[test]
@@ -1217,6 +1333,329 @@ fn an_older_page_is_read_before_the_named_item_on_the_current_epoch() {
     assert_eq!(read["limit"], MAX_AGENT_CHAT_ITEMS);
 }
 
+/// A backend that decides where a message goes: `answer` answers
+/// `agent_conversation.deliver_input`, its conversation keeps no queued copy
+/// of an earlier press, and it takes no other write.
+fn deciding(
+    active: bool,
+    answer: impl Fn(&Value) -> Result<Value, BackendFailure> + Send + Sync + 'static,
+) -> Arc<Scripted> {
+    Scripted::new(move |operation, body| match operation {
+        "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+        "agent_conversation.read" => Ok(json!({"schemaVersion": 1, "read": page(active)})),
+        "agent_conversation.inspect_input" => Ok(json!({"schemaVersion": 1, "input": null})),
+        "agent_conversation.deliver_input" => answer(body),
+        other => panic!("{other} was asked"),
+    })
+}
+
+/// `deliver_input`'s answer that `body`'s message went as `delivery`, with
+/// the record the conversation keeps of it: a turn effect or a queued input
+/// in that state, for `turn`.
+fn decided(body: &Value, delivery: &str, (kind, state): (&str, &str), turn: &str) -> Value {
+    let text = |name: &str| body[name].as_str().expect("sent").to_string();
+    let sent = intent(turn, &text("clientMessageId"), &text("input"));
+    let mut receipt = match kind {
+        "turn" => receipt(&sent, state),
+        _ => queued(&sent),
+    }["receipt"]
+        .take();
+    receipt["state"] = json!(state);
+    json!({"schemaVersion": 1, "delivery": delivery, "input": {"kind": kind, "receipt": receipt}})
+}
+
+/// The backend decides where a message goes, and the phone hears where: one
+/// request under the press's IDs, which names no runtime and is the person's.
+/// The hub reads no page to choose for it, only whether an earlier press left
+/// a queued copy under its own second ID.
+#[test]
+fn a_message_goes_where_the_backend_decides() {
+    for (delivery, record, turn, heard) in [
+        (
+            "started",
+            ("turn", "accepted"),
+            "phone-turn-press-1",
+            AgentChatDelivery::Started,
+        ),
+        (
+            "steered",
+            ("turn", "accepted"),
+            "turn-a",
+            AgentChatDelivery::Steered,
+        ),
+        (
+            "queued",
+            ("queued", "queued"),
+            "phone-turn-press-1",
+            AgentChatDelivery::Queued,
+        ),
+        (
+            "relaunching",
+            ("queued", "queued"),
+            "phone-turn-press-1",
+            AgentChatDelivery::Relaunching,
+        ),
+    ] {
+        let backend = deciding(true, move |body| Ok(decided(body, delivery, record, turn)));
+        let result = send(&chats(&backend), "press-1", "Run the tests\r\nplease");
+        assert_eq!(
+            result.state,
+            AgentChatActionState::Done,
+            "{delivery}: {result:?}"
+        );
+        assert_eq!(result.delivery, Some(heard), "{delivery}");
+        assert_eq!(
+            backend.operations(),
+            [
+                "agent_conversation.inspect",
+                "agent_conversation.inspect_input",
+                "agent_conversation.deliver_input"
+            ]
+        );
+        assert_eq!(
+            backend.body_of("agent_conversation.deliver_input"),
+            json!({
+                "schemaVersion": 1,
+                "interactionSessionId": "interaction-1",
+                "turnId": "phone-turn-press-1",
+                "clientMessageId": "phone-message-press-1",
+                "input": "Run the tests\nplease",
+                "requestedAtMs": 1_700_000_000_000_i64,
+            })
+        );
+        assert_eq!(
+            backend.origins.lock().unwrap().last(),
+            Some(&(
+                "agent_conversation.deliver_input".to_string(),
+                Some(AgentInputOriginV1::Person)
+            ))
+        );
+    }
+}
+
+/// A press whose answer was lost is sent again under the same IDs and text,
+/// by this hub or by one started again since: the backend looks it up and
+/// sends nothing twice. Until its provider confirms it, the phone is told so.
+#[test]
+fn a_press_sent_again_names_the_same_message() {
+    let asked = Mutex::new(0);
+    let backend = deciding(false, move |body| {
+        let mut asked = asked.lock().unwrap();
+        *asked += 1;
+        Ok(match *asked {
+            1 | 2 => decided(
+                body,
+                "unconfirmed",
+                ("turn", "prepared"),
+                "phone-turn-press-1",
+            ),
+            _ => decided(body, "started", ("turn", "accepted"), "phone-turn-press-1"),
+        })
+    });
+    let first = send(&chats(&backend), "press-1", "hi");
+    assert_eq!(first.state, AgentChatActionState::Unknown, "{first:?}");
+    let restarted = chats(&backend);
+    let again = send(&restarted, "press-1", "hi");
+    assert_eq!(again.state, AgentChatActionState::Unknown, "{again:?}");
+    let confirmed = send(&restarted, "press-1", "hi");
+    assert_eq!(
+        confirmed.delivery,
+        Some(AgentChatDelivery::Started),
+        "{confirmed:?}"
+    );
+    let bodies = backend.bodies_of("agent_conversation.deliver_input");
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies.iter().all(|body| *body == bodies[0]), "{bodies:?}");
+}
+
+/// The person withdrew the queued message, so the agent never heard it: a
+/// press sent again is not confirmed, as today, and nothing is sent again.
+#[test]
+fn a_press_whose_queued_message_was_withdrawn_is_not_confirmed() {
+    let backend = deciding(true, |body| {
+        Ok(decided(
+            body,
+            "withdrawn",
+            ("queued", "canceled"),
+            "phone-turn-press-1",
+        ))
+    });
+    let result = send(&chats(&backend), "press-1", "hi");
+    assert_eq!(result.state, AgentChatActionState::Unknown, "{result:?}");
+    assert_eq!(
+        backend.bodies_of("agent_conversation.deliver_input").len(),
+        1
+    );
+}
+
+/// An approval that waits is the person's to answer: a message to the agent
+/// goes to the backend, and the approval still waits.
+#[test]
+fn a_message_leaves_a_waiting_approval_alone() {
+    let backend = deciding(true, |body| {
+        Ok(decided(body, "steered", ("turn", "accepted"), "turn-a"))
+    });
+    let chats = chats(&backend);
+    let result = send(&chats, "press-1", "use the other folder");
+    assert_eq!(
+        result.delivery,
+        Some(AgentChatDelivery::Steered),
+        "{result:?}"
+    );
+    let waiting = shown(read(&chats, "agent-1", None, None)).pending;
+    assert!(
+        matches!(waiting[0].kind, AgentChatPendingKind::Permission { .. }),
+        "{waiting:?}"
+    );
+    let asked = backend.operations();
+    assert!(
+        !asked
+            .iter()
+            .any(|operation| operation == "agent_conversation.answer_pending")
+    );
+}
+
+/// The provider refused the turn the message started: the phone hears its
+/// reason, as it does today.
+#[test]
+fn a_turn_the_backend_says_was_refused_is_refused_with_the_providers_reason() {
+    let backend = deciding(false, |body| {
+        Ok(decided(
+            body,
+            "refused",
+            ("turn", "failed"),
+            "phone-turn-press-1",
+        ))
+    });
+    let result = send(&chats(&backend), "press-1", "hi");
+    assert_eq!(result.code, Some(AgentChatRefusal::Rejected), "{result:?}");
+    assert_eq!(result.detail.as_deref(), Some("usage_limit: Try later"));
+}
+
+/// Only an answer about this message confirms it: not one about another ID,
+/// conversation or text, nor a word this hub does not know. The second ID a
+/// steer its provider refused queues the message under is its own.
+#[test]
+fn only_an_answer_about_this_message_confirms_it() {
+    /// A case's name, how it changes the answer, and what the phone hears.
+    type Case = (&'static str, fn(&mut Value), AgentChatActionState);
+    let cases: [Case; 5] = [
+        (
+            "its second ID",
+            |answer| {
+                answer["input"]["receipt"]["intent"]["clientMessageId"] =
+                    json!("phone-message-press-1-queued");
+            },
+            AgentChatActionState::Done,
+        ),
+        (
+            "another ID",
+            |answer| {
+                answer["input"]["receipt"]["intent"]["clientMessageId"] =
+                    json!("phone-message-press-2");
+            },
+            AgentChatActionState::Unknown,
+        ),
+        (
+            "another conversation",
+            |answer| {
+                answer["input"]["receipt"]["intent"]["interactionSessionId"] =
+                    json!("interaction-2");
+            },
+            AgentChatActionState::Unknown,
+        ),
+        (
+            "other text",
+            |answer| {
+                answer["input"]["receipt"]["intent"]["input"] = json!("bye");
+            },
+            AgentChatActionState::Unknown,
+        ),
+        (
+            "an unknown word",
+            |answer| answer["delivery"] = json!("teleported"),
+            AgentChatActionState::Unknown,
+        ),
+    ];
+    for (case, change, state) in cases {
+        let backend = deciding(true, move |body| {
+            let mut answer = decided(body, "queued", ("queued", "queued"), "phone-turn-press-1");
+            change(&mut answer);
+            Ok(answer)
+        });
+        let result = send(&chats(&backend), "press-1", "hi");
+        assert_eq!(result.state, state, "{case}: {result:?}");
+    }
+}
+
+/// An app that does not know `deliver_input`, or a backend that does not
+/// declare it, sends nothing, and the message goes by today's rule. Any other
+/// refusal is the answer.
+#[test]
+fn a_message_takes_todays_rule_only_where_deliver_input_was_not_sent() {
+    for code in NOT_SENT {
+        let backend = Scripted::new(move |operation, body| match operation {
+            "agent_conversation.inspect" => Ok(json!({"schemaVersion": 1, "binding": binding()})),
+            "agent_conversation.read" => Ok(json!({"schemaVersion": 1, "read": page(false)})),
+            "agent_conversation.inspect_input" => Ok(json!({"schemaVersion": 1, "input": null})),
+            "agent_conversation.deliver_input" => Err(failure(code)),
+            "agent_conversation.start_turn" => Ok(receipt(body, "accepted")),
+            other => panic!("unexpected {other}"),
+        });
+        let result = send(&chats(&backend), "press-1", "hi");
+        assert_eq!(
+            result.delivery,
+            Some(AgentChatDelivery::Started),
+            "{code}: {result:?}"
+        );
+        assert_eq!(
+            backend.body_of("agent_conversation.start_turn")["clientMessageId"],
+            "phone-message-press-1"
+        );
+    }
+    // Refused, nothing was sent; otherwise it may have been.
+    let refused = Some(AgentChatActionState::Refused);
+    for (code, state, refusal) in [
+        (
+            "agent_conversation_runtime_unavailable",
+            refused,
+            Some(AgentChatRefusal::RuntimeUnavailable),
+        ),
+        // The agent or its conversation was removed.
+        (
+            "agent_conversation_not_found",
+            refused,
+            Some(AgentChatRefusal::AgentNotFound),
+        ),
+        // The press's ID names other text.
+        (
+            "agent_conversation_conflict",
+            refused,
+            Some(AgentChatRefusal::Rejected),
+        ),
+        (
+            SCREEN_UNREACHABLE,
+            refused,
+            Some(AgentChatRefusal::Unavailable),
+        ),
+        (
+            "agent_conversation_store_failed",
+            Some(AgentChatActionState::Unknown),
+            None,
+        ),
+        (
+            "backend_transport_unavailable",
+            Some(AgentChatActionState::Unknown),
+            None,
+        ),
+    ] {
+        let backend = deciding(false, move |_| Err(failure(code)));
+        let result = send(&chats(&backend), "press-1", "hi");
+        assert_eq!(Some(result.state), state, "{code}: {result:?}");
+        assert_eq!(result.code, refusal, "{code}");
+    }
+}
+
 #[test]
 fn a_message_starts_a_turn_when_none_runs() {
     let backend = backend(false, |operation, body| match operation {
@@ -1345,6 +1784,7 @@ fn only_a_phones_message_is_marked_as_the_persons() {
     read(&acting_chats, "agent-1", None, None);
 
     let writes = [
+        "agent_conversation.deliver_input",
         "agent_conversation.start_turn",
         "agent_conversation.steer_turn",
         "agent_conversation.enqueue_turn",
@@ -1363,7 +1803,9 @@ fn only_a_phones_message_is_marked_as_the_persons() {
             }
         }
     }
-    assert_eq!(marked, writes);
+    // Each send asks `deliver_input` first, which these backends predate.
+    let [deliver, start, steer, enqueue] = writes;
+    assert_eq!(marked, [deliver, start, deliver, steer, enqueue]);
     let asked = acting.operations();
     for action in [
         "agent_conversation.interrupt_turn",
@@ -1532,15 +1974,17 @@ fn a_retried_press_reports_the_message_it_already_sent() {
         backend.operations(),
         [
             "agent_conversation.inspect",
-            "agent_conversation.read",
             "agent_conversation.inspect_input",
+            "agent_conversation.deliver_input",
             "agent_conversation.inspect_input"
         ]
     );
 }
 
 /// A press whose message went into the queue finds its queued copy there,
-/// beside the steer the provider refused.
+/// beside the steer the provider refused. It looks before it asks
+/// `deliver_input`, which does not look under the phone's second ID, so a
+/// press made before an update is not delivered again after it.
 #[test]
 fn a_retried_press_reports_its_queued_copy() {
     let backend = retried(true, |kept| {
@@ -1561,11 +2005,16 @@ fn a_retried_press_reports_its_queued_copy() {
         backend.body_of("agent_conversation.inspect_input")["clientMessageId"],
         "phone-queued-press-1"
     );
-    assert!(
-        !backend
-            .operations()
-            .contains(&"agent_conversation.enqueue_turn".to_string())
-    );
+    let asked = backend.operations();
+    for write in [
+        "agent_conversation.deliver_input",
+        "agent_conversation.enqueue_turn",
+    ] {
+        assert!(
+            !asked.iter().any(|operation| operation == write),
+            "{asked:?}"
+        );
+    }
 }
 
 /// The press ended before its message reached the queue: the steer the
@@ -1650,6 +2099,7 @@ fn a_refused_write_whose_record_cannot_be_read_is_unknown() {
             }
         }
         "agent_conversation.steer_turn" => Err(failure("agent_conversation_conflict")),
+        "agent_conversation.deliver_input" => Err(failure("backend_transport_capability_missing")),
         other => panic!("unexpected {other}"),
     });
     let result = send(&chats(&backend), "press-1", "hi");

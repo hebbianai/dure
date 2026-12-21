@@ -12,6 +12,7 @@ import {
 	resetAgentUpdateRunForTest,
 } from "@/lib/agents/agentUpdateRun";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 
 vi.mock("@/lib/agents/agentHostBuildRead", async (importActual) => ({
 	...(await importActual<typeof import("@/lib/agents/agentHostBuildRead")>()),
@@ -33,6 +34,7 @@ const watchPass = () =>
 	useBackendCompatibilityStore.setState({ profiles: [] });
 
 beforeEach(() => {
+	useBackendCompatibilityStore.setState({ backends: [], profiles: [] });
 	release(null);
 	resetAgentUpdateRunForTest();
 });
@@ -57,6 +59,34 @@ describe("when the main window asks for Update agents' reads", () => {
 			["local", "0.2.151"],
 		]);
 		expect(readAgentHostBuilds).not.toHaveBeenCalled();
+	});
+
+	it("reads a server's agents at each pass while it reports its release, beside this computer's", () => {
+		release("0.2.153");
+		const server = (kind: "current" | "unreachable") =>
+			useBackendCompatibilityStore.setState({
+				backends: [
+					kind === "current"
+						? { profileId: "build", remote: null, kind, version: "0.2.150" }
+						: { profileId: "build", remote: null, kind },
+				],
+				profiles: [testDureBackendProfile("build", "ssh")],
+			});
+		act(() => server("unreachable"));
+		renderHook(() => useAgentHostBuildReads());
+		act(() => server("current"));
+
+		// Each pass hands over every backend whose release is known.
+		expect(vi.mocked(readAgentHostBuildsAtPass).mock.calls).toEqual([
+			["local", "0.2.153"],
+			["build", "0.2.150"],
+			["local", "0.2.153"],
+		]);
+		act(openAgentUpdate);
+		expect(vi.mocked(readAgentHostBuilds).mock.calls).toEqual([
+			["build"],
+			["local"],
+		]);
 	});
 
 	it("reads when the list opens, not when it closes", () => {

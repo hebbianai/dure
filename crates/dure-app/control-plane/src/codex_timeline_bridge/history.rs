@@ -1,6 +1,9 @@
 use super::*;
 
-use crate::codex_app_server_protocol::{thread_turns_page_params, thread_turns_paged};
+use crate::codex_app_server_protocol::{
+    thread_items_page_params, thread_turns_page_params, thread_turns_paged, turn_items_left_out,
+};
+use crate::json_rpc_socket_client::JsonRpcSocketClientError;
 
 /// The turn data a resumed thread's history window holds before it stops
 /// paging back: the bound one `thread/resume` reply had while it carried the
@@ -249,7 +252,9 @@ where
     /// back from its newest turn until the thread's start, a turn the
     /// timeline already holds, or `max_window_bytes` of turn data. Whole pages
     /// are kept, so one page past the bound is the most a window holds beyond
-    /// it.
+    /// it. A page's turns come without their items, which are read in pieces
+    /// ([`Self::read_left_out_items`]); a server that doesn't list them is
+    /// asked for the page with them, as before.
     async fn paged_history_window(
         &self,
         projection: &CodexTimelineProjection,
@@ -261,23 +266,32 @@ where
         let mut reached_held_history = false;
         let mut incoming_before = None;
         loop {
-            let reply = self
-                .client
-                .request_ordered(
-                    "thread/turns/list",
-                    thread_turns_page_params(&self.thread_id, cursor.as_deref()),
-                )
-                .await
-                .map_err(provider_client_error)?;
+            let (mut page, mut turns, mut snapshot_before) =
+                self.turns_page(cursor.as_deref(), false).await?;
+            match self.read_left_out_items(&mut turns).await {
+                // The newest turn is as new as the last reply that read its
+                // items.
+                Ok(Some(newest_items_before)) => snapshot_before = newest_items_before,
+                Ok(None) => {}
+                // A timed-out or closed socket cannot fall back to another
+                // request; propagate the transport failure directly (#2977).
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "request_timeout" | "connection_closed" | "connection_detached"
+                    ) =>
+                {
+                    return Err(provider_client_error(error));
+                }
+                // A server that pages turns without listing their items:
+                // the page with them, as before.
+                Err(_) => {
+                    (page, turns, snapshot_before) =
+                        self.turns_page(cursor.as_deref(), true).await?
+                }
+            }
             // The first page holds the newest turn, which alone can still run.
-            incoming_before.get_or_insert(reply.incoming_before);
-            let mut page = reply.result;
-            let Some(Value::Array(turns)) = page.get_mut("data").map(Value::take) else {
-                return Err(AgentProviderCommandErrorV1::new(
-                    "event_invalid",
-                    "missing turns page",
-                ));
-            };
+            incoming_before.get_or_insert(snapshot_before);
             for turn in &turns {
                 reached_held_history |= projection.holds_turn(turn)?;
                 window_bytes = window_bytes.saturating_add(encoded_len(turn));
@@ -297,6 +311,99 @@ where
             omits_older: cursor.is_some() && !reached_held_history,
             incoming_before: incoming_before.unwrap_or_default(),
         })
+    }
+
+    /// The page of turns at `cursor`, `with_items` or without them, its turns
+    /// taken out, and how many incoming messages preceded its reply.
+    async fn turns_page(
+        &self,
+        cursor: Option<&str>,
+        with_items: bool,
+    ) -> Result<(Value, Vec<Value>, u64), AgentProviderCommandErrorV1> {
+        let reply = self
+            .client
+            .request_ordered(
+                "thread/turns/list",
+                thread_turns_page_params(&self.thread_id, cursor, with_items),
+            )
+            .await
+            .map_err(provider_client_error)?;
+        let mut page = reply.result;
+        let Some(Value::Array(turns)) = page.get_mut("data").map(Value::take) else {
+            return Err(AgentProviderCommandErrorV1::new(
+                "event_invalid",
+                "missing turns page",
+            ));
+        };
+        Ok((page, turns, reply.incoming_before))
+    }
+
+    /// Reads the items each of `turns` came without, a piece at a time, into
+    /// the turn as a page with them holds it. Returns how many incoming
+    /// messages preceded the last reply that read the first turn's, when it
+    /// came without them. An error is any reply that doesn't list them.
+    async fn read_left_out_items(
+        &self,
+        turns: &mut [Value],
+    ) -> Result<Option<u64>, JsonRpcSocketClientError> {
+        let unlisted = |detail: &str| JsonRpcSocketClientError {
+            code: "event_invalid".into(),
+            detail: detail.into(),
+        };
+        let mut first_before = None;
+        for (index, turn) in turns.iter_mut().enumerate() {
+            if !turn_items_left_out(turn) {
+                continue;
+            }
+            let turn_id = turn
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| unlisted("turn without id"))?
+                .to_owned();
+            let mut items = Vec::new();
+            let mut cursor = None::<String>;
+            let before = loop {
+                let reply = self
+                    .client
+                    .request_ordered(
+                        "thread/items/list",
+                        thread_items_page_params(&self.thread_id, &turn_id, cursor.as_deref()),
+                    )
+                    .await?;
+                let mut page = reply.result;
+                let Some(Value::Array(listed)) = page.get_mut("data").map(Value::take) else {
+                    return Err(unlisted("missing items page"));
+                };
+                for mut entry in listed {
+                    items.push(
+                        entry
+                            .get_mut("item")
+                            .map(Value::take)
+                            .ok_or_else(|| unlisted("listed entry without item"))?,
+                    );
+                }
+                let next = page
+                    .get("nextCursor")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if next.is_none() {
+                    break reply.incoming_before;
+                }
+                if next == cursor {
+                    return Err(unlisted("items page that does not go on"));
+                }
+                cursor = next;
+            };
+            let turn = turn
+                .as_object_mut()
+                .ok_or_else(|| unlisted("turn that is not an object"))?;
+            turn.insert("items".into(), Value::Array(items));
+            turn.insert("itemsView".into(), "full".into());
+            if index == 0 {
+                first_before = Some(before);
+            }
+        }
+        Ok(first_before)
     }
 
     /// Where `turn` starts in the thread's rollout, which the backend pages

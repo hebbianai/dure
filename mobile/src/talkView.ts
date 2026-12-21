@@ -1,3 +1,4 @@
+import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
  * `dure notify`, the person's answers, and what became of each.
@@ -13,10 +14,14 @@
  * stays there when the person leaves. One whose confirmation was lost keeps
  * its name, so sent again it arrives once; before other words go out in its
  * place, the conversation is read to see whether it arrived.
+ *
+ * Files go before the answer that carries them (`talkUploads.ts`). Until then
+ * the person can stop it, and like one refused it goes back into the field.
  */
 
 import "./talkView.css";
 import { readHostAnswer, readHostReply, type TeamMessagePage, type TeamRange } from "@/lib/team/client/contract";
+import { MAX_FILE_BYTES } from "@/lib/team/client/workspaceFiles";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { type MessageWindow, withNewest, withPage } from "@/lib/team/client/workspaceState";
 import { recentAgent } from "@/lib/team/recentConversations";
@@ -24,17 +29,26 @@ import type { TeamMessage } from "@/lib/team/teamModel";
 import { type TimelineRow, timelineRows } from "@/lib/team/timelineRows";
 import { CLOCK, dayLabelIn, formatMomentIn, momentLabelIn } from "@/lib/ui/clockMoment";
 import type { CopyText } from "./chatCodeBlock";
+import { composerProblemText } from "./chatCopy";
 import { createChatFrame, type LogRow } from "./chatFrame";
+import type { ImageCache } from "./chatImages";
+import { createChatImages } from "./chatImagesView";
 import { messageRow, queuedLook, withMeta } from "./chatMessageRow";
+import { type ComposerItem, type ComposerProblem, createComposerPictures, pictureStrip } from "./composerPictures";
 import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
-import { newActionId } from "./launch";
+import { newActionId } from "./actionId";
+import { keepReadingCards } from "./requestCardsScroll";
 import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
+import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
+import { createTalkUploads } from "./talkUploads";
 import { drawParts, partsAround, type TextPart } from "./textParts";
 
 /** How many messages one read asks for. */
 const PAGE = 50;
+/** How many files an answer carries (the core's `MAX_ATTACHMENTS`). */
+const MOST_FILES = 10;
 
 export interface TalkViewOptions {
 	/** The conversation, as the list had it when it was opened. */
@@ -50,9 +64,18 @@ export interface TalkViewOptions {
 	readonly draft: { readonly read: () => Draft | undefined; readonly write: (draft: Draft) => void };
 	/** What a code block's copy button calls. */
 	readonly copyText: CopyText;
+	/** Shows a file in the phone's own viewer. */
+	readonly showFile: TalkFilesOptions["show"];
+	/** Where the pictures seen are kept, past this conversation's screen. */
+	readonly pictures?: ImageCache;
+	/** How a picture shown large takes the platform's Back. */
+	readonly holdBack?: (close: () => void) => () => void;
 	readonly now?: () => number;
-	/** Names an answer (`launch.newActionId`). */
+	/** Names an answer (`actionId.newActionId`). */
 	readonly answerId?: () => string;
+	/** What the agent asks the person now, drawn above the box (#3113), or
+	 * nothing. Asked again on `asked`. */
+	readonly asks?: () => HTMLElement | undefined;
 }
 
 export interface TalkController {
@@ -61,11 +84,18 @@ export interface TalkController {
 	setVisible(visible: boolean): void;
 	/** Its computer told of a change, or can be reached again, or no longer. */
 	told(): void;
+	/** What its agent asks may have changed (`asks`). */
+	asked(): void;
+	/** Whether its agent works now, as home's row for it says. */
+	agentWorks(works: boolean): void;
+	/** Settles once the answer on its way went, or didn't. None: none is. */
+	sent(): Promise<void> | undefined;
 	dispose(): void;
 }
 
 const UNREACHABLE = "talk.refused.unreachable";
 const UNCONFIRMED = "talk.refused.unconfirmed";
+const FILES_LOST = "talk.filesLost";
 
 /** Reasons that leave open whether an answer was taken. */
 const UNSURE: ReadonlySet<string | undefined> = new Set(["computer.unavailable", "computer.unknown"]);
@@ -78,16 +108,42 @@ const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	["invalid_body.too_long", "talk.refused.tooLong"],
 ]);
 
-/** Why the agent did not get an answer, in words. */
-const UNDELIVERED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
-	["removed", "talk.undelivered.removed"],
-	["inbox_full", "talk.undelivered.full"],
-	["limit", "talk.undelivered.limit"],
+/** The computer's current delivery hold, without exposing an unknown token. */
+const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
+	["agent.step", "talk.delivery.step"],
+	["agent.approval", "talk.delivery.approval"],
+	["agent.question", "talk.delivery.question"],
+	["delivery.unconfirmed", "talk.delivery.unconfirmed"],
 ]);
 
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
-const after = (answer: string, typed: string) =>
-	typed.trim() === answer ? "" : typed.startsWith(`${answer}\n`) ? typed.slice(answer.length + 1) : undefined;
+function after(answer: string, typed: string): string | undefined {
+	if (answer === "") return typed;
+	if (typed.trim() === answer) return "";
+	return typed.startsWith(`${answer}\n`) ? typed.slice(answer.length + 1) : undefined;
+}
+
+/** What an answer says, and the files it carries. */
+interface Said {
+	readonly text: string;
+	readonly items: readonly ComposerItem[];
+}
+
+/** One on its way, under its name. */
+interface Sending extends Said {
+	readonly answer: Answer;
+}
+
+const idsOf = (items: readonly ComposerItem[]) => items.map(({ id }) => id);
+
+function named(clientId: string, { text, items }: Said): Sending {
+	const files = items.length > 0 ? { files: idsOf(items) } : {};
+	return { text, items, answer: { text, clientId, ...files } };
+}
+
+/** Whether the field holds that answer still, words and files. */
+const isSame = (answer: Answer | undefined, { text, items }: Said) =>
+	answer?.text === text && (answer.files ?? []).join() === idsOf(items).join();
 
 export function createTalkView(options: TalkViewOptions): TalkController {
 	const { row, computer } = options;
@@ -108,6 +164,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let readAtMs = pages && options.kept?.readAtMs;
 	/** The last read did not go through. */
 	let stale = false;
+	/** Its agent works now. */
+	let works = false;
 	/** The read under way, and the one asked for meanwhile. */
 	let reading: Promise<void> | undefined;
 	let next: Promise<void> | undefined;
@@ -116,31 +174,84 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** The last answer that isn't known to have arrived. */
 	let answer = left?.answer;
 	/** The answer on its way. */
-	let sending: Answer | undefined;
+	let sending: Sending | undefined;
+	let sent: Promise<void> | undefined;
+	/** Ends the files on their way for it. */
+	let uploading: AbortController | undefined;
 	/** Answers the computer took, until a read shows them. */
-	let posted: readonly Answer[] = [];
-	/** What the composer's line says, as a locale key. */
-	let problem = answer && UNCONFIRMED;
+	let posted: readonly Sending[] = [];
+	/** What the composer's line says: a locale key, or why a file was not added. */
+	let problem: string | { readonly added: ComposerProblem } | undefined = answer && UNCONFIRMED;
+	/** The files the field held when the app ended, until others are attached or
+	 * the person sends it without. */
+	let lost = left?.filesLost ?? [];
 	/** How far the computer knows the person read. */
 	let readThrough = row.lastReadSeq;
 	let marking = false;
 	let visible = false;
 	let disposed = false;
+	let stopDeliveryWait: (() => void) | undefined;
+	function followWait(): void {
+		const waiting = visible && !disposed && (hasDeliveryWait(pages?.messages ?? []) || hasUnansweredReceipt(pages?.messages ?? []));
+		if (!waiting) {
+			stopDeliveryWait?.();
+			stopDeliveryWait = undefined;
+		} else {
+			stopDeliveryWait ??= followDeliveryWait(() => refresh(true), () => document.visibilityState !== "hidden");
+		}
+	}
 
 	const older = element("button", "agent-chat__older", t("agentChat.older"));
 	older.type = "button";
 	/** Stands for the composer where the agent takes no more messages. */
 	const closed = agent?.here === false ? element("div", "chat__closed talk__closed") : undefined;
+	const picker = createComposerPictures({
+		offered: true,
+		files: { most: MOST_FILES, maxBytes: MAX_FILE_BYTES },
+		changed: () => edited(),
+		refused: (added) => {
+			problem = { added };
+			paintComposer();
+		},
+	});
+	const uploads = createTalkUploads(options.command, row.conversation);
+	/** What the agent asks the person, between the messages and the box. */
+	const asks = element("ul", "talk__asks");
+	asks.hidden = true;
 	const frame = createChatFrame({
 		className: "talk",
 		top: older,
+		aboveComposer: [asks],
+		composerTray: picker.tray,
+		...(picker.attach ? { composerLeading: [picker.attach] } : {}),
 		...(closed ? { closed } : {}),
 		refresh: () => void refresh(),
 	});
 	const { input, send, note, outgoing, status } = frame;
+	const files = createTalkFiles({
+		conversation: row.conversation,
+		computer,
+		query: options.query,
+		show: options.showFile,
+		changed: () => frame.followEnd(),
+		copyText: options.copyText,
+	});
+	const images = createChatImages({
+		ask: files.ask,
+		cache: options.pictures,
+		root: frame.scroll,
+		holdBack: options.holdBack,
+		unshown: files.unshown,
+	});
 	input.placeholder = t("chat.composer.placeholder");
 	send.setAttribute("aria-label", t("chat.composer.send"));
-	input.value = left?.text ?? "";
+	picker.listen(input);
+	/** The line under an answer on its way: how far it is, and the way to stop
+	 * it. Changed in place, so a tap meets the button it began on. */
+	const progress = element("span");
+	const stop = element("button", "chat__meta-link", t("chat.queue.cancel"));
+	stop.type = "button";
+	stop.addEventListener("click", () => uploading?.abort());
 
 	/** The computer has this answer, whether or not it got to say so. */
 	const arrived = (one: Answer | undefined) =>
@@ -149,22 +260,57 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** Keeps the field as the person would find it again. */
 	function keepField(): void {
 		const text = sending ? before(sending.text, input.value) : input.value;
-		options.draft.write({ text, ...(answer ? { answer } : {}) });
+		const items = [...(sending?.items ?? []), ...picker.items];
+		options.draft.write({
+			text,
+			...(answer ? { answer } : {}),
+			...(items.length > 0 ? { items } : {}),
+			...(lost.length > 0 ? { filesLost: lost } : {}),
+		});
 	}
 
-	/** What stands under a message: the time after the last of several said
-	 * together, and what became of the person's words. */
-	function caption(message: TeamMessage, last: boolean): readonly TextPart[] {
-		const delivery = message.deliveries?.[0];
-		const state =
-			delivery?.state === "waiting"
-				? "talk.waiting"
-				: delivery?.state === "undelivered"
-					? (UNDELIVERED_TEXT.get(delivery.reason) ?? "talk.undelivered.other")
-					: undefined;
-		if (!last && !state) return [];
-		const time = formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs);
-		return state ? [{ text: `${time} · ` }, ...partsAround(state, "agent", agentName)] : [{ text: time }];
+	/** The person changed what the field holds. */
+	function edited(): void {
+		const attached = picker.items.length > 0;
+		const empty = input.value.trim() === "" && !attached;
+		// Why a file was not added stays: the field may hold nothing for it.
+		if (empty && typeof problem === "string") problem = undefined;
+		if (empty || attached) lost = [];
+		// The system may end an app in the background without a word.
+		keepField();
+		paintComposer();
+	}
+
+	/** What stands under a message: the time, after the last of several said
+	 * together. */
+	function caption(
+		message: TeamMessage,
+		last: boolean,
+		next?: TeamMessage,
+	): readonly (readonly TextPart[])[] {
+		const lines = (message.notDelivered ?? []).map(({ agent: principal, reason }) =>
+			partsAround(
+				DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
+				"agent",
+				row.with.find((party) => party.principal === principal)?.name ?? agentName,
+			),
+		);
+		const continues =
+			next?.author === message.author &&
+			next.deletedAtMs === undefined &&
+			(next.receipt ?? "sent") === (message.receipt ?? "sent");
+		const receipt =
+			!others.has(message.author) &&
+			message.deletedAtMs === undefined &&
+			!continues;
+		const stamp = [];
+		if (receipt) stamp.push(t(`talk.receipt.${message.receipt ?? "sent"}`));
+		if (last || receipt)
+			stamp.push(
+				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
+			);
+		if (stamp.length > 0) lines.push([{ text: stamp.join(" · ") }]);
+		return lines;
 	}
 
 	function logRow(item: TimelineRow, next: TimelineRow | undefined): LogRow | undefined {
@@ -180,28 +326,31 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				return { key: item.key, draw: () => element("p", "talk__line talk__line--new", t("talk.new")) };
 			case "message": {
 				const { message } = item;
-				const meta = caption(message, !(next?.kind === "message" && next.grouped));
-				const undelivered = message.deliveries?.[0]?.state === "undelivered";
+				const meta = caption(message, !(next?.kind === "message" && next.grouped),
+					next?.kind === "message" ? next.message : undefined);
 				return {
 					key: JSON.stringify([message, meta]),
 					draw: () => {
 						const role = others.has(message.author) ? "agent" : "user";
 						const gone = message.deletedAtMs !== undefined;
-						const files = (message.attachments ?? []).map(({ name }) => ({ name, label: name }));
+						const pictures = files.pictures(message);
 						const drawn = messageRow(
 							role,
 							gone ? t("talk.deleted") : message.body,
 							false,
 							options.copyText,
-							undefined,
-							files,
+							pictures.length > 0 ? images.render(row.conversation, pictures) : undefined,
+							files.others(message),
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
-						if (undelivered) drawn.classList.add("talk__row--undelivered");
 						if (meta.length === 0) return drawn;
-						const line = element("span");
-						line.append(...drawParts(meta));
-						return withMeta(drawn, line);
+						const caption = element("div", "chat__meta-text");
+						for (const parts of meta) {
+							const line = element("span");
+							line.append(...drawParts(parts));
+							caption.append(line);
+						}
+						return withMeta(drawn, caption);
 					},
 				};
 			}
@@ -220,14 +369,20 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			lastReadSeq: row.lastReadSeq,
 			viewer: person,
 		});
-		frame.keepPlace(() =>
-			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? [])),
-		);
-		const mine = (one: Answer) => messageRow("user", one.text, false, options.copyText);
+		frame.keepPlace(() => {
+			frame.showRows(rows.flatMap((item, index) => logRow(item, rows[index + 1]) ?? []));
+			images.prune();
+		});
+		const mine = ({ text, items }: Said) => {
+			const pictures = items.flatMap((item) => ("picture" in item ? [item.picture] : []));
+			const others = items.flatMap((item) => ("file" in item ? [{ name: item.name, label: item.name }] : []));
+			return messageRow("user", text, false, options.copyText, pictureStrip(pictures), others);
+		};
+		if (!uploading) progress.textContent = t("chat.queue.sending");
 		outgoing.replaceChildren(
-			...posted.filter((one) => !arrived(one)).map(mine),
-			...(sending && !arrived(sending)
-				? [queuedLook(mine(sending), loader(12), element("span", undefined, t("chat.queue.sending")))]
+			...posted.filter((one) => !arrived(one.answer)).map(mine),
+			...(sending && !arrived(sending.answer)
+				? [queuedLook(mine(sending), loader(12), progress, ...(uploading ? [stop] : []))]
 				: []),
 		);
 		paintStatus();
@@ -241,6 +396,10 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			if (!stale) parts.push(loader(12));
 			const said = stale ? t("talk.unreachable", { computer }) : t("chat.loading");
 			parts.push(element("span", undefined, said));
+		} else if (works && !stale) {
+			// Under the last message, as an agent's own chat says it; what a
+			// computer that can't be reached said last is not said of now.
+			parts.push(loader(12), element("span", undefined, t("chat.status.working")));
 		}
 		status.replaceChildren(...parts);
 		status.hidden = parts.length === 0;
@@ -253,42 +412,56 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	function paintComposer(): void {
 		frame.fitInput();
-		send.disabled = sending !== undefined || input.value.trim() === "";
-		note.hidden = problem === undefined;
+		const empty = input.value.trim() === "" && picker.items.length === 0;
+		send.disabled = sending !== undefined || picker.preparing || empty;
+		note.hidden = problem === undefined && lost.length === 0;
+		if (typeof problem === "object") {
+			note.textContent = composerProblemText(problem.added);
+			return;
+		}
 		// The line under this one says already that the computer can't be reached.
 		const said = problem === UNREACHABLE && stale && pages ? "talk.refused.unsent" : problem;
-		note.textContent = said ? t(said, { computer }) : "";
+		// Sent again as it is now, it would go without them.
+		const line = lost.length > 0 ? FILES_LOST : said;
+		note.textContent = line ? t(line, { computer }) : "";
 	}
 
 	/** One read at a time; those asked meanwhile are one more after it. */
-	function refresh(): Promise<void> {
+	function refresh(deliveryWait = false): Promise<void> {
 		if (!reading) {
-			reading = readNewest().finally(() => {
+			reading = readNewest(deliveryWait).finally(() => {
 				reading = undefined;
 			});
 			return reading;
 		}
 		next ??= reading.then(() => {
 			next = undefined;
-			return refresh();
+			return refresh(deliveryWait);
 		});
 		return next;
 	}
 
-	async function readNewest(): Promise<void> {
+	async function readNewest(deliveryWait: boolean): Promise<void> {
 		if (disposed) return;
 		const taken = posted;
-		const read = await ask("latest");
+		// An older loaded page can still show a wait after newer messages arrive.
+		// Follow that page, one bounded read at a time.
+		const waiting = deliveryWait && pages?.messages.find((message) => hasDeliveryWait([message]) || hasUnansweredReceipt([message]));
+		const range = waiting ? { after: waiting.seq - 1 } : "latest";
+		const read = await ask(range);
 		if (disposed) return;
 		stale = read === undefined;
 		if (read) {
-			pages = withNewest(pages, read.page);
-			posted = posted.filter((one) => !taken.includes(one));
-			readAtMs = now();
-			options.keep({ readAtMs, answer: read.answer });
+			pages = range === "latest" ? withNewest(pages, read.page) : withPage(pages, range, read.page);
+			if (range === "latest") {
+				posted = posted.filter((one) => !taken.includes(one));
+				readAtMs = now();
+				options.keep({ readAtMs, answer: read.answer });
+			}
 			if (!sending && arrived(answer)) settle();
 		}
 		paint();
+		followWait();
 		void markRead();
 	}
 
@@ -310,7 +483,12 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** The answer that was not confirmed is there after all. */
 	function settle(): void {
-		if (answer) input.value = after(answer.text, input.value) ?? input.value;
+		if (answer) {
+			const { text, files = [] } = answer;
+			input.value = after(text, input.value) ?? input.value;
+			picker.remove(files);
+			lost = lost.filter((id) => !files.includes(id));
+		}
 		answer = undefined;
 		problem = undefined;
 		keepField();
@@ -339,78 +517,127 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		}
 	}
 
-	/** What may go out in place of an answer whose confirmation was lost: the
-	 * words, or what was added to that answer where it had arrived. If neither
-	 * is certain, why not, as a locale key. */
-	async function inPlaceOf(unconfirmed: Answer, text: string): Promise<{ text: string } | { problem: string }> {
+	/** What may go out in place of an answer whose confirmation was lost: what
+	 * the field holds, or what was added to that answer where it had arrived. If
+	 * neither is certain, why not, as a locale key. */
+	async function inPlaceOf(unconfirmed: Answer, said: Said): Promise<Said & { readonly why?: string }> {
 		await refresh();
-		if (stale) return { problem: UNREACHABLE };
+		if (stale) return { ...said, why: UNREACHABLE };
 		answer = undefined;
-		if (!arrived(unconfirmed)) return { text };
-		const added = after(unconfirmed.text, text)?.trim();
-		return added ? { text: added } : { problem: "talk.refused.arrived" };
+		if (!arrived(unconfirmed)) return said;
+		const items = said.items.filter(({ id }) => !unconfirmed.files?.includes(id));
+		const added = after(unconfirmed.text, said.text)?.trim();
+		// It had files, and only others are here: they may be the same, attached again.
+		const anew = unconfirmed.files !== undefined && items.length > 0 && items.length === said.items.length;
+		const something = added !== undefined && !anew && (added !== "" || items.length > 0);
+		return { text: added ?? said.text, items, ...(something ? {} : { why: "talk.refused.arrived" }) };
 	}
 
-	/** The words go back into the field, before what was typed since. */
-	function giveBack(text: string, why: string): void {
+	/** It goes back into the field, before what was typed and attached since. */
+	function giveBack({ text, items }: Said, why: string | undefined): void {
 		sending = undefined;
+		uploading = undefined;
 		input.value = before(text, input.value);
+		picker.restore(items);
 		problem = why;
 		if (arrived(answer)) settle();
 		keepField();
 		paint();
 	}
 
+	/** The ids an answer carries its files by. Not all of them went: why, as a
+	 * locale key, or none where the person stopped it. */
+	async function bring(
+		items: readonly ComposerItem[],
+	): Promise<{ readonly attachments: readonly string[] } | { readonly problem: string | undefined }> {
+		const own = new AbortController();
+		uploading = own;
+		const show = (share: number) => {
+			progress.textContent = t("talk.sending", { percent: Math.floor(share * 100) });
+		};
+		show(0);
+		paint();
+		try {
+			return await uploads.send(items, { signal: own.signal, onProgress: show });
+		} catch {
+			return { problem: undefined };
+		}
+	}
+
 	async function sendAnswer(): Promise<void> {
-		const typed = input.value.trim();
-		if (sending || typed === "") return;
-		const again = answer?.text === typed ? answer : undefined;
+		const said: Said = { text: input.value.trim(), items: picker.items };
+		const { length } = said.items;
+		if (sending || picker.preparing || (said.text === "" && length === 0)) return;
+		if (length > MOST_FILES) {
+			problem = { added: "many" };
+			return paintComposer();
+		}
+		const again = isSame(answer, said) ? answer : undefined;
 		const name = again?.clientId ?? answerId();
-		sending = { text: typed, clientId: name };
+		sending = named(name, said);
 		problem = undefined;
+		lost = [];
 		input.value = "";
+		picker.clear();
 		frame.pin();
 		paint();
+		// Until more is known, a person who leaves finds it all here, and an
+		// earlier answer's name.
+		keepField();
 		if (answer && !again) {
-			// Until it is known, a person who leaves finds the words and the old name.
-			keepField();
-			const may = await inPlaceOf(answer, typed);
+			const { why, ...may } = await inPlaceOf(answer, said);
 			if (disposed) return;
-			if ("problem" in may) return giveBack(typed, may.problem);
-			sending = { text: may.text, clientId: name };
+			if (why) return giveBack(may, why);
+			sending = named(name, may);
 			paint();
 		}
-		const sent = sending;
+		const own = sending;
+		let attachments: readonly string[] = [];
+		if (own.items.length > 0) {
+			const brought = await bring(own.items);
+			if (disposed) return;
+			// No answer went out with them: only an earlier try can have arrived.
+			if ("problem" in brought) return giveBack(own, brought.problem);
+			uploading = undefined;
+			({ attachments } = brought);
+			paint();
+		}
 		const seq = newestSaid();
-		answer = sent;
+		answer = own.answer;
 		// An app that ends before the computer's word finds the answer here.
 		keepField();
 		const outcome = await told({
 			do: "post",
 			conversation: row.conversation,
-			body: sent.text,
+			body: own.text,
 			clientId: name,
 			...(seq > 0 ? { readThrough: seq } : {}),
+			...(attachments.length > 0 ? { attachments } : {}),
 		});
 		if (disposed) {
 			// The conversation may be open again: only this answer is taken out, and
 			// one that wasn't taken was left in the field already.
 			const field = options.draft.read();
-			if (outcome === "done" && field?.answer?.clientId === name)
-				options.draft.write({ text: after(sent.text, field.text) ?? field.text });
+			if (outcome === "done" && field?.answer?.clientId === name) {
+				const { text, items = [] } = field;
+				const since = items.filter(({ id }) => !own.answer.files?.includes(id));
+				options.draft.write({ text: after(own.text, text) ?? text, ...(since.length > 0 ? { items: since } : {}) });
+			}
 			return;
 		}
 		if (outcome === "done") {
 			sending = undefined;
 			answer = undefined;
-			posted = [...posted, sent];
+			posted = [...posted, own];
 			readThrough = Math.max(readThrough, seq);
 			keepField();
 			paint();
 		} else {
+			const unsure = UNSURE.has(outcome.refused);
+			if (outcome.refused === "unknown_attachment") uploads.forget();
 			// Not sent at all: only an earlier try can have arrived.
-			answer = UNSURE.has(outcome.refused) ? sent : again;
-			giveBack(sent.text, REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other");
+			answer = unsure ? own.answer : again;
+			giveBack(own, REFUSED_TEXT.get(outcome.refused) ?? "talk.refused.other");
 		}
 		void refresh();
 	}
@@ -427,15 +654,29 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		if (read && pages?.messages[0]?.seq === first) pages = withPage(pages, { before: first }, read.page);
 		paint();
 	});
-	send.addEventListener("click", () => void sendAnswer());
-	input.addEventListener("input", () => {
-		if (input.value.trim() === "") problem = undefined;
-		// The system may end an app in the background without a word.
-		keepField();
-		paintComposer();
+	send.addEventListener("click", () => {
+		if (sent) return;
+		sent = sendAnswer().finally(() => {
+			sent = undefined;
+		});
 	});
+	input.addEventListener("input", edited);
 
+	input.value = left?.text ?? "";
+	picker.restore(left?.items ?? []);
 	paint();
+	paintAsks();
+
+	/** Draws what the agent asks again only where it changed, so a button
+	 * under the finger, or under a screen reader's focus, stays the one there. */
+	function paintAsks(): void {
+		const card = options.asks?.();
+		if (card?.outerHTML === asks.firstElementChild?.outerHTML) return;
+		keepReadingCards(asks, () => {
+			asks.replaceChildren(...(card ? [card] : []));
+			asks.hidden = !card;
+		});
+	}
 
 	return {
 		mount(container) {
@@ -446,19 +687,34 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			visible = shown;
 			if (visible) void refresh();
 			else frame.release();
+			followWait();
 		},
 		told() {
 			if (visible) void refresh();
 		},
+		asked: paintAsks,
+		agentWorks(now) {
+			if (works === now) return;
+			works = now;
+			paintStatus();
+			frame.followEnd();
+		},
+		sent: () => sent,
 		dispose() {
 			if (disposed) return;
 			disposed = true;
+			followWait();
+			files.dispose();
+			images.dispose();
 			keepField();
+			uploading?.abort();
+			// A picture still being made ready then has no field to go into.
+			picker.clear();
 		},
 	};
 }
 
 /** Why these words may be old: their computer can't be reached, and since when. */
-export function staleText(computer: string, readAtMs: number, nowMs: number): string {
+function staleText(computer: string, readAtMs: number, nowMs: number): string {
 	return t("talk.stale", { computer, time: momentLabelIn(currentLanguage(), readAtMs, nowMs) });
 }

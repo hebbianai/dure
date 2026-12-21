@@ -10,13 +10,52 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dure_team::home::HomeChange;
-use dure_team::host::{Command, Reply, Served};
+use dure_team::ask::Question;
+use dure_team::conversation::{Message, Range, dm_parties};
+use dure_team::home::{HomeChange, act, outgoing};
+use dure_team::host::{Among, Command, Refusal, Reply, Served, serve_command};
 use dure_team::id::{AgentRef, AttachmentId, ClientId, HomeId, PrincipalId, ResourceId};
 
-use super::{Decided, Opened, PersonalError, Who, refused_as_unavailable};
+use super::{Decided, Home, Opened, PersonalError, Who, local_caller, refused_as_unavailable};
+
+/// How many of an agent's messages after the person last wrote to it answer
+/// them: a line on what it checks, the answer, and one more (#3151).
+const ANSWERING: usize = 3;
+
+/// What an agent says to its person: its words, the files it uploaded for
+/// them, and what it asks (#2843).
+#[derive(Clone)]
+pub(crate) struct Said {
+    pub(crate) text: String,
+    pub(crate) attachments: Vec<AttachmentId>,
+    pub(crate) ask: Option<Question>,
+}
 
 impl Opened {
+    /// The person's own words at this exact place, while the message is
+    /// still present. An agent speaking on their behalf is not the person.
+    pub(crate) async fn person_message(
+        &self,
+        conversation: ResourceId,
+        seq: u64,
+    ) -> Result<Option<Message>, PersonalError> {
+        let person = self.person.clone();
+        let place = conversation.clone();
+        let message = self
+            .look(move |facts| {
+                facts
+                    .message(&place, seq)
+                    .filter(|message| message.author == person && message.deleted_at_ms.is_none())
+            })
+            .await?;
+        if let Some(status) = self.reply_status(conversation).await?
+            && seq <= status.answered
+        {
+            return Ok(None);
+        }
+        Ok(message)
+    }
+
     /// Makes `agent`, one of this backend's agents here now, known with no
     /// managers, and opens the person's direct conversation with it: the
     /// conversation and the agent's principal. Keeps `name` as the one it
@@ -55,12 +94,228 @@ impl Opened {
 
     /// Keeps what `agent` says to the person, as a message of the agent's in
     /// their direct conversation, opened first if it must be: where it
-    /// stands, the conversation and its number. Sent again under the same
-    /// `client_id`, it is kept once. What looks like a secret is taken out
-    /// before it is written, as of every agent's post. It carries
-    /// `attachments`, files the agent uploaded for its person: the rules
-    /// let a message carry only its author's own.
+    /// stands (the conversation and its number) and whether it answers the
+    /// person. Sent again under the same `client_id`, it is kept once. What
+    /// looks like a secret is taken out before it is written, as of every
+    /// agent's post. Its files are ones the agent uploaded for its person:
+    /// the rules let a message carry only its author's own. What it asks,
+    /// the host's rules check.
+    ///
+    /// Once the agent is registered and its direct conversation with the
+    /// person is open, posting and checking whether it answers the person
+    /// run in one store transaction, writing the agent's name only when it
+    /// changed (#3042).
     pub(crate) async fn say(
+        &self,
+        home: &HomeId,
+        agent: AgentRef,
+        name: String,
+        said: Said,
+        client_id: ClientId,
+    ) -> Result<Decided<(ResourceId, u64, bool)>, PersonalError> {
+        match self
+            .try_say_existing(home, &agent, &name, &said, &client_id)
+            .await?
+        {
+            Decided::Done(Some(posted)) => return Ok(Decided::Done(posted)),
+            Decided::Done(None) => {}
+            Decided::Refused(refusal) => return Ok(Decided::Refused(refusal)),
+            Decided::RefusedAtHome(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
+        }
+        let conversation = match self.open_with(home, agent.clone(), name).await? {
+            Decided::Done((conversation, _)) => conversation,
+            Decided::Refused(refusal) => return Ok(Decided::Refused(refusal)),
+            Decided::RefusedAtHome(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
+        };
+        self.post_in_conversation(home, agent, conversation, said, client_id)
+            .await
+    }
+
+    /// Single-transaction fast path for [`Self::say`] when `agent` is
+    /// already registered and its direct conversation with the person is
+    /// already open. Returns `Done(None)` when `open_with` must run first.
+    async fn try_say_existing(
+        &self,
+        home: &HomeId,
+        agent: &AgentRef,
+        name: &str,
+        said: &Said,
+        client_id: &ClientId,
+    ) -> Result<Decided<Option<(ResourceId, u64, bool)>>, PersonalError> {
+        let (organization, person, home, agent, name, said, client_id) = (
+            self.organization.clone(),
+            self.person.clone(),
+            home.clone(),
+            agent.clone(),
+            name.to_owned(),
+            said.clone(),
+            client_id.clone(),
+        );
+        let now_ms = (self.clock)();
+        let served = self
+            .store
+            .serve_home(move |host, records, ids| {
+                let empty = |answer| {
+                    (
+                        Served {
+                            answer,
+                            changes: Vec::new(),
+                            effects: Vec::new(),
+                        },
+                        Vec::new(),
+                    )
+                };
+                let Some(principal) = host.facts.agent_principal(&home, &agent) else {
+                    return empty(Ok(Ok(None)));
+                };
+                let Some(conversation) = host.facts.dm_between(&dm_parties(&person, &principal))
+                else {
+                    return empty(Ok(Ok(None)));
+                };
+                let present = BTreeSet::from([agent.clone()]);
+                let at_home = Home {
+                    facts: host.facts,
+                    records,
+                    organization: &organization,
+                    person: &person,
+                    home: &home,
+                    present: &present,
+                    moved: Vec::new(),
+                };
+                let Ok(acting) = act(&at_home, &agent, &organization) else {
+                    return empty(Ok(Ok(None)));
+                };
+                let post = Command::Post {
+                    conversation: conversation.clone(),
+                    thread: None,
+                    body: said.text,
+                    mentions: Vec::new(),
+                    attachments: said.attachments,
+                    client_id,
+                    ask: said.ask.map(Box::new),
+                    answers: None,
+                    signed: None,
+                };
+                let post = match outgoing(&post) {
+                    Ok(post) => post,
+                    Err(refusal) => return empty(Ok(Err(refusal))),
+                };
+                let caller = local_caller(&person, &home, Some(acting), now_ms);
+                let Served {
+                    answer,
+                    changes,
+                    effects,
+                } = serve_command(host, ids, &caller, &post);
+                match answer {
+                    Ok(Reply::Posted { seq, .. }) => {
+                        let answers = host
+                            .facts
+                            .messages(&conversation, Among::All, Range::Before(seq), ANSWERING)
+                            .iter()
+                            .any(|message| message.author == person);
+                        let keep = if records.name(&agent).as_deref() != Some(name.as_str()) {
+                            vec![HomeChange::Named { agent, name }]
+                        } else {
+                            Vec::new()
+                        };
+                        (
+                            Served {
+                                answer: Ok(Ok(Some((conversation, seq, answers)))),
+                                changes,
+                                effects,
+                            },
+                            keep,
+                        )
+                    }
+                    // An older DM or unseated agent falls back to `open_with`.
+                    Err(Refusal::Denied(_)) => empty(Ok(Ok(None))),
+                    Err(refusal) => empty(Err(refusal)),
+                    Ok(other) => empty(Ok(Ok(Some((
+                        conversation,
+                        0,
+                        // Handled below as unexpected reply if ever hit.
+                        !matches!(other, Reply::Done),
+                    ))))),
+                }
+            })
+            .await;
+        match served.map_err(PersonalError::Store)? {
+            Ok(Ok(Some((_, 0, _)))) => Err(PersonalError::Unavailable(
+                "the workspace answered an unexpected reply to Post".to_string(),
+            )),
+            Ok(Ok(done)) => Ok(Decided::Done(done)),
+            Ok(Err(refusal)) => Ok(Decided::RefusedAtHome(refusal)),
+            Err(refusal) => Ok(Decided::Refused(refusal)),
+        }
+    }
+
+    async fn post_in_conversation(
+        &self,
+        home: &HomeId,
+        agent: AgentRef,
+        conversation: ResourceId,
+        said: Said,
+        client_id: ClientId,
+    ) -> Result<Decided<(ResourceId, u64, bool)>, PersonalError> {
+        let post = Command::Post {
+            conversation: conversation.clone(),
+            thread: None,
+            body: said.text,
+            mentions: Vec::new(),
+            attachments: said.attachments,
+            client_id,
+            ask: said.ask.map(Box::new),
+            answers: None,
+            signed: None,
+        };
+        let post = match outgoing(&post) {
+            Ok(post) => post,
+            Err(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
+        };
+        let person = self.person.clone();
+        let target = conversation.clone();
+        let ran = self
+            .serve_as(
+                home,
+                &Who::Agent(agent),
+                move |host, caller, ids| {
+                    let Served {
+                        answer,
+                        changes,
+                        effects,
+                    } = serve_command(host, ids, caller, &post);
+                    let answer = answer.map(|reply| match reply {
+                        Reply::Posted { seq, .. } => {
+                            let answers = host
+                                .facts
+                                .messages(&target, Among::All, Range::Before(seq), ANSWERING)
+                                .iter()
+                                .any(|message| message.author == person);
+                            Ok((target, seq, answers))
+                        }
+                        other => Err(other),
+                    });
+                    Served {
+                        answer,
+                        changes,
+                        effects,
+                    }
+                },
+                Vec::new(),
+            )
+            .await?;
+        match ran {
+            Decided::Done(Ok(posted)) => Ok(Decided::Done(posted)),
+            Decided::Done(Err(other)) => Err(unexpected(&other)),
+            Decided::Refused(refusal) => Ok(Decided::Refused(refusal)),
+            Decided::RefusedAtHome(refusal) => Ok(Decided::RefusedAtHome(refusal)),
+        }
+    }
+
+    /// Records the first note with its delivery held by the existing spawn
+    /// journal. Both commit together: the ordinary personal route cannot
+    /// send a second copy after a crash between this write and Run apply.
+    pub(crate) async fn keep_start_note(
         &self,
         home: &HomeId,
         agent: AgentRef,
@@ -71,8 +326,8 @@ impl Opened {
     ) -> Result<Decided<(ResourceId, u64)>, PersonalError> {
         let conversation = match self.open_with(home, agent.clone(), name).await? {
             Decided::Done((conversation, _)) => conversation,
-            Decided::Refused(refusal) => return Ok(Decided::Refused(refusal)),
-            Decided::RefusedAtHome(refusal) => return Ok(Decided::RefusedAtHome(refusal)),
+            Decided::Refused(why) => return Ok(Decided::Refused(why)),
+            Decided::RefusedAtHome(why) => return Ok(Decided::RefusedAtHome(why)),
         };
         let post = Command::Post {
             conversation: conversation.clone(),
@@ -80,15 +335,99 @@ impl Opened {
             body: text,
             mentions: Vec::new(),
             attachments,
-            client_id,
+            client_id: client_id.clone(),
+            ask: None,
+            answers: None,
             signed: None,
         };
-        Ok(match self.run(home, Who::Agent(agent), post).await? {
+        let delivery_id = dure_team::id::DeliveryId::new(client_id.as_str())
+            .map_err(|_| PersonalError::Unavailable("invalid first-note identity".into()))?;
+        let who = Who::Person {
+            present: BTreeSet::from([agent]),
+        };
+        let ran = self
+            .serve_as(
+                home,
+                &who,
+                move |host, caller, ids| {
+                    let mut served = dure_team::host::serve_command(host, ids, caller, &post);
+                    for change in &mut served.changes {
+                        if let dure_team::host::Change::AddDelivery(delivery) = change {
+                            delivery.id = delivery_id.clone();
+                            delivery.state = dure_team::conversation::DeliveryState::Held;
+                        }
+                    }
+                    served
+                },
+                Vec::new(),
+            )
+            .await?;
+        Ok(match ran {
             Decided::Done(Reply::Posted { seq, .. }) => Decided::Done((conversation, seq)),
             Decided::Done(other) => return Err(unexpected(&other)),
-            Decided::Refused(refusal) => Decided::Refused(refusal),
-            Decided::RefusedAtHome(refusal) => Decided::RefusedAtHome(refusal),
+            Decided::Refused(why) => Decided::Refused(why),
+            Decided::RefusedAtHome(why) => Decided::RefusedAtHome(why),
         })
+    }
+
+    /// Finds the note by its existing message idempotency identity, also
+    /// after the backend has reopened its stores.
+    pub(crate) async fn start_note(
+        &self,
+        client: ClientId,
+    ) -> Result<Option<(ResourceId, u64)>, PersonalError> {
+        let person = self.person.clone();
+        self.look(move |facts| {
+            facts
+                .message_by_client(&person, &client)
+                .map(|message| (message.conversation, message.seq))
+        })
+        .await
+    }
+
+    /// Only the spawn journal's successful delivery settles this held note.
+    /// An old Run has no such delivery and needs no new record.
+    pub(crate) async fn finish_start_note(
+        &self,
+        home: &HomeId,
+        client: ClientId,
+    ) -> Result<(), PersonalError> {
+        let delivery = dure_team::id::DeliveryId::new(client.as_str())
+            .map_err(|_| PersonalError::Unavailable("invalid first-note identity".into()))?;
+        let who = Who::Person {
+            present: BTreeSet::new(),
+        };
+        let done = self
+            .serve_as(
+                home,
+                &who,
+                move |host, caller, ids| {
+                    if host.facts.delivery(&delivery).is_none() {
+                        return dure_team::host::Served {
+                            answer: Ok(Reply::Done),
+                            changes: Vec::new(),
+                            effects: Vec::new(),
+                        };
+                    }
+                    dure_team::host::serve_command(
+                        host,
+                        ids,
+                        caller,
+                        &Command::Settle {
+                            delivery,
+                            settlement: dure_team::host::Settlement::Taken,
+                        },
+                    )
+                },
+                Vec::new(),
+            )
+            .await?;
+        match done {
+            Decided::Done(_) => Ok(()),
+            why => Err(PersonalError::Unavailable(format!(
+                "first note settlement refused: {why:?}"
+            ))),
+        }
     }
 
     /// The names this backend last knew `agents` by, of those it kept one

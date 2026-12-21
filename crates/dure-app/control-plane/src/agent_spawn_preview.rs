@@ -79,6 +79,15 @@ pub(super) async fn preview_agent_spawn(
     authority: &BackendRequestAuthority,
     body: &Value,
 ) -> Result<Value, String> {
+    preview_agent_spawn_at(state, authority, body, None).await
+}
+
+pub(crate) async fn preview_agent_spawn_at(
+    state: &ServiceState,
+    authority: &BackendRequestAuthority,
+    body: &Value,
+    resolved: Option<(&project_catalog::ProjectAuthority, &str, bool)>,
+) -> Result<Value, String> {
     let incoming: AgentSpawnPreviewBody = serde_json::from_value(body.clone())
         .map_err(|_| "agent_spawn_request_invalid".to_string())?;
     if incoming.schema_version != AGENT_SPAWN_SCHEMA_VERSION_V1
@@ -99,21 +108,53 @@ pub(super) async fn preview_agent_spawn(
     if let Some(claim) = &incoming.parent_claim {
         claim.validate()?;
     }
+    let cloud = matches!(incoming.worktree, AgentSpawnPreviewWorktree::Cloud { .. });
+    if let AgentSpawnPreviewWorktree::Cloud { environment_id } = &incoming.worktree {
+        if incoming.provider_conversation_ref.as_option().is_some()
+            || incoming.setup_command.is_some()
+            || incoming.permission_override.is_some()
+            || incoming.model.is_some()
+            || incoming.effort.is_some()
+            || incoming.interaction_preference.is_some()
+            || incoming.prompt_digest.is_none()
+            || incoming.send_delivery.is_some()
+        {
+            return Err("agent_spawn_request_invalid".into());
+        }
+        crate::managed_structured_runtime::cloud::validate(
+            &incoming.provider_id,
+            environment_id.as_deref(),
+        )?;
+        if incoming.provider_id.as_str() == "antigravity"
+            && !matches!(
+                &incoming.execution_profile,
+                AgentExecutionProfileV1::CredentialReference {
+                    credential_generation: Some(_),
+                    ..
+                }
+            )
+        {
+            return Err("cloud_remote_login".into());
+        }
+    }
     let catalog = projects_catalog_before_effects(state).await?;
-    let project = incoming
-        .project_path
-        .as_deref()
-        .map_or_else(
-            || {
-                incoming
-                    .project_id
-                    .as_ref()
-                    .and_then(|project_id| catalog.project(project_id.as_str()))
-            },
-            |path| catalog.project_for_path(path),
-        )
+    let project = resolved
+        .map(|(project, _, _)| project.clone())
+        .or_else(|| {
+            incoming.project_path.as_deref().map_or_else(
+                || {
+                    incoming
+                        .project_id
+                        .as_ref()
+                        .and_then(|project_id| catalog.project(project_id.as_str()))
+                },
+                |path| catalog.project_for_path(path),
+            )
+        })
         .ok_or_else(|| "agent_spawn_project_not_found".to_string())?;
-    project_catalog::validate_project_root(&project).map_err(str::to_string)?;
+    if resolved.is_none_or(|(_, _, exists)| exists) {
+        project_catalog::validate_project_root(&project).map_err(str::to_string)?;
+    }
     let presentation_project = incoming
         .include_presentation_project
         .then(|| {
@@ -195,21 +236,50 @@ pub(super) async fn preview_agent_spawn(
         send_delivery: incoming.send_delivery,
         agent_name_supplied: incoming.agent_name_supplied,
     };
-    state
+    let credential = state
         .credential_profiles
         .resolve(&request.provider_id, &request.execution_profile)
         .await
         .map_err(|error| error.code().to_string())?;
-    if !state
-        .runtime_adapters
-        .contains_runtime_kind(&agent_spawn_api::runtime_kind_id())
+    if cloud && existing.is_none() {
+        state
+            .structured_runtimes
+            .resolve(&request.provider_id)
+            .ok_or_else(|| "cloud_runtime_unsupported".to_owned())?
+            .cloud_preflight()
+            .await
+            .map_err(|e| e.code)?;
+        if request.provider_id.as_str() == "claude" {
+            crate::claude_structured_runtime::cloud::checkout(
+                project.root(),
+                credential.as_ref().map(|profile| profile.directory()),
+            )
+            .await
+            .map_err(|error| error.code)?;
+        }
+    }
+    if !cloud
+        && !state
+            .runtime_adapters
+            .contains_runtime_kind(&agent_spawn_api::runtime_kind_id())
     {
         return Err("agent_spawn_runtime_unavailable".into());
     }
     workspace_git::validate_preview_policy(project.root(), &request.worktree, existing.is_none())
         .await?;
     let recorded_at_ms = now_ms().map_err(|_| "agent_spawn_clock_unavailable".to_string())?;
-    let receipt = if service_resolved_base {
+    let receipt = if let Some((_, nonce, _)) = resolved {
+        agent_spawn_api::preview_for_start(
+            &state.store,
+            state.agent_providers.as_ref(),
+            authority,
+            project.projection().clone(),
+            request,
+            recorded_at_ms,
+            (nonce, service_resolved_base),
+        )
+        .await?
+    } else if service_resolved_base {
         agent_spawn_api::preview_with_service_resolved_base(
             &state.store,
             state.agent_providers.as_ref(),

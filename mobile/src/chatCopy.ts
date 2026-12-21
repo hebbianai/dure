@@ -7,13 +7,13 @@
 
 import type { AttentionNotice, ChatFallback, ChatWait } from "./chat";
 import type { PromptProblem, ReturnReason } from "./chatQueue";
-import type { ComposerPictureProblem } from "./composerPictures";
+import type { ComposerProblem } from "./composerPictures";
 import { t } from "./i18n";
 import { MAX_PROMPT_PICTURES } from "./promptPictures";
 
 export type ComposerNote =
   | { readonly kind: "problem"; readonly problem: PromptProblem }
-  | { readonly kind: "picture"; readonly problem: ComposerPictureProblem }
+  | { readonly kind: "picture"; readonly problem: ComposerProblem }
   | { readonly kind: "returned"; readonly reason: ReturnReason };
 
 export const WAIT_TEXT: Record<ChatWait, string> = {
@@ -62,7 +62,7 @@ function returnedText(reason: ReturnReason): string {
 }
 
 /** Why a picture was not added to the composer. */
-function pictureProblemText(problem: ComposerPictureProblem): string {
+export function composerProblemText(problem: ComposerProblem): string {
   switch (problem) {
     case "type":
       return t("chat.pictures.problem.type");
@@ -74,6 +74,12 @@ function pictureProblemText(problem: ComposerPictureProblem): string {
       return t("chat.pictures.problem.unreadable");
     case "unavailable":
       return t("chat.pictures.unavailable");
+    case "empty":
+      return t("chat.files.problem.empty");
+    case "large":
+      return t("chat.files.problem.large");
+    case "many":
+      return t("chat.files.problem.many");
   }
 }
 
@@ -83,7 +89,7 @@ export function noteText(note: ComposerNote | undefined): string {
     case "problem":
       return problemText(note.problem);
     case "picture":
-      return pictureProblemText(note.problem);
+      return composerProblemText(note.problem);
     case "returned":
       return returnedText(note.reason);
   }

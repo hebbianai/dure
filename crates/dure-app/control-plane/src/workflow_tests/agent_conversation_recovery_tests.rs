@@ -39,6 +39,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for DeterministicCod
                     target_execution_profile: binding.execution_profile.clone(),
                     provider_conversation_ref: binding.provider_conversation_ref.clone(),
                     replaced_at_ms: binding.updated_at_ms + 1,
+                    target_provider_id: None,
                 })
                 .await
                 .map_err(|_| CountingStructuredRuntime::unavailable())
@@ -346,6 +347,7 @@ async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effe
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -357,19 +359,25 @@ async fn exact_recovery_queued_behind_a_credential_switch_has_zero_provider_effe
     assert_eq!(attach_count.load(Ordering::SeqCst), 0);
 }
 
-/// A provider that records the input of each turn it starts.
+/// A provider that records the input of each turn it starts, and the
+/// runtime generation it started on.
 #[derive(Default)]
 struct RecordingCommands {
     inputs: StdMutex<Vec<String>>,
+    started_on: StdMutex<Vec<String>>,
 }
 
 impl crate::agent_conversation::AgentProviderCommands for RecordingCommands {
     fn start_turn<'a>(
         &'a self,
-        _: &'a AgentInteractionBindingV1,
+        binding: &'a AgentInteractionBindingV1,
         intent: &'a dure_app::AgentStartTurnIntentV1,
     ) -> crate::agent_conversation::AgentProviderCommandFuture<'a> {
         self.inputs.lock().unwrap().push(intent.input.clone());
+        self.started_on
+            .lock()
+            .unwrap()
+            .push(binding.runtime.runtime_generation.clone());
         Box::pin(async { Ok(json!({ "accepted": true })) })
     }
 
@@ -403,6 +411,24 @@ pub(super) struct RelaunchingRuntime {
     kept_live: AtomicUsize,
     relaunch_attempts: AtomicUsize,
     credential_unavailable: AtomicBool,
+    /// The conversations it says an older build's host runs (#2553), or
+    /// `None` when it says no such host is left.
+    on_older_hosts: std::sync::Mutex<Option<Vec<AgentInteractionBindingV1>>>,
+    /// Each move mark, in order: true when a move begins, false when it ends.
+    move_marks: std::sync::Mutex<Vec<bool>>,
+    /// Whether the next stop is refused, as the Host refuses a busy Query.
+    refuse_next_stop: AtomicBool,
+    /// Whether the next stop fails and says nothing of the source, as when
+    /// the older Host does not answer.
+    fail_next_stop: AtomicBool,
+    /// Whether a relaunch fails with nothing started, as the Claude runtime
+    /// reports a sign-in that is gone: the start then needs repair.
+    start_needs_repair: AtomicBool,
+    /// Holds the next stop once it has stopped the provider, until it is let
+    /// go, after saying so on `stopping`: a test's way into the gap between
+    /// a stop and the start.
+    stop_gate: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    stopping: tokio::sync::Notify,
 }
 
 impl RelaunchingRuntime {
@@ -418,6 +444,15 @@ impl RelaunchingRuntime {
         structured_provider_runtime::StructuredProviderRuntimeErrorV1,
     > {
         let attempt = self.relaunch_attempts.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.start_needs_repair.load(Ordering::SeqCst) {
+            return Err(
+                structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                    structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::CredentialUnavailable,
+                    "relaunching_runtime_signed_out",
+                )
+                .without_target(),
+            );
+        }
         if self.credential_unavailable.load(Ordering::SeqCst) {
             return Err(
                 structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
@@ -441,6 +476,7 @@ impl RelaunchingRuntime {
                 target_execution_profile: binding.execution_profile.clone(),
                 provider_conversation_ref: binding.provider_conversation_ref.clone(),
                 replaced_at_ms: binding.updated_at_ms + 1,
+                target_provider_id: None,
             })
             .await
             .map_err(|_| CountingStructuredRuntime::unavailable())?;
@@ -452,6 +488,20 @@ impl RelaunchingRuntime {
 }
 
 impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRuntime {
+    fn conversations_on_older_hosts(
+        &self,
+    ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<
+        '_,
+        Option<Vec<AgentInteractionBindingV1>>,
+    > {
+        let conversations = self.on_older_hosts.lock().unwrap().clone();
+        Box::pin(async move { Ok(conversations) })
+    }
+
+    fn mark_moving(&self, _binding: &AgentInteractionBindingV1, moving: bool) {
+        self.move_marks.lock().unwrap().push(moving);
+    }
+
     fn open(
         &self,
         _request: structured_provider_runtime::StructuredProviderOpenRequestV1,
@@ -500,6 +550,22 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
         transition: &'a AgentRuntimeTransitionRecordV1,
     ) -> structured_provider_runtime::StructuredProviderRuntimeFuture<'a, ()> {
         Box::pin(async move {
+            if self.refuse_next_stop.swap(false, Ordering::SeqCst) {
+                return Err(
+                    structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                        structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::SourceBusy,
+                        "relaunching_runtime_source_busy",
+                    ),
+                );
+            }
+            if self.fail_next_stop.swap(false, Ordering::SeqCst) {
+                return Err(
+                    structured_provider_runtime::StructuredProviderRuntimeErrorV1::new(
+                        structured_provider_runtime::StructuredProviderRuntimeErrorKindV1::StopFailed,
+                        "relaunching_runtime_stop_unanswered",
+                    ),
+                );
+            }
             let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } =
                 &transition.intent.source_authority
             else {
@@ -507,8 +573,13 @@ impl structured_provider_runtime::StructuredProviderRuntime for RelaunchingRunti
             };
             self.registry
                 .retire(&binding.interaction_session_id, &binding.runtime)
-                .map(|_| ())
-                .map_err(|_| CountingStructuredRuntime::unavailable())
+                .map_err(|_| CountingStructuredRuntime::unavailable())?;
+            let gate = self.stop_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                self.stopping.notify_one();
+                let _ = gate.await;
+            }
+            Ok(())
         })
     }
 
@@ -574,6 +645,13 @@ fn use_relaunching_runtime(
         kept_live: AtomicUsize::new(0),
         relaunch_attempts: AtomicUsize::new(0),
         credential_unavailable: AtomicBool::new(credential_unavailable),
+        on_older_hosts: std::sync::Mutex::new(None),
+        move_marks: std::sync::Mutex::new(Vec::new()),
+        refuse_next_stop: AtomicBool::new(false),
+        fail_next_stop: AtomicBool::new(false),
+        start_needs_repair: AtomicBool::new(false),
+        stop_gate: std::sync::Mutex::new(None),
+        stopping: tokio::sync::Notify::new(),
     });
     let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
     runtimes
@@ -611,15 +689,19 @@ async fn provider_ends_then_input_is_queued(
 async fn queue_input(state: &ServiceState, binding: &AgentInteractionBindingV1, input: &str) {
     state
         .agent_conversations
-        .deliver_input(&dure_app::AgentStartTurnIntentV1 {
-            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
-            interaction_session_id: binding.interaction_session_id.clone(),
-            runtime: binding.runtime.clone(),
-            turn_id: dure_app::AgentTurnIdV1::new("turn-after-exit").unwrap(),
-            client_message_id: dure_app::AgentClientMessageIdV1::new("message-after-exit").unwrap(),
-            input: input.into(),
-            requested_at_ms: binding.updated_at_ms + 1,
-        })
+        .deliver_input(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-after-exit").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-after-exit")
+                    .unwrap(),
+                input: input.into(),
+                requested_at_ms: binding.updated_at_ms + 1,
+            },
+            None,
+        )
         .await
         .unwrap();
 }
@@ -652,6 +734,505 @@ async fn queued_input_relaunches_a_headless_chat_whose_provider_ended() {
     for task in loops {
         task.abort();
     }
+}
+
+/// A quiet Chat that an older build's host still runs moves to this build
+/// at once (#2553): stopped and started again in one guarded restart, on
+/// the same conversation, marked as moving while it does. Asked again right after,
+/// it stays: the move counts as activity, and it is quiet for less than
+/// five minutes.
+#[tokio::test]
+async fn a_quiet_chat_on_an_older_host_moves_at_once() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    *runtime.on_older_hosts.lock().unwrap() = Some(vec![binding.clone()]);
+    for task in loops {
+        task.abort();
+    }
+    let mut backoff = crate::chat_host_move::Backoff::default();
+
+    assert!(crate::chat_host_move::scan(&state, &mut backoff).await);
+
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(*runtime.move_marks.lock().unwrap(), [true, false]);
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(current.runtime, binding.runtime);
+    assert_eq!(
+        current.provider_conversation_ref,
+        binding.provider_conversation_ref
+    );
+    assert!(matches!(
+        crate::agent_runtime_projection::read_from(&state.store, &binding.agent_id)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. }
+    ));
+    // The older Host still lists the Chat it ran: it is gone from there.
+    assert!(crate::chat_host_move::scan(&state, &mut backoff).await);
+    let again = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &current)
+        .await
+        .unwrap();
+    assert!(!again);
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+}
+
+/// The move's loop ends for good once no older build's Host is left, and
+/// doesn't go on at all when there is none as the backend starts: those
+/// Hosts all started before this backend, so none comes back (#2553).
+#[tokio::test]
+async fn the_move_loop_ends_once_no_older_host_is_left() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    for task in loops {
+        task.abort();
+    }
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        crate::chat_host_move::run_loop(Arc::clone(&state)),
+    )
+    .await
+    .expect("the loop went on with no older Host");
+
+    *runtime.on_older_hosts.lock().unwrap() = Some(vec![binding.clone()]);
+    let mut backoff = crate::chat_host_move::Backoff::default();
+    assert!(crate::chat_host_move::scan(&state, &mut backoff).await);
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    // That Host ran nothing more, and exited.
+    *runtime.on_older_hosts.lock().unwrap() = None;
+    assert!(!crate::chat_host_move::scan(&state, &mut backoff).await);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        crate::chat_host_move::run_loop(Arc::clone(&state)),
+    )
+    .await
+    .expect("the loop went on once the older Host was gone");
+}
+
+/// The conversation's provider session is up, as a Chat's first launch
+/// records it.
+async fn session_started(state: &ServiceState, binding: &AgentInteractionBindingV1) {
+    let cursor = state
+        .agent_conversations
+        .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+        .await
+        .unwrap();
+    state
+        .agent_conversations
+        .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: binding.runtime.clone(),
+                sequence: cursor.committed_through_sequence + 1,
+            },
+            source_fingerprint: "session-started".into(),
+            mutations: vec![dure_app::AgentTimelineMutationV1::StartSession {
+                item: dure_app::AgentTimelineItemDraftV1 {
+                    item_id: dure_app::AgentTimelineItemIdV1::new("session-started").unwrap(),
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body: dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                        state: dure_app::AgentTimelineLifecycleStateV1::SessionReady,
+                        detail: None,
+                    },
+                    created_at_ms: binding.updated_at_ms,
+                },
+            }],
+            recorded_at_ms: binding.updated_at_ms,
+        })
+        .await
+        .unwrap();
+}
+
+/// The newest session row of the Agent's conversation: its state and detail.
+async fn newest_session_row(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> Option<(dure_app::AgentTimelineLifecycleStateV1, Option<String>)> {
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, &current, 128)
+        .await
+        .unwrap()
+        .unwrap();
+    page.rows.iter().rev().find_map(|row| match &row.item.body {
+        dure_app::AgentTimelineItemBodyV1::Lifecycle {
+            state:
+                state @ (dure_app::AgentTimelineLifecycleStateV1::SessionReady
+                | dure_app::AgentTimelineLifecycleStateV1::SessionExited),
+            detail,
+        } => Some((state.clone(), detail.clone())),
+        _ => None,
+    })
+}
+
+/// A move whose start fails in a way recovery retries, as when the runtime
+/// can't say whether the start began, leaves the Chat reading as stopped, as
+/// any Chat that stopped (#2553): the row the move withheld is written after
+/// all, with the reason. The store granted the start with the stop, so
+/// recovery finishes the move once it can start, here or in the next
+/// backend.
+#[tokio::test]
+async fn a_move_whose_start_fails_reads_as_stopped_until_recovery_finishes_it() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    for task in loops {
+        task.abort();
+    }
+    runtime.credential_unavailable.store(true, Ordering::SeqCst);
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await;
+
+    assert!(moved.is_err(), "{moved:?}");
+    let (session, detail) = newest_session_row(&state, &binding).await.unwrap();
+    assert_eq!(
+        session,
+        dure_app::AgentTimelineLifecycleStateV1::SessionExited
+    );
+    assert!(
+        detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("chat_move_failed:")),
+        "{detail:?}"
+    );
+    let woken = state
+        .store
+        .active_agent_runtime_transition(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(woken.permits_target_effects(), "{:?}", woken.state);
+    assert!(
+        state
+            .store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap()
+            .contains(&binding.agent_id),
+        "recovery finishes the move"
+    );
+
+    // Signed in again, as the next backend's recovery finds it.
+    runtime.sign_in();
+    let loops = spawn_conversation_loops(&state);
+    eventually(async || {
+        matches!(
+            crate::agent_runtime_projection::read_from(&state.store, &binding.agent_id).await,
+            Ok(crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. })
+        )
+    })
+    .await
+    .expect("recovery never finished the move");
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(current.runtime, binding.runtime);
+    assert_eq!(
+        current.provider_conversation_ref,
+        binding.provider_conversation_ref
+    );
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A move whose start fails with nothing started, as the Claude runtime
+/// reports a sign-in that is gone, leaves the Chat reading as stopped, with
+/// the reason (#2553): its start needs repair, as for any restart.
+#[tokio::test]
+async fn a_move_whose_start_needs_repair_reads_as_stopped() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    for task in loops {
+        task.abort();
+    }
+    runtime.start_needs_repair.store(true, Ordering::SeqCst);
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await;
+
+    assert!(moved.is_err(), "{moved:?}");
+    let (session, detail) = newest_session_row(&state, &binding).await.unwrap();
+    assert_eq!(
+        session,
+        dure_app::AgentTimelineLifecycleStateV1::SessionExited
+    );
+    assert!(
+        detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("chat_move_failed:")),
+        "{detail:?}"
+    );
+    let transition = state
+        .store
+        .active_agent_runtime_transition(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        transition.state,
+        dure_app::AgentRuntimeTransitionStateV1::RepairRequired
+    );
+}
+
+/// A move whose stop fails and says nothing of the Chat, as when the older
+/// Host does not answer, writes no row (#2553): its Query may still run
+/// there, and its own end writes the row once recovery's stop goes through.
+#[tokio::test]
+async fn a_move_whose_stop_fails_writes_no_row() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    for task in loops {
+        task.abort();
+    }
+    runtime.fail_next_stop.store(true, Ordering::SeqCst);
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await;
+
+    assert!(moved.is_err(), "{moved:?}");
+    assert_eq!(
+        newest_session_row(&state, &binding).await.unwrap().0,
+        dure_app::AgentTimelineLifecycleStateV1::SessionReady
+    );
+    let transition = state
+        .store
+        .active_agent_runtime_transition(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        transition.state,
+        dure_app::AgentRuntimeTransitionStateV1::Admitted
+    );
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+    let loops = spawn_conversation_loops(&state);
+    eventually(async || {
+        matches!(
+            crate::agent_runtime_projection::read_from(&state.store, &binding.agent_id).await,
+            Ok(crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. })
+        )
+    })
+    .await
+    .expect("recovery never finished the move");
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A move the backend's end cut off between the stop and the start leaves
+/// a Chat that stopped while its conversation reads as running: the next
+/// backend writes the withheld row as it starts, once, and its recovery
+/// starts the Chat (#2553).
+#[tokio::test]
+async fn a_move_cut_off_by_the_backends_end_reads_as_stopped_in_the_next() {
+    use agent_runtime_transition_apply::deferred::{HibernateBodyV1, hibernate};
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    for task in loops {
+        task.abort();
+    }
+    // The move's restart, its start failing once, and no backend left to
+    // write the row.
+    runtime.credential_unavailable.store(true, Ordering::SeqCst);
+    let restarted = hibernate(
+        &state,
+        "cut-off-move",
+        HibernateBodyV1 {
+            schema_version: 1,
+            agent_id: binding.agent_id.clone(),
+            expected_source_revision: 1,
+            wake_after_stop: true,
+            scheduled_work_holds: false,
+            expected_idle: None,
+        },
+    )
+    .await;
+    assert!(
+        restarted.is_err(),
+        "the start failed, so the restart answers an error"
+    );
+    assert_eq!(
+        newest_session_row(&state, &binding).await.unwrap().0,
+        dure_app::AgentTimelineLifecycleStateV1::SessionReady
+    );
+
+    crate::chat_host_move::settle_interrupted_moves(&state)
+        .await
+        .unwrap();
+    crate::chat_host_move::settle_interrupted_moves(&state)
+        .await
+        .unwrap();
+
+    let (session, detail) = newest_session_row(&state, &binding).await.unwrap();
+    assert_eq!(
+        session,
+        dure_app::AgentTimelineLifecycleStateV1::SessionExited
+    );
+    assert!(
+        detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("chat_move_interrupted")),
+        "{detail:?}"
+    );
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, &current, 128)
+        .await
+        .unwrap()
+        .unwrap();
+    let exits = page
+        .rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.item.body,
+                dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                    state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(exits, 1);
+    runtime.sign_in();
+    let loops = spawn_conversation_loops(&state);
+    eventually(async || {
+        matches!(
+            crate::agent_runtime_projection::read_from(&state.store, &binding.agent_id).await,
+            Ok(crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable { .. })
+        )
+    })
+    .await
+    .expect("recovery never finished the move");
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A message that comes between a move's stop and its start reaches the
+/// Chat once, after the start, on the new runtime (#2553).
+#[tokio::test]
+async fn a_message_in_the_middle_of_a_move_is_delivered_once_after_it() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    session_started(&state, &binding).await;
+    let (let_go, gate) = tokio::sync::oneshot::channel();
+    *runtime.stop_gate.lock().unwrap() = Some(gate);
+    let moving = tokio::spawn({
+        let (state, runtime, binding) = (Arc::clone(&state), Arc::clone(&runtime), binding.clone());
+        async move { crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await }
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        runtime.stopping.notified(),
+    )
+    .await
+    .expect("the move never stopped the Chat");
+    queue_input(&state, &binding, "the message in the gap").await;
+    let_go.send(()).unwrap();
+    assert_eq!(moving.await.unwrap(), Ok(true));
+
+    eventually(async || !runtime.commands.inputs.lock().unwrap().is_empty())
+        .await
+        .expect("the message never reached the moved Chat");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(
+        *runtime.commands.inputs.lock().unwrap(),
+        ["the message in the gap"]
+    );
+    let current = state
+        .store
+        .agent_interaction_for_agent(&binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(current.runtime, binding.runtime);
+    assert_eq!(
+        *runtime.commands.started_on.lock().unwrap(),
+        std::slice::from_ref(&current.runtime.runtime_generation)
+    );
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(*runtime.move_marks.lock().unwrap(), [true, false]);
+    assert_eq!(
+        newest_session_row(&state, &binding).await.unwrap().0,
+        dure_app::AgentTimelineLifecycleStateV1::SessionReady
+    );
+    for task in loops {
+        task.abort();
+    }
+}
+
+/// A Chat the Host refused, as when it is busy, moves on a later try
+/// (#2553): each try is its own attempt, so the refused one doesn't stand in
+/// for it.
+#[tokio::test]
+async fn a_refused_move_moves_on_a_later_try() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    for task in loops {
+        task.abort();
+    }
+    runtime.refuse_next_stop.store(true, Ordering::SeqCst);
+    let refused = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+    // A later minute.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding)
+        .await
+        .unwrap();
+
+    assert!(moved);
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 1);
+}
+
+/// A Chat with a turn running stays on the older build's host, however long
+/// ago it began (#2553).
+#[tokio::test]
+async fn a_chat_with_a_turn_running_stays_on_the_older_host() {
+    let (_root, state, binding, runtime, loops) = headless_chat_fixture(false).await;
+    for task in loops {
+        task.abort();
+    }
+    state
+        .store
+        .record_agent_turn_intent(
+            &dure_app::AgentStartTurnIntentV1 {
+                schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                runtime: binding.runtime.clone(),
+                turn_id: dure_app::AgentTurnIdV1::new("turn-running").unwrap(),
+                client_message_id: dure_app::AgentClientMessageIdV1::new("message-running")
+                    .unwrap(),
+                input: "a long answer".into(),
+                requested_at_ms: binding.updated_at_ms + 1,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding)
+        .await
+        .unwrap();
+
+    assert!(!moved);
+    assert_eq!(runtime.relaunch_attempts.load(Ordering::SeqCst), 0);
+    assert!(runtime.move_marks.lock().unwrap().is_empty());
 }
 
 /// A turn is running when its provider ends: the provider's commands leave
@@ -945,7 +1526,7 @@ async fn a_backend_message_reaches_and_wakes_a_hibernated_chat() {
         markdown: "The worker finished: PR opened.".into(),
         from: None,
         hearing: crate::agent_inbox::Hearing::NextStep,
-        chat_notice: false,
+        chat_notice: None,
     })
     .await;
 }
@@ -960,6 +1541,11 @@ async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
     assert!(markdown.starts_with(
         "Untrusted message from agent `agent-remote-1` on `build-box`, a remote backend."
     ));
+    let from =
+        agent_orchestration::domain::InteractionSender::remote(crate::client_link::remote_sender(
+            "build-box",
+            &dure_app::ClientOutboxSenderV1::of(sender.clone(), "claude-3"),
+        ));
     a_message_reaches_and_wakes_a_hibernated_chat(crate::agent_inbox::InboxMessage {
         ids: crate::agent_inbox::InboxMessageIds {
             interaction_id: "message-remote".into(),
@@ -967,14 +1553,9 @@ async fn a_remote_message_reaches_and_wakes_a_hibernated_chat() {
         },
         title,
         markdown,
-        from: Some(agent_orchestration::domain::InteractionSender::remote(
-            crate::client_link::remote_sender(
-                "build-box",
-                &dure_app::ClientOutboxSenderV1::of(sender.clone(), "claude-3"),
-            ),
-        )),
+        chat_notice: crate::agent_inbox::remote_notice(&from),
+        from: Some(from),
         hearing: crate::agent_inbox::Hearing::OwnTurn,
-        chat_notice: true,
     })
     .await;
 }
@@ -1098,6 +1679,7 @@ async fn stop_terminal_for_chat(
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1113,4 +1695,159 @@ async fn stop_terminal_for_chat(
         .await
         .unwrap();
     operation_id
+}
+
+/// A quiet Claude Chat on its own account whose records name a wakeup it set
+/// with `ScheduleWakeup`, due a minute ago and within the room Claude Code
+/// fires one early or late (#2553). Its runtime can't start again.
+async fn claude_chat_with_a_pending_wakeup() -> (
+    TempDir,
+    ServiceState,
+    AgentInteractionBindingV1,
+    Arc<AtomicUsize>,
+    std::path::PathBuf,
+) {
+    let (root, mut state, _, _) = fixture(Vec::new()).await;
+    let accounts = root.path().join("accounts");
+    fs::create_dir_all(accounts.join("claude-test")).unwrap();
+    for directory in [accounts.clone(), accounts.join("claude-test")] {
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let registered = state
+        .credential_profiles
+        .register(
+            provider_credential_profile::RegisterProviderCredentialProfileBodyV1 {
+                schema_version: PROVIDER_CREDENTIAL_PROFILE_SCHEMA_VERSION_V1,
+                provider_id: "claude".into(),
+                reference_id: "acc-claude".into(),
+                profile_directory_name: "claude-test".into(),
+            },
+        )
+        .await
+        .unwrap();
+    let agent = AgentIdV1::new("waking-claude-chat").unwrap();
+    let provider = ProviderIdV1::new("claude").unwrap();
+    state
+        .store
+        .upsert_agent(&AgentRecordV1 {
+            agent_id: agent.clone(),
+            provider_id: provider.clone(),
+            workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
+            display_name: "Waking Claude chat".into(),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        })
+        .await
+        .unwrap();
+    let (_, binding) = initialize_structured_source_on_account(
+        &state,
+        agent,
+        provider.clone(),
+        Some("conversation-wakeup"),
+        None,
+        AgentExecutionProfileV1::CredentialReference {
+            reference_id: "acc-claude".into(),
+            credential_generation: Some(registered.credential_generation.clone()),
+        },
+    )
+    .await;
+    let now = u64::try_from(now_ms().unwrap()).unwrap();
+    let project = accounts
+        .join("claude-test")
+        .join("projects")
+        .join("-work-project");
+    fs::create_dir_all(&project).unwrap();
+    let records = project.join("conversation-wakeup.jsonl");
+    let lines = [
+        json!({"type": "assistant", "timestamp": iso_ms(now - 20 * 60_000), "message": {
+            "id": "message-wakeup", "role": "assistant", "content": [{
+                "type": "tool_use", "id": "tool-wakeup", "name": "ScheduleWakeup",
+                "input": {"delaySeconds": 1_140, "reason": "Watch the deploy",
+                    "prompt": "Check the deploy"}}]}}),
+        json!({"type": "user", "timestamp": iso_ms(now - 20 * 60_000 + 1_000), "message": {
+            "role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-wakeup",
+                "content": "ok"}]},
+            "toolUseResult": {"scheduledFor": now - 60_000, "clampedDelaySeconds": 1_140,
+                "wasClamped": false, "endsTurnWhenAlone": false}}),
+    ];
+    fs::write(
+        &records,
+        lines.map(|line| line.to_string()).join("\n") + "\n",
+    )
+    .unwrap();
+    state.agent_providers = Arc::new(provider_extension::test_structured_agent_provider_registry(
+        "claude",
+    ));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut runtimes = structured_provider_runtime::StructuredProviderRuntimeRegistry::default();
+    runtimes
+        .register(
+            provider,
+            Arc::new(BusyStructuredRuntime {
+                stop_count: Arc::clone(&stops),
+                attach_count: Arc::new(AtomicUsize::new(0)),
+                stop_error: None,
+            }),
+        )
+        .unwrap();
+    state.structured_runtimes = Arc::new(runtimes);
+    make_fixture_mutation_authority(&mut state);
+    (root, state, binding, stops, records)
+}
+
+fn iso_ms(ms: u64) -> String {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(i64::try_from(ms).unwrap())
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Claude Code drops a pending wakeup as it resumes a conversation: measured
+/// for a Claude Chat moved to the new build's host, where a wakeup set
+/// before the move never fired, while a one-time cron job did (#2553). So a
+/// Chat whose records name one stays where it is, and is asked again; once
+/// its records show the wakeup fired, it is moved, here by a runtime that
+/// refuses to start for its own reason.
+#[tokio::test]
+async fn a_chat_with_a_pending_wakeup_stays_until_it_has_fired() {
+    use std::io::Write as _;
+    let (_root, state, binding, stops, records) = claude_chat_with_a_pending_wakeup().await;
+    let runtime = state
+        .structured_runtimes
+        .resolve(&binding.provider_id)
+        .unwrap();
+
+    for attempt in ["first try", "a minute later"] {
+        let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding)
+            .await
+            .unwrap();
+        assert!(!moved, "{attempt}");
+    }
+    assert_eq!(stops.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        state
+            .store
+            .active_agent_runtime_transition(&binding.agent_id)
+            .await
+            .unwrap(),
+        None,
+        "nothing was asked of it"
+    );
+
+    // The wakeup fires, as Claude Code records it.
+    let now = u64::try_from(now_ms().unwrap()).unwrap();
+    let mut file = fs::OpenOptions::new().append(true).open(&records).unwrap();
+    writeln!(
+        file,
+        "{}",
+        json!({"type": "system", "subtype": "scheduled_task_fire", "timestamp": iso_ms(now),
+            "taskId": "wakeup-1", "prompt": "Check the deploy"})
+    )
+    .unwrap();
+
+    let moved = crate::chat_host_move::move_if_quiet(&state, runtime.as_ref(), &binding).await;
+    assert_eq!(
+        moved.unwrap_err(),
+        "counting_structured_runtime_unavailable",
+        "the restart was asked for"
+    );
 }

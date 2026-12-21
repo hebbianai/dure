@@ -15,6 +15,7 @@ function recorder() {
 		installMutes: service("mutes"),
 		installAlertRules: service("alert-rules"),
 		installAppIconBadge: service("app-icon-badge"),
+		installMenuBarItem: service("menu-bar-item"),
 		installHostObservation: service("host-observation"),
 	};
 	return { calls, service, services };
@@ -30,9 +31,11 @@ describe("startAlertingWindowServices", () => {
 			"start:mutes",
 			"start:alert-rules",
 			"start:app-icon-badge",
+			"start:menu-bar-item",
 		]);
 		stop();
-		expect(calls.slice(5)).toEqual([
+		expect(calls.slice(6)).toEqual([
+			"stop:menu-bar-item",
 			"stop:app-icon-badge",
 			"stop:alert-rules",
 			"stop:mutes",
@@ -50,11 +53,13 @@ describe("startAlertingWindowServices", () => {
 			"start:mutes",
 			"start:alert-rules",
 			"start:app-icon-badge",
+			"start:menu-bar-item",
 			"start:host-observation",
 		]);
 		stop();
-		expect(calls.slice(6)).toEqual([
+		expect(calls.slice(7)).toEqual([
 			"stop:host-observation",
+			"stop:menu-bar-item",
 			"stop:app-icon-badge",
 			"stop:alert-rules",
 			"stop:mutes",
@@ -80,6 +85,8 @@ describe("startAlertingWindowServices", () => {
 			"start:mutes",
 			"start:alert-rules",
 			"start:app-icon-badge",
+			"start:menu-bar-item",
+			"stop:menu-bar-item",
 			"stop:app-icon-badge",
 			"stop:alert-rules",
 			"stop:mutes",

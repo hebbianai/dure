@@ -20,6 +20,29 @@ describe("resource monitor preference", () => {
   });
 });
 
+describe("rail view marks (#2847)", () => {
+  it("start empty on a new install and stay empty once it saved", () => {
+    const fresh = normalizePersistedState(undefined);
+    expect(fresh.uiPrefs.railViews).toEqual({});
+    expect(normalizePersistedState(persistedSlice(fresh)).uiPrefs.railViews).toEqual({});
+  });
+
+  it("keep every icon of an install that saved before the rail had marks", () => {
+    const restored = normalizePersistedState({ uiPrefs: { theme: "light" } });
+    expect(restored.uiPrefs.railViews).toMatchObject({
+      recovery: "shown",
+      ssh: "shown",
+      automations: "shown",
+    });
+    // Saved once, the kept marks are the person's from then on.
+    const saved = persistedSlice({
+      ...restored,
+      uiPrefs: { ...restored.uiPrefs, railViews: { ssh: "hidden" } },
+    });
+    expect(normalizePersistedState(saved).uiPrefs.railViews).toEqual({ ssh: "hidden" });
+  });
+});
+
 describe("kept port forwards", () => {
   const host = {
     id: "dev", name: "dev", host: "192.0.2.10", port: 22, user: "me", auth: "key",
@@ -180,6 +203,10 @@ describe("legacy provider permission authority migration", () => {
 
 describe("migratePersistedState — v8 인터페이스 모드", () => {
   it("does not synthesize a new Pro preference for pre-v8 state", () => {
+    const ask = { sessionId: "s1", version: "0.2.150" };
+    const asked = { a: ask, b: "s1" };
+    expect(normalizePersistedState({ uiPrefs: { agentUpdateAsks: asked } }).uiPrefs.agentUpdateAsks).toEqual({ a: ask });
+    expect(normalizePersistedState({ uiPrefs: { agentUpdateAsks: {} } }).uiPrefs).not.toHaveProperty("agentUpdateAsks");
     const state = migratePersistedState({ uiPrefs: { tabOrder: "manual" } }, 7);
     expect(state.uiPrefs.interfaceMode).toBe("basic");
   });
@@ -550,6 +577,23 @@ describe("normalizePersistedState — 새 영속 필드", () => {
       .toBe("__none__");
     expect(normalizePersistedState({ notifyPrefs: { sound: 42 } }).notifyPrefs.sound)
       .toBe("__system__");
+  });
+
+  it("loads and saves a state an older build saved without its finished-turn switches, and keeps the rest (#3124)", () => {
+    const saved = {
+      notifyPrefs: { agentDone: false, managedAgentDone: true, approvalRequired: false, sound: "Ping" },
+    };
+    const loaded = normalizePersistedState(saved);
+    expect(loaded.notifyPrefs).not.toHaveProperty("agentDone");
+    expect(loaded.notifyPrefs).not.toHaveProperty("managedAgentDone");
+    expect(loaded.notifyPrefs).toMatchObject({ enabled: true, approvalRequired: false, sound: "Ping" });
+
+    const written = JSON.parse(JSON.stringify(persistedSlice(loaded)));
+    expect(written.notifyPrefs).not.toHaveProperty("agentDone");
+    expect(written.notifyPrefs).not.toHaveProperty("managedAgentDone");
+    expect(written.notifyPrefs).toMatchObject({ approvalRequired: false, sound: "Ping" });
+    // An older version's state takes the same road through its migration.
+    expect(migratePersistedState(saved, 0).notifyPrefs).not.toHaveProperty("agentDone");
   });
 
   it("pre-rename built-in theme ids를 읽은 즉시 canonical state로 바꾼다", () => {

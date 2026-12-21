@@ -424,11 +424,13 @@ function AccountRecoveryNotice({
 
 /** AI 제공업체 계정 페이지 (디자인 상세) */
 export function AccountsPage({
+	embedded,
 	onClose,
 	recovery,
 	initialAddingProvider,
 }: {
 	onClose: () => void;
+	embedded?: boolean;
 	recovery?: CredentialProfileRecovery;
 	initialAddingProvider?: Provider;
 }) {
@@ -588,10 +590,9 @@ export function AccountsPage({
 
 	return (
 		<>
-			<PageTitle
-				title={t("settings.accounts.title")}
-				desc={t("settings.accounts.description")}
-			/>
+			{embedded ? <p className="text-sm text-muted-foreground">{t("settings.accounts.description")}</p> : (
+				<PageTitle title={t("settings.accounts.title")} desc={t("settings.accounts.description")} />
+			)}
 			{recovery && <AccountRecoveryNotice recovery={recovery} />}
 			<div className="flex w-full flex-col">
 				{providers.map((provider, idx) => {

@@ -81,6 +81,7 @@ async fn exact_resume_during_admitted_transition_uses_real_hmux() {
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -474,6 +475,7 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -522,6 +524,7 @@ async fn stuck_writer_conflict_account_switch_recovers_on_real_hmux() {
         share_conversations: false,
         target_execution_profile: Some(account_b_profile),
         target_launch_selection: None,
+        target_provider_id: None,
     };
     let switched = agent_runtime_transition_apply::apply(
         &state,

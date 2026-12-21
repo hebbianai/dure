@@ -28,7 +28,10 @@ vi.mock("@/lib/sessions/credentials/deferredCredentialSwitchRuntime", () => ({
 import { accountSwitchFailureSentence } from "@/lib/agents/accountSwitchFailure";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
 import { t } from "@/lib/i18n";
-import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
+import {
+	DureAgentRuntimeChangeRefusal,
+	DureAgentRuntimeSourceActiveError,
+} from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { getManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { useStore } from "@/store";
@@ -177,7 +180,11 @@ describe("requestAgentCredentialTransition", () => {
 				targetCredentialId: "account-2",
 				sourcePanelId: `agent:${agent.id}`,
 			});
-			expect(mocks.switchRuntime).toHaveBeenCalledWith(agent.id, "account-2", {});
+			expect(mocks.switchRuntime).toHaveBeenCalledWith(
+				agent.id,
+				"account-2",
+				{},
+			);
 			expect(mocks.switchManaged).not.toHaveBeenCalled();
 		},
 	);
@@ -426,6 +433,33 @@ describe("busy source without queue authority", () => {
 		expect(mocks.scheduleBusy).not.toHaveBeenCalled();
 	});
 
+	it("says that another session has the conversation open when that kept the session, and waits for nothing (#2880)", async () => {
+		mocks.switchRuntime.mockRejectedValueOnce(
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_retained",
+					"kept",
+					{ kind: "operation", disposition: "terminal" },
+					{ reasonCode: "hmux_managed_conversation_writer_conflict" },
+				),
+				7,
+			),
+		);
+		const failure = await requestAgentCredentialTransition({
+			agentId: agent.id,
+			targetCredentialId: "account-2",
+			sourcePanelId: `agent:${agent.id}`,
+		}).catch((error: unknown) => error);
+		expect(accountSwitchFailureSentence(failure)).toBe(
+			t("agents.runtime.sourceKeptWriter"),
+		);
+		// The sentence travels as text, as a waiting switch and the phone keep it.
+		expect(
+			accountSwitchFailureSentence(String((failure as Error).message)),
+		).toBe(accountSwitchFailureSentence(failure));
+		expect(mocks.scheduleBusy).not.toHaveBeenCalled();
+	});
+
 	it("says what helps when the agent has reported nothing since it started", async () => {
 		mocks.switchRuntime.mockRejectedValueOnce(
 			new DureAgentRuntimeSourceActiveError(
@@ -449,5 +483,64 @@ describe("busy source without queue authority", () => {
 				reason: t("agents.accountSwitch.stateUnknown"),
 			}),
 		);
+	});
+});
+
+describe("a switch whose new account's login the backend refused (#2662)", () => {
+	const refusal = (code: string, message = code) =>
+		new DureBackendRequestError(code, message, {
+			kind: "operation",
+			disposition: "retry_same",
+		});
+	const toAccount2 = () =>
+		requestAgentCredentialTransition({
+			agentId: agent.id,
+			targetCredentialId: "account-2",
+			sourcePanelId: `agent:${agent.id}`,
+		}).catch((error: unknown) => error);
+
+	// A login added again is read anew and sent once more before this.
+	it.each([
+		"provider_credential_profile_unavailable",
+		"provider_credential_profile_stale_generation",
+	])(
+		"says %s changed nothing, once the runtime read as it was",
+		async (code) => {
+			mocks.switchRuntime.mockRejectedValueOnce(
+				new DureAgentRuntimeChangeRefusal(refusal(code)),
+			);
+			const failure = await toAccount2();
+			const said = t("agents.accountSwitch.unchanged", {
+				reason: t("agents.chat.runtimeRepair.signInCause"),
+			});
+			expect(accountSwitchFailureSentence(failure)).toBe(said);
+			// As text too, so a waiting switch and the phone say the same.
+			expect(accountSwitchFailureSentence(String(failure))).toBe(said);
+		},
+	);
+
+	it.each([
+		// Under way, or not read: it may still finish.
+		[
+			"while it may still finish",
+			refusal("provider_credential_profile_unavailable"),
+		],
+		[
+			"for a login added again while it may still finish",
+			refusal("provider_credential_profile_stale_generation"),
+		],
+		// The check it names has its own words or the new-account dialog.
+		[
+			"naming a check of its own",
+			new DureAgentRuntimeChangeRefusal(
+				refusal(
+					"provider_credential_profile_unavailable",
+					"credential_file_untrusted: the login file is a link",
+				),
+			),
+		],
+	])("keeps a refusal %s as it is", async (_, answer) => {
+		mocks.switchRuntime.mockRejectedValueOnce(answer);
+		await expect(toAccount2()).resolves.toBe(answer);
 	});
 });

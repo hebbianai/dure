@@ -3,7 +3,6 @@ import {
 	MAX_ZOOM,
 	MIN_ZOOM,
 	clampZoom,
-	fitScale,
 	stepZoom,
 	wheelZoom,
 } from "@/lib/files/imageZoom";
@@ -26,11 +25,5 @@ describe("imageZoom", () => {
 		expect(wheelZoom(1, -400)).toBeCloseTo(Math.E);
 		expect(wheelZoom(1, 400)).toBeCloseTo(1 / Math.E);
 		expect(wheelZoom(MAX_ZOOM, -4000)).toBe(MAX_ZOOM);
-	});
-
-	it("맞춤 배율 — 긴 축 기준, 원본보다 키우지 않는다", () => {
-		expect(fitScale(2000, 1000, 1000, 1000)).toBe(0.5);
-		expect(fitScale(100, 100, 1000, 1000)).toBe(1);
-		expect(fitScale(0, 100, 1000, 1000)).toBe(1);
 	});
 });

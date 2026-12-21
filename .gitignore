@@ -48,6 +48,9 @@ __pycache__/
 # 들어올 수 있는 손으로 관리하는 파일(README 같은)까지 삼킨다.
 src-tauri/binaries/hmux-runtime-*
 src-tauri/binaries/hmux-*-*
+# A sidecar's copy on its way in. Builds staged side by side check that the
+# checkout is clean meanwhile (scripts/remote-git-checkout-helper-artifact.mjs).
+src-tauri/binaries/.hmux-*
 src-tauri/resources/hmux-remote/*/
 src-tauri/resources/remote-git-checkout-helper/*/
 src-tauri/resources/dure-cli/

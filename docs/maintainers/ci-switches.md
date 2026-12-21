@@ -1,9 +1,83 @@
 # CI switches
 
-Three parts of the CI can be switched off at once, without a merge. Use them when
+These parts of CI can be switched off at once, without a merge. Use them when
 the part misbehaves: a revert would have to pass the same checks, and for the
 first one it would wait in the very line it is meant to repair. They need write
 access, and a maintainer decides.
+
+## Linux queue runners
+
+`QUEUE_RUNNERS=self` routes the public checks' Linux jobs, including their
+reusable workflows, to a maintainer-owned Linux machine. The `runs-on`
+expression permits only `merge_group` in `hebbianai/dure`, reserving the pool
+for merge-queue entries. Every other value, including an absent variable, uses
+GitHub-hosted Ubuntu 24.04. Pushes to `main`, pull requests, manual dispatches,
+scheduled runs and workflow-run continuations always use hosted machines.
+macOS and Windows keep their existing runners.
+
+```sh
+# Enable only after the runners and the lead's watchdog are healthy.
+gh variable set QUEUE_RUNNERS --body self --repo hebbianai/dure
+# Fall back to hosted machines.
+gh variable set QUEUE_RUNNERS --body hosted --repo hebbianai/dure
+```
+
+The lead's Mac runs a launchd watchdog every minute. It reads the runner labels
+from main's workflow and its local reusable workflows at the same commit.
+After successful API reads show no online runner for a selected label for five
+minutes, it checks the runner services over SSH. Only confirmed inactive services
+trigger a switch to `hosted`. Failed API or SSH reads reset the offline timer
+and leave health unknown. They never trigger a switch, cancellation or rerun.
+Unused standby labels do not affect the decision. Every flip is logged.
+Jobs already assigned to a queue label retain that selection. To move them,
+the watchdog cancels affected trusted runs and reruns them with hosted routing.
+It reruns a main push only if it is still the newest push run for that workflow.
+An older push is cancelled without a rerun because the newer run covers it.
+Each cancellation and rerun is logged and reported to the lead. It never cancels
+pull request runs. Queue waits over 15 minutes on main's selected labels also
+require switching to hosted. The watchdog reports older labels separately
+until their jobs finish. A cancelled queue entry may need to be queued again.
+The watchdog never enables the switch.
+
+The runner service has a root-owned pre-job hook, outside the runner's writable
+directory, that validates GitHub's event payload and runner-owned context before
+checkout. It accepts only matching main pushes and main merge-group refs. The
+installed runner's hook handler must exclude workflow-supplied environment
+variables; verify this again when upgrading it. The repository requires approval
+for all outside contributors' fork runs. An organization runner group restricted
+to the main-ref workflow files provides a stronger access boundary; configuring
+that requires an organization administrator's decision and credentials.
+
+One runner service has 12 GiB for the app core control-plane matrix part,
+and two have 7 GiB each for the other Linux jobs. Two additional
+services remain stopped as standby. Every active service is limited to three
+CPU cores, with no swap and `CARGO_BUILD_JOBS=3`. The 26 GiB combined memory cap
+leaves headroom for the operating system. Each runs as a separate unprivileged
+account, with sudo only to its paired unprivileged script-test account.
+No job needs Docker. Node and pnpm follow the repository pins, and Rust
+follows `rust-toolchain.toml`.
+The machine is provisioned with the Tauri/WebKitGTK development packages,
+build tools, zsh, Python, OpenSSH and the GitHub CLI before runners start.
+Jobs do not install system packages. Cargo and package-manager downloads stay
+in each account's home. Runner tool caches and Cargo build output persist
+between trusted jobs. The Rust cache action runs only on hosted machines
+to protect the persistent runners' Cargo and Rustup binaries during cleanup.
+The app core test step sets `CARGO_INCREMENTAL=0` on both kinds of runner.
+
+The current route uses `dure-queue-large` only for the control-plane part and
+`dure-queue-v3` for other Linux jobs. During migration the 12 GiB runner also
+serves `dure-queue` and `dure-queue-v2` until older jobs drain. The 7 GiB runners
+have neither legacy label, so an older control-plane job cannot reach them.
+Remove the legacy labels after draining, leaving the large runner dedicated
+to its matrix part. The installed root-owned hook is outside every checkout
+and is updated manually only after the lead approves it. Runner auto-update
+is disabled. The watchdog reports a new release to the lead for review before
+an administrator installs it.
+
+Run `pnpm exec vitest run scripts/ci-queue-runners.test.mjs` to check every
+workflow's runner selection and the hook's payload validation. Keep registration
+tokens short-lived, register from the administrator's computer, and never store
+repository-administrator or personal tokens on the runner machine.
 
 ## The line for hosted macOS runners
 
@@ -40,12 +114,32 @@ is running, not pending. There is one at the front of each line: the ordinary on
 and a second one while more than 80 runs wait. Its log names the run it waits for
 at every look.
 
+## Pull requests giving way
+
+Pull request runs plan in three lanes, one at a time in each, and give way while
+a job of `main`, its merge queue or a release waits for a hosted Linux or Windows
+machine ([rule](ci.md#pull-requests-give-way-to-merges-and-releases)). While the
+repository variable `PULL_REQUESTS_GIVE_WAY` is `off`, pull request runs plan at
+once again and don't give way.
+
+```sh
+# off
+gh variable set PULL_REQUESTS_GIVE_WAY --body off --repo hebbianai/dure
+# on again
+gh variable delete PULL_REQUESTS_GIVE_WAY --repo hebbianai/dure
+```
+
+A job reads it when GitHub creates it, so it counts for runs that start after the
+change. Runs already waiting in a lane keep their place; a run at the front of
+one goes on at the latest 15 minutes after it started.
+
 ## Leaving macOS checks to the merge queue
 
 Pull requests leave their macOS checks to the merge queue, and the Windows
 installer to the nightly build, unless they have the label `ci: macos`
-([rule](ci.md#macos-checks-on-a-pull-request)). While the repository has the
-label `ci: macos on every pull request`, every pull request runs both itself
+([rule](ci.md#macos-checks-on-a-pull-request)). A maintainer's pull request also
+leaves its other Rust jobs to the queue. While the repository has the label
+`ci: macos on every pull request`, every pull request runs all of them itself
 again.
 
 ```sh

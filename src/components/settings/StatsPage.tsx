@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BarChart3, Bot, CalendarDays, Clock, Database, GitPullRequestArrow, Recycle, Sparkles } from "lucide-react";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { Titled } from "@/components/ui/tooltip";
-import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { ProviderUsageCard, type ProvStats } from "@/components/usage/ProviderUsageCard";
@@ -25,6 +24,7 @@ import { useOnShown } from "@/components/usage/useOnShown";
 import { useRecentUsage } from "@/components/usage/useRecentUsage";
 import { Button, ConfirmationButton } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
+import { compactDuration } from "@/lib/ui/moment";
 import {
   claudeCollectorInstall,
   usageStats,
@@ -54,7 +54,9 @@ const fmtDur = (ms: number) => {
   const d = Math.floor(totalMin / 1440);
   const h = Math.floor((totalMin % 1440) / 60);
   const m = totalMin % 60;
-  return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+  return compactDuration(
+    d > 0 ? [[d, "day"], [h, "hour"]] : h > 0 ? [[h, "hour"], [m, "minute"]] : [[m, "minute"]],
+  );
 };
 
 const fmtKDate = (ms: number) => {
@@ -270,9 +272,7 @@ export function StatsPage() {
   const offProviders = SCANNABLE_PROVIDERS.filter((p) => !isScanning(savedScan, p));
 
   return (
-    <>
-      <PageTitle title={t("settings.stats.title")} desc={t("settings.stats.description")} />
-      <div className="flex w-full flex-col">
+    <div className="flex w-full flex-col">
         {/* 상단 누적 통계 */}
         <SettingsSection first>
           <div className="flex flex-col gap-3">
@@ -507,7 +507,6 @@ export function StatsPage() {
           </div>
         </SettingsSection>
       </div>
-    </>
   );
 }
 

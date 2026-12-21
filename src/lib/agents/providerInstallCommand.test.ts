@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import {
 	INSTALLABLE_PROVIDER_IDS,
 	missingProviderInstallCommands,
@@ -19,6 +20,54 @@ describe("providerInstallGuidanceForRun", () => {
 			provider: "claude",
 			command: providerInstallCommand("claude", "macos"),
 		});
+	});
+
+	it("offers install for a local ProviderPreflightError only when absence is confirmed", () => {
+		const base = {
+			provider: "claude" as const,
+			command: "claude",
+			ready: false,
+			status: "not_found" as const,
+			message: "claude was not found",
+			shell: "/bin/zsh",
+			cwd: "/repo",
+			environmentSource: "login_shell" as const,
+			symlinkChain: [],
+			executable: false,
+			versionTimeoutMs: 10_000,
+			recoveryRequiresUserApproval: true,
+			suggestedRecovery: [],
+		};
+		expect(
+			providerInstallGuidanceForRun(
+				new ProviderPreflightError(base),
+				prepared,
+				"macos",
+			),
+		).toEqual({
+			provider: "claude",
+			command: providerInstallCommand("claude", "macos"),
+		});
+		expect(
+			providerInstallGuidanceForRun(
+				new ProviderPreflightError({
+					...base,
+					interactiveEnvironment: "timeout",
+				}),
+				prepared,
+				"macos",
+			),
+		).toBeUndefined();
+		expect(
+			providerInstallGuidanceForRun(
+				new ProviderPreflightError({
+					...base,
+					interactiveEnvironment: "failed",
+				}),
+				prepared,
+				"macos",
+			),
+		).toBeUndefined();
 	});
 
 	it.each([
@@ -180,16 +229,30 @@ describe("providerInstallCommand", () => {
 			"codex",
 			"kimi",
 			"gemini",
+			"cursor",
 			"pi",
 			"hermes",
 			"qwen-code",
 			"antigravity",
 		]);
 		for (const provider of INSTALLABLE_PROVIDER_IDS) {
-			expect(providerInstallCommand(provider, "windows")).toBeDefined();
+			if (provider !== "cursor") {
+				expect(providerInstallCommand(provider, "windows")).toBeDefined();
+			}
 			expect(providerInstallCommand(provider, "macos")).toBeDefined();
 			expect(providerInstallCommand(provider, "linux")).toBeDefined();
 		}
+	});
+
+	it("offers Cursor's official POSIX installer and verifies its installed command", () => {
+		for (const platform of ["macos", "linux"] as const) {
+			const command = providerInstallCommand("cursor", platform);
+			expect(command).toBe("curl -fsSL https://cursor.com/install | bash");
+			expect(
+				providerInstallExecutionCommand("cursor", command ?? "", platform),
+			).toContain("cursor-agent");
+		}
+		expect(providerInstallCommand("cursor", "windows")).toBeUndefined();
 	});
 
 	it("uses the first-party Pi and Hermes installers", () => {

@@ -35,6 +35,8 @@ export function AgentProjectMove({
 	const [open, setOpen] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [prepared, setPrepared] = useState<PreparedAgentProjectMove>();
+	// The last list seen, so a choice still reads while a refusal prepares anew.
+	const [projects, setProjects] = useState<PreparedAgentProjectMove["projects"]>([]);
 	const [projectId, setProjectId] = useState("");
 	const [plan, setPlan] = useState<AgentProjectMovePlan>();
 	const [error, setError] = useState<string>();
@@ -52,6 +54,7 @@ export function AgentProjectMove({
 	const prepare = async () => {
 		const next = await port.prepare();
 		setPrepared(next);
+		setProjects(next.projects);
 		if (next.recoveredPlan) {
 			setPlan(next.recoveredPlan);
 			setProjectId(next.recoveredPlan.workspaceMove.targetProject.projectId);
@@ -121,7 +124,7 @@ export function AgentProjectMove({
 						value={projectId}
 						disabled={busy || attempted || !prepared}
 						display={
-							prepared?.projects.find((p) => p.id === projectId)?.displayName ??
+							projects.find((p) => p.id === projectId)?.displayName ??
 							t("agents.projectMove.destination")
 						}
 						onValueChange={(value) => {
@@ -130,7 +133,7 @@ export function AgentProjectMove({
 							setError(undefined);
 						}}
 					>
-						{prepared?.projects.map((project) => (
+						{projects.map((project) => (
 							<SelectOption key={project.id} value={project.id}>
 								{project.displayName}
 							</SelectOption>
@@ -163,7 +166,7 @@ export function AgentProjectMove({
 									void run(async () => {
 										const status = await prepared?.status(plan);
 										setRepairAvailable(status === "repair_required");
-										if (status === "not_submitted") {
+										if (status === "not_changed") {
 											setPlan(undefined);
 											setAttempted(false);
 											setPrepared(undefined);

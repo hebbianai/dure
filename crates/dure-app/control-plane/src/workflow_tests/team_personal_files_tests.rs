@@ -150,6 +150,8 @@ fn carrying(conversation: &ResourceId, file: &AttachmentId, id: &str) -> Command
         mentions: Vec::new(),
         attachments: vec![file.clone()],
         client_id: client(id),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
@@ -339,4 +341,30 @@ async fn an_upload_is_kept_only_as_its_beginning_said() {
     let ended = end(&state, &again).await.unwrap();
     assert_eq!(ended["reply"]["reply"], "uploaded", "{ended}");
     assert_eq!(kept_files(&opened).len(), 1);
+}
+
+/// A phone sends longer parts, which its computer cuts into these. When the
+/// answer to one is lost, all of it comes again: what is there already is not
+/// written twice, and the rest goes on from there.
+#[tokio::test]
+async fn a_long_part_sent_again_goes_on_from_what_is_there() {
+    const PIECE: usize = 128 * 1024;
+    let (_root, state) = turned_on().await;
+    known_agent(&state, "agent-lead", "project-one").await;
+    let direct = direct_with(&state, "agent-lead").await;
+    let long: Vec<u8> = (0..8 * PIECE).map(|at| (at % 251) as u8).collect();
+    for came in [8, 3] {
+        let id = format!("u-{came}");
+        let begun = begin(&state, None, Some(&direct), "long.bin", &long, &id).await;
+        let upload = begun.unwrap()["upload"].clone();
+        for (at, piece) in long.chunks(PIECE).enumerate().take(came) {
+            part(&state, &upload, at * PIECE, piece).await.unwrap();
+        }
+        for (at, piece) in long.chunks(PIECE).enumerate() {
+            let taken = part(&state, &upload, at * PIECE, piece).await.unwrap();
+            assert_eq!(taken["received"], came.max(at + 1) * PIECE);
+        }
+        let ended = end(&state, &upload).await.unwrap();
+        assert_eq!(ended["reply"]["reply"], "uploaded", "{ended}");
+    }
 }

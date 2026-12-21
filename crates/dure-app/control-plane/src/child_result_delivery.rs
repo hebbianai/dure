@@ -87,7 +87,7 @@ use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::limit_stop::{LimitRecovery, LimitStop, limit_stop};
 use crate::run_links::{ChildRuntime, LinkedParent, child_runtime, terminal_exited};
-use crate::structured_provider_runtime::BACKGROUND_WORK_READ;
+use crate::structured_provider_runtime::{BACKGROUND_WORK_READ, ProviderWork};
 use crate::{BackendDispatchError, ServiceState, now_ms};
 
 mod host_reads;
@@ -114,6 +114,32 @@ const GITHUB: &str = "https://github.com/";
 /// How long one child's settlement may take, so a parent's page of children
 /// answers within its request deadline when one Host does not.
 const SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
+
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_SETTLEMENT_TIMEOUT: Duration;
+}
+
+#[cfg(test)]
+pub(crate) async fn with_settlement_timeout<T>(
+    timeout: Duration,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    TEST_SETTLEMENT_TIMEOUT.scope(timeout, work).await
+}
+
+fn settlement_timeout() -> Duration {
+    #[cfg(test)]
+    {
+        TEST_SETTLEMENT_TIMEOUT
+            .try_with(|timeout| *timeout)
+            .unwrap_or(SETTLEMENT_TIMEOUT)
+    }
+    #[cfg(not(test))]
+    {
+        SETTLEMENT_TIMEOUT
+    }
+}
 
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut interval = tokio::time::interval(TICK);
@@ -250,6 +276,13 @@ impl ChildResultDeliveries {
                 Due::These(due) => due.contains(&child.agent_id),
             } {
                 child.terminal = None;
+                // A backed-off uninspected terminal whose Host pass just
+                // finished (for example recording a missing Host record)
+                // should be re-observed promptly rather than sitting on its
+                // backoff timer (#2180).
+                if !child.paused && child.failures > 0 {
+                    child.retry_at_ms = 0;
+                }
             }
         }
     }
@@ -265,6 +298,18 @@ impl ChildResultDeliveries {
                     let reading = child.terminal.as_ref()?;
                     Some((child.agent_id.clone(), reading.inspection.clone()))
                 })
+                .collect(),
+        );
+        state.child_hosts.watch_uninspected(
+            self.children
+                .values()
+                .filter(|child| {
+                    !child.finished
+                        && !child.paused
+                        && child.terminal.is_none()
+                        && child.failures > 0
+                })
+                .map(|child| child.agent_id.clone())
                 .collect(),
         );
     }
@@ -673,6 +718,7 @@ async fn deliver_outcome(
             target: ChildNoticeTarget::Waiting(conversation.clone()),
             update: NoticeUpdate {
                 operation_id: operation_id.clone(),
+                heard_turn: child.heard_turn.clone(),
                 outcome: None,
             },
         })
@@ -818,6 +864,7 @@ async fn deliver_outcome(
         target: ChildNoticeTarget::Binding(Box::new(binding)),
         update: NoticeUpdate {
             operation_id: operation_id.clone(),
+            heard_turn: child.heard_turn.clone(),
             outcome: Some(NoticeOutcome {
                 earlier_input_id: input_id(operation_id, &parent, &observed.marker),
                 terminal_message_id: interaction_id(operation_id, &parent, &observed.marker),
@@ -895,7 +942,7 @@ async fn send_message(
                 markdown,
                 from: None,
                 hearing: Hearing::NextStep,
-                chat_notice: false,
+                chat_notice: None,
             },
         )
         .await
@@ -966,6 +1013,21 @@ async fn observe_child(
         // about, and one between runtimes reports once it settles.
         ChildRuntime::Gone | ChildRuntime::Changing => return Ok(Observation::Unknown),
     };
+    // The Host pass recorded this exact Host generation gone (`not_found` or
+    // `exited`): treat it as exited instead of retrying forever (#2180). A
+    // resumed child gets a new generation that the absence does not name.
+    if state.host_absences.archives(&authority) {
+        let prior = held
+            .filter(|held| held.authority == authority)
+            .map(|held| held.inspection);
+        let result = terminal_source(&selection, &authority, prior.as_ref());
+        return Ok(Observation::Outcome(ObservedOutcome {
+            outcome: ChildOutcomeV1::Exited,
+            interface: AgentInterface::Terminal,
+            marker: format!("exited:{}", authority.terminal_epoch),
+            result,
+        }));
+    }
     let inspection = match held.filter(|held| held.authority == authority) {
         Some(held) => held.inspection,
         None => match inspect_terminal(state, &selection, &authority).await? {
@@ -1059,7 +1121,8 @@ struct ChatReading {
 /// A chat child's conversation tail and the outcome it reports, or `None`
 /// once the conversation moved to another runtime. With `hold_turns`, a
 /// finished turn is no outcome while its provider reports work it started
-/// still running; a provider that hasn't answered in time fails the reading,
+/// still running, or a turn the conversation records a moment later
+/// (#2836); a provider that hasn't answered in time fails the reading,
 /// since it may still say so. One that can't say leaves the turn as the
 /// conversation gives it.
 async fn read_chat(
@@ -1091,12 +1154,12 @@ async fn read_chat(
     let (mut held, mut unsaid) = (false, false);
     if hold_turns && finished_turn {
         let runtimes = &state.structured_runtimes;
-        let background_work = runtimes
-            .source_background_work(binding, Instant::now() + BACKGROUND_WORK_READ)
+        let work = runtimes
+            .source_work(binding, Instant::now() + BACKGROUND_WORK_READ)
             .await
             .map_err(|_| BackendDispatchError::from("child_result_background_work_unanswered"))?;
-        held = background_work == Some(true);
-        unsaid = background_work.is_none()
+        held = matches!(work, Some(ProviderWork::Turn | ProviderWork::Background));
+        unsaid = work.is_none()
             && runtimes
                 .resolve(&binding.provider_id)
                 .is_some_and(|runtime| runtime.reports_background_work());
@@ -1148,7 +1211,7 @@ pub(crate) async fn settlement(state: &ServiceState, agent_id: &AgentIdV1) -> Ch
         reading: json!({ "state": "unavailable", "errorCode": code }),
         outcome_id: None,
     };
-    match tokio::time::timeout(SETTLEMENT_TIMEOUT, read_settlement(state, agent_id)).await {
+    match tokio::time::timeout(settlement_timeout(), read_settlement(state, agent_id)).await {
         Ok(Ok((reading, marker))) => ChildSettlement {
             reading,
             outcome_id: marker.as_deref().map(outcome_id),
@@ -1171,6 +1234,15 @@ async fn read_settlement(
         ),
         ChildRuntime::Gone | ChildRuntime::Changing => working,
         ChildRuntime::Terminal(selection, authority) => {
+            if state.host_absences.archives(&authority) {
+                return Ok((
+                    json!({
+                        "state": ChildOutcomeV1::Exited.code(),
+                        "turnCompletedCount": Value::Null,
+                    }),
+                    Some(format!("exited:{}", authority.terminal_epoch)),
+                ));
+            }
             // Another provider runs in the Session now.
             let Some(inspection) = inspect_terminal(state, &selection, &authority).await? else {
                 return Ok(working);

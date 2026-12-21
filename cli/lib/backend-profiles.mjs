@@ -13,6 +13,7 @@ import { TextDecoder } from "node:util";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import { isDureBackendProfileIdV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, record } from "./contracts/wire-validation.mjs";
+import { shortId } from "./short-id.mjs";
 
 export const BACKEND_PROFILES_SCHEMA_VERSION = 1;
 export const BACKEND_PROFILES_KIND = "dure.backend_profiles";
@@ -822,6 +823,6 @@ export function formatBackendProfilesReport(report) {
     `  auth: ${profile.auth.kind}`,
     `  trust: ${profile.trust.kind}`,
     ...(profile.hostKeysPinned === false ? [`  host keys: ${pinsNoKey(profile.id)}`] : []),
-    `  backend: ${profile.expected.backendId}@${profile.expected.generation}`,
+    `  backend: ${profile.expected.backendId}@${shortId(profile.expected.generation)}`,
   ].join("\n");
 }

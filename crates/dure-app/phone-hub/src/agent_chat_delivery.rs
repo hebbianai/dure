@@ -1,20 +1,28 @@
-//! How one message from the phone settles at a turn boundary (#1814).
+//! What became of one message from the phone.
+//!
+//! The backend decides where it goes (`agent_conversation.deliver_input`,
+//! #2133), and [`delivered`] reads its answer. The rest of this module is the
+//! rule a backend without that operation still gets: how a message settles at
+//! a turn boundary (#1814). It goes in 0.4.0.
 //!
 //! The hub reads the conversation, then writes the message as a new turn
 //! while none runs or as a steer into the running one. A turn can start or
 //! end between that read and the write, the provider may have no mid-turn
 //! channel or may have exited, and it can refuse a steer it was given. The
 //! message then waits in the conversation's queue, which starts the next
-//! turn. `dure send` and the desktop chat settle their input by the same rule
-//! (`cli/lib/contracts/agent-input-delivery.mjs`); this copy and that one are
-//! held to `crates/dure-app/testdata/agent-input-delivery-v1.json`.
+//! turn. `dure send` and the desktop chat keep the same rule for such a
+//! backend (`cli/lib/contracts/agent-input-delivery.mjs`); this copy and that
+//! one are held to `crates/dure-app/testdata/agent-input-delivery-v1.json`.
 //!
 //! A refused steer may be recorded under the message's ID, and the queue takes
 //! no ID that already has a turn effect, so the queued copy takes IDs of its
 //! own ([`PressIds`]).
 
 use super::agent_chat::BackendFailure;
-use dure_app::{AgentInputReceiptV1, AgentQueuedTurnStateV1, AgentTurnEffectStateV1};
+use dure_app::{
+    AgentInputDeliveryV1, AgentInputReceiptV1, AgentInteractionSessionIdV1, AgentQueuedTurnStateV1,
+    AgentTurnEffectStateV1, refused_steer_queue_id,
+};
 use dure_hub_protocol::agent_chat::AgentChatDelivery;
 use serde_json::Value;
 
@@ -32,6 +40,7 @@ pub(crate) struct InputIds {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PressIds {
     pub direct: InputIds,
+    /// Only for a backend without `deliver_input`. It goes in 0.4.0.
     pub queued: InputIds,
 }
 
@@ -50,7 +59,7 @@ impl PressIds {
     }
 }
 
-/// What became of one message, by a write's answer or by what the
+/// What became of one message, by the backend's answer or by what the
 /// conversation keeps of it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Outcome {
@@ -58,6 +67,7 @@ pub(crate) enum Outcome {
     /// Its provider refused it, with the provider's receipt. A refused steer
     /// stays in the timeline without reaching the agent.
     Failed {
+        /// Only for a backend without `deliver_input`. It goes in 0.4.0.
         steered: bool,
         provider_receipt: Option<Value>,
     },
@@ -75,6 +85,7 @@ pub(crate) enum Outcome {
 /// there: the provider has no mid-turn channel; it exited, and queued input
 /// makes the backend start it again; or the turn the write was aimed at
 /// changed (one started, or the running one ended).
+/// It goes in 0.4.0.
 const QUEUE_AFTER: [(&str, AgentChatDelivery); 3] = [
     (
         "agent_conversation_steer_unsupported",
@@ -90,14 +101,63 @@ const QUEUE_AFTER: [(&str, AgentChatDelivery); 3] = [
 /// Refusals of a new turn or a steer that may come after the conversation
 /// recorded it: a conflict mostly comes before, but can come after the
 /// provider took the input, and the provider's own refusal is recorded.
+/// It goes in 0.4.0.
 const MAY_FOLLOW_RECORD: [&str; 2] = [
     "agent_conversation_conflict",
     "agent_conversation_provider_failed",
 ];
 
+/// What became of a message by the backend's answer to
+/// `agent_conversation.deliver_input`, which decided where it went. The record
+/// the answer carries must be this message's: in `session`, with its text,
+/// under its own ID or the one a steer its provider refused queues it under.
+/// Anything else is not confirmed.
+pub(crate) fn delivered(
+    answer: &Value,
+    session: &AgentInteractionSessionIdV1,
+    sent: &InputIds,
+    input: &str,
+) -> Outcome {
+    let field = |name: &str| answer.get(name).cloned().unwrap_or(Value::Null);
+    let (Ok(delivery), Ok(kept)) = (
+        serde_json::from_value::<AgentInputDeliveryV1>(field("delivery")),
+        serde_json::from_value::<AgentInputReceiptV1>(field("input")),
+    ) else {
+        return Outcome::Uncertain;
+    };
+    let intent = kept.intent();
+    let id = intent.client_message_id.as_str();
+    let ours =
+        id == sent.client_message_id || id == refused_steer_queue_id(&sent.client_message_id);
+    if !ours || intent.interaction_session_id != *session || intent.input != input {
+        return Outcome::Uncertain;
+    }
+    Outcome::Delivered(match delivery {
+        AgentInputDeliveryV1::Started => AgentChatDelivery::Started,
+        AgentInputDeliveryV1::Steered => AgentChatDelivery::Steered,
+        AgentInputDeliveryV1::Queued => AgentChatDelivery::Queued,
+        AgentInputDeliveryV1::Relaunching => AgentChatDelivery::Relaunching,
+        // A queued copy the person withdrew never reached the agent.
+        AgentInputDeliveryV1::Unconfirmed | AgentInputDeliveryV1::Withdrawn => {
+            return Outcome::Uncertain;
+        }
+        AgentInputDeliveryV1::Refused => {
+            let provider_receipt = match kept {
+                AgentInputReceiptV1::Turn { receipt } => receipt.provider_receipt,
+                AgentInputReceiptV1::Queued { .. } => None,
+            };
+            return Outcome::Failed {
+                steered: false,
+                provider_receipt,
+            };
+        }
+    })
+}
+
 /// What the conversation's record of one input says became of it. `sent`
 /// names the input; a record of another turn than the one `sent` starts is a
 /// steer. A turn its provider has not confirmed is not delivered.
+/// It goes in 0.4.0.
 pub(crate) fn recorded(input: &AgentInputReceiptV1, sent: &InputIds) -> Outcome {
     match input {
         AgentInputReceiptV1::Queued { receipt }
@@ -139,7 +199,7 @@ pub(crate) fn recorded(input: &AgentInputReceiptV1, sent: &InputIds) -> Outcome 
 /// the first write's ID (`None` for nothing); that is the outcome when there is
 /// one, so nothing is delivered twice. A message the conversation did not take
 /// is written to its queue by `enqueue`, and is heard as the delivery its
-/// reason names once the queue has it.
+/// reason names once the queue has it. It goes in 0.4.0.
 pub(crate) fn settle(
     written: Outcome,
     kept: impl FnOnce() -> Option<Outcome>,
@@ -159,6 +219,7 @@ pub(crate) fn settle(
     }
 }
 
+/// Whether `outcome` is a refusal in [`MAY_FOLLOW_RECORD`]. It goes in 0.4.0.
 fn may_follow_record(outcome: &Outcome) -> bool {
     matches!(
         outcome,
@@ -169,7 +230,7 @@ fn may_follow_record(outcome: &Outcome) -> bool {
 /// How the phone hears a message that goes into the queue instead, or `None`
 /// when it stays as it is: the conversation kept nothing of a write refused
 /// for a reason in [`QUEUE_AFTER`], or kept it only as a steer its provider
-/// refused.
+/// refused. It goes in 0.4.0.
 fn queued_as(outcome: &Outcome) -> Option<AgentChatDelivery> {
     match outcome {
         Outcome::WriteFailed(failure) => QUEUE_AFTER
@@ -181,6 +242,8 @@ fn queued_as(outcome: &Outcome) -> Option<AgentChatDelivery> {
     }
 }
 
+/// The rule for a backend without `deliver_input`, against the shared table.
+/// It goes in 0.4.0, with it.
 #[cfg(test)]
 mod tests {
     use super::*;

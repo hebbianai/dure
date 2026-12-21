@@ -44,6 +44,7 @@ import {
 	type PreparedAgentRemoval,
 	prepareAgentRemoval,
 } from "@/lib/agents/resourceLifecycle";
+import { t } from "@/lib/i18n";
 import { gitStatus } from "@/lib/ipc";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -117,6 +118,13 @@ afterEach(() => {
 });
 
 describe("KillAgentDialog", () => {
+    it("says the No-project folder stays and shows its path without offering disk deletion", () => {
+        const path = "/Users/person/Dure/Agents/release-notes-1a2b3c4d";
+        const agent = { ...dedicatedAgent, branch: "", projectId: "", worktreePath: path };
+        render(<KillAgentDialog agent={agent} onClose={vi.fn()} />);
+        expect(screen.getByText(t("agents.remove.keptFolder", { path }))).toBeTruthy();
+        expect(screen.queryByRole("switch")).toBeNull();
+    });
 	it("finishes agent removal without a disk step when the worktree is already absent", async () => {
 		vi.mocked(prepareAgentRemoval).mockResolvedValueOnce({ preview: {
 			agents: [dedicatedAgent],

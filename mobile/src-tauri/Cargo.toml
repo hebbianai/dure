@@ -1,6 +1,6 @@
 [package]
 name = "dure-mobile"
-version = "0.1.13"
+version = "0.1.15"
 description = "Dure mobile attach client"
 authors = ["kattpish"]
 edition = "2021"
@@ -129,8 +129,9 @@ zeroize = "1"
 # Face ID / fingerprint before an approval.
 tauri-plugin-biometric = "2"
 
-# The phone's credentials on Android: sealed files under a Keystore key,
-# reached through JNI (`credential_store/android.rs`). The versions tao
+# Reached through JNI on Android: the phone's credentials, sealed files under a
+# Keystore key (`credential_store/android.rs`), and the app that opens a file
+# which came with a message (`received_file_android.rs`). The versions tao
 # already brings, so no new crate is built.
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
@@ -143,6 +144,8 @@ ndk-context = "0.1"
 libc = "0.2"
 
 # UIKit clipboard reads are explicit user actions on the main thread.
+# UIDocumentInteractionController: a file that came with a message, in Quick
+# Look (`received_file_ios.rs`).
 # UserNotifications: responses to remote alerts and the notice an answer
 # from one posts when it fails (`push_ios.rs`); completion handlers are blocks.
 # NSFileManager and NSURL: the App Group container the notification service
@@ -159,7 +162,7 @@ core-foundation-sys = "0.8"
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSData", "NSString", "NSError", "NSBundle", "NSDictionary", "NSFileManager", "NSJSONSerialization", "NSURL", "NSValue"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIPasteboard", "UIImage", "UIApplication"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIPasteboard", "UIImage", "UIApplication", "UIDocumentInteractionController", "UIResponder", "UIViewController"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 
 [dev-dependencies]

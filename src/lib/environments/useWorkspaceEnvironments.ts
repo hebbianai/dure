@@ -6,7 +6,7 @@ import {
 import { environmentPending } from "./workspaceEnvironmentContract";
 
 /** Poll only while a visible lifecycle operation is pending. Mutations are never replayed. */
-export function useWorkspaceEnvironments(enabled = true) {
+export function useWorkspaceEnvironments() {
 	const [snapshot, setSnapshot] = useState<EnvironmentSnapshot | null>(null);
 	const [error, setError] = useState<unknown>(null);
 	const requestSequence = useRef(0);
@@ -29,14 +29,13 @@ export function useWorkspaceEnvironments(enabled = true) {
 	}, []);
 	const pending = snapshot?.environments.some(environmentPending) ?? false;
 	useEffect(() => {
-		if (!enabled) return;
 		void refresh().catch(() => {});
 		return () => {
 			requestSequence.current += 1;
 		};
-	}, [enabled, refresh]);
+	}, [refresh]);
 	useEffect(() => {
-		if (!enabled || !pending) return;
+		if (!pending) return;
 		let disposed = false;
 		let timer: number;
 		const poll = async () => {
@@ -48,6 +47,6 @@ export function useWorkspaceEnvironments(enabled = true) {
 			disposed = true;
 			window.clearTimeout(timer);
 		};
-	}, [enabled, pending, refresh]);
+	}, [pending, refresh]);
 	return { snapshot, error, refresh };
 }

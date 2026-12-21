@@ -1,4 +1,4 @@
-/** Monochrome provider geometry shared by desktop and mobile. App-icon tiles
+/** Provider geometry shared by desktop and mobile. App-icon tiles
  * belong to agentLogos; these paths carry no background or internal padding. */
 export interface ProviderGlyphShape {
 	readonly viewBox: string;
@@ -28,11 +28,7 @@ const shapes = new Map<string, ProviderGlyphShape>([
 		"pi",
 		{
 			viewBox: "1 1 12 12",
-			paths: [
-				"M1 1h9v6H7v3H4v3H1V1Zm3 3v3h3V4H4Z",
-
-				"M10 7h3v6h-3V7Z",
-			],
+			paths: ["M1 1h9v6H7V4H1Z", "M1 4h3v3h3v3H4v3H1Z", "M10 7h3v6h-3V7Z"],
 		},
 	],
 ]);

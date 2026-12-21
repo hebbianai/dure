@@ -1,5 +1,7 @@
 /** Verified provider installers for onboarding; unknown targets stay unset. */
 
+import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
+import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
 import { t } from "@/lib/i18n";
 import { asRecord } from "@/lib/payloadGuards";
 import {
@@ -35,7 +37,13 @@ export function providerInstallGuidanceForRun(
 		failure?.code === "remote_provider_preflight_failed" &&
 		failure.reason === "executable_not_found" &&
 		failure.provider === context.provider;
-	if (!context || !(backendMissesIt || hostMissesIt)) return undefined;
+	const localPreflightMissesIt =
+		context?.source === "local" &&
+		cause instanceof ProviderPreflightError &&
+		cause.preflight.provider === context.provider &&
+		preflightDisplay(cause.preflight).key === "missing";
+	if (!context || !(backendMissesIt || hostMissesIt || localPreflightMissesIt))
+		return undefined;
 	const { provider } = context;
 	const target = context.source === "ssh" ? SSH_HOST_PLATFORM : platform;
 	const command =
@@ -72,6 +80,7 @@ export const INSTALLABLE_PROVIDER_IDS = [
 	"codex",
 	"kimi",
 	"gemini",
+	"cursor",
 	"pi",
 	"hermes",
 	"qwen-code",
@@ -157,6 +166,14 @@ const COMMANDS: Partial<Record<Provider, ProviderInstallCommands>> = {
 	gemini: {
 		npmPackage: "@google/gemini-cli",
 		verificationPlatforms: { windows: "where.exe /Q gemini" },
+	},
+	cursor: {
+		posixScript: { url: "https://cursor.com/install", shell: "bash" },
+		platforms: {},
+		verificationPlatforms: {
+			macos: '"$HOME/.local/bin/cursor-agent" --version',
+			linux: '"$HOME/.local/bin/cursor-agent" --version',
+		},
 	},
 	pi: { npmPackage: "@earendil-works/pi-coding-agent" },
 	hermes: {

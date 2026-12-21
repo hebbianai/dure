@@ -2155,6 +2155,9 @@ fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
     let first_session = first_successor["sessionId"].as_str().unwrap();
     wait_for_exited(&discovery_root, request.workspace_id(), first_session);
 
+    // Keep the final successor live across the root replay check so the
+    // fixture's 1-second default sleep cannot expire and trigger a third advance.
+    fs::write(state.path().join("hold-open"), b"1").unwrap();
     let advanced = creator
         .create_or_reconcile_and_advance(request.clone())
         .expect("a root retry must traverse and retire the Exited successor");
@@ -2166,7 +2169,7 @@ fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
     assert_eq!(successor_edges(&discovery_root).len(), 2);
 
     let replayed = creator
-        .create_or_reconcile_and_advance(request)
+        .create_or_reconcile_and_advance(request.clone())
         .expect("the complete chain must replay from its root");
     let ManagedCreateAdvanceResolution::Advanced(replayed) = replayed else {
         panic!("the complete chain must return its live tail")
@@ -2178,6 +2181,13 @@ fn root_retry_advances_past_an_exited_successor_after_create_response_loss() {
     assert_eq!(
         replayed.receipt().generation_fence(),
         advanced.receipt().generation_fence()
+    );
+
+    fs::remove_file(state.path().join("hold-open")).unwrap();
+    wait_for_exited(
+        &discovery_root,
+        request.workspace_id(),
+        advanced.receipt().session_id(),
     );
 }
 

@@ -100,7 +100,8 @@ export function managedCredentialSwitchFailureMessage(
 	agent: Agent | undefined,
 	error: unknown,
 ): string {
-	const failure = String(error);
+	// The error's own words: never its class name in front of them (#2662).
+	const failure = error instanceof Error ? error.message : String(error);
 	if (!agent) return failure;
 	const identityBlock = managedCredentialSwitchIdentityBlock(agent);
 	const reason = identityBlock?.reason;

@@ -95,6 +95,7 @@ async fn runtime_idle_refusal_fresh_fence_uses_real_hmux() {
         requested_at_ms: selection.updated_at_ms + 1,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
+        target_provider_id: None,
     };
     state
         .store

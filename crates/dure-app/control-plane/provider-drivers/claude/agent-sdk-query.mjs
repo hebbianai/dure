@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { createClaudeQueryInteractionBroker } from "./agent-sdk-interactions.mjs";
 import {
@@ -14,7 +14,7 @@ import {
 	claudeRuntimeArtifactDescriptor,
 } from "./claude-runtime-artifact.mjs";
 import { createClaudeRelaySpawner } from "./relay-spawned-process.mjs";
-import { fitsSharedClaudeSdkHostEvent, turnFailurePayload } from "./shared-sdk-host.mjs";
+import { fitsSharedClaudeSdkHostEvent } from "./shared-sdk-host.mjs";
 import { createTurnPrompts, PROMPT_WAITING_AFTER_MS } from "./turn-prompts.mjs";
 
 const DEFAULT_INITIALIZATION_TIMEOUT_MS = 30_000;
@@ -28,6 +28,9 @@ const MAX_METADATA_STRING_BYTES = 4 * 1024;
 const MAX_ACTIVE_TOOL_CALLS = 256;
 // The shared host's bound on one Query's live background tasks.
 const MAX_BACKGROUND_TASKS = 1_024;
+// How long a background task's report that reaches Claude at rest counts as
+// work before Claude begins its turn on it, which takes milliseconds.
+const DEFAULT_REPORTED_TASK_GRACE_MS = 2_000;
 const MAX_CANONICAL_STREAM_TEXT_BYTES = 256 * 1024;
 const MAX_STREAM_DELTA_BYTES = 2 * 1024 * 1024;
 const MAX_TRACE_CONTEXT_BYTES = 4 * 1024;
@@ -181,6 +184,9 @@ function turnFailureReason(message, signals, usageLimitPrefixes) {
 		return "usage_limit";
 	}
 	const status = message.api_error_status;
+	// 402: the account is out of credits or over its plan, which another
+	// account is not (#3246).
+	if (status === 402) return "usage_limit";
 	if (status === 401 || status === 403) return "authentication_failed";
 	if (status === 429) return limit;
 	return "provider_error";
@@ -237,18 +243,17 @@ function turnFailureCause(message, assistantError) {
 	});
 }
 
-/** Why a turn failed, as the host turn's rejection and a turn Claude ran on
- * its own both carry it: the reason, Claude's own cause and, at a limit,
- * when that resets. `signals` are what the turn's main thread reported: its
- * newest assistant error and its rejected rate-limit reading, with the reset
- * that names. */
-function turnFailure(message, signals, usageLimitPrefixes) {
-	const reason = turnFailureReason(message, signals, usageLimitPrefixes);
+/** Why a turn failed, as its rejection carries it: the reason, Claude's own
+ * cause and, at a limit, when that resets. `turn` holds what its main
+ * thread reported: its newest assistant error and its rejected rate-limit
+ * reading, with the reset that names. */
+function turnFailure(message, turn, usageLimitPrefixes) {
+	const reason = turnFailureReason(message, turn, usageLimitPrefixes);
 	return {
 		reason,
-		providerCause: turnFailureCause(message, signals.lastAssistantError),
+		providerCause: turnFailureCause(message, turn.lastAssistantError),
 		...(reason === "usage_limit" || reason === "rate_limit"
-			? { resetsAtMs: usageLimitResetsAtMs(message, signals.rejectedReading) }
+			? { resetsAtMs: usageLimitResetsAtMs(message, turn.rejectedReading) }
 			: {}),
 	};
 }
@@ -593,15 +598,23 @@ function resultSummary(message, sdkUserMessageId, signals, usageLimitPrefixes) {
 	});
 }
 
-/** Whether a result ends a turn Claude ran on its own rather than the host's.
- * Claude runs such turns between the host's: a background task it started
- * reports back, or a wakeup it scheduled fires. Their result names none of
- * the host's prompts, and one with no host turn open is always Claude's own.
- * A host prompt that reaches Claude during such a turn waits for a turn of
- * its own unless a tool boundary is still ahead; there Claude folds it into
- * its own turn, whose result then answers the host turn too. */
-function ownTurnResult(message, turn) {
-	return !turn?.prompts.answeredBy(message.user_message_uuid);
+/** Whether `message` is Claude at work on its main thread: the init it
+ * starts every turn with, its reply as it streams or once it is complete, or
+ * a turn's result. A background subagent's messages name the tool call that
+ * started it, and the level of background tasks is no work of a turn. */
+function mainThreadWork(message) {
+	if (!message || typeof message !== "object") return false;
+	switch (message.type) {
+		case "system":
+			return message.subtype === "init";
+		case "result":
+			return true;
+		case "assistant":
+		case "stream_event":
+			return message.parent_tool_use_id === null;
+		default:
+			return false;
+	}
 }
 
 function mainToolResultBlocks(message) {
@@ -685,6 +698,7 @@ export function createClaudeAgentSdkQueryFactory({
 	createRelaySpawner = createClaudeRelaySpawner,
 	initializationTimeoutMs,
 	promptWaitingAfterMs,
+	reportedTaskGraceMs,
 	runtimeArtifact,
 	sdkVersion,
 	startup,
@@ -711,13 +725,25 @@ export function createClaudeAgentSdkQueryFactory({
 		PROMPT_WAITING_AFTER_MS,
 		"prompt_waiting_after_invalid",
 	);
+	reportedTaskGraceMs = timeout(
+		reportedTaskGraceMs,
+		DEFAULT_REPORTED_TASK_GRACE_MS,
+		"reported_task_grace_invalid",
+	);
 	if (typeof startup !== "function") throw adapterError("startup_export_required");
 	if (typeof createRelaySpawner !== "function") throw adapterError("relay_spawner_required");
 
-	return async ({ binding: rawBinding, emit, signal, terminal }) => {
+	// `ownTurn` hears of each turn Claude begins by itself, with its ID and
+	// the promise of its end, as `startTurn` returns a host turn's; Claude's
+	// stream goes on once the promise `ownTurn` returns settles.
+	return async ({ binding: rawBinding, emit, ownTurn, signal, terminal }) => {
 		const binding = queryBinding(rawBinding);
 		const runtime = attestClaudeRuntimeArtifact(runtimeArtifact);
-		if (typeof emit !== "function" || typeof terminal !== "function") {
+		if (
+			typeof emit !== "function" ||
+			typeof ownTurn !== "function" ||
+			typeof terminal !== "function"
+		) {
 			throw adapterError("host_callbacks_invalid");
 		}
 		if (!signal || typeof signal.addEventListener !== "function") {
@@ -735,15 +761,11 @@ export function createClaudeAgentSdkQueryFactory({
 		});
 		if (typeof relaySpawner !== "function") throw adapterError("relay_spawner_invalid");
 
+		// The turn Claude runs now: one the host started, or one Claude began
+		// by itself.
 		let activeTurn;
-		// What Claude's main thread reported while no host turn is open: the
-		// signals of a turn it runs on its own, which classify that turn's
-		// result as a host turn's signals classify its result. Every result
-		// ends the turn they were for.
-		let ownTurn = {};
-		// Where the running turn's signals go: the host turn open now, else
-		// Claude's own.
-		const runningTurn = () => activeTurn ?? ownTurn;
+		// Claude begins no turn of its own before a prompt has reached it.
+		let promptSent = false;
 		// Why the host closes the session, once it does: "planned", or the
 		// failure it closes on.
 		let closing = null;
@@ -761,7 +783,46 @@ export function createClaudeAgentSdkQueryFactory({
 			identity: binding.identity,
 		});
 
-		// A result that does not end the host turn leaves it open for a later
+		const createTurn = ({ clientMessageId, own, sdkUserMessageId }) => {
+			const turn = {
+				...deferred(),
+				clientMessageId,
+				finalAssistantTextBlock: null,
+				// The /compact commands sent into the turn, its own prompt
+				// and each steer, that no summary has answered yet.
+				compactCommands: [],
+				// A turn Claude began by itself, which no prompt of the
+				// host's started.
+				own,
+				// Every prompt sent into this turn, its own and each steer;
+				// Claude's results for the turn name one of them. The turn
+				// ends at a result only once Claude has taken up each of them.
+				prompts: createTurnPrompts({
+					emit,
+					isCurrent: () => activeTurn === turn && !closing && !terminalDelivered,
+					waitingAfterMs: promptWaitingAfterMs,
+				}),
+				sdkUserMessageId,
+				tools: new Map(),
+			};
+			return turn;
+		};
+		// Claude began a turn by itself with none open: a background task it
+		// started reported back, or a wakeup it scheduled fired. It runs as a
+		// turn the host started does, under an ID of its own. The host hears
+		// of it before Claude's stream goes on, so the turn begins after the
+		// one before it ended and holds all Claude says in it.
+		const openOwnTurn = () => {
+			settleReportedTask();
+			const turn = createTurn({
+				clientMessageId: `provider-turn-${randomUUID()}`,
+				own: true,
+				sdkUserMessageId: null,
+			});
+			activeTurn = turn;
+			return ownTurn({ clientMessageId: turn.clientMessageId, completion: turn.promise });
+		};
+		// A result that does not end the turn leaves it open for a later
 		// answer; what was said before that result is not the turn's answer.
 		const awaitLaterAnswer = (turn) => {
 			turn.finalAssistantTextBlock = null;
@@ -837,6 +898,21 @@ export function createClaudeAgentSdkQueryFactory({
 		// later meets the prompt instead of showing it twice.
 		const emitUserMessage = (clientMessageId, providerMessageId) =>
 			emit("provider_user_message", { clientMessageId, providerMessageId });
+		// The CLI reads every prompt, a turn's own and each steer, from one
+		// streaming input, under the uuid it was sent with.
+		const pushPrompt = (sdkUserMessageId, text) =>
+			input.push(
+				Object.freeze({
+					message: Object.freeze({
+						content: Object.freeze([Object.freeze({ text, type: "text" })]),
+						role: "user",
+					}),
+					parent_tool_use_id: null,
+					session_id: providerSessionId ?? "",
+					type: "user",
+					uuid: sdkUserMessageId,
+				}),
+			);
 		const handleStreamEvent = (message) => {
 			const event = object(message.event, "stream_event_invalid");
 			switch (event.type) {
@@ -926,6 +1002,27 @@ export function createClaudeAgentSdkQueryFactory({
 		// listed them. The level is per process: this query's process starts
 		// with none, and every membership change replaces the whole set.
 		let backgroundTaskCount = 0;
+		// A background task reported back to Claude, and Claude has not begun
+		// a turn on the report yet: until it does, the task still counts as
+		// running, so the agent never reads waiting in between (#2836). Claude
+		// begins that turn at once at rest, or right after the turn the report
+		// came in, so the grace runs from then. A report that begins no turn,
+		// or that Claude took into the running turn, counts for the grace at
+		// most. Null while the turn the report came in runs.
+		let reportedTask;
+		const settleReportedTask = () => {
+			clearTimeout(reportedTask);
+			reportedTask = undefined;
+		};
+		const holdReportedTask = () => {
+			settleReportedTask();
+			if (activeTurn) {
+				reportedTask = null;
+				return;
+			}
+			reportedTask = setTimeout(settleReportedTask, reportedTaskGraceMs);
+			reportedTask.unref?.();
+		};
 		// What set off the compaction whose summary comes next: Claude
 		// streams the boundary, then the summary as a synthetic user message.
 		// Undefined while none is under way, null when the boundary says
@@ -1065,6 +1162,9 @@ export function createClaudeAgentSdkQueryFactory({
 				}
 				return;
 			}
+			if (message.type === "system" && message.subtype === "task_notification" && promptSent) {
+				holdReportedTask();
+			}
 			if (message.type === "system" && message.subtype === "background_tasks_changed") {
 				// Replace, never pair task_started/task_notification edges: a
 				// missed edge must not leave work that ended counted as running.
@@ -1161,8 +1261,8 @@ export function createClaudeAgentSdkQueryFactory({
 				// Only the main thread's newest message counts: a subagent's or an
 				// earlier retried failure must not label an unrelated stop. The
 				// turn's failure carries it with Claude's words, not this message.
-				if (parentToolUseId === null) {
-					runningTurn().lastAssistantError =
+				if (activeTurn && parentToolUseId === null) {
+					activeTurn.lastAssistantError =
 						typeof message.error === "string" ? message.error : undefined;
 				}
 				emit("assistant_message_completed", {
@@ -1187,9 +1287,9 @@ export function createClaudeAgentSdkQueryFactory({
 			// A rejected reading is a usage window that refuses the account's
 			// turns, with its reset, unless extra usage carries it past the
 			// window; a later allowed reading means it no longer does.
-			if (message.type === "rate_limit_event") {
+			if (message.type === "rate_limit_event" && activeTurn) {
 				const info = message.rate_limit_info;
-				runningTurn().rejectedReading =
+				activeTurn.rejectedReading =
 					info?.status === "rejected"
 						? {
 								overage: info.isUsingOverage === true || info.overageInUse === true,
@@ -1209,26 +1309,24 @@ export function createClaudeAgentSdkQueryFactory({
 					);
 				}
 			}
-			if (message.type === "result" && ownTurnResult(message, activeTurn)) {
-				// Claude's own turn ended; its result stays provider evidence.
-				// Claude answers a host prompt still queued in a later turn, so
-				// an active turn stays open for it, and reports its own end.
-				if (activeTurn) awaitLaterAnswer(activeTurn);
-				// With none open, the conversation stopped where Claude's own
-				// turn failed, as where a host turn fails: the limit that refused
-				// a background task's report stops the agent as one that refused
-				// a prompt (#2790). The turn is named after its result.
-				else if (resultFailed(message)) {
-					emit("provider_turn_failed", {
-						turnId: `provider-turn-${operationToken(message.uuid, "result_uuid_invalid")}`,
-						...turnFailurePayload(turnFailure(message, ownTurn, usageLimitPrefixes)),
-					});
-				}
-				ownTurn = {};
-			} else if (message.type === "result") {
-				ownTurn = {};
+			// Claude runs a turn of its own inside an open turn when a background
+			// task's report or a wakeup comes before the turn's prompt: its
+			// result names none of the turn's prompts while one still waits.
+			// Claude answers that prompt in a later turn, so the turn stays open
+			// for it. A prompt that reaches Claude while a tool boundary is still
+			// ahead is folded in, and the result that names it answers the turn.
+			if (
+				message.type === "result" &&
+				activeTurn &&
+				!activeTurn.prompts.answeredBy(message.user_message_uuid)
+			) {
+				awaitLaterAnswer(activeTurn);
+			} else if (message.type === "result" && activeTurn) {
 				const turn = activeTurn;
+				// A turn Claude began by itself also ends at a result that names
+				// a command of its own, such as the wakeup that started it.
 				if (
+					!turn.own &&
 					message.user_message_uuid !== undefined &&
 					!turn.prompts.has(message.user_message_uuid)
 				) {
@@ -1251,7 +1349,9 @@ export function createClaudeAgentSdkQueryFactory({
 						MAX_CANONICAL_STREAM_TEXT_BYTES,
 					);
 					// The pinned SDK makes result.result authoritative when the final stream is absent.
-					const providerMessageId = `result-${message.user_message_uuid ?? turn.sdkUserMessageId}`;
+					const providerMessageId = `result-${
+						message.user_message_uuid ?? turn.sdkUserMessageId ?? turn.clientMessageId
+					}`;
 					if (assistantText.length > 0) {
 						emitFragments("assistant_delta", assistantText, {
 							blockIndex: 0,
@@ -1269,13 +1369,14 @@ export function createClaudeAgentSdkQueryFactory({
 				if (turn.prompts.someWaiting()) {
 					// A steer that reached Claude after the turn's last tool
 					// boundary is answered in a turn Claude runs right after this
-					// result. It was sent into this host turn, so the turn stays
-					// open for that answer and this result is provider evidence.
+					// result. It was sent into this turn, so the turn stays open
+					// for that answer and this result is provider evidence.
 					awaitLaterAnswer(turn);
 					emit("provider_event", { subtype: summary.subtype, type: "result" });
 					return;
 				}
 				activeTurn = undefined;
+				if (reportedTask !== undefined) holdReportedTask();
 				emit("provider_turn_result", summary);
 				if (summary.isError) {
 					turn.reject(
@@ -1418,6 +1519,10 @@ export function createClaudeAgentSdkQueryFactory({
 				for await (const message of sdkQuery) {
 					if (terminalDelivered) break;
 					try {
+						if (!activeTurn && promptSent && !closing && mainThreadWork(message)) {
+							await openOwnTurn();
+							if (terminalDelivered) break;
+						}
 						handleMessage(message);
 					} catch (error) {
 						failStream(error);
@@ -1494,7 +1599,8 @@ export function createClaudeAgentSdkQueryFactory({
 				}
 				return turn.interruptPromise;
 			},
-			backgroundTaskCount: () => backgroundTaskCount,
+			backgroundTaskCount: () =>
+				reportedTask === undefined ? backgroundTaskCount : Math.max(backgroundTaskCount, 1),
 			invalidate: (reason) => stop(reason),
 			pendingInteractionCount: interactions.pendingInteractionCount,
 			pendingInteractions: interactions.pendingInteractions,
@@ -1508,73 +1614,32 @@ export function createClaudeAgentSdkQueryFactory({
 				// applied at its next tool boundary. With none left, Claude
 				// answers it in a turn of its own after the turn's result.
 				const sdkUserMessageId = sdkPromptUuid(binding.identity, clientMessageId);
-				input.push(
-					Object.freeze({
-						message: Object.freeze({
-							content: Object.freeze([
-								Object.freeze({ text: steerInput, type: "text" }),
-							]),
-							role: "user",
-						}),
-						parent_tool_use_id: null,
-						session_id: providerSessionId ?? "",
-						type: "user",
-						uuid: sdkUserMessageId,
-					}),
-				);
+				pushPrompt(sdkUserMessageId, steerInput);
 				activeTurn.prompts.add(sdkUserMessageId, clientMessageId);
 				noteCompactCommand(activeTurn, clientMessageId, steerInput);
 				emitUserMessage(clientMessageId, sdkUserMessageId);
 			},
 			startTurn({ clientMessageId, input: turnInput }) {
 				if (closing || terminalDelivered) throw adapterError("query_closed");
-				if (activeTurn) throw adapterError("turn_overlap");
+				// A prompt can reach Claude in the moment it began a turn by
+				// itself, before the backend recorded that turn. The backend
+				// started the prompt's turn then, so the running turn goes on as
+				// the prompt's and ends as a host turn does.
+				const joined = activeTurn?.own ? activeTurn : undefined;
+				if (activeTurn && !joined) throw adapterError("turn_overlap");
 				boundedString(clientMessageId, "client_message_id_invalid");
 				if (typeof turnInput !== "string") throw adapterError("turn_input_invalid");
-				const completion = deferred();
 				const sdkUserMessageId = sdkPromptUuid(binding.identity, clientMessageId);
-				const turn = {
-					...completion,
-					clientMessageId,
-					finalAssistantTextBlock: null,
-					// The /compact commands sent into the turn, its own prompt
-					// and each steer, that no summary has answered yet.
-					compactCommands: [],
-					// Every prompt sent into this turn, its own and each steer;
-					// Claude's results for the turn name one of them. The turn
-					// ends at a result only once Claude has taken up each of them.
-					prompts: createTurnPrompts({
-						emit,
-						isCurrent: () => activeTurn === turn && !closing && !terminalDelivered,
-						waitingAfterMs: promptWaitingAfterMs,
-					}),
-					sdkUserMessageId,
-					tools: new Map(),
-				};
+				pushPrompt(sdkUserMessageId, turnInput);
+				const turn = joined ?? createTurn({ clientMessageId, own: false, sdkUserMessageId });
+				settleReportedTask();
+				if (joined) Object.assign(joined, { clientMessageId, own: false, sdkUserMessageId });
 				turn.prompts.add(sdkUserMessageId, clientMessageId);
 				noteCompactCommand(turn, clientMessageId, turnInput);
 				activeTurn = turn;
-				try {
-					input.push(
-						Object.freeze({
-							message: Object.freeze({
-								content: Object.freeze([
-									Object.freeze({ text: turnInput, type: "text" }),
-								]),
-								role: "user",
-							}),
-							parent_tool_use_id: null,
-							session_id: providerSessionId ?? "",
-							type: "user",
-							uuid: sdkUserMessageId,
-						}),
-					);
-				} catch (error) {
-					activeTurn = undefined;
-					throw error;
-				}
+				promptSent = true;
 				emitUserMessage(clientMessageId, sdkUserMessageId);
-				return completion.promise;
+				return turn.promise;
 			},
 		});
 	};

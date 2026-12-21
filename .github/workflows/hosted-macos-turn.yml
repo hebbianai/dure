@@ -16,7 +16,7 @@ permissions:
 jobs:
   check:
     name: Join the line
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       actions: read
@@ -44,7 +44,7 @@ jobs:
     name: Wait for its turn
     needs: check
     if: needs.check.outputs.line != ''
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
     # The script stops waiting after 5 hours.
     timeout-minutes: 330
     # A waiting job holds one of the jobs the account may run at once. So one run

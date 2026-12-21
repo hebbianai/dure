@@ -42,6 +42,23 @@ describe("SafeMarkdown", () => {
 		expect(screen.queryByText("<script>bad()</script>")).toBeNull();
 	});
 
+	// A table that scrolls keeps its columns' natural widths: each cell's
+	// words sit in their own box (`.prose-cell`), and its alignment stays
+	// the cell's (#3014).
+	it("puts a table cell's words in a box of their own, aligned as asked", () => {
+		const { container } = render(
+			<SafeMarkdown markdown={"| Platform | Took |\n| --- | ---: |\n| macOS arm64 | 12 min |"} />,
+		);
+		const cells = [...container.querySelectorAll("th, td")] as HTMLElement[];
+		expect(cells.map((cell) => cell.querySelector(":scope > .prose-cell")?.textContent)).toEqual([
+			"Platform",
+			"Took",
+			"macOS arm64",
+			"12 min",
+		]);
+		expect(cells[3].style.textAlign).toBe("right");
+	});
+
 	// line-breaking.css wraps a message by its own language where the
 	// window's would wrap it wrong (#1521). Tests run in a Korean window.
 	it("gives Japanese text its language in a Korean window, its UI the window's", () => {

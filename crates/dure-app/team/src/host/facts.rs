@@ -163,6 +163,10 @@ pub trait HostFacts: PolicyFacts + Membership {
 
     fn message(&self, conversation: &ResourceId, seq: u64) -> Option<Message>;
 
+    /// The sequence numbers of the messages of `conversation` whose question
+    /// is open, oldest first, at most `limit`.
+    fn open_asks(&self, conversation: &ResourceId, limit: usize) -> Vec<u64>;
+
     /// The message its author sent under `client_id`, if it arrived before.
     fn message_by_client(&self, author: &PrincipalId, client_id: &ClientId) -> Option<Message>;
 

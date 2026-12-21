@@ -14,7 +14,7 @@ export function FlatRow({
   children?: React.ReactNode;
 }) {
   return (
-    <div className="flex w-full items-center gap-2">
+    <div data-setting={title} className="flex w-full items-center gap-2">
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         {badge ? (
           <span className="flex items-center gap-1.5">

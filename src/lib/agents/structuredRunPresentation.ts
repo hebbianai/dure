@@ -20,6 +20,7 @@ import {
 	ensureRunProject,
 	resolveRunPresentationProject,
 } from "@/lib/agents/runPresentationProject";
+import { rereadRunOnConflict } from "@/lib/agents/runRuntimeReread";
 import {
 	type BackendPresentationTarget,
 	presentationSshHostId,
@@ -47,6 +48,8 @@ export interface StructuredRunPresentationDependencies {
 		) => Partial<CliManagedRunPresentationState>,
 	): void;
 	ensureProject(path: string, hostId?: string): Promise<Project>;
+	/** Reads the Agent from its backend once when its record refuses the Run. */
+	refreshRuntime?: typeof rereadRunOnConflict;
 	requestSpaceMount(spaceId: string): void;
 	waitForSpace(spaceId: string): Promise<unknown | undefined>;
 	resolveReference(panelId: string): Promise<{
@@ -67,6 +70,7 @@ export const structuredRunPresentationDependencies: StructuredRunPresentationDep
 	readState: () => useStore.getState(),
 	setState: (producer) => useStore.setState((state) => producer(state)),
 	ensureProject: ensureRunProject,
+	refreshRuntime: rereadRunOnConflict,
 	requestSpaceMount: requestDesktopPrewarm,
 	waitForSpace: waitForDesktopDockview,
 	resolveReference: resolvePaneById,
@@ -123,6 +127,8 @@ export function projectStructuredRunAgent(
 	project: Project,
 	presentationWorktree?: AgentRunPresentationWorktree,
 	parent?: AgentRunParentRefV1,
+	/** When the Run's spawn operation started, where the request says. */
+	startedAtMs?: number,
 ): {
 	patch: Partial<CliManagedRunPresentationState>;
 	agent: Agent;
@@ -231,6 +237,7 @@ export function projectStructuredRunAgent(
 		interactionProfile: profile,
 		executionProfile: run.executionProfile,
 		started: true,
+		...(startedAtMs === undefined ? {} : { startedAtMs }),
 		skipPermissions: run.permissionMode === "skip_permissions",
 		accountId: credentialId ?? null,
 		credentialId,
@@ -260,6 +267,8 @@ export async function presentStructuredRunInBackground(
 		executionTarget?: BackendPresentationTarget;
 		presentationWorktree?: AgentRunPresentationWorktree;
 		parent?: AgentRunParentRefV1;
+		/** When the Run's spawn operation started; the Agent keeps it. */
+		startedAtMs?: number;
 	},
 	dependencies: StructuredRunPresentationDependencies = structuredRunPresentationDependencies,
 ): Promise<Agent> {
@@ -269,19 +278,23 @@ export async function presentStructuredRunInBackground(
 		presentationExecutionTarget(run, target.executionTarget),
 		dependencies,
 	);
-	const projected = projectStructuredRunAgent(
-		dependencies.readState(),
-		run,
-		project,
-		target.presentationWorktree ??
-			snapshotAgentRunPresentationWorktree(
-				run.worktree,
-				initial.agents,
-				project,
-				run.providerId,
-			),
-		target.parent,
-	);
+	const projectRun = () =>
+		projectStructuredRunAgent(
+			dependencies.readState(),
+			run,
+			project,
+			target.presentationWorktree ??
+				snapshotAgentRunPresentationWorktree(
+					run.worktree,
+					initial.agents,
+					project,
+					run.providerId,
+				),
+			target.parent,
+			target.startedAtMs,
+		);
+	await dependencies.refreshRuntime?.(run, projectRun);
+	const projected = projectRun();
 	dependencies.setState(() => projected.patch);
 	return projected.agent;
 }
@@ -379,20 +392,24 @@ async function commitStructuredRunPane(
 		preferredPanelId = reference.panelId;
 	}
 	await turn.wait();
+	const projectRun = () =>
+		projectStructuredRunAgent(
+			dependencies.readState(),
+			run,
+			project,
+			target.presentationWorktree ??
+				snapshotAgentRunPresentationWorktree(
+					run.worktree,
+					initial.agents,
+					project,
+					run.providerId,
+				),
+			target.parent,
+			target.startedAtMs,
+		);
+	await dependencies.refreshRuntime?.(run, projectRun);
 	requireTargetWindow(target.spaceId, target.windowLabel, dependencies);
-	const projected = projectStructuredRunAgent(
-		dependencies.readState(),
-		run,
-		project,
-		target.presentationWorktree ??
-			snapshotAgentRunPresentationWorktree(
-				run.worktree,
-				initial.agents,
-				project,
-				run.providerId,
-			),
-		target.parent,
-	);
+	const projected = projectRun();
 	dependencies.setState(() => projected.patch);
 	const opened = dependencies.openAgent(
 		target.spaceId,

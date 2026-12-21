@@ -1,6 +1,6 @@
 import { useMountedCount, useSurfaceCommit } from "@/components/common/usePageWork";
 import { structuredTerminalAttachmentKey } from "@/lib/terminal/structuredTerminalRecordAdapter";
-import { terminalReconnectAction } from "@/lib/terminal/terminalAttachRecovery";
+import { terminalReconnectRecovery } from "@/lib/terminal/terminalAttachRecovery";
 import {
 	useCallback,
 	useEffect,
@@ -48,7 +48,6 @@ import { useStructuredTerminalHorizontalViewport } from "./useStructuredTerminal
 import { useStructuredTerminalAfterPaint } from "./useStructuredTerminalAfterPaint";
 import { useStructuredTerminalAttachmentLifecycle } from "./useStructuredTerminalAttachmentLifecycle";
 import { useStructuredTerminalClipboard } from "./useStructuredTerminalClipboard";
-import { useStructuredTerminalDefaultColorSync } from "./useStructuredTerminalDefaultColorSync";
 import { useStructuredTerminalDocumentResizeSurface } from "./useStructuredTerminalDocumentResizeSurface";
 import { useStructuredTerminalEvents } from "./useStructuredTerminalEvents";
 import { useStructuredTerminalFileDrop } from "./useStructuredTerminalFileDrop";
@@ -271,7 +270,6 @@ export function StructuredTerminalView({
 		...surfaceCallbacks,
 		onAttachmentRetired,
 	});
-	useStructuredTerminalDefaultColorSync(canvasTheme, viewportTransport);
 	const {
 		replica: viewportReplica,
 		readLatestCompleteFrame,
@@ -882,13 +880,9 @@ export function StructuredTerminalView({
 				error={terminalError}
 				errorMessageId={terminalErrorMessageId}
 				onDismiss={dismissTerminalError}
-				attachRecovery={viewportTransport.reconnect ? {
-					intent: "reconnect",
-					ownerKey: structuredTerminalAttachmentKey(binding),
-					resume: terminalReconnectAction(attachRecovery, viewportTransport.reconnect),
-					context: attachRecovery?.context ?? `session=${binding.sessionId}`,
-					transitioning: attachRecovery?.transitioning,
-				} : terminalRecoveryAvailable ? attachRecovery : undefined}
+				attachRecovery={viewportTransport.reconnect
+					? terminalReconnectRecovery(attachRecovery, structuredTerminalAttachmentKey(binding), `session=${binding.sessionId}`, viewportTransport.reconnect)
+					: terminalRecoveryAvailable ? attachRecovery : undefined}
 				signInRequired={terminalSignInRequired}
 				onPresentationChange={onAttachRecoveryPresentationChange}
 			/>

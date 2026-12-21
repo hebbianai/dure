@@ -323,11 +323,13 @@ fn scenario_context(
             window_label: Some(scenario.expected_window_label().to_string()),
             desktop_id: scenario.route_desktop_id().to_string(),
             panel_id: panel_id.clone(),
+            work: None,
         },
         expected_target: NotificationPaneTarget {
             window_label: Some(scenario.expected_window_label().to_string()),
             desktop_id: scenario.expected_desktop_id().to_string(),
             panel_id,
+            work: None,
         },
         initial_desktop_id: "notification-qa-desktop-a".to_string(),
         initial_panel_id: "agent:notification-click-decoy".to_string(),

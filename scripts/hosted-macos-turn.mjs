@@ -21,16 +21,16 @@ import { decideQueueTurn, decideTurn, lastMove, releaseAsksFirst, releaseNeed } 
 import { MERGE_QUEUE_BRANCH_PREFIX } from "./lib/main-merge-queue.mjs";
 import { isReleaseTag } from "./lib/public-release-contract.mjs";
 
-const PRIORITY_EVENTS = Object.freeze(["workflow_dispatch", "push", "merge_group"]);
+export const PRIORITY_EVENTS = Object.freeze(["workflow_dispatch", "push", "merge_group"]);
 // Pushes to main share one concurrency group, main's merge queue builds only a
 // few entries at once, and even a batch of branch dispatches stays well below
 // this, so every unfinished main or release run is among the newest runs of its
 // event.
-const RUNS_PER_EVENT = 50;
+export const RUNS_PER_EVENT = 50;
 // Unfinished runs that have jobs. A main run still behind its concurrency group
 // ("pending") has none, and it usually needs no hosted macOS runner at all, since
 // the merge queue checked its commits before they landed.
-const STARTED_RUN_STATUSES = new Set(["requested", "queued", "waiting", "in_progress"]);
+export const STARTED_RUN_STATUSES = new Set(["requested", "queued", "waiting", "in_progress"]);
 const UNFINISHED_RUN_STATUSES = new Set(["pending", ...STARTED_RUN_STATUSES]);
 const RELEASE_WORKFLOW = ".github/workflows/release.yml";
 const PUBLIC_WORKFLOW = ".github/workflows/public-repository.yml";
@@ -96,10 +96,14 @@ export function lineFor({ api, repository }) {
   return waiting >= LINE_LIMIT ? LINES.overflow : LINES.ordinary;
 }
 
-function reader({ api, repository }) {
+/**
+ * Reads runs and their jobs; throws when GitHub can't be read or fewer than
+ * `reserve` requests remain this hour.
+ */
+export function reader({ api, repository, reserve = API_RESERVE }) {
   const remaining = api("rate_limit")?.resources?.core?.remaining;
   if (!Number.isFinite(remaining)) throw new Error("the API budget is unreadable");
-  if (remaining < API_RESERVE) throw new Error(`only ${remaining} API requests remain this hour`);
+  if (remaining < reserve) throw new Error(`only ${remaining} API requests remain this hour`);
   const listRuns = (query) => {
     const runs = api(`repos/${repository}/actions/runs?${query}&exclude_pull_requests=true`)?.workflow_runs;
     if (!Array.isArray(runs)) throw new Error(`the run listing (${query}) is incomplete`);
@@ -172,6 +176,7 @@ export async function waitForTurn({
   read,
   askedAt,
   decide = decideTurn,
+  recheckMs = RECHECK_MS,
   now = Date.now,
   sleep = delay,
   log = console.log,
@@ -193,8 +198,8 @@ export async function waitForTurn({
     }
     if (decision.start) return { because: decision.because, waitedMs: now() - askedAt, heldBy: [...heldBy.values()] };
     if (decision.run) heldBy.set(decision.run.id, decision);
-    log(`${describe(decision)}; checking again in ${formatDuration(RECHECK_MS)}.`);
-    await sleep(RECHECK_MS);
+    log(`${describe(decision)}; checking again in ${formatDuration(recheckMs)}.`);
+    await sleep(recheckMs);
   }
 }
 

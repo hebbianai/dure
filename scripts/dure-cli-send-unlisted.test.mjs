@@ -894,11 +894,146 @@ describe("dure send to an Agent its backend found", () => {
       expect(await told([], { answers: {
         "agent_spawn.list": new BackendTransportError("backend_transport_capability_missing") } })).toBeUndefined();
     });
+
+    // The answer line `dure send 970661a0 <text>` of a message from an agent
+    // of a computer that reads this backend (#2924).
+    describe("by the beginning of an Agent ID, as an answer line names an agent of a computer", () => {
+      const ENTRY = "0".repeat(32);
+      const MAC = { clientId: "computer-0123456789", label: "mac" };
+      const LAPTOP = { clientId: "computer-9876543210", label: "laptop" };
+      const HERE = `agent-970661a0${"1".repeat(24)}`;
+      /** dure send `target` hello inside an agent, on a backend whose outbox
+       * `clients` read, and with `here`, the Agents this backend runs. A send
+       * that names no computer goes to the only one, as the backend picks it
+       * for an agent no computer's agent started. */
+      async function sent(target, clients, { args = [], here = {} } = {}) {
+        const pick = (named) => named ?? (clients.length === 1 ? clients[0].clientId
+          : refusal(clients.length ? "client_outbox_client_ambiguous" : "client_outbox_no_linked_client"));
+        const f = headless({ ...here, answers: { ...missing, "client_outbox.clients": { schemaVersion: 1, clients },
+          "client_outbox.send": ({ body }) => {
+            const clientId = pick(body.clientId);
+            return clientId instanceof Error ? clientId : { schemaVersion: 1, entryId: ENTRY, clientId, state: "queued" };
+          } } });
+        f.backend.profile.expected.capabilities.push(CLIENT_OUTBOX_CAPABILITY);
+        return command([target, ...args, "hello"], { f, environment: { DURE_AGENT_ID: "agent-chat" } });
+      }
+      const outbox = (c) => c.f.requests.filter((request) => request.operation.startsWith("client_outbox."));
+
+      // The receipt names the agent and the entry as text names IDs, by their beginnings.
+      it.each([["970661a0", "970661a0"], ["agent-970661a0", "agent-970661a0"], [`agent-970661a0${"0".repeat(24)}`, "970661a0"]])(
+        "leaves %s for the agent of the one computer that reads this backend", async (target, shown) => {
+          const c = await sent(target, [MAC]);
+          expect(c.failures).toEqual([]);
+          // As dure send --to-client sends it: the backend picks the computer.
+          expect(outbox(c).map((request) => request.body)).toEqual([{ schemaVersion: 1, recipient: { name: target },
+            content: { kind: "message", text: "hello" }, sender: { agentId: "agent-chat" } }]);
+          expect(c.printed).toBe(`Left for ${shown} on computer ${MAC.clientId}: entry 00000000, queued. ` +
+            "That computer delivers it to its agent's inbox when it next reads this backend.\n");
+          expect(c.sendExactSession).not.toHaveBeenCalled();
+        });
+
+      it("refuses with client_outbox_client_ambiguous when two computers read this backend, naming each for --client",
+        async () => {
+          const c = await sent("970661a0", [MAC, LAPTOP], { args: ["--json"] });
+          expect(JSON.parse(c.printed).error).toMatchObject({ code: "client_outbox_client_ambiguous",
+            message: `Several computers take messages from this backend: ${MAC.clientId} ("mac"), ${LAPTOP.clientId} ` +
+              '("laptop"). Name one with dure send --to-client 970661a0 --client ID <text>. Nothing was sent.' });
+          expect(outbox(c).map((request) => request.operation)).toEqual(["client_outbox.send", "client_outbox.clients"]);
+          expect(c.sendExactSession).not.toHaveBeenCalled();
+        });
+
+      it("sends to the Agent here whose ID begins so, and asks no computer", async () => {
+        const c = await sent("970661a0", [MAC], { here: { agents: { [HERE]: terminal("here") },
+          // A Run's operation shares its Agent's random part, as the backend issues them.
+          runs: [runOf({ agentId: HERE, name: "here", workspaceId: "workspace-here",
+            operationId: HERE.replace("agent-", "spawn-") })] } });
+        expect(c.failures).toEqual([]);
+        expect(c.sendExactSession).toHaveBeenCalledWith("session-here", expect.any(String),
+          expect.objectContaining({ workspace: "workspace-here" }));
+        expect(outbox(c)).toEqual([]);
+      });
+
+      it.each([
+        ["when no computer reads this backend", "970661a0", [], [], ["client_outbox.send"]],
+        ["for a name", "mac-lead", [MAC], [], []],
+        ["for a tracked message", "970661a0", [MAC], ["--track"], []],
+      ])("leaves the target to the Session lookup as before %s", async (_case, target, clients, args, asked) => {
+        const c = await sent(target, clients, { args });
+        expect([...c.sendExactSession.mock.calls, ...c.sendTracked.mock.calls][0][0]).toBe(target);
+        expect(outbox(c).map((request) => request.operation)).toEqual(asked);
+        expect(c.printed).not.toContain("Left for");
+      });
+    });
   });
 
   it("refuses --workspace that is not the one the Agent runs in", async () => {
     const c = await command(["worker", "--workspace", "workspace-other", "hello"]);
     expect(c.failures).toEqual(["--workspace does not match the selected Agent session"]);
     expect(c.sendExactSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("dure send to the beginning of an Agent ID only its backend names (#2924)", () => {
+  const part = (head) => head.padEnd(32, "0");
+  const builder = (head, name = "builder") => runOf({ agentId: `agent-${part(head)}`,
+    operationId: `spawn-${part(head)}`, name, workspaceId: "workspace-term" });
+
+  it("writes to the one Agent it fits", async () => {
+    const f = sendBackend({ agents: { [`agent-${part("970661a0")}`]: terminal("term") },
+      runs: [builder("970661a0"), builder("12345678", "other")] });
+    const { agent, sendExactSession } = await unlisted("970661", [], f);
+    expect(agent.id).toBe(`agent-${part("970661a0")}`);
+    expect(sendExactSession.mock.calls).toEqual([termWrite]);
+  });
+
+  it("sends nothing to a beginning several Agents fit, and names each with the send that reaches only it", async () => {
+    const { refusal, sendExactSession } = await unlisted("970661", [],
+      sendBackend({ runs: [builder("970661a0"), builder("970661ff")] }));
+    // --json carries the message too, which keeps whole IDs.
+    expect(refusal).toBe(["2 Runs match 970661. Retry with one of them:",
+      "  builder\tqa\tsucceeded", `    dure send agent-${part("970661a0")}`,
+      "  builder\tqa\tsucceeded", `    dure send agent-${part("970661ff")}`,
+      "Nothing was sent."].join("\n"));
+    expect(sendExactSession).not.toHaveBeenCalled();
+  });
+
+  it("follows a backend switch during read-only unlisted target lookup (#2689)", async () => {
+    const f = headless();
+    const oldBackend = {
+      ...f.backend,
+      profile: {
+        ...f.backend.profile,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: "/tmp/cp.old.sock" } },
+        expected: { ...f.backend.profile.expected, generation: "local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      },
+    };
+    const newBackend = {
+      ...f.backend,
+      profile: {
+        ...f.backend.profile,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: "/tmp/cp.new.sock" } },
+        expected: { ...f.backend.profile.expected, generation: "local-v1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+      },
+    };
+    const seen = [];
+    const requestBackend = async (profile, request, options) => {
+      seen.push([profile.expected.generation, request.operation]);
+      if (profile.expected.generation === oldBackend.profile.expected.generation) {
+        throw new BackendTransportError("backend_transport_unavailable");
+      }
+      return f.requestBackend(profile, request, options);
+    };
+
+    const found = await findUnlistedTarget("worker", parseOpts(["hello"]), {
+      backend: oldBackend,
+      pickBackend: async () => newBackend,
+      requestBackend,
+      pause: async () => {},
+    });
+
+    expect(found.refusal).toBeUndefined();
+    expect(found.agent).toMatchObject({ id: "agent-term", name: "worker" });
+    expect(seen[0]).toEqual([oldBackend.profile.expected.generation, "agent_spawn.list"]);
+    expect(seen[1]).toEqual([newBackend.profile.expected.generation, "agent_spawn.list"]);
   });
 });

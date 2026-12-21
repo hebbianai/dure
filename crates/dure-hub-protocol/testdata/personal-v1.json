@@ -21,7 +21,15 @@
     },
     { "read": "timeline", "conversation": "cnv-0b", "range": "latest", "limit": 50 },
     { "read": "timeline", "conversation": "cnv-0b", "range": { "before": 9 }, "limit": 50 },
-    { "read": "timeline", "conversation": "cnv-0b", "range": { "after": 9 }, "limit": 50 }
+    { "read": "timeline", "conversation": "cnv-0b", "range": { "after": 9 }, "limit": 50 },
+    {
+      "read": "file",
+      "conversation": "cnv-0b",
+      "seq": 9,
+      "attachment": "att-0c",
+      "offset": 0,
+      "limit": 2097152
+    }
   ],
   "refused_queries": [
     { "read": "conversations", "limit": 50 },
@@ -34,6 +42,26 @@
     { "read": "recent", "limit": 50 },
     { "read": "timeline", "conversation": "cnv-0b", "range": "everything", "limit": 50 },
     { "read": "timeline", "range": "latest", "limit": 50 },
+    { "read": "file", "conversation": "cnv-0b", "attachment": "att-0c", "offset": 0, "limit": 1 },
+    { "read": "file", "conversation": "cnv-0b", "seq": 9, "attachment": "att-0c", "limit": 1 },
+    {
+      "read": "file",
+      "conversation": "cnv-0b",
+      "seq": 9,
+      "attachment": "att-0c",
+      "offset": -1,
+      "limit": 1
+    },
+    {
+      "read": "file",
+      "conversation": "cnv-0b",
+      "seq": 9,
+      "attachment": "att-0c",
+      "offset": 0,
+      "limit": 1,
+      "agent": { "agentId": "agent-login" }
+    },
+    { "read": "file", "path": "/etc/hosts", "offset": 0, "limit": 1 },
     { "limit": 50 },
     []
   ],
@@ -47,7 +75,25 @@
       "clientId": "c-ans-2",
       "readThrough": 9
     },
-    { "do": "mark_read", "conversation": "cnv-0b", "seq": 9 }
+    { "do": "mark_read", "conversation": "cnv-0b", "seq": 9 },
+    {
+      "do": "upload_begin",
+      "conversation": "cnv-0b",
+      "name": "plan.txt",
+      "clientId": "c-ans-3-f0",
+      "bytes": 9,
+      "sha256": "2d619c7869a25a069e8d9fe28202d200c8bef01cba077934e702217e8a678b59"
+    },
+    { "do": "upload_part", "upload": "upl-0e", "offset": 0, "data": "dGhlIHBsYW4K" },
+    { "do": "upload_end", "upload": "upl-0e" },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "B, please.",
+      "clientId": "c-ans-3",
+      "attachments": ["att-9a"]
+    },
+    { "do": "upload_cancel", "upload": "upl-0e" }
   ],
   "refused_commands": [
     { "do": "create_channel", "name": "notes", "visibility": "open", "clientId": "c-1" },
@@ -55,12 +101,25 @@
     { "do": "open_dm", "with": "prn-c3" },
     { "do": "open", "agentId": "agent-login", "managers": [] },
     { "do": "a_later_command" },
+    { "do": "upload_begin", "name": "plan.txt", "clientId": "c-1", "bytes": 1, "sha256": "00" },
+    {
+      "do": "upload_begin",
+      "conversation": "cnv-0b",
+      "name": "plan.txt",
+      "clientId": "c-1",
+      "bytes": 1,
+      "sha256": "00",
+      "agent": { "agentId": "agent-login" }
+    },
+    { "do": "upload_begin", "conversation": "cnv-0b", "path": "/etc/hosts", "clientId": "c-1" },
+    { "do": "upload_part", "upload": "upl-0e", "data": "AA==" },
+    { "do": "upload_end" },
     {
       "do": "post",
       "conversation": "cnv-0b",
       "body": "B, please.",
       "clientId": "c-ans-1",
-      "attachments": ["att-9a"]
+      "attachments": [{ "path": "/etc/hosts" }]
     },
     {
       "do": "post",

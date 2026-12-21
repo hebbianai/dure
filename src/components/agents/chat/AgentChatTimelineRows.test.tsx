@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from "node:fs";
 import {
 	act,
 	cleanup,
@@ -15,7 +16,7 @@ import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntim
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
 import { projectAgentChatTranscript } from "@/lib/agents/chat/agentChatProjection";
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
-import { opaqueJsonText } from "@/lib/agents/chat/chatFormat";
+import { formatWorkedDuration, opaqueJsonText } from "@/lib/agents/chat/chatFormat";
 import { t } from "@/lib/i18n";
 import { TerminalPresentationRoleStore } from "@/lib/terminal/presentation/terminalPresentationRoleStore";
 
@@ -909,6 +910,65 @@ describe("TranscriptContents", () => {
 		expect(typed.closest("article")?.querySelector("[data-dure-send]")).toBeNull();
 	});
 
+	it("leaves the boxes a message sits in out of a selection, and what they hold in", () => {
+		// WebKit paints a selection that runs past a message's words across
+		// its row, and lets it end in the empty row after the last message: a
+		// bar under the person's message, just above the box (#2858).
+		const source = page();
+		source.hasMore = true;
+		source.rows = [
+			{
+				cursor: { epoch: "timeline-1", sequence: 1 },
+				item: {
+					itemId: "sent",
+					turnId: "turn-1",
+					clientMessageId: null,
+					providerMessageId: null,
+					body: { type: "message", role: "user", markdown: "run the smoke again" },
+					createdAtMs: 1,
+				},
+			},
+		];
+		const view = render(
+			<TranscriptContents
+				page={source}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		const boxes = [...view.container.querySelectorAll("[data-layout-only]")];
+		// The header, the message's row and the empty row that ends the
+		// conversation.
+		expect(boxes).toHaveLength(3);
+		expect(
+			boxes[0].contains(
+				view.getByRole("button", { name: t("agents.chat.loadEarlierHistory") }),
+			),
+		).toBe(true);
+		expect(boxes[1].contains(view.getByText("run the smoke again"))).toBe(true);
+		expect(boxes[2].childElementCount).toBe(0);
+		// The global rule that makes nothing selectable is !important in the
+		// base layer: only a rule there lifts a box out of a selection.
+		const css = readFileSync("src/index.css", "utf8");
+		const base = css.slice(css.indexOf("@layer base {"));
+		const declarations = (selector: string) => {
+			const at = base.indexOf(`${selector} {`);
+			return at < 0 ? null : base.slice(at, base.indexOf("}", at));
+		};
+		const box = declarations("body [data-selectable] [data-layout-only]");
+		const inside = declarations("body [data-selectable] [data-layout-only] *");
+		expect(box).toContain("-webkit-user-select: none !important;");
+		expect(box).toContain(" user-select: none !important;");
+		expect(inside).toContain("-webkit-user-select: text !important;");
+		expect(inside).toContain(" user-select: text !important;");
+		// Both stay inside the layer, and the box rule comes last.
+		const layerEnd = base.indexOf("\n}");
+		expect(base.indexOf("body [data-selectable] [data-layout-only] {")).toBeLessThan(layerEnd);
+		expect(base.indexOf("body [data-selectable] [data-layout-only] * {")).toBeLessThan(
+			base.indexOf("body [data-selectable] [data-layout-only] {"),
+		);
+	});
+
 	it("releases attachment data with the mounted transcript", async () => {
 		mocks.readChatAttachment.mockReset().mockResolvedValue({
 			mime: "image/png",
@@ -1065,6 +1125,80 @@ describe("TranscriptContents", () => {
 				view.getByRole("button", { name: openLabel(1) }),
 			),
 		);
+	});
+
+	it("steps through the conversation's pictures across its messages with the arrows and keys", async () => {
+		const bytes: Record<number, { mime: string; dataB64: string }[]> = {
+			60: [
+				{ mime: "image/png", dataB64: "b25l" },
+				{ mime: "image/png", dataB64: "dHdv" },
+			],
+			61: [{ mime: "image/png", dataB64: "dGhyZWU=" }],
+		};
+		mocks.readProviderTranscriptImages
+			.mockReset()
+			.mockImplementation(async (_provider: string, _conversation: string, record: number) => bytes[record]);
+		// Three pictures in two messages.
+		const source = pastedImagePage("[Image #1] [Image #2] first", [1, 2], 60);
+		const first = source.rows[0]!;
+		source.rows.push({
+			cursor: { ...first.cursor, sequence: first.cursor.sequence + 1 },
+			item: {
+				...first.item,
+				itemId: `${first.item.itemId}-second`,
+				body: {
+					type: "message",
+					role: "user",
+					markdown: "[Image #3] second",
+					images: [
+						{
+							source: {
+								kind: "provider_transcript",
+								provider: "claude",
+								conversationId: "conversation-1",
+								record: 61,
+								index: 0,
+							},
+							pasteId: 3,
+						},
+					],
+				},
+			},
+		});
+		const view = render(
+			<TranscriptContents page={source} loadingOlder={false} onLoadOlder={async () => {}} />,
+		);
+		revealAttachments();
+		fireEvent.click(await view.findByRole("button", { name: openLabel(2) }));
+		const viewer = await view.findByRole("dialog");
+		const shown = () => viewer.querySelector("img")?.getAttribute("src");
+		const position = () => viewer.querySelector('[data-slot="picture-position"]')?.textContent;
+		const at = (index: number) => t("agents.chat.image.position", { index, count: 3 });
+		const arrow = (side: "previous" | "next") =>
+			view.queryByRole("button", { name: t(`agents.chat.image.${side}`) });
+		await waitFor(() => expect(shown()).toBe("data:image/png;base64,dHdv"));
+		expect(position()).toBe(at(2));
+
+		// The arrow steps into the next message; the last has none after it.
+		fireEvent.click(arrow("next")!);
+		await waitFor(() => expect(shown()).toBe("data:image/png;base64,dGhyZWU="));
+		expect(position()).toBe(at(3));
+		expect(arrow("next")).toBeNull();
+		expect(arrow("previous")).toBeTruthy();
+
+		// Left steps back, and stops at the first, which has no arrow before it.
+		fireEvent.keyDown(viewer, { key: "ArrowLeft" });
+		await waitFor(() => expect(position()).toBe(at(2)));
+		fireEvent.keyDown(viewer, { key: "ArrowLeft" });
+		await waitFor(() => expect(shown()).toBe("data:image/png;base64,b25l"));
+		expect(position()).toBe(at(1));
+		expect(arrow("previous")).toBeNull();
+		fireEvent.keyDown(viewer, { key: "ArrowLeft" });
+		expect(position()).toBe(at(1));
+		fireEvent.keyDown(viewer, { key: "ArrowRight" });
+		await waitFor(() => expect(position()).toBe(at(2)));
+		fireEvent.click(arrow("previous")!);
+		await waitFor(() => expect(position()).toBe(at(1)));
 	});
 
 	it("wraps several pasted images as one row and counts those that cannot show in one line", async () => {
@@ -1352,7 +1486,7 @@ describe("TranscriptContents", () => {
 					onLoadOlder={async () => {}}
 				/>,
 			);
-			expect(view.getByText("1m 25s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(85_000))).toBeTruthy();
 		} finally {
 			vi.useRealTimers();
 		}
@@ -1396,13 +1530,13 @@ describe("TranscriptContents", () => {
 			view = render(route(true));
 			// Settle the virtualizer's initial scroll frame before counting elapsed timers.
 			act(() => vi.advanceTimersToNextFrame());
-			expect(view.getByText("1m 25s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(85_000))).toBeTruthy();
 			expect(vi.getTimerCount()).toBe(1);
 
 			act(() => {
 				vi.advanceTimersByTime(1_000);
 			});
-			expect(view.getByText("1m 26s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(86_000))).toBeTruthy();
 
 			act(() => {
 				view?.rerender(route(false));
@@ -1412,18 +1546,18 @@ describe("TranscriptContents", () => {
 			act(() => {
 				vi.advanceTimersByTime(4_000);
 			});
-			expect(view.getByText("1m 26s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(86_000))).toBeTruthy();
 
 			act(() => {
 				view?.rerender(route(true));
 			});
-			expect(view.getByText("1m 30s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(90_000))).toBeTruthy();
 			expect(vi.getTimerCount()).toBe(1);
 
 			act(() => {
 				vi.advanceTimersByTime(1_000);
 			});
-			expect(view.getByText("1m 31s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(91_000))).toBeTruthy();
 			const visibility = vi.spyOn(document, "visibilityState", "get");
 			visibility.mockReturnValue("hidden");
 			act(() => {
@@ -1431,12 +1565,12 @@ describe("TranscriptContents", () => {
 			});
 			expect(vi.getTimerCount()).toBe(0);
 			act(() => vi.advanceTimersByTime(3_000));
-			expect(view.getByText("1m 31s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(91_000))).toBeTruthy();
 			visibility.mockReturnValue("visible");
 			act(() => {
 				document.dispatchEvent(new Event("visibilitychange"));
 			});
-			expect(view.getByText("1m 34s")).toBeTruthy();
+			expect(view.getByText(formatWorkedDuration(94_000))).toBeTruthy();
 			expect(vi.getTimerCount()).toBe(1);
 		} finally {
 			view?.unmount();

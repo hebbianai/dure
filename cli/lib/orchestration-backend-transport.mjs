@@ -1,3 +1,4 @@
+import { requestPastAdmission } from "./backend-admission.mjs";
 import {
   loadBackendProfiles,
   selectBackendProfile,
@@ -31,20 +32,26 @@ export function orchestrationEndpointAdvertises(endpoint, capability, environmen
   }
 }
 
+/** The receipt of one orchestration request through the backend profile
+ * `endpoint` names. A request the backend refuses at admission ran nothing,
+ * so it is sent again for a few seconds, reads and changes alike: an inbox
+ * read or a report then gets past a busy backend. */
 export async function requestOrchestrationThroughBackendProfile(
   endpoint,
   request,
   {
     environment = process.env,
     performRequest = performBackendProfileRequest,
+    pause,
     signal,
   } = {},
 ) {
   if (!isBackendProfileEndpoint(endpoint)) {
     throw new Error("orchestration backend profile endpoint is invalid");
   }
-  const response = await performRequest(
-    selectedProfile(endpoint, environment),
+  const profile = selectedProfile(endpoint, environment);
+  const response = await requestPastAdmission(() => performRequest(
+    profile,
     {
       operation: "orchestration.invoke",
       body: request,
@@ -59,6 +66,6 @@ export async function requestOrchestrationThroughBackendProfile(
         resolveBackendSshReferencesFromEnvironment(references, environment),
       signal,
     },
-  );
+  ), { pause });
   return response.result;
 }

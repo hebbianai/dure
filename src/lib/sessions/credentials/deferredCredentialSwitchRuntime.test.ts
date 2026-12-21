@@ -43,8 +43,11 @@ vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	transitionAgentRuntime: mocks.changeSettings,
 }));
 
+import { CONVERSATION_WRITER_REASONS } from "../../../../cli/lib/contracts/conversation-writer-reasons.mjs";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { requestAgentCredentialTransition } from "@/lib/agents/agentCredentialTransition";
+import { credentialSwitchFailureDescription } from "@/lib/agents/credentialSwitchFailureDescription";
+import { t } from "@/lib/i18n";
 import { DureAgentRuntimeSourceActiveError } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { normalizeDeferredCredentialSwitchIntent } from "@/lib/sessions/credentials/deferredCredentialSwitch";
@@ -1051,9 +1054,31 @@ describe("shared account picker with the deferred runtime service", () => {
 		expect(mocks.switchRuntime).toHaveBeenCalledTimes(3);
 	});
 
-	it("surfaces a retained-source refusal instead of waiting for another completed turn", async () => {
+	/** The session changed between the look and the stop, as when input
+	 * reached it (#2877): its next completed turn takes the same switch. */
+	it("waits for the next completed turn when the stop kept the session unsaid", async () => {
 		await pickBusyAccount();
-		const retained = sourceBusy("agent_runtime_source_retained");
+		mocks.switchRuntime.mockRejectedValueOnce(
+			sourceBusy("agent_runtime_source_retained"),
+		);
+		installWatch();
+		pushSessionRuntime(turnCompletedIdle("13"));
+		await vi.waitFor(() =>
+			expect(pendingSwitch()?.baselineRuntimeRevision).toBe("13"),
+		);
+		expect(pendingSwitch()?.lastError).toBeUndefined();
+		expect(mocks.switchRuntime).toHaveBeenCalledTimes(2);
+		resolveRevisionedSwitch();
+		pushSessionRuntime(turnCompletedIdle("14"));
+		await expectRevisionedCompletion();
+		expect(mocks.switchRuntime).toHaveBeenCalledTimes(3);
+	});
+
+	it("surfaces a source kept for a cause it names instead of waiting for another completed turn", async () => {
+		await pickBusyAccount();
+		const retained = sourceBusy("agent_runtime_source_retained", {
+			reasonCode: "managed_provider_recovery_pending",
+		});
 		mocks.switchRuntime.mockRejectedValue(retained);
 		installWatch();
 		pushSessionRuntime(runtime({ revision: "13", activity: "waiting" }));
@@ -1067,6 +1092,30 @@ describe("shared account picker with the deferred runtime service", () => {
 		await flushTasks();
 		expect(mocks.switchRuntime).toHaveBeenCalledTimes(2);
 		expect(pendingSwitch()?.targetCredentialId).toBe("account-crispy");
+		expect(useStore.getState().agents[0].sessionId).toBe("session-old");
+	});
+
+	it("keeps why another session's claim kept the source, for the menu and the phone (#2880)", async () => {
+		await pickBusyAccount();
+		mocks.switchRuntime.mockRejectedValue(
+			sourceBusy("agent_runtime_source_retained", {
+				reasonCode: CONVERSATION_WRITER_REASONS[0],
+			}),
+		);
+		installWatch();
+		pushSessionRuntime(runtime({ revision: "13", activity: "waiting" }));
+		const sentence = t("agents.runtime.sourceKeptWriter");
+		await vi.waitFor(() =>
+			expect(pendingSwitch()?.lastError).toBe(
+				`account_switch_conversation_held: ${sentence}`,
+			),
+		);
+		expect(credentialSwitchFailureDescription(pendingSwitch()?.lastError)).toBe(
+			sentence,
+		);
+		pushSessionRuntime(turnCompletedIdle("14"));
+		await flushTasks();
+		expect(mocks.switchRuntime).toHaveBeenCalledTimes(2);
 		expect(useStore.getState().agents[0].sessionId).toBe("session-old");
 	});
 

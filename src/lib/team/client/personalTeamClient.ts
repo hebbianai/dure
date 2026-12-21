@@ -78,6 +78,18 @@ export interface PersonalClientOptions {
 	maxRestartMs?: number;
 }
 
+/** One that watches the workspace. */
+interface Watcher {
+	onWatched(watched: TeamWatched): unknown;
+	/** Nothing was told to it yet. */
+	fresh: boolean;
+	/** What it does with what it was told last. */
+	taking: Promise<unknown>;
+}
+
+/** What one that comes to a watch already held is told first. */
+const FIRST: TeamWatched = { gap: true, events: [] };
+
 /** The most events one watch page asks for. */
 const WATCH_LIMIT = 100;
 /** The most agents one `team.personal_agents` asks about: the backend's
@@ -129,7 +141,7 @@ function hostCommand(command: TeamCommand): unknown {
 
 /** What a mention of `name` is written as: its words in lower case, joined
  * by dashes; another one's handle gets a number. */
-function handles(names: readonly string[]): string[] {
+export function handles(names: readonly string[]): string[] {
 	const taken = new Set<string>();
 	return names.map((name) => {
 		const base =
@@ -216,6 +228,129 @@ export function createPersonalTeamClient(
 		return { answer: "people", people: listed };
 	};
 
+	/** Who watches the workspace now. One watch is held for all of them:
+	 * the list and the open conversation read the same host. */
+	const watchers = new Set<Watcher>();
+	let held: { stop(): void; current(): boolean; wake(): void } | undefined;
+	/** Tells `watcher` of `watched` once it took in what it was told before,
+	 * unless it stopped watching by then. The first it is told is a gap: it
+	 * has read nothing yet. One that fails to take in a page stops nobody's
+	 * watch, its own included. */
+	const tell = (watcher: Watcher, watched: TeamWatched): Promise<unknown> => {
+		const page = watcher.fresh ? { ...watched, gap: true } : watched;
+		watcher.fresh = false;
+		if (!page.gap && page.events.length === 0) return watcher.taking;
+		watcher.taking = watcher.taking
+			.then(() => watchers.has(watcher) && watcher.onWatched(page))
+			.catch((error: unknown) => console.error("[team] A watch's page was not taken in", error));
+		return watcher.taking;
+	};
+	/** Watches the host until it is stopped: one watch after another, each
+	 * from where the last ended. */
+	const holdWatch = () => {
+		const restartMs = options.restartMs ?? RESTART_MS;
+		const maxRestartMs = options.maxRestartMs ?? MAX_RESTART_MS;
+		const visible = options.visible ?? (() => true);
+		let stopped = false;
+		let running = false;
+		/** The last watch was answered: its cursor is a place in the host's log. */
+		let answering = false;
+		let cursor: string | undefined;
+		let gapBefore = false;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let wait = restartMs;
+		const after = (pauseMs: number) => {
+			timer = setTimeout(() => {
+				timer = undefined;
+				void next();
+			}, pauseMs);
+		};
+		/** Asked again after a while, longer each time until it answers. */
+		const later = () => {
+			if (stopped || timer !== undefined) return;
+			after(wait);
+			wait = Math.min(wait * 2, maxRestartMs);
+		};
+		const next = async () => {
+			if (stopped || running) return;
+			// Unseen, it waits to be seen; what came meanwhile is read then.
+			if (!visible()) return;
+			// It takes the place of one that waits its turn.
+			clearTimeout(timer);
+			timer = undefined;
+			running = true;
+			try {
+				await turn();
+			} finally {
+				running = false;
+			}
+			if (!stopped && timer === undefined) void next();
+		};
+		/** One watch and what is done with its page. A pause it leaves
+		 * behind comes before the next. */
+		const turn = async () => {
+			const from = performance.now();
+			let answered: unknown;
+			try {
+				answered = await calls.watch(cursor, WATCH_LIMIT);
+			} catch {
+				if (stopped) return;
+				answering = false;
+				later();
+				return options.onAway?.();
+			}
+			if (stopped) return;
+			const early = (options.paceMs ?? 0) - (performance.now() - from);
+			const doc = record(answered);
+			const page = doc && doc.refused === undefined ? readHostWatched(doc.answer, mark) : UNREADABLE;
+			if ("refused" in page) {
+				// Watched anew from now on: the gap that starts it reads again,
+				// and is a first one.
+				const anew = cursor !== undefined;
+				cursor = undefined;
+				answering = false;
+				gapBefore = false;
+				later();
+				return anew ? undefined : options.onAway?.();
+			}
+			cursor = page.cursor;
+			answering = true;
+			// The host is there: what became of a post without an answer is
+			// asked before the view reads again.
+			const settled = posts?.waits() === true && (await posts.settle());
+			if (stopped) return;
+			const watched: TeamWatched = settled ? { ...page.watched, gap: true } : page.watched;
+			for (const told of watched.events) if ("message" in told) posts?.read({ messages: [told.message] });
+			await Promise.all([...watchers].map((watcher) => tell(watcher, watched)));
+			if (stopped) return;
+			// A first watch, or one that was away, starts with a gap. A host
+			// that answers one again and again is asked only after a while,
+			// longer each time, as after a failure. Only a page that is no
+			// gap makes the wait short again: a first gap leaves it as
+			// failures made it.
+			const { gap } = page.watched;
+			const again = gap && gapBefore;
+			gapBefore = gap;
+			if (again) return later();
+			if (gap) return;
+			wait = restartMs;
+			if (early > 0) after(early);
+		};
+		const stopSeeing = options.onVisible?.(() => void next()) ?? (() => {});
+		void next();
+		return {
+			stop: () => {
+				stopped = true;
+				if (timer !== undefined) clearTimeout(timer);
+				stopSeeing();
+			},
+			/** It holds a place in the host's log where somebody sees it. */
+			current: () => answering && visible(),
+			/** Asks now rather than after a pause. */
+			wake: () => void next(),
+		};
+	};
+
 	const joined: JoinedWorkspace = {
 		id: organization,
 		principal: person,
@@ -237,95 +372,18 @@ export function createPersonalTeamClient(
 		},
 		watch: (asked, onWatched) => {
 			if (!here(asked)) return () => {};
-			const restartMs = options.restartMs ?? RESTART_MS;
-			const maxRestartMs = options.maxRestartMs ?? MAX_RESTART_MS;
-			const visible = options.visible ?? (() => true);
-			let stopped = false;
-			let running = false;
-			let cursor: string | undefined;
-			let gapBefore = false;
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			let wait = restartMs;
-			const after = (pauseMs: number) => {
-				timer = setTimeout(() => {
-					timer = undefined;
-					void next();
-				}, pauseMs);
-			};
-			/** Asked again after a while, longer each time until it answers. */
-			const later = () => {
-				if (stopped || timer !== undefined) return;
-				after(wait);
-				wait = Math.min(wait * 2, maxRestartMs);
-			};
-			const next = async () => {
-				if (stopped || running) return;
-				// Unseen, it waits to be seen; what came meanwhile is read then.
-				if (!visible()) return;
-				// It takes the place of one that waits its turn.
-				clearTimeout(timer);
-				timer = undefined;
-				running = true;
-				try {
-					await turn();
-				} finally {
-					running = false;
-				}
-				if (!stopped && timer === undefined) void next();
-			};
-			/** One watch and what is done with its page. A pause it leaves
-			 * behind comes before the next. */
-			const turn = async () => {
-				const from = performance.now();
-				let answered: unknown;
-				try {
-					answered = await calls.watch(cursor, WATCH_LIMIT);
-				} catch {
-					if (stopped) return;
-					later();
-					return options.onAway?.();
-				}
-				if (stopped) return;
-				const early = (options.paceMs ?? 0) - (performance.now() - from);
-				const doc = record(answered);
-				const page = doc && doc.refused === undefined ? readHostWatched(doc.answer, mark) : UNREADABLE;
-				if ("refused" in page) {
-					// Watched anew from now on: the gap that starts it reads again,
-					// and is a first one.
-					const anew = cursor !== undefined;
-					cursor = undefined;
-					gapBefore = false;
-					later();
-					return anew ? undefined : options.onAway?.();
-				}
-				cursor = page.cursor;
-				// The host is there: what became of a post without an answer is
-				// asked before the view reads again.
-				const settled = posts?.waits() === true && (await posts.settle());
-				if (stopped) return;
-				const watched: TeamWatched = settled ? { ...page.watched, gap: true } : page.watched;
-				for (const told of watched.events) if ("message" in told) posts?.read({ messages: [told.message] });
-				if (watched.gap || watched.events.length > 0) await onWatched(watched);
-				if (stopped) return;
-				// A first watch, or one that was away, starts with a gap. A host
-				// that answers one again and again is asked only after a while,
-				// longer each time, as after a failure. Only a page that is no
-				// gap makes the wait short again: a first gap leaves it as
-				// failures made it.
-				const { gap } = page.watched;
-				const again = gap && gapBefore;
-				gapBefore = gap;
-				if (again) return later();
-				if (gap) return;
-				wait = restartMs;
-				if (early > 0) after(early);
-			};
-			const stopSeeing = options.onVisible?.(() => void next()) ?? (() => {});
-			void next();
+			const watcher: Watcher = { onWatched, fresh: true, taking: Promise.resolve() };
+			watchers.add(watcher);
+			held ??= holdWatch();
+			// One that comes once the watch is held reads what is there now; the
+			// rest is told with the next page, as to everyone. One that comes
+			// while it waits to ask again need not wait: it was just found there.
+			if (held.current()) void Promise.resolve().then(() => watcher.fresh && tell(watcher, FIRST));
+			else held.wake();
 			return () => {
-				stopped = true;
-				if (timer !== undefined) clearTimeout(timer);
-				stopSeeing();
+				if (!watchers.delete(watcher) || watchers.size > 0) return;
+				held?.stop();
+				held = undefined;
 			};
 		},
 		resetMemory: async (asked) => (here(asked) ? { reply: "done" } : ELSEWHERE),

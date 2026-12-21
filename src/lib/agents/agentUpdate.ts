@@ -12,6 +12,8 @@ import {
 } from "@/lib/hmux/identity/hmuxManagedGeneration";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
+import type { DureBackendProfileSummary } from "@/lib/ipc/dureBackendProfiles";
+import type { BackendStatus } from "@/lib/platform/backendStatus";
 import { isNewerVersion } from "@/lib/updates/version";
 import type { Agent, HmuxManagedStopFenceV1 } from "@/types";
 
@@ -39,6 +41,12 @@ export type AgentUpdateWaitReason =
 	/** Not a backend code: a restart asked to wait for the agent's scheduled
 	 * tasks was refused for them alone. It waits for the person. */
 	| "scheduled_tasks"
+	/** Not a backend code: background work holds the agent, and it was asked
+	 * to end it for this release (`agentUpdateAsk`). */
+	| "asked_to_finish"
+	/** Not a backend code: the restart of an agent asked to end its work was
+	 * refused for no known reason, and the run tries it again. */
+	| "trying_again"
 	/** Not backend codes: the person queued an account switch or a move to
 	 * Chat for when the agent rests. That restarts it on the installed
 	 * release itself, and a restart first would undo it. */
@@ -58,7 +66,9 @@ const WAIT_REASONS: ReadonlySet<string> = new Set<AgentUpdateWaitReason>([
 export type AgentUpdateRowState =
 	| { kind: "ready"; scheduled: boolean }
 	| { kind: "updating" }
-	| { kind: "updated" }
+	/** `untold`: it was asked to end its background work for the restart, and
+	 * the message to start it again didn't reach it so far. */
+	| { kind: "updated"; untold?: true }
 	/** `message` stands in for a reason this client does not know: a
 	 * sentence of the app's, or none. */
 	| { kind: "waiting"; reason: AgentUpdateWaitReason | null; message: string }
@@ -97,6 +107,10 @@ export interface AgentUpdateCandidate {
 	/** The session counted as older; another one runs a newer Host. */
 	sessionId: string;
 	name: string;
+	/** The backend that owns the agent, which restarts it. */
+	profileId: string;
+	/** The SSH Host the agent runs on; absent on this computer. */
+	hostId?: string;
 	/** The release the agent's Host runs, as a person knows it. */
 	fromVersion: string;
 	/** The release a restart starts it on: the installed one when it was
@@ -145,16 +159,16 @@ export function buildRelease(buildId: string): string {
 }
 
 /** The session Update agents asks `agent`'s backend about, with that
- * backend's profile and the agent's Host generation: a terminal agent on this
- * computer that the backend can restart. */
+ * backend's profile, the SSH Host it runs on, and the agent's Host
+ * generation: a terminal agent, on this computer or a server, that its
+ * backend can restart. */
 export function agentHostAsk(
 	agent: Agent,
 	project: AgentRuntimeProjectionProjectV1 | undefined,
-): { profileId: string; ask: AgentHostAsk } | undefined {
+): { profileId: string; hostId?: string; ask: AgentHostAsk } | undefined {
 	const binding = agent.runtimeBinding;
 	if (
 		binding?.runtime !== "hmux_managed_v1" ||
-		binding.source !== "local" ||
 		binding.sessionId !== agent.sessionId ||
 		agent.interactionProfile !== undefined
 	) {
@@ -164,6 +178,7 @@ export function agentHostAsk(
 	return route
 		? {
 				profileId: route.backendProfileId,
+				...(binding.source === "ssh" ? { hostId: binding.hostId } : {}),
 				ask: {
 					agentId: agent.id,
 					sessionId: binding.sessionId,
@@ -205,9 +220,108 @@ export function olderAgent(
 		agentId: agent.id,
 		sessionId: owner.ask.sessionId,
 		name: agent.name.trim() || agent.id,
+		profileId: owner.profileId,
+		...(owner.hostId === undefined ? {} : { hostId: owner.hostId }),
 		fromVersion: read.build.release,
 		toVersion,
 	};
+}
+
+/** What a backend declares when Update agents can read which Dure its
+ * agents' Hosts run, asking for their sessions first, and restart them on
+ * its own release. */
+const AGENT_UPDATE_CAPABILITIES: readonly string[] = [
+	"sessions.list",
+	"sessions.list.bounded_catalog_v1",
+	"agent_runtime.hibernate.wake_after_stop.v1",
+];
+
+/** The release each backend starts Hosts on, by backend profile, for the
+ * backends a restart reaches it on: this computer's while it is current
+ * with this app; a server's while it reports its release, current or behind
+ * this app, and declares what Update agents asks of it (`profiles`). */
+export function agentUpdateReleases(
+	local: BackendStatus | null,
+	servers: readonly BackendStatus[],
+	profiles: readonly DureBackendProfileSummary[],
+): Record<string, string> {
+	const releases: Record<string, string> = {};
+	if (local?.kind === "current") releases[local.profileId] = local.version;
+	for (const server of servers) {
+		if (server.kind !== "current" && server.kind !== "behind") continue;
+		const profile = profiles.find((one) => one.id === server.profileId);
+		if (
+			profile?.protocolSupported &&
+			AGENT_UPDATE_CAPABILITIES.every(
+				(capability) => !profile.missingCapabilities.includes(capability),
+			)
+		) {
+			releases[server.profileId] = server.version;
+		}
+	}
+	return releases;
+}
+
+/** The SSH Hosts of the servers that own an agent Update agents could
+ * restart, but whose agents it can't count now: the server has no release a
+ * restart reaches (as while it is unreachable, waiting, replaced or not
+ * pinned), or its last read failed, left an agent unprobed or hasn't
+ * answered yet. Their agents count as neither older nor up to date. A read
+ * follows each change of the server's release, so an agent that read
+ * doesn't list, or lists with another session, started since on that
+ * release. Each Host once, in the order of `agents`. */
+export function uncheckedServers(
+	agents: readonly Agent[],
+	projects: readonly AgentRuntimeProjectionProjectV1[],
+	reads: Readonly<Record<string, BackendHostReads>>,
+	releases: Readonly<Record<string, string>>,
+): string[] {
+	const hosts = new Set<string>();
+	for (const agent of agents) {
+		const owner = agentHostAsk(
+			agent,
+			projects.find((project) => project.id === agent.projectId),
+		);
+		if (owner?.hostId === undefined) continue;
+		const read = reads[owner.profileId];
+		if (
+			releases[owner.profileId] === undefined ||
+			read === undefined ||
+			read.readAgain
+		) {
+			hosts.add(owner.hostId);
+		}
+	}
+	return [...hosts];
+}
+
+/** The release each of `rows` goes to, when it is the same one; null when
+ * they go to more than one, or there are none. */
+export function oneRelease(
+	rows: readonly Pick<AgentUpdateCandidate, "toVersion">[],
+): string | null {
+	const releases = new Set(rows.map((row) => row.toVersion));
+	return releases.size === 1 ? ([...releases][0] ?? null) : null;
+}
+
+/** The list's order, the same before, during and after a run: this
+ * computer's agents first, then each server's, the servers by name
+ * (`serverName` of the SSH Host) and the agents by name within each. */
+export function agentUpdateListOrder<
+	Row extends Pick<AgentUpdateCandidate, "name" | "hostId">,
+>(rows: readonly Row[], serverName: (hostId: string) => string): Row[] {
+	const place = (row: Row): readonly [string, string] | null =>
+		row.hostId === undefined ? null : [serverName(row.hostId), row.hostId];
+	return [...rows].sort((left, right) => {
+		const [a, b] = [place(left), place(right)];
+		if (a === null || b === null) {
+			if (a !== b) return a === null ? -1 : 1;
+		} else {
+			const byServer = a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]);
+			if (byServer !== 0) return byServer;
+		}
+		return left.name.localeCompare(right.name);
+	});
 }
 
 /** The agents `olderAgent` counts, by name. */
@@ -273,27 +387,28 @@ export function restingState(
 }
 
 /** What a refusal's `backgroundWork` says of scheduled work: `only` when it
- * alone holds the agent, `unknown` when it names some without saying
- * whether only that is pending, which a Host too old to tell leaves out. */
-function scheduledWork(backgroundWork: unknown): "only" | "unknown" | null {
+ * alone holds the agent, `beside` when it holds it beside other work, and
+ * `unknown` when it names some without saying whether only that is pending,
+ * which a Host too old to tell leaves out. */
+function scheduledWork(
+	backgroundWork: unknown,
+): "only" | "beside" | "unknown" | null {
 	if (!backgroundWork || typeof backgroundWork !== "object") return null;
 	const { scheduled, scheduledOnly } = backgroundWork as Record<
 		string,
 		unknown
 	>;
 	if (scheduledOnly === true) return "only";
-	return Array.isArray(scheduled) &&
-		scheduled.length > 0 &&
-		typeof scheduledOnly !== "boolean"
-		? "unknown"
-		: null;
+	if (!Array.isArray(scheduled) || scheduled.length === 0) return null;
+	return typeof scheduledOnly === "boolean" ? "beside" : "unknown";
 }
 
 /** A busy refusal's row, from its `reasonCode` and `backgroundWork`. A reason
  * that only says the agent moved between two looks waits like a turn; one
  * this client does not know waits with no reason, and its caller says what
- * it can (`agentUpdateRefusal`). Scheduled tasks alone hold only a restart
- * asked to wait for them (`scheduledWorkHolds`). */
+ * it can (`agentUpdateRefusal`). Scheduled tasks hold only a restart asked to
+ * wait for them (`scheduledWorkHolds`), alone or beside other work: such an
+ * agent waits for the person and isn't asked to end its work. */
 export function refusedForNow(
 	reasonCode: unknown,
 	backgroundWork?: unknown,
@@ -304,7 +419,7 @@ export function refusedForNow(
 		reasonCode === "agent_background_work"
 	) {
 		const scheduled = scheduledWork(backgroundWork);
-		if (scheduled === "only" && scheduledWorkHolds)
+		if (scheduledWorkHolds && (scheduled === "only" || scheduled === "beside"))
 			return waiting("scheduled_tasks");
 		if (scheduled === "unknown") return waiting("scheduled_beside_unknown");
 	}
@@ -313,6 +428,12 @@ export function refusedForNow(
 	return typeof reasonCode === "string" && WAIT_REASONS.has(reasonCode)
 		? waiting(reasonCode as AgentUpdateWaitReason)
 		: { kind: "waiting", reason: null, message: "" };
+}
+
+/** Background work alone holds the agent: its own turn is over, and it was
+ * not asked to end that work. */
+export function waitsForBackgroundWork(state: AgentUpdateRowState): boolean {
+	return state.kind === "waiting" && state.reason === "agent_background_work";
 }
 
 /** A row the run still has to take. */

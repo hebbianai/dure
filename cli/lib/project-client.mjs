@@ -5,6 +5,7 @@ import { isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, record } from "./contracts/wire-validation.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { projectRootRefusal } from "./project-root-refusal.mjs";
+import { shortIds } from "./short-id.mjs";
 
 const PROJECT_CLIENT_SCHEMA_VERSION = 1;
 const DEFAULT_PROJECT_COMMAND_DEADLINE_MS = 2_500;
@@ -75,6 +76,8 @@ const { errorReport, backendErrorReport } = backendCommandErrorReports({
     maxOutputBytes: MAX_PROJECT_COMMAND_OUTPUT_BYTES,
   },
 });
+
+export { errorReport as projectErrorReport };
 
 function withRootRefusal(detail) {
   return { ...detail, ...projectRootRefusal(detail.remoteCode) };
@@ -201,16 +204,21 @@ export function projectCommandExitCode(report) {
 
 export function formatProjectCommand(report) {
   if (report.kind === "dure.projects.error") {
+    // A project that several fit (project-selector.mjs) is refused with each one.
+    if (report.error.code === "backend_projects_request_invalid" && report.error.message) return report.error.message;
     return `Dure projects unavailable: ${report.error.remoteCode ?? report.error.code}` +
       (report.error.message ? `\n${report.error.message}` : "");
   }
   const projects =
     report.kind === "dure.projects.list" ? report.projects : [report.project];
   if (projects.length === 0) return "No Dure projects.";
+  // IDs as text shows them (#2924); --project takes the name or this ID.
+  const [project, root, repository] = ["id", "rootId", "repositoryId"]
+    .map((key) => shortIds(projects.map((item) => item[key])));
   return [
     "PROJECT\tNAME\tROOT ID\tREPOSITORY ID",
     ...projects.map((item) =>
-      [item.id, item.displayName, item.rootId, item.repositoryId].join("\t"),
+      [project(item.id), item.displayName, root(item.rootId), repository(item.repositoryId)].join("\t"),
     ),
   ].join("\n");
 }

@@ -1,5 +1,6 @@
 import { managedInputFenceJson } from "./managed-input-binding.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
+import { shortId } from "./short-id.mjs";
 
 // A lookup Hmux could not answer, or one whose Host did not answer the probe
 // in time, says nothing about whether the Session is alive: a busy Host or a
@@ -35,7 +36,7 @@ function inconclusiveLookupError(report, { sessionId, workspaceId, channel, atte
   if (report.error && notAgent) {
     return Object.assign(new Error(notAgentNorSession(notAgent, sessionId, report.error, attempts)), { code: "target_unavailable" });
   }
-  const target = `managed Session '${sessionId}'${channel ? ` in channel '${channel}'` : ""}`;
+  const target = `managed Session '${shortId(sessionId)}'${channel ? ` in channel '${channel}'` : ""}`;
   const cause = report.error
     ? `Could not look up ${target} (${report.error.code}) after ${attempts} attempts. Check the Session ID.` +
       (workspaceId === undefined ? " Pass --workspace <workspace-id> to skip the search across workspaces." : "") +
@@ -76,7 +77,7 @@ export async function resolveLocalManagedInputBinding({ sessionId, workspaceId, 
     !session?.liveness?.exactGeneration || session.liveness.state !== "alive" ||
     session.runtime?.sessionClass !== "managed" || !managedInputFenceJson(binding)) {
     throw Object.assign(new Error(
-      `No live managed Session '${sessionId}' was verified${channel ? ` in channel '${channel}'` : ""} (${report.error?.code ?? session?.liveness?.health ?? "unavailable"}). ` +
+      `No live managed Session '${shortId(sessionId)}' was verified${channel ? ` in channel '${channel}'` : ""} (${report.error?.code ?? session?.liveness?.health ?? "unavailable"}). ` +
       "Use dure inspect <session-id> --workspace <workspace-id> --json and dure diagnostics --json in the same channel to check the target. Input was not sent."
     ), { code: "target_unavailable" });
   }

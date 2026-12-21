@@ -289,6 +289,54 @@ impl TeamStore {
         Incoming::begin(&self.directory)
     }
 
+    /// The delivery records of one displayed page, including deliveries
+    /// already handed to an inbox. This is a local read for the backend
+    /// hosting the organization, after it has authorized the message page.
+    pub async fn message_deliveries(
+        &self,
+        conversation: ResourceId,
+        seqs: Vec<u64>,
+    ) -> Result<Vec<dure_team::conversation::Delivery>, StoreError> {
+        if seqs.len() > 200 {
+            return Err(StoreError::Conflict(
+                "a delivery read is limited to one message page",
+            ));
+        }
+        let (answered, answer) = oneshot::channel();
+        let read = move |organization: &mut Organization| {
+            if !answered.is_closed() {
+                let _ = answered.send(crate::agent::message_deliveries(
+                    &organization.connection,
+                    &conversation,
+                    &seqs,
+                ));
+            }
+        };
+        self.send(Work::Serve(Box::new(read))).await?;
+        self.receive(answer).await
+    }
+
+    /// The newest message of one author in an authorized conversation.
+    /// The existing conversation/sequence index walks backwards to it.
+    pub async fn last_message_by(
+        &self,
+        conversation: ResourceId,
+        author: dure_team::id::PrincipalId,
+    ) -> Result<Option<dure_team::conversation::Message>, StoreError> {
+        let (answered, answer) = oneshot::channel();
+        let read = move |organization: &mut Organization| {
+            if !answered.is_closed() {
+                let _ = answered.send(sql::LAST_MESSAGE_BY.one(
+                    &organization.connection,
+                    [conversation.as_str(), author.as_str()],
+                    row::message,
+                ));
+            }
+        };
+        self.send(Work::Serve(Box::new(read))).await?;
+        self.receive(answer).await
+    }
+
     /// [`Self::serve_home`] for a request that brings a file's bytes: the
     /// core's upload of `file`, as [`Staged::received`] tells it. When the
     /// rules keep the file, its bytes are in their place before its row is

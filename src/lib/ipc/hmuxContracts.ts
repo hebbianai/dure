@@ -49,7 +49,9 @@ export interface HmuxAgentProgress {
 /** What the running program reported about itself through OSC 7501.
  * Presentation beside Host semantics, never a semantic fact; prompt
  * admission reads it only to refuse (`blocked`, or a turn not reported as
- * `working`), and the composer mirrors that. */
+ * `working`), and the composer mirrors that. Update agents reads `idle` or
+ * `done` as the program's own word that its prompt is up, when its hooks'
+ * start report after a restart was lost. */
 export interface HmuxProgramStatus {
 	state: "idle" | "working" | "blocked" | "done" | "error";
 	blocked_kind?: "permission" | "question" | "auth";
@@ -661,11 +663,14 @@ export interface ProviderPreflight {
 	command: string;
 	ready: boolean;
 	status: ProviderPreflightStatus;
-	/** The native side's English diagnostic, its credentials redacted where
-	 *  it is serialized. Settings › Agent CLI leads with `status` in the app's
-	 *  language and shows this beneath it (preflightDisplay); a launch refusal
-	 *  (ProviderPreflightError) still carries it as its error text. */
+	/** The native side's English diagnostic, its credentials redacted and its
+	 *  length bounded where it is serialized. Settings › Agent CLI and desktop
+	 *  launch refusals lead with `status` in the app's language and show this
+	 *  beneath it (preflightDisplay). */
 	message: string;
+	/** Set on Unix when the command was not runnable on the login PATH and the
+	 *  interactive shell probe timed out or failed, so absence is unverified. */
+	interactiveEnvironment?: "timeout" | "failed";
 	shell: string;
 	cwd: string;
 	/** When the login PATH could not run the command, what was appended after

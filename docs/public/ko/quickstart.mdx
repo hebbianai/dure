@@ -1,6 +1,6 @@
 ---
 title: "첫 작업 시작하기"
-description: "Command-N으로 작업을 맡기고 결과를 확인한 뒤 필요한 pane을 추가합니다."
+description: "Command-N으로 작업을 맡기고, Work 화면에서 지켜보며 답한 뒤, 필요한 에이전트를 추가합니다."
 ---
 
 import { ProductFigure } from "/snippets/app-capture.jsx";
@@ -32,13 +32,17 @@ Dure에 로컬 프로젝트 폴더를 추가하세요. Git 저장소에서는 wo
   <ProductFigure scene="new-agent" locale="ko" label="프로젝트와 제공자를 선택하고 작업을 입력한 뒤 전용 worktree에서 에이전트를 시작합니다." />
 </Frame>
 
-## 3. 시작하고 결과 확인하기
+## 3. Work 화면에서 지켜보고 답하기
 
-**Enter**를 누르거나 **Start agent**를 클릭합니다. 제공자의 네이티브 CLI가 터미널 pane에서 열립니다. 로그인이나 승인 요청이 있으면 처리하고, 보고된 결과와 언급된 파일을 확인하세요.
+**Enter**를 누르거나 **Start agent**를 클릭합니다. Dure가 제공자의 네이티브 CLI로 에이전트를 pane에서 시작하고, 에이전트는 **Work** 목록에도 나타납니다. Work에서 에이전트를 선택해 무엇을 하는지 지켜보세요. 제공자가 로그인이나 승인을 요청하면 **Show its work**를 선택해 에이전트의 세션에서 처리합니다.
 
-수정 작업이라면 [Diff 리뷰](/ko/review-and-feedback)에서 실제 변경과 테스트 결과를 확인하세요. 같은 대화에서 수정할 점이나 다음 작업을 전달합니다.
+결과나 질문이 생기면 에이전트가 Work에서 당신에게 메시지를 보냅니다. 읽고 같은 대화에서 답하세요. 수정할 점이나 다음 작업을 전달합니다.
 
-## 4. 필요할 때 에이전트 추가하기
+수정 작업이라면 [Diff 리뷰](/ko/review-and-feedback)에서 실제 변경과 테스트 결과를 확인하세요.
+
+## 4. Space에서 열거나 에이전트 추가하기
+
+터미널 자체를 보고 싶다면 **Spaces**를 여세요. 에이전트의 pane이 거기에 있고, 파일과 diff가 옆에 있습니다.
 
 방금 만든 pane의 터미널 안에서 우클릭하세요. **Split Down** 또는 **Split Right**를 선택한 뒤 새 pane에서 다음 에이전트를 선택합니다.
 

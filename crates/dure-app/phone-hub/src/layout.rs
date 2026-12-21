@@ -219,6 +219,25 @@ impl SidebarLayout {
         !(self.placements.is_empty() && self.desktop_order.is_empty())
     }
 
+    /// The title the sidebar shows for the Agent `agent_id`: the name a person
+    /// knows it by on this computer, which may be one they gave it there
+    /// (#3088). Of two seats that name it, the first by key, so every read
+    /// names it the same. None where no seat names it, or its title is blank.
+    #[must_use]
+    pub fn agent_title(&self, agent_id: &str) -> Option<&str> {
+        self.placements
+            .iter()
+            .filter(|(_, seat)| {
+                seat.presentation
+                    .as_ref()
+                    .and_then(|presentation| presentation.agent_id.as_deref())
+                    == Some(agent_id)
+            })
+            .min_by_key(|(key, _)| key.as_str())
+            .map(|(_, seat)| seat.title.trim())
+            .filter(|title| !title.is_empty())
+    }
+
     /// What a hub keeps of this layout once its screen is gone (#1246):
     /// every seat and the group order, each seat with only the presentation
     /// that holds without a screen ([`kept_presentation`]), each remote box
@@ -451,6 +470,13 @@ impl LayoutState {
             .lock()
             .map(|current| current.layout.clone())
             .unwrap_or_default()
+    }
+
+    /// [`SidebarLayout::agent_title`] of the layout now, read in place.
+    #[must_use]
+    pub fn agent_title(&self, agent_id: &str) -> Option<String> {
+        let current = self.layout.lock().ok()?;
+        current.layout.agent_title(agent_id).map(str::to_owned)
     }
 
     #[must_use]
@@ -777,6 +803,36 @@ mod tests {
             state.get().placements.get("s-1"),
             Some(&placement("Workspace", "agent-ide", 0))
         );
+    }
+
+    /// An Agent is named by the title of the seat that names it, the first by
+    /// key of two; a blank title, a seat of another Agent and a row that is
+    /// no Agent name none.
+    #[test]
+    fn an_agent_is_named_by_the_title_of_its_seat() {
+        let seat = |title: &str, agent_id: Option<&str>| SessionPlacement {
+            title: title.to_string(),
+            presentation: Some(SessionPresentation {
+                agent_id: agent_id.map(str::to_string),
+                ..SessionPresentation::default()
+            }),
+            ..placement("Workspace", "dure", 0)
+        };
+        let state = LayoutState::default();
+        state.set(SidebarLayout {
+            placements: HashMap::from([
+                ("s-2".to_string(), seat("Older pane", Some("agent-1"))),
+                ("s-1".to_string(), seat(" Login fix ", Some("agent-1"))),
+                ("s-3".to_string(), seat("   ", Some("agent-blank"))),
+                ("s-4".to_string(), seat("Shell", None)),
+            ]),
+            desktop_order: vec!["Workspace".to_string()],
+            ..Default::default()
+        });
+        assert_eq!(state.agent_title("agent-1").as_deref(), Some("Login fix"));
+        for unnamed in ["agent-blank", "agent-elsewhere", ""] {
+            assert_eq!(state.agent_title(unnamed), None, "{unnamed}");
+        }
     }
 
     /// A chat-owned agent reaches the catalog with its seat's title, and only

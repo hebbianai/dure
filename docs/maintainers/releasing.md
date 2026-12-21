@@ -176,27 +176,32 @@ build as usual. An app that can't start has to be replaced from the DMG by hand.
 
 ## Reconcile versions after each release
 
-A release never changes `main`. The version job commits the nine version
+A release never changes `main`. The version job commits the seven version
 inventory files (`package.json`, `cli/package.json`, `src-tauri/tauri.conf.json`,
 `src-tauri/Cargo.toml`, `hmux/Cargo.toml` and the `Cargo.lock` files of
-`src-tauri`, `hmux`, `crates/dure-app` and `mobile/src-tauri`) only to
-`release/vX.Y.Z` and its tag. Once a version tag exists, reconcile `main` through
-it before the next dispatch, whether that release was published, left as a draft
-or stopped after tagging. Otherwise the next run selects the same version and
-preflight refuses it as already reserved.
+`src-tauri` and `hmux`) only to `release/vX.Y.Z` and its tag. Once a version
+tag exists, reconcile `main` through it before the next dispatch, whether that
+release was published, left as a draft or stopped after tagging. Otherwise the
+next run selects the same version and preflight refuses it as already reserved.
+
+Of Dure's own crates only the programs take the release version: the app
+(`dure`), `hmux-cli` and `hmux-runtime`. The libraries keep version 0.1.0, so a
+release recompiles none of them unless their code changed (#2866). A new Hmux
+library takes `version = "0.1.0"`, not `version.workspace = true`; a test of the
+release candidate refuses any other local package at the release version.
 
 From a clean checkout of current `main`:
 
 ```sh
 corepack pnpm release:bookkeeping v0.2.53           # dry run, writes nothing
 corepack pnpm release:bookkeeping v0.2.53 --apply
-git diff --stat                                     # the nine files, version lines only
+git diff --stat                                     # the seven files, version lines only
 git commit -am "chore(release): reconcile versions through v0.2.53"
 ```
 
 The command reads the tag's commit from `hebbianai/dure` and fetches the tag by
 exact name when it is missing locally; a local tag that differs is refused. The
-tag must be a single-parent commit that changes only the nine files' version
+tag must be a single-parent commit that changes only those files' version
 fields. Its lockfiles are checked against the Cargo crate inventory that the
 tag's own source declares in `scripts/lib/release-cargo-workspaces.json`, so a
 crate renamed on `main` after the release does not invalidate the tag. Only
@@ -215,7 +220,7 @@ files over current main or rewrite existing tags/assets.
 
 Run Release only on `main`, with `patch` or `minor` as `bump`. Leave `source_ref`
 empty or set it to `main` to use GitHub's dispatch commit, without manually
-copying a SHA. Alternatively supply a same-repository branch, tag or full
+copying a SHA; a Beta then builds main's newest checked commit instead (below). Alternatively supply a same-repository branch, tag or full
 40-character commit SHA. Qualified `refs/heads/...` and `refs/tags/...` remove
 name ambiguity. Fork URLs, pull-request refs and revision expressions are not
 release sources. The dispatch actor and rerun actor must have repository admin
@@ -258,16 +263,75 @@ Release again:
 gh workflow run public-repository.yml --repo hebbianai/dure --ref main
 ```
 
+A Beta doesn't wait for a run of every suite on its commit (#2866). It needs
+main's checks to have reached its source, as main's push
+runs plan from them (`mainChecksReach` in `scripts/public-ci.mjs`): a successful
+push or dispatch run of main on the commit, or, above main's newest such run
+below it, the merge queue's successful check of every commit on top of its
+parent. Each of those runs planned the checks of what its change touched, the
+long tests of sensitive ground among them, so a red job elsewhere on main
+doesn't hold a Beta, and a commit put on main outside the queue holds it until
+main's run on that commit or a later one succeeds. A change to the checks
+themselves since the version the Beta follows, the files `decidesChecks` in
+`scripts/lib/push-gate-scope.mjs` names, judged its own queue run, so then the
+Beta's commit needs the evidence a `full` version needs. That evidence also lets
+a Beta through from a commit main's checks don't reach, such as one on another
+branch. Otherwise the source job refuses with `release_beta_ci_required` and
+names where main's checks reach. A Beta dispatched on `main` builds the newest of
+main's last 30 first-parent commits that passes this, so neither a head that
+isn't checked yet nor one whose check failed holds it, and no merge waits for a
+release. Main's head at dispatch, the workflow commit, runs the release tooling
+(`isReleaseTooling` in `scripts/lib/release-gate.mjs`: workflows, scripts but
+tests, Cargo's configuration, the toolchain and package pins); while none of
+those files differs from the source's, the source's check covers it, and
+otherwise it needs the same check itself (`release_beta_workflow_ci_required`).
+Publication relies on that source job, which it
+requires to have succeeded, and doesn't read main's runs again. A Beta's tag
+commit differs from its source only in the version files, which the release
+proves byte for byte, so its publication doesn't wait for the tag's own run.
+Main's runs and the tag's run still decide whether a version reaches Stable.
+
 `verification` names what a version passes before publication (#2865):
 
 - `beta` is the short check, the rule for every Beta version, whatever its
-  number. It needs no authorization of its own. It skips only the full
-  regression, and the public notes say so and that the full regression comes
-  before a version reaches Stable. Source CI, normal admission, Apple signing
-  and notarization, the updater signature, artifact integrity, packaged
-  acceptance and cleanup all still apply.
+  number. It needs no authorization of its own. It skips the full regression and
+  takes its source CI from the merge queue, as above, and the public notes say
+  that the full regression comes before a version reaches Stable. Source CI,
+  normal admission, Apple signing and notarization, the updater signature,
+  artifact integrity, packaged acceptance and cleanup all still apply.
 - `full`, the default, adds the full regression, remote `pnpm verify:release`.
   A version needs it before it reaches Stable.
+
+A Beta version, a 0.3.x patch included, skips these parts of the full
+regression. Each runs on `main` every night instead, in the
+[full verification of main](../../.github/workflows/full-verification-of-main.yml):
+
+| Skipped | Why | What each change still passes |
+| --- | --- | --- |
+| App core and script tests on a Mac, and every suite in the release's isolated environment | hosted Macs are the scarcest runners, and the whole regression takes over an hour on six machines | the same suites on Linux, where tests that need macOS are skipped |
+| The bounded process crate, the feedback service, the terminal-state protocol's own checks, Hmux's client as the phone links it, the syntax of the QA and media tools | no public check runs them | the suites of the programs that use them |
+| Hmux, desktop, sampler, shared protocol and phone Rust checks on a Mac | a change that affects them already ran them there | the same checks, in the merge queue |
+
+The nightly run takes the commands of `full` on the newest commit of `main`, in
+parts that run at the same time
+([`scripts/full-verification.mjs`](../../scripts/full-verification.mjs)): two
+on hosted Macs once its [hosted macOS turn](ci.md#the-line-for-hosted-macos-runners)
+comes, and four on Linux. Every gate runs in one part, so a command added to a
+gate runs there without a change. A part can also run a package script that the
+release does not, after the release's commands, in a row marked night only: the
+Mac part with the app core serves a phone from real Hmux with no app
+(`pnpm test:hmux-phone-hub-native`). The script tests start processes and use the
+file system, so they run on the Macs as in the release; the interface tests and
+the static checks run on Linux. It publishes nothing, and no merge and no Beta
+version waits for it. A night with a failed check opens an issue, and later
+nights comment on it; a night that ended before its checks did says so in an
+issue of its own. Fix a failure on `main` soon: the next version for Stable
+needs every one of these checks but the night-only ones. To run it at another
+time:
+
+```sh
+gh workflow run full-verification-of-main.yml --repo hebbianai/dure --ref main
+```
 
 Releases of 0.2.x made before this rule recorded the short check as
 `emergency-0.2`. The release tooling still reads those records and notes, and
@@ -538,21 +602,40 @@ gh workflow run linux-desktop.yml --repo hebbianai/dure --ref main
 
 On a hosted runner the signed macOS build is most of a release, and most of
 that build is compiling Rust (#836, #2866). A release of `main` therefore hands
-the third-party crates it compiled to the next release of `main`
+the crates it compiled to the next release of `main`
 (`scripts/release-dependencies.mjs`). The macOS build, the Linux supply and each
-Linux package keep the Cargo outputs that their own crates were built from as a
-`release-dependencies-…` artifact of their run, for 14 days. Cargo's
-fingerprints say which outputs those are, so a version that an update replaced,
-or everything an earlier toolchain compiled, is left behind. The same job of
-the next release starts from the newest one. Cargo then compiles the release's
-own crates, which change with every version, and the dependencies that changed.
+Linux package keep the Cargo outputs their builds used as a
+`release-dependencies-…` artifact of their run, for 14 days, with the commit
+they were built from and the versions of the C compiler, the linker (on Linux)
+and the SDK (on macOS) they were built with. Cargo's fingerprints say which
+outputs those are, so a version that an update replaced, or everything an
+earlier Rust toolchain compiled, is left behind, and so are the programs that
+take the release version, which every release compiles. The same job of the
+next release starts from the newest one, unless the artifact names other
+versions of those tools, or none: Cargo does not compare them, so it then
+compiles every crate.
+
+A fresh checkout gives every file a new time, which Cargo takes for a change.
+So before the build, every tracked file that is the same as at that commit gets
+an old time: one not changed between that commit and the release's, not changed
+in the checkout, and not among the files that differed from the commit when the
+outputs were built. The others get the time of that moment, and Cargo compiles the
+crates that read them and what is built on them, as on a developer's machine;
+so does a file that a tracked link leads to, as Cargo reads it through the link.
+An output whose files changed during its build is not kept, nor a build
+script's run whose watched files changed after it ran. When the checkout can't
+be compared with the archive's commit, or a link or `.gitattributes` changed
+since, every file keeps its time and Cargo compiles all of Dure's own crates. Only the programs take the release
+version (see [Reconcile versions after each release](#reconcile-versions-after-each-release)),
+so a release that changes no Rust compiles only them.
 
 The artifact never passes through a cache: any job that runs on `main` can
 write the repository's caches, and only the jobs of a release run write its
 artifacts. A release uses only an artifact of a `release.yml` dispatch on
 `main` whose workflow commit is in protected `main`'s history, and whose
-release-selection record says it built that commit itself. A release of
-another source neither uses nor keeps one. Without one, or when any of these
+release-selection record says it built that commit or one in its history, as a
+Beta of main's newest checked commit does. A release of another source neither
+uses nor keeps one. Without one, or when any of these
 steps fails, Cargo compiles every crate, as before.
 
 To start from nothing, delete every `release-dependencies-…` artifact (a

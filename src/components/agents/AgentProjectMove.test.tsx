@@ -167,6 +167,10 @@ it("says a working conversation must finish before it can move", async () => {
 	expect(f.apply).not.toHaveBeenCalled();
 });
 
+/** The backend's refusal of an apply after which the Agent's runtime read as
+ * it was: nothing started (`prepareAgentProjectMove`). */
+const startedNothing = (code: string) =>
+	Object.assign(new Error(code), { code, submitted: false as const });
 const kept = (reasonCode: string) =>
 	Object.assign(new Error("agent_runtime_source_retained"), {
 		code: "agent_runtime_source_retained",
@@ -200,6 +204,27 @@ it.each([
 		kept("agent_working"),
 		() => t("agents.projectMove.sourceBusy"),
 	],
+	[
+		"its own login, refused while the runtime read as it was",
+		startedNothing("provider_credential_profile_unavailable"),
+		() =>
+			t("agents.projectMove.loginRefused", {
+				reason: t("agents.runtime.keptLogin.unavailable"),
+			}),
+	],
+	[
+		"the same, from the Agent's large window",
+		new AgentSessionWindowCommandError(
+			"provider_credential_profile_unavailable",
+			agentSessionWindowCommandRefusal(
+				startedNothing("provider_credential_profile_unavailable"),
+			),
+		),
+		() =>
+			t("agents.projectMove.loginRefused", {
+				reason: t("agents.runtime.keptLogin.unavailable"),
+			}),
+	],
 ])(
 	"says why a move kept the conversation where it was: %s (#2662)",
 	async (_case, refusal, message) => {
@@ -211,6 +236,10 @@ it.each([
 		expect((await screen.findByRole("alert")).textContent).toBe(message());
 		// Nothing moved, so the dialog starts over instead of offering a repair.
 		expect(screen.queryByText(t("agents.projectMove.unconfirmed"))).toBeNull();
+		// The chosen project still reads, held until the move is prepared again.
+		const select = screen.getByRole("combobox") as HTMLSelectElement;
+		expect(select.disabled).toBe(true);
+		expect(select.selectedOptions[0]?.textContent).toBe("New");
 		expect(
 			screen.getByRole("button", { name: t("common.retry") }),
 		).toBeTruthy();

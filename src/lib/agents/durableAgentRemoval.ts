@@ -12,6 +12,7 @@ import {
 	removePanelIdsFromLayout,
 } from "@/lib/workspace/layout/layoutLifecycle";
 import { agentIdFromPaneParameters } from "@/lib/workspace/layout/agentPaneParameters";
+import { withoutPinsOfAgents } from "@/lib/agents/agentPin";
 import { panePinKey } from "@/lib/workspace/pane/panePin";
 import { terminalSessionFromPanel } from "@/lib/workspace/layout/terminalSessionRefs";
 import {
@@ -162,6 +163,7 @@ function removePanePins(
 	legacyPanelIds: ReadonlySet<string>,
 	layouts: Readonly<Record<string, unknown>>,
 	occurrences: readonly RemovedPaneOccurrence[],
+	removedAgentIds: ReadonlySet<string>,
 ): Record<string, boolean> {
 	const retained = new Set(
 		Object.entries(layouts).flatMap(([spaceId, layout]) =>
@@ -178,11 +180,13 @@ function removePanePins(
 	for (const occurrence of occurrences) {
 		removed.add(panePinKey(occurrence.spaceId, occurrence.panelId));
 	}
+	// The agent's own pin goes with it.
+	const kept = withoutPinsOfAgents(pinnedPanes, removedAgentIds);
 	if (removed.size === 0) {
-		return { ...pinnedPanes };
+		return { ...kept };
 	}
 	return Object.fromEntries(
-		Object.entries(pinnedPanes).filter(([key]) => !removed.has(key)),
+		Object.entries(kept).filter(([key]) => !removed.has(key)),
 	);
 }
 
@@ -410,6 +414,7 @@ async function removeAgentProjectionDurablyUnlocked(
 							]),
 							layouts,
 							paneOccurrences,
+							new Set(removedOrAbsentAgentIds),
 						),
 					}),
 				},

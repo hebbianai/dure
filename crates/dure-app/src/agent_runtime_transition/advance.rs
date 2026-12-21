@@ -76,8 +76,8 @@ pub fn advance_agent_runtime_transition_v1(
                 if let Some(authority) = authority {
                     authority.validate_for_transition_identity(
                         &current.intent.source.agent_id,
-                        &current.intent.source.provider_id,
-                        &current.intent.provider_conversation_ref,
+                        current.intent.target_provider_id(),
+                        &current.intent.target_conversation_plan(),
                     )?;
                 }
                 next.replacement_authority = authority.as_deref().cloned();
@@ -99,7 +99,7 @@ pub fn advance_agent_runtime_transition_v1(
         ) => {
             authority.validate_for_transition_target(
                 &current.intent.target_selection_at(request.advanced_at_ms)?,
-                &current.intent.provider_conversation_ref,
+                &current.intent.target_conversation_plan(),
             )?;
             if let AgentRuntimeBindingAuthorityV1::NativeCli { authority } = authority.as_ref() {
                 let target_attempt_operation_id = current

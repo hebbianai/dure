@@ -1,8 +1,8 @@
 #[path = "../ghostty_proof_receipt.rs"]
 mod ghostty_proof_receipt;
 
-#[cfg(unix)]
 #[path = "../exact_pin_build.rs"]
+#[cfg_attr(not(unix), allow(dead_code))]
 mod exact_pin_build;
 #[cfg(unix)]
 #[path = "../history_iterator_build.rs"]
@@ -53,6 +53,8 @@ fn synthetic_artifacts(root: &Path) -> ghostty_proof_receipt::ValidatedArtifacts
     fs::write(&source_archive, b"synthetic source archive").unwrap();
     fs::write(&zig_archive, b"synthetic Zig archive").unwrap();
     fs::write(&uucode_archive, b"synthetic uucode archive").unwrap();
+    let highway_archive = root.join("source/highway.tar.gz");
+    fs::write(&highway_archive, b"synthetic Highway archive").unwrap();
     let header_sha256 = ghostty_proof_receipt::sha256_header_tree(&header_root)
         .unwrap()
         .0;
@@ -70,52 +72,60 @@ fn synthetic_artifacts(root: &Path) -> ghostty_proof_receipt::ValidatedArtifacts
         zig_archive_sha256: format!("{:x}", Sha256::digest(b"synthetic Zig archive")),
         uucode_archive,
         uucode_archive_sha256: format!("{:x}", Sha256::digest(b"synthetic uucode archive")),
-        highway_archive: None,
-        highway_archive_sha256: None,
+        highway_archive,
+        highway_archive_sha256: format!("{:x}", Sha256::digest(b"synthetic Highway archive")),
         watched_paths: Vec::new(),
     }
 }
 
-#[test]
-fn exact_receipt_mismatch_fails_before_any_artifact_or_link_lookup() {
+fn refused_receipt(receipt: &str) -> String {
     let root = tempfile::tempdir().unwrap();
-    fs::write(
-        root.path().join("hmux-ghostty-vt-proof.receipt"),
-        "schema=hmux-ghostty-vt-proof-v1\ntarget=aarch64-apple-darwin\n",
-    )
-    .unwrap();
-
-    let error = ghostty_proof_receipt::validate(root.path(), "aarch64-apple-darwin")
+    fs::write(root.path().join("hmux-ghostty-vt-proof.receipt"), receipt).unwrap();
+    let error = ghostty_proof_receipt::validate(root.path(), "x86_64-apple-darwin")
         .err()
-        .expect("a non-reviewed receipt must fail closed");
-    assert!(error.contains("does not match exact reviewed receipt"));
+        .expect("a receipt outside the reviewed recipe must fail closed");
     assert!(
         !error.contains("library") && !error.contains("header"),
-        "receipt identity must fail before any native artifact is inspected: {error}"
+        "the receipt must fail before any native artifact is inspected: {error}"
+    );
+    error
+}
+
+#[test]
+fn receipt_mismatch_fails_before_any_artifact_or_link_lookup() {
+    let error = refused_receipt(concat!(
+        "schema=hmux-ghostty-vt-artifact-v3\n",
+        "target=x86_64-apple-darwin\n",
+        "ghostty_commit=0000000000000000000000000000000000000000\n",
+    ));
+    assert!(
+        error.contains("receipt field ghostty_commit does not match the reviewed pin"),
+        "{error}"
     );
 }
 
 #[test]
-fn packaged_v2_receipt_is_parsed_before_artifact_lookup() {
-    let root = tempfile::tempdir().unwrap();
-    fs::write(
-        root.path().join("hmux-ghostty-vt-proof.receipt"),
-        concat!(
-            "schema=hmux-ghostty-vt-artifact-v2\n",
-            "target=x86_64-apple-darwin\n",
-            "recipe_id=missing-fields-must-fail-after-schema-admission\n",
-        ),
-    )
-    .unwrap();
-
-    let error = ghostty_proof_receipt::validate(root.path(), "x86_64-apple-darwin")
-        .err()
-        .expect("an incomplete packaged receipt must fail closed");
+fn incomplete_receipt_is_refused_by_its_schema_before_artifact_lookup() {
+    let error = refused_receipt(concat!(
+        "schema=hmux-ghostty-vt-artifact-v3\n",
+        "target=x86_64-apple-darwin\n",
+        "recipe_id=missing-fields-must-fail-after-schema-admission\n",
+    ));
     assert!(
         error.contains("receipt field ghostty_commit is missing"),
-        "v2 must reach the closed recipe schema before any artifact lookup: {error}"
+        "{error}"
     );
-    assert!(!error.contains("library") && !error.contains("header"));
+}
+
+#[test]
+fn receipt_formats_the_supply_no_longer_writes_are_refused() {
+    for schema in ["hmux-ghostty-vt-proof-v1", "hmux-ghostty-vt-artifact-v2"] {
+        let error = refused_receipt(&format!("schema={schema}\ntarget=x86_64-apple-darwin\n"));
+        assert_eq!(
+            error,
+            format!("unsupported Ghostty artifact receipt schema {schema}")
+        );
+    }
 }
 
 #[test]
@@ -241,7 +251,7 @@ fn staged_artifacts_are_content_addressed_and_build_owned() {
     assert!(staged.source_archive.starts_with(&out_dir));
     assert!(staged.zig_archive.starts_with(&out_dir));
     assert!(staged.uucode_archive.starts_with(&out_dir));
-    assert_eq!(staged.highway_archive, None);
+    assert!(staged.highway_archive.starts_with(&out_dir));
     assert!(staged.watched_paths.is_empty());
     assert!(
         staged
@@ -266,6 +276,10 @@ fn staged_artifacts_are_content_addressed_and_build_owned() {
     assert_eq!(
         fs::read(staged.uucode_archive).unwrap(),
         b"synthetic uucode archive"
+    );
+    assert_eq!(
+        fs::read(staged.highway_archive).unwrap(),
+        b"synthetic Highway archive"
     );
 }
 

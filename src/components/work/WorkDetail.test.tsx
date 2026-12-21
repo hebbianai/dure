@@ -16,6 +16,7 @@ import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunc
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
+import { compactDuration } from "@/lib/ui/moment";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import type { BackgroundWorkList } from "@/lib/ipc/conversations";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -24,6 +25,7 @@ import { WORK_VIEW_DEFAULT } from "@/lib/work/workViewState";
 import { useHiddenPanes } from "@/lib/workspace/pane/hiddenPanesStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { turnWorkPreview, workPreviewOn } from "@/lib/work/workPreview";
 import { publishAgentSessionLaunchSelection } from "@/lib/workspace/window/agentSessionWindowLaunchSelection";
 import { hmuxSessionMetadataKey } from "@/lib/hmux/identity/hmuxSessionMetadata";
@@ -83,9 +85,9 @@ vi.mock("@/components/agents/chat/useAgentChatSession", () => ({
 	useAgentChatSession: (...args: unknown[]) => mocks.chatSession(...args),
 }));
 vi.mock("@/components/terminal/TerminalView", () => ({
-	TerminalView: () => {
-		mocks.terminal();
-		return null;
+	TerminalView: (props: { sessionId: string }) => {
+		mocks.terminal(props);
+		return <div data-testid="terminal">{props.sessionId}</div>;
 	},
 }));
 vi.mock("@/components/agents/chat/ChatMarkdown", () => ({
@@ -100,8 +102,11 @@ vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 	revealAgent: mocks.revealAgent,
 }));
 
+import { WorkConversationList } from "@/components/work/WorkConversationList";
+import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkList } from "@/components/work/WorkList";
 import { WorkMain } from "@/components/work/WorkMain";
+import type { WorkRow } from "@/components/work/useWorkConversations";
 
 // app: a ── b ── c ── d (a chain four deep), and solo
 // api: chatty, a Chat agent with no pane
@@ -1289,11 +1294,7 @@ describe("Work detail", () => {
 		const conversation = screen.getByRole("region", {
 			name: t("work.conversation.label"),
 		});
-		expect(
-			await within(conversation).findByText(
-				t("agents.nativeChat.transcriptUnavailable"),
-			),
-		).toBeTruthy();
+		expect((await within(conversation).findByTestId("terminal")).textContent).toBe("s-d");
 
 		written = true;
 		await act(() => vi.advanceTimersByTimeAsync(1_000));
@@ -1301,6 +1302,7 @@ describe("Work detail", () => {
 		expect(
 			await within(conversation).findByText("Fix the flaky test"),
 		).toBeTruthy();
+		expect(within(conversation).queryByTestId("terminal")).toBeNull();
 		vi.useRealTimers();
 	});
 
@@ -1368,7 +1370,7 @@ describe("Work detail", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
-	it("offers no composer for a terminal agent that is not running or whose runtime is unknown", () => {
+	it("uses the bound terminal without offering a prompt while the runtime projection is missing or not running", () => {
 		for (const runtime of [
 			{ ...idleRuntime, lifecycle: "exited" as const },
 			{ ...idleRuntime, lifecycle: "starting" as const },
@@ -1384,15 +1386,13 @@ describe("Work detail", () => {
 			const conversation = screen.getByRole("region", {
 				name: t("work.conversation.label"),
 			});
-			expect(
-				within(conversation).getByText(t("work.conversation.none")),
-			).toBeTruthy();
+			expect(within(conversation).getByTestId("terminal").textContent).toBe("s-d");
 			expect(within(conversation).queryByRole("textbox")).toBeNull();
 			expect(
-				within(conversation).getByRole("button", {
+				within(conversation).queryByRole("button", {
 					name: t("terminal.largeView.open"),
 				}),
-			).toBeTruthy();
+			).toBeNull();
 			mounted.unmount();
 		}
 		expect(mocks.send).not.toHaveBeenCalled();
@@ -1582,7 +1582,7 @@ describe("Work detail", () => {
 		);
 	});
 
-	it("keeps a live agent's composer when its transcript can't be read", async () => {
+	it("shows the live terminal when a transcript read fails", async () => {
 		mocks.read.mockReset();
 		mocks.read.mockRejectedValue(
 			new Error("read provider transcript: Permission denied (os error 13)"),
@@ -1592,14 +1592,31 @@ describe("Work detail", () => {
 		const conversation = screen.getByRole("region", {
 			name: t("work.conversation.label"),
 		});
-		expect(await within(conversation).findByRole("alert")).toBeTruthy();
-		expect(
-			within(conversation).getByText(t("agents.nativeChat.transcriptUnavailable")),
-		).toBeTruthy();
-		expect(composerOf(conversation)).toBeTruthy();
+		expect((await within(conversation).findByTestId("terminal")).textContent).toBe("s-d");
+		expect(within(conversation).queryByRole("textbox")).toBeNull();
+		expect(mocks.open).not.toHaveBeenCalled();
 	});
 
-	it("says there is no conversation record only when an ended agent's history is gone", async () => {
+	it.each(["slow", "empty"])("uses the terminal for a %s first read", async (kind) => {
+		mocks.read.mockReturnValueOnce(kind === "slow"
+			? new Promise(() => {})
+			: Promise.resolve({ ...transcript, entries: [], finalResponse: null }));
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		expect((await screen.findByTestId("terminal")).textContent).toBe("s-d");
+		expect(mocks.read).toHaveBeenCalled();
+	});
+
+	it("does not use a saved conversation as proof that an unobserved session ended", () => {
+		useStore.setState({ agentActivity: {}, sessionAgentRuntimeState: {} });
+		useAgentAttention.setState({ displayStates: {} });
+		useWorkViewStore.getState().select("d");
+		render(<WorkMain />);
+		expect(screen.getByTestId("terminal").textContent).toBe("s-d");
+		expect(mocks.read).not.toHaveBeenCalled();
+	});
+
+	it("keeps recovery when an ended agent's history is gone and never reattaches it", async () => {
 		const show = async (error: Error) => {
 			mocks.read.mockReset();
 			mocks.read.mockRejectedValue(error);
@@ -1624,8 +1641,9 @@ describe("Work detail", () => {
 			new Error("provider conversation was not found"),
 		);
 		expect(
-			await within(gone.conversation).findByText(t("work.conversation.none")),
+			await within(gone.conversation).findByText(t("sessions.recovery.ended")),
 		).toBeTruthy();
+		expect(mocks.terminal).not.toHaveBeenCalled();
 		expect(within(gone.conversation).queryByRole("alert")).toBeNull();
 		gone.mounted.unmount();
 
@@ -1818,21 +1836,42 @@ describe("Work detail", () => {
 		).toBeNull();
 	});
 
-	it("says when there is no conversation record and offers the large window", () => {
+	it("shows the bound local terminal in place even without a Space pane", () => {
 		useWorkViewStore.getState().select("solo");
 		render(<WorkMain />);
 		const conversation = screen.getByRole("region", {
 			name: t("work.conversation.label"),
 		});
-		expect(within(conversation).getByText(t("work.conversation.none"))).toBeTruthy();
-		act(() =>
-			within(conversation)
-				.getByRole("button", { name: t("terminal.largeView.open") })
-				.click(),
-		);
-		// No pane holds it, so the large window takes over none.
-		expect(mocks.open).toHaveBeenCalledWith("solo", "Agent solo", undefined);
+		expect(within(conversation).getByTestId("terminal").textContent).toBe("s-solo");
+		expect(mocks.terminal).toHaveBeenCalledWith(expect.objectContaining({
+			sessionId: "s-solo",
+			surfaceId: "work-terminal:solo",
+			kind: "pty",
+			providerHint: "codex",
+			binding: managedBindingFixture({ sessionId: "s-solo" }),
+		}));
+		expect(mocks.open).not.toHaveBeenCalled();
 		expect(mocks.read).not.toHaveBeenCalled();
+	});
+
+	it("keeps the remote binding and never guesses a replacement if it stops matching", () => {
+		const binding = {
+			...managedBindingFixture({ sessionId: "s-remote" }),
+			source: "ssh" as const,
+			hostId: "build",
+			createIdempotencyKey: "create-remote",
+			commandBridgeNonce: "bridge",
+		};
+		const remote = agent("remote", { sessionKind: "ssh", provider: "pi", runtimeBinding: binding });
+		useStore.setState({ agents: [remote] });
+		useWorkViewStore.getState().select(remote.id);
+		render(<WorkMain />);
+		expect(mocks.terminal).toHaveBeenCalledWith(expect.objectContaining({
+			sessionId: binding.sessionId, binding, kind: "ssh", providerHint: "pi",
+		}));
+		mocks.terminal.mockClear();
+		act(() => useStore.setState({ agents: [{ ...remote, sessionId: "another" }] }));
+		expect(screen.queryByTestId("terminal")).toBeNull();
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
@@ -1842,6 +1881,85 @@ describe("Work detail", () => {
 		expect(mocks.chatSession).toHaveBeenCalledWith("chatty", chatty.interactionProfile);
 		expect(screen.getByText(t("agents.chat.connecting"))).toBeTruthy();
 		expect(mocks.terminal).not.toHaveBeenCalled();
+	});
+
+	it.each(["waiting_owner", "stop_requested", "unconfirmed"])(
+		"renders remote %s evidence without inferring a result",
+		(delivery) => {
+			const running = chattySession();
+			const page = running.page!;
+			page.place = { kind: "cloud" };
+			page.binding.providerId = "antigravity";
+			page.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+			running.activeTurn = page.activeTurn;
+			page.rows = [{
+				cursor: page.rows[0].cursor,
+				item: {
+					...page.rows[0].item,
+					...page.activeTurn,
+					body: {
+						type: "provider_evidence",
+						namespace: "antigravity",
+						kind: "cloud_delivery",
+						value: { delivery },
+					},
+				},
+			}];
+			mocks.chatSession.mockReturnValue(running);
+			useWorkViewStore.getState().select("chatty");
+			render(<WorkMain />);
+			expect(screen.getByText(t(`work.cloud.remote.${delivery}`))).toBeTruthy();
+			expect(screen.queryByText(t("work.cloud.remote.result"))).toBeNull();
+			expect(screen.queryByText(t("work.cloud.remote.canceled"))).toBeNull();
+		},
+	);
+
+	it("shows where to stop a Claude cloud session and waits for a GitHub result", () => {
+		const running = chattySession();
+		const page = running.page!;
+		page.place = { kind: "cloud" };
+		page.binding.providerConversationRef = "session_fixture";
+		page.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+		running.activeTurn = page.activeTurn;
+		mocks.chatSession.mockReturnValue(running);
+		useWorkViewStore.getState().select("chatty");
+		const mounted = render(<WorkMain />);
+		expect(screen.getByText(t("work.cloud.claudeWorking"))).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: t("work.cloud.claudeOpen") }),
+		).toBeTruthy();
+		expect(screen.getByText(t("work.cloud.claudeStop"))).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.interrupt") }),
+		).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: t("work.cloud.claudeResult") }),
+		).toBeNull();
+		mounted.unmount();
+
+		const result = {
+			...page.rows[0].item,
+			...page.activeTurn,
+			body: {
+				type: "message",
+				role: "assistant",
+				markdown: "<https://github.com/sample/repo/pull/8>",
+			},
+		} as const;
+		mocks.chatSession.mockReturnValue(
+			chattySession({
+				page: {
+					...page,
+					activeTurn: null,
+					rows: [{ cursor: page.rows[0].cursor, item: result }],
+				},
+			}),
+		);
+		render(<WorkMain />);
+		expect(screen.queryByText(t("work.cloud.claudeWorking"))).toBeNull();
+		expect(
+			screen.getByRole("button", { name: t("work.cloud.claudeResult") }),
+		).toBeTruthy();
 	});
 
 	it("sends to a Chat agent whether or not a turn runs", () => {
@@ -2054,7 +2172,7 @@ describe("the work an agent runs in its own session", () => {
 			],
 			[
 				"running",
-				`Watch CI${t("agents.backgroundWork.kind.shell")}${t("work.backgroundWork.runningFor", { elapsed: "4m" })}`,
+				`Watch CI${t("agents.backgroundWork.kind.shell")}${t("work.backgroundWork.runningFor", { elapsed: compactDuration([[4, "minute"]]) })}`,
 			],
 			[
 				"failed",
@@ -2138,11 +2256,13 @@ describe("pinned columns", () => {
 		);
 		expect(useWorkViewStore.getState().pinned).toEqual(["chatty", "a"]);
 		expect(columnKeys()).toEqual(["chatty", "a", "b"]);
-		// Each column holds only its own transcript read or session lease.
+		// Each terminal has its own surface. The Chat column uses only its lease.
 		expect(
 			new Set(mocks.chatSession.mock.calls.map(([agentId]) => agentId)),
 		).toEqual(new Set(["chatty"]));
-		expect(mocks.terminal).not.toHaveBeenCalled();
+		expect(new Set(mocks.terminal.mock.calls.map(([props]) => props.surfaceId))).toEqual(
+			new Set(["work-terminal:a", "work-terminal:b"]),
+		);
 	});
 
 	it("keeps a pinned agent that was removed until the person closes it", () => {
@@ -2371,6 +2491,42 @@ describe("closing a column", () => {
 	});
 });
 
+it("opens the current agent's pane from the conversation head only when the app knows the agent", () => {
+	const app = agent("solo");
+	const row: WorkRow = {
+		key: "local\nsolo",
+		waits: false,
+		agent: {
+			app,
+			id: app.id,
+			profile: "local",
+			managed: false,
+			leads: false,
+			needsPerson: false,
+			session: "live",
+		},
+		direct: {
+			key: "local\ndm",
+			conversation: "dm",
+			kind: "dm",
+			with: [{ principal: "p", kind: "agent", agentId: app.id }],
+			newest: { seq: 1, atMs: 1, author: "p", text: "Ready", files: 0 },
+			unread: 0,
+			lastReadSeq: 1,
+			source: { profile: "local" },
+			notSent: false,
+		},
+	};
+	const { rerender } = render(<WorkDirectConversation row={row} />);
+	const open = { name: t("work.conversation.openPane") };
+	fireEvent.click(screen.getByRole("button", open));
+	expect(mocks.revealAgent).toHaveBeenCalledExactlyOnceWith(app.id);
+	expect(screen.getByRole("button", { name: t("work.conversation.showWork") })).toBeTruthy();
+
+	rerender(<WorkDirectConversation row={{ ...row, agent: undefined }} />);
+	expect(screen.queryByRole("button", open)).toBeNull();
+});
+
 describe("the new Work screen, for an agent that never wrote to the person", () => {
 	beforeEach(() => {
 		if (!workPreviewOn()) turnWorkPreview();
@@ -2383,7 +2539,7 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 
 	afterEach(() => {
 		if (workPreviewOn()) turnWorkPreview();
-		useWorkConversationStore.setState({ selected: null, all: false });
+		useWorkConversationStore.setState({ columns: [], selected: null, all: false });
 	});
 
 	it("shows the agent's work with its timeline and a place to write, not an empty page", async () => {
@@ -2398,5 +2554,72 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		// Its work is what shows: no second head with a way to show it.
 		expect(screen.queryByRole("button", { name: t("work.conversation.showWork") })).toBeNull();
 		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
+	});
+
+	it("shares the title menu pin with the agent and its Work list row", () => {
+		const agy = agent("agy", { provider: "antigravity" });
+		useStore.setState({ agents: [...useStore.getState().agents, agy], pinnedPanes: {} });
+		useWorkConversationStore.setState({ selected: "local\nagy", all: true });
+		render(
+			<>
+				<WorkConversationList />
+				<WorkMain />
+			</>,
+		);
+		const title = within(screen.getByRole("heading", { name: "Agent agy" })).getByRole("button");
+		fireEvent.keyDown(title, { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.pin") }));
+		// Its row stands under the list's Pinned heading, which is its pin there.
+		const pinnedGroup = () =>
+			[...document.querySelectorAll<HTMLElement>('[data-slot="work-group"]')].find(
+				(group) => group.querySelector("h3")?.textContent === t("spaces.pane.pinned"),
+			);
+		expect(pinnedGroup()?.textContent).toContain("Agent agy");
+		fireEvent.keyDown(title, { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.unpin") }));
+		expect(pinnedGroup()).toBeUndefined();
+	});
+
+	it("gives an agent whose provider shows no box here a box to write to it first (#3111)", () => {
+		useStore.setState({
+			agents: [...useStore.getState().agents, agent("agy", { provider: "antigravity" })],
+		});
+		useWorkConversationStore.setState({ selected: "local\nagy", all: false });
+		render(<WorkMain />);
+		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
+		expect(mocks.terminal).not.toHaveBeenCalled();
+		expect(screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent agy" }))).toBeTruthy();
+		// Its work is a click away, beside the conversation.
+		fireEvent.click(screen.getByRole("button", { name: t("work.conversation.showWork") }));
+		expect(screen.getByTestId("terminal").textContent).toBe("s-agy");
+		expect(mocks.open).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		expect(screen.queryByTestId("terminal")).toBeNull();
+	});
+
+	it("opens the right side in the one asked of those open side by side, which keeps room for it (#2651)", () => {
+		useStore.setState({
+			agents: [
+				...useStore.getState().agents,
+				agent("agy", { provider: "antigravity" }),
+				agent("agz", { provider: "antigravity" }),
+			],
+		});
+		useWorkConversationStore.setState({ columns: ["local\nagy", "local\nagz"], selected: "local\nagy", all: false });
+		render(<WorkMain />);
+		const showWork = { name: t("work.conversation.showWork") };
+		const column = (key: string) => document.querySelector(`[data-work-column="${CSS.escape(key)}"]`);
+		expect(screen.getAllByRole("button", showWork)).toHaveLength(2);
+		fireEvent.click(screen.getAllByRole("button", showWork)[1]);
+		// In that one alone, which the click also selects; the other still
+		// offers its own and keeps its width.
+		expect(screen.getAllByTestId("terminal").map((each) => each.textContent)).toEqual(["s-agz"]);
+		expect(useWorkConversationStore.getState().selected).toBe("local\nagz");
+		expect(screen.getAllByRole("button", showWork)).toHaveLength(1);
+		expect(column("local\nagz")?.className).toContain("min-w-[45rem]");
+		expect(column("local\nagy")?.className).toContain("min-w-[22.5rem]");
+		act(() => useWorkSideStore.getState().close("local\nagz"));
+		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(column("local\nagz")?.className).toContain("min-w-[22.5rem]");
 	});
 });

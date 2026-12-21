@@ -18,6 +18,28 @@ pub(crate) struct CompletedOperationV1 {
     source_workspace_id: String,
 }
 
+/// Publishes a completed managed rehost to `agent_id`, as `dure hmux rehost
+/// publish` asks: the stranded-rehost sweep does it for one it finished.
+pub(crate) async fn publish_completed(
+    state: &ServiceState,
+    agent_id: AgentIdV1,
+    operation_id: OperationIdV1,
+    source_session_id: String,
+    source_workspace_id: String,
+) -> Result<
+    crate::agent_runtime_transition_apply::AgentRuntimeTransitionApplyReceiptV1,
+    BackendDispatchError,
+> {
+    let request = CompletedOperationV1 {
+        schema_version: AGENT_RUNTIME_NATIVE_REHOST_SCHEMA_VERSION_V1,
+        agent_id,
+        operation_id,
+        source_session_id,
+        source_workspace_id,
+    };
+    apply(state, RequestV1::CompletedOperation(request)).await
+}
+
 pub(crate) async fn apply(
     state: &ServiceState,
     request: RequestV1,
@@ -95,6 +117,28 @@ async fn credential_from_launch(
             }
         }
     })
+}
+
+/// Publishes the current Hmux successor of the session the Agent's binding
+/// names, as the observation of a retired source does, for a supervisor that
+/// found the Agent bound to the source of a completed rehost (#2958). False
+/// when the binding names another session by now, or Hmux resolves no
+/// successor of it.
+pub(crate) async fn publish_successor_of(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    provider_id: &ProviderIdV1,
+    source_session_id: &str,
+    source_workspace_id: &str,
+) -> Result<bool, BackendDispatchError> {
+    let _agent_guard = state.agent_operations.acquire(agent_id).await;
+    let source = source_projection::read(state, agent_id, provider_id).await?;
+    if source.authority.binding.session_id != source_session_id
+        || source.authority.runtime_workspace_id != source_workspace_id
+    {
+        return Ok(false);
+    }
+    publish_completed_successor_locked(state, &source.selection, &source.authority).await
 }
 
 /// The caller holds the Agent operation lock and has observed a retired or

@@ -812,6 +812,8 @@ fn nobody_signs_in_a_personal_organization() {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: ClientId::new(format!("c-{seq}")).expect("valid"),
+            ask: None,
+            answers: None,
             signed,
         };
         host.run(&policy, &caller(mina), &post).expect("posted");

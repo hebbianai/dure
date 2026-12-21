@@ -4,7 +4,7 @@
 //! provider is gone: it may be in the middle of a turn, and that connection
 //! has already taken the words of it that the driver kept.
 
-use super::left_login_tests::{FailedLogin, Fixture, fixture};
+use super::left_login_tests::{FailedLogin, Fixture, HANDSHAKE, fixture};
 use super::*;
 
 /// Longer than a request usually waits for its answer.
@@ -18,41 +18,54 @@ async fn busy_chat() -> Fixture {
 
 /// Attaches while Codex holds its answer to `method` for `time`, and then
 /// gives it when it `answers`. The clock moves only once Codex was asked, so
-/// nothing else of the attach runs against it. An attach that outlasts
-/// `time` by far fails the test.
+/// nothing else of the attach runs against it, and pre-request setup time
+/// under load does not consume the post-advance completion budget.
 async fn attach_held(
     fixture: &Fixture,
     method: &'static str,
     time: Duration,
     answers: bool,
 ) -> Result<AgentInteractionBindingV1, Error> {
+    const PHASE_TIMEOUT: Duration = Duration::from_secs(60);
+
     fixture.held.send_replace(Some(method));
-    let holds = async {
-        timeout(Duration::from_secs(10), async {
-            while fixture.asked(method) == 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("the attach asks Codex");
-        tokio::time::pause();
-        tokio::time::advance(time).await;
-        tokio::time::resume();
-        if answers {
-            fixture.held.send_replace(None);
+    let attach = fixture
+        .manager
+        .attach_existing_runtime(&fixture.selection, &fixture.binding);
+    tokio::pin!(attach);
+
+    let early = timeout(PHASE_TIMEOUT, async {
+        tokio::select! {
+            result = &mut attach => Some(result),
+            () = fixture.wait_asked(method) => None,
         }
+    })
+    .await
+    .expect("the attach asks Codex");
+    if let Some(result) = early {
+        panic!(
+            "attach ended before asking {method}: {result:?}; hmux: {}; asked: {:?}",
+            fixture.hmux_calls(),
+            fixture.asked_methods(),
+        );
+    }
+
+    tokio::time::pause();
+    let during_advance = tokio::select! {
+        result = &mut attach => Some(result),
+        () = tokio::time::advance(time) => None,
     };
-    tokio::join!(
-        timeout(
-            time + Duration::from_secs(20),
-            fixture
-                .manager
-                .attach_existing_runtime(&fixture.selection, &fixture.binding),
-        ),
-        holds,
-    )
-    .0
-    .expect("the attach ends")
+    tokio::time::resume();
+    if answers {
+        fixture.held.send_replace(None);
+    }
+
+    match during_advance {
+        Some(result) => result,
+        None => timeout(PHASE_TIMEOUT, attach)
+            .await
+            .expect("the attach ends"),
+    }
 }
 
 /// Whether the Chat's runtime is attached and its connection open.
@@ -87,6 +100,11 @@ async fn a_running_provider_that_resumes_late_is_attached_and_runs_on() {
 }
 
 #[tokio::test]
+async fn a_running_provider_that_takes_the_connection_late_is_attached_and_runs_on() {
+    assert_a_late_answer_is_taken(HANDSHAKE).await;
+}
+
+#[tokio::test]
 async fn a_running_provider_that_lists_its_turns_late_is_attached_and_runs_on() {
     assert_a_late_answer_is_taken("thread/turns/list").await;
 }
@@ -106,13 +124,12 @@ async fn a_provider_that_leaves_its_models_unanswered_stays_connected() {
     assert!(!fixture.stopped(), "{}", fixture.hmux_calls());
 }
 
-/// A provider that never answers doesn't keep its Chat from going on: it is
-/// stopped and its runtime replaced.
-#[tokio::test]
-async fn a_running_provider_that_never_answers_is_replaced() {
+/// A provider that never answers `method` doesn't keep its Chat from going on:
+/// it is stopped and its runtime replaced.
+async fn assert_no_answer_replaces(method: &'static str) {
     let fixture = busy_chat().await;
 
-    let _ = attach_held(&fixture, "thread/resume", Duration::from_secs(91), false).await;
+    let _ = attach_held(&fixture, method, Duration::from_secs(91), false).await;
 
     assert!(fixture.stopped(), "{}", fixture.hmux_calls());
     let replaced = fixture
@@ -123,4 +140,19 @@ async fn a_running_provider_that_never_answers_is_replaced() {
         .unwrap()
         .unwrap();
     assert!(!replaced.same_runtime_authority(&fixture.binding));
+}
+
+#[tokio::test]
+async fn a_running_provider_that_never_answers_is_replaced() {
+    assert_no_answer_replaces("thread/resume").await;
+}
+
+#[tokio::test]
+async fn a_running_provider_that_never_takes_the_connection_is_replaced() {
+    assert_no_answer_replaces(HANDSHAKE).await;
+}
+
+#[tokio::test]
+async fn a_running_provider_that_never_lists_its_turns_is_replaced() {
+    assert_no_answer_replaces("thread/turns/list").await;
 }

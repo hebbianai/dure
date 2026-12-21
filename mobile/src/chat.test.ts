@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildPromptWithAttachments } from "@/lib/agents/attachmentPrompt";
-import type { AgentRuntimeState } from "./agentRuntimeState";
+import { type AgentRuntimeState, parseAgentRuntimeRecord } from "./agentRuntimeState";
 import {
   agentReadiness,
   applyAnswerFrom,
@@ -197,6 +197,29 @@ describe("attentionNotice", () => {
   });
 
   /** The Host admits a person's prompt after a failed turn: the provider is back at its prompt. */
+  /** The Host settles a turn its account's limit stopped as an error, even
+   * where the turn left work beside it: the chat never reads as working
+   * there (#2662). */
+  it("never reads a turn settled on its account's limit as working", () => {
+    for (const background_work of [false, true]) {
+      // As the Host sends it: a limit holds `activity` at waiting.
+      const payload = {
+        lifecycle: "running",
+        activity: "waiting",
+        attention: "error",
+        attention_id: "limit-1",
+        background_work,
+        revision: "10",
+        turn_completed_count: "2",
+      };
+      const record = { kind: "control", body: { kind: "agent_runtime_state", payload } };
+      const atLimit = parseAgentRuntimeRecord(new TextEncoder().encode(JSON.stringify(record)));
+      if (!atLimit) throw new Error("the Host's state at the limit must parse");
+      expect(agentReadiness(atLimit)).toBe("idle");
+      expect(attentionNotice(atLimit)).toEqual({ kind: "error" });
+    }
+  });
+
   it("takes a message after a turn that ended on a provider error", () => {
     const failed = runtime({ attention: "error", attentionId: "attention-7" });
     expect(agentReadiness(failed)).toBe("idle");

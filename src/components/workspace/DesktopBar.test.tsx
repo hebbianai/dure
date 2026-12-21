@@ -20,6 +20,7 @@ import { NativeSearchDialog } from "@/components/search/NativeSearchDialog";
 import { DesktopBar } from "@/components/workspace/DesktopBar";
 import { markDesktopStartsEmpty } from "@/lib/workspace/dock/terminalOpen";
 import { requestNewDesktop } from "@/lib/workspace/desktop/newDesktopActivation";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { setLang } from "@/lib/i18n";
 import { beginSpacesRowDrag, endSpacesRowDrag, spacesDragPayload } from "@/lib/spaces/spacesDrag";
 import {
@@ -32,8 +33,13 @@ import {
 } from "@/lib/workspace/dock/dockRegistry";
 import { createDockviewGridRow } from "@/test/dockviewGridRow";
 
+// A fresh window opens on Work; the tab strip shows only with the Spaces deck
+// in front, so every test starts there unless it says otherwise.
+const initialSidebar = useWindowSidebarStore.getState();
+
 beforeEach(() => {
 	setLang("en");
+	useWindowSidebarStore.getState().setTab("spaces");
 	useStore.setState({
 		terminalFontSize: 12.5,
 		uiPrefs: {
@@ -46,6 +52,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	cleanup();
+	useWindowSidebarStore.setState(initialSidebar, true);
 	vi.mocked(markDesktopStartsEmpty).mockClear();
 	useStore.setState({
 		terminalFontSize: 12.5,
@@ -94,6 +101,65 @@ describe("DesktopBar keyboard navigation", () => {
 		expect(useStore.getState().activeSpaceId).toBe("keys-first");
 		fireEvent.keyDown(window, { key: "2", metaKey: true });
 		expect(useStore.getState().activeSpaceId).toBe("keys-second");
+	});
+});
+
+describe("DesktopBar outside the Spaces deck", () => {
+	let previous: ReturnType<typeof useStore.getState>;
+	beforeEach(() => {
+		previous = useStore.getState();
+		useStore.setState({
+			spaces: [
+				{ id: "away-first", name: "First" },
+				{ id: "away-second", name: "Second" },
+			],
+			activeSpaceId: "away-first",
+			shortcutOverrides: {},
+		});
+		useWindowSidebarStore.getState().setTab("files");
+		useWindowSidebarStore.getState().setTab("work");
+	});
+	afterEach(() => useStore.setState(previous));
+
+	it("shows no Space tabs while Work is in front, and keeps the app-wide meters", () => {
+		render(<DesktopBar />);
+		expect(screen.queryByRole("tablist")).toBeNull();
+		expect(screen.queryByRole("button", { name: "New desktop (⌘⇧T)" })).toBeNull();
+		expect(screen.getByRole("button", { name: "A+" })).toBeTruthy();
+
+		// No team space under this render: the Channels tab leaves the deck in
+		// front, and the deck's tabs show with it.
+		act(() => useWindowSidebarStore.getState().setTab("channels"));
+		expect(screen.getByRole("tablist")).toBeTruthy();
+
+		act(() => useWindowSidebarStore.getState().setTab("work"));
+		expect(screen.queryByRole("tablist")).toBeNull();
+		act(() => useWindowSidebarStore.getState().setTab("recovery"));
+		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+			"1First1First",
+			"2Second2Second",
+		]);
+	});
+
+	it("brings the deck and its tabs forward on Command-number, as the Spaces rail item does", () => {
+		render(<DesktopBar />);
+		fireEvent.keyDown(window, { key: "2", metaKey: true });
+
+		expect(useWindowSidebarStore.getState().tab).toBe("files");
+		expect(useStore.getState().activeSpaceId).toBe("away-second");
+		const shown = screen.getByRole("tab", { selected: true });
+		expect(shown.id).toBe("desktop-tab-away-second");
+	});
+
+	it("brings the deck forward to name a new desktop from Work", () => {
+		const before = useStore.getState().spaces.length;
+		render(<DesktopBar />);
+
+		act(() => requestNewDesktop());
+
+		expect(useWindowSidebarStore.getState().tab).toBe("files");
+		expect(document.activeElement).toBe(screen.getByLabelText("Workspace name"));
+		expect(useStore.getState().spaces.length).toBe(before);
 	});
 });
 

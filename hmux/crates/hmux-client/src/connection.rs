@@ -13,15 +13,13 @@ use hmux_host::local_discovery::{DiscoveryManifest, LocalEndpointKind};
 use hmux_local_platform::peer_attestation::{PeerAttestation, SessionScope};
 #[cfg(feature = "terminal-state-stream")]
 use hmux_runtime_contract::{
-    TERMINAL_DEFAULT_COLORS_CAPABILITY, TERMINAL_DEFAULT_COLORS_PROTOCOL_VERSION,
     TERMINAL_HISTORY_FIND_CAPABILITY, TERMINAL_HISTORY_FIND_PROTOCOL_VERSION,
     TERMINAL_INPUT_INTENT_CAPABILITY, TERMINAL_STATE_BASE_PROTOCOL_MINOR,
     TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_MULTIPART_CAPABILITY,
     TERMINAL_VIEWPORT_MULTIPART_PROTOCOL_VERSION, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
     TERMINAL_VIEWPORT_WHEEL_CAPABILITY, TERMINAL_VIEWPORT_WHEEL_PROTOCOL_VERSION,
-    selected_terminal_base_protocol_minor, terminal_default_colors_permitted,
-    terminal_history_find_permitted, terminal_viewport_multipart_permitted,
-    terminal_viewport_wheel_permitted,
+    selected_terminal_base_protocol_minor, terminal_history_find_permitted,
+    terminal_viewport_multipart_permitted, terminal_viewport_wheel_permitted,
 };
 #[cfg(feature = "terminal-state-stream")]
 use hmux_session_protocol::transport::TransportError;
@@ -73,7 +71,6 @@ struct SelectedTerminalProtocol {
     base_record_minor: u8,
     viewport_multipart: bool,
     viewport_wheel: bool,
-    default_colors: bool,
     history_find: bool,
 }
 
@@ -216,8 +213,6 @@ pub struct ConnectionOptions {
     #[cfg(feature = "terminal-state-stream")]
     terminal_input: TerminalInputRequest,
     #[cfg(feature = "terminal-state-stream")]
-    terminal_default_colors: bool,
-    #[cfg(feature = "terminal-state-stream")]
     terminal_history_find: bool,
     #[cfg(feature = "terminal-state-stream")]
     agent_runtime_state: bool,
@@ -244,8 +239,6 @@ impl ConnectionOptions {
             terminal_viewport_multipart: false,
             #[cfg(feature = "terminal-state-stream")]
             terminal_input: TerminalInputRequest::None,
-            #[cfg(feature = "terminal-state-stream")]
-            terminal_default_colors: false,
             #[cfg(feature = "terminal-state-stream")]
             terminal_history_find: false,
             #[cfg(feature = "terminal-state-stream")]
@@ -359,7 +352,6 @@ impl ConnectionOptions {
         self.terminal_viewport_wheel = false;
         self.terminal_viewport_multipart = false;
         self.terminal_input = TerminalInputRequest::None;
-        self.terminal_default_colors = false;
         self.terminal_history_find = false;
         self
     }
@@ -415,17 +407,6 @@ impl ConnectionOptions {
         if self.terminal_input == TerminalInputRequest::None {
             self.terminal_input = TerminalInputRequest::LegacyAgentPromptFallback;
         }
-        self
-    }
-
-    /// Requests ordered terminal-default color updates on this writable
-    /// structured surface.
-    #[cfg(feature = "terminal-state-stream")]
-    #[must_use]
-    pub fn with_terminal_default_colors(mut self) -> Self {
-        self.terminal_viewport_projection = true;
-        self.terminal_input = TerminalInputRequest::Full;
-        self.terminal_default_colors = true;
         self
     }
 
@@ -1420,7 +1401,6 @@ fn begin_detach(
 pub struct TerminalProjectionHandle {
     inner: Arc<Mutex<WriterState>>,
     base_protocol_minor: u8,
-    default_colors: bool,
     history_find: bool,
 }
 
@@ -1566,16 +1546,6 @@ impl TerminalProjectionHandle {
             Some(terminal_state_protocol::viewport_intent::Intent::Wheel(_))
         ) {
             Ok(TERMINAL_VIEWPORT_WHEEL_PROTOCOL_VERSION.envelope_minor)
-        } else if matches!(
-            intent.intent,
-            Some(terminal_state_protocol::viewport_intent::Intent::TerminalDefaultColors(_))
-        ) {
-            if !self.default_colors {
-                return Err(ClientError::MissingCapability {
-                    capability: TERMINAL_DEFAULT_COLORS_CAPABILITY,
-                });
-            }
-            Ok(TERMINAL_DEFAULT_COLORS_PROTOCOL_VERSION.envelope_minor)
         } else if matches!(
             intent.intent,
             Some(terminal_state_protocol::viewport_intent::Intent::FindInHistory(_))
@@ -2680,7 +2650,6 @@ fn complete_attach(
             .unwrap_or(TERMINAL_STATE_BASE_PROTOCOL_MINOR),
         viewport_multipart: terminal_viewport_multipart_permitted(&hello_ack.selected_capabilities),
         viewport_wheel: terminal_viewport_wheel_permitted(&hello_ack.selected_capabilities),
-        default_colors: terminal_default_colors_permitted(&hello_ack.selected_capabilities),
         history_find: terminal_history_find_permitted(&hello_ack.selected_capabilities),
     };
     if let Some(expected_processes) = expected_processes.as_ref() {
@@ -2844,7 +2813,6 @@ fn complete_attach(
     let terminal_projection = terminal_viewport_projection.then(|| TerminalProjectionHandle {
         inner: Arc::clone(&writer.inner),
         base_protocol_minor: terminal_protocol.base_record_minor,
-        default_colors: terminal_protocol.default_colors,
         history_find: terminal_protocol.history_find,
     });
     #[cfg(feature = "terminal-state-stream")]
@@ -3496,9 +3464,6 @@ fn attach_capability_profile(options: &ConnectionOptions) -> AttachCapabilityPro
             if options.terminal_input == TerminalInputRequest::Full {
                 required.push(TERMINAL_INPUT_INTENT_CAPABILITY);
             }
-        }
-        if options.terminal_default_colors {
-            requested.push(TERMINAL_DEFAULT_COLORS_CAPABILITY.to_string());
         }
         if options.terminal_history_find {
             requested.push(TERMINAL_HISTORY_FIND_CAPABILITY.to_string());

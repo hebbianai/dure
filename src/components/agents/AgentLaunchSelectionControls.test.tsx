@@ -40,7 +40,7 @@ describe("AgentLaunchSelectionControls", () => {
 		const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, usedPercent: null,
 			usedPercentWeekly: null, resetsAt: null, weeklyResetsAt: null, usedPercentCapturedAt: null, rateLimits: [] };
 		usageRecentMock.mockResolvedValue({
-			claude: usage, codex: usage, claudeAccounts: [], codexAccounts: [],
+			claude: usage, codex: usage, codexAccounts: [],
 			antigravityAccountSnapshots: [{
 				credentialId: "acc-work", capturedAt: now, attemptedAt: now, error: null,
 				buckets: [{ id: "gemini-5h", name: "Quota", group: "Gemini Models", window: "5h",

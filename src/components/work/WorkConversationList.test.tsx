@@ -2,19 +2,57 @@
 
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
 import type { WorkRow } from "@/components/work/useWorkConversations";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { compactDuration } from "@/lib/ui/moment";
+import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 
 const listed = vi.hoisted(() => ({ rows: [] as WorkRow[] }));
 vi.mock("@/components/work/useWorkConversations", () => ({
-	useWorkConversations: () => ({ rows: listed.rows, shown: listed.rows.length, selected: undefined }),
+	useWorkConversations: () => ({
+		choices: noChoices,
+		...organizeWorkRows({ rows: listed.rows, every: listed.rows }, noChoices),
+		every: listed.rows,
+		selected: undefined,
+	}),
 	useRowName: (row: WorkRow | undefined) => row?.key ?? "",
 }));
 
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 
-afterEach(cleanup);
+afterEach(() => {
+	cleanup();
+	useAgentAttention.setState({ displayStates: {} });
+});
+
+/** A row's button, by the words it shows. */
+const named = (key: string) => screen.getByText(`${key} says`).closest("button") as HTMLButtonElement;
+
+/** The same row for one of the app's agents, whose session is in `state`. */
+function agentRow(key: string, unread: number, state: AgentDisplayState): WorkRow {
+	useAgentAttention.setState((current) => ({ displayStates: { ...current.displayStates, [key]: state } }));
+	return {
+		...row(key, unread),
+		agent: {
+			id: key,
+			profile: "local",
+			managed: false,
+			leads: false,
+			needsPerson: false,
+			session: "live",
+			app: agentFixture({ id: key, provider: "claude" }),
+		},
+	};
+}
+
+/** The tone of the dot on a row's mark; undefined when it has none. */
+const dotTone = (key: string) => named(key).querySelector<HTMLElement>("[data-agent-tone]")?.dataset.agentTone;
 
 function row(key: string, unread: number, extra: Partial<DirectConversation> = {}, waits = unread > 0): WorkRow {
 	return {
@@ -37,18 +75,138 @@ function row(key: string, unread: number, extra: Partial<DirectConversation> = {
 }
 
 describe("the Work list's rows (#2970)", () => {
-	it("marks what is unread under the time, with its number past one, and says it in words", () => {
+	it("shows how many words are unread under the time from two up, and says it in words", () => {
 		listed.rows = [row("one", 1), row("three", 3), row("asks", 0, { asking: 1 }, true), row("read", 0)];
 		render(<WorkConversationList />);
-		const named = (key: string) => screen.getByRole("button", { name: new RegExp(`^${key}`) });
 		expect(named("one").textContent).toContain(t("work.conversations.unread", { count: 1 }));
 		expect(named("three").textContent).toContain(t("work.conversations.unread", { count: 3 }));
 		expect(named("three").querySelector("[aria-hidden='true'].bg-status-warn")?.textContent).toBe("3");
-		expect(named("one").querySelector("[aria-hidden='true'].bg-status-warn")?.textContent).toBe("");
+		// One unread has one orange sign, the dot on the row's mark.
+		expect(named("one").querySelector(".bg-status-warn")).toBeNull();
+		expect(dotTone("one")).toBe("attention");
 		// A row that waits for an answer has its own mark, and no unread one.
 		for (const key of ["asks", "read"]) {
 			expect(named(key).querySelector(".bg-status-warn")).toBeNull();
 			expect(named(key).textContent).not.toContain(t("work.conversations.unread", { count: 0 }));
 		}
+	});
+});
+
+describe("a Work row whose agent works (#2651)", () => {
+	const MINUTE = 60_000;
+	/** The row's words, under its name. */
+	const words = (key: string) => screen.getByText(key).closest("button")?.querySelector(".text-meta.flex-1")?.textContent;
+	/** The person wrote last, `agoMs` ago. */
+	const asked = (agoMs: number): Partial<DirectConversation> => ({
+		with: [
+			{ principal: "agent", kind: "agent", agentId: "busy", name: "busy" },
+			{ principal: "me", kind: "person", name: "Me" },
+		] as DirectConversation["with"],
+		newest: { seq: 4, atMs: Date.now() - agoMs, author: "me", text: "do it", files: 0 },
+	});
+	/** The app runs the agents of these rows; the Host showed the turn of
+	 * each `turnAgoMs` ago, through a live stream. */
+	function runsHere(keys: readonly string[], turnAgoMs: number, quiet = false) {
+		const session = (key: string) => `session-${key}`;
+		const runtime = {
+			terminalEpoch: "terminal-1",
+			lifecycle: "running",
+			activity: "working",
+			attention: "none",
+			...(quiet ? { progress: { progress_unconfirmed: true } } : {}),
+		} as HmuxAgentRuntimeState;
+		useStore.setState({
+			agents: keys.map((key) => agentFixture({ id: key, sessionId: session(key) })),
+			agentActivity: {},
+			sessionActivity: Object.fromEntries(keys.map((key) => [session(key), { text: "", at: Date.now() - turnAgoMs }])),
+			sessionAgentRuntimeState: Object.fromEntries(keys.map((key) => [session(key), runtime])),
+			sessionAgentRuntimeObservers: Object.fromEntries(keys.map((key) => [session(key), { stream: "terminal-1" }])),
+		});
+	}
+
+	it("says so in place of its newest words, with how long the person's message waits", () => {
+		runsHere(["busy"], 3 * MINUTE);
+		listed.rows = [{ ...agentRow("busy", 0, "working"), direct: { ...row("busy", 0).direct, ...asked(12 * MINUTE + 5_000) } as DirectConversation }];
+		render(<WorkConversationList />);
+		expect(words("busy")).toBe(`${t("common.working")} · ${compactDuration([[12, "minute"]])}`);
+	});
+
+	it("says only that it works in the first minute, and counts from its running turn once it wrote back", () => {
+		runsHere(["busy", "wrote"], 34 * MINUTE);
+		listed.rows = [
+			{ ...agentRow("busy", 0, "working"), direct: { ...row("busy", 0).direct, ...asked(20_000) } as DirectConversation },
+			agentRow("wrote", 0, "working"),
+		];
+		render(<WorkConversationList />);
+		expect(words("busy")).toBe(t("common.working"));
+		expect(words("wrote")).toBe(`${t("common.working")} · ${compactDuration([[34, "minute"]])}`);
+	});
+
+	it("says its Host has had no sign of activity for long, in the pane's own words", () => {
+		runsHere(["wrote"], 34 * MINUTE, true);
+		listed.rows = [agentRow("wrote", 0, "working")];
+		render(<WorkConversationList />);
+		expect(words("wrote")).toBe(`${t("agents.progress.unconfirmed")} · ${compactDuration([[34, "minute"]])}`);
+	});
+
+	it("keeps the newest words while they wait for the person, at rest, and for any wait", () => {
+		runsHere(["unread", "rests", "approval", "failed"], 3 * MINUTE);
+		listed.rows = [
+			agentRow("unread", 1, "working"),
+			agentRow("rests", 0, "waiting"),
+			agentRow("approval", 0, "blocked"),
+			agentRow("failed", 0, "error"),
+		];
+		render(<WorkConversationList />);
+		for (const key of ["unread", "rests", "approval", "failed"]) expect(words(key)).toBe(`${key} says`);
+	});
+
+	it("keeps them for an agent this app doesn't run", () => {
+		useStore.setState({ agents: [] });
+		listed.rows = [agentRow("elsewhere", 0, "working")];
+		render(<WorkConversationList />);
+		expect(words("elsewhere")).toBe("elsewhere says");
+	});
+});
+
+describe("the mark on a Work row (#2651)", () => {
+	it("is orange while the row waits for the person, also for words no session state knows", () => {
+		listed.rows = [
+			agentRow("unread", 2, "waiting"),
+			agentRow("busy-unread", 1, "working"),
+			agentRow("approval", 0, "blocked"),
+			agentRow("busy", 0, "working"),
+			agentRow("rests", 0, "waiting"),
+			// An agent this app doesn't list has no session to read.
+			row("elsewhere", 1),
+			row("elsewhere-read", 0),
+		];
+		render(<WorkConversationList />);
+		expect(dotTone("unread")).toBe("attention");
+		expect(dotTone("busy-unread")).toBe("attention");
+		expect(dotTone("approval")).toBe("attention");
+		expect(dotTone("busy")).toBe("live");
+		expect(dotTone("rests")).toBeUndefined();
+		expect(dotTone("elsewhere")).toBe("attention");
+		expect(dotTone("elsewhere-read")).toBeUndefined();
+		// It is an agent's row all the same, never a terminal's.
+		expect(named("elsewhere").querySelector(".terminal-glyph")).toBeNull();
+	});
+
+	it("keeps a failed session's red over the orange", () => {
+		listed.rows = [agentRow("failed", 1, "error")];
+		render(<WorkConversationList />);
+		expect(dotTone("failed")).toBe("danger");
+	});
+
+	it("puts a red sign before the time on an answer that wasn't sent", () => {
+		listed.rows = [row("kept", 0, { notSent: true }), row("sent", 0)];
+		render(<WorkConversationList />);
+		const sign = screen.getByLabelText(t("work.conversations.notSent"));
+		expect(named("kept").contains(sign)).toBe(true);
+		expect(sign.classList.contains("text-status-error")).toBe(true);
+		expect(sign.compareDocumentPosition(named("kept").querySelector("time") as Element)).toBe(
+			Node.DOCUMENT_POSITION_FOLLOWING,
+		);
 	});
 });

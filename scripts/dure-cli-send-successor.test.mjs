@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runEnterCommand, runSendCommand } from "../cli/lib/send-command.mjs";
 import { hmuxSessionUnavailable, sessionExitedError, sessionUnavailableFailure } from "../cli/lib/send-target-session.mjs";
+import { shortId } from "../cli/lib/short-id.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { runtimeOf } from "./fixtures/send-backend.mjs";
 import {
@@ -115,10 +116,13 @@ if (args.includes("capabilities")) {
 
 const after = (args, flag) => args.slice(args.indexOf(flag));
 
+// Text names a Session by its short ID (#2924).
+const short = shortId;
+
 /** What the refusal says about the registered Session `sessionId`. */
 const refusedSession = {
-  exited: (sessionId) => `fixture/lead matched Session ${sessionId}, which has exited. Nothing was sent.`,
-  unreachable: (sessionId) => `fixture/lead matched Session ${sessionId}, which can't be reached ` +
+  exited: (sessionId) => `fixture/lead matched Session ${short(sessionId)}, which has exited. Nothing was sent.`,
+  unreachable: (sessionId) => `fixture/lead matched Session ${short(sessionId)}, which can't be reached ` +
     `through its Hmux Host (${HOST_REFUSED}). Nothing was sent.`,
 };
 
@@ -127,13 +131,13 @@ describe.each(["exited", "unreachable"])("dure send <name> when the registered S
     "delivers to the Agent's current Session with the same options: %j",
     (options) => {
       const f = fixture({ predecessor });
-      const result = f.send(["hello", ...options, "--json"]);
+      const result = f.send([...options, "--json", "hello"]);
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toMatchObject({ ok: true,
         target: { agentId: f.plan.agentId, sessionId: SUCCESSOR, workspaceId: f.plan.workspaceId } });
       expect(result.stderr).toBe(
-        `lead now runs in Session ${SUCCESSOR} (workspace ${f.plan.workspaceId}); the app's agent ` +
-        `registry still lists ${f.sessionId}. Sending to the current Session.\n`);
+        `lead now runs in Session ${SUCCESSOR} (workspace ${short(f.plan.workspaceId)}); the app's agent ` +
+        `registry still lists ${short(f.sessionId)}. Sending to the current Session.\n`);
       const [first, second, ...rest] = f.inputs();
       expect(rest).toEqual([]);
       expect(first[first.indexOf("--target") + 1]).toBe(f.sessionId);
@@ -156,7 +160,7 @@ describe.each(["exited", "unreachable"])("dure send <name> when the registered S
   ])("names the registration, and what can be selected next, when the backend %s", (_case, backend) => {
     const f = fixture({ predecessor });
     const run = fixture({ predecessor, ...backend, current: backend.current ? f.sessionId : SUCCESSOR });
-    const result = run.send(["hello", "--json"]);
+    const result = run.send(["--json", "hello"]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toBe(`${refusedSession[predecessor](run.sessionId)}\n` +
       "Find a live Agent with: dure ls --alive\n");
@@ -168,7 +172,7 @@ describe.each(["exited", "unreachable"])("dure send <name> when the registered S
 
   it("says its backend could not be read, not that the Agent is gone, when the backend is offline", () => {
     const run = fixture({ predecessor, backendDown: true });
-    const result = run.send(["hello", "--json"]);
+    const result = run.send(["--json", "hello"]);
     expect(result.status).not.toBe(0);
     const [matched, why, ...rest] = result.stderr.trimEnd().split("\n");
     expect(matched).toBe(refusedSession[predecessor](run.sessionId));
@@ -195,7 +199,7 @@ describe.each(["exited", "unreachable"])("dure send <name> when the registered S
         `conversation with dure send ${agentId} --backend remote-build.`],
   ])("sends nothing and says so when the backend has the Agent %s", (_case, state, line) => {
     const run = fixture({ predecessor, runtime: (agentId) => runtimeOf(agentId, state) });
-    const result = run.send(["hello", "--json"]);
+    const result = run.send(["--json", "hello"]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toBe(`${refusedSession[predecessor](run.sessionId)}\n${line(run.plan.agentId)}\n`);
     expect(JSON.parse(result.stdout).error).toMatchObject({ code: "dure_send_target_unavailable", deliveryState: "not_sent" });
@@ -209,7 +213,7 @@ describe.each(["exited", "unreachable"])("dure send <name> when the registered S
     // The backend confirms that no other Session runs the Agent.
     const f = fixture({ predecessor, runtime: (agentId) => runtimeOf(agentId, { state: "closed" }), others: [
       agent("continued", "claude-1", "conversation-1"), agent("named", "lead-2"), agent("other", "docs", "conversation-2")] });
-    const result = f.send(["hello", "--json"]);
+    const result = f.send(["--json", "hello"]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toBe(`${refusedSession[predecessor](f.sessionId)}\n` +
       "Agents with the same conversation: fixture/claude-1\n" +
@@ -224,7 +228,7 @@ describe.each(["exited", "unreachable"])("dure send <name> when the registered S
 describe("dure send <name> when its registered Session takes input or refuses it otherwise", () => {
   it("never asks the backend while the registered Session is live", () => {
     const f = fixture({ predecessor: "live" });
-    const result = f.send(["hello", "--json"]);
+    const result = f.send(["--json", "hello"]);
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).target).toEqual({ agentId: f.plan.agentId, sessionId: f.sessionId, workspaceId: f.workspaceId });
     expect(result.stderr).toBe("");
@@ -329,7 +333,7 @@ describe("runSendCommand after the registered Session exited", () => {
       return durable(target, opts.workspace);
     });
     const c = collaborators({ agent: registryAgent, sendTracked });
-    await runSendCommand(["lead", "hello", "--track", "--json"], c);
+    await runSendCommand(["lead", "--track", "--json", "hello"], c);
     expect(c.failures).toEqual([]);
     expect(sendTracked.mock.calls.map(([target, text, opts]) => [target === registryAgent ? "registry" : target, text, opts.workspace]))
       .toEqual([["registry", "hello", undefined], [SUCCESSOR, "hello", "workspace-2"]]);
@@ -346,7 +350,7 @@ describe("runSendCommand after the registered Session exited", () => {
       return durable(target, opts.workspace);
     });
     const c = collaborators({ agent: registryAgent, sendTracked, targetBackend: vi.fn(async () => placed) });
-    await runSendCommand(["lead", "hello", "--track", "--json"], c);
+    await runSendCommand(["lead", "--track", "--json", "hello"], c);
     expect(c.failures).toEqual([]);
     expect(c.targetBackend).toHaveBeenCalledWith(registryAgent);
     expect(c.targetBackend).not.toHaveBeenCalledWith(SUCCESSOR);
@@ -358,7 +362,7 @@ describe("runSendCommand after the registered Session exited", () => {
     quiet();
     const sendTracked = vi.fn(async () => { throw exited("session-1"); });
     const c = collaborators({ agent: registryAgent, sendTracked, findSuccessor: vi.fn(async () => null) });
-    await runSendCommand(["lead", "hello", "--track"], c);
+    await runSendCommand(["lead", "--track", "hello"], c);
     expect(c.failures).toEqual(["fixture/lead matched Session session-1, which has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive"]);
     expect(c.findSuccessor).toHaveBeenCalledTimes(1);
     expect(sendTracked).toHaveBeenCalledTimes(1);
@@ -375,7 +379,7 @@ describe("runSendCommand after the registered Session exited", () => {
     const output = quiet();
     const sendTracked = vi.fn(async () => { throw exited("session-1"); });
     const c = collaborators({ agent: registryAgent, sendTracked, findSuccessor: vi.fn(async () => lookup) });
-    await runSendCommand(["lead", "hello", "--track", "--json"], c);
+    await runSendCommand(["lead", "--track", "--json", "hello"], c);
     expect(c.failures).toEqual([`fixture/lead matched Session session-1, which has exited. Nothing was sent.\n${line}`]);
     expect(JSON.parse(output.stdout()).error).toMatchObject({ code, deliveryState: "not_sent",
       ...(lookup.error ? { cause: lookup.error } : {}) });
@@ -390,7 +394,7 @@ describe("runSendCommand after the registered Session exited", () => {
     quiet();
     const sendTracked = vi.fn(async () => { throw error; });
     const c = collaborators({ agent, sendTracked });
-    await runSendCommand(["lead", "hello", "--track"], c);
+    await runSendCommand(["lead", "--track", "hello"], c);
     expect(c.failures).toHaveLength(1);
     expect(c.findSuccessor).not.toHaveBeenCalled();
     expect(sendTracked).toHaveBeenCalledTimes(1);
@@ -400,7 +404,7 @@ describe("runSendCommand after the registered Session exited", () => {
     quiet();
     const send = vi.fn(async () => { throw exited("session-1"); });
     const c = collaborators({ agent: registryAgent, send });
-    await runSendCommand(["lead", "hello", "--idempotency-key", "key-1"], c);
+    await runSendCommand(["lead", "--idempotency-key", "key-1", "hello"], c);
     expect(c.failures).toEqual(["fixture/lead matched Session session-1, which has exited. Nothing was sent.\nFind a live Agent with: dure ls --alive"]);
     expect(c.findSuccessor).not.toHaveBeenCalled();
     expect(c.sendExactSession).not.toHaveBeenCalled();
@@ -418,7 +422,7 @@ describe("runSendCommand after the registered Session exited", () => {
 describe("dure send header through the CLI", () => {
   it("writes the header and --from label ahead of the text the Session receives", () => {
     const f = fixture({ predecessor: "live" });
-    const result = f.send(["--from", "ci-bot", "hello", "--json"]);
+    const result = f.send(["--from", "ci-bot", "--json", "hello"]);
     expect(result.status, result.stderr).toBe(0);
     const [input, ...rest] = f.inputs();
     expect(rest).toEqual([]);
@@ -427,7 +431,7 @@ describe("dure send header through the CLI", () => {
 
   it("names the registered Agent whose managed Session runs the CLI", () => {
     const f = fixture({ predecessor: "live" });
-    const result = f.send(["hello", "--json"], { HMUX_SESSION_ID: f.sessionId, HMUX_WORKSPACE_ID: f.workspaceId });
+    const result = f.send(["--json", "hello"], { HMUX_SESSION_ID: f.sessionId, HMUX_WORKSPACE_ID: f.workspaceId });
     expect(result.status, result.stderr).toBe(0);
     const [input] = f.inputs();
     expect(input[input.indexOf("--text") + 1]).toBe("[dure send · from lead] hello");
@@ -435,7 +439,7 @@ describe("dure send header through the CLI", () => {
 
   it("sends a provider command exactly as written", () => {
     const f = fixture({ predecessor: "live" });
-    const result = f.send(["/compact", "--json"], { HMUX_SESSION_ID: f.sessionId, HMUX_WORKSPACE_ID: f.workspaceId });
+    const result = f.send(["--json", "/compact"], { HMUX_SESSION_ID: f.sessionId, HMUX_WORKSPACE_ID: f.workspaceId });
     expect(result.status, result.stderr).toBe(0);
     const [input] = f.inputs();
     expect(input[input.indexOf("--text") + 1]).toBe("/compact");
@@ -443,7 +447,7 @@ describe("dure send header through the CLI", () => {
 
   it("refuses a missing sender name before any input", () => {
     const f = fixture({ predecessor: "live" });
-    const result = f.send(["hello", "--from"]);
+    const result = f.send(["--from"]);
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("--from requires a sender name");
     expect(f.inputs()).toEqual([]);

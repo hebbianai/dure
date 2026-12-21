@@ -1,6 +1,7 @@
 // How the new Work screen (#2651) shows a conversation between the person and
 // one agent.
-import type { PrincipalId, TeamChannelsSnapshot, TeamPrincipal } from "@/lib/team/teamModel";
+import { handles } from "@/lib/team/client/personalTeamClient";
+import type { PrincipalId, TeamChannelsSnapshot, TeamParty, TeamPrincipal } from "@/lib/team/teamModel";
 import type { Provider } from "@/types";
 
 /** Nobody else is in it to name with @, and it has no threads (#2853). */
@@ -9,6 +10,42 @@ const NOT_BETWEEN_TWO: ReadonlySet<string> = new Set(["mention.person", "mention
 /** What the person may do in a conversation of two. */
 export function grantedBetweenTwo(granted: readonly string[]): readonly string[] {
 	return granted.filter((action) => !NOT_BETWEEN_TWO.has(action));
+}
+
+/** The snapshot of a backend that keeps which message a message answers. */
+export function withAnswers(snapshot: TeamChannelsSnapshot, answers: boolean): TeamChannelsSnapshot {
+	if (!answers) return snapshot;
+	return { ...snapshot, organizations: snapshot.organizations.map((each) => ({ ...each, answers: true })) };
+}
+
+/** A conversation can name an agent before the workspace lists it, or
+ * supply the backend agent id needed to look up its title and provider.
+ * Only fill gaps for the same principal on this backend. */
+export function withParties(snapshot: TeamChannelsSnapshot, parties: readonly TeamParty[]): TeamChannelsSnapshot {
+	let directory: Map<PrincipalId, TeamPrincipal> | undefined;
+	for (const { kind, principal, agentId, name: partyName } of parties) {
+		if (kind !== "agent" || principal === snapshot.viewer) continue;
+		const held = (directory ?? snapshot.directory).get(principal);
+		if (held && (held.kind !== "agent" || held.owner !== snapshot.viewer)) continue;
+		if (held?.agentId && agentId && held.agentId !== agentId) continue;
+		const id = held?.agentId || agentId;
+		const name = held?.name.trim() ? held.name : partyName?.trim() || id;
+		if (!name || (held?.name === name && held.agentId === id)) continue;
+		directory ??= new Map(snapshot.directory);
+		if (held) {
+			directory.set(principal, { ...held, name, ...(id && { agentId: id }) });
+			continue;
+		}
+		directory.set(principal, {
+			kind: "agent",
+			id: principal,
+			name,
+			handle: handles([name])[0],
+			owner: snapshot.viewer,
+			...(id && { agentId: id }),
+		});
+	}
+	return directory ? { ...snapshot, directory } : snapshot;
 }
 
 /** What the app knows of one of its agents on a backend. */

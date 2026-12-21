@@ -519,6 +519,7 @@ async fn a_replacement_onto_another_conversation_opens_an_empty_timeline_for_it(
         target_execution_profile: interaction_binding().execution_profile,
         provider_conversation_ref: Some("conversation-after-clear".into()),
         replaced_at_ms: 150,
+        target_provider_id: None,
     };
     let replaced = store
         .replace_agent_interaction_runtime(&replacement)

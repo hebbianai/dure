@@ -3002,6 +3002,7 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         | Command::UnseatAgent { .. }
         | Command::Upload { .. }
         | Command::Settle { .. }
+        | Command::SetAsk { .. }
         | Command::Moderate { .. }
         | Command::SetLimit { .. }
         | Command::SetRetention { .. }

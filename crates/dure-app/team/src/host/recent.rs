@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::Host;
+use super::ask::MAX_OPEN_ASKS;
 use super::page::page_limit;
 use crate::conversation::{ConversationKind, beginning};
 use crate::id::{AgentRef, OrgId, PrincipalId, PrincipalKind, ResourceId};
@@ -48,6 +49,11 @@ pub struct Recent {
     pub newest: Option<Newest>,
     /// How many messages came after the reader's read mark.
     pub unread: u64,
+    /// How many questions there wait for an answer, at most
+    /// [`MAX_OPEN_ASKS`]: the row waits until they are answered, not only
+    /// until it is read.
+    #[serde(default)]
+    pub asking: usize,
     pub last_read_seq: u64,
 }
 
@@ -134,6 +140,7 @@ impl Host<'_> {
                         text: beginning(&message.body, RECENT_TEXT_CHARACTERS),
                         files: message.attachments.len(),
                     });
+                let asking = self.facts.open_asks(&conversation.id, MAX_OPEN_ASKS).len();
                 let listed = self.listed(reader, conversation);
                 Recent {
                     conversation: listed.conversation.id,
@@ -141,6 +148,7 @@ impl Host<'_> {
                     with,
                     newest,
                     unread: listed.unread,
+                    asking,
                     last_read_seq: listed.last_read_seq,
                 }
             })

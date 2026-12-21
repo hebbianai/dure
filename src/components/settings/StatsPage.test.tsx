@@ -69,7 +69,6 @@ beforeEach(() => {
   usageRecentMock.mockResolvedValue({
     claude: providerUsage({ usedPercent: 42, total: 1_000 }),
     codex: providerUsage(),
-    claudeAccounts: [],
     codexAccounts: [],
   });
 });
@@ -138,7 +137,6 @@ describe("StatsPage", () => {
     const fresh = {
       claude: providerUsage({ usedPercent: 57, total: 1_000 }),
       codex: providerUsage(),
-      claudeAccounts: [],
       codexAccounts: [],
     };
     usageRefreshMock.mockResolvedValue({ fiveHours: fresh, twentyFourHours: fresh });
@@ -159,7 +157,6 @@ describe("StatsPage", () => {
     usageRecentMock.mockResolvedValue({
       claude: providerUsage(),
       codex: providerUsage(),
-      claudeAccounts: [],
       codexAccounts: [],
     });
     render(<StatsPage />);
@@ -178,7 +175,6 @@ describe("StatsPage", () => {
     usageRecentMock.mockResolvedValue({
       claude: providerUsage(),
       codex: providerUsage(),
-      claudeAccounts: [],
       codexAccounts: [],
     });
     render(<StatsPage />);
@@ -196,7 +192,6 @@ describe("StatsPage", () => {
     usageRecentMock.mockResolvedValue({
       claude: providerUsage(),
       codex: providerUsage({ usedPercent: 100, usedPercentWeekly: 34 }),
-      claudeAccounts: [],
       codexAccounts: [],
     });
     render(<StatsPage />);

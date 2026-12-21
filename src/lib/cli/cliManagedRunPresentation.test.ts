@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { rereadRunOnConflict } from "@/lib/agents/runRuntimeReread";
 import {
 	type CliManagedRunPresentationDependencies,
 	handleCliManagedRunPresentation,
@@ -13,7 +14,6 @@ import {
 	projectManagedRunPresentationAgent,
 	requireManagedRunPresentationGeneration,
 } from "@/lib/cli/managedRunPresentationModel";
-import { refreshManagedRunProjection } from "@/lib/cli/refreshManagedRunProjection";
 import type { DureAgentRuntimeProjectionInspectResultV1 } from "@/lib/ipc/dureAgentRuntime";
 import { hmuxManagedBinding } from "@/lib/terminal/terminalBinding";
 import { WORKER_COLUMN_FULL } from "@/lib/workspace/dock/workerColumnPlacement";
@@ -394,6 +394,23 @@ describe("managed Run start order", () => {
 });
 
 describe("managed Run Agent projection", () => {
+	it("keeps when the Run started on the Agent it records, and no time where the request has none", () => {
+		const made = projectManagedRunPresentationAgent(
+			state(),
+			{ ...request, startedAtMs: 1_700_000_000_000 },
+			project,
+			binding(),
+		);
+		expect(made.agent.startedAtMs).toBe(1_700_000_000_000);
+		const unrecorded = projectManagedRunPresentationAgent(
+			state(),
+			request,
+			project,
+			binding(),
+		);
+		expect(Object.keys(unrecorded.agent)).not.toContain("startedAtMs");
+	});
+
 	it("creates one projection and reuses it without a second writer", () => {
 		const initial = state();
 		const created = projectManagedRunPresentationAgent(
@@ -1106,77 +1123,133 @@ describe("backend-owned Run successor presentation", () => {
 			project: { projectId: project.id, rootPath: project.path },
 		},
 	} satisfies DureAgentRuntimeProjectionInspectResultV1;
-	function fixture() {
-		const agent = projectManagedRunPresentationAgent(
+	// The record as the app had it at a session the backend has since left.
+	function recordAt(sessionId: string): Agent {
+		const { agent } = projectManagedRunPresentationAgent(
 			state(),
 			request,
 			project,
 			binding(),
-		).agent;
-		agent.sessionId = "predecessor";
-		agent.runtimeBinding = { ...binding(), sessionId: "predecessor" };
-		return {
+		);
+		return { ...agent, sessionId, runtimeBinding: { ...binding(), sessionId } };
+	}
+	function fixture(agent = recordAt("predecessor")) {
+		const deps = {
 			readAgents: () => [agent],
 			inspect: vi.fn(
 				async () => selected as DureAgentRuntimeProjectionInspectResultV1,
 			),
 			project: vi.fn(),
+		};
+		const projectRun = () =>
+			projectManagedRunPresentationAgent(
+				state([...deps.readAgents()]),
+				request,
+				project,
+				binding(),
+			);
+		return {
+			deps,
 			agent,
+			reread: () => rereadRunOnConflict(request, projectRun, deps),
 		};
 	}
-	it("refreshes a registered successor through the authoritative projection writer", async () => {
-		const deps = fixture();
-		await refreshManagedRunProjection(request, deps);
+	it("reads a successor its record refuses through the authoritative projection writer", async () => {
+		const { deps, reread } = fixture();
+		await reread();
 		expect(deps.inspect).toHaveBeenCalledWith({
 			agentId: request.agentId,
 			backendProfileId: request.backendProfileId,
 		});
 		expect(deps.project).toHaveBeenCalledWith(request.agentId, selected);
 	});
-	it("refuses a mismatched generation or another runtime selection", async () => {
-		for (const change of [
-			{ sessionId: "another-session" },
-			{ providerId: "claude" },
-			{ stopFence: { ...request.generation, terminalEpoch: "replaced" } },
-			{
-				executionProfile: {
-					kind: "credential_reference",
-					reference_id: "other",
-					credential_generation: "1",
-				},
-			},
-			{ state: "unmanaged" },
-		]) {
-			const deps = fixture();
-			deps.inspect.mockResolvedValue({
-				...selected,
-				...change,
-			} as DureAgentRuntimeProjectionInspectResultV1);
-			await expect(refreshManagedRunProjection(request, deps)).rejects.toThrow(
-				"runtime changed",
-			);
-			expect(deps.project).not.toHaveBeenCalled();
-		}
-	});
-	it("leaves unrelated IDs to the existing identity conflict check", async () => {
-		const deps = fixture();
-		deps.agent.canonicalSpawn = {
-			...deps.agent.canonicalSpawn!,
-			operationId: "other-spawn",
-		};
-		await refreshManagedRunProjection(request, deps);
+	it("reads nothing while the record takes the Run or refuses it for another reason", async () => {
+		const { deps, reread } = fixture(recordAt(request.sessionId));
+		await reread();
+		const refused = vi.fn(() => {
+			throw Object.assign(new Error("moved"), { code: "client_space_changed" });
+		});
+		await rereadRunOnConflict(request, refused, deps);
+		expect(refused).toHaveBeenCalledOnce();
 		expect(deps.inspect).not.toHaveBeenCalled();
 		expect(deps.project).not.toHaveBeenCalled();
 	});
-	it("does not overwrite a projection changed during inspection", async () => {
-		const deps = fixture();
-		deps.inspect.mockImplementation(async () => {
-			deps.readAgents = () => [{ ...deps.agent, sessionId: "changed" }];
+	it("leaves unrelated IDs to the existing identity conflict check", async () => {
+		const { deps, agent, reread } = fixture();
+		agent.canonicalSpawn = {
+			...agent.canonicalSpawn!,
+			operationId: "other-spawn",
+		};
+		await reread();
+		expect(deps.inspect).not.toHaveBeenCalled();
+		expect(deps.project).not.toHaveBeenCalled();
+	});
+	it("leaves a record alone that changed during inspection or a runtime that is not settled", async () => {
+		const changed = fixture();
+		changed.deps.inspect.mockImplementation(async () => {
+			changed.deps.readAgents = () => [
+				{ ...changed.agent, sessionId: "changed" },
+			];
 			return selected;
 		});
-		await expect(refreshManagedRunProjection(request, deps)).rejects.toThrow(
-			"runtime changed",
+		await changed.reread();
+		const unsettled = fixture();
+		unsettled.deps.inspect.mockResolvedValue({
+			...selected,
+			state: "unmanaged",
+		} as DureAgentRuntimeProjectionInspectResultV1);
+		await unsettled.reread();
+		expect(changed.deps.project).not.toHaveBeenCalled();
+		expect(unsettled.deps.project).not.toHaveBeenCalled();
+	});
+	it.each([
+		[
+			"opens a Run its record is behind once it has read the backend",
+			request.sessionId,
+		],
+		[
+			"refuses a request older than the backend as the identity conflict",
+			"session-after",
+		],
+	])("%s (#2905)", async (_, backendSession) => {
+		const fixture = handlerFixture();
+		fixture.dependencies.setState(() => ({
+			agents: [recordAt("predecessor")],
+		}));
+		const inspect = vi.fn(
+			async () =>
+				({
+					...selected,
+					sessionId: backendSession,
+				}) as DureAgentRuntimeProjectionInspectResultV1,
 		);
-		expect(deps.project).not.toHaveBeenCalled();
+		fixture.dependencies.refreshRuntime = (run, projectRun) =>
+			rereadRunOnConflict(run, projectRun, {
+				readAgents: () => fixture.readState().agents,
+				inspect,
+				// The writer puts the backend's runtime into the record.
+				project: vi.fn().mockImplementation(() =>
+					fixture.dependencies.setState(() => ({
+						agents: [recordAt(backendSession)],
+					})),
+				),
+			});
+		const presented = presentManagedRun({ ...request }, fixture.dependencies);
+		if (backendSession === request.sessionId) {
+			await expect(presented).resolves.toMatchObject({
+				ok: true,
+				pane: { agentId: request.agentId, outcome: "reused" },
+			});
+			expect(fixture.openAgent).toHaveBeenCalledOnce();
+		} else {
+			await expect(presented).rejects.toMatchObject({
+				code: "client_agent_identity_conflict",
+			});
+			expect(fixture.openAgent).not.toHaveBeenCalled();
+		}
+		expect(inspect).toHaveBeenCalledOnce();
+		expect(fixture.readState().agents).toMatchObject([
+			{ id: request.agentId, sessionId: backendSession },
+		]);
 	});
 });

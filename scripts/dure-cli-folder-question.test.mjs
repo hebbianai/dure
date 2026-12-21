@@ -3,6 +3,7 @@ import { withFolderQuestions } from "../cli/lib/session-query-collector.mjs";
 import { formatAllBackendsSessionQuery } from "../cli/lib/session-query-all-backends.mjs";
 import { formatSessionQuery } from "../cli/lib/session-query.mjs";
 import { succeededNativeReceipt, trustGatedNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { shortId } from "../cli/lib/short-id.mjs";
 
 const ACTIVITY = 8;
 
@@ -71,9 +72,21 @@ describe("dure ls says that an Agent stands at its folder question", () => {
     expect(report.sessions[0].folderQuestion).toEqual({ agentId: "agent-1", name: "worker-1", backendProfileId: "local" });
     expect(activities(report)).toEqual(["folder_question"]);
     expect(formatSessionQuery(report).split("\n").slice(2)).toEqual([
-      "worker-1 is waiting at the folder question. A person answers it in the agent's pane " +
-        "(dure runs open agent-1 --space SPACE --backend local).",
+      "worker-1 is waiting at the folder question, which only a person answers. Show it to them with " +
+        // By the beginnings that attach takes, as the table shows them (#2924).
+        `dure attach ${shortId(LAUNCHED.sessionId)} --workspace ${shortId(LAUNCHED.workspaceId)} --backend local in a terminal, or ` +
+        "dure runs open agent-1 --space SPACE --backend local in the app.",
     ]);
+  });
+
+  it("names the Session as the table beside it does, which counts the listed Agents' IDs (#2924)", async () => {
+    const report = await list([waitingRow()], backend());
+    const other = { ...waitingRow({ sessionId: `session-${"f".repeat(32)}` }), folderQuestion: null,
+      clientProjection: { state: "current", agents: [{ id: `agent-01234567${"f".repeat(24)}`, name: "other", accountReference: null }] } };
+    const text = formatSessionQuery({ ...report, sessions: [report.sessions[0], other] });
+    const cell = text.split("\n")[1].split("\t")[0];
+    expect(cell).toBe("012345678");
+    expect(text).toContain(`dure attach ${cell} --workspace `);
   });
 
   it("names it on one shown Session, and among several backends' rows", async () => {

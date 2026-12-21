@@ -778,42 +778,61 @@ pub(super) async fn agent_puts(
 /// A message to the agent `id` from the app's backend operation: the
 /// person's own from the composer (`origin` "person"), or another sender's
 /// the app carries, such as `dure send`, which goes the same way unmarked.
-async fn app_message(state: &Arc<ServiceState>, id: &str, origin: Option<&str>) -> Value {
-    let mut capabilities = vec!["agent_conversation.start_turn"];
+/// `deliver` sends it as the backend's choice of turn, which names no runtime.
+async fn app_message(
+    state: &Arc<ServiceState>,
+    id: &str,
+    origin: Option<&str>,
+    deliver: bool,
+) -> Value {
+    let (operation, capability) = match deliver {
+        false => (
+            "agent_conversation.start_turn",
+            "agent_conversation.start_turn",
+        ),
+        true => (DELIVER_INPUT, "agent_conversation.deliver_input.v1"),
+    };
+    let mut capabilities = vec![capability];
     capabilities.extend(origin.map(|_| dure_app::AGENT_PERSON_INPUT_CAPABILITY_V1));
-    let mut request = test_request(
-        state,
-        "agent_conversation.start_turn",
-        &capabilities,
-        json!({
-            "schemaVersion": 1, "interactionSessionId": format!("conversation-{id}"),
-            "runtime": { "runtimeGeneration": format!("runtime-{id}"), "providerEpoch": "epoch-1" },
-            "turnId": "message-turn", "clientMessageId": "message",
-            "input": "Write it to the other folder instead.", "requestedAtMs": now_ms().unwrap(),
-        }),
-    );
+    let mut body = json!({
+        "schemaVersion": 1, "interactionSessionId": format!("conversation-{id}"),
+        "turnId": "message-turn", "clientMessageId": "message",
+        "input": "Write it to the other folder instead.", "requestedAtMs": now_ms().unwrap(),
+    });
+    if !deliver {
+        body["runtime"] =
+            json!({ "runtimeGeneration": format!("runtime-{id}"), "providerEpoch": "epoch-1" });
+    }
+    let mut request = test_request(state, operation, &capabilities, body);
     if let Some(origin) = origin {
         request["inputOrigin"] = json!(origin);
     }
     let response: Value =
         serde_json::from_slice(&exchange_over_test_connection(Arc::clone(state), &request).await)
             .unwrap();
-    assert_eq!(
-        response["result"]["receipt"]["state"], "accepted",
-        "{response}"
-    );
+    let result = &response["result"];
+    let receipt = if deliver {
+        &result["input"]["receipt"]
+    } else {
+        &result["receipt"]
+    };
+    assert_eq!(receipt["state"], "accepted", "{response}");
     response
 }
+
+const DELIVER_INPUT: &str = "agent_conversation.deliver_input";
 
 #[tokio::test]
 async fn the_persons_own_message_from_the_app_lifts_their_pause_and_a_send_does_not() {
     // A pause the person caused: a request they declined, or their Pause.
-    for (cause, origin, lifted) in [
-        ("decline", None, false),
-        ("decline", Some("person"), true),
-        ("pause", None, false),
-        ("pause", Some("person"), true),
-    ] {
+    for (cause, origin, lifted, deliver) in [false, true].into_iter().flat_map(|deliver| {
+        [
+            ("decline", None, false, deliver),
+            ("decline", Some("person"), true, deliver),
+            ("pause", None, false, deliver),
+            ("pause", Some("person"), true, deliver),
+        ]
+    }) {
         let (_root, state, _) = goal_fixture(None, false).await;
         put(&state, "goal-b", 0, "active").await;
         match cause {
@@ -822,11 +841,14 @@ async fn the_persons_own_message_from_the_app_lifts_their_pause_and_a_send_does_
         }
         let kept = agent_puts(&state, "goal-b", 1 + u64::from(cause == "pause"), "active").await;
         assert_eq!(kept["status"], "paused", "{cause}");
-        app_message(&state, "goal-b", origin).await;
+        app_message(&state, "goal-b", origin, deliver).await;
         let revision = kept["revision"].as_u64().unwrap();
         let next = agent_puts(&state, "goal-b", revision, "active").await;
         let expected = if lifted { "active" } else { "paused" };
-        assert_eq!(next["status"], expected, "{cause} {origin:?}: {next}");
+        assert_eq!(
+            next["status"], expected,
+            "{cause} {origin:?} {deliver}: {next}"
+        );
     }
 }
 
@@ -878,7 +900,7 @@ async fn mention(state: &Arc<ServiceState>, id: &str, hearing: Hearing) {
         markdown: "Write it to the other folder instead.".into(),
         from: None,
         hearing,
-        chat_notice: false,
+        chat_notice: None,
     };
     inbox.deliver(state, message).await.unwrap();
     let started = conversations.start_queued_turn(&binding).await.unwrap();
@@ -898,7 +920,7 @@ async fn inbox_message(state: &Arc<ServiceState>, id: &str) {
         "Your scheduled run work-5 finished".into(),
     )
     .unwrap();
-    conversations.deliver_input(&intent).await.unwrap();
+    conversations.deliver_input(&intent, None).await.unwrap();
     let started = conversations.start_queued_turn(&binding).await.unwrap();
     assert!(started.is_some());
 }
@@ -973,6 +995,7 @@ async fn a_request_off_the_persons_route_that_carries_the_mark_is_refused() {
             "agent_conversation.start_turn",
             vec!["agent_conversation.start_turn"],
         ),
+        (DELIVER_INPUT, vec!["agent_conversation.deliver_input.v1"]),
     ] {
         let mut request = test_request(&state, operation, &capabilities, json!({}));
         request["inputOrigin"] = json!("person");
@@ -1239,6 +1262,85 @@ async fn startup_readiness_does_not_fail_or_admit_a_goal_before_its_runtime_is_r
     runtime.abort();
     let _ = runtime.await;
     assert_eq!(commands.calls.lock().unwrap()["goal-a"].len(), 2);
+}
+
+/// A provider that exits on every start never takes the goal's next turn,
+/// and only the preparation of that turn read the stop its conversation
+/// recorded, so the goal asked for a relaunch for as long as it stayed active
+/// (#3306). Without a provider it reads the stop itself: here the end row of a
+/// conversation whose new runtimes stopped starting.
+#[tokio::test]
+async fn a_goal_without_a_provider_stops_on_its_conversations_stop_and_asks_for_no_relaunch() {
+    let (_root, state, commands) = goal_fixture(None, false).await;
+    let id = AgentIdV1::new("goal-a").unwrap();
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .agent_conversation_runtimes
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    put(&state, "goal-a", 0, "active").await;
+    let sequence = commands
+        .service
+        .provider_cursor(&binding.interaction_session_id, &binding.runtime)
+        .await
+        .unwrap()
+        .committed_through_sequence
+        + 1;
+    commands
+        .service
+        .commit_provider_event(&AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id.clone(),
+            event: AgentProviderEventIdentityV1 {
+                runtime: binding.runtime.clone(),
+                sequence,
+            },
+            source_fingerprint: "starts-failed".into(),
+            recorded_at_ms: now_ms().unwrap(),
+            mutations: vec![AgentTimelineMutationV1::Append {
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new("starts-failed").unwrap(),
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    created_at_ms: now_ms().unwrap(),
+                    body: AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::SessionExited,
+                        detail: Some(json!({ "reason": "runtime_start_failed" }).to_string()),
+                    },
+                },
+            }],
+        })
+        .await
+        .unwrap();
+    let relaunch_asked = async || {
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            state.agent_runtime_recovery_wake.notified(),
+        )
+        .await
+        .is_ok()
+    };
+    // Whatever the setup asked for is answered before the goal's step.
+    relaunch_asked().await;
+
+    let goal = state.store.agent_goal(&id).await.unwrap().unwrap();
+    crate::agent_goal::advance(&state, &goal).await.unwrap();
+
+    let stopped = state.store.agent_goal(&id).await.unwrap().unwrap();
+    assert_eq!(stopped.status, AgentGoalStatusV1::Failed);
+    assert_eq!(stopped.detail.as_deref(), Some("session_exited"));
+    assert_eq!(stopped.revision, goal.revision + 1);
+    assert!(
+        !relaunch_asked().await,
+        "a goal its conversation stopped asked for a relaunch"
+    );
+    assert!(commands.calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

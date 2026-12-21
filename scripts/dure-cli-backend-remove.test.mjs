@@ -129,17 +129,29 @@ describe("what dure backend remove reads on the server", () => {
   it("finds every folder a provider's launch adds to its home, in the home and in an account's", async () => {
     const { home } = serverHome();
     const account = join(home, ".dure/accounts/antigravity-work");
+    const cursorFolders = [];
     const installers = {
       "managed-antigravity-plugin.mjs": ({ prepareAntigravityPlugin }, control) => {
         prepareAntigravityPlugin(control, { HOME: home });
         prepareAntigravityPlugin(control, { HOME: home }, join(account, ".gemini"));
+      },
+      "managed-cursor-plugin.mjs": ({ prepareCursorPlugin }) => {
+        for (const control of [join(home, ".dure"), join(home, ".dure/managed-backend-hooks")]) {
+          mkdirSync(control, { recursive: true, mode: 0o700 });
+          chmodSync(control, 0o700);
+          const plugin = prepareCursorPlugin(control, { HOME: home });
+          expect(prepareCursorPlugin(control, { HOME: account })).toBe(plugin);
+          cursorFolders.push(`~${dirname(plugin).slice(home.length)}`);
+        }
+        expect(existsSync(join(home, ".cursor"))).toBe(false);
+        expect(existsSync(join(account, ".cursor"))).toBe(false);
       },
       "managed-gemini-extension.mjs": ({ prepareGeminiExtension }, control) =>
         prepareGeminiExtension(control, { HOME: home }),
       "managed-qwen-extension.mjs": ({ prepareQwenExtension }, control) =>
         prepareQwenExtension(control, { HOME: home }),
     };
-    // A fourth installer has to be run here, and its folder to be in the plan.
+    // Every shipped installer runs here, and its actual folder is in the plan.
     const resources = new URL("../crates/dure-app/resources/", import.meta.url);
     const shipped = readdirSync(resources).filter((name) =>
       name !== "managed-hook-extension.mjs" &&
@@ -149,10 +161,10 @@ describe("what dure backend remove reads on the server", () => {
     const control = temporary("dure-remove-control-");
     for (const name of shipped) installers[name](await import(new URL(name, resources).href), control);
 
-    const written = [home, account].flatMap((base) => [
+    const written = [...cursorFolders, ...[home, account].flatMap((base) => [
       ".gemini/config/plugins", ".gemini/extensions", ".qwen/extensions",
     ].flatMap((parent) => (existsSync(join(base, parent)) ? readdirSync(join(base, parent)) : [])
-      .map((name) => `~${join(base, parent, name).slice(home.length)}`)));
+      .map((name) => `~${join(base, parent, name).slice(home.length)}`)))];
 
     expect(written.length).toBeGreaterThanOrEqual(4);
     expect(factsOf(home).folders.sort()).toEqual(written.sort());

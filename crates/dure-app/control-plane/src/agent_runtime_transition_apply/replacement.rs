@@ -17,6 +17,17 @@ pub(super) async fn admit_replacement(
         return Err("agent_runtime_transition_conflict".into());
     }
     project_move::cleanup_rejected_target(state, current).await?;
+    // A successor that moves to another provider is asked as any move is.
+    let target_provider = body
+        .provider_move_from(&current.intent.source.provider_id)
+        .cloned();
+    let target_launch_selection = match &target_provider {
+        Some(target_provider) => Some(
+            provider_move::admit(state, body, true, &current.intent.source, target_provider)
+                .await?,
+        ),
+        None => body.target_launch_selection.clone(),
+    };
     let successor_intent = corrected_successor_intent(
         state,
         current,
@@ -24,7 +35,8 @@ pub(super) async fn admit_replacement(
         idempotency_key,
         body.target_interaction_profile,
         body.target_execution_profile.clone(),
-        body.target_launch_selection.clone(),
+        target_launch_selection,
+        target_provider,
     )
     .await?;
     account_conversations::admit_stopped(state, &successor_intent, body.share_conversations)
@@ -46,7 +58,11 @@ pub(super) async fn admit_replacement(
     Ok(AdmissionOutcome::Transition(Box::new(successor), None))
 }
 
-pub(super) async fn corrected_successor_intent(
+/// `target_provider_id` names another provider the successor moves to,
+/// admitted as `provider_move::admit` admits it; without one the successor
+/// goes on with the source's own.
+#[allow(clippy::too_many_arguments)]
+async fn corrected_successor_intent(
     state: &ServiceState,
     current: &AgentRuntimeTransitionRecordV1,
     operation_id: OperationIdV1,
@@ -54,6 +70,7 @@ pub(super) async fn corrected_successor_intent(
     target_interaction_profile: AgentInteractionProfileV1,
     target_execution_profile: Option<AgentExecutionProfileV1>,
     target_launch_selection: Option<AgentRuntimeLaunchSelectionV1>,
+    target_provider_id: Option<ProviderIdV1>,
 ) -> Result<AgentRuntimeTransitionIntentV1, super::super::BackendDispatchError> {
     if current.state != AgentRuntimeTransitionStateV1::RepairRequired {
         return Err(super::super::BackendDispatchError::terminal(
@@ -89,7 +106,8 @@ pub(super) async fn corrected_successor_intent(
         .permission_mode
         .clone()
         .unwrap_or_else(|| source.permission_mode.clone());
-    let launch_selection_changed = effective_launch.model != source.model
+    let launch_selection_changed = target_provider_id.is_some()
+        || effective_launch.model != source.model
         || effective_launch.effort != source.effort
         || effective_permission != source.permission_mode;
     let kind = transition_kind(
@@ -102,14 +120,22 @@ pub(super) async fn corrected_successor_intent(
     .map_err(|_| {
         super::super::BackendDispatchError::terminal("agent_runtime_repair_request_invalid")
     })?;
+    let (target_provider, target_conversation) = match &target_provider_id {
+        Some(provider) => (provider, AgentProviderConversationPlanV1::fresh()),
+        None => (
+            &source.provider_id,
+            current.intent.provider_conversation_ref.clone(),
+        ),
+    };
     preflight_transition_target(
         state,
         source,
+        target_provider,
         &target_execution_profile,
         &effective_launch,
         kind,
         true,
-        &current.intent.provider_conversation_ref,
+        &target_conversation,
     )
     .await
     .map_err(|error| error.with_disposition(crate::BackendFailureDispositionV1::Terminal))?;
@@ -134,6 +160,7 @@ pub(super) async fn corrected_successor_intent(
         pending_scheduled_prompts: current.intent.pending_scheduled_prompts.clone(),
         continues_turn_stopped_by: None,
         requested_at_ms,
+        target_provider_id,
     }
     // A successor that still moves the conversation to another account
     // continues the turn the source's account stopped; one back on that

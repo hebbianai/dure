@@ -411,6 +411,7 @@ impl PreparedControlPlane {
         background_tasks.spawn(schedule_runtime::lifecycle::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::workflow_graph::runtime::run_loop(Arc::clone(&state)));
         background_tasks.spawn(agent_runtime_recovery::run(Arc::clone(&state)));
+        background_tasks.spawn(crate::chat_host_move::run_loop(Arc::clone(&state)));
         background_tasks.spawn(crate::managed_rehost_recovery::run(Arc::clone(&state)));
         background_tasks.spawn(idle::run(Arc::clone(&state)));
         background_tasks.spawn(replacement::finish(Arc::clone(&state)));
@@ -721,6 +722,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             managed_structured_runtime::ManagedProviderKind::Codex,
             managed_structured_runtime::ManagedProviderKind::OpenCode,
             managed_structured_runtime::ManagedProviderKind::Pi,
+            managed_structured_runtime::ManagedProviderKind::Antigravity,
         ] {
             let runtime = structured_provider_composition::prepare_managed_structured_runtime(
                 structured_provider_composition::ManagedStructuredRuntimePreparation {
@@ -859,8 +861,18 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
+        agent_start_names: tokio::sync::Mutex::new(()),
+        agent_directory_root: std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .ok_or(ControlPlaneError::Invalid(
+                "the execution home is unavailable",
+            ))?
+            .join("Dure")
+            .join("Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
+        wake_watch: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),

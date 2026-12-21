@@ -1,16 +1,14 @@
-//! 화면이 허브를 켜고 기기를 관리하는 자리.
+//! Where the windows pair phones and manage them, through the hub this app's
+//! backend hosts, and answer what that hub asks of the screen.
 //!
-//! 여기에는 판단이 없다 — 경로를 찾고, 아래 모듈들을 부르고, 오류를 사람이 읽을
-//! 문자열로 바꾼다. 판단은 [`dure_phone_hub::identity`],
-//! [`dure_phone_hub::devices`], [`dure_phone_hub::server`] 에 있고 그쪽은 Tauri
-//! 없이 시험된다.
+//! Nothing is decided here: it finds paths, calls the modules below and turns
+//! errors into text a person reads. The decisions are in `dure_phone_hub` and
+//! [`super::phones`], which are tested without Tauri.
 
 use super::host;
 use super::host_state::HostStateCell;
-use super::last_phone::Phones;
-use super::phones::{self, Cut, Granted, Hubs, PairingOffer, PhoneHost};
+use super::phones::{self, Cut, Hubs, PairingOffer};
 use super::removed_phones::{self, Asks, Removal, RemovedPhone, RemovedPhones, Tried};
-use super::screen;
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_hub_protocol::git_status::BranchFacts;
 use dure_hub_protocol::session_account::{
@@ -24,19 +22,13 @@ use dure_hub_protocol::{
 };
 use dure_phone_hub::agent_setting::PendingAgentSetting;
 use dure_phone_hub::app_host::task::HostTask;
-use dure_phone_hub::devices::{DeviceRegistry, PairedDevice};
+use dure_phone_hub::devices::PairedDevice;
 use dure_phone_hub::file_diff::PendingFileDiff;
 use dure_phone_hub::git_status::PendingGitStatus;
-use dure_phone_hub::host::{this_box_label, THIS_BOX_ID};
-use dure_phone_hub::identity;
 use dure_phone_hub::layout::{LayoutState, SidebarLayout};
-use dure_phone_hub::listener;
-use dure_phone_hub::pairing::OfferGrant;
-use dure_phone_hub::pairing_codes::{PairingCodes, Whom, Withdrawal, CODE_LIFETIME};
-use dure_phone_hub::push::{PushService, ServiceInUse};
-use dure_phone_hub::relay_dial;
+use dure_phone_hub::pairing_codes::{Withdrawal, CODE_LIFETIME};
+use dure_phone_hub::push::ServiceInUse;
 use dure_phone_hub::screen_link::desktop::DesktopScreen;
-use dure_phone_hub::server::{GatewayProcess, HubServer, HubServices, HubStatus};
 use dure_phone_hub::session_account::PendingSessionAccount;
 use dure_phone_hub::start_agent::{LaunchOfferState, PendingStartAgent};
 use serde::{Deserialize, Serialize};
@@ -47,15 +39,6 @@ use tauri::Manager as _;
 
 #[derive(Default)]
 pub struct HubState {
-    server: HubServer,
-    registry: OnceLock<Arc<DeviceRegistry>>,
-    /// The one-time pairing codes the hub in this app has drawn.
-    codes: Arc<PairingCodes>,
-    /// Each phone's paste budget, which this app's listener and relay link
-    /// share.
-    paste_budget: Arc<dure_phone_hub::session_file::PasteBudget>,
-    /// 릴레이와의 연결. QR 이 릴레이 주소를 실을지 여기서 정해진다.
-    pub relay: Arc<dure_phone_hub::relay_dial::RelayLink>,
     /// 화면이 내려보낸 사이드바 배치. 카탈로그가 세션마다 여기서 자리를 찾는다.
     pub layout: Arc<LayoutState>,
     /// 화면의 변경 목록을 기다리고 있는 왕복들.
@@ -72,7 +55,9 @@ pub struct HubState {
     pub pending_account: Arc<PendingSessionAccount>,
     /// Agent settings waiting for the screen to apply them.
     pub pending_agent_setting: Arc<PendingAgentSetting>,
-    pub terminal_widths: Arc<dure_phone_hub::terminal_width::TerminalWidths>,
+    /// The widths the windows read while the app is attached to no hub: none,
+    /// in a generation of their own.
+    terminal_widths: dure_phone_hub::terminal_width::TerminalWidths,
     /// Where this app's phone connection lives, as the host task publishes it.
     pub host: HostStateCell,
     /// What the backend last said of team chat's switch.
@@ -83,109 +68,13 @@ pub struct HubState {
     pub(super) task: OnceLock<HostTask>,
     /// What this app keeps as the screen of a hub the backend hosts.
     pub(crate) screen: DesktopScreen,
-    /// The server keys that wait on the person, as this app's own hub serves
-    /// them (`ssh::phone`).
+    /// The server keys that wait on the person, as the screen of the backend's
+    /// hub serves them (`ssh::phone`).
     pub(crate) key_asks: Arc<dure_phone_hub::ssh_key_asks::KeyAskState>,
     /// Who tells each Host's own phone hub the person's choices next.
     pub(super) host_turns: super::host_hub::HostTurns,
-    /// When the hub in this app ends without a phone.
-    last_phone: super::last_phone::LastPhone,
     /// The removed phones this run could not write down.
     unwritten: removed_phones::Unwritten,
-}
-
-/// Chat-owned agents the sidebar listed, served from their backend profile.
-fn agent_chats(
-    app: &tauri::AppHandle,
-    state: &HubState,
-) -> Arc<dyn dure_phone_hub::agent_chat::AgentChatSink> {
-    Arc::new(dure_phone_hub::agent_chat::BackendAgentChats {
-        agents: Arc::clone(&state.layout) as Arc<dyn dure_phone_hub::host::ChatAgents>,
-        backend: Arc::new(super::desktop_host::TransportBackend { app: app.clone() }),
-        // A clock before 1970 is not a time to stamp a press with; the
-        // backend refuses the zero rather than ordering it.
-        now_ms: || crate::dure_backend_transport::now_ms().unwrap_or(0),
-        deadline: dure_phone_hub::roundtrip::ROUND_TRIP_DEADLINE,
-    })
-}
-
-/// Everything a phone reaches on this desktop, the same over the local
-/// network and the relay: the local sessions, the gateway, and each request
-/// the screen answers through its own round trip table.
-fn screen_services(app: &tauri::AppHandle, state: &HubState) -> Result<HubServices, String> {
-    let services = HubServices::with_gateway(
-        Arc::new(super::desktop_host::local_sessions(
-            Arc::clone(&state.layout),
-            THIS_BOX_ID.to_string(),
-            this_box_label(),
-        )),
-        gateway_process(app)?,
-    )
-    .observing_terminal_widths(state.terminal_widths(app))
-    .reporting_status(screen::round_trip(app, &state.pending_status))
-    .launching(
-        screen::round_trip(app, &state.pending_launch),
-        Arc::clone(&state.launch),
-    )
-    .reporting_diffs(screen::round_trip(app, &state.pending_diff))
-    .saving_pastes_with(
-        Arc::new(dure_phone_hub::session_file::LocalPastes::new(Arc::new(
-            super::desktop_host::ThisDesktop,
-        ))),
-        Arc::clone(&state.paste_budget),
-    )
-    .switching_accounts(screen::round_trip(app, &state.pending_account))
-    .changing_agent_settings(screen::round_trip(app, &state.pending_agent_setting))
-    .serving_agent_chats(agent_chats(app, state))
-    .redeeming(Arc::clone(&state.codes))
-    .asking_keys(dure_phone_hub::ssh_key_asks::KeyAsks::new(
-        Arc::clone(&state.key_asks),
-        Arc::new(crate::ssh::phone::AppKeyAnswers { app: app.clone() }),
-    ))
-    .registering_push_with(Arc::new(push_service()?));
-    // A phone's pictures go with the app's own chat attachments, and the
-    // pictures a message attached as files are read back from there.
-    let conversations = super::desktop_host::local_conversations();
-    let services = match crate::app_home::app_root_resolution() {
-        Ok((root, _)) => {
-            let attachments = root.join("chat-attachments");
-            services
-                .serving_conversations(Arc::new(
-                    conversations.reading_attachments_in(attachments.clone()),
-                ))
-                .saving_attachments_in(attachments)
-        }
-        Err(_) => services.serving_conversations(Arc::new(conversations)),
-    };
-    Ok(match dirs::home_dir() {
-        Some(home) => services.browsing_folders_in(home),
-        None => services,
-    })
-}
-
-impl HubState {
-    fn terminal_widths(&self, app: &tauri::AppHandle) -> Arc<dure_phone_hub::terminal_width::TerminalWidths> {
-        let app = app.clone();
-        self.terminal_widths.set_publisher(Arc::new(move |snapshot| {
-            let _ = app.emit(dure_phone_hub::terminal_width::EVENT, snapshot);
-        }));
-        Arc::clone(&self.terminal_widths)
-    }
-
-    pub(super) fn registry(&self, app: &tauri::AppHandle) -> Result<Arc<DeviceRegistry>, String> {
-        if let Some(existing) = self.registry.get() {
-            return Ok(existing.clone());
-        }
-        let root = hub_root(app)?;
-        // 경쟁에서 진 쪽은 이긴 쪽을 쓴다. 같은 경로를 가리키므로 어느 쪽이든
-        // 같은 파일을 읽는다.
-        let _ = self.registry.set(Arc::new(DeviceRegistry::new(&root)));
-        Ok(self
-            .registry
-            .get()
-            .expect("The value was just initialized here or by another thread")
-            .clone())
-    }
 }
 
 pub(super) fn hub_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -197,176 +86,12 @@ pub(super) fn hub_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(root)
 }
 
-/// The push service of the hub this app hosts. The Dure home it shares with
-/// its backend says which (`dure_phone_hub::push::OVERRIDE_FILE`), so the hub
-/// sends to the same one wherever it moves.
-fn push_service() -> Result<PushService, String> {
-    let (home, _) = crate::app_home::app_root_resolution()?;
-    Ok(PushService::of_dure_home(home))
-}
-
-fn gateway_process(app: &tauri::AppHandle) -> Result<GatewayProcess, String> {
-    Ok(GatewayProcess::new(
-        THIS_BOX_ID.to_string(),
-        crate::mobile_pairing::resolve_hmux(app)?,
-        crate::hmux::product_discovery_root_path()
-            .ok_or_else(|| "Could not find the Hmux session storage location".to_string())?,
-    ))
-}
-
-/// 허브를 켠다. 어느 주소에 붙일지는 화면이 고른다
-/// (`mobile_pairing_networks` 가 후보를 준다).
-///
-/// 포트에 0 을 주면 OS 가 고르고, 고른 값이 반환값에 담긴다 — 폰이 그 포트로
-/// 오므로 화면은 요청한 값이 아니라 이 값을 보여줘야 한다.
-fn hub_start(app: tauri::AppHandle, address: String, port: u16) -> Result<HubStatus, String> {
-    let state = app.state::<HubState>();
-    let root = hub_root(&app)?;
-    let certificate =
-        identity::load_or_create_certificate(&root).map_err(|error| error.to_string())?;
-    let registry = state.registry(&app)?;
-    // A device list that cannot be read would refuse every phone.
-    registry.load().map_err(|error| error.to_string())?;
-
-    let status = state.server.start_with_gateway(
-        &address,
-        port,
-        &certificate,
-        registry,
-        screen_services(&app, &state)?,
-    )?;
-    // 켠 것을 기억한다. 이 기록이 없으면 앱을 다시 켤 때마다 폰 쪽에서는
-    // 컴퓨터가 그냥 꺼진 것으로 보이고, 양쪽 화면 어디에도 이유가 안 나온다.
-    // 실패해도 켜는 것 자체는 막지 않는다 — 기억하지 못하는 것과 못 켜는 것은
-    // 다른 무게다.
-    if let Err(error) = super::autostart::remember_hub(&root, &address) {
-        eprintln!("[hub] Could not save the automatic resume record: {error}");
-    }
-    Ok(status)
-}
-
-/// 릴레이에 등록해 같은 와이파이 밖에서도 닿게 한다.
-///
-/// **허브가 먼저 켜져 있어야 한다.** 릴레이는 폰을 이 프로세스로 데려올 뿐이고,
-/// 데려온 뒤에 서빙하는 것은 허브다. 순서를 강제하지 않으면 등록은 성공하고
-/// 접속만 실패하는 상태가 만들어진다.
-fn hub_relay_start(app: tauri::AppHandle, endpoint: String) -> Result<(), String> {
-    let state = app.state::<HubState>();
-    if !state.server.status().running {
-        return Err("Enable the hub first. The relay only connects the phone to it".to_string());
-    }
-    let root = hub_root(&app)?;
-    let certificate =
-        identity::load_or_create_certificate(&root).map_err(|error| error.to_string())?;
-    let server_id = identity::load_or_create_server_id(&root).map_err(|error| error.to_string())?;
-    let tls = listener::server_config(&certificate).map_err(|error| error.to_string())?;
-
-    // 기록에 쓸 값이라 옮기기 전에 복사해 둔다.
-    let recorded_endpoint = endpoint.clone();
-    relay_dial::start_with_gateway(
-        &state.relay,
-        endpoint,
-        server_id,
-        Arc::new(certificate),
-        tls,
-        state.registry(&app)?,
-        screen_services(&app, &state)?,
-    );
-    if let Err(error) = super::autostart::remember_relay(&root, &recorded_endpoint) {
-        eprintln!("[hub] Could not save the relay automatic resume record: {error}");
-    }
-    Ok(())
-}
-
 /// A main window opened. The task that owns the phone connection looks again at
-/// where it should live, and starts what is not running.
+/// the backend's hub, and attaches if it is not.
 #[tauri::command]
 pub fn hub_resume(app: tauri::AppHandle) -> Result<(), String> {
     host::task(&app)?.decide();
     Ok(())
-}
-
-/// Start the hub in this app again, if the person turned it on and it does not
-/// run. It opens nothing they had not opened.
-///
-/// A hub that runs is left alone: starting it again would drop the phones that
-/// are connected.
-pub(super) fn resume_in_app(app: &tauri::AppHandle) -> Result<(), String> {
-    if app.state::<HubState>().server.status().running {
-        return Ok(());
-    }
-    let root = hub_root(app)?;
-    let Some(record) = super::autostart::load(&root) else {
-        return Ok(());
-    };
-    // The record outlives the last phone. With no phone nothing is opened
-    // (#2485); the next pairing turns it on again.
-    if see_phones(app)? == Phones::None {
-        return Ok(());
-    }
-    // An older app pairs a phone without saying so here.
-    a_phone_may_come(app);
-    // 기억한 주소가 없어졌으면 지금 있는 것 중 가장 나은 것으로 켠다. 거기서
-    // 포기하면 "항상 켜짐" 이 "네트워크가 바뀌기 전까지" 가 된다.
-    let Some(address) = super::autostart::address_to_resume(
-        &record.address,
-        &crate::mobile_pairing::network_choices()?,
-    ) else {
-        eprintln!("[hub] Not resumed: this computer has no network address a phone can reach");
-        return Ok(());
-    };
-    if address != record.address {
-        eprintln!(
-            "[hub] The saved address is unavailable on this computer; using another address: {} → {address}",
-            record.address
-        );
-    }
-    hub_start(app.clone(), address, 0)?;
-    // 허브만 돌아오고 릴레이가 안 돌아오면 "집에서는 되는데 밖에서는 안 되는"
-    // 상태가 된다 — 이 기능이 없애려던 실패보다 설명하기 어려운 실패다.
-    if let Some(endpoint) = record.relay_endpoint {
-        if let Err(error) = hub_relay_start(app.clone(), endpoint) {
-            eprintln!("[hub] Could not register with the relay again: {error}");
-        }
-    }
-    Ok(())
-}
-
-/// Stop the hub in this app and wait until its relay link is gone. What the
-/// person turned on stays on: the record is not touched.
-pub(super) fn stop_in_app(app: &tauri::AppHandle) {
-    let state = app.state::<HubState>();
-    state.server.stop();
-    state.relay.stop();
-    state.relay.join();
-}
-
-/// Stop the hub in this app when no phone may come to it any more
-/// ([`super::last_phone`]), and say what was seen.
-pub(super) fn end_without_a_phone(app: &tauri::AppHandle) -> Result<Phones, String> {
-    let state = app.state::<HubState>();
-    let phones = see_phones(app)?;
-    let runs = state.server.status().running || state.relay.status().running;
-    let speaks = state.last_phone.may_still_speak(std::time::Instant::now());
-    if phones == Phones::None && runs && !speaks {
-        stop_in_app(app);
-    }
-    Ok(phones)
-}
-
-/// Whether a phone may come to the hub in this app ([`Phones::seen`]).
-fn see_phones(app: &tauri::AppHandle) -> Result<Phones, String> {
-    let state = app.state::<HubState>();
-    let registry = state.registry(app)?;
-    Ok(Phones::seen(&hub_root(app)?, &registry, &state.codes))
-}
-
-/// A phone was paired with the hub in this app, or may be now.
-fn a_phone_may_come(app: &tauri::AppHandle) {
-    match hub_root(app) {
-        Ok(root) => super::last_phone::remember_turned_off(&root, false),
-        Err(error) => eprintln!("[hub] Could not remember that a phone may come: {error}"),
-    }
 }
 
 /// What the team space reads of this computer's phone hub (one switch, the
@@ -395,7 +120,9 @@ pub async fn hub_team_space(app: tauri::AppHandle) -> Result<Option<HubTeamSpace
     let status = match super::team_switch::status(&app, &hub).await {
         Ok(status) => status,
         // A backend without a phone hub has nothing of it.
-        Err(super::backend_hub::BackendHubError::Unsupported) => return Ok(Some(HubTeamSpace::default())),
+        Err(super::backend_hub::BackendHubError::Unsupported) => {
+            return Ok(Some(HubTeamSpace::default()))
+        }
         Err(_) => return Ok(None),
     };
     let relay = status.relay.endpoint.clone();
@@ -449,8 +176,6 @@ pub async fn hub_devices(app: tauri::AppHandle) -> Result<Vec<PairedDevice>, Str
 /// here no more once this returns. `servers` are those whose own hub may hold it
 /// too (#2247). They and the keys it has on the person's servers follow by
 /// themselves ([`removed_phones`]). After an error the app goes on with all of it.
-///
-/// The listener goes on: each connection reads the list anew.
 #[tauri::command]
 pub async fn hub_device_revoke(
     app: tauri::AppHandle,
@@ -696,177 +421,6 @@ async fn withdraw_code(app: &tauri::AppHandle, device_id: &str) -> Result<Withdr
     Ok(outcome)
 }
 
-/// The hub this app hosts, as pairing, the device list, revoking and alerts
-/// reach it (`phones.rs`).
-pub(super) struct InAppHub<'a> {
-    app: &'a tauri::AppHandle,
-}
-
-impl<'a> InAppHub<'a> {
-    pub(super) fn new(app: &'a tauri::AppHandle) -> Self {
-        Self { app }
-    }
-
-    fn state(&self) -> tauri::State<'a, HubState> {
-        self.app.state::<HubState>()
-    }
-
-    fn registry(&self) -> Result<Arc<DeviceRegistry>, String> {
-        self.state().registry(self.app)
-    }
-
-    /// The certificate a phone pins. Asked before a device or a code is made:
-    /// without it there is no QR to put them in.
-    fn fingerprint(&self) -> Result<String, String> {
-        self.state()
-            .server
-            .status()
-            .fingerprint
-            .ok_or_else(|| HUB_INCOMPLETE.to_string())
-    }
-}
-
-const HUB_INCOMPLETE: &str = "The hub state is incomplete. Turn it off and on again";
-
-impl PhoneHost for InAppHub<'_> {
-    async fn endpoint(&self, advertised: &str) -> Result<(String, u16), String> {
-        let mut status = self.state().server.status();
-        if !status.running {
-            let advertised = advertised.trim();
-            if advertised.is_empty() {
-                return Err(phones::NO_ADDRESS.to_string());
-            }
-            status = hub_start(self.app.clone(), advertised.to_string(), 0)?;
-            // For the pairing this begins, in whose turn it runs: this is looked
-            // at once that ended, with a phone, a code or neither.
-            super::last_phone::look_after(self.app, std::time::Duration::ZERO);
-        }
-        match (status.address, status.port, status.fingerprint) {
-            (Some(address), Some(port), Some(_)) => Ok((address, port)),
-            _ => Err(HUB_INCOMPLETE.to_string()),
-        }
-    }
-
-    async fn relay(&self) -> Result<relay_dial::RelayStatus, String> {
-        Ok(self.state().relay.status())
-    }
-
-    async fn dial_relay(&self, endpoint: &str) -> Result<(), String> {
-        hub_relay_start(self.app.clone(), endpoint.to_string())
-    }
-
-    async fn register(&self, label: String) -> Result<Granted, String> {
-        let fingerprint = self.fingerprint()?;
-        let device = self
-            .registry()?
-            .register(label)
-            .map_err(|error| error.to_string())?;
-        a_phone_may_come(self.app);
-        Ok(Granted {
-            device_id: device.device_id,
-            grant: OfferGrant::Token(device.token),
-            redeemable_for: None,
-            fingerprint,
-            box_label: this_box_label(),
-        })
-    }
-
-    async fn draw_code(&self, label: String) -> Result<Option<Granted>, String> {
-        let fingerprint = self.fingerprint()?;
-        let code = self
-            .state()
-            .codes
-            .draw(label)
-            .map_err(|error| error.to_string())?;
-        super::last_phone::look_after(self.app, CODE_LIFETIME);
-        a_phone_may_come(self.app);
-        Ok(Some(Granted {
-            device_id: code.device_id,
-            grant: OfferGrant::Secret(code.secret),
-            redeemable_for: Some(CODE_LIFETIME),
-            fingerprint,
-            box_label: this_box_label(),
-        }))
-    }
-
-    async fn withdraw_code(&self, device_id: &str) -> Result<Withdrawal, String> {
-        let withdrawal = self
-            .state()
-            .codes
-            .withdraw(self.registry()?.as_ref(), device_id)
-            .map_err(|error| error.to_string())?;
-        super::last_phone::look_after(self.app, std::time::Duration::ZERO);
-        Ok(withdrawal)
-    }
-
-    async fn revoke(&self, device_id: &str) -> Result<Cut, String> {
-        let registry = self.registry()?;
-        let revoked = self
-            .state()
-            .codes
-            .revoke(registry.as_ref(), Whom::One(device_id))
-            .map_err(|error| error.to_string())?
-            .any();
-        if revoked {
-            self.state().server.disconnect_device(device_id);
-            self.state().relay.disconnect_device(device_id);
-            // It comes back within seconds and only then hears that it was
-            // removed (#1413).
-            self.state().last_phone.wait_for_last_words();
-            super::last_phone::look_after(self.app, super::last_phone::LAST_WORDS);
-            // Now, for an app that quits before that.
-            let _ = see_phones(self.app);
-        }
-        Ok(if registry.is_saved() {
-            Cut::Saved
-        } else {
-            Cut::Unsaved
-        })
-    }
-
-    async fn devices(&self) -> Result<Vec<PairedDevice>, String> {
-        let origin = push_service()?.origin();
-        self.registry()?
-            .list(origin.as_deref())
-            .map_err(|error| error.to_string())
-    }
-
-    /// Also while the hub is off: its phones know this computer by it.
-    async fn certificate(&self) -> Result<Option<String>, String> {
-        use dure_phone_hub::identity::{load_certificate, IdentityError};
-        match load_certificate(&hub_root(self.app)?) {
-            Ok(certificate) => Ok(Some(certificate.fingerprint())),
-            Err(IdentityError::Missing(_)) => Ok(None),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
-    async fn alert(
-        &self,
-        event: dure_phone_hub::push::PushEvent,
-        provider: Option<&str>,
-        told_by_host: &[String],
-    ) -> Result<(), String> {
-        dure_phone_hub::push::send_agent_notification(
-            self.registry()?,
-            Arc::new(push_service()?),
-            event,
-            provider,
-            told_by_host,
-        )
-        .await
-    }
-
-    async fn push_service_in_use(&self) -> Result<Option<ServiceInUse>, String> {
-        Ok(push_service()?.in_use())
-    }
-
-    async fn is_on(&self) -> Result<bool, String> {
-        let state = self.state();
-        Ok(state.server.status().running || state.relay.status().running)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -894,8 +448,15 @@ mod tests {
             receipt("n.1", "shown", None).body().unwrap()["desktop"],
             serde_json::json!({ "status": "shown" })
         );
+        // An agent's kept notice is named by its place in the conversation.
+        let kept = format!("cnv-{}:9", "a".repeat(32));
+        assert_eq!(
+            receipt(&kept, "shown", None).body().unwrap()["notice"],
+            serde_json::json!(kept)
+        );
         for refused in [
             receipt("n 1", "shown", None),
+            receipt("n.1", "cnv:9", None),
             receipt("n.1", "", None),
             receipt("n.1", "failed", Some("could not \n show")),
             receipt(&"n".repeat(65), "shown", None),
@@ -936,7 +497,9 @@ mod tests {
         );
         let told = ["phone-1".to_string()];
         assert_eq!(
-            relayed("build box", "n.1", None, "done").body(&told).unwrap()["origin"],
+            relayed("build box", "n.1", None, "done")
+                .body(&told)
+                .unwrap()["origin"],
             serde_json::json!({ "server": "build box", "notice": "n.1", "toldByHost": ["phone-1"] })
         );
         for refused in [
@@ -1025,7 +588,8 @@ mod tests {
         let on = super::team_space_of(&link, Some("relay.example:443"), |on| async move {
             assert!(on);
             2
-        }).await;
+        })
+        .await;
         assert_eq!(
             on,
             super::HubTeamSpace {
@@ -1232,9 +796,8 @@ mod tests {
             "files": [], "commits": [], "commits_read": true
         }))
         .expect("typed git status reply");
-        let silent: HubGitStatusReply =
-            serde_json::from_value(serde_json::json!({ "files": [] }))
-                .expect("typed git status reply");
+        let silent: HubGitStatusReply = serde_json::from_value(serde_json::json!({ "files": [] }))
+            .expect("typed git status reply");
 
         assert!(answered.into_result().commits_read);
         assert!(!silent.into_result().commits_read);
@@ -1574,19 +1137,13 @@ pub fn hub_publish_launch_offer(
 /// on each change. They reach the backend's hub only when it takes them
 /// (`host.rs`); its own alerts follow them while the app is closed.
 /// `agent_messages` is the desktop's "Messages from agents" under its master
-/// switch (#1246 S3 PR 8c).
+/// switch (#1246 S3 PR 8c). A finished turn alerts nothing by itself
+/// (#3124), so no rule follows the finished turns of managed agents.
 #[tauri::command]
-pub fn hub_publish_alert_rules(
-    state: tauri::State<'_, HubState>,
-    managed_agent_done: bool,
-    agent_messages: bool,
-) {
+pub fn hub_publish_alert_rules(state: tauri::State<'_, HubState>, agent_messages: bool) {
     state
         .screen
-        .publish_alert_rules(dure_phone_hub::alerts::AlertRules {
-            managed_agent_done,
-            agent_messages,
-        });
+        .publish_alert_rules(dure_phone_hub::alerts::AlertRules { agent_messages });
 }
 
 /// The person's alert choices, for the phone hub of the Host the backend
@@ -1602,7 +1159,10 @@ pub async fn hub_tell_host_alert_choices(
     let turns = &app.state::<HubState>().host_turns;
     turns.note(&profile_id, choices);
     turns
-        .take(&profile_id, |latest| async move { hub.follow(&latest).await })
+        .take(
+            &profile_id,
+            |latest| async move { hub.follow(&latest).await },
+        )
         .await
         .transpose()
         .map(drop)
@@ -1619,7 +1179,9 @@ pub fn hub_start_agent_result(
     request_id: String,
     result: HubStartAgentReply,
 ) -> bool {
-    state.pending_launch.settle(&request_id, result.into_result())
+    state
+        .pending_launch
+        .settle(&request_id, result.into_result())
 }
 
 /// 화면이 돌려주는 시작 결과.
@@ -1848,9 +1410,9 @@ pub async fn hub_push_service(app: tauri::AppHandle) -> Result<Option<ServiceInU
 #[tauri::command]
 pub async fn hub_connection_on(app: tauri::AppHandle) -> Result<bool, String> {
     host::task(&app)?
-        .inside(move |route| async move {
-            phones::connection_on(&phones::AppHubs(&app), route).await
-        })
+        .inside(
+            move |route| async move { phones::connection_on(&phones::AppHubs(&app), route).await },
+        )
         .await
 }
 
@@ -1870,8 +1432,8 @@ pub struct HubNoticeReceipt {
 }
 
 impl HubNoticeReceipt {
-    /// The receipt's body, when each field is a short token as the backend
-    /// names them.
+    /// The receipt's body, when its ids are ones a backend gives and the rest
+    /// are short tokens as the backend names them.
     fn body(&self) -> Option<serde_json::Value> {
         let token = |value: &str| {
             !value.is_empty()
@@ -1880,8 +1442,8 @@ impl HubNoticeReceipt {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
         };
-        let valid = token(&self.notice)
-            && token(&self.subscriber)
+        let valid = dure_hub_protocol::notice::is_notice_id(&self.notice)
+            && dure_hub_protocol::notice::is_notice_id(&self.subscriber)
             && token(&self.status)
             && self.reason.as_deref().is_none_or(token);
         valid.then(|| {
@@ -1976,13 +1538,12 @@ impl HubRelayedNotice {
     /// reads. The backend checks the text's characters. `told_by_host` are the
     /// phones that have it from the server, by device id.
     fn body(&self, told_by_host: &[String]) -> Option<serde_json::Value> {
-        let id = |value: &str| {
-            value.len() <= 64
-                && dure_hub_protocol::push::PushId::try_from(value.to_string()).is_ok()
-        };
         let server = shown_server_name(&self.server)?;
-        let valid = id(&self.notice)
-            && self.key.as_deref().is_none_or(id)
+        let valid = dure_hub_protocol::notice::is_notice_id(&self.notice)
+            && self
+                .key
+                .as_deref()
+                .is_none_or(dure_hub_protocol::notice::is_notice_id)
             && !self.text.is_empty()
             && self.text.len() <= MAX_NOTICE_TEXT_BYTES;
         valid.then(|| {
@@ -2125,9 +1686,13 @@ impl HubFileDiffReply {
         // 본문도 이유도 없다. 화면이 답을 만들지 못했다는 뜻이고, 조용한 빈
         // 화면보다 그 사실을 말하는 편이 낫다.
         let Some(patch) = self.patch else {
-            return HubFileDiffResult::refused(self.path, "The desktop could not generate the patch");
+            return HubFileDiffResult::refused(
+                self.path,
+                "The desktop could not generate the patch",
+            );
         };
-        let mut result = HubFileDiffResult::read(self.path, patch).with_counts(self.added, self.deleted);
+        let mut result =
+            HubFileDiffResult::read(self.path, patch).with_counts(self.added, self.deleted);
         // 둘 중 하나라도 잘랐으면 잘린 것이다. 덮어쓰면 상자가 자른 사실을
         // 이 노트북의 상한이 지운다.
         result.truncated = result.truncated || self.truncated;
@@ -2236,5 +1801,5 @@ pub fn hub_terminal_widths(app: tauri::AppHandle) -> dure_phone_hub::terminal_wi
     state
         .screen
         .widths()
-        .unwrap_or_else(|| state.terminal_widths(&app).snapshot())
+        .unwrap_or_else(|| state.terminal_widths.snapshot())
 }

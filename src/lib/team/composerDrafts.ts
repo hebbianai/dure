@@ -16,6 +16,9 @@ export interface ComposerDraft {
 	 * read from the words (`draftMentions`). */
 	chosen: readonly TeamPrincipal[];
 	files: readonly TeamDraftFile[];
+	/** The message it replies to, by its number. Each choice is another
+	 * object, so the field takes the focus again for the same message. */
+	answers?: { readonly seq: number };
 	/** It is on its way to the host: nothing changes it, or sends it again,
 	 * until the host answered. */
 	sending: boolean;
@@ -26,7 +29,12 @@ export interface ComposerDraft {
 const EMPTY: ComposerDraft = { body: "", chosen: [], files: [], sending: false };
 
 const isEmpty = (draft: ComposerDraft) =>
-	!draft.body && draft.chosen.length === 0 && draft.files.length === 0 && !draft.sending && !draft.notice;
+	!draft.body &&
+	draft.chosen.length === 0 &&
+	draft.files.length === 0 &&
+	!draft.answers &&
+	!draft.sending &&
+	!draft.notice;
 
 export type DraftPlace = string;
 
@@ -56,7 +64,7 @@ export const useComposerDrafts = create<ComposerDrafts>((set) => {
 		change: (place, change) => hold(place, (draft) => ({ ...draft, ...change(draft) })),
 		leave: (place) =>
 			hold(place, (draft) =>
-				draft.body || draft.files.length > 0 || draft.sending ? draft : EMPTY,
+				draft.body || draft.files.length > 0 || draft.answers || draft.sending ? draft : EMPTY,
 			),
 	};
 });

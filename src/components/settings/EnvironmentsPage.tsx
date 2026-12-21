@@ -1,11 +1,15 @@
 import { useState } from "react";
 import { WorktreeAgentDialog } from "@/components/agents/WorktreeAgentDialog";
-import { PageTitle } from "@/components/settings/PageTitle";
+import { SectionTitle } from "@/components/settings/SettingsSection";
+import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
-import { connectWorkspaceEnvironment } from "@/lib/environments/connectWorkspaceEnvironment";
+import {
+	connectWorkspaceEnvironment,
+	WorkspaceEnvironmentConnectError,
+} from "@/lib/environments/connectWorkspaceEnvironment";
 import { useWorkspaceEnvironments } from "@/lib/environments/useWorkspaceEnvironments";
 import {
 	type EnvironmentOperation,
@@ -14,15 +18,21 @@ import {
 } from "@/lib/environments/workspaceEnvironmentContract";
 import { t } from "@/lib/i18n";
 import { transitionEnvironment } from "@/lib/ipc/dureWorkspaceEnvironment";
+import { errorMessage } from "@/lib/payloadGuards";
 import type { Project } from "@/types";
 import { useEnvironmentsPageState } from "./useEnvironmentsPageState";
 
-export function EnvironmentsPage() {
+export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 	const { desktopId } = useEnvironmentsPageState();
 	const { snapshot, error: loadError, refresh } = useWorkspaceEnvironments();
 	const pro = useInterfaceMode() === "pro" && Boolean(snapshot?.proAvailable);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState(false);
+	const [connectFailure, setConnectFailure] = useState<{
+		id: string;
+		message: string;
+		hostId?: string;
+	} | null>(null);
 	const [confirm, setConfirm] = useState<{
 		environment: WorkspaceEnvironment;
 		operation: EnvironmentOperation;
@@ -47,18 +57,25 @@ export function EnvironmentsPage() {
 	};
 	const connect = async (environment: WorkspaceEnvironment) => {
 		setBusy(true);
-		setError(false);
+		setConnectFailure(null);
 		try {
 			setProject(await connectWorkspaceEnvironment(environment));
-		} catch {
-			setError(true);
+		} catch (cause) {
+			setConnectFailure({
+				id: environment.id,
+				message: errorMessage(cause),
+				hostId:
+					cause instanceof WorkspaceEnvironmentConnectError
+						? cause.hostId
+						: undefined,
+			});
 		} finally {
 			setBusy(false);
 		}
 	};
 	return (
 		<>
-			<PageTitle
+			<SectionTitle
 				title={t("environments.title")}
 				desc={t("environments.description")}
 			/>
@@ -106,6 +123,18 @@ export function EnvironmentsPage() {
 								{t("environments.providerFailed")}{" "}
 								<code>{environment.error}</code>
 							</ErrorText>
+						)}
+						{connectFailure?.id === environment.id && (
+							<SshFailure
+								error={connectFailure.message}
+								hostId={connectFailure.hostId}
+								onRetry={() => void connect(environment)}
+								busy={busy}
+								leaveDialog={onClose}
+								className="max-w-none"
+							>
+								<ErrorText>{t("environments.failed")}</ErrorText>
+							</SshFailure>
 						)}
 						{confirm?.environment.id === environment.id ? (
 							<InlineConfirmRow

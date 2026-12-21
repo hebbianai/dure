@@ -11,6 +11,9 @@ import type {
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { isDureDomainIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 import {
+	type AgentRuntimeChange,
+	type AgentRuntimeChangeOutcome,
+	agentRuntimeChangeOutcome,
 	agentRuntimeHibernateBody,
 	agentRuntimeWakeBody,
 	type RuntimeHibernateIntent,
@@ -31,6 +34,16 @@ export interface DureAgentRuntimeObservationClient {
 		agentId: string,
 		routeAuthority: DureBackendRouteAuthorityV1,
 	): Promise<DureAgentRuntimeProjectionInspectResultV1>;
+	/** One exact read that says what became of `change`, by the contract's
+	 * reader of the backend's answer as it was sent (#2662). */
+	inspectChange(
+		agentId: string,
+		routeAuthority: DureBackendRouteAuthorityV1,
+		change: AgentRuntimeChange,
+	): Promise<{
+		outcome: AgentRuntimeChangeOutcome;
+		observed: DureAgentRuntimeProjectionInspectResultV1;
+	}>;
 }
 
 /** Observation and deferred lifecycle share the same carrier/parser. Reading
@@ -51,34 +64,46 @@ export function createRuntimeObservationClient({
 	invalid(): Error;
 	normalizeError(error: unknown): unknown;
 }): DureAgentRuntimeObservationClient {
-	async function observe(
+	async function send(
 		operation: DureBackendOperation,
 		body: Record<string, unknown> & { schemaVersion: 1; agentId: string },
 		route: DureBackendRequestRouteV1,
 	) {
 		if (route.kind === "exact" && route.authority.profileId !== profileId)
 			throw invalid();
-		const response = await request(operation, body, route);
-		return parse(response, body.agentId);
+		return request(operation, body, route);
 	}
-	async function inspect(agentId: string, route: DureBackendRequestRouteV1) {
+	async function read(agentId: string, route: DureBackendRequestRouteV1) {
 		if (!isDureDomainIdV1(agentId)) throw invalid();
-		return observe(
+		return send(
 			"agent_runtime.projection.inspect",
 			{ schemaVersion: 1, agentId },
 			route,
 		);
 	}
-	function mutate(...args: Parameters<typeof observe>) {
-		return observe(...args).catch((error: unknown) => {
-			throw normalizeError(error);
-		});
+	async function inspect(agentId: string, route: DureBackendRequestRouteV1) {
+		return parse(await read(agentId, route), agentId);
+	}
+	function mutate(...args: Parameters<typeof send>) {
+		return send(...args)
+			.then((response) => parse(response, args[1].agentId))
+			.catch((error: unknown) => {
+				throw normalizeError(error);
+			});
 	}
 	return {
 		inspect: (agentId) =>
 			inspect(agentId, { kind: "complete_selected_snapshot" }),
 		inspectExact: (agentId, authority) =>
 			inspect(agentId, { kind: "exact", authority }),
+		inspectChange: async (agentId, authority, change) => {
+			const response = await read(agentId, { kind: "exact", authority });
+			const observed = parse(response, agentId);
+			return {
+				outcome: agentRuntimeChangeOutcome(response.result, change),
+				observed,
+			};
+		},
 		hibernate: async ({
 			agentId,
 			expectedSourceRevision,

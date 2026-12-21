@@ -113,7 +113,8 @@ function metadata(session: Partial<HmuxSessionSummary> | undefined) {
 
 const usualHint = () =>
 	screen.queryByText(t("workspace.statusCard.enlargeForTerminal"));
-const button = (name: string) => screen.queryByRole("button", { name: t(name) });
+const button = (name: string) =>
+	screen.queryByRole("button", { name: t(name) });
 /** Nothing on a card may lie over the card itself. */
 const covers = () =>
 	[...document.querySelectorAll('[data-slot="agent-status-card"] *')].filter(
@@ -153,6 +154,7 @@ async function updating() {
 				agentId: agent.id,
 				sessionId: agent.sessionId,
 				name: "Fix the build",
+				profileId: "local",
 				fromVersion: "0.2.142",
 				toVersion: "0.2.150",
 			},
@@ -162,6 +164,9 @@ async function updating() {
 			check: async () => ({ kind: "updated" }),
 			startAgain: async () => ({ kind: "updated" }),
 			host: () => ({ resting: { kind: "ready", scheduled: false } }),
+			asks: () => ({}),
+			setAsk: () => {},
+			message: async () => "sent",
 			focused: () => new Set(),
 			watchHosts: () => () => {},
 			tick: () => () => {},
@@ -193,7 +198,11 @@ describe("a status card whose agent is gone", () => {
 
 	it("goes back to its usual line once the agent is there", () => {
 		const view = render(<Card />);
-		metadata({ lifecycle: "ready", health: "current_healthy", inputAllowed: true });
+		metadata({
+			lifecycle: "ready",
+			health: "current_healthy",
+			inputAllowed: true,
+		});
 		view.rerender(<Card activity="waiting" />);
 		expect(screen.queryByRole("status")).toBeNull();
 		expect(usualHint()).toBeTruthy();
@@ -201,25 +210,40 @@ describe("a status card whose agent is gone", () => {
 	});
 
 	it.each([
-		["an exit the Host reported", "exited", { lifecycle: "exited", health: "exited" }],
-		["a Host confirmed dead before any exit was seen", "connecting",
-			{ lifecycle: "unavailable", health: "stale_transport", inputAllowed: false, hostProcessAlive: false }],
+		[
+			"an exit the Host reported",
+			"exited",
+			{ lifecycle: "exited", health: "exited" },
+		],
+		[
+			"a Host confirmed dead before any exit was seen",
+			"connecting",
+			{
+				lifecycle: "unavailable",
+				health: "stale_transport",
+				inputAllowed: false,
+				hostProcessAlive: false,
+			},
+		],
 		["a session nothing reported yet", "connecting", undefined],
-	] as const)("says it is being brought back while Dure does that itself: %s", (_name, activity, session) => {
-		metadata(session);
-		useStore.setState({ agentActivity: { [agent.id]: activity } });
-		render(<Card activity={activity} authoritativeExit={false} />);
-		act(() => {
-			recovery = beginHmuxPaneRecovery(healthId, "automatic_reboot_recovery");
-		});
-		expect(screen.getByRole("status").textContent).toBe(
-			t("terminal.recovery.resuming"),
-		);
-		expect(usualHint()).toBeNull();
-		// The row is the only thing left to press.
-		expect(screen.getAllByRole("button")).toHaveLength(1);
-		expect(covers()).toEqual([]);
-	});
+	] as const)(
+		"says it is being brought back while Dure does that itself: %s",
+		(_name, activity, session) => {
+			metadata(session);
+			useStore.setState({ agentActivity: { [agent.id]: activity } });
+			render(<Card activity={activity} authoritativeExit={false} />);
+			act(() => {
+				recovery = beginHmuxPaneRecovery(healthId, "automatic_reboot_recovery");
+			});
+			expect(screen.getByRole("status").textContent).toBe(
+				t("terminal.recovery.resuming"),
+			);
+			expect(usualHint()).toBeNull();
+			// The row is the only thing left to press.
+			expect(screen.getAllByRole("button")).toHaveLength(1);
+			expect(covers()).toEqual([]);
+		},
+	);
 
 	it("asks for Resume again when Dure could not bring it back", () => {
 		render(<Card />);
@@ -256,9 +280,9 @@ describe("a status card whose agent is gone", () => {
 			finish = beginPaneActionProgress(paneId, "rehost");
 		});
 		expect(screen.getByText("Fix the build")).toBeTruthy();
-		expect(screen.getAllByRole("status").map((line) => line.textContent)).toEqual([
-			t("workspace.rehost.progress"),
-		]);
+		expect(
+			screen.getAllByRole("status").map((line) => line.textContent),
+		).toEqual([t("workspace.rehost.progress")]);
 		expect(button("terminal.recovery.resume")).toBeNull();
 		expect(usualHint()).toBeNull();
 		act(finish);
@@ -268,9 +292,9 @@ describe("a status card whose agent is gone", () => {
 	it("says that Update agents restarts it in its one line, until the restart is answered", async () => {
 		render(<Card />);
 		const answer = await updating();
-		expect(screen.getAllByRole("status").map((line) => line.textContent)).toEqual([
-			t("agents.update.paneUpdating", { version: "0.2.150" }),
-		]);
+		expect(
+			screen.getAllByRole("status").map((line) => line.textContent),
+		).toEqual([t("agents.update.paneUpdating", { version: "0.2.150" })]);
 		expect(button("terminal.recovery.resume")).toBeNull();
 
 		// A start that failed shows the card's own way back at once.
@@ -290,7 +314,13 @@ describe("a status card whose agent is gone", () => {
 		});
 		useStore.setState({
 			projects: [
-				{ id: "project-1", name: "repo", path: "/repo", kind: "local", isRepo: true },
+				{
+					id: "project-1",
+					name: "repo",
+					path: "/repo",
+					kind: "local",
+					isRepo: true,
+				},
 			] as Project[],
 			agentActivity: { [agent.id]: "waiting" },
 		});
@@ -305,9 +335,9 @@ describe("a status card whose agent is gone", () => {
 		act(() => {
 			finish = beginPaneActionProgress(paneId, "rehost");
 		});
-		expect(screen.getAllByRole("status").map((line) => line.textContent)).toEqual([
-			t("agents.update.paneUpdating", { version: "0.2.150" }),
-		]);
+		expect(
+			screen.getAllByRole("status").map((line) => line.textContent),
+		).toEqual([t("agents.update.paneUpdating", { version: "0.2.150" })]);
 		// The new Host is recorded a moment before the request settles.
 		act(() =>
 			useStore.setState({
@@ -336,7 +366,11 @@ describe("a status card whose agent is gone", () => {
 	});
 
 	it("says why when a Refresh asked for on the card failed", async () => {
-		metadata({ lifecycle: "unavailable", health: "stale_transport", inputAllowed: false });
+		metadata({
+			lifecycle: "unavailable",
+			health: "stale_transport",
+			inputAllowed: false,
+		});
 		useStore.setState({ agentActivity: { [agent.id]: "working" } });
 		const unregister = registerPaneActions({
 			paneId,
@@ -359,7 +393,11 @@ describe("a status card whose agent is gone", () => {
 	});
 
 	it("keeps its usual line while the runtime of an agent that is there is replaced", () => {
-		metadata({ lifecycle: "ready", health: "current_healthy", inputAllowed: true });
+		metadata({
+			lifecycle: "ready",
+			health: "current_healthy",
+			inputAllowed: true,
+		});
 		useStore.setState({ agentActivity: { [agent.id]: "waiting" } });
 		render(<Card activity="waiting" resuming />);
 		expect(screen.queryByRole("status")).toBeNull();
@@ -367,7 +405,11 @@ describe("a status card whose agent is gone", () => {
 	});
 
 	it("lays the Host's reconnecting notice and the conversation choice into the card", async () => {
-		metadata({ lifecycle: "unavailable", health: "stale_transport", inputAllowed: false });
+		metadata({
+			lifecycle: "unavailable",
+			health: "stale_transport",
+			inputAllowed: false,
+		});
 		useStore.setState({ agentActivity: { [agent.id]: "working" } });
 		render(<Card activity="working" authoritativeExit={false} />);
 		expect(screen.getByRole("status").textContent).toContain(

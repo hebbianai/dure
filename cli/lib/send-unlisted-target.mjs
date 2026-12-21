@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
+import { readPastBackendSwitch } from "./backend-admission.mjs";
 import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { sendChatInput } from "./chat-input.mjs";
@@ -9,6 +9,7 @@ import { INVALID_STRUCTURED_PROJECTION, agentDisplayName, qualifiedAgentName } f
 import {
   agentRuntimeChatBinding, agentRuntimeSourceUnavailableReason, agentRuntimeTerminalSession, agentRuntimeWakeTarget,
 } from "./contracts/agent-runtime.mjs";
+import { personAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
@@ -160,22 +161,25 @@ function inputTarget({ agentId, observation, ...named }, backend) {
  * conversation: nothing is sent, and the refusal says to retry (#1893).
  */
 export async function findUnlistedTarget(target, { workspace, backendSpecified }, {
-  backend, requestBackend = performBackendProfileRequest, environment = process.env,
+  backend, pickBackend, onBackend, requestBackend = performBackendProfileRequest, environment = process.env, pause,
 }) {
   if (hasNoSendBackend(backend) || !(isDureDomainIdV1(target) || projectQualifiedName(target))) {
     return { agent: target };
   }
-  const scope = { backend, requestBackend };
   try {
-    requireSendBackend(backend);
-    // A send that named its backend names it again in what it suggests.
-    const retry = (agentId) => ["send", ...(backendSpecified ? ["--backend", backend.profile.id] : []), agentId];
-    const named = await namedAgent(target, scope, environment, retry);
-    if (named.agentId) return { agent: inputTarget(named, backend) };
-    const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
-    if (chatAgentId) return { agent: { id: chatAgentId, name: chatAgentId, chat: true } };
-    if (!named.notFound) return { agent: target };
-    return { agent: target, notAgent: notAgent(named.notFound, target, { backend, environment }) };
+    return await readPastBackendSwitch(async (currentBackend) => {
+      if (hasNoSendBackend(currentBackend)) return { agent: target };
+      requireSendBackend(currentBackend);
+      const scope = { backend: currentBackend, requestBackend };
+      // A send that named its backend names it again in what it suggests.
+      const retry = (agentId) => ["send", ...(backendSpecified ? ["--backend", currentBackend.profile.id] : []), agentId];
+      const named = await namedAgent(target, scope, environment, retry);
+      if (named.agentId) return { agent: inputTarget(named, currentBackend) };
+      const chatAgentId = await chatRuntimeAgent(target, workspace, scope);
+      if (chatAgentId) return { agent: { id: chatAgentId, name: chatAgentId, chat: true } };
+      if (!named.notFound) return { agent: target };
+      return { agent: target, notAgent: notAgent(named.notFound, target, { backend: currentBackend, environment }) };
+    }, { backend, pickBackend, onBackend, pause });
   } catch (error) {
     if (error instanceof SendFailure) return { refusal: error };
     throw error;
@@ -193,21 +197,25 @@ export async function findUnlistedTarget(target, { workspace, backendSpecified }
  * its chat restarting (inputTarget says what to do). A conversation the entry
  * does name still fences the send (sendToChatAgent).
  */
-export async function findListedChatAgent(listed, { backend, requestBackend = performBackendProfileRequest }) {
+export async function findListedChatAgent(listed, {
+  backend, pickBackend, onBackend, requestBackend = performBackendProfileRequest, pause,
+}) {
   const name = qualifiedAgentName(listed);
   try {
-    requireSendBackend(backend);
-    const { observation, error } = await inspectAgentRuntime({ backend, requestBackend }, listed.id);
-    if (error) throw unreadable(name, error);
-    const route = runtimeRoute(observation);
-    if (route !== "chat") {
-      throw sendTargetUnavailable(`${INVALID_STRUCTURED_PROJECTION} Backend ${backend.profile.id} runs ${name} ` +
-        (route === "terminal" ? "in a terminal, not a chat. Nothing was sent."
-          : `in no chat (${runtimeStateLabel(observation)}). Nothing was sent. ${FIND_LIVE}`));
-    }
-    const found = inputTarget({ agentId: listed.id, name: agentDisplayName(listed), project: listed.project,
-      observation }, backend);
-    return { agent: { ...listed, chat: true, ...(found.dormant ? { dormant: found.dormant } : {}) } };
+    return await readPastBackendSwitch(async (currentBackend) => {
+      requireSendBackend(currentBackend);
+      const { observation, error } = await inspectAgentRuntime({ backend: currentBackend, requestBackend }, listed.id);
+      if (error) throw unreadable(name, error);
+      const route = runtimeRoute(observation);
+      if (route !== "chat") {
+        throw sendTargetUnavailable(`${INVALID_STRUCTURED_PROJECTION} Backend ${currentBackend.profile.id} runs ${name} ` +
+          (route === "terminal" ? "in a terminal, not a chat. Nothing was sent."
+            : `in no chat (${runtimeStateLabel(observation)}). Nothing was sent. ${FIND_LIVE}`));
+      }
+      const found = inputTarget({ agentId: listed.id, name: agentDisplayName(listed), project: listed.project,
+        observation }, currentBackend);
+      return { agent: { ...listed, chat: true, ...(found.dormant ? { dormant: found.dormant } : {}) } };
+    }, { backend, pickBackend, onBackend, pause });
   } catch (error) {
     if (error instanceof SendFailure) return { refusal: error };
     throw error;
@@ -290,6 +298,7 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
   }
   // The conversation the app's list names, whole or not, fences the send.
   const conversation = { agentId: agent.id, text,
+    ...(personAtTerminal(environment) ? { inputOrigin: "person" } : {}),
     expectedInteractionSessionId: agent.interactionProfile?.interactionSessionId ?? undefined, ...scope };
   try {
     if (opts.idempotencyKey !== undefined) requireChatInputKey(opts.idempotencyKey);
@@ -298,7 +307,7 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
     if (wake.refusal) return { refusal: wake.refusal };
     const input = opts.track
       ? await sendTrackedChatInput({ ...conversation, environment })
-      : await sendChatInput({ ...conversation, idempotencyKey: opts.idempotencyKey ?? randomUUID() });
+      : await sendChatInput({ ...conversation, idempotencyKey: opts.idempotencyKey });
     return { agent, input: wake.woke ? { ...input, receipt: { ...input.receipt, woke: true } } : input };
   } catch (error) {
     if (error instanceof SendFailure) return { refusal: error };

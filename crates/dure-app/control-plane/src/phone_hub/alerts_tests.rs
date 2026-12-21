@@ -500,17 +500,6 @@ async fn the_watch_is_held_by_the_rules_and_the_screen_is_not() {
     );
 }
 
-const MANAGED: AgentFacts = AgentFacts {
-    muted: false,
-    dispatched_worker: false,
-    managed: true,
-};
-
-const MANAGED_TURNS: AlertRules = AlertRules {
-    managed_agent_done: true,
-    agent_messages: false,
-};
-
 /// The person's rules the screen told are written at once, so the next host
 /// in this home follows them, also after a crash. Until a screen tells
 /// them, they are off.
@@ -520,17 +509,15 @@ async fn the_persons_rules_are_the_next_hosts() {
     hub.phone("aa");
     let owner = hub.owner();
     assert_eq!(
-        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
-            .await,
-        Raised::Held(Held::ManagedAgent)
+        hub.notice_by_held_rules(&owner, notice("1")).await,
+        Raised::Held(Held::MessagesOff)
     );
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
 
     // The host stops without closing the record.
     let next = hub.owner();
     assert_eq!(
-        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
-            .await,
+        hub.notice_by_held_rules(&next, notice("1")).await,
         Raised::Sent { phones: 1 }
     );
 }
@@ -551,9 +538,25 @@ async fn a_record_from_before_the_rules_reads_them_as_off() {
         "the record was read"
     );
     assert_eq!(
-        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
-            .await,
-        Raised::Held(Held::ManagedAgent)
+        hub.notice_by_held_rules(&owner, notice("1")).await,
+        Raised::Held(Held::MessagesOff)
+    );
+}
+
+/// A record an older build wrote with the rule for the finished turns of
+/// managed agents is read, its other rules kept (#3124).
+#[tokio::test]
+async fn a_record_with_the_retired_rule_keeps_the_others() {
+    let hub = Hub::new();
+    hub.phone("aa");
+    hub.write_record(
+        r#"{"alerts_version":1,"seeded":true,"rules":{"managed_agent_done":true,"agent_messages":true}}"#,
+    );
+    let owner = hub.owner();
+    assert_eq!(owner.rules(), MESSAGES_ON);
+    assert_eq!(
+        hub.notice_by_held_rules(&owner, notice("1")).await,
+        Raised::Sent { phones: 1 }
     );
 }
 
@@ -565,17 +568,16 @@ async fn the_persons_rules_outlive_their_last_phone() {
     let hub = Hub::new();
     hub.phone("aa");
     let owner = hub.owner();
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
     owner.tend(Switch::Off, true);
     assert!(!hub.file().exists());
     owner.tend(Switch::On, true);
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
     owner.close(true);
 
     let next = hub.owner();
     assert_eq!(
-        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
-            .await,
+        hub.notice_by_held_rules(&next, notice("1")).await,
         Raised::Sent { phones: 1 }
     );
 }
@@ -588,15 +590,14 @@ async fn rules_that_could_not_be_written_are_written_with_what_the_watch_heard()
     hub.phone("aa");
     let owner = hub.owner();
     std::fs::create_dir_all(hub.file().join("in-the-way")).unwrap();
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
     std::fs::remove_dir_all(hub.file()).unwrap();
     owner.keep_heard().await;
 
     // The host stops without closing the record.
     let next = hub.owner();
     assert_eq!(
-        hub.raise_as(&next, finished("1"), Producer::Watch, MANAGED)
-            .await,
+        hub.notice_by_held_rules(&next, notice("1")).await,
         Raised::Sent { phones: 1 }
     );
 }
@@ -609,11 +610,10 @@ async fn rules_that_could_not_be_written_hold_here() {
     hub.phone("aa");
     let owner = hub.owner();
     std::fs::create_dir_all(hub.file().join("in-the-way")).unwrap();
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
     assert!(hub.file().is_dir());
     assert_eq!(
-        hub.raise_as(&owner, finished("1"), Producer::Watch, MANAGED)
-            .await,
+        hub.notice_by_held_rules(&owner, notice("1")).await,
         Raised::Sent { phones: 1 }
     );
 }
@@ -1220,7 +1220,6 @@ fn notice(id: &str) -> Alert {
 /// The person's rules with messages from agents on, as the desktop's switch
 /// is by default.
 const MESSAGES_ON: AlertRules = AlertRules {
-    managed_agent_done: false,
     agent_messages: true,
 };
 
@@ -1228,6 +1227,19 @@ impl Hub {
     /// Raise a notice, with messages from agents on.
     async fn notify(&self, owner: &Arc<AlertOwner>, alert: Alert) -> Raised {
         owner.follow_rules(MESSAGES_ON);
+        owner
+            .raise_notice(
+                Arc::clone(&self.registry),
+                Arc::clone(&self.push),
+                alert,
+                AgentFacts::default(),
+                &[],
+            )
+            .await
+    }
+
+    /// Raise a notice by the rules the owner holds now.
+    async fn notice_by_held_rules(&self, owner: &Arc<AlertOwner>, alert: Alert) -> Raised {
         owner
             .raise_notice(
                 Arc::clone(&self.registry),
@@ -1699,12 +1711,12 @@ async fn without_a_phone_nothing_is_recorded() {
     owner.tend(Switch::Off, true);
     assert!(!aside.exists() && !hub.file().exists());
 
-    owner.follow_rules(MANAGED_TURNS);
+    owner.follow_rules(MESSAGES_ON);
     hub.raise(&owner, finished("1")).await;
     assert!(!hub.file().exists());
-    assert_eq!(owner.rules(), MANAGED_TURNS);
+    assert_eq!(owner.rules(), MESSAGES_ON);
     owner.tend(Switch::Off, false);
-    assert_eq!(owner.rules(), MANAGED_TURNS, "a screen may just have come");
+    assert_eq!(owner.rules(), MESSAGES_ON, "a screen may just have come");
     owner.screen_left();
     assert_eq!(owner.rules(), AlertRules::default());
     owner.close(true);
@@ -1779,7 +1791,7 @@ async fn a_host_without_a_phone_deletes_the_last_ones_record() {
     let hub = Hub::new();
     hub.phone("aa");
     let last = hub.owner();
-    last.follow_rules(MANAGED_TURNS);
+    last.follow_rules(MESSAGES_ON);
     last.close(true);
     let next = AlertOwner::new(hub.home.path());
     next.tend(Switch::Off, false);

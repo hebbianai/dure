@@ -5,6 +5,7 @@
 compile_error!("dure-control-plane builds only for Unix targets");
 
 pub mod acp_connection_driver;
+mod acp_timeline_bridge;
 mod agent_change_feed;
 mod agent_checkpoint_binding;
 pub mod agent_conversation;
@@ -41,6 +42,8 @@ mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
+mod agent_start;
+mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 mod agent_goal;
 mod agent_inbox;
@@ -49,6 +52,7 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod attach_progress;
 pub mod backend_log;
 mod backend_runtime_root;
 mod backend_scope;
@@ -185,13 +189,12 @@ use agent_orchestration::domain::{
 };
 use agent_orchestration::service::{create_run_target, worker_session_identity};
 use dure_app::{
-    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_SPAWN_SCHEMA_VERSION_V1,
-    AgentCheckpointBindingAuthorityV1, AgentCheckpointIdentityV1, AgentCheckpointWriteRequestV1,
-    AgentExecutionProfileV1, AgentIdV1, AgentProviderConversationPlanV1, AgentProviderRegistry,
-    AgentSpawnEffortSelectionV1, AgentSpawnInteractionPreferenceV1, AgentSpawnLaunchPlanV1,
-    AgentSpawnModelSelectionV1, AgentSpawnParentAgentV1, AgentSpawnParentClientV1,
-    AgentSpawnParentV1, AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1,
-    AgentSpawnSendDeliveryV1, AgentSpawnWorktreePolicyV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
+    AGENT_SPAWN_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1,
+    AgentIdV1, AgentProviderConversationPlanV1, AgentProviderRegistry, AgentSpawnEffortSelectionV1,
+    AgentSpawnInteractionPreferenceV1, AgentSpawnLaunchPlanV1, AgentSpawnModelSelectionV1,
+    AgentSpawnParentAgentV1, AgentSpawnParentClientV1, AgentSpawnParentV1,
+    AgentSpawnPreviewIntentV1, AgentSpawnPromptDigestV1, AgentSpawnSendDeliveryV1,
+    AgentSpawnWorktreePolicyV1, CLIENT_VIEW_STATE_SCHEMA_VERSION_V1,
     ClientViewGenerationAdvanceRequestV1, ClientViewIdentityV1, ClientViewNamespaceV1,
     ClientViewWriteRequestV1, DELEGATE_ONCE_SCHEMA_VERSION_V1, DelegateOnceCompletionRequestV1,
     DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
@@ -549,13 +552,6 @@ struct BindingEnsureBody {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ObserveBody {
-    schema_version: u16,
-    agent_ids: Vec<AgentIdV1>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SessionsListBody {
     schema_version: u16,
     probe_budget_ms: u64,
@@ -825,11 +821,14 @@ struct ServiceState {
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
+    agent_start_names: tokio::sync::Mutex<()>,
+    agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
     /// What the Host pass read of the terminal children whose inspections
     /// child-result delivery keeps.
     child_hosts: Arc<child_result_delivery::ChildHosts>,
+    wake_watch: Arc<interaction_wake::QueuedWakeWatch>,
     agent_runtime_changes: agent_change_feed::AgentChangeTopic,
     agent_manager_changes: agent_change_feed::AgentChangeTopic,
     agent_read_changes: agent_change_feed::AgentChangeTopic,
@@ -838,7 +837,7 @@ struct ServiceState {
     client_outbox: client_outbox::OutboxRuntime,
     agent_runtime_recovery_wake: Notify,
     /// The runtimes an account switch started that recovery waits on.
-    native_recovery_watches: agent_recovery::TargetWatches,
+    native_recovery_watches: Arc<agent_recovery::TargetWatches>,
     /// The native terminal Agents whose Host generation the Host pass read
     /// gone, which the pass leaves unprobed for a day.
     host_absences: host_pass::HostAbsences,
@@ -1097,6 +1096,20 @@ impl From<String> for BackendDispatchError {
 impl From<&str> for BackendDispatchError {
     fn from(message: &str) -> Self {
         message.to_string().into()
+    }
+}
+
+/// A login a switch would launch on and can't prepare, refused before
+/// anything changed. The code stays the registry's, which recovery and
+/// clients classify; the message is the check a start names, when there is
+/// one, so the refusal says what to fix (#2733).
+impl From<provider_credential_profile::ProviderCredentialLaunchFailureV1> for BackendDispatchError {
+    fn from(failure: provider_credential_profile::ProviderCredentialLaunchFailureV1) -> Self {
+        let refused = Self::from(failure.error.code());
+        match failure.public_check() {
+            Some(check) => refused.with_message(check),
+            None => refused,
+        }
     }
 }
 
@@ -1714,14 +1727,68 @@ fn assert_owner_socket(path: &Path) -> Result<(), ControlPlaneError> {
     Ok(())
 }
 
+const GATEWAY_OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+fn is_pipe_or_socket(fd: std::os::fd::RawFd) -> bool {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    let mode = unsafe { stat.assume_init().st_mode } & libc::S_IFMT;
+    mode == libc::S_IFIFO || mode == libc::S_IFSOCK
+}
+
+fn output_reader_gone(fd: std::os::fd::RawFd) -> bool {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    let polled = unsafe { libc::poll(&mut pfd, 1, 0) };
+    polled > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0
+}
+
+/// Resolves once `fd` (a pipe or Unix socket whose reader is the gateway's
+/// caller, such as `sshd`) has no reader left. Never resolves for other file
+/// descriptors such as regular files or `/dev/null`.
+async fn output_peer_closed(fd: std::os::fd::RawFd) {
+    if !is_pipe_or_socket(fd) {
+        std::future::pending::<()>().await;
+        return;
+    }
+    let mut interval = tokio::time::interval(GATEWAY_OUTPUT_POLL_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        if output_reader_gone(fd) {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
 async fn relay_gateway<R, W>(
     stream: UnixStream,
-    mut input: R,
-    mut output: W,
+    input: R,
+    output: W,
 ) -> Result<(), ControlPlaneError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
+{
+    relay_gateway_watching(stream, input, output, std::future::pending()).await
+}
+
+async fn relay_gateway_watching<R, W, F>(
+    stream: UnixStream,
+    mut input: R,
+    mut output: W,
+    output_closed: F,
+) -> Result<(), ControlPlaneError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    F: std::future::Future<Output = ()>,
 {
     let (mut backend_read, mut backend_write) = stream.into_split();
     let upload = async {
@@ -1734,31 +1801,42 @@ where
     };
     tokio::pin!(upload);
     tokio::pin!(download);
+    tokio::pin!(output_closed);
     // The gateway relays bytes without reading the operation, so after the
     // request is sent it waits as long as any operation's response may take.
     let response_deadline =
         request_execution::longest_response_deadline(REQUEST_DEADLINE, WORKFLOW_REQUEST_DEADLINE)
             + REQUEST_IO_TIMEOUT;
+    let broken_pipe = || ControlPlaneError::Io(io::Error::from(io::ErrorKind::BrokenPipe));
     tokio::select! {
+        biased;
+        downloaded = &mut download => downloaded?,
         uploaded = &mut upload => {
             uploaded?;
-            timeout(response_deadline, &mut download)
-                .await
-                .map_err(|_| ControlPlaneError::Invalid("gateway response timed out"))??;
+            tokio::select! {
+                biased;
+                downloaded = timeout(response_deadline, &mut download) => {
+                    downloaded
+                        .map_err(|_| ControlPlaneError::Invalid("gateway response timed out"))??;
+                }
+                () = &mut output_closed => return Err(broken_pipe()),
+            }
         }
-        downloaded = &mut download => downloaded?,
+        () = &mut output_closed => return Err(broken_pipe()),
     }
     Ok(())
 }
 
-async fn gateway_with_io<R, W>(
+async fn gateway_with_io<R, W, F>(
     options: GatewayOptions,
     input: R,
     output: W,
+    output_closed: F,
 ) -> Result<(), ControlPlaneError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
+    F: std::future::Future<Output = ()>,
 {
     if !valid_generation(&options.expected_generation) {
         return Err(ControlPlaneError::Invalid(
@@ -1803,11 +1881,17 @@ where
             "control-plane descriptor changed before gateway relay",
         ));
     }
-    relay_gateway(stream, input, output).await
+    relay_gateway_watching(stream, input, output, output_closed).await
 }
 
 pub async fn gateway(options: GatewayOptions) -> Result<(), ControlPlaneError> {
-    gateway_with_io(options, tokio::io::stdin(), tokio::io::stdout()).await
+    gateway_with_io(
+        options,
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        output_peer_closed(libc::STDOUT_FILENO),
+    )
+    .await
 }
 
 fn write_descriptor(path: &Path, descriptor: &ServiceDescriptor) -> Result<(), ControlPlaneError> {
@@ -2352,6 +2436,9 @@ fn agent_spawn_preview_failure(
     body: &Value,
     code: String,
 ) -> BackendDispatchError {
+    if let Some(detail) = crate::managed_structured_runtime::cloud::diagnostic(&code) {
+        return BackendDispatchError::terminal(&code).with_message(detail);
+    }
     // Retrying the same request cannot succeed until the selector or the
     // repository changes.
     if code == "agent_spawn_project_not_found"
@@ -2385,6 +2472,10 @@ async fn show_agent_spawn(
     body: agent_spawn_api::AgentSpawnStatusBody,
 ) -> Result<Value, String> {
     let observe_conversation = body.observe_conversation;
+    let include_start = body.include_start;
+    if observe_conversation && include_start {
+        return Err("agent_spawn_status_request_invalid".into());
+    }
     let receipt = agent_spawn_api::status(&state.store, body).await?;
     let mut shown = json!({ "schemaVersion": 1, "receipt": receipt });
     // Only a client that asks gets the field, so older clients read the
@@ -2392,6 +2483,9 @@ async fn show_agent_spawn(
     if observe_conversation && let Some(receipt) = &receipt {
         shown["conversation"] =
             json!(agent_conversation_outcome::observe_agent(state, &receipt.plan.agent_id).await);
+    }
+    if include_start && let Some(receipt) = &receipt {
+        agent_start::add_status(state, receipt, &mut shown).await?;
     }
     Ok(shown)
 }
@@ -2415,6 +2509,12 @@ async fn apply_agent_spawn(
     }
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
+    if agent_start::is_start(&receipt) && !agent_start::note_exists(state, &receipt).await? {
+        return Err(
+            BackendDispatchError::terminal("agent_spawn_request_invalid")
+                .with_message("Complete this New request through agent_spawn.start."),
+        );
+    }
     let requires_external_context = agent_spawn_apply::requires_external_context(&receipt);
     let structured_launcher = state
         .structured_runtimes
@@ -2436,9 +2536,7 @@ async fn apply_agent_spawn(
         } else {
             projects_catalog(state).await?
         };
-        let project = catalog
-            .project(receipt.plan.authority.project_id.as_str())
-            .ok_or_else(|| "agent_spawn_project_not_found".to_string())?;
+        let project = agent_start::execution_project(state, &catalog, &receipt)?;
         project_catalog::validate_project_root(&project).map_err(str::to_string)?;
         agent_spawn_apply::validate_project_authority(&receipt, &project)?;
         let launch = match &receipt.plan.launch {
@@ -2539,6 +2637,10 @@ async fn apply_agent_spawn(
     }
     let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
+        // Only New's deterministic identities have a first-note claim.
+        if agent_start::is_start(&applied) {
+            agent_start::finish_note(state, &applied).await?;
+        }
         state.pull_requests.run_changed();
     }
     Ok(json!({ "schemaVersion": 1, "receipt": applied }))
@@ -4029,79 +4131,6 @@ async fn ensure_binding(state: &ServiceState, body: BindingEnsureBody) -> Result
     agent_checkpoint_binding::ensure(state, body).await
 }
 
-async fn write_checkpoint(
-    state: &ServiceState,
-    request: AgentCheckpointWriteRequestV1,
-) -> Result<Value, String> {
-    let _guard = state
-        .agent_operations
-        .acquire(&request.identity.agent_id)
-        .await;
-    let authority = binding_authority(&state.store, &request.identity.agent_id)
-        .await?
-        .ok_or_else(|| "agent_checkpoint_binding_stale".to_string())?;
-    if authority.binding.session_id != request.identity.session_id
-        || authority.binding.binding_generation != request.identity.binding_generation
-    {
-        return Err("agent_checkpoint_binding_stale".into());
-    }
-    probe_runtime_binding(&state.runtime_adapters, authority).await?;
-    let receipt = state
-        .store
-        .write_agent_checkpoint(&request)
-        .await
-        .map_err(|error| format!("agent_checkpoint_write_failed:{error}"))?;
-    Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
-}
-
-async fn observe_checkpoints(state: &ServiceState, body: ObserveBody) -> Result<Value, String> {
-    if body.schema_version != AGENT_CHECKPOINT_SCHEMA_VERSION_V1 || body.agent_ids.len() > 256 {
-        return Err("agent_checkpoint_observe_invalid".into());
-    }
-    let mut unique = std::collections::BTreeSet::new();
-    if body
-        .agent_ids
-        .iter()
-        .any(|agent_id| !unique.insert(agent_id.clone()))
-    {
-        return Err("agent_checkpoint_observe_invalid".into());
-    }
-    let observations = state
-        .store
-        .agent_checkpoint_observations(&body.agent_ids)
-        .await
-        .map_err(|_| "agent_checkpoint_observe_failed".to_string())?;
-    // Observation is a durable-state read and carries no runtime probe. The
-    // authorization fence (exact binding CAS + live hmux probe) belongs to
-    // ensure/write — the charter says the identity "is not a claim about
-    // runtime liveness". Probing here also let one retired fence fail the
-    // whole batch, starving every agent's sidebar projection after a rehost
-    // with no newer write (2026-08-13 frozen-checkpoint defect).
-    let mut records = Vec::new();
-    for observation in observations {
-        let Some(record) = observation.checkpoint else {
-            continue;
-        };
-        let authority = observation.authority;
-        let fence = authority_stop_fence(&authority);
-        records.push(json!({
-            "record": record,
-            "binding": {
-                "sessionId": authority.binding.session_id,
-                "workspaceId": authority.runtime_workspace_id,
-                "bindingGeneration": authority.binding.binding_generation,
-                "stopFence": fence,
-            }
-        }));
-    }
-    records.sort_by(|left, right| {
-        left["record"]["agentId"]
-            .as_str()
-            .cmp(&right["record"]["agentId"].as_str())
-    });
-    Ok(json!({ "schemaVersion": 1, "records": records }))
-}
-
 /// Starts one routed backend operation on the heap for its router to await.
 ///
 /// A router that awaits each operation inline keeps a separate stack slot for
@@ -4319,6 +4348,37 @@ async fn dispatch_authorized(
                 Err("backend_release_invalid".into())
             }
         }
+        agent_start::CLOUD_ENVIRONMENTS => {
+            boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
+        }
+        agent_start::OPERATION | agent_start::SUGGEST_NAME => {
+            if !request
+                .expected
+                .required_capabilities
+                .iter()
+                .any(|capability| {
+                    capability == agent_start::CAPABILITY
+                        || (capability == "agent_spawn.cloud_antigravity.v1"
+                            && request.body["providerId"] == "antigravity"
+                            && request.body["worktree"]["kind"] == "cloud")
+                        || (capability == "agent_spawn.cloud_claude.v1"
+                            && request.body["providerId"] == "claude"
+                            && request.body["worktree"]["kind"] == "cloud")
+                        || (capability == "agent_spawn.cloud.v1"
+                            && request.body["worktree"]["kind"] == "cloud")
+                })
+            {
+                return Err(
+                    BackendDispatchError::terminal("backend_capability_required")
+                        .with_message("Update the backend to start a new agent from this note."),
+                );
+            }
+            if request.operation == agent_start::SUGGEST_NAME {
+                boxed_operation(|| agent_start::suggest_name(state, &request.body)).await
+            } else {
+                boxed_operation(|| agent_start::start(state, &authority, &request.body)).await
+            }
+        }
         "agent_spawn.preview" => {
             boxed_operation(|| preview_agent_spawn(state, &authority, &request.body))
                 .await
@@ -4412,7 +4472,6 @@ async fn dispatch_authorized(
         "agent_runtime.project_move.preview.v1"
         | "agent_runtime.project_move.apply.v1"
         | "agent_runtime.transition"
-        | "agent_runtime.repair"
         | "agent_runtime.repair_intent.inspect.v1"
         | "agent_runtime.inspect"
         | "agent_runtime.projection.inspect"
@@ -4440,39 +4499,6 @@ async fn dispatch_authorized(
             boxed_operation(|| ensure_binding(state, body))
                 .await
                 .map_err(binding_ensure_error)
-        }
-        "agent_checkpoint.observe" => {
-            let body: ObserveBody = serde_json::from_value(request.body.clone())
-                .map_err(|_| "agent_checkpoint_observe_invalid".to_string())?;
-            boxed_operation(|| observe_checkpoints(state, body))
-                .await
-                .map_err(Into::into)
-        }
-        "agent_checkpoint.read" => {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct ReadBody {
-                schema_version: u16,
-                identity: AgentCheckpointIdentityV1,
-            }
-            let body: ReadBody = serde_json::from_value(request.body.clone())
-                .map_err(|_| "agent_checkpoint_request_invalid".to_string())?;
-            if body.schema_version != AGENT_CHECKPOINT_SCHEMA_VERSION_V1 {
-                return Err("agent_checkpoint_request_invalid".into());
-            }
-            let record = state
-                .store
-                .agent_checkpoint(&body.identity)
-                .await
-                .map_err(|error| format!("agent_checkpoint_read_failed:{error}"))?;
-            Ok(json!({ "schemaVersion": 1, "record": record }))
-        }
-        "agent_checkpoint.write" => {
-            let body: AgentCheckpointWriteRequestV1 = serde_json::from_value(request.body.clone())
-                .map_err(|_| "agent_checkpoint_request_invalid".to_string())?;
-            boxed_operation(|| write_checkpoint(state, body))
-                .await
-                .map_err(Into::into)
         }
         "client_view.authority.read" => {
             #[derive(Deserialize)]
@@ -4610,16 +4636,7 @@ fn agent_conversation_api_error(
 ) -> BackendDispatchError {
     use agent_conversation_api::AgentConversationApiErrorV1;
 
-    let disposition = match &error {
-        AgentConversationApiErrorV1::RequestInvalid
-        | AgentConversationApiErrorV1::NotFound
-        | AgentConversationApiErrorV1::SteerUnsupported
-        | AgentConversationApiErrorV1::ProviderFailed(_)
-        | AgentConversationApiErrorV1::HistoryUnavailable => BackendFailureDispositionV1::Terminal,
-        AgentConversationApiErrorV1::Conflict => BackendFailureDispositionV1::StaleGeneration,
-        AgentConversationApiErrorV1::RuntimeUnavailable
-        | AgentConversationApiErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
-    };
+    let disposition = agent_conversation_disposition(&error);
     BackendDispatchError {
         code: error.code().into(),
         message: match &error {
@@ -4630,9 +4647,32 @@ fn agent_conversation_api_error(
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
             }
+            AgentConversationApiErrorV1::OwnLogin { reason_code, .. } => {
+                Some(json!({ "reasonCode": reason_code }))
+            }
             _ => None,
         },
         disposition,
+    }
+}
+
+fn agent_conversation_disposition(
+    error: &agent_conversation_api::AgentConversationApiErrorV1,
+) -> BackendFailureDispositionV1 {
+    use agent_conversation_api::AgentConversationApiErrorV1;
+
+    match error {
+        AgentConversationApiErrorV1::RequestInvalid
+        | AgentConversationApiErrorV1::NotFound
+        | AgentConversationApiErrorV1::SteerUnsupported
+        | AgentConversationApiErrorV1::ProviderFailed(_)
+        | AgentConversationApiErrorV1::HistoryUnavailable => BackendFailureDispositionV1::Terminal,
+        AgentConversationApiErrorV1::Conflict => BackendFailureDispositionV1::StaleGeneration,
+        AgentConversationApiErrorV1::RuntimeUnavailable
+        | AgentConversationApiErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
+        AgentConversationApiErrorV1::OwnLogin { failure, .. } => {
+            agent_conversation_disposition(&failure.answers_as())
+        }
     }
 }
 
@@ -4758,7 +4798,31 @@ fn backend_observation(descriptor: &ServiceDescriptor) -> Value {
     })
 }
 
+/// The longest `message` of a refusal that the app's and the CLI's readers
+/// take. They call a longer one, or one with a control character, a malformed
+/// response, and the refusal it carries is lost (#2653).
+const MAX_ERROR_MESSAGE_BYTES: usize = 512;
+
+/// `message` on one line and within [`MAX_ERROR_MESSAGE_BYTES`]: a provider's
+/// own text can be longer, or span lines.
+fn wire_error_message(message: &str, code: &str) -> String {
+    let line = message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>();
+    let line = line.trim();
+    if line.is_empty() {
+        return code.to_owned();
+    }
+    if line.len() <= MAX_ERROR_MESSAGE_BYTES {
+        return line.to_owned();
+    }
+    let (kept, _) = agent_final_response::cut(line, MAX_ERROR_MESSAGE_BYTES - '…'.len_utf8());
+    format!("{kept}…")
+}
+
 fn backend_error_body(error: BackendDispatchError) -> Value {
+    let message = wire_error_message(&error.message, &error.code);
     let mut details = match error.details {
         Some(Value::Object(details)) => details,
         Some(value) => {
@@ -4771,30 +4835,47 @@ fn backend_error_body(error: BackendDispatchError) -> Value {
     details.insert("disposition".into(), json!(error.disposition));
     json!({
         "code": error.code,
-        "message": error.message,
+        "message": message,
         "details": Value::Object(details),
     })
 }
 
 /// What became of an executed request, in the codes every client knows.
+/// Logs any request that passed its deadline (#3099): operation, elapsed ms,
+/// and fixed code only.
 fn execution_result(
+    operation: &str,
+    elapsed: Duration,
     outcome: request_execution::RequestExecutionOutcome<Result<Value, BackendDispatchError>>,
 ) -> Result<Value, BackendDispatchError> {
     use request_execution::RequestExecutionOutcome;
     match outcome {
         RequestExecutionOutcome::Completed(result) => result,
-        // Nobody reads the answer to a client that has gone.
-        RequestExecutionOutcome::ResponseDeadlineExceeded | RequestExecutionOutcome::ClientGone => {
+        RequestExecutionOutcome::ResponseDeadlineExceeded => {
+            log_request_deadline_exceeded(operation, elapsed);
             Err(BackendDispatchError::retry_same(
                 "backend_request_deadline_exceeded",
                 "backend request deadline exceeded",
             ))
         }
+        // Nobody reads the answer to a client that has gone.
+        RequestExecutionOutcome::ClientGone => Err(BackendDispatchError::retry_same(
+            "backend_request_deadline_exceeded",
+            "backend request deadline exceeded",
+        )),
         RequestExecutionOutcome::WorkerFailed => Err(BackendDispatchError::retry_same(
             "backend_request_worker_failed",
             "backend request worker failed",
         )),
     }
+}
+
+pub(crate) fn log_request_deadline_exceeded(operation: &str, elapsed: Duration) {
+    backend_log::record(backend_log::event::request_deadline_exceeded(
+        backend_log::event::BackendOperation::of(operation),
+        elapsed,
+        backend_log::event::RequestDeadlineCode::BackendRequestDeadlineExceeded,
+    ));
 }
 
 fn backend_request_response(
@@ -4891,12 +4972,13 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         );
                         let dispatch_state = Arc::clone(&state);
                         let gone = request_execution::client_gone(reader.get_ref());
-                        execution_result(
+                        let started = std::time::Instant::now();
+                        let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 dispatch_authorized(&dispatch_state, authority, &request).await
                             })
-                            .await,
-                        )
+                            .await;
+                        execution_result(&request_operation, started.elapsed(), outcome)
                     }
                 };
                 backend_request_response(&state.descriptor, &request_id, dispatched)

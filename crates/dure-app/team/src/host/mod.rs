@@ -8,6 +8,7 @@
 
 mod admit;
 mod agents;
+mod ask;
 mod asked;
 mod audit;
 mod channel_members;
@@ -41,6 +42,7 @@ mod signed;
 mod staged;
 mod watch;
 
+pub use ask::{AskTo, MAX_OPEN_ASKS};
 pub use audit::AuditPage;
 pub use channel_members::{ChannelMember, ChannelMembersPage};
 pub use command::{
@@ -63,7 +65,7 @@ pub use join::{
 pub use log::{Happened, LogEntry};
 pub use notify::{Chosen, Notice, announce};
 pub use page::{MAX_PAGE_BYTES, MAX_PAGE_ITEMS};
-pub use query::{Answer, MessagePage, Query, answer};
+pub use query::{Answer, MessagePage, MessageReceipt, MessageStatus, Query, answer};
 pub use read::{Listed, MAX_MENTIONS_COUNTED};
 pub use recent::{Newest, Party, RECENT_TEXT_CHARACTERS, Recent, RecentCursor, RecentPage};
 pub use retention::swept;

@@ -108,6 +108,20 @@ pub(crate) struct NotificationPaneTarget {
     pub(crate) window_label: Option<String>,
     pub(crate) desktop_id: String,
     pub(crate) panel_id: String,
+    /// The Work conversation the alert's message is kept in, which a build
+    /// that knows it opens instead of the pane. An older build reads the
+    /// pane alone and opens it, as before (#3105).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) work: Option<NotificationWorkPlace>,
+}
+
+/// The person's conversation with an agent in Work, where its backend keeps
+/// the agent's messages (#3105).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NotificationWorkPlace {
+    pub(crate) organization: String,
+    pub(crate) conversation: String,
 }
 
 /// A team message a click on its alert opens (#1631).
@@ -125,12 +139,25 @@ pub(crate) struct NotificationConversationTarget {
     pub(crate) thread: Option<u64>,
 }
 
+/// The Work conversation of an agent's message, for an agent with no pane to
+/// name beside it: such an alert carried no route before (#3105).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct NotificationWorkTarget {
+    /// The window that sent the alert, which opens it while it is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) window_label: Option<String>,
+    pub(crate) organization: String,
+    pub(crate) conversation: String,
+}
+
 /// Where a click on a notification takes the person.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(crate) enum NotificationTarget {
     Pane(NotificationPaneTarget),
     Conversation(NotificationConversationTarget),
+    Work(NotificationWorkTarget),
 }
 
 #[cfg_attr(
@@ -143,24 +170,33 @@ impl NotificationTarget {
         match self {
             Self::Pane(target) => target.window_label.as_deref(),
             Self::Conversation(target) => target.window_label.as_deref(),
+            Self::Work(target) => target.window_label.as_deref(),
         }
     }
 
-    /// Whether any full window can open it: a team message, which every
-    /// window shows, unlike a pane, which only its own window holds. One of
-    /// these whose window is gone goes to the window that asks next.
+    /// Whether any full window can open it: a message, which every window's
+    /// Channels and Work show, unlike a pane, which only its own window
+    /// holds. One of these whose window is gone goes to the window that asks
+    /// next.
     pub(crate) fn any_window_opens(&self) -> bool {
-        matches!(self, Self::Conversation(_))
+        matches!(self, Self::Conversation(_) | Self::Work(_))
     }
 
     /// The words that name where it goes, each of which a route keeps
     /// within its bounds.
-    pub(crate) fn route_words(&self) -> [&str; 2] {
+    pub(crate) fn route_words(&self) -> Vec<&str> {
         match self {
-            Self::Pane(target) => [target.desktop_id.as_str(), target.panel_id.as_str()],
-            Self::Conversation(target) => {
-                [target.organization.as_str(), target.conversation.as_str()]
+            Self::Pane(target) => {
+                let mut words = vec![target.desktop_id.as_str(), target.panel_id.as_str()];
+                if let Some(work) = &target.work {
+                    words.extend([work.organization.as_str(), work.conversation.as_str()]);
+                }
+                words
             }
+            Self::Conversation(target) => {
+                vec![target.organization.as_str(), target.conversation.as_str()]
+            }
+            Self::Work(target) => vec![target.organization.as_str(), target.conversation.as_str()],
         }
     }
 }
@@ -695,12 +731,95 @@ mod tests {
                 "target": { "kind": "conversation", "organization": "org-1", "conversation": "cnv-1", "seq": 7 },
             })
         );
+        let kept: NotificationTarget = serde_json::from_value(serde_json::json!({
+            "kind": "pane", "desktopId": "desk", "panelId": "agent:a",
+            "work": { "organization": "org-1", "conversation": "cnv-1" },
+        }))
+        .expect("pane with its Work conversation");
+        assert_eq!(kept.route_words(), ["desk", "agent:a", "org-1", "cnv-1"]);
+        assert!(!kept.any_window_opens());
+        let work: NotificationTarget = serde_json::from_value(serde_json::json!({
+            "kind": "work", "windowLabel": "main", "organization": "org-1", "conversation": "cnv-1",
+        }))
+        .expect("work");
+        assert_eq!(work.window_label(), Some("main"));
+        assert_eq!(work.route_words(), ["org-1", "cnv-1"]);
+        assert!(work.any_window_opens());
+        assert_eq!(
+            serde_json::to_value(&work).expect("json"),
+            serde_json::json!({
+                "kind": "work", "windowLabel": "main", "organization": "org-1", "conversation": "cnv-1",
+            })
+        );
         assert!(
             serde_json::from_value::<NotificationTarget>(serde_json::json!({
                 "kind": "elsewhere", "desktopId": "desk", "panelId": "p",
             }))
             .is_err()
         );
+    }
+
+    /// A route as a build before #3105 reads it, which knows no Work
+    /// conversation.
+    #[derive(Debug, Deserialize, PartialEq, Eq)]
+    #[serde(tag = "kind", rename_all = "camelCase")]
+    enum OlderTarget {
+        #[serde(rename_all = "camelCase")]
+        Pane {
+            window_label: Option<String>,
+            desktop_id: String,
+            panel_id: String,
+        },
+        #[serde(rename_all = "camelCase")]
+        Conversation {
+            window_label: Option<String>,
+            organization: String,
+            conversation: String,
+            seq: u64,
+            thread: Option<u64>,
+        },
+    }
+
+    fn read_by_an_older_build(target: &NotificationTarget) -> Option<OlderTarget> {
+        serde_json::from_value(serde_json::to_value(target).expect("json")).ok()
+    }
+
+    #[test]
+    fn an_older_build_opens_the_pane_of_an_agent_message_kept_in_work() {
+        let pane = NotificationPaneTarget {
+            window_label: Some("main".to_string()),
+            desktop_id: "desk".to_string(),
+            panel_id: "agent:a".to_string(),
+            work: None,
+        };
+        let older_pane = Some(OlderTarget::Pane {
+            window_label: Some("main".to_string()),
+            desktop_id: "desk".to_string(),
+            panel_id: "agent:a".to_string(),
+        });
+        // What an older build read before, it reads the same.
+        assert_eq!(
+            read_by_an_older_build(&NotificationTarget::Pane(pane.clone())),
+            older_pane
+        );
+        // A message kept in Work names its pane as before, so an older build
+        // opens the pane.
+        let kept = NotificationTarget::Pane(NotificationPaneTarget {
+            work: Some(NotificationWorkPlace {
+                organization: "org-1".to_string(),
+                conversation: "cnv-1".to_string(),
+            }),
+            ..pane
+        });
+        assert_eq!(read_by_an_older_build(&kept), older_pane);
+        // An agent with no pane: its alert carried no route before, and an
+        // older build reads none in it now, so it opens nothing, as then.
+        let work = NotificationTarget::Work(NotificationWorkTarget {
+            window_label: None,
+            organization: "org-1".to_string(),
+            conversation: "cnv-1".to_string(),
+        });
+        assert_eq!(read_by_an_older_build(&work), None);
     }
 
     #[test]

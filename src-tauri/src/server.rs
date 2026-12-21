@@ -18,8 +18,6 @@ use tiny_http::{Header, Method, Response};
 mod frontend_receipt;
 pub(crate) mod launch_queries;
 mod listener;
-mod managed_claude;
-mod ordered_reports;
 mod replayable_request;
 mod request_broker;
 use frontend_receipt::{
@@ -52,7 +50,6 @@ const PROJECT_ADD_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 // opens its route and reads the key its server shows, with a connection's 20 s
 // for the key exchange.
 const SSH_HOST_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(50);
-const SPAWN_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 const WORKSPACE_IMPORT_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 // Admission plus the OS notification request, which first reads the
 // notification settings; both are quick, but a loaded machine can pass 2 s.
@@ -60,8 +57,6 @@ const AGENT_NOTIFY_CLAIMED_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REQUEST_BODY_BYTES: u64 = 64 * 1024;
 const CLI_API_VERSION: u32 = 1;
 const SERVER_CAPABILITIES: &[&str] = &[
-    managed_claude::HOST_REPORT_CAPABILITY,
-    managed_claude::CAUSAL_HOST_REPORT_CAPABILITY,
     "performance_report.terminal_input_v1",
     "provider_transcript.read_v1",
     "quick_commands_v1",
@@ -80,6 +75,7 @@ const SERVER_CAPABILITIES: &[&str] = &[
     "worktree.presentation_export_v1",
     "browser.presentation_v1",
     "unopened_agents.visibility_v1",
+    "work.list_v1",
     "agent.launch_preference_v1",
     "agent.launch_account_v1",
     "agent.run_background_v1",
@@ -207,7 +203,6 @@ fn claimed_request_timeout(action: &str) -> Duration {
         "ssh.host.add" | "ssh.host.get" | "ssh.host.key" | "ssh.host.pin" | "ssh.host.ports" => {
             SSH_HOST_CLAIMED_REQUEST_TIMEOUT
         }
-        "spawn" => SPAWN_CLAIMED_REQUEST_TIMEOUT,
         "agent.notify" => AGENT_NOTIFY_CLAIMED_REQUEST_TIMEOUT,
         "sessions.recent"
         | "workspace.import.preview"
@@ -227,9 +222,8 @@ struct ServerDescriptor {
     build_id: &'static str,
     port: u16,
     token: String,
-    /// Report 스코프 전용 토큰 — 훅처럼 에이전트 세션 내부에서 도는 코드는
-    /// 이 토큰만 쓰게 해 세션 조작 라우트 접근을 차단한다(additive 필드,
-    /// 구 CLI는 무시하고 `token`을 계속 쓴다).
+    /// The Report scope's token. Since Claude hooks stopped reporting to the
+    /// app (#2834) it opens only `/ping`. Older CLIs ignore it and use `token`.
     report_token: String,
     channel: String,
     generation: String,
@@ -243,11 +237,11 @@ struct ServerDescriptor {
     local_api: Option<ListenerHealth>,
 }
 
-/// A3: 라우트가 요구하는 토큰 스코프. Report는 fire-and-forget 보고(훅 등
-/// 에이전트 세션 내부에서 도는 코드에 노출되는 경로)만 허용하고, Control은
-/// 세션 생성·조작 전권이다. 같은 사용자 프로세스는 server.json을 읽을 수
-/// 있으므로 이는 완전한 방어가 아니라 토큰이 훅 설정·transcript·원격으로
-/// 이동할 때의 blast radius를 줄이는 계층이다.
+/// A3: the token scope a route requires. Report opens only fire-and-forget
+/// routes, now just the liveness check `/ping`; Control creates and drives
+/// sessions. Any process of the same user can read server.json, so this is
+/// no complete defense: it limits what a token can do once it travels into a
+/// setting, a transcript or a remote.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RouteScope {
     Report,
@@ -315,6 +309,14 @@ const FRONTEND_ROUTES: &[FrontendRoute] = &[
     },
     FrontendRoute {
         method: Method::Post,
+        path: "/work/list",
+        action: "work.list",
+        waits_for_receipt: true,
+        scope: RouteScope::Control,
+        destructive: false,
+    },
+    FrontendRoute {
+        method: Method::Post,
         path: "/browser/present",
         action: "browser.present",
         waits_for_receipt: true,
@@ -325,14 +327,6 @@ const FRONTEND_ROUTES: &[FrontendRoute] = &[
         method: Method::Post,
         path: "/quick-commands",
         action: "quick-commands",
-        waits_for_receipt: true,
-        scope: RouteScope::Control,
-        destructive: false,
-    },
-    FrontendRoute {
-        method: Method::Post,
-        path: "/spawn",
-        action: "spawn",
         waits_for_receipt: true,
         scope: RouteScope::Control,
         destructive: false,
@@ -684,9 +678,6 @@ fn required_scope(method: &Method, url: &str) -> Option<RouteScope> {
     match (method, url) {
         (&Method::Get, "/ping") => Some(RouteScope::Report),
         (&Method::Post, "/transcript") => Some(RouteScope::Control),
-        // Managed Claude command bridge — 서버가 fenced report를 Host에 직접
-        // 적용한다. frontend/HMR 상태는 durable ingress의 전제조건이 아니다.
-        (&Method::Post, "/hooks/claude") => Some(RouteScope::Report),
         // 배포 체인의 웹뷰 리로드 — 프론트 상태와 무관하게 backend가 직접
         // location.reload를 주입한다(스테일 번들/half-boot도 복구된다).
         (&Method::Post, "/webview/reload") => Some(RouteScope::Control),
@@ -877,10 +868,8 @@ pub fn start(
     // Control routes can wait on the WebView for seconds, a pane operation for
     // minutes. They run one at a time, in arrival order, on their own thread.
     // The accept loop below only authenticates, rate-limits and answers the
-    // reporting routes, none of which waits on the WebView, so an agent's hook
-    // report or liveness check is never queued behind a pane request. While
-    // both shared one thread, a busy WebView made the managed Claude hooks of
-    // every session overrun their 2.4 s budget.
+    // reporting routes, none of which waits on the WebView, so a liveness check
+    // is never queued behind a pane request.
     let (control_sender, control_requests) = mpsc::channel::<tiny_http::Request>();
     let control_app = app.clone();
     let control_broker = Arc::clone(&broker);
@@ -1192,15 +1181,11 @@ pub fn start(
         eprintln!("could not start the Dure CLI control thread: {error}");
         return;
     }
-    let claude_reports = claude_hook_report_queue(&app);
     let control_dir = app_channel.control_dir.clone();
     std::thread::spawn(move || {
-        // Report-token rate limit: a runaway hook cannot flood the server
-        // thread or the webview event channel. The cap only protects the
-        // socket and the event channel, so it is generous: prompts sent to N
-        // agents at once are a normal burst of `/hooks/claude` reports, and a
-        // hook swallows failures, so a dropped Stop report would leave a stale
-        // working state. The server loop is single-threaded, so local state
+        // Report-token rate limit: a client that holds only the report token
+        // cannot flood the server thread. The cap only protects the socket, so
+        // it is generous. The server loop is single-threaded, so local state
         // is enough.
         const REPORT_RATE_WINDOW: Duration = Duration::from_secs(1);
         const REPORT_RATE_MAX: u32 = 60;
@@ -1331,11 +1316,6 @@ pub fn start(
                 continue;
             }
 
-            if method == Method::Post && url == "/hooks/claude" {
-                serve_claude_hook(req, &claude_reports);
-                continue;
-            }
-
             if let Some(route) = frontend_route(&method, &url) {
                 serve_frontend_route(req, route, &url, &app, &broker, &remote_receipt_waiters);
                 continue;
@@ -1359,98 +1339,6 @@ pub fn start(
         // process can take the port and receive the CLI's bearer tokens.
         std::mem::forget(server);
     });
-}
-
-type ClaudeHookReportQueue = ordered_reports::OrderedReports<
-    managed_claude::HostSession,
-    managed_claude::ForwardedClaudeHook,
->;
-
-fn claude_hook_report_queue(app: &AppHandle) -> Arc<ClaudeHookReportQueue> {
-    let app = app.clone();
-    ordered_reports::OrderedReports::new(
-        managed_claude::ForwardedClaudeHook::host_session,
-        move |hook| forward_claude_hook(&app, hook),
-    )
-}
-
-/// Managed Claude command hook. Only a bridge that confirmed the exact
-/// channel and generation with `/ping` arrives here. A report the app can
-/// read and normalize is answered `202 accepted` as soon as it is queued for
-/// the Host; a malformed one is still refused here, where the hook sees it.
-fn serve_claude_hook(mut req: tiny_http::Request, reports: &Arc<ClaudeHookReportQueue>) {
-    let body = match read_json_body(&mut req) {
-        Ok(body) => body,
-        Err(error) => {
-            let _ = req.respond(json_response(
-                400,
-                serde_json::json!({
-                    "ok": false,
-                    "error": { "code": "invalid_request", "message": error }
-                }),
-            ));
-            return;
-        }
-    };
-    let report = match managed_claude::forwarded_hook(body, |name| request_header(&req, name)) {
-        Ok(report) => report,
-        Err(error) => {
-            let _ = req.respond(json_response(
-                400,
-                serde_json::json!({
-                    "ok": false,
-                    "error": { "code": "invalid_hook_report", "message": error }
-                }),
-            ));
-            return;
-        }
-    };
-    let response = match reports.push(report) {
-        Ok(()) => json_response(202, serde_json::json!({ "ok": true, "accepted": true })),
-        Err(refusal) => json_response(
-            503,
-            serde_json::json!({
-                "ok": false,
-                "error": {
-                    "code": refusal.code(),
-                    "message": "the report could not be queued for its Host"
-                }
-            }),
-        ),
-    };
-    let _ = req.respond(response);
-}
-
-/// Hand one event to the state-report broker of this app's runtime, which
-/// decides it with the provider-owned rules, as it does for hooks that report
-/// to it themselves. The hook has already been answered, so a refusal is
-/// recorded here.
-fn forward_claude_hook(app: &AppHandle, hook: managed_claude::ForwardedClaudeHook) {
-    let runtime = match crate::hmux::resolve_runtime_executable(app) {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("managed Claude hook report was not forwarded: {error}");
-            return;
-        }
-    };
-    let Some(directory) = runtime.parent().map(Path::to_path_buf) else {
-        return;
-    };
-    match hmux_client::ManagedClaudeHookReporter::new(&runtime, directory).report(
-        hook.fence,
-        hook.event,
-        hook.source_sequence,
-        hook.announced_by_process,
-    ) {
-        Ok(_receipt) => {
-            #[cfg(debug_assertions)]
-            eprintln!("managed Claude hook forwarded: outcome={:?}", _receipt.outcome);
-        }
-        Err(error) => eprintln!(
-            "managed Claude hook report was not applied: {}: {error}",
-            error.code()
-        ),
-    }
 }
 
 /// Delegates one route to the frontend, where DockView and the application
@@ -1988,14 +1876,6 @@ fn host_key_answer_in(
     }
 }
 
-fn request_header(req: &tiny_http::Request, name: &str) -> Option<String> {
-    req.headers()
-        .iter()
-        .find(|header| header.field.to_string().eq_ignore_ascii_case(name))
-        .map(|header| header.value.as_str().trim().to_string())
-        .filter(|value| !value.is_empty() && value.len() <= 256)
-}
-
 fn json_response(status: u16, value: Value) -> Response<std::io::Cursor<Vec<u8>>> {
     Response::from_data(serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec()))
         .with_status_code(status)
@@ -2382,6 +2262,17 @@ mod tests {
     }
 
     #[test]
+    fn work_list_controls_are_correlated_and_never_destructive() {
+        let route = frontend_route(&Method::Post, "/work/list").unwrap();
+        assert_eq!(route.action, "work.list");
+        assert!(route.waits_for_receipt);
+        assert_eq!(route.scope, RouteScope::Control);
+        assert!(!route.destructive);
+        assert_eq!(frontend_action(&Method::Get, "/work/list"), None);
+        assert!(SERVER_CAPABILITIES.contains(&"work.list_v1"));
+    }
+
+    #[test]
     fn unopened_visibility_is_correlated_non_destructive_app_control() {
         let route = frontend_route(&Method::Post, "/agents/unopened/visibility").unwrap();
         assert_eq!(route.action, "agents.unopened.visibility");
@@ -2488,14 +2379,6 @@ mod tests {
             Some(("agent.present", true))
         );
         assert_eq!(frontend_action(&Method::Get, "/agent/present"), None);
-    }
-
-    #[test]
-    fn spawn_waits_for_a_preflight_receipt() {
-        assert_eq!(
-            frontend_action(&Method::Post, "/spawn"),
-            Some(("spawn", true))
-        );
     }
 
     #[test]
@@ -2653,20 +2536,14 @@ mod tests {
         );
         assert!(claimed_by_alerting_window("agent.notify"));
         assert!(!claimed_by_alerting_window("pane.open"));
-        assert_eq!(
-            required_scope(&Method::Post, "/hooks/claude"),
-            Some(RouteScope::Report)
-        );
+        // Claude hooks report to their Host's broker; the app takes none (#2834).
+        assert_eq!(required_scope(&Method::Post, "/hooks/claude"), None);
         assert_eq!(
             required_scope(&Method::Get, "/ping"),
             Some(RouteScope::Report)
         );
         assert_eq!(
             required_scope(&Method::Post, "/transcript"),
-            Some(RouteScope::Control)
-        );
-        assert_eq!(
-            required_scope(&Method::Post, "/spawn"),
             Some(RouteScope::Control)
         );
         assert_eq!(
@@ -2734,8 +2611,8 @@ mod tests {
     }
 
     /// Reporting routes are answered on the accept loop, so none may wait on
-    /// the WebView: a receipt wait there would again hold every hook report
-    /// and liveness check behind it.
+    /// the WebView: a receipt wait there would hold every liveness check
+    /// behind it.
     #[test]
     fn no_reporting_route_waits_for_a_frontend_receipt() {
         for route in FRONTEND_ROUTES {
@@ -2783,7 +2660,6 @@ mod tests {
                 // 서버 루프가 직접 처리하는 라우트(required_scope에 분류됨).
                 "/ping",
                 "/transcript",
-                "/hooks/claude",
                 "/webview/reload",
                 "/ssh/hosts/key/ask",
                 "/spawn/v2",
@@ -2865,71 +2741,6 @@ mod tests {
         );
     }
 
-    /// A slow Host never spends the hook's budget: the report is answered
-    /// while the Host still holds it, and it reaches the Host afterwards.
-    #[test]
-    fn a_claude_hook_report_is_answered_once_queued_and_reaches_the_broker_later() {
-        use std::sync::Mutex;
-
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let port = server.server_addr().to_ip().unwrap().port();
-        let (release, released) = mpsc::channel::<()>();
-        let (applied, reached_host) = mpsc::channel();
-        let (released, applied) = (Mutex::new(released), Mutex::new(applied));
-        let reports = ordered_reports::OrderedReports::new(
-            managed_claude::ForwardedClaudeHook::host_session,
-            move |hook: managed_claude::ForwardedClaudeHook| {
-                released.lock().unwrap().recv().unwrap();
-                applied.lock().unwrap().send((hook.source_sequence, hook.event)).unwrap();
-            },
-        );
-        let serving = std::thread::spawn(move || {
-            serve_claude_hook(server.recv().unwrap(), &reports);
-            reports
-        });
-
-        let body = r#"{"hook_event_name":"Stop","session_id":"fixture-conversation","prompt_id":"fixture-prompt-0001","background_tasks":[],"session_crons":[]}"#;
-        let fence = [
-            ("Session-Id", "fixture-session"),
-            ("Workspace-Id", "fixture-workspace"),
-            ("Runner-Principal", "fixture-principal"),
-            ("Runner-Instance", "fixture-runner"),
-            ("Channel-Epoch", "1"),
-            ("Host-Instance-Id", "fixture-host"),
-            ("Terminal-Epoch", "fixture-terminal"),
-            ("Source-Sequence", "42"),
-        ]
-        .iter()
-        .map(|(name, value)| format!("X-Hebbian-Hmux-{name}: {value}\r\n"))
-        .collect::<String>();
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        write!(
-            stream,
-            "POST /hooks/claude HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{fence}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        assert!(answer.starts_with("HTTP/1.1 202"), "{answer}");
-        let (_, answered) = answer.split_once("\r\n\r\n").unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(answered).unwrap(),
-            serde_json::json!({ "ok": true, "accepted": true })
-        );
-        let _reports = serving.join().unwrap();
-        assert!(reached_host.try_recv().is_err(), "the broker still holds it");
-
-        release.send(()).unwrap();
-        assert_eq!(
-            reached_host.recv_timeout(Duration::from_secs(5)).unwrap(),
-            (42, serde_json::from_str::<Value>(body).unwrap())
-        );
-    }
-
     #[cfg(unix)]
     #[test]
     fn server_descriptor_is_published_owner_only() {
@@ -2979,8 +2790,6 @@ mod tests {
         assert_eq!(
             contents["capabilities"],
             serde_json::json!([
-                "managed_claude_host_report_v1",
-                "managed_claude_host_report_causality_v1",
                 "performance_report.terminal_input_v1",
                 "provider_transcript.read_v1",
                 "quick_commands_v1",
@@ -2997,6 +2806,7 @@ mod tests {
                 "worktree.presentation_export_v1",
                 "browser.presentation_v1",
                 "unopened_agents.visibility_v1",
+                "work.list_v1",
                 "agent.launch_preference_v1",
                 "agent.launch_account_v1",
                 "agent.run_background_v1",

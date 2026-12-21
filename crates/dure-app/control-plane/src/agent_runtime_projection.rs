@@ -1,8 +1,9 @@
 use dure_app::{
-    AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1, AgentRuntimeCloseOwnerV1,
-    AgentRuntimeCloseRecordV1, AgentRuntimeCloseStateV1, AgentRuntimeCloseStoppedTransitionV1,
-    AgentRuntimeCloseStore, AgentRuntimeLaunchSelectionV1, AgentRuntimeSelectionV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStore, AgentTimelineStore, DomainStore,
+    AgentExecutionProfileV1, AgentIdV1, AgentInteractionProfileV1, AgentRuntimeBindingAuthorityV1,
+    AgentRuntimeCloseOwnerV1, AgentRuntimeCloseRecordV1, AgentRuntimeCloseStateV1,
+    AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore, AgentRuntimeLaunchSelectionV1,
+    AgentRuntimeSelectionV1, AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStore,
+    AgentTimelineStore, DomainStore,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde::Serialize;
@@ -70,6 +71,8 @@ pub(super) struct AgentRuntimeSourceSnapshotV1 {
     selection_revision: i64,
     interaction_profile: AgentInteractionProfileV1,
     launch_selection: AgentRuntimeLaunchSelectionV1,
+    /// The account it ran on, as a receipt names it; older backends omit it (#2733).
+    execution_profile: AgentExecutionProfileV1,
 }
 
 impl From<&AgentRuntimeSelectionV1> for AgentRuntimeSourceSnapshotV1 {
@@ -82,6 +85,7 @@ impl From<&AgentRuntimeSelectionV1> for AgentRuntimeSourceSnapshotV1 {
                 effort: source.effort.clone(),
                 permission_mode: Some(source.permission_mode.clone()),
             },
+            execution_profile: source.execution_profile.clone(),
         }
     }
 }
@@ -262,4 +266,62 @@ async fn closed(
         close: Box::new(close),
         owner,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dure_app::{ProviderIdV1, ProviderPermissionModeV1};
+
+    /// A stopped source names the account it ran on as a stable receipt does,
+    /// by its reference and generation only (#2733).
+    #[test]
+    fn a_source_snapshot_names_its_account_by_reference_only() {
+        let selection = AgentRuntimeSelectionV1 {
+            schema_version: dure_app::AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            agent_id: AgentIdV1::new("agent-1").unwrap(),
+            provider_id: ProviderIdV1::new("codex").unwrap(),
+            interaction_profile: AgentInteractionProfileV1::StructuredProtocol,
+            execution_profile: AgentExecutionProfileV1::CredentialReference {
+                reference_id: "work".to_owned(),
+                credential_generation: Some("generation-2".to_owned()),
+            },
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 3,
+            selected_by_operation_id: None,
+            updated_at_ms: 1,
+        };
+        let snapshot = AgentRuntimeSourceSnapshotV1::from(&selection);
+        let json = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(
+            json["executionProfile"],
+            serde_json::json!({
+                "kind": "credential_reference",
+                "reference_id": "work",
+                "credential_generation": "generation-2",
+            })
+        );
+        let mut keys = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "executionProfile",
+                "interactionProfile",
+                "launchSelection",
+                "selectionRevision"
+            ]
+        );
+        assert_eq!(
+            format!("{:?}", snapshot.execution_profile),
+            "CredentialReference { reference_id: \"work\", credential_generation: Some(\"generation-2\") }"
+        );
+    }
 }

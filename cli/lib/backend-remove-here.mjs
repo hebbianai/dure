@@ -38,7 +38,7 @@ import {
 } from "./installed-releases.mjs";
 import { prepareCheckpointHookRemoval, prepareIntegrationUninstall } from "./orchestration-integration-removal.mjs";
 import { spawnSync } from "./program-launch.mjs";
-import { LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
+import { CONTROL_EXTENSION_LOCATIONS, LIFECYCLE_EXTENSION_LOCATIONS } from "./provider-lifecycle-extensions.mjs";
 import { PUBLISHED_FILES } from "./release-uses.mjs";
 
 const REQUEST_DEADLINE_MS = 10_000;
@@ -137,6 +137,7 @@ function ownFiles({ home, dureHome, installRoot }) {
       .filter((path) => !at(path).isDirectory())),
     ...there("folder", [
       join(dureHome, "managed-backend-hooks"),
+      ...CONTROL_EXTENSION_LOCATIONS.map((location) => join(dureHome, location)),
       join(dureHome, "runtimes", "claude-code"),
       ...[home, ...entries(accounts).map((name) => join(accounts, name))]
         .flatMap((folder) => LIFECYCLE_EXTENSION_LOCATIONS.map((location) => join(folder, location))),

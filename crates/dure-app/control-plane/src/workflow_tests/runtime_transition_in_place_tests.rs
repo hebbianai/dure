@@ -176,6 +176,7 @@ fn pick(
                 .map(|effort| dure_app::AgentSpawnEffortSelectionV1::parse(effort).unwrap()),
             permission_mode,
         }),
+        target_provider_id: None,
     }
 }
 

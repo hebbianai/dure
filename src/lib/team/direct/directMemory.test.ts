@@ -81,7 +81,7 @@ describe("what the app keeps of the conversations with agents", () => {
 	});
 
 	it("keeps which message a post answers through a restart, and a post whose answer can't be read without it", async () => {
-		const answers = { seq: 5, value: { kind: "fields", values: [{ id: "f1", value: "Monday" }] } };
+		const answers = { seq: 5, value: { kind: "fields" as const, values: [{ id: "f1", value: "Monday" }] } };
 		const state = {
 			servers: {},
 			kept: {

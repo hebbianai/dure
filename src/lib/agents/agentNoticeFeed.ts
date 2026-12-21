@@ -11,8 +11,10 @@
 // person's name for the server (PR 8c). That backend tells no app of a relayed
 // notice, so none is shown or relayed twice. A phone that is paired with the
 // server too, and has the notice from there, is left out (#2247).
+// The notifier is told where an agent's notice is kept, and sends the desktop
+// none while a window shows that conversation's newest message (#2968).
 
-import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { agentBackendProfileId, noticeProfiles } from "@/lib/agents/agentBackendProfile";
 import { notifyAgentEvent } from "@/lib/agents/agentAttentionNotifier";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import {
@@ -23,6 +25,7 @@ import {
 import { agentOnHost } from "@/lib/hub/agentOnHost";
 import { currentHubAlertRules } from "@/lib/hub/alertRules";
 import { agentSeatKey } from "@/lib/hub/sidebarLayout";
+import { t } from "@/lib/i18n";
 import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
 import { listDureBackendProfilesIfAny } from "@/lib/ipc/dureBackendProfiles";
 import { resolveDureBackendSshHost } from "@/lib/ipc/dureBackendRoute";
@@ -30,9 +33,11 @@ import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	type DureAgentNoticeEventV1,
 	type DureAgentNoticeV1,
+	isNoticeId,
 	subscribeDureAgentNotices,
 } from "@/lib/ipc/dureAgentNotices";
 import {
+	type AgentNoticeReceipt,
 	agentNoticeAdmit,
 	agentNoticeReceipt,
 	type RelayedAgentNotice,
@@ -40,14 +45,8 @@ import {
 	shownServerName,
 } from "@/lib/ipc/notifications";
 import { sameSshAddress } from "@/lib/ssh/sshAddress";
+import { followWindowChatViews } from "@/lib/team/chatViews";
 import { useStore } from "@/store";
-import type { Agent } from "@/types";
-
-type StoreState = ReturnType<typeof useStore.getState>;
-
-/** A key the hub takes for a relayed notice's sender: a push id of at most
- * 64 bytes. */
-const PHONE_KEY = /^[A-Za-z0-9._:+-]{1,64}$/;
 
 /** How often a relay the backend rate-limited is tried in all, and the
  * longest it waits between two tries. The server's one budget lets one
@@ -56,19 +55,7 @@ const PHONE_KEY = /^[A-Za-z0-9._:+-]{1,64}$/;
 const RELAY_TRIES = 4;
 const MAX_RELAY_WAIT_MS = 60_000;
 
-/** The backend an Agent of this app runs on; this computer's own for one no
- * backend runs. */
-function backendProfileOf(agent: Agent): string {
-	return agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
-}
-
-/** The backends whose notices this window shows: this computer's own, and
- * each one an Agent of this app runs on. */
-export function noticeProfiles(state: Pick<StoreState, "agents">): Set<string> {
-	const profiles = new Set([LOCAL_BACKEND_PROFILE]);
-	for (const agent of state.agents) profiles.add(backendProfileOf(agent));
-	return profiles;
-}
+export { noticeProfiles };
 
 /** The profiles that reach the backend `profileId` does: itself and, for a
  * server registered as two Hosts, the other's. By the address each profile
@@ -106,7 +93,7 @@ export function noticeSenderAgentId(
 	if (!notice.sender) return null;
 	const agents = useStore
 		.getState()
-		.agents.filter((agent) => profileIds.has(backendProfileOf(agent)));
+		.agents.filter((agent) => profileIds.has(agentBackendProfileId(agent)));
 	const { agentId, key } = notice.sender;
 	const byId = agents.find((agent) => agent.id === agentId);
 	if (byId) return byId.id;
@@ -176,13 +163,12 @@ function relaySender(
 ): Pick<RelayedAgentNotice, "key" | "onHost"> | null {
 	const { agents, projects } = useStore.getState();
 	const agent = agents.find(
-		(each) => each.id === agentId && backendProfileOf(each) === profileId,
+		(each) => each.id === agentId && agentBackendProfileId(each) === profileId,
 	);
 	const key = agent && agentSeatKey(agent);
 	if (
 		!agent ||
-		!key ||
-		!PHONE_KEY.test(key) ||
+		!isNoticeId(key) ||
 		agentNotificationsMuted(agent) ||
 		!currentHubAlertRules().agentMessages
 	)
@@ -226,6 +212,29 @@ async function relayToPhones(
 	}
 }
 
+/** Tells the backend of `profileId` what the desktop did with `notice`, under
+ * the subscriber its feed named. An answer that does not arrive leaves the
+ * backend's wait to end it, and is said here: the backend then reports the
+ * notice as unconfirmed. */
+async function answerNotice(
+	profileId: string,
+	notice: DureAgentNoticeV1,
+	desktop: Pick<AgentNoticeReceipt, "status" | "reason">,
+	answer: ShowNoticeDependencies["answer"],
+): Promise<void> {
+	await answer(profileId, {
+		notice: notice.id,
+		subscriber: notice.subscriber,
+		status: desktop.status,
+		...(desktop.reason ? { reason: desktop.reason } : {}),
+	}).catch((error: unknown) => {
+		console.warn(
+			"[notices] a backend was not told what became of a notice",
+			typeof error === "string" ? error : "receipt-failed",
+		);
+	});
+}
+
 /** The sender the app's own admission charges a server's notices to: one
  * budget for each backend other than this computer's. */
 function serverNoticeSender(profileId: string): string {
@@ -250,14 +259,12 @@ export async function showBackendNotice(
 			.admit(serverNoticeSender(profileId), notice.text)
 			.catch(() => null);
 		if (admission?.outcome !== "admitted") {
-			await dependencies
-				.answer(profileId, {
-					notice: notice.id,
-					subscriber: notice.subscriber,
-					status: "not_sent",
-					reason: "rate_limited",
-				})
-				.catch(() => {});
+			await answerNotice(
+				profileId,
+				notice,
+				{ status: "not_sent", reason: "rate_limited" },
+				dependencies.answer,
+			);
 			return;
 		}
 	}
@@ -279,24 +286,21 @@ export async function showBackendNotice(
 			: relayToPhones(profileId, server, agentId, notice, dependencies);
 	// The app's `message` policy sends nothing to a phone
 	// (`NOTIFICATION_POLICY.message.phone`): a backend raises the phones' part.
+	const count = notice.summaryCount;
+	const body = count === undefined
+		? notice.text
+		: count === 1
+			? t("notifications.agentMessage.summaryOne")
+			: t("notifications.agentMessage.summaryMany", { count });
 	const desktop = await dependencies
-		.notify(agentId, "message", notice.text, {
+		.notify(agentId, "message", body, {
 			eventId: `notify:${notice.id}`,
 			...(server === null ? {} : { server }),
+			...(notice.kept ? { kept: notice.kept } : {}),
 		})
 		.then((receipt) => receipt.desktop)
 		.catch(() => ({ status: "failed" as const, reason: "dispatch-failed" }));
-	// An answer that does not arrive leaves the backend's wait to end it.
-	await dependencies
-		.answer(profileId, {
-			notice: notice.id,
-			subscriber: notice.subscriber,
-			status: desktop.status,
-			...("reason" in desktop && desktop.reason
-				? { reason: desktop.reason }
-				: {}),
-		})
-		.catch(() => {});
+	await answerNotice(profileId, notice, desktop, dependencies.answer);
 	await relayed;
 }
 
@@ -306,8 +310,9 @@ type ServerConnections = Required<
 >;
 
 /** Follows the notices of this computer's backend and of each backend this
- * app's Agents run on, while this window shows the app's alerts. `servers`
- * hears of each backend but this computer's as its feed opens and ends. */
+ * app's Agents run on, and the windows' views, while this window shows the
+ * app's alerts. `servers` hears of each backend but this computer's as its
+ * feed opens and ends. */
 export function installAgentNoticeFeed(
 	servers?: ServerConnections,
 	subscribe: SubscribeBackendFeed<DureAgentNoticeEventV1> = subscribeDureAgentNotices,
@@ -315,8 +320,10 @@ export function installAgentNoticeFeed(
 		profileId: string,
 		notice: DureAgentNoticeV1,
 	) => Promise<void> = showBackendNotice,
+	followViews: () => () => void = followWindowChatViews,
 ): () => void {
-	return installBackendProfileFeedWatch<DureAgentNoticeEventV1>({
+	const stopViews = followViews();
+	const stopFeed = installBackendProfileFeedWatch<DureAgentNoticeEventV1>({
 		profiles: noticeProfiles,
 		subscribe,
 		apply: (profileId, event) => {
@@ -330,4 +337,8 @@ export function installAgentNoticeFeed(
 			if (profileId !== LOCAL_BACKEND_PROFILE) servers?.withdraw(profileId);
 		},
 	});
+	return () => {
+		stopFeed();
+		stopViews();
+	};
 }

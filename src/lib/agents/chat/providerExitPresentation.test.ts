@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentChatProviderResume } from "@/lib/agents/chat/agentChatSessionView";
+import { sessionExitDetail } from "@/lib/agents/chat/lifecycleRowPresentation";
 import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation";
 import { t } from "@/lib/i18n";
 
@@ -103,5 +104,22 @@ describe("presentProviderExit", () => {
 			presentProviderExit({ itemId: "lifecycle-2", reason: null }, undefined)
 				.ended,
 		).toEqual({ message: t("agents.chat.providerExited") });
+	});
+
+	it("holds Resume until the backend starts the session again", () => {
+		const exit = {
+			itemId: "lifecycle-2",
+			reason: "runtime_start_failed",
+			heldUntilMs: 2_000,
+		};
+		const held = presentProviderExit(exit, undefined, 1_999);
+		expect(held.ended).toEqual({
+			message: t("agents.chat.providerExited"),
+			detail: sessionExitDetail("runtime_start_failed", 2_000),
+		});
+		expect(held.heldUntilMs).toBe(2_000);
+		expect(
+			presentProviderExit(exit, undefined, 2_000).heldUntilMs,
+		).toBeUndefined();
 	});
 });

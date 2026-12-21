@@ -15,6 +15,32 @@ pub(crate) const ADD_NAMED_BY: &str =
     "ALTER TABLE agents ADD COLUMN named_by TEXT CHECK (named_by IN ('person', 'agent'))";
 
 impl SqliteDomainStore {
+    /// Live Agent names and names reserved by admitted Runs. The latter
+    /// closes the gap before a launch materializes its Agent record.
+    pub async fn occupied_agent_names(
+        &self,
+    ) -> Result<std::collections::BTreeSet<String>, DomainStoreErrorV1> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            r#"
+            WITH names AS (
+                SELECT agent_id, display_name AS name FROM agents
+                UNION SELECT agent_id, given_name AS name FROM agents WHERE given_name IS NOT NULL
+                UNION SELECT json_extract(receipt_json, '$.plan.agentId'),
+                    json_extract(receipt_json, '$.plan.request.agentName') FROM agent_spawn_receipts
+            )
+            SELECT DISTINCT name FROM names WHERE NOT EXISTS (
+                SELECT 1 FROM agent_runtime_closes AS closed
+                WHERE closed.agent_id = names.agent_id
+                  AND json_extract(closed.removal_json, '$.completedAtMs') IS NOT NULL
+            )
+        "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_names", error))?;
+        Ok(rows.into_iter().collect())
+    }
+
     /// The names somebody gave those of `agent_ids` that have one.
     pub async fn given_agent_names(
         &self,

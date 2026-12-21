@@ -537,6 +537,7 @@ async fn deferred_driver_does_not_launch_on_repeated_drive_or_reopened_store() {
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
+        target_provider_id: None,
     };
     state
         .store
@@ -690,6 +691,7 @@ async fn requested_native_wake(
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
+        target_provider_id: None,
     };
     state
         .store

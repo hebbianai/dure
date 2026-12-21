@@ -82,7 +82,16 @@ pub(super) async fn stop_source(
     .map_err(|_| SourceStopFailure::SourceRetained(None))?;
     let operation_id = &transition.intent.operation_id;
     let mut observed = observe_source(state, &transition.intent.source, authority).await?;
-    if !transition.intent.source_stop_policy.requires_idle() {
+    // At the limit, the exact stop a discarding change takes: fenced to the
+    // conversation, which the target resumes. A legacy move keeps its plan.
+    let at_limit = transition.intent.workspace_move.is_none()
+        && matches!(&observed, SourceObservation::Inspected(inspection)
+            if limit_change_goes_over(
+                &transition.intent.source_stop_policy,
+                transition.deferred_target.is_none(),
+                inspection,
+            ).is_some());
+    if !transition.intent.source_stop_policy.requires_idle() || at_limit {
         match observed {
             SourceObservation::Inspected(inspection) => {
                 admit_stop(transition, &inspection)?;
@@ -177,6 +186,25 @@ pub(super) async fn stop_source(
         }
     }
     finish_source_stop(state, transition, authority).await
+}
+
+/// The limit a change goes over at once (#2662): the session's turn settled
+/// on its account's limit, so its provider answers nothing until the limit
+/// resets, and a change that starts its target now and keeps the
+/// conversation, such as a person's switch to another account, waits for no
+/// idle moment, whatever else the session holds. Admission and the stop both
+/// ask this. A hibernation, even one that wakes after its stop (an update's
+/// restart nobody asked for just then), keeps its rule: work its turn left,
+/// such as a shell, runs without the provider and isn't ended unasked. So do
+/// a project move and a discarding change.
+pub(super) fn limit_change_goes_over(
+    policy: &dure_app::AgentRuntimeSourceStopPolicyV1,
+    starts_now: bool,
+    inspection: &HmuxSessionInspection,
+) -> Option<dure_app::AgentTurnFailureReasonV1> {
+    (*policy == dure_app::AgentRuntimeSourceStopPolicyV1::Preserve && starts_now)
+        .then(|| inspection.limit_failure())
+        .flatten()
 }
 
 /// The native source a transition stops, while its Agent is still bound to

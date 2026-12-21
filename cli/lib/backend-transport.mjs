@@ -9,6 +9,7 @@ import { exchangeSshStdio } from "./backend-ssh-stdio.mjs";
 import { MAX_ACCEPTED_BACKEND_CAPABILITIES_V1 } from "./backend-capabilities.mjs";
 import {
   BackendTransportError,
+  environmentRecipeRefusalDetails,
   integrationRefusalDetails,
   remoteRefusalDetails,
   validTransportToken as validToken,
@@ -22,6 +23,16 @@ import { isReadable } from "node:stream";
 import { TextDecoder } from "node:util";
 
 export { BackendTransportError };
+
+export const AGENT_PERSON_INPUT_CAPABILITY = "agent_conversation.person_input.v1";
+const TURN_INPUT_OPERATIONS = new Set([
+  "agent_conversation.start_turn", "agent_conversation.steer_turn",
+  "agent_conversation.enqueue_turn", "agent_conversation.deliver_input",
+]);
+
+export function takesPersonInputOrigin(operation, capabilities) {
+  return TURN_INPUT_OPERATIONS.has(operation) && capabilities.includes(AGENT_PERSON_INPUT_CAPABILITY);
+}
 
 export const BACKEND_TRANSPORT_SCHEMA_VERSION = 1;
 export const BACKEND_TRANSPORT_API_VERSION = "dure.backend-transport/v1";
@@ -222,13 +233,15 @@ export function createBackendTransportRequest(
     requestId = randomUUID(),
     requiredCapabilities = [],
     scopeId,
+    inputOrigin,
   },
 ) {
   validateProfile(profile);
   if (
     !validToken(requestId) || !validToken(operation) || !record(body) ||
     !Array.isArray(requiredCapabilities) ||
-    (scopeId !== undefined && !validToken(scopeId))
+    (scopeId !== undefined && !validToken(scopeId)) ||
+    (inputOrigin !== undefined && (inputOrigin !== "person" || !takesPersonInputOrigin(operation, requiredCapabilities)))
   ) {
     fail("backend_transport_invalid_request");
   }
@@ -244,6 +257,7 @@ export function createBackendTransportRequest(
     kind: "dure.backend.request",
     requestId,
     operation,
+    ...(inputOrigin === undefined ? {} : { inputOrigin }),
     expected: {
       backendId: profile.expected.backendId,
       generation: profile.expected.generation,
@@ -858,8 +872,12 @@ export function backendTransportErrorReport(error, profile) {
       ...(validToken(typed.details?.reasonCode)
         ? { reasonCode: typed.details.reasonCode }
         : {}),
+      ...(validToken(typed.details?.providerCode)
+        ? { providerCode: typed.details.providerCode }
+        : {}),
       ...(typed.details?.jumpHost ? { jumpHost: typed.details.jumpHost } : {}),
       ...integrationRefusalDetails(typed.details),
+      ...environmentRecipeRefusalDetails(typed.details),
       ...(validOperationDisposition(typed.details?.disposition)
         ? { disposition: typed.details.disposition }
         : {}),

@@ -19,6 +19,8 @@ mod claude_local_command;
 mod claude_pasted_content;
 mod claude_project;
 mod conversation_summary;
+pub mod final_turn;
+pub use final_turn::provider_final_response;
 #[cfg(feature = "follow")]
 pub mod follow;
 #[cfg(feature = "hub")]
@@ -52,8 +54,8 @@ pub use pi::{find_pi_conversation, pi_turn};
 pub use tools::{
     ActivitySize, MAX_TOOL_CALLS, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, NewerCursor,
     ProviderConversationActivity, ProviderToolCall, ProviderToolResult, ProviderToolState,
-    ToolEvent, ToolEventParser, bounded_input, claude_tool_events, codex_tool_events,
-    pi_tool_events, tool_events_for,
+    TOOL_SUMMARY_FIELDS, ToolEvent, ToolEventParser, bounded_input, claude_tool_events,
+    codex_tool_events, pi_tool_events, tool_events_for,
 };
 pub use transcript_file::{
     MAX_WINDOWS_DECODED_BYTES, TranscriptWindows, bounded_windows, transcript_name,
@@ -553,40 +555,6 @@ pub fn find_codex_conversation(
     best
 }
 
-/// Preserve explicit final markers; a tool preamble is not a final response.
-pub fn provider_final_response(provider: &str, value: &Value) -> Option<String> {
-    match provider {
-        "claude"
-            if value
-                .pointer("/message/stop_reason")
-                .and_then(Value::as_str)
-                == Some("end_turn") =>
-        {
-            claude_turn(value)
-                .filter(|(role, _)| *role == ConversationTurnRole::Agent)
-                .map(|(_, text)| text)
-        }
-        "codex" => {
-            let payload = value.get("payload").unwrap_or(value);
-            if payload.get("type").and_then(Value::as_str) == Some("task_complete") {
-                return payload
-                    .get("last_agent_message")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-            }
-            (payload.get("phase").and_then(Value::as_str) == Some("final_answer"))
-                .then(|| codex_turn(value))
-                .flatten()
-                .filter(|(role, _)| *role == ConversationTurnRole::Agent)
-                .map(|(_, text)| text)
-        }
-        "pi" if pi::pi_final_reply(value) => pi_turn(value)
-            .filter(|(role, _)| *role == ConversationTurnRole::Agent)
-            .map(|(_, text)| text),
-        _ => None,
-    }
-}
-
 pub fn transcript_from_file(
     path: &Path,
     provider: &str,
@@ -846,6 +814,7 @@ struct WindowRecord {
 }
 
 struct TranscriptWindow {
+    final_turn: Option<final_turn::FinalTurn>,
     transcript: ProviderConversationTranscript,
     tools: Vec<ProviderToolCall>,
     older_cursor: Option<u64>,
@@ -922,6 +891,7 @@ fn read_window(
         .transpose()?;
     let mut lossless = !branch.as_ref().is_some_and(|branch| branch.broken);
     let mut final_response = None;
+    let mut final_turn = final_turn::Collector::new(records_start == 0 && lossless);
     let mut records = VecDeque::<WindowRecord>::new();
     let mut compactions = CompactionReader::default();
     let (mut output_bytes, mut entry_count) = (0usize, 0usize);
@@ -952,6 +922,7 @@ fn read_window(
             Ok(line) => std::borrow::Cow::Borrowed(line),
             Err(_) => {
                 lossless = false;
+                final_turn.unread_record();
                 String::from_utf8_lossy(raw)
             }
         };
@@ -959,10 +930,12 @@ fn read_window(
             Ok(value) => value,
             Err(_) => {
                 lossless = false;
+                final_turn.unread_record();
                 continue;
             }
         };
         unterminated_tail = !terminated;
+        final_turn.record(provider, &value, record_offset, parse);
         if let Some(text) =
             provider_final_response(provider, &value).filter(|text| !text.trim().is_empty())
         {
@@ -1119,6 +1092,7 @@ fn read_window(
         .map_err(read_error)?;
     }
     Ok(TranscriptWindow {
+        final_turn: final_turn.finish(),
         transcript: ProviderConversationTranscript {
             schema_version: 1,
             provider: provider.to_string(),
@@ -1450,6 +1424,63 @@ pub fn claude_message_end_cursor(
     })
     .map(|record| record.map(|(offset, length)| offset + length))
     .map_err(read_error)
+}
+
+/// The complete assistant text blocks recorded for `provider_message_id` in a
+/// Claude conversation's JSONL transcript, in chronological order. Used to
+/// backfill an answer whose live stream lost fragments across a Host replay
+/// gap during backend handover (#2565).
+pub fn claude_assistant_message_texts(
+    claude_projects: &Path,
+    conversation_id: &str,
+    provider_message_id: &str,
+) -> Result<Vec<String>, String> {
+    let message_id = !provider_message_id.is_empty()
+        && provider_message_id.len() <= 256
+        && provider_message_id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "._:+-_".contains(character));
+    if !safe_id(conversation_id) || !message_id {
+        return Err("provider conversation id is invalid".to_string());
+    }
+    let path = find_claude_conversation(claude_projects, conversation_id)
+        .map(|(_, path)| path)
+        .ok_or_else(|| "provider conversation was not found".to_string())?;
+    let content = bounded_suffix(&path, MAX_SESSION_SETTINGS_SOURCE_BYTES)
+        .ok_or_else(|| "read provider transcript".to_string())?;
+    let mut texts = Vec::new();
+    for line in content.lines() {
+        if !line.contains(provider_message_id) {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if value.get("type").and_then(Value::as_str) != Some("assistant")
+            || value
+                .get("isSidechain")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            || value.pointer("/message/id").and_then(Value::as_str) != Some(provider_message_id)
+        {
+            continue;
+        }
+        match value.pointer("/message/content") {
+            Some(Value::String(text)) if !text.is_empty() => texts.push(text.clone()),
+            Some(Value::Array(blocks)) => {
+                for block in blocks {
+                    if block.get("type").and_then(Value::as_str) == Some("text")
+                        && let Some(text) = block.get("text").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        texts.push(text.to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(texts)
 }
 
 /// The model and reasoning effort a conversation's latest main-thread turn

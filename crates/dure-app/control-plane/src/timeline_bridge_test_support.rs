@@ -18,6 +18,13 @@ pub(crate) async fn conversation_fixture(
     provider_id: &str,
     conversation_ref: &str,
 ) -> (TempDir, Arc<ConversationService>, AgentInteractionBindingV1) {
+    conversation_with_reference(provider_id, Some(conversation_ref)).await
+}
+
+pub(crate) async fn conversation_with_reference(
+    provider_id: &str,
+    conversation_ref: Option<&str>,
+) -> (TempDir, Arc<ConversationService>, AgentInteractionBindingV1) {
     let temporary = TempDir::new().unwrap();
     let store = Arc::new(
         SqliteDomainStore::open(temporary.path().join("domain.sqlite"))
@@ -67,14 +74,14 @@ pub(crate) async fn conversation_fixture(
         agent_id,
         provider_id,
         execution_profile: AgentExecutionProfileV1::ProviderDefault,
-        provider_conversation_ref: Some(conversation_ref.into()),
+        provider_conversation_ref: conversation_ref.map(str::to_owned),
         runtime: AgentProviderRuntimeFenceV1 {
             runtime_generation: "runtime-history".into(),
             provider_epoch: "provider-history".into(),
         },
         timeline_epoch: AgentTimelineEpochV1::new("timeline-history").unwrap(),
         binding_revision: 1,
-        history_complete: false,
+        history_complete: conversation_ref.is_none(),
         created_at_ms: 1,
         updated_at_ms: 1,
     };
@@ -233,6 +240,7 @@ pub(crate) async fn replace_runtime_during_a_turn(
             target_execution_profile: binding.execution_profile.clone(),
             provider_conversation_ref: binding.provider_conversation_ref.clone(),
             replaced_at_ms: binding.updated_at_ms + 1,
+            target_provider_id: None,
         })
         .await
         .unwrap()

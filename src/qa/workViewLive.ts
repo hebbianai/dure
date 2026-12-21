@@ -1,12 +1,19 @@
-import { spawnAgent } from "@/lib/cli/cliServer";
+import { addAgent } from "@/lib/agents/agentRegistration";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
-import { sendHmuxAgentCommandInput } from "@/lib/sessions/managed/managedAgentInput";
-import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
+import {
+	sendHmuxAgentCommandInput,
+	sendHmuxInitialAgentPrompt,
+} from "@/lib/sessions/managed/managedAgentInput";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { openAgentPanel } from "@/lib/workspace/dock";
+import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
 import { useStore } from "@/store";
+import type { Agent } from "@/types";
 
 /** What work-view-live-home-setup.mjs wrote: the project the agent works in
  * and the turns the stand-in API answers, step by step. */
@@ -192,9 +199,36 @@ async function followTurn(
 	});
 }
 
-/** Inside the real App in WKWebView: a real Claude Code agent, started the
- * way `dure runs` starts one, works through two multi-step turns while the
- * Work detail shows it; the client captures frames as each step arrives. */
+/** Registers a Claude Code agent in the project root, starts its Host session
+ * with the first prompt and opens its pane in the active Space. */
+async function startAgent(
+	projectId: string,
+	name: string,
+	prompt: string,
+): Promise<Agent> {
+	const agent = await addAgent({
+		projectId,
+		name,
+		provider: "claude",
+		useWorktree: false,
+	});
+	const runtime = beginManagedRuntimeEnsure(agent, {
+		columns: 120,
+		rows: 30,
+		initialPrompt: prompt,
+	});
+	check(runtime, "The agent has no Host session to start");
+	const { agent: started, initialPromptAccepted } = await runtime.receipt;
+	const spaceId = useStore.getState().activeSpaceId;
+	await waitForDesktopDockview(spaceId);
+	check(openAgentPanel(spaceId, started), `Space ${spaceId} is not mounted`);
+	if (!initialPromptAccepted) await sendHmuxInitialAgentPrompt(started, prompt);
+	return started;
+}
+
+/** Inside the real App in WKWebView: a real Claude Code agent works through
+ * two multi-step turns while the Work detail shows it; the client captures
+ * frames as each step arrives. */
 async function run(report: (phase: string, facts?: object) => void) {
 	const home = await homeDir();
 	check(
@@ -222,14 +256,12 @@ async function run(report: (phase: string, facts?: object) => void) {
 	});
 	await marker(home, "work-view-live-api-ready");
 	await holdTheme("light");
-	const agent = await spawnAgent({
-		project: "qa-live-project",
-		provider: "claude",
-		name: "release-walkthrough",
-		prompt: first.prompt,
-		useWorktree: false,
-	});
-	useWindowSidebarStore.getState().setTab("work");
+	const agent = await startAgent(
+		"qa-live-project",
+		"release-walkthrough",
+		first.prompt,
+	);
+	openWorkColumnsForQa();
 	useWorkViewStore.getState().select(agent.id);
 	await followTurn(agent.id, first, "light", report);
 	await marker(home, "work-view-live-captured-light");

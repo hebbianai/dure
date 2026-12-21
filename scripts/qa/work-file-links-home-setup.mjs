@@ -34,9 +34,12 @@ const FEW = endedAgent(home, "qa-links-few", "Review the billing brief", "claude
 const MANY = endedAgent(home, "qa-links-many", "Rename the billing flags", "claude");
 const NONE = endedAgent(home, "qa-links-none", "Check the release notes", "claude");
 
+const BRIEF = path.join(home, ".dure", "chat-attachments", "qa", "billing-brief.pdf");
+
 const TRANSCRIPTS = new Map([
   [FEW, [
-    user("Where did you put the review?"),
+    // A file the person sent, as the composer references Dure's copy of it.
+    user(`Where did you put the review of this brief?\n\nRead the attached image 1 before starting: ${BRIEF}`),
     answer([
       "The whole review is in ~/briefs/review.md, and the one fix it asks for is in `app/billing/invoice.ts:42`.",
       "",

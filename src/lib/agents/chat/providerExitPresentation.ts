@@ -3,6 +3,7 @@ import {
 	presentBackendRefusal,
 } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatProviderResume } from "@/lib/agents/chat/agentChatSessionView";
+import { sessionExitDetail } from "@/lib/agents/chat/lifecycleRowPresentation";
 import type { ObservedProviderExit } from "@/lib/agents/chat/observedRuntimeFacts";
 import { t } from "@/lib/i18n";
 
@@ -17,6 +18,9 @@ export interface ProviderExitNotice {
 	readonly action: string;
 	/** A Resume is running; the action waits for it. */
 	readonly pending: boolean;
+	/** Until when the backend starts nothing for the session, so Resume
+	 * waits too: the detail names the time. Absent once it has passed. */
+	readonly heldUntilMs?: number;
 }
 
 /** A `relaunched` Resume whose exit is still current is waiting for the
@@ -43,6 +47,7 @@ const RESUME_PRESENTATION = {
 export function presentProviderExit(
 	exit: ObservedProviderExit,
 	resume: AgentChatProviderResume | undefined,
+	nowMs: number = Date.now(),
 ): ProviderExitNotice {
 	// A Resume answers only the exit it was asked for.
 	const answered = resume?.exitItemId === exit.itemId ? resume : undefined;
@@ -54,10 +59,14 @@ export function presentProviderExit(
 	return {
 		ended: {
 			message: t("agents.chat.providerExited"),
-			...(exit.reason && { detail: exit.reason }),
+			...(exit.reason && {
+				detail: sessionExitDetail(exit.reason, exit.heldUntilMs),
+			}),
 		},
 		action: t(presentation.action),
 		pending: presentation.pending,
+		...(exit.heldUntilMs !== undefined &&
+			nowMs < exit.heldUntilMs && { heldUntilMs: exit.heldUntilMs }),
 		...("outcome" in presentation && {
 			outcome: {
 				message: t(presentation.outcome, { reason: refusal?.message ?? "" }),

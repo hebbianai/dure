@@ -1,5 +1,8 @@
 mod interaction_progress;
+mod new_agent_tests;
+mod phone_new_tests;
 mod project_move_tests;
+mod provider_move_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -9,9 +12,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use agent_orchestration::domain::{DecisionState, InteractionRecord, InteractionTarget};
 use dure_app::{
-    AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1,
-    AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1,
+    AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
     AgentProviderRuntimeFenceV1, AgentRecordV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1,
     AgentRuntimeCloseStateV1, AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore,
@@ -79,6 +82,7 @@ mod client_outbox_tests;
 mod convergence;
 mod conversation_lookup_tests;
 mod conversation_resume_tests;
+mod deliver_input_tests;
 mod desktop_operations_tests;
 mod dispatch_stop_tests;
 mod event_canary_tests;
@@ -88,6 +92,7 @@ mod graph_runtime_tests;
 mod inbox_digest_tests;
 mod kept_notice_tests;
 mod managed_create_reconcile_tests;
+mod managed_rehost_sweep_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_group_limit_tests;
@@ -249,13 +254,14 @@ impl workflow_launch::CredentialAwareWorkflowSessionLauncher for FakeLauncher {
     }
 }
 
-struct FailOnceProfilePreparer {
+/// The native preparer, counting each preparation.
+struct CountingProfilePreparer {
     attempts: Arc<AtomicUsize>,
     delegate: provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer,
 }
 
 impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
-    for FailOnceProfilePreparer
+    for CountingProfilePreparer
 {
     fn prepare(
         &self,
@@ -265,11 +271,7 @@ impl provider_credential_profile::ProviderCredentialProfileLaunchPreparer
         dure_provider_profile::PreparedProviderProfileLaunch,
         provider_credential_profile::ProviderCredentialLaunchFailureV1,
     > {
-        if self.attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-            return Err(
-                provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.into(),
-            );
-        }
+        self.attempts.fetch_add(1, Ordering::SeqCst);
         self.delegate.prepare(provider_id, directory)
     }
 }
@@ -718,6 +720,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RepairableReplac
                 target_execution_profile: request.execution_profile,
                 provider_conversation_ref: request.provider_conversation_ref,
                 replaced_at_ms: 30,
+                target_provider_id: None,
             };
             return Box::pin(async move {
                 store
@@ -839,6 +842,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
                 target_execution_profile: request.execution_profile,
                 provider_conversation_ref: request.provider_conversation_ref,
                 replaced_at_ms: 30 + attempt as i64,
+                target_provider_id: None,
             };
             let replaced = store
                 .replace_agent_interaction_runtime(&replacement)
@@ -931,6 +935,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
                 target_execution_profile,
                 provider_conversation_ref: source.provider_conversation_ref.clone(),
                 replaced_at_ms: source.updated_at_ms.saturating_add(1),
+                target_provider_id: None,
             };
             let retired = store
                 .replace_agent_interaction_runtime(&replacement)
@@ -1595,8 +1600,11 @@ async fn fixture_with_source_launch_authority(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: crate::agent_operation_lock::AgentOperationLocks::default(),
+        agent_start_names: tokio::sync::Mutex::new(()),
+        agent_directory_root: root.path().join("Dure/Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
+        wake_watch: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
@@ -1897,8 +1905,11 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_conversation_runtimes,
         agent_conversations,
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
+        agent_start_names: tokio::sync::Mutex::new(()),
+        agent_directory_root: state.agent_directory_root.clone(),
         run_links: Default::default(),
         child_hosts: Default::default(),
+        wake_watch: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
@@ -3433,7 +3444,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         provider_credential_profile::ProviderCredentialProfileRegistry::with_launch_preparer(
             root.path().to_path_buf(),
             Arc::clone(&state.store),
-            Arc::new(FailOnceProfilePreparer {
+            Arc::new(CountingProfilePreparer {
                 attempts: Arc::clone(&preparation_attempts),
                 delegate:
                     provider_credential_profile::NativeProviderCredentialProfileLaunchPreparer::new(
@@ -3458,8 +3469,15 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
             credential_generation: Some(registered.credential_generation.clone()),
         }),
         target_launch_selection: None,
+        target_provider_id: None,
     };
 
+    // Account B's folder holds a skills folder of its own, where the launch
+    // links the shared one: its preparation refuses the switch, which names
+    // that folder and what to do as a start would (#2733).
+    let own_skills = profile_directory.join("skills");
+    fs::create_dir_all(own_skills.join("own")).unwrap();
+    fs::write(own_skills.join("own/SKILL.md"), b"kept by hand").unwrap();
     let preparation_error =
         agent_runtime_transition_apply::apply(&state, attempt_id, apply_body.clone())
             .await
@@ -3468,6 +3486,19 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
         preparation_error.code,
         provider_credential_profile::ProviderCredentialProfileErrorV1::Unavailable.code()
     );
+    assert_eq!(
+        preparation_error.message,
+        "credential_overlay_wrong_type: the account folder has its own skills where Dure \
+         links the shared ones from the provider's home; move them out of the folder and \
+         try again"
+    );
+    // The CLI and the desktop app read the folder's entries from these words.
+    let contract = include_str!("../../../../cli/lib/contracts/account-preparation-check.mjs");
+    let (_, check) = preparation_error.message.split_once(": ").unwrap();
+    let (own, rest) = check.split_once("skills").unwrap();
+    for words in [own, rest] {
+        assert!(contract.contains(&format!("\"{words}\"")), "{words}");
+    }
     assert!(launcher.requests().is_empty());
     assert!(!stop_calls_path.exists());
     // The target login is prepared before the switch is admitted, so its
@@ -3482,6 +3513,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
             .is_none()
     );
 
+    fs::rename(&own_skills, root.path().join("moved-skills")).unwrap();
     let applied = agent_runtime_transition_apply::apply(&state, attempt_id, apply_body)
         .await
         .unwrap();
@@ -3644,7 +3676,7 @@ async fn a_busy_backend_can_still_be_stopped_and_one_without_authority_says_whos
     assert!(admit("backend.shutdown").is_ok());
     drop(busy);
     assert_eq!(
-        admit("agent_checkpoint.read").unwrap_err().code,
+        admit("agent_checkpoint.binding.ensure").unwrap_err().code,
         "recovering"
     );
 }
@@ -3798,6 +3830,29 @@ async fn initialize_structured_source_on_account(
     model: Option<&str>,
     execution_profile: AgentExecutionProfileV1,
 ) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
+    initialize_structured_source_as(
+        state,
+        agent_id,
+        provider_id,
+        provider_conversation_ref,
+        model,
+        execution_profile,
+        "interaction-retained",
+    )
+    .await
+}
+
+/// A Chat source whose binding is the interaction session `interaction`, so
+/// that several agents of one fixture each have their own.
+async fn initialize_structured_source_as(
+    state: &ServiceState,
+    agent_id: AgentIdV1,
+    provider_id: ProviderIdV1,
+    provider_conversation_ref: Option<&str>,
+    model: Option<&str>,
+    execution_profile: AgentExecutionProfileV1,
+    interaction: &str,
+) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
     let source = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent_id.clone(),
@@ -3818,7 +3873,7 @@ async fn initialize_structured_source_on_account(
         .unwrap();
     let binding = AgentInteractionBindingV1 {
         schema_version: 1,
-        interaction_session_id: AgentInteractionSessionIdV1::new("interaction-retained").unwrap(),
+        interaction_session_id: AgentInteractionSessionIdV1::new(interaction).unwrap(),
         agent_id: agent_id.clone(),
         provider_id: provider_id.clone(),
         execution_profile,
@@ -3865,6 +3920,7 @@ async fn admit_structured_to_native_transition(state: &ServiceState) -> (AgentId
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -3939,6 +3995,7 @@ async fn admit_structured_credential_transition(
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4149,6 +4206,7 @@ async fn native_transition_converges_a_missing_conversation_from_exact_hmux_iden
             share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -4378,6 +4436,7 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4592,6 +4651,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4691,6 +4751,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             requested_at_ms: 21,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4923,6 +4984,7 @@ async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup(
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
+        target_provider_id: None,
     };
     // As in production, the Agent's lock keeps recovery, which rescans on its
     // own interval, off the journal until the target is recorded.

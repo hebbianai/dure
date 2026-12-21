@@ -111,6 +111,12 @@ pub fn read_local(path: &str, max_bytes: Option<u64>) -> Result<FileContent, Str
 /// 로컬 텍스트 파일 저장. 같은 디렉토리에 임시 파일을 쓰고 rename 해 부분 기록을
 /// 남기지 않는다(에이전트가 동시에 읽어도 반쪽 파일을 보지 않도록).
 pub fn write_local(path: &str, content: &str) -> Result<u64, String> {
+    write_local_bytes(path, content.as_bytes())
+}
+
+/// Saves bytes over the local file at `path` the way `write_local` saves
+/// text: whole or not at all, keeping an existing file's permissions.
+pub fn write_local_bytes(path: &str, bytes: &[u8]) -> Result<u64, String> {
     use std::io::Write;
     let p = std::path::Path::new(path);
     if p.is_dir() {
@@ -126,7 +132,6 @@ pub fn write_local(path: &str, content: &str) -> Result<u64, String> {
         .unwrap_or_else(|| "file".into());
     let tmp = dir.join(format!(".{name}.agent-ide.tmp"));
 
-    let bytes = content.as_bytes();
     let write_result = (|| -> Result<(), String> {
         let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         f.write_all(bytes).map_err(|e| e.to_string())?;

@@ -47,6 +47,8 @@ fn post(conversation: &ResourceId, body: &str) -> Command {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: ClientId::new(format!("c-{body}")).expect("a client id"),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }

@@ -98,6 +98,17 @@ pub(crate) async fn hibernate(
     attempt_id: &str,
     body: HibernateBodyV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
+    let _guard = state.agent_operations.acquire(&body.agent_id).await;
+    hibernate_locked(state, attempt_id, body).await
+}
+
+/// [`hibernate`], for a caller that holds the Agent's operation lock from
+/// its own check on: a Chat's move to this build (#2553).
+pub(crate) async fn hibernate_locked(
+    state: &ServiceState,
+    attempt_id: &str,
+    body: HibernateBodyV1,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, crate::BackendDispatchError> {
     if body.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1
         || body.expected_source_revision < 1
         || (body.wake_after_stop && body.expected_idle.is_some())
@@ -113,7 +124,6 @@ pub(crate) async fn hibernate(
     {
         return Err("agent_runtime_hibernate_request_invalid".into());
     }
-    let _guard = state.agent_operations.acquire(&body.agent_id).await;
     if !state.is_mutation_authority() {
         return Err("recovering: backend authority is switching generations".into());
     }
@@ -216,6 +226,7 @@ pub(crate) async fn hibernate(
         target_interaction_profile: source.interaction_profile,
         target_execution_profile,
         target_launch_selection: None,
+        target_provider_id: None,
     };
     let admission = admission::load_or_admit_with_activation(
         state,

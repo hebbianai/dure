@@ -102,7 +102,7 @@ macro_rules! message_where {
         concat!(
             "SELECT id, conversation, seq, thread_root, author, on_behalf_of, body, mentions,
                     client_id, created_at_ms, edited_at_ms, deleted_at_ms, replies,
-                    not_delivered, reactions, device, sent_at_ms, signed
+                    not_delivered, reactions, device, sent_at_ms, signed, ask, answers
              FROM message WHERE ",
             $condition
         )
@@ -253,6 +253,9 @@ statements! {
     MESSAGE = message_where!("conversation = ?1 AND seq = ?2");
     MESSAGE_BY_ID = message_where!("id = ?1");
     MESSAGE_BY_CLIENT = message_where!("author = ?1 AND client_id = ?2");
+    LAST_MESSAGE_BY = message_where!(
+        "conversation = ?1 AND author = ?2 ORDER BY seq DESC LIMIT 1"
+    );
     /// The messages under one root, or with none, the top-level ones.
     MESSAGES_AFTER = message_where!(
         "conversation = ?1 AND thread_root IS ?2 AND seq > ?3 ORDER BY seq LIMIT ?4"
@@ -268,9 +271,10 @@ statements! {
     ADD_MESSAGE =
         "INSERT INTO message (id, conversation, seq, thread_root, author, on_behalf_of, body,
                               mentions, client_id, created_at_ms, edited_at_ms, deleted_at_ms,
-                              replies, not_delivered, reactions, device, sent_at_ms, signed)
+                              replies, not_delivered, reactions, device, sent_at_ms, signed,
+                              ask, answers)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18)";
+                 ?18, ?19, ?20)";
     /// Only the message after the newest one becomes the newest.
     MOVE_LAST_SEQ =
         "UPDATE conversation SET last_seq = ?2, last_at_ms = ?3 WHERE id = ?1 AND last_seq = ?2 - 1";
@@ -280,9 +284,19 @@ statements! {
          WHERE conversation = ?1 AND seq = ?2";
     DELETE_MESSAGE =
         "UPDATE message SET body = '', mentions = '[]', reactions = '[]', deleted_at_ms = ?3,
-                            sent_at_ms = NULL,
+                            sent_at_ms = NULL, ask = NULL, answers = NULL,
                             signed = ?4
          WHERE conversation = ?1 AND seq = ?2";
+    SET_ASK = "UPDATE message SET ask = ?3 WHERE conversation = ?1 AND seq = ?2";
+    /// The questions that wait, oldest first.
+    OPEN_ASKS = "SELECT seq FROM open_ask WHERE conversation = ?1 ORDER BY seq LIMIT ?2";
+    /// One question waits, asked by the message's author.
+    OPEN_ASK =
+        "INSERT INTO open_ask (conversation, seq, author, by_ms)
+         SELECT conversation, seq, author, ?3 FROM message WHERE conversation = ?1 AND seq = ?2
+         ON CONFLICT (conversation, seq) DO UPDATE SET by_ms = excluded.by_ms";
+    /// One no longer does.
+    CLOSE_ASK = "DELETE FROM open_ask WHERE conversation = ?1 AND seq = ?2";
     SET_REACTIONS = "UPDATE message SET reactions = ?3 WHERE conversation = ?1 AND seq = ?2";
 
     /// A file received for a conversation, by its id there, or by the

@@ -355,45 +355,27 @@ fn stopped_by(stop: &str, tool: Option<&str>) -> (AgentGoalStatusV1, String) {
     (status, detail)
 }
 
-async fn prepare_on(
+/// The active goal of `agent_id` at `revision`, if it has one.
+async fn active_at_on(
     connection: &mut SqliteConnection,
-    request: &AgentGoalTurnRequestV1,
-) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
-    let Some(goal) = read_on(connection, &request.agent_id).await? else {
-        return Ok(None);
-    };
-    if goal.status != AgentGoalStatusV1::Active || goal.revision != request.goal_revision {
-        return Ok(None);
-    }
-    let binding = binding_for_agent_on(connection, &request.agent_id)
+    agent_id: &AgentIdV1,
+    revision: u64,
+) -> Result<Option<AgentGoalRecordV1>, DomainStoreErrorV1> {
+    Ok(read_on(connection, agent_id)
         .await?
-        .ok_or_else(|| DomainStoreErrorV1::NotFound {
-            entity: "agent_interaction",
-            id: request.agent_id.to_string(),
-        })?;
-    if binding.interaction_session_id != request.intent.interaction_session_id {
-        return Err(conflict(
-            &request.agent_id,
-            "goal continuation belongs to another conversation",
-        ));
-    }
-    if timeline_cursor_on(connection, &binding).await? != request.expected_cursor {
-        return Ok(None);
-    }
-    if goal.activation_cursor.epoch != binding.timeline_epoch {
-        settle_on(
-            connection,
-            goal,
-            AgentGoalStatusV1::Paused,
-            "conversation_changed",
-            request.intent.requested_at_ms,
-        )
-        .await?;
-        return Ok(None);
-    }
-    // The newest stopping row since the goal was set: a failed or canceled
-    // turn or session, a canceled tool, or a request a person declined. A
-    // later ready/success event cannot hide it until an explicit goal resume
+        .filter(|goal| goal.status == AgentGoalStatusV1::Active && goal.revision == revision))
+}
+
+/// The newest stopping row since `goal` was set, as the kind of stop it
+/// names and, for a tool, the tool's name.
+async fn stopping_row_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    goal: &AgentGoalRecordV1,
+) -> Result<Option<(String, Option<String>)>, DomainStoreErrorV1> {
+    // A stopping row is a failed or canceled turn or session, a canceled
+    // tool, or a request a person declined. A later ready/success event
+    // cannot hide it until an explicit goal resume
     // or an accepted recovery of that exact failed input; this also covers a
     // missed broadcast. A failed tool is not one: the agent saw the result in
     // its turn and assesses it. A person's "no" is the answer Dure delivered,
@@ -402,7 +384,7 @@ async fn prepare_on(
     // goal only while it stands: the person's own message after it moves
     // past it, as it does for the guard in `put_on`.
     // Only this file's constant SQL is interpolated.
-    let stopping = sqlx::query_as::<_, (String, Option<String>)>(AssertSqlSafe(format!("SELECT CASE json_extract(body_json, '$.type') \
+    sqlx::query_as::<_, (String, Option<String>)>(AssertSqlSafe(format!("SELECT CASE json_extract(body_json, '$.type') \
         WHEN 'tool' THEN 'tool_' || json_extract(body_json, '$.state') \
         WHEN 'pending_answer' THEN {DECLINE_STOP} \
         ELSE json_extract(body_json, '$.state') END, \
@@ -423,17 +405,61 @@ async fn prepare_on(
         ORDER BY sequence DESC LIMIT 1", standing_decline = standing_decline())))
         .bind(binding.interaction_session_id.as_str()).bind(binding.timeline_epoch.as_str())
         .bind(goal.activation_cursor.sequence).fetch_optional(&mut *connection).await
-        .map_err(|error| map_sqlx("read_goal_terminal_boundary", error))?;
-    if let Some((stop, tool)) = stopping {
-        let (status, detail) = stopped_by(&stop, tool.as_deref());
-        settle_on(
-            connection,
-            goal,
-            status,
-            &detail,
-            request.intent.requested_at_ms,
-        )
-        .await?;
+        .map_err(|error| map_sqlx("read_goal_terminal_boundary", error))
+}
+
+/// Settles `goal` when its conversation stopped it, and returns it settled:
+/// a new timeline pauses it, and the newest stopping row since it was set
+/// fails or pauses it ([`stopped_by`]). `None` when nothing stops it. The
+/// preparation of the goal's next turn applies it, and so does a goal whose
+/// conversation has no provider to start that turn, before it asks for one
+/// (#3306).
+async fn settle_if_stopped_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    goal: &AgentGoalRecordV1,
+    observed_at_ms: i64,
+) -> Result<Option<AgentGoalRecordV1>, DomainStoreErrorV1> {
+    let (status, detail) = if goal.activation_cursor.epoch != binding.timeline_epoch {
+        (AgentGoalStatusV1::Paused, "conversation_changed".to_owned())
+    } else {
+        match stopping_row_on(connection, binding, goal).await? {
+            Some((stop, tool)) => stopped_by(&stop, tool.as_deref()),
+            None => return Ok(None),
+        }
+    };
+    settle_on(connection, goal.clone(), status, &detail, observed_at_ms)
+        .await
+        .map(Some)
+}
+
+async fn prepare_on(
+    connection: &mut SqliteConnection,
+    request: &AgentGoalTurnRequestV1,
+) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+    let Some(goal) = active_at_on(connection, &request.agent_id, request.goal_revision).await?
+    else {
+        return Ok(None);
+    };
+    let binding = binding_for_agent_on(connection, &request.agent_id)
+        .await?
+        .ok_or_else(|| DomainStoreErrorV1::NotFound {
+            entity: "agent_interaction",
+            id: request.agent_id.to_string(),
+        })?;
+    if binding.interaction_session_id != request.intent.interaction_session_id {
+        return Err(conflict(
+            &request.agent_id,
+            "goal continuation belongs to another conversation",
+        ));
+    }
+    if timeline_cursor_on(connection, &binding).await? != request.expected_cursor {
+        return Ok(None);
+    }
+    if settle_if_stopped_on(connection, &binding, &goal, request.intent.requested_at_ms)
+        .await?
+        .is_some()
+    {
         return Ok(None);
     }
     if !automatic_turn_ready_on(connection, &binding).await? {
@@ -442,6 +468,21 @@ async fn prepare_on(
     record_goal_turn_intent_on(connection, &request.intent, &goal.objective, goal.revision)
         .await
         .map(Some)
+}
+
+async fn settle_stopped_on(
+    connection: &mut SqliteConnection,
+    agent_id: &AgentIdV1,
+    expected_revision: u64,
+    observed_at_ms: i64,
+) -> Result<Option<AgentGoalRecordV1>, DomainStoreErrorV1> {
+    let Some(goal) = active_at_on(connection, agent_id, expected_revision).await? else {
+        return Ok(None);
+    };
+    let Some(binding) = binding_for_agent_on(connection, agent_id).await? else {
+        return Ok(None);
+    };
+    settle_if_stopped_on(connection, &binding, &goal, observed_at_ms).await
 }
 
 impl AgentGoalStore for SqliteDomainStore {
@@ -522,6 +563,29 @@ impl AgentGoalStore for SqliteDomainStore {
         })
     }
 
+    fn settle_stopped_agent_goal<'a>(
+        &'a self,
+        agent_id: &'a AgentIdV1,
+        expected_revision: u64,
+        observed_at_ms: i64,
+    ) -> DomainStoreFuture<'a, Option<AgentGoalRecordV1>> {
+        Box::pin(async move {
+            let mut connection = self
+                .pool
+                .begin_with("BEGIN IMMEDIATE")
+                .await
+                .map_err(|error| map_sqlx("settle_stopped_agent_goal", error))?;
+            let result =
+                settle_stopped_on(&mut connection, agent_id, expected_revision, observed_at_ms)
+                    .await?;
+            connection
+                .commit()
+                .await
+                .map_err(|error| map_sqlx("settle_stopped_agent_goal", error))?;
+            Ok(result)
+        })
+    }
+
     fn fail_agent_goal<'a>(
         &'a self,
         agent_id: &'a AgentIdV1,
@@ -536,12 +600,10 @@ impl AgentGoalStore for SqliteDomainStore {
                 .await
                 .map_err(|error| map_sqlx("fail_agent_goal", error))?;
             let result = async {
-                let Some(goal) = read_on(&mut connection, agent_id).await? else {
+                let Some(goal) = active_at_on(&mut connection, agent_id, expected_revision).await?
+                else {
                     return Ok(None);
                 };
-                if goal.revision != expected_revision || goal.status != AgentGoalStatusV1::Active {
-                    return Ok(None);
-                }
                 settle_on(
                     &mut connection,
                     goal,

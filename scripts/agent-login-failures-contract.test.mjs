@@ -1,6 +1,9 @@
 import { expect, test } from "vitest";
 import { AGENT_BUSY_REASONS } from "../cli/lib/contracts/agent-busy-reasons.mjs";
-import { AGENT_LOGIN_FAILURES, OWN_LOGIN_REFUSALS, ownLoginFailure } from "../cli/lib/contracts/agent-login-failures.mjs";
+import {
+  AGENT_LOGIN_FAILURES, OWN_LOGIN_REFUSALS, RESUME_LOGIN_REFUSALS, clearsBySwitchingAgain, ownLoginFailure,
+  resumeLoginFailure,
+} from "../cli/lib/contracts/agent-login-failures.mjs";
 import { withOwnLoginGuidance, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
 
 // The backend keeps a session whose own login failed with these reason
@@ -40,4 +43,23 @@ test("a refusal of the session's own login before anything stops names one of th
   for (const other of ["provider_credential_profile_conflict", "toString", "", undefined]) {
     expect(ownLoginFailure(other), String(other)).toBeUndefined();
   }
+});
+
+test("a Resume's reason names one of those failures, and a code nobody listed names none", () => {
+  for (const failure of AGENT_LOGIN_FAILURES) expect(resumeLoginFailure(failure), failure).toBe(failure);
+  for (const [code, failure] of Object.entries(RESUME_LOGIN_REFUSALS)) {
+    expect(AGENT_LOGIN_FAILURES, code).toContain(failure);
+    expect(resumeLoginFailure(code), code).toBe(failure);
+  }
+  for (const other of ["agent_future_login_reason", "agent_working", "toString", "", undefined, 7]) {
+    expect(resumeLoginFailure(other), String(other)).toBeUndefined();
+  }
+});
+
+test("Claude's Resume codes don't change what the other callers read", () => {
+  for (const code of Object.keys(RESUME_LOGIN_REFUSALS)) expect(ownLoginFailure(code), code).toBeUndefined();
+});
+
+test("only a login registered again clears by switching to its account again", () => {
+  expect(AGENT_LOGIN_FAILURES.filter(clearsBySwitchingAgain)).toEqual(["managed_provider_credential_stale"]);
 });

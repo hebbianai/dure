@@ -4,6 +4,7 @@ import { runBoundedCommand } from "./bounded-command.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { validSpawnParent } from "./contracts/spawn-parent.mjs";
 import { exactKeys } from "./contracts/wire-validation.mjs";
+import { readSourceSession } from "./managed-rehost-source-host.mjs";
 import { sessionAgentIds } from "./run-agent-selection.mjs";
 
 export const CONVERSATION_RESOLVE_CAPABILITY = "agent_runtime.conversation.resolve.v1";
@@ -61,6 +62,20 @@ async function localSessions({ providerId, conversationId, backend, native: { co
 
 const runs = (session) => session?.health === "healthy";
 
+/** The backend's observation of one Agent's runtime now. */
+async function observeAgent(agentId, { backend, requestBackend }) {
+  const observed = await collectAgentRuntimeCommand({ args: ["get", agentId], resolveBackend: async () => backend, requestBackend });
+  if (!observed.ok) throw Object.assign(new Error(observed.error.message), { code: observed.error.code });
+  return observed.result;
+}
+
+const terminalOf = ({ state, receipt }) =>
+  state === "stable" && receipt.authority?.interactionProfile === "native_cli" ? receipt.authority.authority : undefined;
+
+// A removed Agent, or one that moved into Chat, left its binding behind.
+const leftBehind = (observation, sessionId) => observation.state === "stable"
+  ? terminalOf(observation)?.binding.sessionId !== sessionId : observation.closedBy === "agent_removal";
+
 /** The sessions here that run the conversation now, and whether Hmux on this
  * computer, if it is the one to ask, said so. */
 export async function runningSessions(scope) {
@@ -89,16 +104,7 @@ export async function conversationHolders({ providerId, conversationId, backend,
   const said = (session) => session && sessions?.get(sessionKey(session));
   const agents = new Set(recorded.agents.filter(({ session }) => said(session)?.conversation !== "another")
     .map(({ agentId }) => agentId));
-  const observe = async (agentId) => {
-    const observed = await collectAgentRuntimeCommand({ args: ["get", agentId], resolveBackend: async () => backend, requestBackend });
-    if (!observed.ok) throw Object.assign(new Error(observed.error.message), { code: observed.error.code });
-    return observed.result;
-  };
-  const terminalOf = ({ state, receipt }) =>
-    state === "stable" && receipt.authority?.interactionProfile === "native_cli" ? receipt.authority.authority : undefined;
-  // A removed Agent, or one that moved into Chat, left its binding behind.
-  const leftBehind = (observation, sessionId) => observation.state === "stable"
-    ? terminalOf(observation)?.binding.sessionId !== sessionId : observation.closedBy === "agent_removal";
+  const observe = (agentId) => observeAgent(agentId, { backend, requestBackend });
   const running = [];
   for (const session of sessions?.values() ?? []) {
     if (session.conversation !== "this") continue;
@@ -125,4 +131,36 @@ export async function conversationHolders({ providerId, conversationId, backend,
   };
   return { agents: [...agents], complete: recorded.complete, recorded: recorded.agents.map(({ agentId }) => agentId), running, mayHaveIt, mayBe,
     hmuxAnswered: sessions !== null || backend.profile.transport?.kind !== "local" };
+}
+
+/** The ID of the one Agent that runs the conversation here now besides
+ * `except`: the only Agent bound to the only healthy session that runs it,
+ * leaving out the sessions `except` is bound to. Undefined when nothing here
+ * establishes one: none or several run it, or the backend or Hmux here can't
+ * say. A refusal by the conversation's writer claim names it (#2883, #2880). */
+export async function agentRunningConversation({ except, ...scope }) {
+  const found = await conversationHolders(scope);
+  const [only, ...more] = (found?.running ?? []).filter(({ agentIds }) => !agentIds.includes(except));
+  return only && more.length === 0 && only.agentIds.length === 1 ? only.agentIds[0] : undefined;
+}
+
+/** How a session stands by its health in Hmux here; any other answer is unknown. */
+const SESSION_STATES = { healthy: "running", exited: "ended", stale_transport: "ended" };
+
+/** The one Agent other than `except` that the backend binds to `session`, the
+ * exact session Hmux's writer claim named (#2958), leaving out bindings a
+ * removed Agent or one that moved into Chat left behind; and how that session
+ * stands here: `running`, `ended`, or `unknown` when Hmux here didn't say.
+ * Undefined when nothing establishes one such Agent. */
+export async function sessionHolder({ session, except, backend, requestBackend, native: { command, run } = {} }) {
+  const owners = [];
+  for (const agentId of await sessionAgentIds({ sessionId: session.sessionId, backend, requestBackend }) ?? []) {
+    if (agentId === except) continue;
+    if (!leftBehind(await observeAgent(agentId, { backend, requestBackend }), session.sessionId)) owners.push(agentId);
+  }
+  if (owners.length !== 1) return undefined;
+  // Only Hmux on this computer says whether one of its sessions runs.
+  const shown = command && backend.profile.transport?.kind === "local"
+    ? await readSourceSession({ command, run, ...session }) : undefined;
+  return { agentId: owners[0], ...session, state: shown === null ? "ended" : SESSION_STATES[shown?.health] ?? "unknown" };
 }

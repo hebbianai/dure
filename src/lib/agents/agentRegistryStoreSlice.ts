@@ -150,7 +150,7 @@ export function createAgentRegistrationActions(
 				skipPermissions,
 				...sshAgentLaunchFeatures(project, provider, get()),
 			});
-			return register(agent, project);
+			return register({ ...agent, startedAtMs: Date.now() }, project);
 		},
 	};
 }

@@ -37,7 +37,8 @@ pub(crate) struct AntigravityUsage;
 
 impl AccountUsageReader for AntigravityUsage {
     const PROVIDER: &'static str = "antigravity";
-    const CACHE_FILE_NAME: &'static str = "antigravity-usage-snapshots.json";
+    const CACHE_FILE_NAME: &'static str =
+        dure_provider_profile::login_usage::ANTIGRAVITY_USAGE_CHECK;
     const HOME_UNAVAILABLE: &'static str = "antigravity_usage_home_unavailable";
     const CREDENTIAL_UNAVAILABLE: &'static str = "antigravity_usage_credential_unavailable";
     const READS_DEFAULT_LOGIN: bool = false;
@@ -116,7 +117,7 @@ fn read_account(
         .holds_login(account)
         .map_err(|_| "antigravity_usage_login_unreadable")?
     {
-        return Err("antigravity_usage_not_signed_in");
+        return Err(dure_provider_profile::login_usage::ANTIGRAVITY_NOT_SIGNED_IN);
     }
     let workspace = usage_workspace(account)?;
     // The run owns agy's process group: agy's exit, the deadline or too much
@@ -497,8 +498,11 @@ mod tests {
             Err("antigravity_usage_not_signed_in")
         );
         let token = login.join("antigravity-oauth-token-unified");
+        let session = login.join("antigravity-oauth-token-unified-session");
         std::fs::write(&token, b"fixture").unwrap();
+        std::fs::write(&session, b"").unwrap();
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             read_account(&resolved(), home.path(), &account),
             Err("antigravity_usage_login_exposed")

@@ -2131,7 +2131,6 @@ fn messages_on(service: &PhoneHubService) {
         .owner
         .follow_rules(dure_phone_hub::alerts::AlertRules {
             agent_messages: true,
-            ..Default::default()
         });
 }
 
@@ -2149,11 +2148,103 @@ fn to_phones_but(
     service.notice_to_phones(notices::PhoneNotice {
         id,
         text: "canary-phone-7d2e",
+        summary_count: None,
         server: None,
         key,
         sender: key.map(|_| &sender),
         told_by_host,
+        unless_read: None,
     })
+}
+
+/// The push of an agent's message a desktop was told of goes once its wait
+/// is over, and not at all when a desktop read the message meanwhile (#2968).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
+    use super::personal_direct::KeptAt;
+    let home = tempfile::tempdir().unwrap();
+    let (push, recorded) = RecordedPush::answering(|| Ok(202));
+    let service = hosting_on_relay(home.path(), recorded).await;
+    messages_on(&service);
+    let phone = phone_with_alerts(&service, "aa", PushPreference::All).await;
+    let alerting = service.alerting().unwrap();
+    for _ in 0..200 {
+        let devices = alerting.registry.load().unwrap();
+        if devices
+            .iter()
+            .any(|device| device.device_id == phone && device.registered)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    push.take();
+    let wait = Duration::from_millis(500);
+    service.notices.hold_phones_for(wait);
+    let kept = |conversation: &str| KeptAt {
+        organization: dure_team::id::OrgId::new("org-1").unwrap(),
+        conversation: dure_team::id::ResourceId::new(conversation).unwrap(),
+        seq: 1,
+        answers_the_person: false,
+    };
+    let (read, unread) = (kept("cnv-read"), kept("cnv-unread"));
+    let sender = notice_sender();
+    let held = |at: &KeptAt, summary_count| {
+        service.notice_to_phones(notices::PhoneNotice {
+            id: &at.notice(),
+            text: "2 new messages in Work",
+            summary_count,
+            server: None,
+            key: Some("managed_1"),
+            sender: Some(&sender),
+            told_by_host: &[],
+            unless_read: Some(at),
+        })
+    };
+    let began = std::time::Instant::now();
+    assert_eq!(held(&read, None), notices::PhonePart::Queued);
+    assert_eq!(held(&unread, Some(2)), notices::PhonePart::Queued);
+    service.notices.read_on_desktop(&read.conversation, 1);
+    // A computer that would relay either leaves this phone out at once.
+    for at in [&read, &unread] {
+        let event = format!("notify:{}", at.notice());
+        let asked = std::slice::from_ref(&phone);
+        assert_eq!(alerting.owner.told_by_now(&event, asked), asked);
+    }
+
+    let mut events = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while events.is_empty() {
+            events.extend(push.take().into_iter().filter_map(|sent| sent.event));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the unread one went out");
+    assert!(began.elapsed() >= wait, "it waited");
+    tokio::time::sleep(wait).await;
+    events.extend(push.take().into_iter().filter_map(|sent| sent.event));
+    // Only the paired phone's private read carries the count.
+    let answer = service
+        .notices
+        .store
+        .answer(&unread.notice(), &phone, std::time::Instant::now());
+    assert_eq!(answer.summary_count, Some(2));
+    assert_eq!(
+        events[0],
+        json!({
+            "kind": "message",
+            "eventId": format!("notify:{}", unread.notice()),
+            "sessionId": "managed_1",
+            "notice": unread.notice(),
+        })
+    );
+    let notices: Vec<_> = events.iter().map(|event| &event["notice"]).collect();
+    assert_eq!(
+        notices,
+        [&json!(unread.notice())],
+        "the read one is not sent"
+    );
 }
 
 /// `queued` only when something can send it: a push service, a phone that

@@ -2222,34 +2222,21 @@ fn preferred_width_builder_preserves_metadata_and_is_optional() {
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
-fn default_color_builder_is_always_a_semantic_writer() {
-    use hmux_runtime_contract::{
-        TERMINAL_DEFAULT_COLORS_CAPABILITY, TERMINAL_INPUT_INTENT_CAPABILITY,
-        TERMINAL_STATE_BINARY_CAPABILITY, TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
-    };
-
-    let options =
-        ConnectionOptions::new(LocalAttachRole::Observer, None).with_terminal_default_colors();
-    let profile = attach_capability_profile(&options);
-
-    for required in [
-        TERMINAL_STATE_BINARY_CAPABILITY,
-        TERMINAL_VIEWPORT_PROJECTION_CAPABILITY,
-        TERMINAL_INPUT_INTENT_CAPABILITY,
+fn a_terminal_surface_asks_for_no_retired_capability() {
+    for access in [
+        crate::TerminalSurfaceAccess::ReadOnly,
+        crate::TerminalSurfaceAccess::Writer,
     ] {
-        assert!(profile.required.contains(&required));
+        let profile = attach_capability_profile(
+            &crate::TerminalSurfaceAttachment::connection_options(access, None),
+        );
+        for retired in hmux_session_protocol::RETIRED_CAPABILITIES_V1 {
+            assert!(
+                !profile.requested.iter().any(|value| value == retired),
+                "a terminal surface still asks for the retired capability {retired}",
+            );
+        }
     }
-    assert!(
-        profile
-            .requested
-            .iter()
-            .any(|capability| capability == TERMINAL_DEFAULT_COLORS_CAPABILITY)
-    );
-    assert!(
-        !profile
-            .required
-            .contains(&TERMINAL_DEFAULT_COLORS_CAPABILITY)
-    );
 }
 
 #[cfg(feature = "terminal-state-stream")]

@@ -87,6 +87,37 @@ pub(crate) struct ProjectAuthority {
 }
 
 impl ProjectAuthority {
+    /// An execution directory with the existing folder authority checks,
+    /// without adding it to the registered-project catalog.
+    pub(crate) fn for_folder(id: String, name: String, root: String) -> Result<Self, &'static str> {
+        let entry = project_entry(ProjectSource {
+            id,
+            display_name: name,
+            root,
+            root_id: None,
+            repository_id: None,
+        })?;
+        Ok(Self::from(&entry))
+    }
+
+    /// An agent-owned directory is allocated after its Run is admitted. Its
+    /// execution identity is the immutable agent ID; point-of-use checks
+    /// still require a canonical directory owned by the execution user.
+    pub(crate) fn for_agent_folder(id: String, name: String, root: PathBuf) -> Self {
+        let suffix = id
+            .strip_prefix("agent-")
+            .expect("an admitted agent identity");
+        Self {
+            projection: ProjectProjection {
+                root_id: format!("root_{suffix}"),
+                repository_id: format!("repo_{suffix}"),
+                id,
+                display_name: name,
+            },
+            root,
+        }
+    }
+
     pub(crate) fn projection(&self) -> &ProjectProjection {
         &self.projection
     }

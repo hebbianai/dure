@@ -19,7 +19,10 @@
 //!
 //! The result of a question is the backend's own document, as the desktop's
 //! client reads it too. The hub carries it and reads nothing in it, so a field
-//! the backend adds reaches the phone without a change here.
+//! the backend adds reaches the phone without a change here. A file's bytes are
+//! the one exception: the hub joins the backend's small pieces, and cuts what a
+//! phone sends into them, because each question of a phone is a connection of
+//! its own.
 //!
 //! # When a phone may ask
 //!
@@ -37,12 +40,25 @@ use std::io::Read;
 /// The version this build speaks.
 pub const HUB_PERSONAL_VERSION: u16 = 1;
 
-/// The largest question or command. The longest message the workspace takes,
-/// 16 KiB, fits with every character JSON escapes.
+/// The largest question or command, but for a part of a file. The longest
+/// message the workspace takes, 16 KiB, fits with every character JSON escapes.
 pub const MAX_PERSONAL_ASK_BYTES: usize = MAX_TEAM_REQUEST_BYTES;
+
+/// The most bytes of a file one [`PersonalCommand::UploadPart`] brings. Less
+/// than an answer brings: a phone sends more slowly than it receives, and the
+/// backend waits a minute for the next part.
+pub const MAX_UPLOAD_PART_BYTES: usize = 1024 * 1024;
+/// The largest part as a command: in base64, beside what names it.
+const MAX_PART_COMMAND_BYTES: usize = MAX_UPLOAD_PART_BYTES.div_ceil(3) * 4 + 1024;
 
 /// The largest answer: a page of the workspace.
 pub const MAX_PERSONAL_ANSWER_BYTES: usize = MAX_TEAM_PAGE_BYTES;
+
+/// The most bytes of a file one answer brings, however many a phone asks for:
+/// in base64, with the file's own description, they fit one answer.
+pub const MAX_FILE_PART_BYTES: u32 = 2 * 1024 * 1024;
+const _: () =
+    assert!((MAX_FILE_PART_BYTES as usize).div_ceil(3) * 4 + 4 * 1024 <= MAX_PERSONAL_ANSWER_BYTES);
 
 /// What the catalog says where this computer serves its agents' messages to
 /// its phones.
@@ -82,6 +98,15 @@ pub enum PersonalQuery {
     Timeline {
         conversation: String,
         range: PersonalRange,
+        limit: u32,
+    },
+    /// The bytes of a file that the message `seq` carries, from `offset` on.
+    File {
+        conversation: String,
+        seq: u64,
+        attachment: String,
+        offset: u64,
+        /// At most [`MAX_FILE_PART_BYTES`] come, whatever it says.
         limit: u32,
     },
 }
@@ -135,9 +160,41 @@ pub enum PersonalCommand {
         /// read if the answer is kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         read_through: Option<u64>,
+        /// The files it carries, by the ids their uploads gave.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<String>,
     },
     /// Everything up to `seq` was read.
     MarkRead { conversation: String, seq: u64 },
+    /// Begin to send a file for an answer in this conversation. Begun again
+    /// under the same `client_id`, it takes the place of the one before.
+    UploadBegin {
+        conversation: String,
+        name: String,
+        client_id: String,
+        bytes: u64,
+        sha256: String,
+    },
+    /// The bytes from `offset`, in base64, at most [`MAX_UPLOAD_PART_BYTES`].
+    UploadPart {
+        upload: String,
+        offset: u64,
+        data: String,
+    },
+    /// All of it is there: keep the file.
+    UploadEnd { upload: String },
+    /// Let go of one that will not end.
+    UploadCancel { upload: String },
+}
+
+impl PersonalCommand {
+    /// The longest this command may be: only a part of a file is long.
+    const fn limit(&self) -> usize {
+        match self {
+            Self::UploadPart { .. } => MAX_PART_COMMAND_BYTES,
+            _ => MAX_PERSONAL_ASK_BYTES,
+        }
+    }
 }
 
 /// Why a hub gives no result. The phone words each one itself; a reason a
@@ -154,6 +211,9 @@ pub enum PersonalFailure {
     /// The messages can't be reached now, as for some seconds at an update. It
     /// isn't known whether a command was done. Sending it again is safe.
     Unavailable,
+    /// The upload a part or an end names is none that is coming in: it waited
+    /// too long, or the backend started again. The phone begins it again.
+    UploadLost,
     #[serde(other)]
     Unknown,
 }
@@ -241,17 +301,25 @@ pub fn read_query<R: Read>(reader: &mut R) -> Result<PersonalQuery, FrameError> 
 /// Phone side: one command as a frame.
 ///
 /// # Errors
-/// When it exceeds [`MAX_PERSONAL_ASK_BYTES`].
+/// When it is longer than such a command may be.
 pub fn encode_command(command: &PersonalCommand) -> Result<Vec<u8>, FrameError> {
-    frame::encode(command, MAX_PERSONAL_ASK_BYTES)
+    frame::encode(command, command.limit())
 }
 
 /// Hub side: the command a phone sent.
 ///
 /// # Errors
-/// When the frame is broken, or the command is none this build knows.
+/// When the frame is broken, the command is none this build knows, or it is
+/// longer than such a command may be, which only its kind says.
 pub fn read_command<R: Read>(reader: &mut R) -> Result<PersonalCommand, FrameError> {
-    frame::read(reader, MAX_PERSONAL_ASK_BYTES)
+    let bytes = frame::read_bytes(reader, MAX_PART_COMMAND_BYTES)?;
+    let command: PersonalCommand = serde_json::from_slice(&bytes)
+        .map_err(|_| FrameError::Malformed("Could not read the document"))?;
+    let (length, limit) = (bytes.len(), command.limit());
+    if length > limit {
+        return Err(FrameError::OutOfRange { length, limit });
+    }
+    Ok(command)
 }
 
 /// Hub side: one answer as a frame.
@@ -300,6 +368,30 @@ mod tests {
     use crate::frame::MAX_HELLO_BYTES;
     use crate::hello::{HubRequest, encode_hello_for, read_hello};
     use serde_json::json;
+
+    /// The length is read before the kind is known, so each command is held to
+    /// its own limit once it is.
+    #[test]
+    fn only_a_part_of_a_file_may_be_long() {
+        let part = PersonalCommand::UploadPart {
+            upload: "0f".repeat(16),
+            offset: u64::MAX,
+            data: "A".repeat(MAX_UPLOAD_PART_BYTES.div_ceil(3) * 4),
+        };
+        let framed = encode_command(&part).unwrap();
+        assert_eq!(read_command(&mut framed.as_slice()).unwrap(), part);
+
+        let long = PersonalCommand::UploadEnd {
+            upload: "0".repeat(MAX_PERSONAL_ASK_BYTES),
+        };
+        assert!(encode_command(&long).is_err());
+        let framed = frame::encode(&long, MAX_PART_COMMAND_BYTES).unwrap();
+        let refused = read_command(&mut framed.as_slice());
+        assert!(
+            matches!(refused, Err(FrameError::OutOfRange { limit, .. }) if limit == MAX_PERSONAL_ASK_BYTES),
+            "{refused:?}"
+        );
+    }
 
     fn vector() -> Value {
         serde_json::from_str(include_str!("../testdata/personal-v1.json")).unwrap()
@@ -409,6 +501,7 @@ mod tests {
                 body,
                 client_id: "p".repeat(128),
                 read_through: Some(u64::MAX),
+                attachments: vec!["a".repeat(128); 10],
             };
             let framed = encode_command(&command).expect("fits");
             assert_eq!(read_command(&mut framed.as_slice()).unwrap(), command);

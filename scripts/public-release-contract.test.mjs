@@ -160,6 +160,7 @@ test("reconstructs only the five manifest fields and existing local lock version
       workspace.versionedPackages
         .map((name) => `[[package]]\nname = "${name}"\nversion = "0.2.28"\n\n`)
         .join("") +
+        '[[package]]\nname = "hmux-host"\nversion = "0.1.0"\n\n' +
         '[[package]]\nname = "third-party"\nversion = "0.2.28"\nsource = "registry+fixture"\n',
     ]),
   ]);
@@ -168,7 +169,7 @@ test("reconstructs only the five manifest fields and existing local lock version
     "0.2.28",
     "0.2.29",
   );
-  expect(expected.size).toBe(9);
+  expect(expected.size).toBe(7);
   expect(expected.get("package.json")).toBe(
     '{"version":"0.2.29","preserve":true}\n',
   );
@@ -176,6 +177,8 @@ test("reconstructs only the five manifest fields and existing local lock version
     expect(expected.get(workspace.lockPath)).toContain(
       'name = "third-party"\nversion = "0.2.28"',
     );
+    // A library keeps its fixed version (#2866).
+    expect(expected.get(workspace.lockPath)).toContain('name = "hmux-host"\nversion = "0.1.0"');
   }
   expect(() =>
     expectedVersionFiles((file) => originals.get(file), "0.2.27", "0.2.29"),

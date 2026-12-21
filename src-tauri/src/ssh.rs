@@ -32,7 +32,10 @@ mod route_tests;
 #[cfg(test)]
 mod sftp_pool_tests;
 
-const MAX_EXEC_COMMAND_BYTES: usize = 65_536;
+/// libssh2 sends a channel exec request in one SSH packet (~34.7 KB ceiling);
+/// 32 KiB stays safely below it so callers receive `ssh_exec_command_too_large`
+/// instead of a raw libssh2 channel error. Larger scripts travel via stdin.
+const MAX_EXEC_COMMAND_BYTES: usize = 32 * 1024;
 const MAX_EXEC_STDIN_BYTES: usize = 8_470_528;
 const MAX_EXEC_COMBINED_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(20);
@@ -656,6 +659,19 @@ fn open_exec_channel(sess: &Session, cmd: &str) -> Result<ssh2::Channel, String>
     Ok(channel)
 }
 
+const CONNECTION_LOST_ERROR: &str = "ssh_exec_connection_lost";
+
+/// Marks transport failures that happened after `channel.exec` started the
+/// command so callers can tell a dropped connection from one that failed before
+/// the command ran. Structured `ssh_exec_*` refusals stay unchanged.
+fn format_started_exec_error(error: String) -> String {
+    if error.starts_with("ssh_exec_") {
+        error
+    } else {
+        format!("{CONNECTION_LOST_ERROR}: {error}")
+    }
+}
+
 fn drive_exec_channel(
     sess: &Session,
     channel: ssh2::Channel,
@@ -674,7 +690,8 @@ fn drive_exec_channel(
             budget.output_limit,
             Instant::now() + budget.timeout,
         )
-    }?;
+    }
+    .map_err(format_started_exec_error)?;
     Ok(ExecResult {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -712,6 +729,7 @@ fn exec_attempt(
 }
 
 pub(crate) fn exec_on(sess: &Session, cmd: &str) -> Result<ExecResult, String> {
+    validate_exec_payload(cmd, None)?;
     exec_on_with_stdin(sess, cmd, None, ExecBudget::DEFAULT)
 }
 
@@ -825,16 +843,42 @@ mod tests {
 
     #[test]
     fn exec_payload_refuses_oversize_values_before_connection() {
+        const {
+            assert!(MAX_EXEC_COMMAND_BYTES < 34_700);
+        }
+        let at_limit = "x".repeat(MAX_EXEC_COMMAND_BYTES);
         let command = "x".repeat(MAX_EXEC_COMMAND_BYTES + 1);
+        let near_libssh2_ceiling = "x".repeat(34_700);
         let stdin = "x".repeat(MAX_EXEC_STDIN_BYTES + 1);
 
+        assert_eq!(validate_exec_payload(&at_limit, None), Ok(None));
         assert_eq!(
             validate_exec_payload(&command, None).unwrap_err(),
             "ssh_exec_command_too_large"
         );
         assert_eq!(
+            validate_exec_payload(&near_libssh2_ceiling, None).unwrap_err(),
+            "ssh_exec_command_too_large"
+        );
+        assert_eq!(
             validate_exec_payload("sh -s", Some(&stdin)).unwrap_err(),
             "ssh_exec_stdin_too_large"
+        );
+    }
+
+    #[test]
+    fn started_exec_errors_distinguish_dropped_connections_from_structured_refusals() {
+        assert_eq!(
+            format_started_exec_error("Transport read: unexpected eof".to_string()),
+            "ssh_exec_connection_lost: Transport read: unexpected eof"
+        );
+        assert_eq!(
+            format_started_exec_error("ssh_exec_timeout".to_string()),
+            "ssh_exec_timeout"
+        );
+        assert_eq!(
+            format_started_exec_error("ssh_exec_output_limit".to_string()),
+            "ssh_exec_output_limit"
         );
     }
 }

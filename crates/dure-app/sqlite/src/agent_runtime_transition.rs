@@ -3,10 +3,9 @@ use dure_app::{
     AgentRuntimeDeferredTargetV1, AgentRuntimeNativeRehostCommitV1, AgentRuntimeSelectionV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionRepairRequestV1,
-    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionSupersedeRequestV1, DomainStoreErrorV1,
-    OperationIdV1, advance_agent_runtime_transition_v1,
-    authorize_agent_runtime_transition_repair_v1, supersede_agent_runtime_transition_v1,
+    AgentRuntimeTransitionRecordV1, AgentRuntimeTransitionStateV1,
+    AgentRuntimeTransitionSupersedeRequestV1, DomainStoreErrorV1, OperationIdV1,
+    advance_agent_runtime_transition_v1, supersede_agent_runtime_transition_v1,
     supersede_agent_runtime_transition_with_native_rehost_v1,
 };
 use sqlx::sqlite::SqliteRow;
@@ -398,34 +397,6 @@ async fn require_current_runtime_generation_authority_on(
     Ok(())
 }
 
-pub(crate) async fn authorize_repair(
-    pool: &SqlitePool,
-    request: &AgentRuntimeTransitionRepairRequestV1,
-) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
-    request.validate()?;
-    let mut connection = pool
-        .acquire()
-        .await
-        .map_err(|error| map_sqlx("repair_agent_runtime_transition", error))?;
-    begin_immediate(&mut connection, "repair_agent_runtime_transition").await?;
-    let result = async {
-        let current = transition_on(&mut connection, &request.operation_id)
-            .await?
-            .ok_or_else(|| DomainStoreErrorV1::NotFound {
-                entity: "agent runtime transition",
-                id: request.operation_id.as_str().into(),
-            })?;
-        ensure_transition_source_on(&mut connection, &current).await?;
-        let outcome = authorize_agent_runtime_transition_repair_v1(&current, request)?;
-        if let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(next) = &outcome {
-            update_transition(&mut connection, &current, next).await?;
-        }
-        Ok(outcome)
-    }
-    .await;
-    finish_transaction(&mut connection, "repair_agent_runtime_transition", result).await
-}
-
 pub(crate) async fn supersede(
     pool: &SqlitePool,
     request: &AgentRuntimeTransitionSupersedeRequestV1,
@@ -661,7 +632,40 @@ pub(crate) async fn update_selection(
             "selection revision changed before commit",
         ));
     }
+    if target.provider_id != source.provider_id {
+        move_agent_provider_on(connection, source, target).await?;
+    }
     crate::agent_queue::settle_for_selection_on(connection, target, target.updated_at_ms).await
+}
+
+/// The durable Agent goes on with the provider its new selection runs
+/// (#2857), in the commit that selects it.
+async fn move_agent_provider_on(
+    connection: &mut SqliteConnection,
+    source: &AgentRuntimeSelectionV1,
+    target: &AgentRuntimeSelectionV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let moved = sqlx::query(
+        r#"
+        UPDATE agents SET provider_id = ?2, updated_at_ms = MAX(updated_at_ms, ?4)
+        WHERE agent_id = ?1 AND provider_id = ?3
+        "#,
+    )
+    .bind(target.agent_id.as_str())
+    .bind(target.provider_id.as_str())
+    .bind(source.provider_id.as_str())
+    .bind(target.updated_at_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("commit_agent_provider", error))?;
+    if moved.rows_affected() != 1 {
+        return Err(identity_conflict(
+            "agent runtime selection",
+            source.agent_id.as_str(),
+            "the durable Agent no longer runs the source's provider",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn selection_on(

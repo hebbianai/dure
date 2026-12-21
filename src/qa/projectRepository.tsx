@@ -1,7 +1,10 @@
 import { flushSync } from "react-dom";
 import type { Root } from "react-dom/client";
-import { QuickDispatchOverlay } from "@/components/agents/quickDispatch/QuickDispatchOverlay";
-import { AddAgentBody } from "@/components/agents/addAgent/AddAgentBody";
+import { WorkNewComposer } from "@/components/work/WorkNewComposer";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
+
 import { t } from "@/lib/i18n";
 import { gitExecLocal, homeDir } from "@/lib/ipc";
 import { qaLog } from "@/lib/qa/qaLog";
@@ -20,7 +23,7 @@ async function wait(check: () => boolean) {
 const toggle = () =>
 	document.querySelector<HTMLButtonElement>('[role="switch"]');
 
-/** Real native Git, persistence and both launch forms, in a disposable offscreen
+/** Real native Git, persistence and the shared New composer, in a disposable offscreen
  * WebView. No provider starts, worktrees, or user input/focus are involved. */
 export async function runProjectRepositoryFixture(root: Root, proof: string) {
 	try {
@@ -47,21 +50,12 @@ export async function runProjectRepositoryFixture(root: Root, proof: string) {
 			installedAgents: ["codex"],
 		});
 		await durableAppStorage.flush();
-		const showQuick = (projectId: string, key: string) =>
-			flushSync(() =>
-				root.render(
-					<QuickDispatchOverlay
-						key={key}
-						open
-						onClose={() => {}}
-						prefill={{
-							projectId,
-							promptText: "Keep this draft",
-							typedName: "",
-						}}
-					/>,
-				),
-			);
+		const showQuick = (projectId: string, key: string) => {
+      useWorkNewStore.setState({ open: true, choices: { projectId, hostId: null, provider: "codex", accountId: null, model: null, effort: null, permission: "inherit", name: null, reportsTo: null, useWorktree: false } });
+      useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ body: "Keep this draft" }));
+      flushSync(() => root.render(<WorkNewComposer key={key} autoFocus={false} />));
+      flushSync(() => document.querySelector<HTMLButtonElement>(`button[aria-label="${t("work.new.runSettings")}"]`)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    };
 		showQuick(project.id, "stale");
 		const beforeDisabled = toggle()?.disabled === true;
 		await wait(() => toggle()?.disabled === false);
@@ -76,21 +70,11 @@ export async function runProjectRepositoryFixture(root: Root, proof: string) {
 			(saved) => saved?.state.projects[0],
 		);
 
-		// The full form must consume the refreshed stored object as well.
+		// Reopening New consumes the refreshed stored project as well.
 		flushSync(() => root.render(null));
 		useStore.setState({ projects: [project] });
 		await durableAppStorage.flush();
-		flushSync(() =>
-			root.render(
-				<AddAgentBody
-					desktopId={useStore.getState().activeSpaceId}
-					initialHostId={null}
-					onClose={() => {}}
-					onBrowse={() => {}}
-					onAddHost={() => {}}
-				/>,
-			),
-		);
+		showQuick(project.id, "second-entry");
 		await wait(() =>
 			Boolean(
 				document.querySelector(

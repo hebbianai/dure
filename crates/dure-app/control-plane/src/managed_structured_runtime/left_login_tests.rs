@@ -20,6 +20,10 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio_tungstenite::tungstenite::Message;
 
+/// What the fake app-server notes, and holds back, as if it were a method:
+/// its answer to a connection's WebSocket handshake.
+pub(super) const HANDSHAKE: &str = "handshake";
+
 /// How the Chat's own login fails.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FailedLogin {
@@ -44,9 +48,14 @@ pub(super) struct Fixture {
     descriptor: SessionDescriptor,
     /// The methods the fake app-server was asked, in order.
     asked: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Wakes waiters whenever `asked` records another method.
+    asked_notify: Arc<tokio::sync::Notify>,
     /// The method the fake app-server doesn't answer for as long as it is
     /// set, as one that is busy or hangs.
     pub(super) held: tokio::sync::watch::Sender<Option<&'static str>>,
+    /// The method the fake app-server refuses for as long as it is set, as
+    /// a Codex that cannot serve it.
+    pub(super) refused: tokio::sync::watch::Sender<Option<&'static str>>,
 }
 
 impl Fixture {
@@ -57,6 +66,20 @@ impl Fixture {
             .iter()
             .filter(|asked| *asked == method)
             .count()
+    }
+
+    pub(super) fn asked_methods(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    pub(super) async fn wait_asked(&self, method: &str) {
+        loop {
+            let notified = self.asked_notify.notified();
+            if self.asked(method) > 0 {
+                return;
+            }
+            notified.await;
+        }
     }
 
     pub(super) fn hmux_calls(&self) -> String {
@@ -342,7 +365,9 @@ pub(super) async fn fixture(
     );
 
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let asked_notify = Arc::new(tokio::sync::Notify::new());
     let held = tokio::sync::watch::Sender::new(None);
+    let refused = tokio::sync::watch::Sender::new(None);
     app_server(
         &files.endpoint,
         &exact_directory(&base.join("workspace-0")).unwrap(),
@@ -350,7 +375,8 @@ pub(super) async fn fixture(
         failed,
         status,
         Arc::clone(&asked),
-        held.subscribe(),
+        Arc::clone(&asked_notify),
+        (held.subscribe(), refused.subscribe()),
     );
     Fixture {
         _root: root,
@@ -361,15 +387,18 @@ pub(super) async fn fixture(
         selection,
         descriptor,
         asked,
+        asked_notify,
         held,
+        refused,
     }
 }
 
 /// A Codex app-server on `socket` running thread `thread-left` in `cwd` on
 /// the login in `home`, which fails there as `failed` says. Its newest turn
 /// has `status`. It notes each method it is asked in `asked`, and answers
-/// the one in `held` only once it no longer is. It leaves the thread's turns
-/// to pages when those are held.
+/// the one in `held` only once it no longer is, and refuses the one in
+/// `refused`. It leaves the thread's turns to pages when those are held.
+#[allow(clippy::too_many_arguments)]
 fn app_server(
     socket: &Path,
     cwd: &Path,
@@ -377,16 +406,28 @@ fn app_server(
     failed: Option<FailedLogin>,
     status: &'static str,
     asked: Arc<std::sync::Mutex<Vec<String>>>,
-    held: tokio::sync::watch::Receiver<Option<&'static str>>,
+    asked_notify: Arc<tokio::sync::Notify>,
+    (held, refused): (
+        tokio::sync::watch::Receiver<Option<&'static str>>,
+        tokio::sync::watch::Receiver<Option<&'static str>>,
+    ),
 ) {
     let listener = UnixListener::bind(socket).unwrap();
     let cwd = cwd.to_string_lossy().into_owned();
     let home = home.to_string_lossy().into_owned();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            let (cwd, home, asked) = (cwd.clone(), home.clone(), Arc::clone(&asked));
-            let mut held = held.clone();
+            let (cwd, home, asked, asked_notify) = (
+                cwd.clone(),
+                home.clone(),
+                Arc::clone(&asked),
+                Arc::clone(&asked_notify),
+            );
+            let (mut held, refused) = (held.clone(), refused.clone());
             tokio::spawn(async move {
+                asked.lock().unwrap().push(HANDSHAKE.into());
+                asked_notify.notify_waiters();
+                let _ = held.wait_for(|held| *held != Some(HANDSHAKE)).await;
                 let mut socket = accept_async(stream).await.unwrap();
                 while let Some(Ok(Message::Text(source))) = socket.next().await {
                     let request: Value = serde_json::from_str(&source).unwrap();
@@ -395,9 +436,13 @@ fn app_server(
                     };
                     let method = request["method"].as_str().unwrap_or_default().to_owned();
                     asked.lock().unwrap().push(method.clone());
+                    asked_notify.notify_waiters();
                     let paged = *held.borrow() == Some("thread/turns/list");
                     let _ = held.wait_for(|held| *held != Some(method.as_str())).await;
                     let reply = match method.as_str() {
+                        method if *refused.borrow() == Some(method) => {
+                            json!({ "id": id, "error": { "code": -32600, "message": "refused" } })
+                        }
                         "initialize" => json!({ "id": id, "result": { "codexHome": home } }),
                         "account/read" if failed == Some(FailedLogin::SignedOut) => {
                             json!({ "id": id, "result": {
@@ -734,26 +779,45 @@ fn login_failure_codes_are_the_clients_list() {
     // A change that restarts the session on its own login is refused by the
     // account registry before anything stops; the clients word that refusal
     // as the failure this runtime maps it to.
-    let map = module
-        .split_once("OWN_LOGIN_REFUSALS = Object.freeze({")
-        .and_then(|(_, rest)| rest.split_once("});"))
-        .expect("the map the CLI and the app read")
-        .0;
-    let mapped: Vec<&str> = map
-        .split(['"', ':', ',', ' ', '\n'])
-        .filter(|part| !part.is_empty())
-        .collect();
-    let expected: Vec<String> = [
+    let refusals = [
         ProviderCredentialProfileErrorV1::Unavailable,
         ProviderCredentialProfileErrorV1::StaleGeneration,
-    ]
-    .into_iter()
-    .flat_map(|refusal| {
-        [
-            refusal.code().to_owned(),
-            super::super::map_credential_error(refusal).code.to_string(),
-        ]
-    })
-    .collect();
-    assert_eq!(mapped, expected);
+    ];
+    let registry: Vec<String> = refusals
+        .into_iter()
+        .flat_map(|refusal| {
+            [
+                refusal.code().to_owned(),
+                super::super::map_credential_error(refusal).code.to_string(),
+            ]
+        })
+        .collect();
+    assert_eq!(client_map(module, "OWN_LOGIN_REFUSALS"), registry);
+
+    // Claude's runtime maps the same refusals to its own codes, which only a
+    // Resume names (#2662).
+    let claude: Vec<String> = refusals
+        .into_iter()
+        .flat_map(|refusal| {
+            let claude = crate::structured_provider_runtime::claude_error(
+                crate::claude_structured_runtime::map_credential_error(refusal),
+            );
+            let managed = super::super::map_credential_error(refusal);
+            assert_eq!(claude.kind, managed.kind, "{refusal:?}");
+            [claude.code, managed.code]
+        })
+        .collect();
+    assert_eq!(client_map(module, "RESUME_LOGIN_REFUSALS"), claude);
+}
+
+/// The keys and values of one of the clients' frozen maps, in order.
+fn client_map<'a>(module: &'a str, name: &str) -> Vec<&'a str> {
+    module
+        .split_once(&format!("{name} = Object.freeze({{"))
+        .and_then(|(_, rest)| rest.split_once("});"))
+        .expect("the map the CLI and the app read")
+        .0
+        .split(['"', ':', ',', ' ', '\n'])
+        .filter(|part| !part.is_empty())
+        .collect()
 }

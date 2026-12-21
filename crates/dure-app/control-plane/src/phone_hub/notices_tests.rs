@@ -54,7 +54,7 @@ fn the_days_count_survives_a_restart_and_holds_only_a_number_and_a_date() {
         json!({ "version": 1, "date": "2026-12-14", "count": 3 })
     );
     let mut restarted = admission(home.path(), noon());
-    assert_eq!(restarted.day.count, 3);
+    assert_eq!(restarted.day.count, Some(3));
 
     put_day_file(
         home.path(),
@@ -92,6 +92,10 @@ fn an_unreadable_count_is_a_full_day_and_the_next_day_starts_anew() {
         put_day_file(home.path(), unreadable);
         let now = Instant::now();
         let mut admission = admission(home.path(), noon());
+        assert!(matches!(
+            admission.admit_computer(now, noon(), false),
+            Err(ComputerLimit::Day(_, None))
+        ));
         assert_eq!(
             admission.admit("agent-a", now, noon()),
             Err(Refused::RateLimited(Duration::from_secs(12 * 60 * 60))),
@@ -145,6 +149,140 @@ fn twenty_senders_cannot_pass_the_hub_and_a_refusal_charges_nothing() {
         fresh.admit("agent-e", start, noon()),
         Err(Refused::RateLimited(_))
     ));
+}
+
+/// A kept notice names the limit on individual alerts and how long it
+/// holds (#3151). A full day bundles messages even after a burst.
+#[test]
+fn this_computers_limit_is_named_with_how_long_it_holds() {
+    let home = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    let mut admission = admission(home.path(), noon());
+    for _ in 0..HUB_PACE.burst {
+        assert_eq!(admission.admit_computer(start, noon(), false), Ok(()));
+    }
+    let paced = admission.admit_computer(start, noon(), false);
+    assert_eq!(paced, Err(ComputerLimit::Pace(HUB_PACE.refill)));
+    assert_eq!(
+        paced.unwrap_err().json(),
+        json!({ "limit": "pace", "most": 6, "againInMs": 60_000 })
+    );
+
+    put_day_file(
+        home.path(),
+        br#"{"version":1,"date":"2026-12-14","count":100}"#,
+    );
+    let mut full = self::admission(home.path(), noon());
+    let day = full.admit_computer(start, noon(), false);
+    let first = Summary {
+        count: 1,
+        at: noon(),
+        pending_until: None,
+    };
+    assert_eq!(
+        day,
+        Err(ComputerLimit::Day(
+            Duration::from_secs(12 * 60 * 60),
+            Some(first)
+        ))
+    );
+    assert_eq!(
+        day.unwrap_err().json(),
+        json!({ "limit": "day", "most": 100, "againInMs": 43_200_000 })
+    );
+    // Its pace, spent as well, holds for less than the day.
+    assert_eq!(
+        admission.admit_computer(start, noon(), false),
+        Err(ComputerLimit::Day(
+            Duration::from_secs(12 * 60 * 60),
+            Some(first)
+        ))
+    );
+    assert_eq!(ComputerLimit::Unavailable.json(), Value::Null);
+}
+
+fn summary(admission: &mut Admission, now: Instant, wall: SystemTime) -> Summary {
+    let Err(ComputerLimit::Day(_, Some(summary))) = admission.admit_computer(now, wall, false)
+    else {
+        panic!("expected a summary past the daily limit");
+    };
+    summary
+}
+
+#[test]
+fn one_summary_per_ten_minutes_and_a_fresh_utc_day_with_the_same_v1_file() {
+    let home = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    put_day_file(
+        home.path(),
+        br#"{"version":1,"date":"2026-12-14","count":99}"#,
+    );
+    let mut hub = admission(home.path(), noon());
+    assert_eq!(hub.admit_computer(start, noon(), false), Ok(()));
+    assert!(matches!(
+        hub.admit_computer(start, noon(), true),
+        Err(ComputerLimit::Day(_, None))
+    ));
+    let first = summary(&mut hub, start, noon());
+    assert_eq!(first.text(), "1 new message in Work");
+    assert_eq!(first.pending_until, None);
+
+    let ten = Duration::from_secs(600);
+    let before = ten - Duration::from_millis(1);
+    assert!(matches!(
+        hub.admit_computer(start, noon(), true),
+        Err(ComputerLimit::Day(_, None))
+    ));
+    let second = summary(&mut hub, start + before, noon() + before);
+    assert_eq!(second.pending_until, Some(start + ten));
+    assert_eq!(second.at, noon() + ten);
+    assert_eq!(second.count, 1);
+    let next = summary(&mut hub, start + ten, noon() + ten);
+    assert_eq!(next.pending_until, None);
+    assert_eq!(next.text(), "2 new messages in Work");
+    assert_eq!(hub.day.flush(start + ten, start + ten, noon() + ten), None);
+    // A new backend sees the same full v1 day, with no pending count.
+    let full = json!({ "version": 1, "date": "2026-12-14", "count": 100 });
+    assert_eq!(day_file(home.path()), full);
+    let mut restarted = admission(home.path(), noon());
+    assert_eq!(summary(&mut restarted, start, noon()), first);
+    assert!(matches!(
+        hub.admit("command", start + ten, noon() + ten),
+        Err(Refused::RateLimited(_))
+    ));
+
+    let tomorrow = noon() + until_tomorrow(noon());
+    assert_eq!(hub.admit_computer(start + ten, tomorrow, false), Ok(()));
+    assert!(hub.day.summary.is_none());
+    assert_eq!(
+        day_file(home.path()),
+        json!({ "version": 1, "date": "2026-12-15", "count": 1 })
+    );
+}
+
+#[test]
+fn the_timer_flushes_the_last_messages_once_and_starts_the_next_window() {
+    let home = tempfile::tempdir().unwrap();
+    let start = Instant::now();
+    put_day_file(
+        home.path(),
+        br#"{"version":1,"date":"2026-12-14","count":100}"#,
+    );
+    let mut hub = admission(home.path(), noon());
+    summary(&mut hub, start, noon());
+    let due = start + SUMMARY_INTERVAL;
+    for count in 1..=2 {
+        let held = summary(&mut hub, start, noon());
+        assert_eq!(held.pending_until, Some(due));
+        assert_eq!(held.count, count);
+    }
+    assert_eq!(hub.day.flush(due, start, noon()), None);
+    let wall = noon() + SUMMARY_INTERVAL;
+    assert_eq!(hub.day.flush(due, due, wall).unwrap().count, 2);
+    assert_eq!(hub.day.flush(due, due, wall), None);
+    let next = summary(&mut hub, due, wall);
+    assert_eq!(next.pending_until, Some(due + SUMMARY_INTERVAL));
+    assert_eq!(next.count, 1);
 }
 
 #[test]
@@ -208,6 +346,7 @@ fn notices(home: &Path) -> Notices {
 fn event(id: &str) -> FeedEvent {
     FeedEvent {
         id: id.into(),
+        summary_count: None,
         text: CANARY.into(),
         sender: None,
         kept: None,
@@ -275,11 +414,21 @@ async fn an_app_that_never_answers_costs_three_seconds_and_is_named_so() {
     let (_silent, _events) = notices.join().unwrap();
     let started = tokio::time::Instant::now();
     let told = notices.tell(&event("n.1"));
-    assert_eq!(
-        notices.desktop(told).await,
-        DesktopReceipt::not_sent("no_answer")
-    );
+    assert_eq!(notices.desktop(told).await, DesktopReceipt::unconfirmed());
     assert_eq!(started.elapsed(), RECEIPT_WAIT);
+}
+
+/// One app that did not show it does not speak for another that has not
+/// answered: that one may have shown it.
+#[tokio::test(start_paused = true)]
+async fn a_silent_app_leaves_what_another_did_not_show_unconfirmed() {
+    let home = tempfile::tempdir().unwrap();
+    let notices = notices(home.path());
+    let (muted, _muted_events) = notices.join().unwrap();
+    let (_silent, _silent_events) = notices.join().unwrap();
+    let told = notices.tell(&event("n.1"));
+    answered(&notices, "n.1", &muted, "not_sent", Some("muted"));
+    assert_eq!(notices.desktop(told).await, DesktopReceipt::unconfirmed());
 }
 
 /// The notify request never waits on an app's socket: one that does not read

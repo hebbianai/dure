@@ -1,6 +1,19 @@
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { BACKEND_RECOVERY, formatRecoveryOutcome, recoveryGuidance, restartNowLines } from "./managed-rehost-preview.mjs";
 import { runCommandLine, withAgentId } from "./run-reference.mjs";
+import { resumeLoginSteps } from "./runtime-source-busy.mjs";
+
+/** How to continue a conversation in the Agent that has it now (`heldBy` of
+ * a refused Resume): open it while its session runs, resume it once that
+ * ended, and look first when Hmux didn't say. */
+export const conversationHolderSteps = (heldBy, backendId) => {
+  if (!heldBy) return [];
+  const holder = { selector: heldBy.agentId, backendId };
+  const open = `Open: ${runCommandLine(holder, "open")} --space <space-id>`;
+  if (heldBy.state === "running") return [open];
+  if (heldBy.state === "ended") return [`Resume: ${runCommandLine(holder, "resume", "--confirm-restart")}`];
+  return [`Status: ${runCommandLine(holder, "show")}`, open];
+};
 
 /** What to run next about one recovery. A preview is applied by name, and so
  * is a recovery that is safe to repeat. Once any other operation may have been
@@ -8,6 +21,9 @@ import { runCommandLine, withAgentId } from "./run-reference.mjs";
 export function runRecoverySteps(recovery, reference) {
   const { continuation, state } = recovery;
   if (!continuation || (recovery.ok && state !== "preview")) return [];
+  // The conversation went on in another session: only its Agent continues it,
+  // and nothing of this Agent's restart is left to finish or retry.
+  if (state === "refused" && recovery.writer) return conversationHolderSteps(recovery.heldBy, reference.backendId);
   const guidance = recoveryGuidance(continuation);
   if (continuation.finish) return [
     guidance && continuation.retained ? guidance
@@ -22,8 +38,11 @@ export function runRecoverySteps(recovery, reference) {
     ...(continuation.restartNow ? restartNowLines(continuation) : []),
   ];
   // A running Agent the backend refused to restart between turns. One refused
-  // for its conversation has no restart now that could help.
-  if (state === "refused") return continuation.restartNow ? restartNowLines(continuation) : [];
+  // for its conversation has no restart now that could help, and a Resume
+  // refused for its own login names its own step.
+  if (state === "refused") {
+    return continuation.restartNow ? restartNowLines(continuation) : resumeLoginSteps(recovery.error, reference);
+  }
   // The backend answered that nothing started; a new resume reads it again.
   if (state === "failed") return [`Status: ${runCommandLine(reference, "show")}`, `Resume again: ${resume}`];
   return [

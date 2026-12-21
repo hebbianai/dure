@@ -289,6 +289,7 @@ pub use managed_create_reconcile::ManagedSessionCreateReconciler;
 #[cfg(feature = "local-runtime")]
 pub use managed_rehost::{
     MANAGED_REHOST_SOURCE_DISCOVERY_ROOT_ENV, ManagedRehostSource, ManagedSessionRehoster,
+    refused_for_conversation_writer,
 };
 #[cfg(feature = "local-runtime")]
 pub use managed_stop::{

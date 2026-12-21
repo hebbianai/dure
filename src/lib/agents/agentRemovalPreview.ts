@@ -1,3 +1,4 @@
+import { normalizeSlashPath } from "@/lib/files/paths";
 import {
 	agentRemovalRegistrationIdentity,
 	sameAgentRemovalTarget,
@@ -53,4 +54,11 @@ export function sameAgentRemovalPreview(
 				),
 		);
 	});
+}
+
+/** The owned No-project folder is kept; this is copy, never deletion authority. */
+export function retainedNewAgentFolder(path: string, removesWorktree: boolean): string | undefined {
+    const normalized = path.startsWith("/") ? path.replace(/\/+$/, "") : normalizeSlashPath(path);
+    if (removesWorktree || normalized.split("/").some((part) => part === "." || part === "..")) return undefined;
+    return /(?:^|\/)Dure\/Agents\/[^/]+$/.test(normalized) ? path : undefined;
 }

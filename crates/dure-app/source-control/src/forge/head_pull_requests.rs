@@ -8,12 +8,112 @@
 //!
 //! Branch names travel as GraphQL variables (`-f b0=<branch>`), never inside
 //! the query text, and `gh` fills in the repository from the directory it runs
-//! in (`{owner}`, `{repo}`), so Dure parses no remote URL.
+//! in (`{owner}`, `{repo}`). The remote host is resolved before credential
+//! lookup and pinned for the entire request.
 
 use serde::Deserialize;
 use serde_json::Value;
+use std::future::Future;
+use std::path::Path;
+use std::time::Duration;
 
-use super::{ForgeUnavailable, is_argv_safe_branch};
+use super::{
+    Forge, ForgeRefusal, ForgeUnavailable, answer, is_argv_safe_branch, remaining, unavailable,
+};
+use crate::Budget;
+
+impl Forge {
+    /// Read the observer's query with a credential resolved afresh by `gh`.
+    /// Both commands use the same repository host and inherited configuration. Only
+    /// the API child receives the credential, in its environment, for this read.
+    pub async fn head_pull_requests_async<Sleep, Slept>(
+        &self,
+        directory: &Path,
+        host: &str,
+        query: &HeadPullRequestQuery,
+        budget: Budget,
+        mut sleep: Sleep,
+    ) -> Result<HeadPullRequests, ForgeRefusal>
+    where
+        Sleep: FnMut(Duration) -> Slept,
+        Slept: Future<Output = ()>,
+    {
+        // gh can silently send an unsigned request when its keychain read
+        // times out. Resolve once at ordinary priority, before the background
+        // API child starts. gh selects environment/file/keychain credentials;
+        // an applicable environment token skips its keychain lookup entirely.
+        let mut credential = self.command(directory, &["auth", "token", "--hostname", host]);
+        credential.background_priority(false);
+        let token_output = hebbian_bounded_process::run_async(
+            &credential,
+            remaining(budget)?,
+            16 * 1024,
+            &mut sleep,
+        )
+        .await
+        .map_err(|failure| match failure {
+            hebbian_bounded_process::CommandFailure::ProgramNotFound => unavailable(failure),
+            _ => ForgeUnavailable::NotAuthenticated.into(),
+        })?;
+        // This output may contain a credential in either stream. Never put
+        // it in diagnostics or errors, including Debug formatting.
+        let token = std::str::from_utf8(&token_output.stdout)
+            .ok()
+            .map(str::trim)
+            .filter(|token| !token.is_empty() && !token.contains(char::is_whitespace));
+        let token = token
+            .filter(|_| token_output.status.success() && !token_output.exceeded_limit)
+            .ok_or(ForgeUnavailable::NotAuthenticated)?;
+        let mut command = self.command(directory, &query.arguments());
+        command
+            .arg("--include")
+            .args(["--hostname", host])
+            .env("GH_HOST", host)
+            .env(
+                if host == "github.com" || host.ends_with(".ghe.com") {
+                    "GH_TOKEN"
+                } else {
+                    "GH_ENTERPRISE_TOKEN"
+                },
+                token,
+            );
+        drop(token_output);
+        let output = hebbian_bounded_process::run_async(
+            &command,
+            remaining(budget)?,
+            budget.output_limit(),
+            sleep,
+        )
+        .await;
+        drop(command);
+        let output = output.map_err(unavailable)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let (headers, body) = stdout
+            .split_once("\r\n\r\n")
+            .or_else(|| stdout.split_once("\n\n"))
+            .filter(|(headers, _)| headers.starts_with("HTTP/"))
+            .unwrap_or(("", &stdout));
+        let status = headers
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1));
+        let header = |name: &str| {
+            headers
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then(|| value.trim()))
+        };
+        if status == Some("401")
+            || (status == Some("403")
+                && header("x-ratelimit-limit").and_then(|value| value.parse::<u64>().ok())
+                    == Some(0))
+        {
+            return Err(ForgeUnavailable::NotAuthenticated.into());
+        }
+        answer(&output)?;
+        query.parse(body).map_err(ForgeRefusal::from)
+    }
+}
 
 /// The most branches one request asks about.
 pub const MAX_HEAD_BRANCHES: usize = 40;
@@ -95,6 +195,9 @@ impl HeadPullRequestQuery {
     pub fn parse(&self, answer: &str) -> Result<HeadPullRequests, ForgeUnavailable> {
         let answer: Value = serde_json::from_str(answer).map_err(|_| ForgeUnavailable::Failed)?;
         let data = &answer["data"];
+        if data["rateLimit"]["limit"].as_u64() == Some(0) {
+            return Err(ForgeUnavailable::NotAuthenticated);
+        }
         let repository = &data["repository"];
         let name = repository["nameWithOwner"]
             .as_str()
@@ -264,5 +367,15 @@ mod tests {
         let parsed = query.parse(answer).unwrap();
         assert_eq!(parsed.rate_limit, None);
         assert_eq!(parsed.default_branch, None);
+    }
+
+    #[test]
+    fn a_zero_graphql_budget_is_not_authenticated_even_without_repository_data() {
+        assert_eq!(
+            HeadPullRequestQuery::new(["agent/a"]).parse(
+                r#"{"data":{"rateLimit":{"limit":0,"remaining":0,"resetAt":"2026-12-06T01:00:00Z"}}}"#
+            ),
+            Err(ForgeUnavailable::NotAuthenticated)
+        );
     }
 }

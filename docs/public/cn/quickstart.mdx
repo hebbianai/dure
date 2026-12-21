@@ -1,6 +1,6 @@
 ---
 title: "开始第一个任务"
-description: "用 Command-N 分派任务，检查结果，再添加需要的面板。"
+description: "用 Command-N 分派任务，在 Work 界面跟进并回复，再添加需要的智能体。"
 ---
 
 import { ProductFigure } from "/snippets/app-capture.jsx";
@@ -32,13 +32,17 @@ import { ProductFigure } from "/snippets/app-capture.jsx";
   <ProductFigure scene="new-agent" locale="cn" label="选择项目和提供商，输入任务，然后在独立 worktree 中启动智能体。" />
 </Frame>
 
-## 3. 启动并检查结果
+## 3. 在 Work 界面跟进并回复
 
-按 **Enter** 或点击 **Start agent**。Dure 会打开运行提供商原生 CLI 的终端面板。完成需要的登录或审批，阅读结果并检查提到的文件。
+按 **Enter** 或点击 **Start agent**。Dure 会在面板中用提供商的原生 CLI 启动智能体，它也会出现在 **Work** 列表中。在 Work 中选择它，查看它在做什么。如果提供商要求登录或审批，选择 **Show its work**，在智能体的会话中处理。
 
-如果任务修改了文件，打开 [Diff 审查](/cn/review-and-feedback)，检查实际变更与测试结果。在同一对话中给出纠正意见或下一项任务。
+智能体有了结果或问题时，会在 Work 中给你写消息。阅读后在同一段对话中回复：给出纠正意见或下一项任务。
 
-## 4. 按需添加另一个智能体
+如果任务修改了文件，打开 [Diff 审查](/cn/review-and-feedback)，检查实际变更与测试结果。
+
+## 4. 在 Space 中打开它，或添加另一个智能体
+
+想查看终端本身，就打开 **Spaces**：智能体的面板就在那里，旁边是它的文件和 diff。
 
 在刚创建的面板的终端内右键，选择 **Split Down** 或 **Split Right**，再在新面板中选择下一个智能体。
 

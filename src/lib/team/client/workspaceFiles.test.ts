@@ -166,6 +166,22 @@ describe("a file a message carries", () => {
 		}
 	});
 
+	it("gives its first bytes in one read, for its preview, and whether they are all of it", async () => {
+		const bytes = bytesOf(PART + 5);
+		const there = backend(bytes);
+		expect(await there.files.head(at, attached(bytes), 64)).toEqual({ bytes: bytes.slice(0, 64), whole: false });
+		expect(there.calls.file.mock.calls).toEqual([[{ conversation: CNV, seq: 4, attachment: "att-1", offset: 0, limit: 64 }]]);
+		const short = bytesOf(10);
+		expect(await backend(short).files.head(at, attached(short), 64)).toEqual({ bytes: short, whole: true });
+	});
+
+	it("gives no head of another file than the message says", async () => {
+		const bytes = bytesOf(10);
+		const there = backend(bytes);
+		there.calls.file.mockResolvedValue({ file: attached(bytes, { id: "att-2" }), data: "AAAA", more: false });
+		expect(await there.files.head(at, attached(bytes), 64)).toEqual({ refused: { reason: "unreadable" } });
+	});
+
 	it("says why it can't be read", async () => {
 		const bytes = bytesOf(5);
 		const there = backend(bytes);

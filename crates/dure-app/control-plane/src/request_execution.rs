@@ -89,6 +89,7 @@ pub(super) fn policy_for(
         "workflow.delegate_once"
         | "browser.resource"
         | "dispatch.stop.apply"
+        | "agent_spawn.start"
         | "agent_spawn.apply"
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"
@@ -96,7 +97,6 @@ pub(super) fn policy_for(
         | "agent_runtime.transition"
         | "agent_runtime.hibernate"
         | "agent_runtime.wake"
-        | "agent_runtime.repair"
         | "agent_runtime.stop"
         | "agent_runtime.remove"
         | agent_conversation_api::RECOVER_OPERATION
@@ -104,6 +104,7 @@ pub(super) fn policy_for(
         | agent_conversation_api::CONTINUE_TURN_OPERATION
         | agent_conversation_api::STEER_TURN_OPERATION
         | agent_conversation_api::ENQUEUE_TURN_OPERATION
+        | agent_conversation_api::DELIVER_INPUT_OPERATION
         | agent_conversation_api::CANCEL_QUEUED_TURN_OPERATION
         | agent_conversation_api::ANSWER_PENDING_OPERATION => RequestExecutionPolicy {
             response_deadline: workflow_deadline,
@@ -238,6 +239,7 @@ mod tests {
             agent_conversation_api::CONTINUE_TURN_OPERATION,
             agent_conversation_api::STEER_TURN_OPERATION,
             agent_conversation_api::ENQUEUE_TURN_OPERATION,
+            agent_conversation_api::DELIVER_INPUT_OPERATION,
             agent_conversation_api::CANCEL_QUEUED_TURN_OPERATION,
             agent_conversation_api::ANSWER_PENDING_OPERATION,
             agent_conversation_api::INTERRUPT_TURN_OPERATION,
@@ -294,7 +296,6 @@ mod tests {
             "agent_runtime.transition",
             "agent_runtime.hibernate",
             "agent_runtime.wake",
-            "agent_runtime.repair",
             "agent_runtime.stop",
             "agent_runtime.remove",
             agent_conversation_api::RECOVER_OPERATION,
@@ -302,6 +303,7 @@ mod tests {
             agent_conversation_api::CONTINUE_TURN_OPERATION,
             agent_conversation_api::STEER_TURN_OPERATION,
             agent_conversation_api::ENQUEUE_TURN_OPERATION,
+            agent_conversation_api::DELIVER_INPUT_OPERATION,
             agent_conversation_api::CANCEL_QUEUED_TURN_OPERATION,
             agent_conversation_api::ANSWER_PENDING_OPERATION,
         ] {

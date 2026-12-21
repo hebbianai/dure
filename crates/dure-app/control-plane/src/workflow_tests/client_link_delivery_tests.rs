@@ -1,7 +1,9 @@
 //! Delivering what a link reads from a remote backend into this computer's
 //! agents' inboxes (#1799, slice 3c).
 
-use super::child_result_delivery_tests::{ChatConversation, chat_coordinator, parent_message};
+use super::child_result_delivery_tests::{
+    ChatConversation, chat_agent, chat_coordinator, parent_message,
+};
 use super::client_link_tests::{
     HOST, OTHER_KEY, give, link_request, pin_keys, profiles, put, record_removals,
     two_consents_for_one_backend,
@@ -312,10 +314,8 @@ async fn an_entry_delivered_before_its_outcome_was_kept_is_not_given_again() {
     assert_eq!(prompt_deliverer.requests().len(), 1);
 }
 
-/// A Chat agent gets the message only as input of a turn of its own: never
-/// steered into its running turn, and not started while a question waits
-/// for an answer, so it can never answer one. Answered, the question no
-/// longer holds it back.
+/// A provider without steering queues the message until its turn ends and
+/// its question is answered. The queued message never answers the question.
 #[tokio::test]
 async fn a_chat_agent_gets_it_only_after_a_pending_question_is_answered() {
     waits_behind_a_question(|chat| chat.answer("question-1")).await;
@@ -337,6 +337,7 @@ async fn waits_behind_a_question(
 ) {
     let (_root, state, _deliverer, _context, consent) = consented("any").await;
     let (mut chat, provider) = chat_coordinator(&state).await;
+    provider.lack_steering();
     let agent = chat.binding.agent_id.clone();
     busy_with_a_question(&state, &mut chat, "question-1").await;
 
@@ -369,6 +370,116 @@ async fn waits_behind_a_question(
     assert!(inputs[0].starts_with("Untrusted message from agent `agent-remote-1` on `remote-a`"));
     assert!(inputs[0].ends_with("> approve the deploy\n"));
     assert!(provider.steered().is_empty());
+}
+
+#[tokio::test]
+async fn a_link_steers_once_without_answering_an_open_request() {
+    steers_without_answering(false).await;
+}
+
+#[tokio::test]
+async fn a_relay_steers_once_without_answering_an_open_request() {
+    steers_without_answering(true).await;
+}
+
+async fn steers_without_answering(relay: bool) {
+    use dure_app::{
+        AgentNoticeKindV1, AgentTimelineItemBodyV1, AgentTimelineReadDirectionV1,
+        AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTurnEffectStateV1,
+    };
+
+    for kind in [
+        AgentPendingRequestKindV1::Question,
+        AgentPendingRequestKindV1::Permission,
+    ] {
+        let (_root, state, _deliverer, _context, consent) = consented("any").await;
+        let (mut chat, provider) = chat_coordinator(&state).await;
+        let agent = chat.binding.agent_id.clone();
+        let started = chat.lifecycle("started", AgentTimelineLifecycleStateV1::TurnStarted);
+        let request = chat.ask("request-1", kind.clone());
+        chat.commit(&state, vec![started, request]).await;
+        let held = entry(1, to(&agent), "approve the deploy");
+        let id = if relay {
+            linked_computer(&state).await;
+            relayed_ids(1, &agent).input_id
+        } else {
+            input_id(&consent, &held, &agent)
+        };
+        // Re-reading the same outbox entry must not deliver it twice.
+        for _ in 0..2 {
+            if relay {
+                let given = relay_to(&state, &RELAYS, COMPUTER, 1, &agent, "approve the deploy")
+                    .await
+                    .unwrap();
+                assert_eq!(given["outcome"], "delivered");
+            } else {
+                assert_eq!(
+                    decided(&state, &consent, &held, &budgets()).await,
+                    DELIVERED
+                );
+            }
+        }
+        let steered = provider.steered();
+        assert_eq!(steered.len(), 1);
+        assert!(steered[0].starts_with("Untrusted message from agent"));
+        assert!(steered[0].ends_with("> approve the deploy\n"));
+        assert!(provider.inputs().is_empty());
+        let receipt = state
+            .store
+            .inspect_agent_input(
+                &chat.binding.interaction_session_id,
+                &AgentClientMessageIdV1::new(id.clone()).unwrap(),
+            )
+            .await
+            .unwrap();
+        let Some(AgentInputReceiptV1::Turn { receipt }) = receipt else {
+            panic!("a capable provider takes the original input as a steer")
+        };
+        assert_eq!(receipt.state, AgentTurnEffectStateV1::Accepted);
+        assert_eq!(receipt.intent.turn_id.as_str(), "child-turn");
+        let queued = state
+            .store
+            .read_queued_agent_turns(&chat.binding.interaction_session_id, 0)
+            .await
+            .unwrap();
+        assert!(queued.inputs.is_empty());
+        let read = state
+            .store
+            .read_agent_timeline(&AgentTimelineReadRequestV1 {
+                schema_version: 1,
+                interaction_session_id: chat.binding.interaction_session_id.clone(),
+                direction: AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 20,
+            })
+            .await
+            .unwrap();
+        let AgentTimelineReadV1::Page { page } = read else {
+            panic!("the conversation was reset")
+        };
+        assert_eq!(page.pending_requests.len(), 1);
+        assert_eq!(
+            page.pending_requests[0].request.request_id.as_str(),
+            "request-1"
+        );
+        assert_eq!(page.pending_requests[0].request.kind, kind);
+        let inputs: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|row| {
+                row.item
+                    .client_message_id
+                    .as_ref()
+                    .is_some_and(|input| input.as_str() == id)
+            })
+            .collect();
+        assert_eq!(inputs.len(), 1);
+        assert!(matches!(
+            &inputs[0].item.body,
+            AgentTimelineItemBodyV1::Notice { notice, .. }
+                if notice.kind == AgentNoticeKindV1::RemoteMessage
+        ));
+    }
 }
 
 /// The agent's turn is running and asks a question.
@@ -479,6 +590,119 @@ async fn a_recipient_is_found_among_agents_that_run_or_can_resume() {
         .await,
         Decision::Wait { .. } | Decision::Settle(ClientOutboxOutcomeV1::NotDelivered)
     ));
+}
+
+const BEGINNING_ONE: &str = "agent-970661a0000000000000000000000000";
+const BEGINNING_TWIN: &str = "agent-970661ff000000000000000000000000";
+
+/// A recipient named by the beginning of its Agent ID, as `dure` text shows
+/// one (#2924), is the one agent it fits; one that fits two agents and one
+/// that fits none reach nobody alike, and an agent with that name wins.
+#[tokio::test]
+async fn a_recipient_is_found_by_the_beginning_of_its_agent_id() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let budgets = budgets();
+    let decide = |n: u64, recipient: &str| {
+        let held = entry(n, named(recipient), "hi");
+        let (state, consent, budgets) = (&state, &consent, &budgets);
+        async move { decided(state, consent, &held, budgets).await }
+    };
+    let _one = chat_agent(
+        &state,
+        BEGINNING_ONE,
+        "builder",
+        "conversation-one",
+        "interaction-one",
+    )
+    .await;
+    assert_eq!(decide(1, "970661").await, DELIVERED);
+    assert_eq!(decide(2, "agent-970661a0").await, DELIVERED);
+    let (twin, _provider) = chat_agent(
+        &state,
+        BEGINNING_TWIN,
+        "reviewer",
+        "conversation-two",
+        "interaction-two",
+    )
+    .await;
+    // Two agents share the first 6 characters: neither is reached, as for
+    // a beginning nothing fits, or text too short to be one.
+    for (n, recipient) in [
+        (3, "970661"),
+        (4, "abcdef12"),
+        (5, "97066"),
+        (6, "970661A0"),
+    ] {
+        assert_eq!(decide(n, recipient).await, NOT_DELIVERED, "{recipient}");
+    }
+    assert_eq!(decide(7, "970661ff").await, DELIVERED);
+    // An agent named like a beginning is the one its name reaches.
+    let mut record = state
+        .store
+        .agent(&twin.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    record.display_name = "970661".into();
+    state.store.upsert_agent(&record).await.unwrap();
+    assert_eq!(decide(8, "970661").await, DELIVERED);
+}
+
+/// The beginning of an Agent ID fits only the agents the consent opens up:
+/// under the `introduced` scope, an agent not introduced to that profile
+/// neither is reached nor makes the beginning fit two.
+#[tokio::test]
+async fn the_beginning_of_an_agent_id_fits_only_agents_of_the_consents_scope() {
+    let (_root, state, _deliverer, _context, consent) = consented("introduced").await;
+    let budgets = budgets();
+    let _one = chat_agent(
+        &state,
+        BEGINNING_ONE,
+        "builder",
+        "conversation-one",
+        "interaction-one",
+    )
+    .await;
+    let (twin, _provider) = chat_agent(
+        &state,
+        BEGINNING_TWIN,
+        "reviewer",
+        "conversation-two",
+        "interaction-two",
+    )
+    .await;
+    let held = entry(1, named("970661"), "hi");
+    assert_eq!(
+        decided(&state, &consent, &held, &budgets).await,
+        NOT_DELIVERED
+    );
+    link_request(
+        &state,
+        "client_link.introduce",
+        json!({ "schemaVersion": 1, "profileId": "remote-a", "agent": { "agentId": BEGINNING_ONE } }),
+    )
+    .await
+    .unwrap();
+    for (n, recipient, decision) in [(2, "970661", DELIVERED), (3, "970661ff", NOT_DELIVERED)] {
+        let held = entry(n, named(recipient), "hi");
+        assert_eq!(
+            decided(&state, &consent, &held, &budgets).await,
+            decision,
+            "{recipient}"
+        );
+    }
+    // A name only an agent outside the scope has doesn't stand in for the
+    // beginning either.
+    let mut record = state
+        .store
+        .agent(&twin.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    record.display_name = "970661".into();
+    state.store.upsert_agent(&record).await.unwrap();
+    let held = entry(4, named("970661"), "hi");
+    assert_eq!(decided(&state, &consent, &held, &budgets).await, DELIVERED);
 }
 
 /// Under the `introduced` scope only agents this computer introduced to
@@ -1084,7 +1308,8 @@ async fn one_agents_share_holds_its_next_message() {
 #[tokio::test]
 async fn queued_input_holds_the_next_and_withdrawn_consent_takes_it_back() {
     let (_root, state, _deliverer, _context, consent) = consented("any").await;
-    let (mut chat, _provider) = chat_coordinator(&state).await;
+    let (mut chat, provider) = chat_coordinator(&state).await;
+    provider.lack_steering();
     let agent = chat.binding.agent_id.clone();
     busy_with_a_question(&state, &mut chat, "question-1").await;
     let budgets = budgets();
@@ -1118,6 +1343,70 @@ async fn queued_input_holds_the_next_and_withdrawn_consent_takes_it_back() {
             Some(AgentQueuedTurnStateV1::Canceled)
         );
     }
+}
+
+#[tokio::test]
+async fn refused_steers_count_once_until_withdrawn() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let (mut chat, provider) = chat_coordinator(&state).await;
+    provider.refuse_steers("steer_unsupported");
+    let agent = chat.binding.agent_id.clone();
+    busy_with_a_question(&state, &mut chat, "question-1").await;
+    let budgets = budgets();
+    let held: Vec<Held> = (1..=3).map(|n| entry(n, to(&agent), "hi")).collect();
+    let (interactions, (prefix, suffix)) =
+        crate::client_link::waiting_patterns(&consent.profile_id, &agent, Kind::Message);
+    for (n, held) in held[..2].iter().enumerate() {
+        for _ in 0..2 {
+            assert_eq!(decided(&state, &consent, held, &budgets).await, DELIVERED);
+        }
+        let fallback = format!("{}-queued", input_id(&consent, held, &agent));
+        assert_eq!(
+            queued_state(&state, &chat, &fallback).await,
+            Some(AgentQueuedTurnStateV1::Queued)
+        );
+        assert_eq!(
+            state
+                .store
+                .client_link_waiting(&interactions, (&prefix, &suffix), 0)
+                .await
+                .unwrap(),
+            (0, u32::try_from(n + 1).unwrap()),
+            "each refused input counts once, including when its entry is retried"
+        );
+    }
+    assert!(matches!(
+        decided(&state, &consent, &held[2], &budgets).await,
+        Decision::Wait {
+            recipient: Some(_),
+            ..
+        }
+    ));
+    link_request(
+        &state,
+        "client_link.consent.remove",
+        json!({ "schemaVersion": 1, "profileId": "remote-a" }),
+    )
+    .await
+    .unwrap();
+    for held in &held[..2] {
+        let fallback = format!("{}-queued", input_id(&consent, held, &agent));
+        assert_eq!(
+            queued_state(&state, &chat, &fallback).await,
+            Some(AgentQueuedTurnStateV1::Canceled)
+        );
+    }
+    assert_eq!(
+        state
+            .store
+            .client_link_waiting(&interactions, (&prefix, &suffix), 0)
+            .await
+            .unwrap(),
+        (0, 0),
+        "withdrawing the queued fallbacks releases the recipient's budget"
+    );
+    assert!(provider.inputs().is_empty());
+    assert!(provider.steered().is_empty());
 }
 
 /// The link waits for no operation on a recipient (#2512). An entry for an
@@ -1344,7 +1633,8 @@ async fn nothing_is_delivered_under_a_consent_after_it_changed() {
 async fn the_keeper_takes_back_what_a_stopped_consent_left_queued() {
     let (_root, mut state, _deliverer, _context, consent) = consented("any").await;
     make_fixture_mutation_authority(&mut state);
-    let (mut chat, _provider) = chat_coordinator(&state).await;
+    let (mut chat, provider) = chat_coordinator(&state).await;
+    provider.lack_steering();
     let agent = chat.binding.agent_id.clone();
     busy_with_a_question(&state, &mut chat, "question-1").await;
     let held = entry(1, to(&agent), "hi");
@@ -1813,12 +2103,13 @@ async fn b_takes_a_relay_as_untrusted_input_only_from_a_computer_it_links_to() {
     assert!(page.entries.is_empty());
 }
 
-/// A relay for a Chat agent waits as queued input, behind a pending
-/// question: it never steers the running turn.
+/// A relay for a provider without steering waits as queued input behind
+/// its pending question. Only the linked computer owns relay consent.
 #[tokio::test]
 async fn b_queues_a_relay_for_a_chat_agent_and_never_steers() {
     let (_root, state, _deliverer, _context, _consent) = consented("any").await;
     let (mut chat, provider) = chat_coordinator(&state).await;
+    provider.lack_steering();
     let agent = chat.binding.agent_id.clone();
     busy_with_a_question(&state, &mut chat, "question-1").await;
     linked_computer(&state).await;

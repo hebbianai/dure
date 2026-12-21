@@ -71,6 +71,20 @@ function buildStorageHostKind({
   return hostFromPolicyFile(policyPath) ?? "personal";
 }
 
+/** How many native builds this host runs at once: two on a disposable
+ *  runner, else one. A setting that cannot be read counts as one, the
+ *  cautious choice; the build's storage admission still refuses it. */
+export function nativeBuildSlots({
+  environment = process.env,
+  policyPath = buildStorageHostPolicyPath(),
+} = {}) {
+  try {
+    return BUILD_HOSTS[buildStorageHostKind({ environment, policyPath })].nativeBuilds;
+  } catch {
+    return 1;
+  }
+}
+
 function floorOverrideBytes(environment) {
   const value = environment[BUILD_FLOOR_ENV];
   if (!value) return undefined;

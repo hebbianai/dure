@@ -6,78 +6,100 @@
 
 # Dure
 
-### 你来掌舵。<br>智能体协同工作。
+### 你来掌舵。<br>智能体向你汇报。
 
-面向 AI 编程智能体的**开源工作区**。<br>
-通过专用 worktree 和内置代码审阅，统一协调多个项目与 SSH 主机上的 Claude Code、Codex 和 Pi。
+Claude Code、Codex、Gemini CLI 等智能体，连同你的所有账号，尽在一处。<br>
+像给人发消息一样，在聊天里把工作交给智能体。<br>
+智能体管理智能体，你只需和负责人对话。<br>
+用手机或桌面端，把工作交给这台电脑和服务器上的智能体。
 
 **[下载 macOS 版](https://www.dureai.dev/download/mac/)** &nbsp;·&nbsp; [官网](https://www.dureai.dev/) &nbsp;·&nbsp; [文档](https://docs.dureai.dev/cn/introduction) &nbsp;·&nbsp; [X](https://x.com/hebbianai_) &nbsp;·&nbsp; [Discord](https://discord.gg/aTuRV6DXhb)
 
-<sub>Apple Silicon · Linux 测试版 · 沿用你的编程智能体 CLI 和账号</sub>
+<sub>Apple Silicon · Linux 测试版 · iPhone 应用 · 沿用你的编程智能体 CLI 和账号</sub>
 
 [English](../../README.md) · [한국어](README.ko.md) · **简体中文** · [日本語](README.ja.md) · [Español](README.es.md) · [Français](README.fr.md) · [Português](README.pt.md)
 
 <br>
 
-<a href="https://www.dureai.dev/#hero-film">
-  <img src="media/workspace-tour.webp" alt="Dure 将 Claude Code、Codex、Pi 和 shell 排列在六个窗格中，并在 Spaces 中展示项目与会话" width="960" />
+<a href="https://docs.dureai.dev/cn/introduction">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
+    <img src="media/work-light.png" alt="Dure 的“工作”界面：五种智能体排在同一个列表中，旁边是与其中一个的对话，以及各个 Claude 账号的限额用量列表" width="960" />
+  </picture>
 </a>
 
-**[▶ 29 秒了解 Dure](https://www.dureai.dev/#hero-film)** · [下载 MP4](https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4)
-
-<sub>原生应用实录：编程智能体 CLI 在示例项目中真实运行。<br>GitHub 议题列表使用演示数据。视频录制于开发构建，下载版本的界面可能有所不同。</sub>
+<sub>“工作”界面，由应用自身的界面配合示例项目绘制。<br>智能体、账号、消息和文件均为演示数据；下载版本可能有所不同。</sub>
 
 </div>
 
-## 推进工作的四种方式
+## 你能得到什么
 
-### 并行智能体，独立 worktree
+### 所有智能体、所有账号，尽在一处
 
-通过 **⌘N** 或 GitHub 议题启动智能体。选择项目和提供商，为独立修改文件的任务分配专用 Git worktree 和分支。
+Claude Code、Codex、Gemini CLI 等在同一个列表中并排运行，全部使用你自己的登录。你可以添加自己所有的 Claude Code 和 Codex 账号，为每个智能体选一个，并查看每个账号的限额还剩多少。某个账号用到限额时，把智能体换到另一个账号，同一段对话继续进行。也可以让 Dure 替你切换（测试版）。
 
-[开始并行任务 →](https://docs.dureai.dev/cn/first-parallel-workflow)
+[编程智能体与账号 →](https://docs.dureai.dev/cn/providers) · [自动账号恢复](https://docs.dureai.dev/cn/providers#查看使用量和限额)
 
-<a href="https://docs.dureai.dev/cn/first-parallel-workflow">
-  <img src="media/start-agent.png" alt="选择任务、提供商和专用 worktree 选项。" width="880" />
-</a>
+### 像给人发消息一样交代工作
 
-<sub>选择任务、提供商和专用 worktree 选项。</sub>
+在**工作**（Work）界面选一个智能体，像对同事那样给它写消息：一项任务、一处修改或一个问题。它在自己的会话里干活，并在同一段对话里用结果、问题或文件回复你，你不必待在 AI 说个不停的会话里。它正忙时再发消息，也照样送达。它的审批请求和提问会以卡片形式出现，你可以当场回复；想看全部过程时，用**查看其工作**打开整个会话。
 
-### 用 Spaces 汇集本地与 SSH 工作
+[你如何回复 →](https://docs.dureai.dev/cn/introduction#你如何回复)
 
-用 Spaces 整理项目和会话。拆分窗格、移动标签或打开独立窗口，同时查看本地和 SSH 上的工作。
+### 由智能体管理智能体
 
-[Spaces 与窗格 →](https://docs.dureai.dev/cn/spaces-and-panes) · [SSH 设置](https://docs.dureai.dev/cn/remote-and-ssh)
-
-<a href="https://docs.dureai.dev/cn/spaces-and-panes">
-  <img src="media/pane-arrangement.png" alt="在示例项目中排列正在运行的智能体窗格。" width="880" />
-</a>
-
-<sub>在示例项目中排列正在运行的智能体窗格。</sub>
-
-### 在对话旁审阅代码
-
-查看本地 diff，包括尚未提交的修改和新文件。给文件或代码行添加评论，发送给关联的智能体，并在合并工作前审阅下一次修改。
-
-[审阅与反馈 →](https://docs.dureai.dev/cn/review-and-feedback)
-
-<a href="https://docs.dureai.dev/cn/review-and-feedback">
-  <img src="media/diff-review.png" alt="在添加审阅评论前检查示例项目的 diff。" width="880" />
-</a>
-
-<sub>在添加审阅评论前检查示例项目的 diff。</sub>
-
-### CLI 运行、调度与智能体协作
-
-使用 Dure CLI 启动任务并调度周期性工作。CLI 和 MCP 集成让人与智能体交换进度消息、决策请求和完成报告。
+给一个智能体定下目标，之后只和它对话。负责人把工作拆成议题，为每个议题在独立的 Git worktree 中启动一个工作智能体，推动它们持续前进，合并通过检查的拉取请求，最后给出一份报告。智能体用的是和你一样的 `dure` CLI。
 
 ```sh
+# 一个负责人和它的工作智能体：
+dure run --provider claude \
+  --lead "Close the three open onboarding issues (#118, #119, #121). Cap: 2 workers."
+
+# 在脚本中启动一个智能体：
 dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
-dure ls
+
+# 智能体有事要告诉你时运行的命令：
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
-[CLI 运行与调度 →](https://docs.dureai.dev/cn/cli-and-automation) · [消息与决策](https://docs.dureai.dev/cn/orchestration)
+[用负责人智能体带领团队 →](https://docs.dureai.dev/cn/lead-agent-team) · [CLI 运行与计划](https://docs.dureai.dev/cn/cli-and-automation) · [消息与决策](https://docs.dureai.dev/cn/orchestration)
+
+### 用手机或桌面端，无论在哪台机器上
+
+这台 Mac 上的智能体和通过 SSH 连接的服务器上的智能体都在同一个列表里，交代工作的方式也完全一样。用二维码将 iPhone 与 Mac 配对后，在手机上也能这样做：手机会列出你的智能体，打开它们的对话，给它们发送工作，并回复它们的审批请求。通知会写明是哪个智能体、需要什么。
+
+[在手机上使用 Dure →](https://docs.dureai.dev/cn/settings#在手机上使用-dure) · [App Store](https://apps.apple.com/app/id6813029287) · [SSH 设置](https://docs.dureai.dev/cn/remote-and-ssh)
+
+### 同时运行多个智能体，不必盯着一堆终端
+
+智能体会主动来找你。完成了任务、发现了问题或需要你时，它会在**工作**（Work）界面给你写消息：结果、问题或文件。等你回复的智能体排在最前面，你不必四处寻找。
+
+[开始第一个任务 →](https://docs.dureai.dev/cn/quickstart) · [首先看到什么](https://docs.dureai.dev/cn/introduction#首先看到什么)
+
+### 智能体不会停下
+
+退出 Dure、更新它或关掉窗口，智能体都会继续运行；回来时，Dure 会显示它们当前的进度。你可以在这台 Mac 上运行，通过 SSH 在自己的服务器上运行，或在运行 Dure 后端的服务器上运行；在服务器上，Mac 休眠时它们也照常工作。所有智能体都在同一个列表里。
+
+[Dure 的运行方式 →](https://docs.dureai.dev/cn/ways-to-run) · [会话与恢复](https://docs.dureai.dev/cn/session-model) · [SSH 设置](https://docs.dureai.dev/cn/remote-and-ssh)
+
+### 开源，而且归你所有
+
+Dure 免费，并以 Apache-2.0 许可开源。它运行你已经安装的编程智能体 CLI，使用你自己的订阅。无需注册 Dure 账号：模型访问、用量和费用都只在你和提供商之间。
+
+[源码与许可](#开源范围) · [隐私与遥测](https://docs.dureai.dev/cn/privacy-and-telemetry)
+
+### 终端只需一次点击
+
+**查看其工作**会在对话旁打开智能体自己的会话。**Spaces** 是完整的工作台：拆分窗格并排列在多个桌面和窗口中，用 **⌘N** 为每个任务创建独立的 Git worktree 和分支，在 diff 上逐行评论并发回给智能体。
+
+<a href="https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4">
+  <img src="media/workspace-tour.webp" alt="Dure 将 Claude Code、Codex、Pi 和 shell 排列在六个窗格中，并在 Spaces 中展示项目与会话" width="880" />
+</a>
+
+<sub>**[▶ 29 秒了解 Spaces](https://raw.githubusercontent.com/hebbianai/dure/main/docs/readme/media/workspace-tour.mp4)** · 原生应用实录：编程智能体 CLI 在示例项目中真实运行。GitHub 议题列表使用演示数据。</sub>
+
+[Spaces 与窗格 →](https://docs.dureai.dev/cn/spaces-and-panes) · [在 worktree 中并行工作](https://docs.dureai.dev/cn/first-parallel-workflow) · [审查与反馈](https://docs.dureai.dev/cn/review-and-feedback)
 
 ## 支持的智能体
 
@@ -85,7 +107,7 @@ dure ls
 
 使用已安装的编程智能体 CLI 和现有提供商账号。模型访问、订阅和使用费用仍由各提供商管理。
 
-在所安装的运行时支持时，Claude Code、Codex、OpenCode 和 Pi 提供结构化聊天集成。终端、历史记录、恢复会话和账号功能因提供商而异。 [查看提供商功能 →](https://docs.dureai.dev/cn/providers)
+在所安装的运行时支持时，Claude Code、Codex、OpenCode、Pi 和 Antigravity 提供结构化聊天集成。终端、历史记录、恢复会话和账号功能因提供商而异。 [查看提供商功能 →](https://docs.dureai.dev/cn/providers)
 
 ## 安装与平台状态
 
@@ -94,7 +116,7 @@ dure ls
 | macOS · Apple Silicon | [官方下载](https://www.dureai.dev/download/mac/) |
 | Windows | 源代码已公开；原生桌面验证和公开安装包尚待完成。 |
 | Linux · x86_64, arm64 | 公开测试版：[下载](https://www.dureai.dev/download/#linux) AppImage 或 Debian 软件包，并可在应用内更新。[在 Linux 上安装](https://docs.dureai.dev/cn/install#在-linux-上安装) · [限制](https://docs.dureai.dev/cn/install#linux-测试版的限制) |
-| iOS | 源代码已公开；设备验证和官方分发尚待完成。 |
+| iOS | [App Store](https://apps.apple.com/app/id6813029287)（iPhone；与 macOS 应用配对使用）。 |
 | Android · ARM64 | [下载预览版 APK](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 及以上。已通过模拟器验证；尚未完成真机验证。 |
 
 源码构建和验证详情见[各平台开发指南](../../CONTRIBUTING.md#platforms)。
@@ -103,7 +125,7 @@ dure ls
 
 1. 在 Apple Silicon Mac 上<strong><a href="https://www.dureai.dev/download/mac/">下载 macOS 版 Dure</a></strong>。打开磁盘映像，将应用拖入<strong>应用程序</strong>文件夹。
 2. 安装至少一个受支持的编程智能体 CLI 并登录账号。阅读[安装指南](https://docs.dureai.dev/cn/install)，包括其中的 macOS 安全提示。
-3. 在 Dure 中打开一个熟悉的 Git 项目。按下 **⌘N**，从一个小任务开始。
+3. 在 Dure 中打开一个熟悉的 Git 项目。按下 **⌘N**，从一个小任务开始，然后在**工作**界面跟进。
 
 <details>
 <summary>使用前需要了解的边界</summary>
@@ -153,7 +175,7 @@ Dure 名称、标志、应用图标以及社区构建与 Hebbian AI 官方构建
 
 <div align="center">
 
-**你来掌舵。智能体协同工作。**
+**你来掌舵。智能体向你汇报。**
 
 [下载 Dure](https://www.dureai.dev/download/mac/) · [阅读文档](https://docs.dureai.dev/cn/introduction) · [dureai.dev](https://www.dureai.dev/) · [X](https://x.com/hebbianai_) · [Discord](https://discord.gg/aTuRV6DXhb)
 

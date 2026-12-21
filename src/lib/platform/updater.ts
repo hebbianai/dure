@@ -58,10 +58,10 @@ export function checkForAppUpdates(): Promise<AppUpdateCheckStatus> {
 }
 
 /** A person asked for a Dure update outside Settings: check now and open
- * Settings > General, where App updates reports every outcome. */
+ * Settings > Storage & updates, where App updates reports every outcome. */
 export function checkForAppUpdatesInSettings(): void {
   void checkForAppUpdates();
-  openSettingsPage("general");
+  openSettingsPage("updates");
 }
 
 /** Make a check result the offer unless the current session keeps its release. */

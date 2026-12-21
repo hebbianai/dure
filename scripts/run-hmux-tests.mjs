@@ -65,16 +65,17 @@ function defaultTemporaryRoot() {
 }
 
 function configureLocalGhosttyProof(environment) {
+  const target = "aarch64-apple-darwin";
   if (
     environment.HMUX_GHOSTTY_VT_PROOF_PREFIX ||
-    !buildsGhosttyProof({ platform: process.platform, arch: process.arch }) ||
+    !buildsGhosttyProof({ platform: process.platform, arch: process.arch, target }) ||
     !environment.HOME
   ) {
     return;
   }
   const candidate = execFileSync(
     process.execPath,
-    [GHOSTTY_PROOF_MATERIALIZER, "--target", "aarch64-apple-darwin"],
+    [GHOSTTY_PROOF_MATERIALIZER, "--target", target],
     {
       cwd: REPOSITORY_ROOT,
       encoding: "utf8",

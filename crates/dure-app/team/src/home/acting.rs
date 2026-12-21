@@ -33,8 +33,8 @@ pub fn act(
 }
 
 /// An agent's command as it leaves its backend: what looks like a secret is
-/// taken out of what the agent wrote before it goes anywhere. The host does
-/// the same again when it arrives.
+/// taken out of what the agent wrote before it goes anywhere, its question's
+/// lines too. The host does the same again when it arrives.
 ///
 /// A text longer than a message may be is not sent, and nothing reads
 /// through it: the host would refuse it for its length whatever it held.
@@ -45,6 +45,9 @@ pub fn outgoing(command: &Command) -> Result<Command, HomeRefusal> {
             return Err(HomeRefusal::TooLong);
         }
         *body = redact(body).text;
+    }
+    if let Command::Post { ask: Some(ask), .. } = &mut command {
+        **ask = ask.redacted();
     }
     Ok(command)
 }

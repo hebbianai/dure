@@ -10,6 +10,7 @@ import { SidebarTitleBar } from "@/components/workspace/WindowTitleBar";
 import { SpacesPane } from "@/components/spaces/SpacesPane";
 import { TeamChannelsSidebar } from "@/components/team/flows/TeamFlowsEntry";
 import { WorkPane } from "@/components/work/WorkPane";
+import { FirstStartGuidance } from "@/components/work/FirstStartGuidance";
 import type { PageId } from "@/components/settings/settingsNav";
 import { onCloseSettings, onOpenSettings } from "@/lib/settings/settingsBus";
 import {
@@ -122,6 +123,7 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
   );
   useEffect(() => onCloseSettings(() => setSettingsOpen(false)), []);
   const sidebarWidth = useWindowSidebarStore((state) => state.width);
+  const guidanceContainer = useRef<HTMLDivElement>(null);
   const setSidebarWidth = useWindowSidebarStore((state) => state.setWidth);
   const dragging = useRef(false);
   const [resizing, setResizing] = useState(false);
@@ -203,13 +205,12 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
       <div className="flex min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-hidden">
       <ActivityRail
         pluginContainers={pluginViewContainers}
-        activePluginContainerKey={effectiveActivePluginContainerKey}
-        onOpenPluginContainer={(containerKey) => selectPluginView({ containerKey, viewId: null })}
         onOpenSettings={() => {
           setSettingsPage(undefined);
           setSettingsOpen(true);
         }}
       />
+      <div ref={guidanceContainer} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <Suspense fallback={<SidebarSurfaceFallback />}>
         {sidebarOpen && sidebarTab === "work" && <WorkPane />}
         {sidebarOpen && sidebarTab === "spaces" && <SpacesPane />}
@@ -232,6 +233,8 @@ export function Sidebar({ fullscreen = false }: { fullscreen?: boolean } = {}) {
         {sidebarOpen && sidebarTab === "github" && <LazySourceControlPane />}
         {sidebarOpen && sidebarTab === "automations" && <LazyAutomationsPane />}
       </Suspense>
+      {sidebarOpen && <FirstStartGuidance container={guidanceContainer} blocked={settingsOpen} />}
+      </div>
       </div>
 
       {/* 설정은 모달이라 사이드바 안에 fallback 상자를 그리면 안 된다 —

@@ -96,6 +96,7 @@ describe("subscribeDureAgentNotices", () => {
 				text: "Build is green",
 				subscriber: SUBSCRIBER,
 				sender,
+				kept: null,
 			},
 			{
 				kind: "notice",
@@ -103,9 +104,78 @@ describe("subscribeDureAgentNotices", () => {
 				text: "Build is green",
 				subscriber: SUBSCRIBER,
 				sender: null,
+				kept: null,
 			},
 			{ kind: "resync" },
 		]);
+		await subscription?.close();
+	});
+
+	it("reads a kept notice, whose id is its place in the conversation, with where it is kept", async () => {
+		const channel = { onmessage: (_message: unknown) => {} };
+		const { events, opened } = subscribe(
+			async (command) =>
+				command === "dure_backend_subscribe"
+					? envelope({ schemaVersion: 1, subscriber: SUBSCRIBER })
+					: true,
+			channel,
+		);
+		await opened;
+		const id = `cnv-${"a".repeat(32)}:9`;
+		channel.onmessage(
+			event({
+				subscriber: SUBSCRIBER,
+				notice: {
+					id,
+					text: "Done",
+					sender: null,
+					kept: { organizationId: "org-1", conversation: id.slice(0, -2), seq: 9 },
+				},
+			}),
+		);
+		// A place out of shape is read as not kept: the notice is still shown.
+		for (const place of [
+			{ organizationId: "org-1" },
+			{ organizationId: "org 1", conversation: id.slice(0, -2) },
+			{ organizationId: 7, conversation: id.slice(0, -2) },
+			"org-1",
+		]) {
+			channel.onmessage(
+				event({
+					subscriber: SUBSCRIBER,
+					notice: { id, text: "Done", sender: null, kept: place },
+				}),
+			);
+		}
+		expect(events).toMatchObject([
+			{
+				kind: "notice",
+				id,
+				kept: { organization: "org-1", conversation: id.slice(0, -2) },
+			},
+			{ kind: "notice", id, kept: null },
+			{ kind: "notice", id, kept: null },
+			{ kind: "notice", id, kept: null },
+			{ kind: "notice", id, kept: null },
+		]);
+	});
+
+	it("reads the v1 text and Work target even with a summary count", async () => {
+		const { events, opened, channel } = subscribe(async () =>
+			envelope({ schemaVersion: 1, subscriber: SUBSCRIBER }),
+		);
+		const subscription = await opened;
+		const kept = { organizationId: "org-1", conversation: "cnv-1" };
+		const text = "3 new messages in Work";
+		for (const summaryCount of [3, -1, "2", undefined]) {
+			channel.onmessage(event({
+				subscriber: SUBSCRIBER,
+				notice: { id: "cnv-1:3", text, kept, summaryCount },
+			}));
+		}
+		const place = { organization: "org-1", conversation: "cnv-1" };
+		const normal = { kind: "notice", id: "cnv-1:3", text, kept: place, sender: null, subscriber: SUBSCRIBER };
+		expect(events).toEqual([{ ...normal, summaryCount: 3 }, normal, normal, normal]);
 		await subscription?.close();
 	});
 

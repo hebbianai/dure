@@ -639,9 +639,15 @@ fn test_structured_sessions<'a>(
 
 #[cfg(test)]
 pub(crate) fn test_local_agent_provider_registry() -> AgentProviderRegistry {
+    test_local_agent_provider_registry_with_chat(&["claude"])
+}
+
+/// The local providers, with new Chat sessions on `chat` alone.
+#[cfg(test)]
+pub(crate) fn test_local_agent_provider_registry_with_chat(chat: &[&str]) -> AgentProviderRegistry {
     provider_registry(
         test_integration_source(),
-        test_structured_sessions(["claude"]),
+        test_structured_sessions(chat.iter().copied()),
     )
 }
 

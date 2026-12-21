@@ -12,7 +12,8 @@ import { ChatRespondingLine } from "@/components/agents/chat/ChatRespondingLine"
 import { ChatNotice } from "@/components/agents/chat/ChatNotice";
 import { ChatMessageFiles } from "@/components/agents/chat/ChatAttachments";
 import { ChatSkippedHooks } from "@/components/agents/chat/ChatSkippedHooks";
-import { ChatMessageImages } from "@/components/agents/chat/ChatMessageImages";
+import { ChatMessageImages, viewedPicture } from "@/components/agents/chat/ChatMessageImages";
+import { MessagePictures, type ViewedPicture } from "@/components/agents/chat/MessagePictures";
 import { ChatMarkdown } from "@/components/agents/chat/ChatMarkdown";
 import { ChatToolBurst } from "@/components/agents/chat/ChatToolBurst";
 import { useProviderHistoryGap } from "@/components/agents/chat/ProviderHistoryGapContext";
@@ -50,12 +51,16 @@ import type {
 	AgentTimelineItemBodyV1,
 	AgentTimelinePageV1,
 } from "@/lib/agents/chat/agentConversationContract";
-import type { MessageImageV1 } from "@/lib/agents/chat/agentConversationTypes";
+import type { AgentTimelineRowV1, MessageImageV1 } from "@/lib/agents/chat/agentConversationTypes";
 import {
 	formatWorkedDuration,
 	opaqueJsonText,
 } from "@/lib/agents/chat/chatFormat";
-import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
+import {
+	presentLifecycleRow,
+	sessionExitDetail,
+	sessionHeldUntil,
+} from "@/lib/agents/chat/lifecycleRowPresentation";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
 import {
@@ -103,6 +108,39 @@ function DureSendCaption({
 const readAgentMessageImage = (image: PresentedMessageImage) =>
 	readMessageImage(image.source);
 
+/** A person's message as its bubble shows it: a `dure send` header apart,
+ * the rest with its images. */
+function presentBubble(
+	markdown: string,
+	images: readonly MessageImageV1[] | undefined,
+	filesHost: string | undefined,
+) {
+	const sent = splitDureSendHeader(markdown);
+	return { sent, message: presentUserMessage(sent ? sent.body : markdown, images, filesHost) };
+}
+
+/** Every picture the conversation's bubbles show, in its order, the waiting
+ * messages last as they sit (#3114). */
+function conversationPictures(
+	rows: readonly AgentTimelineRowV1[],
+	waiting: readonly { markdown: string }[],
+	filesHost: string | undefined,
+): ViewedPicture[] {
+	const bubbles = [
+		...rows.flatMap(({ item: { body } }) =>
+			body.type === "message" && body.role !== "assistant"
+				? [{ markdown: body.markdown, images: body.images }]
+				: [],
+		),
+		...waiting.map(({ markdown }) => ({ markdown, images: undefined })),
+	];
+	return bubbles.flatMap(({ markdown, images }) =>
+		presentBubble(markdown, images, filesHost).message.images.map((image) =>
+			viewedPicture(image, readAgentMessageImage),
+		),
+	);
+}
+
 /** How a person's message sits: in a filled bubble, an outlined one while it
  * is queued, or, when it is only pictures, bare at the bubble's edge: a fill
  * around a picture adds nothing. An earlier message is quieter until the
@@ -147,13 +185,10 @@ function UserBubble({
 	followsQueued?: boolean;
 }) {
 	const filesHost = useMessageFilesHost();
-	const { sent, message } = useMemo(() => {
-		const sent = splitDureSendHeader(markdown);
-		return {
-			sent,
-			message: presentUserMessage(sent ? sent.body : markdown, images, filesHost),
-		};
-	}, [markdown, images, filesHost]);
+	const { sent, message } = useMemo(
+		() => presentBubble(markdown, images, filesHost),
+		[markdown, images, filesHost],
+	);
 	const frame = queued
 		? "queued"
 		: !sent &&
@@ -470,7 +505,17 @@ function TimelineRow({
 						{reason ? t(presentTurnFailure(reason).copy) : lifecycleLabel(body)}
 					</span>
 					{!reason && lifecycle.detail && (
-						<span data-selectable>{lifecycle.detail}</span>
+						<span data-selectable>
+							{body.state === "session_exited"
+								? sessionExitDetail(
+										lifecycle.detail,
+										sessionHeldUntil(
+											lifecycle.detail,
+											projected.timeline.item.createdAtMs,
+										),
+									)
+								: lifecycle.detail}
+						</span>
 					)}
 				</CenteredNotice>
 			);
@@ -561,7 +606,7 @@ function TurnFooter({
 				</span>
 			)}
 			{actionable && failure && (
-				<ChatTurnFailureActions failure={failure} moved={move !== undefined} />
+				<ChatTurnFailureActions failure={failure} />
 			)}
 		</div>
 	);
@@ -662,7 +707,15 @@ export const TranscriptContents = memo(function TranscriptContents({
 		() => splitWaitingInputs(page.rows),
 		[page.rows],
 	);
-	const transcript = useMemo(() => projectAgentChatTranscript(rows), [rows]);
+	const filesHost = useMessageFilesHost();
+	const pictures = useMemo(
+		() => conversationPictures(rows, waiting, filesHost),
+		[rows, waiting, filesHost],
+	);
+	const transcript = useMemo(
+		() => projectAgentChatTranscript(rows, page.queuedInputs?.inputs),
+		[rows, page.queuedInputs?.inputs],
+	);
 	const heldPrompts = useMemo(
 		() => waitingPrompts({ rows: page.rows, activeTurn: page.activeTurn }),
 		[page.rows, page.activeTurn],
@@ -831,13 +884,15 @@ export const TranscriptContents = memo(function TranscriptContents({
 		content: null,
 	});
 	return (
-		<AgentChatVirtualTimeline
-			key={JSON.stringify([
-				page.binding.interactionSessionId,
-				page.binding.timelineEpoch,
-			])}
-			header={header}
-			items={items}
-		/>
+		<MessagePictures pictures={pictures}>
+			<AgentChatVirtualTimeline
+				key={JSON.stringify([
+					page.binding.interactionSessionId,
+					page.binding.timelineEpoch,
+				])}
+				header={header}
+				items={items}
+			/>
+		</MessagePictures>
 	);
 });

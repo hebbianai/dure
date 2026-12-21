@@ -4,9 +4,11 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::ask::AskTo;
 use super::log::Happened;
 use super::signed::{SignedDelete, SignedEdit, SignedPost};
 use crate::admission::{Counter, CounterKey, Limit, LimitPlace};
+use crate::ask::{Answers, Ask, Question};
 use crate::audit::AuditEntry;
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, Message, NotDelivered, SignedAs, Visibility,
@@ -212,6 +214,15 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         attachments: Vec<AttachmentId>,
         client_id: ClientId,
+        /// What an agent asks its person with it, in their direct
+        /// conversation ([`crate::ask`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<Box<Question>>,
+        /// Which message of the same direct conversation it answers or
+        /// refers to. With a value it answers a question, and its words are
+        /// the value's: its own text is empty.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answers: Option<Box<Answers>>,
         /// The author's signature. In a team organization every person's
         /// message has one, and an agent's has none.
         #[serde(flatten)]
@@ -258,6 +269,12 @@ pub enum Command {
         seq: u64,
         emoji: String,
         on: bool,
+    },
+    /// The agent that asked a question says what became of it.
+    SetAsk {
+        conversation: ResourceId,
+        seq: u64,
+        to: AskTo,
     },
     /// An agent's backend says what became of a delivery.
     Settle {
@@ -501,6 +518,10 @@ pub enum Refusal {
     InvalidReaction(Why),
     InvalidFile(Why),
     InvalidSearch(Why),
+    /// What a message asks can't be asked, or not there, or not changed so.
+    InvalidAsk(Why),
+    /// What a message answers can't be answered so.
+    InvalidAnswer(Why),
     TooManyAttachments,
     /// No such file for the author to attach, or for the asker to fetch
     /// through that message. Someone else's file, one of another
@@ -705,9 +726,17 @@ pub enum Change {
         /// The signature in the place of the one it had.
         signed: Option<SignedAs>,
     },
+    /// Replaces where the question a message asks stands. One that is open
+    /// waits for the person; any other no longer does.
+    SetAsk {
+        conversation: ResourceId,
+        seq: u64,
+        ask: Box<Ask>,
+    },
     /// Takes away what the message said and whom it named, its reactions, its
-    /// files with their bytes and the time it was sent, and marks it deleted
-    /// ([`Message::empty`]). Its place stays, and so does what names it.
+    /// files with their bytes, what it asked or answered and the time it was
+    /// sent, and marks it deleted ([`Message::empty`]). Its place stays, and
+    /// so does what names it.
     DeleteMessage {
         conversation: ResourceId,
         seq: u64,
@@ -855,6 +884,8 @@ impl Change {
             | Self::Forget(_)
             | Self::SetManagers { .. }
             | Self::RevokeRelation(_)
+            // Where a question stands is one small mark on its message.
+            | Self::SetAsk { .. }
             | Self::DeleteMessage { .. }
             | Self::SettleDelivery { .. }
             | Self::SetNotifications { .. }

@@ -2,10 +2,9 @@
 """Dure managed provider lifecycle handoff.
 
 This script is published owner-only by Dure. It intentionally holds no Host
-token. Local Claude may project through the live app channel; remote Claude and
-Codex report through the exact-fenced Hmux runtime path embedded at publication,
-so app/backend restarts cannot drop turn boundaries. Failures are silent and
-never block the provider.
+token. Claude and Codex report through the exact-fenced Hmux runtime path
+embedded at publication, so app/backend restarts cannot drop turn boundaries.
+Failures are silent and never block the provider.
 """
 
 import time
@@ -13,7 +12,7 @@ import time
 HOOK_STARTED_AT = time.monotonic()
 # CLOCK_MONOTONIC matches the Rust companion on Unix (Python's default clock
 # uses a different macOS clock). Windows monotonic_ns uses the system QPC.
-# Capture once before stdin/import/discovery waits and preserve across retries.
+# Capture once before stdin and imports, and preserve across retries.
 HOOK_SOURCE_SEQUENCE = (
     time.clock_gettime_ns(time.CLOCK_MONOTONIC)
     if hasattr(time, "CLOCK_MONOTONIC")
@@ -26,29 +25,26 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import threading
 
 
-CLAUDE_CAPABILITY = "managed_claude_host_report_causality_v1"
 HMUX_RUNTIME_EXECUTABLE = "__DURE_HMUX_RUNTIME_EXECUTABLE__"
 HMUX_AGENT_STATE_REPORT_SUBCOMMAND = "internal-hmux-managed-agent-state-report"
 HMUX_AGENT_STATE_REPORT_SCHEMA = "hmux-managed-agent-state-report-v1"
 HMUX_AGENT_STATE_REPORT_SCHEMA_VERSION = 1
-# The broker decides what a Claude hook event reports, with the rules the
-# desktop applies to local sessions. It is the runtime embedded beside this
-# script, published together with it.
+# The broker decides what a Claude hook event reports, with the
+# provider-owned rules. It is the runtime embedded in this script, published
+# together with it.
 HMUX_AGENT_STATE_REPORT_CLAUDE_HOOK_SCHEMA_VERSION = 4
 AGENT_STATE_REPORT_MAX_WORKING_TTL_MS = 86_400_000
-MAX_CANDIDATES = 32
-MAX_DESCRIPTOR_BYTES = 16 * 1024
+MAX_RESPONSE_BYTES = 16 * 1024
 MAX_BODY_BYTES = 64 * 1024
 # Native hook payloads carry tool_input, which a single Write call can push to
-# megabytes. Those events must still reach the server (a Stop or Notification
+# megabytes. Those events must still reach the broker (a Stop or Notification
 # dropped for size leaves a finished turn reported as working), so read
-# generously and slim oversized bodies down to the fields the server consumes.
+# generously and slim oversized bodies down to the fields the broker reads.
 MAX_STDIN_BYTES = 8 * 1024 * 1024
 # A slimmed event keeps this many characters of each text. That is past the
 # approval summary's 2 KiB, so the Claude hook rules summarize a slimmed tool
@@ -80,144 +76,30 @@ PRIMARY_CHECKOUT_SESSION_CONTEXT_TEMPLATE = "Dure: This session started in the p
 CODEX_KNOWN_GOAL_STATES = frozenset(
     ("blocked", "canceled", "cancelled", "complete", "completed", "paused")
 )
-CHANNEL_RE = re.compile(r"[a-z0-9-]{1,64}")
 IDENTIFIER_RE = re.compile(r"[A-Za-z0-9._:+-]{1,256}")
-FENCE_HEADERS = (
-    ("X-Hebbian-Hmux-Session-Id", "HMUX_SESSION_ID"),
-    ("X-Hebbian-Hmux-Workspace-Id", "HMUX_WORKSPACE_ID"),
-    ("X-Hebbian-Hmux-Runner-Principal", "HMUX_RUNNER_PRINCIPAL"),
-    ("X-Hebbian-Hmux-Runner-Instance", "HMUX_RUNNER_INSTANCE"),
-    ("X-Hebbian-Hmux-Channel-Epoch", "HMUX_CHANNEL_EPOCH"),
-    ("X-Hebbian-Hmux-Host-Instance-Id", "HMUX_HOST_INSTANCE_ID"),
-    ("X-Hebbian-Hmux-Terminal-Epoch", "HMUX_TERMINAL_EPOCH"),
+FENCE_VARIABLES = (
+    "HMUX_SESSION_ID",
+    "HMUX_WORKSPACE_ID",
+    "HMUX_RUNNER_PRINCIPAL",
+    "HMUX_RUNNER_INSTANCE",
+    "HMUX_CHANNEL_EPOCH",
+    "HMUX_HOST_INSTANCE_ID",
+    "HMUX_TERMINAL_EPOCH",
 )
 
-def app_root():
-    """Resolve the descriptor root and whether it permits hook state writes."""
+def state_root():
+    """Where the hook keeps its state: DURE_HOME, else ~/.dure. A home that has
+    only the legacy ~/.hebbian gets None, so the hook never creates ~/.dure
+    before the app moves the legacy home."""
     overridden = os.environ.get("DURE_HOME", "")
     if overridden:
-        return os.path.abspath(overridden), True
+        return os.path.abspath(overridden)
     canonical = os.path.abspath(os.path.expanduser("~/.dure"))
-    if os.path.isdir(canonical):
-        return canonical, True
-    # Compatibility for an already-running hook only: this script performs
-    # bounded descriptor reads and never creates or mutates legacy state.
-    legacy = os.path.abspath(os.path.expanduser("~/.hebbian"))
-    if os.path.isdir(legacy):
-        return legacy, False
-    return canonical, True
-
-
-def owned_directory(path):
-    try:
-        metadata = os.lstat(path)
-    except OSError:
-        return False
-    return (
-        stat.S_ISDIR(metadata.st_mode)
-        and not stat.S_ISLNK(metadata.st_mode)
-        and (not hasattr(os, "geteuid") or metadata.st_uid == os.geteuid())
-        and metadata.st_mode & 0o077 == 0
-    )
-
-
-def descriptor_candidates(root):
-    candidates = [os.path.join(root, "server.json")]
-    channels = os.path.join(root, "channels")
-    if owned_directory(channels):
-        try:
-            entries = list(os.scandir(channels))
-        except OSError:
-            entries = []
-        for entry in entries:
-            if not CHANNEL_RE.fullmatch(entry.name) or not owned_directory(entry.path):
-                continue
-            candidates.append(os.path.join(entry.path, "server.json"))
-
-    def modified_at(candidate):
-        try:
-            return os.lstat(candidate).st_mtime_ns
-        except OSError:
-            return -1
-
-    candidates.sort(key=modified_at, reverse=True)
-    return candidates[:MAX_CANDIDATES]
-
-
-def read_descriptor(root, path):
-    flags = os.O_RDONLY
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    try:
-        descriptor_fd = os.open(path, flags)
-    except OSError:
-        return None
-    try:
-        metadata = os.fstat(descriptor_fd)
-        if (
-            not stat.S_ISREG(metadata.st_mode)
-            or (hasattr(os, "geteuid") and metadata.st_uid != os.geteuid())
-            or metadata.st_mode & 0o077 != 0
-            or metadata.st_size > MAX_DESCRIPTOR_BYTES
-        ):
-            return None
-        chunks = []
-        remaining = MAX_DESCRIPTOR_BYTES + 1
-        while remaining > 0:
-            chunk = os.read(descriptor_fd, remaining)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        raw = b"".join(chunks)
-    except OSError:
-        return None
-    finally:
-        os.close(descriptor_fd)
-    if len(raw) > MAX_DESCRIPTOR_BYTES:
-        return None
-    try:
-        descriptor = json.loads(raw.decode("utf-8"))
-    except Exception:
-        return None
-    if not isinstance(descriptor, dict):
-        return None
-
-    channel = descriptor.get("channel")
-    expected_channel = "stable"
-    channels_root = os.path.join(root, "channels") + os.sep
-    absolute_path = os.path.abspath(path)
-    if absolute_path.startswith(channels_root):
-        relative = absolute_path[len(channels_root) :]
-        pieces = relative.split(os.sep)
-        if len(pieces) != 2 or pieces[1] != "server.json":
-            return None
-        expected_channel = pieces[0]
-    elif absolute_path != os.path.join(root, "server.json"):
-        return None
-    if channel != expected_channel or not isinstance(channel, str):
-        return None
-
-    port = descriptor.get("port")
-    process_id = descriptor.get("processId")
-    generation = descriptor.get("generation")
-    report_token = descriptor.get("reportToken")
-    if (
-        isinstance(port, bool)
-        or not isinstance(port, int)
-        or not 1 <= port <= 65535
-        or isinstance(process_id, bool)
-        or not isinstance(process_id, int)
-        or process_id <= 0
-        or not isinstance(generation, str)
-        or not IDENTIFIER_RE.fullmatch(generation)
-        or not isinstance(report_token, str)
-        or not 1 <= len(report_token) <= 256
-        or "\r" in report_token
-        or "\n" in report_token
+    if os.path.isdir(canonical) or not os.path.isdir(
+        os.path.abspath(os.path.expanduser("~/.hebbian"))
     ):
-        return None
-    return descriptor
+        return canonical
+    return None
 
 
 def bounded_timeout(deadline, maximum):
@@ -227,39 +109,9 @@ def bounded_timeout(deadline, maximum):
     return max(0.05, min(maximum, remaining))
 
 
-def ping_matches(descriptor, capability, deadline):
-    import urllib.request
-
-    timeout = bounded_timeout(deadline, 0.35)
-    if timeout is None:
-        return False
-    request = urllib.request.Request(
-        "http://127.0.0.1:{}/ping".format(descriptor["port"]),
-        headers={"Authorization": "Bearer {}".format(descriptor["reportToken"])},
-        method="GET",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read(MAX_DESCRIPTOR_BYTES + 1)
-        if len(raw) > MAX_DESCRIPTOR_BYTES:
-            return False
-        ping = json.loads(raw.decode("utf-8"))
-    except Exception:
-        return False
-    return (
-        isinstance(ping, dict)
-        and ping.get("ok") is True
-        and ping.get("channel") == descriptor["channel"]
-        and ping.get("generation") == descriptor["generation"]
-        and ping.get("processId") == descriptor["processId"]
-        and isinstance(ping.get("capabilities"), list)
-        and capability in ping["capabilities"]
-    )
-
-
 def inherited_fence():
     values = {}
-    for _header, environment in FENCE_HEADERS:
+    for environment in FENCE_VARIABLES:
         value = os.environ.get(environment, "").strip()
         if environment == "HMUX_CHANNEL_EPOCH":
             if not value.isdigit() or int(value) <= 0:
@@ -278,44 +130,6 @@ def inherited_fence():
         "host_instance_id": values["HMUX_HOST_INSTANCE_ID"],
         "terminal_epoch": values["HMUX_TERMINAL_EPOCH"],
     }
-
-
-def inherited_fence_headers(fence):
-    headers = {"Content-Type": "application/json"}
-    values = {
-        "HMUX_SESSION_ID": fence["session_id"],
-        "HMUX_WORKSPACE_ID": fence["workspace_id"],
-        "HMUX_RUNNER_PRINCIPAL": fence["runner_principal"],
-        "HMUX_RUNNER_INSTANCE": fence["runner_instance"],
-        "HMUX_CHANNEL_EPOCH": fence["channel_epoch"],
-        "HMUX_HOST_INSTANCE_ID": fence["host_instance_id"],
-        "HMUX_TERMINAL_EPOCH": fence["terminal_epoch"],
-    }
-    for header, environment in FENCE_HEADERS:
-        headers[header] = values[environment]
-    return headers
-
-
-def forward(descriptor, endpoint, body, headers, deadline):
-    import urllib.request
-
-    timeout = bounded_timeout(deadline, 1.5)
-    if timeout is None:
-        return False
-    request_headers = dict(headers)
-    request_headers["Authorization"] = "Bearer {}".format(descriptor["reportToken"])
-    request = urllib.request.Request(
-        "http://127.0.0.1:{}{}".format(descriptor["port"], endpoint),
-        data=body,
-        headers=request_headers,
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            response.read(MAX_DESCRIPTOR_BYTES + 1)
-            return 200 <= response.status < 300
-    except Exception:
-        return False
 
 
 def stop_exact_child(process):
@@ -797,7 +611,7 @@ def deliver_to_hmux(payload, deadline):
         if completed.returncode != 0 or len(completed.stdout) < 4:
             return None
         declared = int.from_bytes(completed.stdout[:4], "big")
-        if declared > MAX_DESCRIPTOR_BYTES or len(completed.stdout) != 4 + declared:
+        if declared > MAX_RESPONSE_BYTES or len(completed.stdout) != 4 + declared:
             return None
         response = json.loads(completed.stdout[4:].decode("utf-8"))
         return response if isinstance(response, dict) else None
@@ -854,7 +668,7 @@ def slim_event(native, tool_input):
         "notification_type",
         "error",
         "tool_name",
-        # The app server decides the conversation identity by the transcript
+        # The broker decides the conversation identity by the transcript
         # on disk; a slimmed body must keep the path or a long turn withholds
         # the identity until Stop.
         "transcript_path",
@@ -883,9 +697,13 @@ def slim_event(native, tool_input):
     return minimal
 
 
+def pre_tool_use_stamp(root, session_id):
+    return os.path.join(root, "hook-throttle", "pretooluse-{}.stamp".format(session_id))
+
+
 def pre_tool_use_coalesced(root, session_id):
-    stamp_dir = os.path.join(root, "hook-throttle")
-    stamp = os.path.join(stamp_dir, "pretooluse-{}.stamp".format(session_id))
+    stamp = pre_tool_use_stamp(root, session_id)
+    stamp_dir = os.path.dirname(stamp)
     now = time.time()
     try:
         if now - os.lstat(stamp).st_mtime < PRE_TOOL_USE_COALESCE_SECONDS:
@@ -901,6 +719,16 @@ def pre_tool_use_coalesced(root, session_id):
     except Exception:
         pass
     return False
+
+
+def pre_tool_use_forgotten(root, session_id):
+    """Anything else the main thread reports, such as the turn's Stop, is
+    newer than the tool call the stamp stands for: the next one reports again,
+    so a turn its Stop hook keeps going reads as working."""
+    try:
+        os.unlink(pre_tool_use_stamp(root, session_id))
+    except OSError:
+        pass
 
 
 def absolute_git_path(path):
@@ -1012,37 +840,21 @@ def main():
         sys.stdout.flush()
     if codex:
         return report_codex(native, fence, deadline) != "hmux_identity_mismatch"
-    root, writable = app_root()
+    # A script whose runtime was never embedded has nowhere to report.
+    if not os.path.isabs(HMUX_RUNTIME_EXECUTABLE):
+        return
+    root = state_root()
     # Subagent tool calls coalesce apart: they must never suppress the
     # parent's own tool call, which starts foreground work.
-    if (
-        native.get("hook_event_name") == "PreToolUse"
-        and writable
-        and pre_tool_use_coalesced(
+    if root is not None and native.get("hook_event_name") == "PreToolUse":
+        if pre_tool_use_coalesced(
             root,
             fence["session_id"] + (".subagent" if claude_subagent(native) else ""),
-        )
-    ):
-        return
-    if os.path.isabs(HMUX_RUNTIME_EXECUTABLE):
-        report_claude(native, fence, deadline, root if writable else None)
-        return
-    if len(body) > MAX_BODY_BYTES:
-        body = fitting(slimmed_events(native))
-        if body is None:
-            report_dropped("the Claude hook event")
-            return
-
-    headers = inherited_fence_headers(fence)
-    headers["X-Hebbian-Hmux-Source-Sequence"] = str(HOOK_SOURCE_SEQUENCE)
-    for path in descriptor_candidates(root):
-        descriptor = read_descriptor(root, path)
-        if descriptor is None or not ping_matches(
-            descriptor, CLAUDE_CAPABILITY, deadline
         ):
-            continue
-        if forward(descriptor, "/hooks/claude", body, headers, deadline):
             return
+    elif root is not None and not claude_subagent(native):
+        pre_tool_use_forgotten(root, fence["session_id"])
+    report_claude(native, fence, deadline, root)
 
 
 if __name__ == "__main__":

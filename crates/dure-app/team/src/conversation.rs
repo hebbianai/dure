@@ -4,6 +4,7 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::ask::{Answers, Ask};
 use crate::file::Attachment;
 use crate::id::{
     AgentRef, ClientId, DeliveryId, DeviceId, HomeId, LimitKind, PrincipalId, PrincipalKind,
@@ -149,6 +150,14 @@ pub struct Message {
     /// The files it carries. None once deleted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// What an agent's message asks its person, and where that stands
+    /// ([`crate::ask`]). None once deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
+    /// Which message of the same conversation this one answers or refers to.
+    /// None once deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Answers>,
     /// The device its author posted it with. Beside the author and the
     /// client id it is what names the message in what people sign
     /// ([`MessageName`]), so it stays once the message is deleted. `None`
@@ -185,6 +194,8 @@ impl Message {
         self.mentions.clear();
         self.reactions.clear();
         self.attachments.clear();
+        self.ask = None;
+        self.answers = None;
         self.sent_at_ms = None;
         self.deleted_at_ms = Some(at_ms);
         self.signed = signed;
@@ -206,10 +217,10 @@ impl Message {
     /// its own ([`MessageName::of`]), and `thread_root` that of the message
     /// its thread began with ([`RootName::of`]).
     ///
-    /// `None` when no signature covers it whole: without one, with files,
-    /// written for someone else, as a reply when that message is not given,
-    /// in another conversation than `place`, and once it was deleted if it
-    /// still says something.
+    /// `None` when no signature covers it whole: without one, with files, a
+    /// question or an answer, written for someone else, as a reply when that
+    /// message is not given, in another conversation than `place`, and once
+    /// it was deleted if it still says something.
     pub fn written<'a>(
         &'a self,
         name: &'a MessageName,
@@ -218,6 +229,8 @@ impl Message {
     ) -> Option<(Written<'a>, &'a MessageSignature)> {
         let SignedAs { log, signature } = self.signed.as_ref()?;
         let whole = self.attachments.is_empty()
+            && self.ask.is_none()
+            && self.answers.is_none()
             && self.on_behalf_of.is_empty()
             && self.thread_root.is_some() == thread_root.is_some()
             && place.conversation() == &self.conversation;

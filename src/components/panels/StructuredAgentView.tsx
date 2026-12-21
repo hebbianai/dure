@@ -27,6 +27,7 @@ import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
 import type { AgentProjectMovePort } from "@/lib/agents/agentProjectMoveTypes";
 import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
+import { resumeChoosesAccountAgain } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type {
 	StructuredAgentPaneCommand,
@@ -210,25 +211,7 @@ function StructuredAgentViewContent({
 						}
 					: {}),
 				manageAccounts: () => setAccountsOpen(true),
-				// The episode was already answered by a handoff: say so, and
-				// offer the failed message back with one click.
-				...(presentation.recovery.handedOff
-					? {
-							handedOff: {
-								...(presentation.recovery.handedOff.fromName !== undefined
-									? { fromName: presentation.recovery.handedOff.fromName }
-									: {}),
-								toName: presentation.recovery.handedOff.toName,
-								...(presentation.recovery.handedOff.resend
-									? {
-											resend: async () => {
-												await run({ kind: "resend_last_message" });
-											},
-										}
-									: {}),
-							},
-						}
-					: {}),
+				...(presentation.recovery.answered ? { answered: true } : {}),
 				...(presentation.recovery.continuesAtMs !== null
 					? { continuesAtMs: presentation.recovery.continuesAtMs }
 					: {}),
@@ -282,7 +265,9 @@ function StructuredAgentViewContent({
 							failure={accountFailure}
 							hostName={remoteHost?.name ?? backend?.profileId}
 							accountBusy={presentation.accountBusy}
-							allowCurrentAccountReselect={session.phase !== "ready"}
+							allowCurrentAccountReselect={
+								session.phase !== "ready" || resumeChoosesAccountAgain(session)
+							}
 							disabled={presentation.accountMovesLocked || locked}
 							disabledTitle={sourceUnavailableTitle ?? t("common.paneAccount")}
 							onSwitch={(accountId) =>

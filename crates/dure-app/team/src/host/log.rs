@@ -131,7 +131,11 @@ fn logged(policy: &Policy, change: &Change) -> Option<Happened> {
             conversation: message.conversation.clone(),
             seq: message.seq,
         }),
+        // Whoever shows the message reads where its question stands again.
         Change::EditMessage {
+            conversation, seq, ..
+        }
+        | Change::SetAsk {
             conversation, seq, ..
         } => Some(Happened::Edited {
             conversation: conversation.clone(),

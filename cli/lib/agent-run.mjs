@@ -4,8 +4,9 @@ import {
   agentSpawnErrorReport,
   agentSpawnQueryExitCode,
   collectAgentSpawnQuery,
-  formatAgentSpawnQuery,
 } from "./agent-spawn-query.mjs";
+import { formatRunReceipt } from "./spawn-receipt-text.mjs";
+import { wholeProjectId } from "./project-selector.mjs";
 import { resolveAppSelectedAccount } from "./app-selected-account.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -14,8 +15,9 @@ import { readRegisteredAccountProfiles, registeredAccountUnavailableMessage, sel
 import { recoveryPinUnsupported, requestRecoveryPin } from "./recovery-pin.mjs";
 import { childResultPolicyUnsupported, requestChildResultPolicy } from "./run-child-results.mjs";
 import { sendDeliveryUnsupported } from "./send-delivery.mjs";
-import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
-import { appAdoptsBackgroundRuns } from "./run-presentation.mjs";
+import { appAdoptsBackgroundRuns, formatRunPresentation, runReceiptGuidance } from "./run-presentation.mjs";
+import { dureCommandLine } from "./dure-command-line.mjs";
+import { shortId } from "./short-id.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
 import { introduceCaller, recordRunParent } from "./client-introduction.mjs";
 
@@ -219,6 +221,8 @@ async function resolveAppRunAccount({ descriptor, providerId, backendProfileId, 
 }
 
 export async function collectAgentRun({
+  newAgent = false,
+  implicitProject = false,
   projectId,
   projectPath,
   providerId,
@@ -281,9 +285,17 @@ export async function collectAgentRun({
     const { code, ...details } = refused;
     return { report: failed("preview", code, { disposition: "terminal", ...details }), presentationProject: null };
   }
-  const preview = (selectedPreference) => collectAgentSpawnQuery({
-    action: "preview",
-    projectId,
+  // A project as people type it (project-selector.mjs), read once for each preview below.
+  const project = await wholeProjectId(projectId, { backend, requestBackend });
+  if (project.error) {
+    const { code, message } = project.error;
+    return { report: failed("preview", code, { disposition: "terminal", message }), presentationProject: null };
+  }
+  const preview = (selectedPreference, action = "preview") => collectAgentSpawnQuery({
+    action,
+    newAgent,
+    implicitProject,
+    projectId: project.projectId,
     projectPath,
     providerId,
     agentName,
@@ -368,7 +380,7 @@ export async function collectAgentRun({
     }
   }
 
-  const report = await collectAgentSpawnQuery({
+  const report = newAgent ? await preview(refusal ? undefined : interactionPreference, "apply") : await collectAgentSpawnQuery({
     action: "apply",
     operationId: previewReport.receipt.operationId,
     planToken: previewReport.receipt.plan.planToken,
@@ -389,8 +401,16 @@ export async function collectAgentRun({
 
 export const agentRunExitCode = agentSpawnQueryExitCode;
 
-/** A Run's report as `dure run` prints it: its receipt, then what to do about
- * a login that stopped it. */
-export function formatAgentRun(report) {
-  return [formatAgentSpawnQuery(report), runLoginGuidance(report)].filter(Boolean).join("\n");
+/** A Run's report as `dure run` prints it: its receipt, what to do about a
+ * login or first-run question that stopped it, then where its pane opened
+ * (`presentation`) and a failed `registration` in the app's Agent list, when
+ * there is one. */
+export function formatAgentRun(report, { presentation, registration } = {}) {
+  return [
+    formatRunReceipt(report),
+    runReceiptGuidance(report, presentation),
+    presentation && formatRunPresentation(presentation),
+    registration?.state === "failed" && `registration\tfailed (${registration.error.code}); inspect with ` +
+      dureCommandLine(["runs", "show", shortId(report.receipt.plan.agentId)]),
+  ].filter(Boolean).join("\n");
 }

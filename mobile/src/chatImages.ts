@@ -91,11 +91,52 @@ export interface ImageReads {
   dispose(): void;
 }
 
+/** Pictures that were read, as their data URLs, by the image's key. */
+export interface ImageCache {
+  get(key: string): string | undefined;
+  keep(key: string, url: string): void;
+  clear(): void;
+}
+
+/** Keeps the most recently used pictures, within `keptChars` of their data URLs. */
+export function createImageCache(keptChars = 48 * 1024 * 1024): ImageCache {
+  const kept = new Map<string, string>();
+  let keptSize = 0;
+  const take = (key: string) => {
+    const url = kept.get(key);
+    kept.delete(key);
+    keptSize -= url?.length ?? 0;
+    return url;
+  };
+  const keep = (key: string, url: string) => {
+    take(key);
+    kept.set(key, url);
+    keptSize += url.length;
+    for (const oldest of kept.keys()) {
+      if (keptSize <= keptChars || oldest === key) break;
+      take(oldest);
+    }
+  };
+  return {
+    keep,
+    clear() {
+      kept.clear();
+      keptSize = 0;
+    },
+    get(key) {
+      const url = take(key);
+      // Used again: the last to leave.
+      if (url !== undefined) keep(key, url);
+      return url;
+    },
+  };
+}
+
 export interface ImageReadOptions {
   /** Questions to the computer at once; each is its own connection. */
   readonly parallel?: number;
-  /** How much of what was read is kept, in characters of its data URL. */
-  readonly keptChars?: number;
+  /** Where the pictures read are kept: the chat's own, unless they outlive the chat. */
+  readonly cache?: ImageCache;
 }
 
 /** How the chat asks the computer for one image's bytes. */
@@ -169,8 +210,8 @@ export function askByRecord(read: AskRecordImages, { keptMs = 10_000 } = {}): As
 
 /**
  * One chat's image reads. A read in flight is shared by every thumbnail of
- * that image; what was read, or found unavailable, is kept for the next
- * paint, the most recently used first, within `keptChars`. An ask that
+ * that image. A picture that was read is kept in `cache` for the next paint,
+ * and one found unavailable is remembered while this chat is open. An ask that
  * failed is not kept, so the next one asks again.
  *
  * A chat whose other side answers no image reads has no `ask`: its messages
@@ -178,29 +219,17 @@ export function askByRecord(read: AskRecordImages, { keptMs = 10_000 } = {}): As
  */
 export function createImageReads(
   ask: AskImage | undefined,
-  { parallel = 2, keptChars = 48 * 1024 * 1024 }: ImageReadOptions = {},
+  { parallel = 2, cache = createImageCache() }: ImageReadOptions = {},
 ): ImageReads {
-  const kept = new Map<string, ImageRead>();
+  const unavailable = new Set<string>();
   const pending = new Map<string, Promise<ImageRead>>();
   /** Asks waiting for their turn: start one, or give it up unsent. */
   const waiting: Array<{ readonly start: () => void; readonly drop: () => void }> = [];
-  let keptSize = 0;
   let asking = 0;
   let disposed = false;
 
   const keyOf = (conversationId: string, image: ConversationImage) =>
-    JSON.stringify([conversationId, image.record, image.index, image.attached === true]);
-  const sizeOf = (read: ImageRead) => (read.kind === "image" ? read.url.length : 0);
-
-  const keep = (key: string, read: ImageRead) => {
-    kept.set(key, read);
-    keptSize += sizeOf(read);
-    for (const [oldest, value] of kept) {
-      if (keptSize <= keptChars || oldest === key) break;
-      kept.delete(oldest);
-      keptSize -= sizeOf(value);
-    }
-  };
+    image.file ?? JSON.stringify([conversationId, image.record, image.index, image.attached === true]);
 
   /** `run`'s answer in its turn, at most `parallel` at once; `FAILED` unsent once disposed. */
   const turn = (run: () => Promise<ImageRead>): Promise<ImageRead> =>
@@ -219,15 +248,11 @@ export function createImageReads(
       else waiting.push({ start, drop: () => resolve(FAILED) });
     });
 
-  const known = (conversationId: string, image: ConversationImage) => {
+  const known = (conversationId: string, image: ConversationImage): ImageRead | undefined => {
     const key = keyOf(conversationId, image);
-    const read = kept.get(key);
-    if (read) {
-      // Used again: the last to leave.
-      kept.delete(key);
-      kept.set(key, read);
-    }
-    return read;
+    const url = cache.get(key);
+    if (url !== undefined) return { kind: "image", url };
+    return unavailable.has(key) ? UNAVAILABLE : undefined;
   };
 
   const read = (conversationId: string, image: ConversationImage): Promise<ImageRead> => {
@@ -239,7 +264,8 @@ export function createImageReads(
       pending.delete(key);
       // `unavailable` says the same however often it is asked; a failure
       // may not, so it is asked again next time.
-      if (answer.kind !== "failed") keep(key, answer);
+      if (answer.kind === "image") cache.keep(key, answer.url);
+      else if (answer.kind === "unavailable") unavailable.add(key);
       return answer;
     });
     pending.set(key, asked);

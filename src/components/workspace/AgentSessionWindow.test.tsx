@@ -230,7 +230,7 @@ vi.mock("@/lib/workspace/window/agentSessionWindowCommand", () => {
 							await send({ step: "preview", projectId });
 							return movePlan;
 						},
-						status: async () => "unconfirmed" as const,
+						status: async () => "unknown" as const,
 						repair: async () => {},
 						apply: async (plan: typeof movePlan) => {
 							await send({ step: "apply", plan });
@@ -520,7 +520,7 @@ function chatPanePresentation(patch: Record<string, unknown> = {}) {
 		recovery: {
 			switchAccountTarget: "Work",
 			signIn: true,
-			handedOff: { fromName: "Personal", toName: "Work", resend: true },
+			answered: true,
 			continuesAtMs: null,
 			held: null,
 			moves: [],
@@ -1564,25 +1564,15 @@ describe("AgentSessionWindowRoot", () => {
 			recovery?: {
 				switchAccount?: { targetName: string; run: () => void };
 				signIn?: () => void;
-				handedOff?: {
-					fromName?: string;
-					toName: string;
-					resend?: () => Promise<void>;
-				};
+				answered?: boolean;
 			};
 		};
 		expect(props.recovery?.switchAccount?.targetName).toBe("Work");
-		expect(props.recovery?.handedOff).toMatchObject({
-			fromName: "Personal",
-			toName: "Work",
-		});
+		expect(props.recovery?.answered).toBe(true);
 
 		props.onNewConversation?.();
 		props.recovery?.switchAccount?.run();
 		props.recovery?.signIn?.();
-		await act(async () => {
-			await props.recovery?.handedOff?.resend?.();
-		});
 
 		const sent = mocks.requestAgentSessionChatPane.mock.calls.map(
 			([request]) => (request.command as { kind: string }).kind,
@@ -1591,7 +1581,6 @@ describe("AgentSessionWindowRoot", () => {
 			"new_conversation",
 			"recovery_switch_account",
 			"sign_in",
-			"resend_last_message",
 		]);
 	});
 

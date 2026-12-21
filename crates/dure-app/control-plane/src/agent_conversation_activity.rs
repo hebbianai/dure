@@ -35,7 +35,7 @@ use crate::agent_conversation_outcome::{
     ChatRuntime, ConversationAttention, ConversationOutcome, chat_runtime, latest_turn_completed,
     read_tail,
 };
-use crate::structured_provider_runtime::StructuredProviderRuntimeRegistry;
+use crate::structured_provider_runtime::{ProviderWork, StructuredProviderRuntimeRegistry};
 use crate::{BackendDispatchError, BackendRequest, ServiceState};
 
 pub const SUBSCRIBE_OPERATION: &str = "agent_conversation.activity.subscribe";
@@ -96,7 +96,10 @@ impl AgentActivityV1 {
     /// (#2723). Only a turn that ended with nothing to answer can leave such
     /// work, as a Host allows it only at a ready prompt, so no provider is
     /// asked otherwise. The field stays absent then, and when the provider
-    /// doesn't report it, can't say or hasn't answered by `deadline`.
+    /// doesn't report it, can't say or hasn't answered by `deadline`. A
+    /// provider that runs a turn the conversation records a moment later
+    /// makes the Agent `working` with the field absent, as in any turn
+    /// (#2836).
     pub(crate) async fn add_background_work(
         &mut self,
         runtimes: &Arc<StructuredProviderRuntimeRegistry>,
@@ -109,13 +112,14 @@ impl AgentActivityV1 {
         {
             return;
         }
-        self.background_work = runtimes
-            .source_background_work(binding, deadline)
-            .await
-            .ok()
-            .flatten();
-        if self.background_work == Some(true) {
-            self.activity = "working";
+        match runtimes.source_work(binding, deadline).await.ok().flatten() {
+            Some(ProviderWork::Turn) => self.activity = "working",
+            Some(ProviderWork::Background) => {
+                self.activity = "working";
+                self.background_work = Some(true);
+            }
+            Some(ProviderWork::Idle) => self.background_work = Some(false),
+            None => {}
         }
     }
 }
@@ -350,7 +354,9 @@ pub(crate) async fn observe(
     let (lifecycle, binding) = match chat_runtime(store, agent_id).await? {
         Some(ChatRuntime::Running(binding)) => (ActivityLifecycle::Running, binding),
         Some(ChatRuntime::Changing(binding)) => (ActivityLifecycle::Starting, binding),
-        Some(ChatRuntime::Stopped(binding)) => (ActivityLifecycle::Exited, binding),
+        Some(ChatRuntime::RepairRequired(binding) | ChatRuntime::Stopped(binding)) => {
+            (ActivityLifecycle::Exited, binding)
+        }
         None => return Ok(None),
     };
     activity(store, lifecycle, binding).await.map(Some)

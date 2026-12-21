@@ -29,7 +29,6 @@ import { feedback } from "./es/feedback";
 import { platform } from "./es/platform";
 import { updates } from "./es/updates";
 import { persistence } from "./es/persistence";
-import { cli } from "./es/cli";
 
 // es 사전 — en/과 같은 조각 구조. 클러스터별 이관 에이전트가 자기 조각만 소유한다.
 export const es: Record<string, string> = {
@@ -64,5 +63,4 @@ export const es: Record<string, string> = {
 	...platform,
 	...updates,
 	...persistence,
-	...cli,
 };

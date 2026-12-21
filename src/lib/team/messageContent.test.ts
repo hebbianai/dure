@@ -3,6 +3,7 @@ import vectors from "../../../crates/dure-app/team/testdata/content-v1.json";
 import {
 	type ContentBlock,
 	isAllowedLink,
+	mentionedHandles,
 	messagePreview,
 	parseMessageContent,
 } from "@/lib/team/messageContent";
@@ -61,12 +62,36 @@ describe("parseMessageContent", () => {
 			"[a](https://x(",
 			"[a](",
 			"[a](x(",
+			// Strikethrough, headings, rules and tables, line by line.
+			"~~a ",
+			"~~",
+			"| ",
+			"a|b\n|-\n",
+			"| a\n|-\n",
+			"# a #\n",
+			"#\n",
+			"- - \n",
+			"\\| ",
+			// Fences of either mark, runs of backticks, indented list lines.
+			"``a ",
+			"` `` ",
+			"~~~\n",
+			"````\n```\n",
+			"- a\n  b\n",
+			"__a ",
 		]) {
 			const short = median(of(unit, 8 * 1024));
 			const long = median(of(unit, 32 * 1024));
 			expect(long, unit).toBeLessThan(8 * short + 10);
 			expect(long, unit).toBeLessThan(25 * prose + 15);
 		}
+	});
+});
+
+describe("mentionedHandles", () => {
+	it("reads mentions in headings, table cells and strikethrough", () => {
+		const body = "## For @mina\n\n| who | what |\n|---|---|\n| @theo | ~~@quill~~ |";
+		expect([...mentionedHandles(parseMessageContent(body))].sort()).toEqual(["mina", "quill", "theo"]);
 	});
 });
 
@@ -95,12 +120,20 @@ describe("messagePreview", () => {
 		expect(messagePreview("> quoted `code`\nafter")).toBe("quoted code");
 		expect(messagePreview("```\n\nconst a = 1;\n```")).toBe("const a = 1;");
 		expect(messagePreview("- first item\n- second")).toBe("first item");
+		expect(messagePreview("## Sign-in needed\n\nRun this")).toBe("Sign-in needed");
+		expect(messagePreview("---\n| Step | ~~State~~ |\n|---|---|\n| a | b |")).toBe("Step · State");
 	});
 
 	it("leaves out controls and the marks that reorder or hide text", () => {
 		expect(messagePreview("pay \u202eusd 01\u202c now\u0007")).toBe("pay usd 01 now");
 		expect(messagePreview("a\u200b\u2066b\u2069\tc")).toBe("ab c");
 		expect(messagePreview("\u202e\u200f\nnext")).toBe("next");
+	});
+
+	it("reads a link to a file as its words", () => {
+		expect(messagePreview("Changed [the parser](src/lib/parser.ts#L12) and [x](/settings).")).toBe(
+			"Changed the parser and [x](/settings).",
+		);
 	});
 
 	it("is empty when no line has words", () => {

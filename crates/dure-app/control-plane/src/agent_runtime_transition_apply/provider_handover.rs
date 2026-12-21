@@ -1,0 +1,514 @@
+//! What an Agent moved to another provider is told first (#2857). The new
+//! provider has none of the conversation, so it is given, from Dure's own
+//! records of the Chat, what a fresh agent loses: the person's words, what
+//! the last turn did and where it stopped, and that what reached other
+//! people already happened. The old provider is never asked.
+
+use dure_app::{
+    AgentInteractionBindingV1, AgentTimelineCursorV1, AgentTimelineItemBodyV1,
+    AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineRowV1, AgentTimelineStore as _,
+    AgentTimelineToolStateV1, MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
+};
+use dure_provider_profile::transcript::TOOL_SUMMARY_FIELDS;
+use serde_json::Value;
+
+use super::ServiceState;
+
+/// The person's newest messages it carries; the transcript holds the rest.
+const MESSAGES: usize = 8;
+/// The pages of the conversation it reads back for them.
+const PAGES: usize = 4;
+/// The last turn's newest steps it lists.
+const STEPS: usize = 30;
+const MESSAGE_CHARS: usize = 4000;
+const STEP_CHARS: usize = 160;
+const RESULT_CHARS: usize = 600;
+const LAST_WORDS_CHARS: usize = 1500;
+
+/// The handover of the conversation `binding` now continues on its new
+/// provider, read from its rows, the earlier provider's and any after them.
+/// `None` when they can't be read: the move stands, and the new provider is
+/// pointed to the transcript alone.
+pub(super) async fn read(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+) -> Option<Vec<AgentTimelineRowV1>> {
+    let mut rows = Vec::new();
+    let mut cursor = None;
+    for _ in 0..PAGES {
+        let read = state
+            .store
+            .read_agent_timeline(&AgentTimelineReadRequestV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                direction: if cursor.is_some() {
+                    AgentTimelineReadDirectionV1::Before
+                } else {
+                    AgentTimelineReadDirectionV1::Tail
+                },
+                cursor: cursor.clone(),
+                limit: MAX_AGENT_TIMELINE_PAGE_ITEMS_V1,
+            })
+            .await
+            .ok()?;
+        let AgentTimelineReadV1::Page { page } = read else {
+            return None;
+        };
+        if page.binding.runtime != binding.runtime {
+            return None;
+        }
+        let first: Option<AgentTimelineCursorV1> = page.rows.first().map(|row| row.cursor.clone());
+        let more = page.has_more;
+        rows.splice(0..0, page.rows);
+        let messages = rows
+            .iter()
+            .filter(|row| person_message(&row.item.body).is_some())
+            .count();
+        if !more || messages >= MESSAGES {
+            break;
+        }
+        match first {
+            Some(first) => cursor = Some(first),
+            None => break,
+        }
+    }
+    Some(rows)
+}
+
+/// The text the new provider is told first: `rows` are the conversation's,
+/// oldest first; `agent` names the Agent for `dure transcript`.
+pub(super) fn text(
+    source_provider: &str,
+    target_provider: &str,
+    agent: &str,
+    rows: Option<&[AgentTimelineRowV1]>,
+) -> String {
+    let rows = rows.unwrap_or_default();
+    let mut parts = vec![format!(
+        "You are this agent, going on with its work. Until now it ran on {}; the person moved \
+         it to {}. To the person you are the same agent: don't introduce yourself and don't \
+         start over.",
+        provider_name(source_provider),
+        provider_name(target_provider),
+    )];
+    let messages: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| person_message(&row.item.body))
+        .collect();
+    if !messages.is_empty() {
+        let kept = &messages[messages.len().saturating_sub(MESSAGES)..];
+        let left_out = messages.len() - kept.len();
+        let mut part = String::from("The person's messages, in their words, oldest first");
+        if left_out > 0 {
+            part.push_str(&format!(
+                " (the {left_out} before them are in the transcript)"
+            ));
+        }
+        part.push_str(":\n");
+        for (index, message) in kept.iter().enumerate() {
+            part.push_str(&format!(
+                "--- message {} ---\n{}\n",
+                index + 1,
+                cut(message, MESSAGE_CHARS, CutAt::End)
+            ));
+        }
+        part.push_str("--- end of messages ---");
+        parts.push(part);
+    }
+    let turn = last_turn(rows);
+    if !turn.steps.is_empty() {
+        let mut part = format!(
+            "Its last turn ran {} step{}{}:",
+            turn.steps.len(),
+            if turn.steps.len() == 1 { "" } else { "s" },
+            if turn.finished {
+                ""
+            } else {
+                " and stopped before it finished"
+            },
+        );
+        let shown = &turn.steps[turn.steps.len().saturating_sub(STEPS)..];
+        if shown.len() < turn.steps.len() {
+            part.push_str(&format!(
+                "\n- … {} earlier steps",
+                turn.steps.len() - shown.len()
+            ));
+        }
+        for step in shown {
+            part.push_str(&format!("\n- [{}] {}", step.status, step.summary));
+        }
+        if let Some(result) = &turn.last_result {
+            part.push_str(&format!(
+                "\nThe end of its last step's result:\n```\n{result}\n```"
+            ));
+        }
+        parts.push(part);
+    }
+    if let Some(words) = turn.last_words {
+        parts.push(format!("Its last words to the person: \"{words}\""));
+    }
+    parts.push(
+        "Steps above that reached other people or systems (messages, posts, pushes, \
+         `dure send`) are done: never repeat them. A step without a result may or may not have \
+         finished: if it reaches others, look whether it did before you do it again."
+            .to_owned(),
+    );
+    parts.push(
+        "Changes not committed in the checkout are the earlier turns' half-finished work: run \
+         `git status` and read them before you build on them."
+            .to_owned(),
+    );
+    parts.push(format!(
+        "The whole conversation, every step with its result: `dure transcript {agent} --all`. \
+         Read it when you need more than this."
+    ));
+    parts.push(if turn.finished || !turn.started {
+        "Answer in one sentence that you have the work, then wait for the person.".to_owned()
+    } else {
+        "Go on from where the last turn stopped.".to_owned()
+    });
+    parts.join("\n\n")
+}
+
+/// What the person wrote, as a Chat records it.
+fn person_message(body: &AgentTimelineItemBodyV1) -> Option<&str> {
+    match body {
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            markdown,
+        } => Some(markdown),
+        _ => None,
+    }
+}
+
+struct Step {
+    status: &'static str,
+    summary: String,
+}
+
+#[derive(Default)]
+struct LastTurn {
+    started: bool,
+    finished: bool,
+    steps: Vec<Step>,
+    last_result: Option<String>,
+    last_words: Option<String>,
+}
+
+/// The newest turn in `rows`: what it ran, how its last step ended, and
+/// whether it finished.
+fn last_turn(rows: &[AgentTimelineRowV1]) -> LastTurn {
+    let start = rows
+        .iter()
+        .rposition(|row| {
+            matches!(
+                row.item.body,
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnStarted,
+                    ..
+                }
+            )
+        })
+        .or_else(|| {
+            rows.iter()
+                .rposition(|row| person_message(&row.item.body).is_some())
+        });
+    let Some(start) = start else {
+        return LastTurn::default();
+    };
+    let mut turn = LastTurn {
+        started: true,
+        ..LastTurn::default()
+    };
+    for row in &rows[start..] {
+        match &row.item.body {
+            AgentTimelineItemBodyV1::Tool {
+                name,
+                state,
+                input,
+                output,
+                ..
+            } => {
+                turn.steps.push(Step {
+                    status: match state {
+                        AgentTimelineToolStateV1::Completed => "done",
+                        AgentTimelineToolStateV1::Failed => "failed",
+                        AgentTimelineToolStateV1::Canceled => "canceled",
+                        AgentTimelineToolStateV1::Running => "no result",
+                    },
+                    summary: cut(
+                        &format!(
+                            "{name}: {}",
+                            input.as_ref().map_or_else(String::new, step_input)
+                        ),
+                        STEP_CHARS,
+                        CutAt::End,
+                    ),
+                });
+                turn.last_result = output
+                    .as_ref()
+                    .map(text_of)
+                    .filter(|result| !result.trim().is_empty())
+                    .map(|result| cut(result.trim_end(), RESULT_CHARS, CutAt::Start));
+            }
+            AgentTimelineItemBodyV1::Message {
+                role: AgentTimelineMessageRoleV1::Assistant,
+                markdown,
+            } => turn.last_words = Some(cut(markdown.trim(), LAST_WORDS_CHARS, CutAt::End)),
+            AgentTimelineItemBodyV1::Lifecycle { state, .. } => match state {
+                AgentTimelineLifecycleStateV1::TurnCompleted => turn.finished = true,
+                AgentTimelineLifecycleStateV1::TurnFailed
+                | AgentTimelineLifecycleStateV1::TurnCanceled => turn.finished = false,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    turn
+}
+
+/// The part of a step's input that says what it did: the first field a
+/// transcript reader names a tool row by (its file, command or query), or
+/// else the input itself.
+fn step_input(input: &Value) -> String {
+    TOOL_SUMMARY_FIELDS
+        .into_iter()
+        .find_map(|key| match input.get(key) {
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(Value::Array(parts)) => Some(
+                parts
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            ),
+            _ => None,
+        })
+        .unwrap_or_else(|| text_of(input))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A step's result as text: as it is when it is text, or the text it holds.
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        // Claude records a command's `stdout`, or content blocks with `text`;
+        // Codex a command's `aggregatedOutput`.
+        Value::Object(fields) => ["stdout", "aggregatedOutput", "output", "content", "text"]
+            .into_iter()
+            .find_map(|key| fields.get(key).filter(|value| !value.is_null()))
+            .map_or_else(|| value.to_string(), text_of),
+        Value::Array(items) => items.iter().map(text_of).collect::<Vec<_>>().join("\n"),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CutAt {
+    /// Keeps the start.
+    End,
+    /// Keeps the end.
+    Start,
+}
+
+/// `text` within `chars` characters, an ellipsis marking what was cut.
+fn cut(text: &str, chars: usize, at: CutAt) -> String {
+    let count = text.chars().count();
+    if count <= chars {
+        return text.to_owned();
+    }
+    match at {
+        CutAt::End => format!("{}…", text.chars().take(chars).collect::<String>()),
+        CutAt::Start => format!("…{}", text.chars().skip(count - chars).collect::<String>()),
+    }
+}
+
+/// The name the person knows the provider by.
+fn provider_name(provider_id: &str) -> &str {
+    match provider_id {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dure_app::{AgentTimelineEpochV1, AgentTimelineItemDraftV1, AgentTimelineItemIdV1};
+    use serde_json::json;
+
+    use super::*;
+
+    fn rows(bodies: Vec<AgentTimelineItemBodyV1>) -> Vec<AgentTimelineRowV1> {
+        bodies
+            .into_iter()
+            .enumerate()
+            .map(|(index, body)| AgentTimelineRowV1 {
+                cursor: AgentTimelineCursorV1 {
+                    epoch: AgentTimelineEpochV1::new("epoch-1").unwrap(),
+                    sequence: index as i64 + 1,
+                },
+                item: AgentTimelineItemDraftV1 {
+                    item_id: AgentTimelineItemIdV1::new(format!("claude-item-{index}")).unwrap(),
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body,
+                    created_at_ms: 1,
+                },
+            })
+            .collect()
+    }
+
+    fn person(text: &str) -> AgentTimelineItemBodyV1 {
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            markdown: text.into(),
+        }
+    }
+
+    fn agent(text: &str) -> AgentTimelineItemBodyV1 {
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::Assistant,
+            markdown: text.into(),
+        }
+    }
+
+    fn lifecycle(state: AgentTimelineLifecycleStateV1) -> AgentTimelineItemBodyV1 {
+        AgentTimelineItemBodyV1::Lifecycle {
+            state,
+            detail: None,
+        }
+    }
+
+    fn tool(
+        command: &str,
+        state: AgentTimelineToolStateV1,
+        output: Option<&str>,
+    ) -> AgentTimelineItemBodyV1 {
+        AgentTimelineItemBodyV1::Tool {
+            tool_call_id: command.into(),
+            name: "Bash".into(),
+            state,
+            input: Some(json!({ "command": command })),
+            output: output.map(|output| json!(output)),
+        }
+    }
+
+    #[test]
+    fn a_stopped_turn_hands_over_the_persons_words_its_steps_and_what_reached_others() {
+        let rows = rows(vec![
+            person("Fix the refund bug, then tell the team with tools/notify."),
+            lifecycle(AgentTimelineLifecycleStateV1::TurnStarted),
+            tool(
+                "python3 -m unittest",
+                AgentTimelineToolStateV1::Completed,
+                Some("OK"),
+            ),
+            tool(
+                "./tools/notify \"Fixed refunds\"",
+                AgentTimelineToolStateV1::Completed,
+                Some("sent to #ledger-team"),
+            ),
+            agent("I'm notifying the team, then committing."),
+            tool(
+                "git commit -am fix",
+                AgentTimelineToolStateV1::Running,
+                None,
+            ),
+            lifecycle(AgentTimelineLifecycleStateV1::TurnFailed),
+        ]);
+        let told = text("claude", "codex", "fix-refunds", Some(&rows));
+        assert!(told.starts_with(
+            "You are this agent, going on with its work. Until now it ran on Claude Code; the \
+             person moved it to Codex."
+        ));
+        assert!(told.contains(
+            "--- message 1 ---\nFix the refund bug, then tell the team with tools/notify.\n"
+        ));
+        assert!(told.contains("Its last turn ran 3 steps and stopped before it finished:"));
+        assert!(told.contains("- [done] Bash: ./tools/notify \"Fixed refunds\""));
+        assert!(told.contains("- [no result] Bash: git commit -am fix"));
+        assert!(told.contains(
+            "Its last words to the person: \"I'm notifying the team, then committing.\""
+        ));
+        assert!(told.contains("never repeat them"));
+        assert!(told.contains("`dure transcript fix-refunds --all`"));
+        assert!(told.ends_with("Go on from where the last turn stopped."));
+    }
+
+    #[test]
+    fn a_finished_turn_waits_for_the_person() {
+        let rows = rows(vec![
+            person("What does summary print?"),
+            lifecycle(AgentTimelineLifecycleStateV1::TurnStarted),
+            agent("The totals per category."),
+            lifecycle(AgentTimelineLifecycleStateV1::TurnCompleted),
+        ]);
+        let told = text("claude", "codex", "agent-1", Some(&rows));
+        assert!(!told.contains("Its last turn ran"));
+        assert!(
+            told.ends_with(
+                "Answer in one sentence that you have the work, then wait for the person."
+            )
+        );
+    }
+
+    #[test]
+    fn only_the_newest_messages_and_the_end_of_a_long_result_are_carried() {
+        let mut bodies: Vec<_> = (1..=10).map(|n| person(&format!("message {n}"))).collect();
+        bodies.push(lifecycle(AgentTimelineLifecycleStateV1::TurnStarted));
+        let long = format!("{}END", "x".repeat(2000));
+        bodies.push(tool(
+            "cat big.log",
+            AgentTimelineToolStateV1::Completed,
+            Some(&long),
+        ));
+        let rows = rows(bodies);
+        let told = text("claude", "codex", "agent-1", Some(&rows));
+        assert!(told.contains("oldest first (the 2 before them are in the transcript):"));
+        assert!(!told.contains("message 2\n"));
+        assert!(told.contains("--- message 8 ---\nmessage 10\n"));
+        assert!(told.contains("END\n```"));
+        assert!(!told.contains(&"x".repeat(RESULT_CHARS + 1)));
+    }
+
+    #[test]
+    fn unread_rows_still_point_to_the_transcript() {
+        let told = text("claude", "codex", "agent-1", None);
+        assert!(told.contains("`dure transcript agent-1 --all`"));
+        assert!(
+            told.ends_with(
+                "Answer in one sentence that you have the work, then wait for the person."
+            )
+        );
+    }
+
+    #[test]
+    fn a_step_reads_as_either_provider_records_it() {
+        assert_eq!(
+            step_input(&json!({ "file_path": "src/export.rs", "old_string": "a;b" })),
+            "src/export.rs"
+        );
+        assert_eq!(
+            step_input(&json!({ "command": ["git", "push"], "cwd": "/w" })),
+            "git push"
+        );
+        assert_eq!(
+            text_of(&json!({ "stdout": "claude ran", "stderr": "", "interrupted": false })),
+            "claude ran"
+        );
+        assert_eq!(
+            text_of(&json!({ "exitCode": 0, "aggregatedOutput": "codex ran" })),
+            "codex ran"
+        );
+        assert_eq!(
+            text_of(&json!([{ "type": "text", "text": "a block" }])),
+            "a block"
+        );
+    }
+}

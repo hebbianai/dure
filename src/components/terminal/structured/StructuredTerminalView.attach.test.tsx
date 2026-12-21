@@ -301,40 +301,6 @@ describe("StructuredTerminalView resize transaction", () => {
 		expect(host.classList.contains("terminal-host")).toBe(true);
 	});
 
-	it("supplies the rendered defaults through the fenced viewport stream", async () => {
-		const onRecords = installAttachMock(() => ({
-			selectedCapabilities: ["terminal_default_colors_v1"],
-		}));
-		renderTerminalView();
-		await waitFor(() => expect(mocks.attach).toHaveBeenCalledOnce());
-		expect(sentRecords("viewportIntent")).toHaveLength(0);
-
-		await deliverViewportFrame(onRecords[0]);
-		await waitFor(() => {
-			const colors = sentRecords("viewportIntent").filter(
-				({ record }) =>
-					record.body.case === "viewportIntent" &&
-					record.body.value.intent.case === "terminalDefaultColors",
-			);
-			expect(colors).toHaveLength(1);
-			const [sent] = colors;
-			expect(sent?.metadata.protocolMinor).toBe(6);
-			if (
-				sent?.record.body.case !== "viewportIntent" ||
-				sent.record.body.value.intent.case !== "terminalDefaultColors"
-			) {
-				throw new Error("expected terminal default colors intent");
-			}
-			expect(sent.record.body.value.intent.value).toMatchObject({
-				foregroundRgb: 0xe5e5e5,
-				// The host is seeded with what the terminal actually paints —
-				// glass/pane, not the app's derivation anchor. This is the value
-				// OSC 11 answers, so an agent CLI derives its own chrome from it.
-				backgroundRgb: 0x242424,
-			});
-		});
-	});
-
 	it("projects the authoritative viewport title into session presentation state", async () => {
 		const onRecords = installAttachMock();
 		renderTerminalView();

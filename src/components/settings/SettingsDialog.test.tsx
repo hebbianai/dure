@@ -12,8 +12,9 @@ vi.mock("@/components/settings/AccountsPage", () => ({
   AccountsPage: () => <div>Accounts</div>,
 }));
 
-vi.mock("@/components/settings/GeneralPage", () => ({
-  GeneralPage: () => <div>General page body</div>,
+vi.mock("@/components/settings/GeneralPage", async (load) => ({
+  ...await load<typeof import("./GeneralPage")>(),
+  AgentSettings: () => <div>Agent settings</div>,
 }));
 
 vi.mock("@/components/settings/MobileConnectivityPage", () => ({
@@ -41,19 +42,59 @@ afterEach(() => {
 });
 
 describe("SettingsDialog", () => {
-  it("opens on the General page by default, not Accounts", () => {
+  it("opens on appearance and language without reading accounts", () => {
     // 첫 방문 랜딩은 가장 단순한 페이지여야 한다(철학 불변조건 11: 간결한
     // 기본값). Accounts는 설정 중 가장 복잡한 표면이라 기본 랜딩으로 부적합.
     render(<SettingsDialog onClose={vi.fn()} />);
 
-    expect(screen.getByText("General page body")).toBeTruthy();
+    expect(screen.getByText(t("settings.general.language.title"))).toBeTruthy();
     expect(screen.queryByText("Accounts")).toBeNull();
+  });
+
+  it("keeps a single page title above the theme section", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const page = document.querySelector('[data-slot="settings-dialog-scroll-page"]');
+    expect(page?.querySelectorAll("h2")).toHaveLength(1);
+    expect(screen.getByRole("heading", { level: 3, name: t("settings.appearance.theme.title") })).toBeTruthy();
   });
 
   it("still honors an explicit initialPage", () => {
     render(<SettingsDialog onClose={vi.fn()} initialPage="accounts" />);
 
     expect(screen.getByText("Accounts")).toBeTruthy();
+  });
+
+  it("finds folded settings from Basic and opens the matching section only on Enter", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    expect(screen.getByRole("tab", { name: t("settings.nav.phone") })).toBeTruthy();
+    fireEvent.change(input, { target: { value: t("settings.accounts.rename") } });
+    expect(screen.queryByText("Accounts")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText("Accounts").closest("details")?.open).toBe(true);
+    expect(screen.getByRole("tab", { name: t("common.agent"), selected: true })).toBeTruthy();
+  });
+
+  it("focuses the actual setting even when searching from another page", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    const title = t("settings.terminal.copyOnSelect.title");
+    fireEvent.change(input, { target: { value: title } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(document.activeElement?.getAttribute("data-setting")).toBe(title);
+  });
+
+  it("explains a Beta-only match without changing the user's mode", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+    const input = screen.getByPlaceholderText(t("settings.dialog.search.placeholder"));
+    const label = t("settings.terminal.finalResponseOnly.title");
+    fireEvent.change(input, { target: { value: label } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText(t("settings.nav.beta", { label }))).toBeTruthy();
+    const title = t("settings.general.interfaceMode.title");
+    fireEvent.click(screen.getByRole("button", { name: title }));
+    expect(document.activeElement?.getAttribute("data-setting")).toBe(title);
+    expect(useStore.getState().uiPrefs.interfaceMode).not.toBe("pro");
   });
 
   it("keeps the close control in a fixed header above the scrolling page", () => {
@@ -77,13 +118,13 @@ describe("SettingsDialog", () => {
   it("lists Workspaces only where the team's source is mounted", () => {
     const workspaces = t("team.flows.settings.title");
     render(<SettingsDialog onClose={vi.fn()} />);
-    expect(screen.getByRole("tab", { name: t("settings.common.general") })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: t("settings.nav.appearance") })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: workspaces })).toBeNull();
     cleanup();
 
     // Opened on it without the source, Settings lands where it always does.
     render(<SettingsDialog onClose={vi.fn()} initialPage="workspaces" />);
-    expect(screen.getByText("General page body")).toBeTruthy();
+    expect(screen.getByText(t("settings.general.language.title"))).toBeTruthy();
     cleanup();
 
     const snapshot: TeamFlowsSnapshot = {
@@ -115,12 +156,13 @@ describe("SettingsDialog", () => {
     expect(space.lookPersonal).toHaveBeenCalledTimes(1);
   });
 
-  it("lists Workspaces where the backend has the personal workspace's switch, without team chat", () => {
+  it("keeps the personal switch without listing a team page when no team is offered", () => {
     const listed = () => screen.queryByRole("tab", { name: t("team.flows.settings.title") });
     for (const on of [false, true]) {
       space.personal = { offered: true, on };
       render(<SettingsDialog onClose={vi.fn()} />);
-      expect(listed()).toBeTruthy();
+      expect(listed()).toBeNull();
+      expect(screen.getByRole("switch", { name: t("team.personal.channelsTab") })).toBeTruthy();
       cleanup();
     }
     // A backend from before it, or one that hasn't said yet: nothing to turn.
@@ -132,20 +174,19 @@ describe("SettingsDialog", () => {
     }
   });
 
-  it("lists Mobile in Basic and its search finds it, so a new person can pair a phone", () => {
+  it("lists Phone in Basic and finds pairing under the former Mobile name", () => {
     const held = useStore.getState().uiPrefs;
     try {
       useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" } }));
       render(<SettingsDialog onClose={vi.fn()} />);
       const mobile = t("settings.mobilePairing.title");
-      expect(screen.getByRole("tab", { name: mobile })).toBeTruthy();
-      // The rest of Basic's folding is unchanged.
-      expect(screen.queryByRole("tab", { name: t("common.terminal") })).toBeNull();
-
+      expect(screen.getByRole("tab", { name: t("settings.nav.phone") })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: t("settings.nav.terminal") })).toBeTruthy();
       fireEvent.change(screen.getByPlaceholderText(t("settings.dialog.search.placeholder")), {
         target: { value: mobile },
       });
-      expect(screen.getByRole("tab", { name: mobile })).toBeTruthy();
+      expect(screen.queryByText("Mobile page body")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: mobile }));
       expect(screen.getByText("Mobile page body")).toBeTruthy();
     } finally {
       useStore.setState({ uiPrefs: held });
@@ -168,5 +209,26 @@ describe("SettingsDialog", () => {
     } finally {
       useStore.setState({ uiPrefs: held });
     }
+  });
+
+  it("folds navigation into a single-column back toggle on narrow windows and returns to the page on pick", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+
+    const layout = document.querySelector('[data-slot="settings-dialog-layout"]');
+    const nav = document.querySelector('[data-slot="settings-dialog-nav"]');
+    const page = document.querySelector('[data-slot="settings-dialog-page"]');
+    expect(layout?.getAttribute("data-narrow-nav")).toBe("closed");
+    expect(nav?.className).toContain("hidden");
+    expect(nav?.className).toContain("sm:flex");
+    expect(page?.className).toContain("flex");
+
+    fireEvent.click(screen.getByRole("button", { name: t("settings.dialog.title") }));
+    expect(layout?.getAttribute("data-narrow-nav")).toBe("open");
+    expect(nav?.className).not.toContain("hidden");
+    expect(page?.className).toContain("hidden");
+
+    fireEvent.click(screen.getByRole("tab", { name: t("settings.nav.phone") }));
+    expect(layout?.getAttribute("data-narrow-nav")).toBe("closed");
+    expect(screen.getByText("Mobile page body")).toBeTruthy();
   });
 });

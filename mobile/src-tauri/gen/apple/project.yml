@@ -51,6 +51,9 @@ targets:
         # Face ID 역시 이 문장이 없으면 요청하는 순간 앱을 종료시킨다.
         # 승인 직전에 기기 소유자인지 확인하는 것이 유일한 이유다.
         NSFaceIDUsageDescription: "승인 전에 기기 소유자인지 확인할 때만 씁니다. / Used only to confirm it is you before an approval."
+        # The file picker offers to record a video, and iOS ends an app that
+        # asks for the microphone without this text.
+        NSMicrophoneUsageDescription: "에이전트에게 보낼 동영상을 찍을 때만 마이크를 씁니다. / Used only when you record a video to send to an agent."
         LSRequiresIPhoneOS: true
         # iOS 27 SDK 로 빌드한 앱은 scene 생명주기가 없으면 iOS 27 에서 아예
         # 뜨지 않는다(#230). tao 0.37 은 이 항목이 있으면 scene 으로 돌고,
@@ -68,8 +71,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.1.13
-        CFBundleVersion: "13"
+        CFBundleShortVersionString: 0.1.15
+        CFBundleVersion: "15"
     entitlements:
       path: dure-mobile_iOS/dure-mobile_iOS.entitlements
       properties:
@@ -124,8 +127,8 @@ targets:
         CFBundleDisplayName: Dure
         DureAppGroup: $(DURE_APP_GROUP)
         # The app's version, which the extension must carry too.
-        CFBundleShortVersionString: 0.1.13
-        CFBundleVersion: "13"
+        CFBundleShortVersionString: 0.1.15
+        CFBundleVersion: "15"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.usernotifications.service
           NSExtensionPrincipalClass: NotificationService

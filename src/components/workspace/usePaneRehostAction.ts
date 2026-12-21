@@ -1,7 +1,8 @@
 /** Owns pane-header Host replacement actions. Refresh resumes an exact
- * conversation on a new Host. A local agent on an older Dure is handed to the
- * Update agents run, which restarts it between turns; an SSH agent or a plain
- * terminal rehosts through its shared workflow. */
+ * conversation on a new Host. An agent on an older Dure than its backend's,
+ * on this computer or a server, is handed to the Update agents run, which
+ * restarts it between turns; another SSH agent or a plain terminal rehosts
+ * through its shared workflow. */
 
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import type { MutableRefObject } from "react";
@@ -99,16 +100,18 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 			: undefined;
 	const localAgent =
 		agentSource !== undefined && hmuxBinding?.source === "local";
-	// A local agent moves to the installed release through the Update agents
-	// run, offered while it runs an older one and the run doesn't have it in
-	// hand already; Refresh restarts it now. The named action still answers
-	// with the row while the run has it. SSH agents and plain terminals keep
-	// the build rehost.
+	// An agent moves to the release its backend installed through the Update
+	// agents run, offered while it runs an older one and the run doesn't have
+	// it in hand already; Refresh restarts a local one now. The named action
+	// still answers with the row while the run has it. An SSH agent the run
+	// refused has no Refresh, so it keeps the build rehost, as other SSH
+	// agents and plain terminals do.
 	const paneUpdate = usePaneAgentUpdate(agent?.id);
-	const updateCandidate = localAgent ? paneUpdate.offer : undefined;
-	const handoff = localAgent
-		? (paneUpdate.offer ?? paneUpdate.held)
-		: undefined;
+	const handoff =
+		localAgent || paneUpdate.refused === undefined
+			? (paneUpdate.offer ?? paneUpdate.held)
+			: undefined;
+	const updateCandidate = handoff && paneUpdate.offer;
 	// While the run restarts it, Refresh would race that restart.
 	const runRestarts = paneUpdate.held?.state.kind === "updating";
 	const buildRehostSource = localAgent
@@ -252,7 +255,7 @@ export function usePaneRehostAction<Params extends LocalHmuxPaneParameters>({
 							rehost: definePaneAction(
 								{
 									description:
-										"Move the pane to a Host on the installed Dure. A local agent is handed to Update agents, which restarts it between turns; the answer is pending, with its state.",
+										"Move the pane to a Host on the installed Dure. An agent on an older Dure than its backend's is handed to Update agents, which restarts it between turns; the answer is pending, with its state.",
 									parameters: {},
 								},
 								() => executeRehost(),

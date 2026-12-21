@@ -8,7 +8,9 @@ import {
 } from "./contracts/agent-dispatch-stop.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { loopbackFetch } from "./loopback-fetch.mjs";
-import { formatRunCandidates, listRunRecords, selectRunRecord } from "./run-agent-selection.mjs";
+import { listRunRecords, selectRunRecord, wholeAgentId } from "./run-agent-selection.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
+import { shortForm } from "./short-id.mjs";
 
 export const AGENT_REMOVE_HELP = `Usage:
   dure remove <agent-name-or-id> [--target-panel-id ID] [--backend ID] --yes [--json]
@@ -19,7 +21,8 @@ place, and its manager, children, unread Messages and goal don't follow its
 conversation to another Agent. To end only its session, use dure stop --keep. To
 change its account, use dure runs switch-account and don't stop it first.
 dure runs resume AGENT_ID names its conversation to continue in a new Agent.
-Use project/name for ambiguous names.
+Use project/name for ambiguous names. The first 6 or more characters of an
+Agent ID select it; a word that is also another Agent's name selects neither.
 The Dure app selected by DURE_APP_CHANNEL routes each Agent it presents to its
 owning backend. A Run the app has not opened, such as a schedule occurrence or a
 headless Run on a remote backend, or any Run on a host without the Dure app, is
@@ -115,8 +118,18 @@ async function requestAppStop(appServer, { selector, targetPanelId }, requestApp
  * through its Run record on the backend `resolveBackend` selects. `dure
  * remove`, a plain `dure stop` and every bulk removal go through here;
  * `command` is the one a refusal tells to repeat for one exact Agent. */
-export async function collectAgentRemoval({ selector, targetPanelId, appServer, resolveBackend,
-  requestApp = loopbackFetch, requestBackend, command = "remove" }) {
+export async function collectAgentRemoval({ selector: typed, targetPanelId, appServer, resolveBackend, registry,
+  backendId, requestApp = loopbackFetch, requestBackend = performBackendProfileRequest, command = "remove" }) {
+  // The app selects by name and whole ID, so the beginning of an ID first
+  // becomes the whole ID it selects among the app's list and the records. A
+  // backend that can't be reached leaves it as typed, and the removal below
+  // reports that backend as it does for any selector.
+  const whole = targetPanelId || !shortForm(typed) ? {} : await resolveBackend().then((backend) => wholeAgentId({
+    selector: typed, registry, backend, requestBackend,
+    retry: (agentId) => [command, agentId, ...(backendId ? ["--backend", backendId] : []), "--yes"] }))
+    .catch(() => ({}));
+  if (whole.error) return agentStopReport({ ok: false, error: whole.error }, true);
+  const selector = whole.agentId ?? typed;
   const request = { selector, targetPanelId };
   const { receipt, httpOk } = appServer
     ? await requestAppStop(appServer, request, requestApp)
@@ -256,10 +269,11 @@ function agentStopReport(receipt, httpOk) {
   };
 }
 
+/** `name` is the selector typed, which no retry by a beginning repeats. */
 export function formatAgentRemovalReport(report, name) {
   if (!report.ok) {
     return [`${report.error?.code ?? "agent_stop_failed"}: ${report.error?.message ?? "Agent cleanup failed"}`,
-      ...formatRunCandidates(report.error?.candidates)].join("\n");
+      ...formatRunCandidates(report.error?.candidates, { short: true, besides: [name] })].join("\n");
   }
   const label = report.agent?.name ?? name;
   if (report.dispatchStop) return `${label} stopped and removed (${report.dispatchStop.status})${report.dispatchStop.workspaceDisposition === "preserve" ? "; workspace preserved" : ""}`;

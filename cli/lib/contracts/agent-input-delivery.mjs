@@ -26,6 +26,11 @@ const MAY_FOLLOW_RECORD = new Set(["agent_conversation_conflict", "agent_convers
 
 const QUEUED = new Set(["queued", "dispatched"]);
 
+/** Where `agent_conversation.deliver_input` says one input went, as its
+ * sender reports it. Any other word is no delivery. This stays after 0.4.0,
+ * when the rule above goes. */
+export const DELIVERED = { started: "sent", steered: "steered", queued: "queued", relaunching: "queued" };
+
 /** Whether `settleAgentInput` acts on a write the backend refused with `code`. */
 export function isTurnBoundaryRefusal(code) {
   return QUEUE_AFTER.has(code) || MAY_FOLLOW_RECORD.has(code);

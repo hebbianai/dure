@@ -80,6 +80,13 @@ pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// it.
 const RUNNING_PROVIDER_PATIENCE: Duration = Duration::from_secs(90);
 
+/// Whether an attach to a running provider that began at `began` and failed
+/// by now got an answer, as a refusal or a connection that closed, rather
+/// than counting as hung for saying nothing ([`RUNNING_PROVIDER_PATIENCE`]).
+pub(crate) fn running_provider_answered(began: Instant) -> bool {
+    began.elapsed() < RUNNING_PROVIDER_PATIENCE
+}
+
 /// How long a connection's requests wait for their answers.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct RequestPatience {

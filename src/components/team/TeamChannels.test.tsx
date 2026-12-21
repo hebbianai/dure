@@ -44,7 +44,7 @@ vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", async () => {
 	};
 });
 const said = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/team/chatViews", () => ({ sayChatView: said }));
+vi.mock("@/lib/team/chatViews", () => ({ chatViewTeller: () => said }));
 // jsdom draws nothing: whether the conversation shows is as `layout` says.
 const layout = vi.hoisted(() => ({ conversationShown: true }));
 vi.mock("@/components/common/useElementShown", () => ({
@@ -147,6 +147,7 @@ function actions(): TeamChannelsActions {
 		answer: vi.fn(async () => TAKEN),
 		markRead: vi.fn(async () => TAKEN),
 		readAttachment: vi.fn(async () => ({ mime: "image/png", dataB64: "" })),
+		readAttachmentHead: vi.fn(async () => ({ bytes: new Uint8Array(), whole: true })),
 		openAttachment: vi.fn(),
 		createChannel: vi.fn(async () => ({ taken: true as const, conversation: conversationKey("o", "c-new") })),
 		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: conversationKey("o", "d") })),
@@ -156,6 +157,7 @@ function actions(): TeamChannelsActions {
 		tryAllAgain: vi.fn(async () => TAKEN),
 		closeRefused: vi.fn(),
 		showMoreMembers: vi.fn(async () => TAKEN),
+		showEarlier: vi.fn(async () => ({ taken: true as const, came: false })),
 		writeAnyway: vi.fn(),
 		takeDown: vi.fn(async () => TAKEN),
 	};
@@ -341,6 +343,46 @@ describe("TeamMessageContent", () => {
 		expect(container.querySelector("[href], a")).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "spec" }));
 		expect(openExternalUrl).toHaveBeenCalledWith("https://example.com/spec");
+	});
+
+	it("draws an agent's headings, list, command, table and rule as Chat does (#3014)", () => {
+		const fence = "```";
+		const { container } = render(
+			<TeamMessageContent
+				body={[
+					"## Sign-in needed",
+					"1. Open Terminal.",
+					"2. Paste this:",
+					"",
+					`${fence}sh`,
+					"gh auth login",
+					fence,
+					"",
+					"| Step | State |",
+					"| --- | ---: |",
+					"| Sign | ~~done~~ <b>waiting</b> |",
+					"",
+					"---",
+					"####### seven",
+				].join("\n")}
+				mentions={[]}
+				viewer="mina"
+			/>,
+		);
+		expect(screen.getByRole("heading", { level: 2, name: "Sign-in needed" })).toBeTruthy();
+		expect([...container.querySelectorAll("ol > li")].map((item) => item.textContent)).toEqual([
+			"Open Terminal.",
+			"Paste this:",
+		]);
+		expect(container.querySelector("pre code")?.textContent).toBe("gh auth login");
+		expect(screen.getByRole("button", { name: t("common.copyCode") })).toBeTruthy();
+		expect([...container.querySelectorAll("th")].map((cell) => cell.textContent)).toEqual(["Step", "State"]);
+		const state = container.querySelector("td:last-child") as HTMLElement;
+		expect(state.style.textAlign).toBe("right");
+		expect(state.querySelector(":scope > .prose-cell > del")?.textContent).toBe("done");
+		expect(state.querySelector("b")).toBeNull();
+		expect(container.querySelector("hr")).not.toBeNull();
+		expect(container.querySelector("p:last-child")?.textContent).toBe("####### seven");
 	});
 
 	it("marks a mention only for a principal the message names", () => {
@@ -936,8 +978,8 @@ describe("the Channels view", () => {
 			id: "c:3",
 			seq: 3,
 			author: "theo",
-			question: {
-				answerers: "members",
+			ask: {
+				state: "open",
 				response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "a", label: "This one" }] },
 			},
 		});
@@ -1101,8 +1143,8 @@ describe("the Channels view", () => {
 			seq: 3,
 			author: "theo",
 			body: "Which one?",
-			question: {
-				answerers: "members",
+			ask: {
+				state: "open",
 				response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "a", label: "This one" }] },
 			},
 		});

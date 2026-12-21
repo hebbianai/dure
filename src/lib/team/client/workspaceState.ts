@@ -63,6 +63,10 @@ export interface WorkspaceState {
 	threads: ReadonlyMap<string, MessageWindow>;
 	/** A watch gap: what is held may be behind, so read it all again. */
 	stale: boolean;
+	/** Those the watch named since its last gap whom the people didn't name
+	 * then. Each is asked about once (`followUps`): one they never name, such
+	 * as an agent this app no longer knows, costs one read. */
+	unnamed: ReadonlySet<PrincipalId>;
 	/** This app's own record of what it checked here does not hold: nothing
 	 * shows as signed until the person resets it. */
 	memoryBroken: boolean;
@@ -106,6 +110,7 @@ export function emptyWorkspace(workspace: JoinedWorkspace): WorkspaceState {
 		timelines: new Map(),
 		threads: new Map(),
 		stale: false,
+		unnamed: new Set(),
 		memoryBroken: false,
 		membershipConflict: false,
 		placeConflicts: new Map(),
@@ -543,7 +548,9 @@ export function withReadMark(
 export function applyWatched(state: WorkspaceState, watched: TeamWatched): WorkspaceState {
 	const next = replayEvents(noteChecked(state, watched.checked), watched.events);
 	const told = (watched.missing ?? []).reduce(missingAt, next);
-	return { ...told, stale: told.stale || watched.gap };
+	const unnamed = new Set(watched.gap ? [] : state.unnamed);
+	for (const principal of unnamedIn(state, watched.events)) unnamed.add(principal);
+	return { ...told, stale: told.stale || watched.gap, unnamed };
 }
 
 /** A message that could not be checked, in the window it would have joined;
@@ -574,14 +581,39 @@ export interface FollowUps {
 	roots: readonly { conversation: ConversationId; seq: number }[];
 }
 
+/** Who an event says came in or wrote: the one who entered, the author of
+ * a post, and the two of a direct conversation. */
+function namedIn(event: TeamEvent): readonly PrincipalId[] {
+	switch (event.event) {
+		case "entered":
+			return [event.principal];
+		case "posted":
+			return [event.message.author];
+		case "conversation":
+			return event.conversation.parties ?? [];
+		default:
+			return [];
+	}
+}
+
+/** Who a batch of events says came in or wrote that the people held before
+ * it don't name. `state` is what was held before them. */
+function unnamedIn(state: WorkspaceState, events: readonly TeamEvent[]): Set<PrincipalId> {
+	return new Set(events.flatMap(namedIn).filter((principal) => !state.people.has(principal)));
+}
+
 /** What a batch of events leaves for the store to read again, because no
  * event says it exactly: a root's reply count, after a reply; the
  * conversation list, after the person entered or left a conversation or
  * one it did not know appeared; and the people, after who is in the
- * organization changed. `state` is what was held before them. */
+ * organization changed, or once an event names someone they don't and who
+ * was not asked about yet. A personal workspace lets an agent in with its
+ * first message to the person, and no event tells of that (#2958). `state`
+ * is what was held before them. */
 export function followUps(state: WorkspaceState, events: readonly TeamEvent[]): FollowUps {
 	let conversations = false;
-	const people = events.some((event) => event.event === "members");
+	const unasked = [...unnamedIn(state, events)].some((principal) => !state.unnamed.has(principal));
+	const people = unasked || events.some((event) => event.event === "members");
 	const roots = new Map<string, { conversation: ConversationId; seq: number }>();
 	for (const event of events) {
 		if ((event.event === "entered" || event.event === "left") && event.principal === state.workspace.principal) {

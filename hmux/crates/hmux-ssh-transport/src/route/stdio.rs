@@ -409,11 +409,26 @@ mod tests {
 
     #[test]
     fn an_address_nothing_answers_at_is_refused_before_carrying() {
-        // Bound until the test ends, so that no other socket gets the port, and
-        // never listening, so that every connection to it is refused.
-        let closed = tokio::net::TcpSocket::new_v4().unwrap();
-        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let port = closed.local_addr().unwrap().port();
+        // The local end of a connection kept until the test ends: no other
+        // socket can listen there, and every connection to it is refused. A
+        // port that is only bound does not do: macOS ignores a connection to
+        // it, and this test then passed only by its time limit (#2862). It is
+        // bound before it connects: Linux may give a port that `connect`
+        // picked to another connection as well, and the dial could then reach
+        // itself.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let kept = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let socket = tokio::net::TcpSocket::new_v4()?;
+                socket.bind("127.0.0.1:0".parse().unwrap())?;
+                socket.connect(address).await?.into_std()
+            })
+            .unwrap();
+        let port = kept.local_addr().unwrap().port();
         let Err(error) = Destination::direct(endpoint(port), "dev").join(Duration::from_secs(5))
         else {
             panic!("a closed port was joined");

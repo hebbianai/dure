@@ -621,7 +621,6 @@ impl TerminalSurfaceAttachment {
             TerminalSurfaceAccess::ReadOnly => options,
             TerminalSurfaceAccess::Writer => options
                 .with_terminal_input_intents()
-                .with_terminal_default_colors()
                 .with_terminal_draft_guarded_keys_input()
                 .with_terminal_draft_guarded_over_draft_input()
                 .with_terminal_attention_response_input()

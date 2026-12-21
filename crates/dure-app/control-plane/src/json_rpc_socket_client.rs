@@ -231,23 +231,33 @@ fn encoded_len(event: &JsonRpcSocketIncomingV1) -> usize {
 }
 
 impl JsonRpcSocketClient {
+    /// Connects. The peer has as long to take the connection as `patience`
+    /// gives a request, and each request then waits as it says.
     pub(crate) async fn connect(
         socket_path: &Path,
+        patience: RequestPatience,
     ) -> Result<(Self, JsonRpcSocketIncoming), JsonRpcSocketClientError> {
-        let stream = UnixStream::connect(socket_path)
-            .await
-            .map_err(|error| JsonRpcSocketClientError::new("connect_failed", error.to_string()))?;
         let request = "ws://localhost/".into_client_request().map_err(|error| {
             JsonRpcSocketClientError::new("handshake_invalid", error.to_string())
         })?;
         let configuration = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE_BYTES))
             .max_frame_size(Some(MAX_FRAME_BYTES));
-        let (socket, _) = client_async_with_config(request, stream, Some(configuration))
-            .await
-            .map_err(|error| {
-                JsonRpcSocketClientError::new("handshake_failed", error.to_string())
+        let handshake = async {
+            let stream = UnixStream::connect(socket_path).await.map_err(|error| {
+                JsonRpcSocketClientError::new("connect_failed", error.to_string())
             })?;
+            client_async_with_config(request, stream, Some(configuration))
+                .await
+                .map_err(|error| {
+                    JsonRpcSocketClientError::new("handshake_failed", error.to_string())
+                })
+        };
+        let (socket, _) = timeout(patience.request_timeout(), handshake)
+            .await
+            .map_err(|_| {
+                JsonRpcSocketClientError::new("handshake_failed", "handshake timed out")
+            })??;
         let (commands, command_receiver) = mpsc::channel(COMMAND_CAPACITY);
         let (incoming_sender, incoming_receiver) = mpsc::channel(INCOMING_CAPACITY);
         let (close, close_receiver) = watch::channel(false);
@@ -276,17 +286,12 @@ impl JsonRpcSocketClient {
                 connected,
                 delivered,
                 next_request_id: Arc::new(AtomicU64::new(1)),
-                patience: RequestPatience::default(),
+                patience,
             },
             JsonRpcSocketIncoming {
                 receiver: incoming_receiver,
             },
         ))
-    }
-
-    /// The same connection, whose requests wait as `patience` says.
-    pub(crate) fn with_patience(self, patience: RequestPatience) -> Self {
-        Self { patience, ..self }
     }
 
     pub(crate) async fn request(
@@ -335,7 +340,9 @@ impl JsonRpcSocketClient {
         .flatten()
     }
 
-    async fn request_with_timeout(
+    /// [`Self::request_ordered`] with its own limit, for a request whose
+    /// answer comes only when long work ends, such as a whole turn.
+    pub(crate) async fn request_with_timeout(
         &self,
         method: impl Into<String>,
         params: Value,
@@ -514,6 +521,7 @@ async fn run_connection(
     let pending = Arc::new(Mutex::new(BTreeMap::<u64, PendingReply>::new()));
     let mut delivered = 0_u64;
     let mut detached = false;
+    let mut pending_incoming: Option<JsonRpcSocketIncomingV1> = None;
     'connection: loop {
         tokio::select! {
             biased;
@@ -586,7 +594,15 @@ async fn run_connection(
                     }
                 }
             }
-            message = socket.next() => {
+            permit = incoming.reserve(), if pending_incoming.is_some() => {
+                let Ok(permit) = permit else { break };
+                if let Some(event) = pending_incoming.take() {
+                    permit.send(event);
+                    delivered += 1;
+                    delivered_count.store(delivered, Ordering::SeqCst);
+                }
+            }
+            message = socket.next(), if pending_incoming.is_none() => {
                 let Some(Ok(message)) = message else { break };
                 let text = match message {
                     Message::Text(text) => text.to_string(),
@@ -628,14 +644,16 @@ async fn run_connection(
                     params: value.get("params").cloned().unwrap_or_else(|| json!({})),
                     sequence: delivered + 1,
                 };
-                let delivered_now = tokio::select! {
-                    biased;
-                    _ = close.changed() => break 'connection,
-                    sent = incoming.send(event) => sent,
-                };
-                if delivered_now.is_err() { break; }
-                delivered += 1;
-                delivered_count.store(delivered, Ordering::SeqCst);
+                match incoming.try_send(event) {
+                    Ok(()) => {
+                        delivered += 1;
+                        delivered_count.store(delivered, Ordering::SeqCst);
+                    }
+                    Err(mpsc::error::TrySendError::Full(event)) => {
+                        pending_incoming = Some(event);
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => break,
+                }
             }
         }
     }
@@ -723,7 +741,7 @@ mod tests {
                 .expect("server request");
         });
 
-        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path)
+        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
             .expect("connect");
         assert_eq!(
@@ -765,7 +783,7 @@ mod tests {
             }
         });
 
-        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path)
+        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
             .expect("connect");
         let reply = client
@@ -816,7 +834,7 @@ mod tests {
             assert!(close.is_close(), "{close:?}");
         });
 
-        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path)
+        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
             .expect("connect");
         let first = incoming.recv().await.expect("first");
@@ -852,7 +870,7 @@ mod tests {
             drop(accept_async(stream).await.expect("websocket"));
         });
 
-        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path)
+        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
             .expect("connect");
         assert!(incoming.recv().await.is_none());
@@ -908,7 +926,7 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let socket_path = root.path().join("app.sock");
         let fixture = backlog_fixture(&socket_path, 1000);
-        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path)
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
             .expect("connect");
         let early = incoming.collect_early(&client, usize::MAX);
@@ -940,7 +958,7 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let socket_path = root.path().join("app.sock");
         let fixture = backlog_fixture(&socket_path, 1000);
-        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path)
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
             .expect("connect");
         let early = incoming.collect_early(&client, 10_000);
@@ -985,7 +1003,7 @@ mod tests {
                 .expect("large response");
         });
 
-        let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path)
+        let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
             .expect("connect");
         let response = client
@@ -1014,7 +1032,7 @@ mod tests {
             socket.next().await
         });
 
-        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path)
+        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
             .expect("connect");
         let error = client
@@ -1055,7 +1073,7 @@ mod tests {
             }
         });
 
-        let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path)
+        let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
             .expect("connect");
         let unanswered = client
@@ -1085,12 +1103,12 @@ mod tests {
                 let mut socket = accept_async(stream).await.expect("websocket");
                 while let Some(Ok(_)) = socket.next().await {}
             });
-            let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path)
-                .await
-                .expect("connect");
             let asked = tokio::time::Instant::now();
             let until = asked + Duration::from_secs(patience);
-            let client = client.with_patience(RequestPatience::until(until));
+            let (client, _incoming) =
+                JsonRpcSocketClient::connect(&socket_path, RequestPatience::until(until))
+                    .await
+                    .expect("connect");
 
             let error = client.request("fixture/hang", json!({})).await.unwrap_err();
 
@@ -1125,7 +1143,7 @@ mod tests {
             serde_json::from_str::<Value>(response.to_text().expect("text")).expect("response json")
         });
 
-        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path)
+        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
             .await
             .expect("connect");
         let request = incoming.recv().await.expect("incoming request");
@@ -1139,5 +1157,104 @@ mod tests {
         let response = fixture.await.expect("fixture task");
         assert_eq!(response["id"], "approval-1");
         assert_eq!(response["result"]["decision"], "accept");
+    }
+
+    /// A handler's own reply to a server request never deadlocks behind a full
+    /// incoming channel (#2511), and every queued notification still arrives
+    /// once and in order.
+    #[tokio::test]
+    async fn responding_to_a_server_request_does_not_wait_behind_a_full_incoming_channel() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let socket_path = root.path().join("app.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind fixture");
+        let backlog = INCOMING_CAPACITY + 64;
+        let fixture = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let mut socket = accept_async(stream).await.expect("websocket");
+            socket
+                .send(Message::Text(
+                    json!({
+                        "id": "stale-1",
+                        "method": "unsupported/request",
+                        "params": {},
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .expect("server request");
+            for index in 0..backlog {
+                socket
+                    .send(Message::Text(
+                        json!({
+                            "method": "item/agentMessage/delta",
+                            "params": { "index": index },
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await
+                    .expect("notification");
+            }
+            let response = timeout(Duration::from_secs(5), socket.next())
+                .await
+                .expect("response before timeout")
+                .expect("response")
+                .expect("frame");
+            serde_json::from_str::<Value>(response.to_text().expect("text")).expect("response json")
+        });
+
+        let (client, mut incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+            .await
+            .expect("connect");
+        // Wait until the incoming channel has filled completely.
+        let filled = tokio::time::Instant::now() + Duration::from_secs(5);
+        while client.delivered() < INCOMING_CAPACITY as u64 {
+            assert!(
+                tokio::time::Instant::now() < filled,
+                "incoming channel never filled: {}",
+                client.delivered()
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let request = incoming.recv().await.expect("server request");
+        assert_eq!(request.id, Some(json!("stale-1")));
+        // Give the connection task a moment to refill the freed slot and park
+        // the next incoming notification.
+        let refilled = tokio::time::Instant::now() + Duration::from_secs(5);
+        while client.delivered() <= INCOMING_CAPACITY as u64 {
+            assert!(
+                tokio::time::Instant::now() < refilled,
+                "incoming channel never refilled"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        timeout(
+            Duration::from_secs(2),
+            client.respond(
+                request.id.expect("request id"),
+                Err(JsonRpcSocketClientError {
+                    code: "unsupported_server_request".into(),
+                    detail: "unsupported".into(),
+                }),
+            ),
+        )
+        .await
+        .expect("response must not wait behind a full incoming channel")
+        .expect("written response");
+
+        let response = fixture.await.expect("fixture task");
+        assert_eq!(response["id"], "stale-1");
+        assert_eq!(response["error"]["message"], "unsupported");
+
+        let mut seen = Vec::with_capacity(backlog);
+        while let Some(event) = incoming.recv().await {
+            seen.push((
+                event.sequence,
+                event.params["index"].as_u64().expect("index"),
+            ));
+        }
+        let expected: Vec<(u64, u64)> = (0..backlog as u64).map(|i| (i + 2, i)).collect();
+        assert_eq!(seen, expected);
     }
 }

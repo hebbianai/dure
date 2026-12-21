@@ -29,6 +29,8 @@ export interface WindowSidebarStore extends WindowSidebarSnapshot {
 	openPluginView: (selection: PluginSidebarSelection) => void;
 	toggle: () => void;
 	setTab: (tab: SidebarTab) => void;
+	/** Show a tab's panel: select it and unfold the sidebar. */
+	showTab: (tab: SidebarTab) => void;
 	/** Bring the Spaces deck forward: from Work or Channels, back to the tab
 	 * Spaces was last shown with; any other tab already shows it. */
 	showSpaces: () => void;
@@ -74,6 +76,12 @@ export function createWindowSidebarStore(
 			set((current) => ({
 				tab,
 				spacesTab: spacesTabOf(tab, current.spacesTab),
+			})),
+		showTab: (tab) =>
+			set((current) => ({
+				tab,
+				spacesTab: spacesTabOf(tab, current.spacesTab),
+				open: true,
 			})),
 		showSpaces: () =>
 			set((current) =>

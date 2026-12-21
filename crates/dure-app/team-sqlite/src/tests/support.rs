@@ -223,6 +223,8 @@ pub(super) fn post(conversation: &ResourceId, thread: Option<u64>, body: &str) -
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: client("post", body),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }

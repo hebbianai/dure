@@ -144,7 +144,7 @@ import {
 	setDragState,
 } from "@/lib/workspace/pane/paneDragState";
 import { useStore } from "@/store";
-import { panePinKey } from "@/lib/workspace/pane/panePin";
+import { agentPinKey } from "@/lib/agents/agentPin";
 
 const remoteHostIdCalls = () =>
 	vi.mocked(repositoryRemoteHostId).mock.calls.length;
@@ -1257,7 +1257,7 @@ describe("SpacesPane hierarchy", () => {
 		useStore.setState((state) => ({
 			projects: [...PROJECTS, REPO_THREE],
 			agents: state.agents.slice(0, 2),
-			pinnedPanes: { [panePinKey("desk-1", "agent:agent-a")]: true },
+			pinnedPanes: { [agentPinKey("local", "agent-a")]: true },
 		}));
 		const { container } = render(<SpacesPane />);
 		expect(screen.queryByRole("region", { name: "Repo One" })).toBeNull();
@@ -1336,7 +1336,8 @@ describe("SpacesPane hierarchy", () => {
 			seedStore();
 			setGroupBy(groupBy);
 			const { container } = render(<SpacesPane />);
-			const pinKey = panePinKey("desk-1", "agent:agent-a");
+			// The pin of a pane that shows an agent is the agent's.
+			const pinKey = agentPinKey("local", "agent-a");
 			fireEvent.contextMenu(container.querySelector('[data-space-key="agent:agent-a"]') as Element);
 			fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.paneMenu.pin") }));
 			expect(useStore.getState().pinnedPanes[pinKey]).toBe(true);
@@ -1357,7 +1358,7 @@ describe("SpacesPane hierarchy", () => {
 		useStore.setState({
 			projects: [...PROJECTS, REPO_THREE],
 			pinnedProjects: ["p3", "p2"],
-			pinnedPanes: { [panePinKey("desk-2", "agent:agent-b")]: true },
+			pinnedPanes: { [agentPinKey("local", "agent-b")]: true },
 		});
 		const { container } = render(<SpacesPane />);
 
@@ -1388,7 +1389,7 @@ describe("SpacesPane hierarchy", () => {
 	it("leaves the space off a row under its space heading and keeps it on a pinned row", () => {
 		seedStore();
 		useStore.setState((state) => ({
-			pinnedPanes: { [panePinKey("desk-1", "agent:agent-a")]: true },
+			pinnedPanes: { [agentPinKey("local", "agent-a")]: true },
 			uiPrefs: {
 				...state.uiPrefs,
 				spacesViewOptions: {
@@ -1422,7 +1423,7 @@ describe("SpacesPane hierarchy", () => {
 	it("Show › Space off folds a repository's space tier away and hides the space on its rows", () => {
 		seedStore();
 		useStore.setState((state) => ({
-			pinnedPanes: { [panePinKey("desk-1", "agent:agent-a")]: true },
+			pinnedPanes: { [agentPinKey("local", "agent-a")]: true },
 			uiPrefs: {
 				...state.uiPrefs,
 				spacesViewOptions: {
@@ -1513,7 +1514,7 @@ describe("SpacesPane hierarchy", () => {
 
 	it("does not show an empty result beside a pinned search match", () => {
 		seedStore();
-		useStore.setState({ pinnedPanes: { [panePinKey("desk-2", "agent:agent-b")]: true } });
+		useStore.setState({ pinnedPanes: { [agentPinKey("local", "agent-b")]: true } });
 		setGroupBy("status");
 		render(<SpacesPane />);
 
@@ -1865,7 +1866,7 @@ describe("SpacesPane selection", () => {
 	it("shift-selects in pinned-first order and drops a pin excluded by filters", () => {
 		seedStore();
 		seedThirdRepository();
-		useStore.setState({ pinnedPanes: { [panePinKey("desk-2", "agent:agent-c")]: true } });
+		useStore.setState({ pinnedPanes: { [agentPinKey("local", "agent-c")]: true } });
 		useAgentAttention.setState({ displayStates: {
 			"agent-a": "blocked", "agent-b": "blocked", "agent-c": "working",
 		} });

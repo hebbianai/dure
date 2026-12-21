@@ -15,6 +15,7 @@ vi.mock("@/lib/ipc", async (importOriginal) => ({
 	appHomeInfo: () => appHomeInfo(),
 }));
 
+import { t } from "@/lib/i18n";
 import { StoragePage } from "@/components/settings/StoragePage";
 
 const INFO = {
@@ -32,6 +33,12 @@ afterEach(() => {
 });
 
 describe("StoragePage", () => {
+	it("labels data locations as a section of Storage and updates", async () => {
+		appHomeInfo.mockResolvedValue(INFO);
+		render(<StoragePage />);
+		expect(await screen.findByRole("heading", { level: 3, name: t("settings.storage.title") })).toBeTruthy();
+	});
+
 	it("경로마다 레이블 있는 '폴더에서 보기' 버튼을 준다", async () => {
 		appHomeInfo.mockResolvedValue(INFO);
 		render(<StoragePage />);

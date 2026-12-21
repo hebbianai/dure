@@ -105,6 +105,26 @@ pub(crate) fn delivery(connection: &Connection, id: &DeliveryId) -> Found<Option
     sql::DELIVERY.one(connection, [id.as_str()], read_delivery)
 }
 
+pub(crate) fn message_deliveries(
+    connection: &Connection,
+    conversation: &ResourceId,
+    seqs: &[u64],
+) -> Found<Vec<Delivery>> {
+    let mut deliveries = Vec::new();
+    for seq in seqs
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        deliveries.extend(sql::MESSAGE_DELIVERIES.many(
+            connection,
+            params![conversation.as_str(), bound(seq)],
+            read_delivery,
+        )?);
+    }
+    Ok(deliveries)
+}
+
 pub(crate) fn pending_deliveries(
     connection: &Connection,
     home: &HomeId,

@@ -20,11 +20,8 @@ import {
   releaseCargoWorkspacesAt,
 } from "./lib/release-candidate.mjs";
 import { releasePushRemote } from "./lib/release-push.mjs";
-import {
-  ciEvidenceGaps,
-  exactCiEvidenceRuns,
-  normalizeFullCommitSha,
-} from "./lib/release-gate.mjs";
+import { normalizeFullCommitSha } from "./lib/release-gate.mjs";
+import { BETA_SOURCE_DEPTH, releaseSourceChecks } from "./lib/release-source-checks.mjs";
 import {
   COMPATIBILITY_REPOSITORY,
   LINUX_SIGNING_JOB,
@@ -209,46 +206,9 @@ function requireReleaseAdmin() {
   }
 }
 
-function exactCi(sha) {
-  const runs = JSON.parse(
-    gh(
-      "run",
-      "list",
-      "--repo",
-      RELEASE_REPOSITORY,
-      "--commit",
-      sha,
-      "--workflow",
-      "public-repository.yml",
-      "--limit",
-      "30",
-      "--json",
-      "headSha,status,conclusion,databaseId,event,headBranch",
-    ),
-  );
-  // Any of these runs may carry the evidence; one can conclude success with its
-  // code jobs skipped, as a documentation-only push run does.
-  const observed = [];
-  for (const candidate of exactCiEvidenceRuns(sha, runs)) {
-    assert(
-      Number.isSafeInteger(candidate.databaseId) && candidate.databaseId > 0,
-      "release_exact_ci_run_id_invalid",
-    );
-    const gaps = ciEvidenceGaps(
-      api(
-        `repos/${RELEASE_REPOSITORY}/actions/runs/${candidate.databaseId}/jobs?filter=latest&per_page=100`,
-      ),
-    );
-    if (gaps.length === 0) return;
-    observed.push(`run ${candidate.databaseId}: ${gaps.join(", ")}`);
-  }
-  throw new Error(
-    `release_exact_ci_required: ${sha} (${observed.join("; ") || "no successful run"}); ` +
-      "run public-repository.yml on a ref at this commit and wait for it to succeed, " +
-      `for example \`gh workflow run public-repository.yml --repo ${RELEASE_REPOSITORY} --ref main\` ` +
-      "while main points at it",
-  );
-}
+const { exactCi, newestBetaSource, releaseCommitsCi, firstParents, sourceCi } = releaseSourceChecks({
+  gh, api, git, run, repository: RELEASE_REPOSITORY,
+});
 
 function checkVersionCommit(tagSha, sourceSha, tag) {
   const version = releaseVersion(tag);
@@ -298,17 +258,31 @@ function preflight() {
     "release_selection_rerun_forbidden: rerun failed jobs or start a new unused version",
   );
   const ref = sourceRef();
-  const sourceSha = ["main", "refs/heads/main"].includes(ref)
-    ? workflowSha
-    : normalizeFullCommitSha(
-        api(`repos/${RELEASE_REPOSITORY}/commits/${encodeURIComponent(ref)}`).sha,
-      );
+  const versionsAt = (sha) => VERSION_FILES.map((file) =>
+    readVersionText(file, run("git", ["show", `${sha}:${file.path}`])),
+  );
+  let sourceSha;
+  if (!["main", "refs/heads/main"].includes(ref)) {
+    sourceSha = normalizeFullCommitSha(
+      api(`repos/${RELEASE_REPOSITORY}/commits/${encodeURIComponent(ref)}`).sha,
+    );
+  } else if (process.env.RELEASE_VERIFICATION === "beta") {
+    // A Beta of main builds main's newest checked commit, so no merge waits
+    // for a release (#2866). The version a Beta follows decides whether the
+    // checks changed since: the published one main's head follows, as its
+    // commits do, or else the commit's own.
+    const { published } = admission(workflowSha, versionsAt(workflowSha)[0]);
+    sourceSha = newestBetaSource(firstParents(workflowSha, BETA_SOURCE_DEPTH), {
+      since: (sha) => `v${published ?? versionsAt(sha)[0]}`,
+      log: (line) => console.error(line),
+    });
+  } else {
+    sourceSha = workflowSha;
+  }
   git(
     "fetch", "--no-tags", `https://github.com/${RELEASE_REPOSITORY}.git`, sourceSha,
   );
-  const versions = VERSION_FILES.map((file) =>
-    readVersionText(file, run("git", ["show", `${sourceSha}:${file.path}`])),
-  );
+  const versions = versionsAt(sourceSha);
   assert.equal(new Set(versions).size, 1, "release_source_inventory_mismatch");
   const selected = { ...admission(sourceSha, versions[0]), sourceRef: ref };
   assert.equal(
@@ -316,7 +290,11 @@ function preflight() {
     "",
     "release_clean_source_required",
   );
-  for (const sha of new Set([sourceSha, workflowSha])) exactCi(sha);
+  sourceCi({
+    beta: selected.verification === "beta", since: `v${selected.published ?? versions[0]}`, sourceSha, workflowSha,
+  });
+  // A release of main's own history hands its compiled dependencies on (#2866).
+  const releaseOfMain = firstParents(workflowSha).includes(sourceSha);
   for (const repository of [RELEASE_REPOSITORY, COMPATIBILITY_REPOSITORY]) {
     for (const route of [
       `git/ref/tags/${selected.tag}`,
@@ -345,7 +323,7 @@ function preflight() {
       process.env.GITHUB_STEP_SUMMARY,
       `Source ref: ${ref}\n\nFrozen source: ${sourceSha}\n\nProtected workflow: ${workflowSha}\n\nVersion: ${selected.tag}; verification: ${selected.verification}\n`,
     );
-  output({ ...selected, published: selected.published ?? "" });
+  output({ ...selected, published: selected.published ?? "", releaseOfMain });
 }
 
 function version() {
@@ -819,8 +797,7 @@ function promote() {
     proof.sourceSha,
   );
   checkVersionCommit(proof.tagSha, proof.sourceSha, tag);
-  for (const sha of new Set([proof.sourceSha, proof.workflowSha, proof.tagSha]))
-    exactCi(sha);
+  releaseCommitsCi(proof);
   const publicKey = JSON.parse(
     run("git", ["show", `${proof.tagSha}:src-tauri/tauri.conf.json`]),
   ).plugins.updater.pubkey;

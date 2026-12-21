@@ -144,7 +144,7 @@ impl Host<'_> {
                     };
                     (posts, within(conversation), Kept::OthersOnce)
                 }
-                Command::Edit { conversation, .. } => (
+                Command::Edit { conversation, .. } | Command::SetAsk { conversation, .. } => (
                     action::MESSAGE_EDIT_OWN,
                     within(conversation),
                     Kept::OthersOnce,
@@ -550,7 +550,7 @@ mod tests {
                 "leave" | "unseat_agent" | "delete" => Ceiling::Own,
                 "create_channel" | "open_dm" | "join" | "add_member" | "invite"
                 | "keep_superseded" | "register_agent" | "set_managers" | "seat_agent" | "post"
-                | "upload" | "edit" | "react" => Ceiling::Everyones,
+                | "upload" | "edit" | "react" | "set_ask" => Ceiling::Everyones,
                 other => panic!("{other} is not written here"),
             };
             assert_eq!(Ceiling::of(command), ceiling, "{document}");
@@ -559,15 +559,26 @@ mod tests {
                     vec!["conversations.manage.v1"]
                 }
                 "post" | "edit" | "delete" => {
+                    let asks = document["ask"].is_object() || document["answers"].is_object();
                     let more = [
-                        ("thread", "threads.v1"),
-                        ("mentions", "mentions.people.v1"),
-                        ("signature", "signatures.v1"),
+                        ("thread", "threads.v1", !document["thread"].is_null()),
+                        (
+                            "mentions",
+                            "mentions.people.v1",
+                            !document["mentions"].is_null(),
+                        ),
+                        ("ask", "conversations.ask.v1", asks),
+                        (
+                            "signature",
+                            "signatures.v1",
+                            !document["signature"].is_null(),
+                        ),
                     ];
-                    let more = more.iter().filter(|(field, _)| !document[field].is_null());
+                    let more = more.iter().filter(|(_, _, used)| *used);
                     let posts = std::iter::once("messages.post.v1");
-                    posts.chain(more.map(|(_, feature)| *feature)).collect()
+                    posts.chain(more.map(|(_, feature, _)| *feature)).collect()
                 }
+                "set_ask" => vec!["conversations.ask.v1"],
                 "react" => vec!["reactions.v1"],
                 "mark_read" => vec!["read_state.v1"],
                 "upload" => vec!["files.v1"],
@@ -674,6 +685,22 @@ mod tests {
                 json!({"do": "post", "conversation": there, "body": "x", "clientId": "c",
                        "sentAtMs": 1, "log": log, "signature": signature}),
                 recorded("message.post", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "post", "conversation": there, "body": "x", "clientId": "c",
+                       "ask": {"response": {"kind": "fields",
+                                            "fields": [{"id": "f", "label": "When?"}]}}}),
+                recorded("message.post", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "post", "conversation": there, "body": "", "clientId": "c",
+                       "answers": {"seq": 1, "value": {"kind": "select", "optionIds": ["o"]}}}),
+                recorded("message.post", "plans", Kept::OthersOnce),
+            ),
+            (
+                json!({"do": "set_ask", "conversation": there, "seq": 1,
+                       "to": {"state": "answered", "by": 2}}),
+                recorded("message.edit_own", "plans", Kept::OthersOnce),
             ),
             (
                 json!({"do": "edit", "conversation": there, "seq": 1, "body": "x"}),

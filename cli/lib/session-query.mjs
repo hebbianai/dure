@@ -8,15 +8,13 @@ import {
   MAX_SESSIONS_LIST_ITEMS,
   parseSessionsListResult,
 } from "./contracts/sessions-list.mjs";
-import { formatDuration } from "./hub-run-records.mjs";
 import { findAgentPane, parseClientPresentation } from "./client-presentation-state.mjs";
 import { folderQuestionNotices } from "./run-startup-gate.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
-import { activityColumn, heldColumn } from "./session-activity.mjs";
 import { sessionFailureDetail } from "./session-failure-detail.mjs";
-import { continuesColumn } from "./recovery-waits.mjs";
-import { hostBuildColumn, hostBuildNotices } from "./session-host-build.mjs";
-import { bindingProjection, namingProjection } from "./session-naming.mjs";
+import { hostBuildNotices } from "./session-host-build.mjs";
+import { bindingProjection } from "./session-naming.mjs";
+import { SESSION_TABLE_HEADER, sessionTableIds, sessionTableRow } from "./session-table.mjs";
 import {
   HMUX_SESSION_PAGINATION_CAPABILITY, SESSION_PAGINATION_CAPABILITY,
   compareSessionIdentities, parseSessionCursor, sessionCursor,
@@ -918,38 +916,6 @@ export function sessionQueryExitCode(report) {
   return report.backends?.every((backend) => backend.status === "error") ? 2 : 0;
 }
 
-export const SESSION_TABLE_HEADER =
-  "SESSION\tWORKSPACE\tPROVIDER\tPID\tLIVE\tCPU\tPROCS\tCWD\tACTIVITY\tIDLE\tHELD\tAGENTS\tACCOUNT\tFAILURE\tPROGRESS\tHOST\tCONTINUES";
-
-export function sessionTableRow(session) {
-  const named = namingProjection(session);
-  return [
-    session.sessionId,
-    session.workspaceId,
-    session.provider.id,
-    session.provider.pid,
-    session.liveness.state,
-    // Percent of one CPU, like top: a Session keeping two cores busy reads 200%.
-    session.processLoad ? `${session.processLoad.cpuPercent}%` : "-",
-    session.processLoad?.processCount ?? "-",
-    session.cwd ?? "-",
-    activityColumn(session),
-    // The age the Host measured, so the column does not grow while it is read.
-    session.runtime?.semanticIdleMs ? formatDuration(Number(session.runtime.semanticIdleMs)) : "-",
-    heldColumn(session),
-    named.agents
-      .map((agent) => agent.displayName ?? agent.name ?? agent.id ?? "?")
-      .join(",") || "-",
-    named.state === "current" ? named.agents.map((agent) => agent.accountReference ?? "unknown").join(",") : "unknown",
-    session.failure
-      ? `${session.failure.code} (${session.failure.correlationId})`
-      : "-",
-    session.runtime?.agentRuntimeState?.progress?.progress_unconfirmed ? "progress_unconfirmed" : session.runtime?.agentRuntimeState?.progress?.report.phase ?? "unknown",
-    hostBuildColumn(session),
-    continuesColumn(session),
-  ].join("\t");
-}
-
 /** How to reach the rows a page left out, or null when none remain. A listing
  * that left rows out also says whether a live Session can be among them. */
 export function sessionPageNotice(report) {
@@ -975,12 +941,13 @@ export function formatSessionQuery(report) {
   }
   const sessions = report.kind === "dure.sessions.list" ? report.sessions : [report.session];
   // A filtered or truncated page can be empty; keep its truncation notice.
+  const show = sessionTableIds(sessions);
   const lines = sessions.length === 0 ? ["No Dure sessions."] : [
     SESSION_TABLE_HEADER,
-    ...sessions.map(sessionTableRow),
+    ...sessions.map((session) => sessionTableRow(session, show)),
     ...(report.kind === "dure.sessions.show" ? sessionFailureDetail(report.session) : []),
   ];
-  lines.push(...folderQuestionNotices(sessions), ...hostBuildNotices(sessions));
+  lines.push(...folderQuestionNotices(sessions, show), ...hostBuildNotices(sessions));
   const notice = sessionPageNotice(report);
   if (notice) lines.push(notice);
   const release = backendReleaseNotice(report.backendRelease?.profileId, report.backendRelease);

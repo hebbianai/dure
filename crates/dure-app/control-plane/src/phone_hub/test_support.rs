@@ -11,7 +11,6 @@ use dure_phone_hub::test_phone;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::io::Write as _;
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,18 +50,15 @@ pub(crate) fn host_lock(dure_home: &std::path::Path) -> HostLock {
     HubHome::in_dure_home(dure_home).lock_host_in_test()
 }
 
-/// A real relay on loopback. It stays up for the rest of the test process,
-/// so the hub tests run under the open-file limit the backend raises itself
-/// to when it starts (`open_files::raise_at_startup`), not the lower default
-/// a test process is given.
+/// A real relay on loopback until the test that asked for it ends, whichever
+/// helper did (#2346). The hub tests run under the open-file limit the backend
+/// raises itself to when it starts (`open_files::raise_at_startup`), not the
+/// lower default a test process is given.
 pub(crate) fn relay() -> String {
     static RAISED: std::sync::Once = std::sync::Once::new();
     RAISED.call_once(dure_phone_hub::open_files::raise_at_startup);
-    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let endpoint = listener.local_addr().unwrap().to_string();
-    let relay = Arc::new(dure_relay::Relay::new());
-    std::thread::spawn(move || dure_relay::serve(&listener, &relay));
-    endpoint
+    let served = dure_relay::OnLoopback::serve(dure_relay::Relay::new()).unwrap();
+    served.for_this_thread().0
 }
 
 pub(crate) async fn operation(hub: &PhoneHubService, name: &str, body: Value) -> Value {
@@ -239,4 +235,13 @@ impl Phone {
             .await
             .unwrap()
     }
+}
+
+/// The New bridge, admitted on the same phone slots as conversation commands.
+pub(crate) fn new_agents(
+    state: &Arc<crate::ServiceState>,
+) -> impl dure_phone_hub::agent_spawn::AgentSpawnBackend + use<> {
+    super::new_agents::NewAgents::new(Arc::new(super::chats::BackendChats::new(Arc::downgrade(
+        state,
+    ))))
 }

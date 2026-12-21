@@ -27,6 +27,9 @@ function copyBuildWrappers(scripts) {
     "build-hmux-product-runtime.sh",
     "with-hmux-build-environment.sh",
     "lib/native-build-slot.mjs",
+    "lib/build-storage-host.mjs",
+    "lib/disk-space.mjs",
+    "lib/dure-home.mjs",
     "lib/background-cpu-priority.mjs",
     "native/native-build-slot.py",
   ]) {
@@ -63,7 +66,7 @@ test("reuses a finished artifact only as its receipt describes it, and makes roo
     fs.writeFileSync(file, text);
   };
   const finish = () => {
-    const lines = [`target=${target}`, "zig_version=0.16.0", "headers=include/ghostty", "headers_sha256=checked by Cargo"];
+    const lines = ["schema=hmux-ghostty-vt-artifact-v3", `target=${target}`, "zig_version=0.16.0", "headers=include/ghostty", "headers_sha256=checked by Cargo"];
     for (const [name, file] of Object.entries(files)) {
       write(path.join(artifact, file), name);
       lines.push(`${name}=${file}`, `${name.replace("source_archive", "source")}_sha256=${hash(name)}`);
@@ -94,6 +97,53 @@ test("reuses a finished artifact only as its receipt describes it, and makes roo
       expect(fs.readdirSync(path.dirname(artifact)), file).toEqual([]);
     }
   }
+
+  // Cargo refuses a format the builder no longer writes, so it is not reused.
+  finish();
+  const receipt = path.join(artifact, "hmux-ghostty-vt-proof.receipt");
+  write(receipt, fs.readFileSync(receipt, "utf8").replace("artifact-v3", "artifact-v2"));
+  expect(prepare).toThrow("builds again");
+});
+
+test("a Linux computer builds the proof it runs, and no other", () => {
+  const prepare = (target) => {
+    const requests = [];
+    const cache = path.join(temporaryDirectory(), "cache");
+    let message;
+    try {
+      ensureGhosttyVtProof({
+        arch: "x64",
+        platform: "linux",
+        target,
+        environment: { DURE_GHOSTTY_VT_CACHE_ROOT: cache },
+        runCommand(program, arguments_) {
+          requests.push(arguments_.at(-1));
+          throw new Error("public download connection interrupted");
+        },
+      });
+    } catch (error) {
+      message = error.message;
+    }
+    return { requests, message };
+  };
+  expect(prepare("x86_64-unknown-linux-musl")).toEqual({
+    requests: [expect.stringContaining("/hmux-ghostty-vt-provenance-v2.tar.gz")],
+    message: "public download connection interrupted",
+  });
+  for (const target of ["aarch64-unknown-linux-musl", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]) {
+    const { requests, message } = prepare(target);
+    expect(requests, target).toEqual([]);
+    expect(message, target).toMatch(new RegExp(`^Only a Mac with Apple silicon builds the Ghostty VT proof for ${target}, and this host is Linux x86_64\\.\\n`));
+  }
+});
+
+test("the proof script, the build wrapper and the core crate pin the same Zig for each host", () => {
+  const hashes = (file) =>
+    [...fs.readFileSync(path.resolve(file), "utf8").matchAll(/\b[0-9a-f]{64}\b/g)].map(([hash]) => hash);
+  const wrapper = hashes("scripts/with-hmux-build-environment.sh");
+  expect(new Set(wrapper).size).toBe(4);
+  expect(hashes("hmux/crates/terminal-core-ghostty/exact_pin_build.rs")).toEqual(wrapper);
+  expect(hashes("scripts/ensure-ghostty-vt-proof.mjs").filter((hash) => wrapper.includes(hash))).toEqual(wrapper);
 });
 
 test("downloads without GitHub authentication and rejects changed bytes before extraction", () => {
@@ -308,7 +358,7 @@ test.each([
     // The Linux checkout helpers a Windows build stages ask for a Linux proof.
     host: { platform: "win32", arch: "x64" },
     target: "x86_64-unknown-linux-musl",
-    reason: "Only a Mac with Apple silicon builds the Ghostty VT proof for x86_64-unknown-linux-musl, and this host is Windows x86_64.",
+    reason: "Only a Mac with Apple silicon or a Linux x86_64 computer builds the Ghostty VT proof for x86_64-unknown-linux-musl, and this host is Windows x86_64.",
     instead: /^On Windows, .*checkout-helper\.tar\.gz/,
   },
   {

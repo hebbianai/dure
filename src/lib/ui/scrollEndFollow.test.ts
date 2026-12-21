@@ -70,4 +70,19 @@ describe("createScrollEndFollow", () => {
 		follow.follow();
 		expect(follow.following).toBe(true);
 	});
+
+	it("stops following at a jump away from the end, which the write's report alone would not", () => {
+		const follow = createScrollEndFollow();
+		follow.wrote(1000, 300);
+		follow.scrolled(300, false);
+		expect(follow.following).toBe(true);
+
+		follow.unfollow();
+		follow.wrote(300, 200);
+		follow.scrolled(200, false);
+		expect(follow.following).toBe(false);
+		// The person scrolls back to the end.
+		follow.scrolled(1000, true);
+		expect(follow.following).toBe(true);
+	});
 });

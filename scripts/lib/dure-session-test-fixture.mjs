@@ -256,6 +256,13 @@ if (args.includes("probe-batch")) {
     process.exit(73);
   }
   process.stdout.write(document + "\\n", () => process.exit(${status}));
+} else if (args.includes("show") && Array.isArray(payload)) {
+  // Like real Hmux: the catalog's Session with that exact identity.
+  const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+  const found = payload.find((session) => session.session_id === option("show") &&
+    [undefined, session.workspace_id].includes(option("--workspace")));
+  if (!found) process.exit(1);
+  process.stdout.write(JSON.stringify(found) + "\\n", () => process.exit(${status}));
 } else process.stdout.write(${JSON.stringify(`${JSON.stringify(payload)}\n`)}, () => {
   process.exit(${status});
 });

@@ -393,6 +393,7 @@ enum ClaudeFailedTargetDisposition {
     Stop,
 }
 
+pub(crate) mod cloud;
 mod workspace_move;
 
 type ClaudeRuntimeSlot = Arc<Mutex<Option<ActiveClaudeRuntime>>>;
@@ -664,6 +665,60 @@ where
             .map_err(|_| ClaudeStructuredRuntimeErrorV1::HostAttachUncertain)
     }
 
+    /// The Claude Chats whose Query an earlier build's host still runs, with
+    /// that build's host code (#2553). `None` once no such host is left.
+    pub(crate) async fn conversations_on_older_hosts(
+        &self,
+    ) -> Result<Option<Vec<AgentInteractionBindingV1>>, ClaudeStructuredRuntimeErrorV1> {
+        const PAGE: usize = 128;
+        let Some(older) = self
+            .host
+            .queries_on_predecessors()
+            .await
+            .map_err(|_| ClaudeStructuredRuntimeErrorV1::HostAttachUncertain)?
+        else {
+            return Ok(None);
+        };
+        if older.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let mut found = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self
+                .store
+                .agent_interactions(after.as_ref(), PAGE)
+                .await
+                .map_err(|_| ClaudeStructuredRuntimeErrorV1::RuntimeUnavailable)?;
+            found.extend(
+                page.iter()
+                    .filter(|binding| {
+                        binding.provider_id.as_str() == "claude"
+                            && runtime_query_identity_for_binding(binding)
+                                .is_ok_and(|identity| older.contains(&identity))
+                    })
+                    .cloned(),
+            );
+            if page.len() < PAGE {
+                return Ok(Some(found));
+            }
+            after = page
+                .last()
+                .map(|binding| binding.interaction_session_id.clone());
+        }
+    }
+
+    /// Marks the Query of `binding` as moving to this build's host, or no
+    /// longer: its end then writes no row (#2553).
+    pub(crate) fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {
+        let moves = self.host.moves();
+        if moving {
+            moves.begin(&binding.runtime.runtime_generation);
+        } else {
+            moves.end(&binding.runtime.runtime_generation);
+        }
+    }
+
     async fn is_active_transition_source(
         &self,
         binding: &AgentInteractionBindingV1,
@@ -765,6 +820,7 @@ where
             target_execution_profile: binding.execution_profile.clone(),
             provider_conversation_ref: binding.provider_conversation_ref.clone(),
             replaced_at_ms,
+            target_provider_id: None,
         };
         let replaced = self
             .conversation_service
@@ -1754,8 +1810,11 @@ where
         if current != *binding {
             return Err(ClaudeStructuredRuntimeErrorV1::RuntimeConflict);
         }
+        // A Chat on another provider (#2857) takes no Query here: the
+        // source retires as it does for a Terminal target.
         let allowed_target = if transition.intent.target_interaction_profile
             == AgentInteractionProfileV1::StructuredProtocol
+            && !transition.intent.moves_provider()
         {
             let mut target = binding.clone();
             target.runtime = replacement_runtime_for_operation(
@@ -2200,6 +2259,7 @@ where
             target_execution_profile: request.execution_profile.clone(),
             provider_conversation_ref: request.provider_conversation_ref.clone(),
             replaced_at_ms,
+            target_provider_id: None,
         };
         let replaced = self
             .conversation_service
@@ -2360,6 +2420,7 @@ where
             target_execution_profile: request.execution_profile.clone(),
             provider_conversation_ref: request.provider_conversation_ref.clone(),
             replaced_at_ms,
+            target_provider_id: None,
         };
         let replaced = self
             .conversation_service
@@ -2699,7 +2760,9 @@ fn validate_environment(
     Ok(())
 }
 
-fn map_credential_error(error: ProviderCredentialProfileErrorV1) -> ClaudeStructuredRuntimeErrorV1 {
+pub(crate) fn map_credential_error(
+    error: ProviderCredentialProfileErrorV1,
+) -> ClaudeStructuredRuntimeErrorV1 {
     match error {
         ProviderCredentialProfileErrorV1::StaleGeneration => {
             ClaudeStructuredRuntimeErrorV1::CredentialStale

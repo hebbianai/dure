@@ -10,6 +10,7 @@ import { reorderDesktopItems } from "@/lib/workspace/desktop/desktopOrder";
 import { recordDesktopVisit } from "@/lib/workspace/desktop/desktopTabOrder";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { dropPinnedPanesForDesktop, togglePinnedPane } from "@/lib/workspace/pane/panePin";
+import { isAgentPinned, withAgentPanePinsMoved, withAgentPinned } from "@/lib/agents/agentPin";
 import { capFileTreeRoots } from "@/lib/persistence/storeCollections";
 import {
   migratePersistedState,
@@ -102,6 +103,9 @@ export interface AppState
   /** 고정된 pane (panePinKey → true) — 닫기 전 확인 (lib/panePin) */
   pinnedPanes: Record<string, boolean>;
   togglePanePin: (paneId: string) => void;
+  /** Pins an agent, or unpins it (lib/agents/agentPin): by the backend that
+   *  runs it and its id there, as its row in the Work list is named. */
+  setAgentPinned: (profile: string, agentId: string, pinned: boolean) => void;
   layouts: Record<string, unknown>;
   /** 현재 포커스한 패널의 작업 폴더 컨텍스트 (오른쪽 파일 트리 루트) */
   focusCtx: FocusContext | null;
@@ -135,6 +139,18 @@ export const durableAppStorage =
     convergeState: convergePersistedAppState,
     onCommitted: (name) => void publishDurableStoreChanged(name),
   });
+
+/** What was kept, as this app reads pins: a pin on an agent's pane is the
+ *  agent's (#2651). The same step at every load, so a pin an app from before
+ *  agent pins made moves too, and nothing waits on a version step. */
+function withAgentPinsLoaded<Kept extends Pick<PersistedAppState, "pinnedPanes" | "layouts" | "agents">>(
+  kept: Kept,
+): Kept {
+  return {
+    ...kept,
+    pinnedPanes: withAgentPanePinsMoved(kept.pinnedPanes, kept.layouts, kept.agents),
+  };
+}
 
 const INITIAL_SPACES: Space[] = [DEFAULT_SPACE];
 const INITIAL_SPACE_VISITS: Record<string, number> = {};
@@ -268,6 +284,12 @@ export const useStore = create<AppState>()(
 
       togglePanePin: (paneId) =>
         set((s) => ({ pinnedPanes: togglePinnedPane(s.pinnedPanes, paneId) })),
+      setAgentPinned: (profile, agentId, pinned) =>
+        set((s) =>
+          isAgentPinned(s.pinnedPanes, profile, agentId) === pinned
+            ? {}
+            : { pinnedPanes: withAgentPinned(s.pinnedPanes, profile, agentId, pinned) },
+        ),
 
       // 최근순 정렬일 때만 기록한다 — 수동에서도 쓰면 전환마다 영속 슬라이스 전체가 직렬화된다.
       // A reveal is a person going to the Space, so it also brings the Spaces
@@ -329,7 +351,7 @@ export const useStore = create<AppState>()(
         migratePersistedState(persistedState, fromVersion),
       merge: (persistedState, currentState) => ({
         ...currentState,
-        ...normalizePersistedState(persistedState),
+        ...withAgentPinsLoaded(normalizePersistedState(persistedState)),
         // Rehydration restores client data, not the backend-owned launch policy.
         // SSH registration rehydrates before consuming this projection.
         ...(currentState.providerLaunchDefaults === null

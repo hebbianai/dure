@@ -11,14 +11,15 @@ import { appPresentsAgentRuntime, presentAgentRunRuntime, presentAgentRuntime } 
 import { refuseSharingByAgent } from "./account-conversation-sharing.mjs";
 import { collectRunAccountSwitch, formatAccountSwitchWaiting, formatRunAccountSwitch } from "./run-account-switch.mjs";
 import { collectAgentProjectMove, formatAgentProjectMove } from "./agent-project-move-command.mjs";
+import { wholeProjectId } from "./project-selector.mjs";
 import { collectAgentManager, collectAgentManagerChoice, formatAgentManager, formatAgentManagerChoice }
   from "./agent-manager-choice.mjs";
 import { assertNoConversationProjectOptions } from "./conversation-project-options.mjs";
-import { formatRunCandidates, listRunRecords, resolveRunAgent, runtimeStateLabel, runtimeToActOn, withSelector }
-  from "./run-agent-selection.mjs";
+import { listRunRecords, resolveRunAgent, runtimeStateLabel, runtimeToActOn, withSelector } from "./run-agent-selection.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
 import { collectConversationAgentResume, conversationAgentArgs, formatConversationAgentResume }
   from "./conversation-agent-resume.mjs";
-import { conversationHolders, runningSessions } from "./conversation-holders.mjs";
+import { agentRunningConversation, conversationHolders, runningSessions } from "./conversation-holders.mjs";
 import { collectRunConversationResume, formatRunConversationResume, newAgentNotice } from "./run-conversation-resume.mjs";
 import { pullRequestCell, pullRequestLines, pullRequestObservationLines } from "./run-pull-requests.mjs";
 import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse, readFinalResponse,
@@ -26,8 +27,10 @@ import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
 import { collectRunLaunch, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
+import { observeRunStatuses } from "./run-list-status.mjs";
 import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
+import { shortIds } from "./short-id.mjs";
 
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
@@ -37,11 +40,11 @@ export const RUNS_HELP = `Usage:
   dure runs resume <agent> [--confirm-restart] [--backend ID] [--json]
   dure runs resume --conversation ID --provider ID [--agent AGENT_ID] [--account ACCOUNT_ID|default]
                    [--confirm-restart [--share-conversations]] [--backend ID] [--json]
-  dure runs resume --conversation ID --provider ID --new-agent [--project ID | --path PATH]
+  dure runs resume --conversation ID --provider ID --new-agent [--project PROJECT | --path PATH]
                    [--worktree PATH] [--name NAME] [--account ACCOUNT_ID|default]
                    [--idempotency-key KEY] [--confirm-restart] [--backend ID] [--json]
-  dure runs move <agent> --project ID [--backend ID] [--json]
-  dure runs move <agent-id> --project ID --move-plan PLAN --confirm-restart [--backend ID] [--json]
+  dure runs move <agent> --project PROJECT [--backend ID] [--json]
+  dure runs move <agent-id> --project PROJECT --move-plan PLAN --confirm-restart [--backend ID] [--json]
   dure runs switch-account <agent> --account ACCOUNT|default
                            [--confirm-restart [--share-conversations] [--when-idle [--timeout SECONDS]]]
                            [--backend ID] [--json]
@@ -74,6 +77,8 @@ For a Run that did not launch, show names the launch state, the stage and the er
 an Agent whose runtime the backend has recorded, as they are refused without one.
 Switch-account and resume read such an Agent's runtime once more before they refuse,
 and go on if the backend has recorded it since; otherwise they say how far its launch got.
+List shows recovery (on/off) and current liveness (alive/exited); either is unknown
+when its backend cannot report it. These are recovery and liveness in --json.
 launchState describes the original launch, not current process liveness. List is
 bounded to 64 records; continue with nextCursor until null. A name shared by
 several listed Agents, or by several Runs when no listed Agent has it, is refused
@@ -180,6 +185,9 @@ A Terminal switch to an account no agent has run on through Dure yet carries
 accountAgentRan false and says that the new session may open on a one-time
 provider notice: read it with dure read before sending. A send waits while the
 notice is open, and the Agent shows input_required until someone answers it.
+A switch to a registered account the recovery list leaves out, while recovery
+switches accounts, carries recoveryListed false and says that recovery keeps
+the Agent there at its limit unless recovery was turned on for it (recovery on).
 ACCOUNT is a registered account's name or ID; dure recovery get PROVIDER on
 the same --backend lists both with usage. --account default selects provider defaults.
 An unregistered account must first be prepared on that backend through Dure's
@@ -336,7 +344,7 @@ export async function collectRunsCommand({
       (opts.whenIdle && (action !== "switch-account" || !opts.confirmRestart)) ||
       (opts.shareConversations && (!["resume", "switch-account"].includes(action) || !opts.confirmRestart || !opts.account)) ||
       (opts.timeout !== undefined && (!opts.whenIdle || !validWaitSeconds(opts.timeout))) ||
-      (action === "move" ? (!isDureDomainIdV1(opts.project) || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
+      (action === "move" ? (!SELECTOR.test(opts.project ?? "") || opts.path !== undefined || opts.cwd !== undefined || Boolean(opts.confirmRestart) !== Boolean(opts.movePlan)) : opts.movePlan !== undefined) ||
       (action === "switch-account" ? !SELECTOR.test(opts.account ?? "") : opts.account !== undefined)) {
     return failure({ code: "runs_request_invalid", message: RUNS_HELP });
   }
@@ -346,16 +354,21 @@ export async function collectRunsCommand({
   try {
     backend = await resolveBackend();
     if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
+    // A project as people type it (project-selector.mjs); the move names its whole ID.
+    const project = action === "move" ? await wholeProjectId(opts.project, { backend, requestBackend }) : {};
+    if (project.error) return failure(project.error);
     if (action === "move" && opts.movePlan) {
       const projectMove = withSelector(loadRegistry(), await collectAgentProjectMove({ agentId: selector,
-        projectId: opts.project, movePlan: opts.movePlan, confirmRestart: opts.confirmRestart, backend, requestBackend }));
+        projectId: project.projectId, projectSelector: project.word, movePlan: opts.movePlan, confirmRestart: opts.confirmRestart,
+        backend, requestBackend }));
       return { ...base, ok: projectMove.ok, ...asked, projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     const registry = loadRegistry();
     if (action === "list") {
       const { page, backend: listedBackend, error } = await listRunRecords({ backend, requestBackend, cursor: opts.cursor });
       return error ? failure(error) : { ...base, ok: true, backend: listedBackend, ...page,
-        runs: page.runs.map((entry) => withSelector(registry, entry)) };
+        runs: (await observeRunStatuses(page.runs, { backend, requestBackend, registry }))
+          .map((entry) => withSelector(registry, entry)) };
     }
     const found = await resolveRunAgent({ selector, registry, backend, requestBackend,
       retry: (agentId) => exactRunRetry({ action, agentId, opts, backendId: backend.profile.id }) });
@@ -398,7 +411,8 @@ export async function collectRunsCommand({
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), pin };
     }
     if (action === "move") {
-      const projectMove = await collectAgentProjectMove({ agentId: selected.agentId, projectId: opts.project, backend, requestBackend });
+      const projectMove = await collectAgentProjectMove({ agentId: selected.agentId, projectId: project.projectId,
+        projectSelector: project.word, backend, requestBackend });
       return { ...base, ok: projectMove.ok, ...owner(), projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     if (action === "resume") {
@@ -431,7 +445,7 @@ export async function collectRunsCommand({
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? {
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
-          onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
+          resolveBackend: () => resolveBackend({ takesChanges: true }), onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
             : formatAccountSwitchWaiting(event, runReference({ ...base, ...owner() }))),
         } : undefined });
       return { ...base, ok: accountSwitch.ok, ...owner(), accountSwitch,
@@ -464,7 +478,7 @@ const NO_AGENT = "none";
 async function collectConversationResume({ opts, base, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
   requestBackend, register, currentDirectory, loadRegistry, environment, native, wait }) {
   if (opts.rest.length !== 1 || opts.rest[0] !== "resume" || !isDureDomainIdV1(opts.provider) ||
-      (opts.project !== undefined && (opts.path !== undefined || !isDureDomainIdV1(opts.project))) ||
+      (opts.project !== undefined && (opts.path !== undefined || !SELECTOR.test(opts.project))) ||
       (opts.path !== undefined && !opts.path) || (opts.account !== undefined && !isDureDomainIdV1(opts.account)) ||
       (opts.worktree !== undefined && (!opts.worktree || opts.path !== undefined)) ||
       opts.cwd !== undefined || opts.space !== undefined || opts.cursor !== undefined || opts.movePlan !== undefined ||
@@ -482,6 +496,9 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     backend = await resolveBackend();
     if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
     const remote = backend.profile.transport?.kind === "ssh";
+    // A project as people type it (project-selector.mjs); both paths below name its whole ID.
+    const project = await wholeProjectId(opts.project, { backend, requestBackend });
+    if (project.error) return failure(project.error);
     const asked = { conversationId: opts.conversation, providerId: opts.provider };
     const report = (conversationResume) => ({ ...base, ok: conversationResume.ok, conversationResume,
       ...(!conversationResume.ok ? { error: conversationResume.error } : {}) });
@@ -538,13 +555,13 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
         agent: withSelector(loadRegistry(), { agentId: holder }),
         recorded: !holders || holders.recorded.includes(holder),
         runningElsewhere: (holders?.running ?? []).filter(({ agentIds }) => !agentIds.includes(holder)),
-        asked: { name: opts.name, projectId: opts.project, projectPath: folder(opts.path), worktreePath: folder(opts.worktree), remote },
+        asked: { name: opts.name, projectId: project.projectId, projectPath: folder(opts.path), worktreePath: folder(opts.worktree), remote },
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native, wait }));
     }
     if (opts.project === undefined && opts.path === undefined && opts.worktree === undefined && remote) {
       return failure({ code: "runs_request_invalid",
-        message: "Select the project on this SSH backend with --project ID, an absolute --path or an absolute --worktree." });
+        message: "Select the project on this SSH backend with --project and its name or ID, an absolute --path or an absolute --worktree." });
     }
     const worktreePath = folder(opts.worktree);
     const projectPath = opts.project !== undefined ? undefined : worktreePath ?? folder(opts.path ?? ".");
@@ -559,7 +576,12 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
         const { here, others } = await holders.mayHaveIt(place);
         return { here: candidates(here), others };
       } : undefined,
-      projectId: opts.project, projectPath, worktreePath,
+      // A writer that appears after the lookup above refuses the start late.
+      // Asked once more, the one Agent bound to the only session here that runs
+      // the conversation now is named (#2883).
+      runsItNow: !opts.newAgent && holders ? (except) =>
+        agentRunningConversation({ ...asked, backend, requestBackend, native, except }) : undefined,
+      projectId: project.projectId, projectPath, worktreePath,
       agentName: opts.name, account: opts.account, idempotencyKey: opts.idempotencyKey,
       confirmRestart: opts.confirmRestart, backend, resolveAppBackend, requestBackend, register,
       descriptor: typeof descriptor === "function" ? descriptor() : descriptor,
@@ -592,13 +614,13 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.accountSwitch) return formatRunAccountSwitch(report.accountSwitch, reference);
   if (!report.ok) return withAgentId([
     `${report.error.remoteCode ?? report.error.code}: ${namedMessage(report.error.message ?? "Run request failed", reference)}`,
-    ...formatRunCandidates(report.error.candidates),
+    ...formatRunCandidates(report.error.candidates, { short: true }),
     ...(report.recovery?.continuation ? formatRunRecovery(report.recovery, reference) : []),
   ], reference).join("\n");
   if (report.action === "list") return [
-    "NAME\tPROVIDER\tLAUNCH STATE (not liveness)\tPULL REQUEST",
+    "NAME\tPROVIDER\tRECOVERY\tLIVE\tLAUNCH STATE (not liveness)\tPULL REQUEST",
     ...report.runs.map((entry) =>
-      `${listedName(entry)}\t${entry.providerId}\t${entry.launchState}\t${pullRequestCell(entry)}`),
+      `${listedName(entry)}\t${entry.providerId}\t${entry.recovery ?? "unknown"}\t${entry.liveness ?? "unknown"}\t${entry.launchState}\t${pullRequestCell(entry)}`),
     ...pullRequestObservationLines(report.pullRequestObservation, nowMs),
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),
   ].join("\n");
@@ -615,8 +637,14 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
 }
 
 function formatRun(report, reference, nowMs) {
-  const { run, runtime, parentSelector } = report;
+  const { run, runtime, parentSelector, manager } = report;
   const source = runtime.receipt?.authority?.authority;
+  // Sessions and workspaces are taken by their short IDs (short-id.mjs); the
+  // Agent's ID is shown as its reference says, and the operation whole, as
+  // --operation-id takes it.
+  const show = shortIds([reference.agentId, source?.binding.sessionId, source?.runtimeWorkspaceId,
+    run?.parent?.sessionId, run?.parent?.workspaceId, manager?.sessionId, manager?.workspaceId]
+    .filter((id) => id !== undefined));
   // Open, switch-account and resume act on the recorded runtime and are refused
   // without one. Its provider may still run, when only recording it failed.
   const hasRuntime = runtime.state !== "unmanaged";
@@ -626,15 +654,15 @@ function formatRun(report, reference, nowMs) {
       "Selection is durable metadata, not current process liveness.",
     ] : [`${reference.name}: no runtime recorded on its backend, which open, switch-account and resume need`]),
     ...formatRunLaunch(report),
-    ...(source ? [`Session: ${source.binding.sessionId}\nWorkspace: ${source.runtimeWorkspaceId}`] : []),
+    ...(source ? [`Session: ${show(source.binding.sessionId)}`, `Workspace: ${show(source.runtimeWorkspaceId)}`] : []),
     ...(run ? [
       `Operation: ${run.operationId}`,
       ...pullRequestLines(run, nowMs),
       ...(run.parentAgent ? [`Parent agent: ${parentSelector ?? "not in the app's Agent list"}`] : []),
-      ...(run.parent ? [`Parent session: ${run.parent.sessionId} --workspace ${run.parent.workspaceId}`] : []),
+      ...(run.parent ? [`Parent session: ${show(run.parent.sessionId)} --workspace ${show(run.parent.workspaceId)}`] : []),
       ...(run.sendDelivery ? [`Send delivery: ${run.sendDelivery} (dure send uses only its durable inbox)`] : []),
     ] : ["No Run record: launched, resumed or imported by the app."]),
-    ...formatAgentManager(report),
+    ...formatAgentManager(report, show),
     ...(hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
       `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,

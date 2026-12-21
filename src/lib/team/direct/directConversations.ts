@@ -25,6 +25,7 @@ import { notServed } from "@/lib/team/client/reads";
 import type { TeamRecentPlace } from "@/lib/team/client/recentContract";
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createWorkspaceFiles, type FileCalls, type WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
+import { serverWorkspaceClient } from "@/lib/team/direct/serverWorkspaceClient";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 
 /** The most conversations one page asks for. */
@@ -82,6 +83,8 @@ interface DirectWorkspace extends PersonalWorkspaceFacts {
 	client: TeamClient;
 	/** The way for files; absent while that backend keeps none. */
 	files?: WorkspaceFiles;
+	/** That backend keeps which message a message answers. */
+	answers?: true;
 }
 
 export interface DirectConversationsOptions {
@@ -105,8 +108,12 @@ export interface DirectConversationsOptions {
 
 /** One backend's conversations. */
 function createBackendList(profile: string, options: DirectConversationsOptions, changed: () => void) {
+	const visibility = options.visibility ?? documentVisibility;
 	let state: DirectSourceState = "reading";
 	let workspace: DirectWorkspace | undefined;
+	/** The client this list asks itself, and, of a server, the way to tell
+	 * the conversation's view that the list holds more. */
+	let asks: { client: TeamClient; relist?(): void } | undefined;
 	let rows: readonly TeamRecentConversation[] = [];
 	let next: TeamRecentPlace | undefined;
 	let failures = 0;
@@ -152,27 +159,42 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		become(as);
 	};
 	/** The client of the workspace the backend says it has. */
-	const enter = ({ workspace: facts, files }: Extract<WorkspaceStatus, { says: "open" }>): DirectWorkspace => {
+	const enter = ({ workspace: facts, files, answers }: Extract<WorkspaceStatus, { says: "open" }>): DirectWorkspace => {
 		const { organization, person } = facts;
 		const calls = options.calls(profile, person);
 		const filesNow = files ? createWorkspaceFiles(calls) : undefined;
 		if (workspace?.organization === organization && workspace.person === person) {
-			// One that was updated may keep files since.
+			// One that was updated may keep files since, and answers.
 			workspace.files = filesNow;
+			workspace.answers = answers;
 			return workspace;
 		}
 		// Another workspace than before: nothing read of that one is in it.
 		rows = [];
 		next = undefined;
 		heard.clear();
-		const client = createPersonalTeamClient({ organization, person }, calls, {
+		const personal = createPersonalTeamClient({ organization, person }, calls, {
 			known: agents,
 			personName: options.personName,
 			kept: options.kept(profile),
 			paceMs: PACE_MS,
 			onAway: () => retry("unreachable"),
+			// The conversation open beside the list holds the same watch: it
+			// waits too while nobody sees the window.
+			visible: () => visibility.visible(),
+			onVisible: (seen) => visibility.onChange(seen),
 		});
-		workspace = { organization, person, client, files: filesNow };
+		// A server is asked less than the view of a conversation reads.
+		const shown =
+			profile === LOCAL_BACKEND_PROFILE
+				? { client: personal }
+				: serverWorkspaceClient(personal, {
+						person,
+						held: () => rows.length,
+						files: () => workspace?.files !== undefined,
+					});
+		asks = { client: personal, relist: "relist" in shown ? shown.relist : undefined };
+		workspace = { organization, person, client: shown.client, files: filesNow, answers };
 		return workspace;
 	};
 	const open = async () => {
@@ -185,22 +207,22 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 		if (mine !== run || turn !== mine.asked) return;
 		if (word.says === "empty") {
 			workspace = undefined;
+			asks = undefined;
 			rows = [];
 			next = undefined;
 			return retry("ready", FIRST_MESSAGE_MS);
 		}
 		if (word.says !== "open") return retry(word.says);
-		const { client, organization } = enter(word);
+		const { organization } = enter(word);
 		// It starts with a gap, so the list is read at once. It is held again
 		// once that is done: a connection serves one request at a time.
-		mine.unwatch = client.watch(organization, () => read());
+		mine.unwatch = asks?.client.watch(organization, () => read());
 	};
 	const ask = async (after?: TeamRecentPlace) => {
 		const mine = run;
 		const asked = workspace;
-		if (!mine || !asked) return undefined;
-		const { client, organization } = asked;
-		const answer = await client.query(organization, {
+		if (!mine || !asked || !asks) return undefined;
+		const answer = await asks.client.query(asked.organization, {
 			read: "recent",
 			kinds: ["dm"],
 			...(after ? { after } : {}),
@@ -280,11 +302,20 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 				rows = [...rows, ...page.items.filter((item) => !held.has(item.conversation))].slice(0, MOST);
 				next = page.next;
 				changed();
+				// Each of them can be picked: the view lists them too.
+				if (rows.length > held.size) asks?.relist?.();
 			});
 			await mine.turn;
 		},
 		read: () => ({ state, rows, more: state === "ready" && hasMore() }),
 		workspace: () => workspace,
+		/** Asks the backend now rather than after the pause it is in, when it
+		 * was not read. */
+		again() {
+			if (!run || state === "ready") return;
+			become("reading");
+			void open();
+		},
 		/** The person read `conversation` up to `seq` here. */
 		heardReadMark(conversation: string, seq: number) {
 			if (seq <= (heard.get(conversation) ?? 0)) return;
@@ -422,6 +453,11 @@ export function createDirectConversations(options: DirectConversationsOptions) {
 		},
 		/** The workspace a backend's conversations are in, once it was reached. */
 		workspaceOf: (profile: string): DirectWorkspace | undefined => lists.get(profile)?.list.workspace(),
+		/** The person asked to try again: `profile`'s backend, or without one
+		 * every backend that was not read, is asked now. */
+		again(profile?: string) {
+			for (const [id, { list }] of lists) if (profile === undefined || id === profile) list.again();
+		},
 		/** The person read a conversation of `profile`'s up to `seq` in this
 		 * window: it waits no longer, also before its backend was told. */
 		heardReadMark(profile: string, conversation: string, seq: number) {

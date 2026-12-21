@@ -131,8 +131,10 @@ pub(super) async fn resolve(
             // SessionCheckout claim. Absence is not permission to create one.
             return Ok(None);
         };
+        // Each step names the provider of the selection after it: an Agent
+        // moved to another provider (#2857) keeps its lineage across the move.
         if transition.intent.source.agent_id != selection.agent_id
-            || transition.intent.source.provider_id != selection.provider_id
+            || transition.intent.target_provider_id() != &source.provider_id
             || transition.intent.source.revision >= source.revision
         {
             return Err(lineage_conflict());

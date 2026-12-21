@@ -1,10 +1,55 @@
-import { describe, expectTypeOf, it } from "vitest";
-import type { AgentRuntimeLaunchSelectionUpdateV1 } from "@/lib/agents/agentRuntimeLaunchSelection";
-import type { DureAgentRuntimeLaunchSelectionTargetV1 } from "@/lib/ipc/dureAgentRuntime";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import {
+	type AgentRuntimeLaunchSelectionUpdateV1,
+	agentRuntimeLaunchRejected,
+} from "@/lib/agents/agentRuntimeLaunchSelection";
+import {
+	DureAgentRuntimeChangeRefusal,
+	type DureAgentRuntimeLaunchSelectionTargetV1,
+} from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 
 describe("Agent runtime launch selection", () => {
 	it("accepts only source-derived updates rather than stale full snapshots", () => {
 		expectTypeOf<AgentRuntimeLaunchSelectionUpdateV1>().toBeFunction();
 		expectTypeOf<DureAgentRuntimeLaunchSelectionTargetV1>().not.toExtend<AgentRuntimeLaunchSelectionUpdateV1>();
+	});
+});
+
+describe("a launch-settings change the backend refused (#2662)", () => {
+	const answer = new DureBackendRequestError(
+		"agent_runtime_transition_conflict",
+		"The runtime changed.",
+		{ kind: "operation", disposition: "retry_same" },
+	);
+
+	it("answers refused when a read after it found nothing changed", () => {
+		expect(
+			agentRuntimeLaunchRejected(new DureAgentRuntimeChangeRefusal(answer)),
+		).toMatchObject({
+			outcome: "refused",
+			error: { code: answer.code, retryable: true },
+		});
+	});
+
+	it("says a refusal the backend calls final can't be tried again", () => {
+		const final = new DureBackendRequestError(
+			"agent_runtime_window_refused",
+			"Refused here.",
+			{ kind: "operation", disposition: "terminal" },
+		);
+		expect(
+			agentRuntimeLaunchRejected(new DureAgentRuntimeChangeRefusal(final)),
+		).toMatchObject({
+			outcome: "refused",
+			error: { code: final.code, retryable: false },
+		});
+	});
+
+	it("leaves the outcome open otherwise", () => {
+		expect(agentRuntimeLaunchRejected(answer)).toMatchObject({
+			outcome: "failed",
+			error: { code: "agent_runtime_switch_unconfirmed", retryable: false },
+		});
 	});
 });

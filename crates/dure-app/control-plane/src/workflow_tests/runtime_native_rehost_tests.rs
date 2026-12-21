@@ -1,5 +1,6 @@
 use super::*;
 
+mod limit_stop_tests;
 mod publication_observation_tests;
 mod recorded_rehost_fixture;
 mod resume_publication_failure_tests;
@@ -242,6 +243,7 @@ async fn start_native_runtime_transition(
             requested_at_ms,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -578,6 +580,7 @@ async fn native_rehost_rejects_unmanaged_structured_transitioning_and_closed_sta
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -691,6 +694,7 @@ async fn native_resume_publishes_a_ready_target_without_retiring_repair_authorit
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -965,6 +969,7 @@ async fn credential_transition_restarts_a_stopped_native_source_and_outlives_its
                 credential_generation: Some(credential.credential_generation),
             }),
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -2115,6 +2120,7 @@ async fn native_rehost_adopts_a_verified_orphan_only_after_exact_source_stop() {
             requested_at_ms: 40,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2619,17 +2625,6 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
     )
     .unwrap();
     let hmux_executable = state.hmux_identity.executable_path.clone();
-    let final_hmux_script = fs::read_to_string(&hmux_executable).unwrap();
-    write_fixture_executable(
-        &hmux_executable,
-        final_hmux_script.replace("worker-session-rehosted ]", "worker-session-intermediate ]"),
-    );
-    state.hmux_identity = resolve_hmux_toolchain_identity(
-        &hmux_executable,
-        &runtime,
-        &state.hmux_identity.discovery_root,
-    )
-    .unwrap();
     let first_body = json!({
         "schemaVersion": 1,
         "agentId": agent_id,
@@ -2669,6 +2664,7 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2806,13 +2802,6 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
             .discovery_root
             .join("current-session.json"),
         serde_json::to_vec(&final_session).unwrap(),
-    )
-    .unwrap();
-    write_fixture_executable(&hmux_executable, final_hmux_script);
-    state.hmux_identity = resolve_hmux_toolchain_identity(
-        &hmux_executable,
-        &runtime,
-        &state.hmux_identity.discovery_root,
     )
     .unwrap();
 
@@ -2956,6 +2945,7 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
             requested_at_ms: repair_requested_at.saturating_add(1),
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -3396,17 +3386,6 @@ async fn native_rehost_atomically_converges_the_exact_hmux_successor() {
         &second_request,
         &second_receipt,
     );
-    let hmux_script = fs::read_to_string(&hmux_executable).unwrap().replace(
-        "worker-session-rehosted ]",
-        "worker-session-rehosted-again ]",
-    );
-    write_fixture_executable(&hmux_executable, hmux_script);
-    state.hmux_identity = resolve_hmux_toolchain_identity(
-        &hmux_executable,
-        &runtime,
-        &state.hmux_identity.discovery_root,
-    )
-    .unwrap();
     let second_body = json!({
         "schemaVersion": 1,
         "agentId": agent_id,
@@ -3730,6 +3709,7 @@ async fn native_resume_supersedes_an_admitted_native_transition() {
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -3925,6 +3905,7 @@ async fn admitted_native_stop_retains_source_when_hmux_already_replaced_it() {
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4070,6 +4051,7 @@ async fn account_switch_self_heals_repair_required_writer_conflict_from_managed_
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4179,6 +4161,7 @@ async fn account_switch_self_heals_repair_required_writer_conflict_from_managed_
             share_conversations: false,
             target_execution_profile: Some(account_a_profile),
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -4283,6 +4266,7 @@ async fn admitted_native_transition_handles_old_host_without_managed_replacement
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4325,6 +4309,7 @@ async fn admitted_native_transition_handles_old_host_without_managed_replacement
             share_conversations: false,
             target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -4516,6 +4501,7 @@ async fn admitted_native_transition_fails_closed_on_mismatched_managed_replaceme
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4534,6 +4520,7 @@ async fn admitted_native_transition_fails_closed_on_mismatched_managed_replaceme
             share_conversations: false,
             target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -4698,6 +4685,7 @@ async fn admitted_native_transition_refuses_empty_observed_environment_for_crede
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4716,6 +4704,7 @@ async fn admitted_native_transition_refuses_empty_observed_environment_for_crede
             share_conversations: false,
             target_execution_profile: Some(account_a_profile.clone()),
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -4892,6 +4881,7 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -5005,6 +4995,7 @@ async fn converged_account_switch_apply_replays_idempotently_with_pre_convergenc
         share_conversations: false,
         target_execution_profile: Some(account_b_profile.clone()),
         target_launch_selection: None,
+        target_provider_id: None,
     };
     let first_error =
         agent_runtime_transition_apply::apply(&state, "converged-switch-attempt-1", body.clone())
@@ -5277,6 +5268,7 @@ async fn hibernate_and_discard_do_not_bypass_source_fences_after_hmux_replacemen
                 effort: None,
                 permission_mode: None,
             }),
+            target_provider_id: None,
         },
     )
     .await
@@ -5370,6 +5362,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
             requested_at_ms: 40,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -5447,6 +5440,7 @@ async fn repair_required_writer_conflict_with_source_close_falls_through_to_repl
                 effort: None,
                 permission_mode: None,
             }),
+            target_provider_id: None,
         },
     )
     .await
@@ -5598,6 +5592,7 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -5686,6 +5681,7 @@ async fn rotated_credential_after_managed_replacement_stays_unclaimed_and_is_not
             share_conversations: false,
             target_execution_profile: Some(account_a_profile.clone()),
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await;
@@ -5844,6 +5840,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -5990,6 +5987,7 @@ async fn stop_source_retains_source_when_replacement_completes_during_stop_exact
             requested_at_ms: 30,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();

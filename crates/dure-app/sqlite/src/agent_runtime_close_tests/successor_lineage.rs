@@ -54,37 +54,6 @@ async fn park(
 }
 
 #[tokio::test]
-async fn stopped_close_allows_exact_repair_of_its_failed_successor() {
-    let root = TempDir::new().unwrap();
-    let store = initialized_store(&root.path().join("domain.sqlite")).await;
-    let parked = failed_successor(&store).await;
-    let request = AgentRuntimeTransitionRepairRequestV1 {
-        schema_version: 1,
-        operation_id: parked.intent.operation_id.clone(),
-        expected_journal_revision: parked.journal_revision,
-        repair_operation_id: OperationIdV1::new("repair-stopped-close-successor").unwrap(),
-        repaired_at_ms: 150,
-    };
-    let result = store
-        .authorize_agent_runtime_transition_repair(&request)
-        .await;
-    assert!(
-        matches!(
-            result,
-            Ok(AgentRuntimeTransitionEffectAuthorizationV1::Authorized(_))
-        ),
-        "the stopped close must not veto its own successor repair: {result:?}"
-    );
-    assert!(matches!(
-        store
-            .authorize_agent_runtime_transition_repair(&request)
-            .await
-            .unwrap(),
-        AgentRuntimeTransitionEffectAuthorizationV1::Replayed(_)
-    ));
-}
-
-#[tokio::test]
 async fn stopped_close_successor_can_publish_its_replacement_binding() {
     let root = TempDir::new().unwrap();
     let store = initialized_store(&root.path().join("domain.sqlite")).await;
@@ -103,6 +72,7 @@ async fn stopped_close_successor_can_publish_its_replacement_binding() {
         target_execution_profile: parked.intent.target_execution_profile.clone(),
         provider_conversation_ref: source.provider_conversation_ref.clone(),
         replaced_at_ms: 160,
+        target_provider_id: None,
     };
     assert!(
         matches!(
@@ -111,13 +81,17 @@ async fn stopped_close_successor_can_publish_its_replacement_binding() {
         ),
         "a parked failure must not publish without an explicit next attempt"
     );
+    let mut successor = parked.intent.clone();
+    successor.operation_id = OperationIdV1::new("replacement-binding-after-close").unwrap();
+    successor.idempotency_key = "replacement-binding-after-close".into();
+    successor.requested_at_ms = 150;
     store
-        .authorize_agent_runtime_transition_repair(&AgentRuntimeTransitionRepairRequestV1 {
+        .supersede_agent_runtime_transition(&AgentRuntimeTransitionSupersedeRequestV1 {
             schema_version: 1,
             operation_id: parked.intent.operation_id.clone(),
             expected_journal_revision: parked.journal_revision,
-            repair_operation_id: OperationIdV1::new("repair-binding-after-close").unwrap(),
-            repaired_at_ms: 150,
+            superseded_at_ms: successor.requested_at_ms,
+            successor_intent: successor,
         })
         .await
         .unwrap();

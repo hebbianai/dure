@@ -1,3 +1,5 @@
+import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
+import { startPayload, startRequest, startSupport } from "./agent-start-query.mjs";
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
@@ -6,12 +8,9 @@ import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./ba
 import { CLIENT_OUTBOX_CAPABILITY } from "./client-outbox-send.mjs";
 import { isDureDomainIdV1, isDureProviderConversationRefV1, isDureSlugV1 } from "./contracts/protocol-identity.mjs";
 import { boundedText, exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
-import { terminalIntegrationGuidance } from "./provider-runtime-integration.mjs";
-import { accountRefusal, spawnUnavailableText } from "./spawn-credential-refusal.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { runPromptRefusal } from "./run-prompt.mjs";
 import { spawnParentRequestFields, validRecordedSpawnParents, validSpawnParentClaim } from "./contracts/spawn-parent.mjs";
-import { projectRootRefusal } from "./project-root-refusal.mjs";
 import {
   checkoutRegistrationMatches,
   selectedCheckoutReference,
@@ -301,7 +300,7 @@ function validNormalizedRequest(value) {
   );
 }
 
-function validPreviewRequest(value) {
+function validPreviewRequest(value, newAgent) {
   if (!record(value)) return false;
   const hasProjectId = value.projectId !== undefined;
   const hasProjectPath = value.projectPath !== undefined;
@@ -346,7 +345,7 @@ function validPreviewRequest(value) {
     isDureDomainIdV1(value.idempotencyKey) &&
     isDureDomainIdV1(value.providerId) &&
     isDureSlugV1(value.agentName) &&
-    validWorktree(value.worktree, { allowUnresolvedBase: true }) &&
+    validWorktree(value.worktree, { allowUnresolvedBase: true, allowCloud: newAgent }) &&
     (value.permissionOverride === undefined ||
       PERMISSION_OVERRIDES.includes(value.permissionOverride)) &&
     (value.includePresentationProject === undefined ||
@@ -407,7 +406,7 @@ function validCanonicalLaunch(value) {
   );
 }
 
-function normalizedLaunch(value) {
+export function normalizedLaunch(value) {
   if (!record(value)) return null;
   const hasCanonical = value.launch !== undefined;
   const hasLegacySession = value.sessionId !== undefined;
@@ -879,10 +878,10 @@ function workspaceProjection(plan, evidence) {
           rootPath: plan.request.worktree.instance.canonicalPath }
       : null;
   }
-  if (plan.request.worktree.kind === "project_root") {
+  if (plan.request.worktree.kind === "project_root" || plan.request.worktree.kind === "cloud") {
     return evidence.disposition === "adopted_existing" &&
       evidence.lease === undefined
-      ? { kind: "project_root" }
+      ? { kind: plan.request.worktree.kind }
       : null;
   }
   const branch = plan.request.worktree.branch;
@@ -1194,71 +1193,6 @@ const { errorReport, backendErrorReport: backendFailureReport } = backendCommand
   limits: { maxOutputBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES },
 });
 
-const PROVIDER_PREFLIGHT_GUIDANCE = Object.freeze({
-  provider_executable_unavailable:
-    "The provider executable could not be resolved on the execution host. Install the selected provider there or fix the backend's PATH, then retry this request.",
-  permission_mode_unsupported:
-    "The selected provider does not support the requested permission mode. Choose another permission mode, then retry this request.",
-  model_selection_unsupported:
-    "The selected provider does not accept a model selection for this launch. Remove the model selection " +
-    "(dure provider-defaults get shows saved defaults), then retry this request.",
-  effort_selection_unsupported:
-    "The selected provider does not accept an effort selection for this launch. Remove the effort selection " +
-    "(dure provider-defaults get shows saved defaults), then retry this request.",
-});
-
-// Backends report the refused check as details.reasonCode since 0.2.58.
-const PROVIDER_PREFLIGHT_UNNAMED =
-  "The execution host refused the provider preflight but did not name the failed check. " +
-  "Dure backends before 0.2.58 do not report it. Update Dure on that host, " +
-  "then retry this request to see which check failed and how to fix it.";
-
-/** A backend failure's detail with the reviewed guidance for this request. */
-function spawnFailureDetail(detail, request) {
-  if (detail.remoteCode === "agent_spawn_project_not_found") {
-    // Older backends classified every string error as retry_same. A missing
-    // registration requires an explicit catalog or selector change first.
-    detail.disposition = "terminal";
-    detail.message =
-      "No registered project matches this selector on the selected backend. Check dure projects list. " +
-      "For an unregistered directory, run dure projects register <project-id> --path <absolute-path> explicitly, " +
-      "then retry with the same idempotency key. Keep the same --backend selection for every command. " +
-      "--path selects a containing registered project; it does not register one.";
-  }
-  Object.assign(detail, projectRootRefusal(detail.remoteCode), accountRefusal(detail.remoteCode));
-  if (detail.remoteCode === "agent_spawn_worktree_branch_exists") {
-    detail.disposition = "terminal";
-    detail.message =
-      "The branch already exists in this project, so nothing was started. A Run's worktree starts a new branch: " +
-      "pass --branch with a name that does not exist yet, or choose another --worktree name (its branch defaults to agent/<name>).";
-  }
-  // Only typed executable-resolution evidence carries setup advice. Arbitrary
-  // backend text stays private and an unknown lookup never implies absence.
-  if (detail.remoteCode === "agent_spawn_provider_unavailable") {
-    const guidance = {
-      provider_executable_not_found: "Provider executable not found on the execution host. Install the selected provider there or fix PATH, then retry this request.",
-      provider_executable_not_executable: "The provider executable cannot run. Check its path and execute permissions on the execution host, then retry this request.",
-      provider_executable_lookup_failed: "Dure could not inspect the provider executable on the execution host. Check path and access permissions, then retry this request.",
-      provider_executable_path_missing: "PATH is unavailable on the execution host. Restore PATH, then retry this request.",
-    }[detail.reasonCode];
-    if (typeof guidance === "string") detail.message = guidance;
-  }
-  // A refused provider plan names its check with a typed failure code. Codes
-  // without reviewed advice are still named rather than reported bare.
-  if (detail.remoteCode === "agent_spawn_provider_preflight_failed") {
-    if (typeof detail.reasonCode !== "string") {
-      // Every current refusal carries the check; only an older backend omits it.
-      detail.message = PROVIDER_PREFLIGHT_UNNAMED;
-    } else if (detail.reasonCode === "provider_runtime_integration_unavailable") {
-      detail.message = terminalIntegrationGuidance(request, detail);
-    } else {
-      detail.message = Object.hasOwn(PROVIDER_PREFLIGHT_GUIDANCE, detail.reasonCode)
-        ? PROVIDER_PREFLIGHT_GUIDANCE[detail.reasonCode]
-        : `Provider preflight check failed on the execution host: ${detail.reasonCode}.`;
-    }
-  }
-  return detail;
-}
 
 function backendErrorReport(action, error, profile, startedAt, deadlineMs, request) {
   return backendFailureReport(action, error, profile, startedAt, deadlineMs, (detail) =>
@@ -1313,6 +1247,8 @@ function previewRequest(options) {
 
 export async function collectAgentSpawnQuery({
   action,
+  newAgent = false,
+  implicitProject = false,
   projectId,
   projectPath,
   providerId,
@@ -1351,13 +1287,13 @@ export async function collectAgentSpawnQuery({
     agentNameSupplied === true &&
     backend?.profile?.expected?.capabilities?.includes(AGENT_SPAWN_AGENT_NAME_SUPPLIED_CAPABILITY) === true;
   const request =
-    action === "preview"
+    action === "preview" || newAgent
       ? previewRequest({
           projectId,
           projectPath,
           providerId,
-          agentName,
-          agentNameSupplied: nameSuppliedRecorded,
+          agentName: agentName ?? "agent",
+          agentNameSupplied: newAgent || nameSuppliedRecorded,
           worktree,
           permissionOverride,
           model,
@@ -1397,8 +1333,8 @@ export async function collectAgentSpawnQuery({
     !Number.isSafeInteger(effectiveDeadlineMs) ||
     effectiveDeadlineMs < 1 ||
     effectiveDeadlineMs > maxDeadlineMs ||
-    (action === "preview" && !validPreviewRequest(request)) ||
-    (action === "apply" &&
+    ((action === "preview" || newAgent) && !validPreviewRequest(request, newAgent)) ||
+    (action === "apply" && !newAgent &&
       (!isDureDomainIdV1(operationId) ||
         !SHA256.test(planToken ?? "") ||
         !Number.isSafeInteger(expectedLastSequence) ||
@@ -1423,13 +1359,17 @@ export async function collectAgentSpawnQuery({
       request,
     );
   }
+  const starts = newAgent && action !== "status";
+  const { required, unsupported } = starts ? startSupport(profile, request.worktree, request.providerId) : {};
+  if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, unsupported.details);
+  const newRequest = starts ? startRequest(request, { prompt, implicitProject, agentNameSupplied, prepareOnly: action === "preview" }) : null;
   let response;
   try {
     response = await requestBackend(
       profile,
       {
-        operation: `agent_spawn.${action}`,
-        requiredCapabilities: action === "preview"
+        operation: starts ? "agent_spawn.start" : `agent_spawn.${action}`,
+        requiredCapabilities: starts ? required : action === "preview"
           ? [
               "agent_spawn.preview.v2",
               ...(request.includePresentationProject
@@ -1446,7 +1386,7 @@ export async function collectAgentSpawnQuery({
                 : []),
             ]
           : [`agent_spawn.${action}`],
-        body: action === "preview"
+        body: starts ? newRequest : action === "preview"
           ? request
           : action === "apply"
             ? request
@@ -1471,7 +1411,7 @@ export async function collectAgentSpawnQuery({
       request,
     );
   }
-  const parsed = backendPayload(response.result, action, request);
+  const parsed = starts ? startPayload(response.result, request, agentNameSupplied, backendPayload) : backendPayload(response.result, action, request);
   const observedAtMs = Date.now();
   const durationMs = Math.max(0, observedAtMs - startedAt);
   if (parsed.error) {
@@ -1501,6 +1441,7 @@ export async function collectAgentSpawnQuery({
       maxOutputBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES,
     },
     receipt: parsed.receipt,
+    ...(parsed.place ? { place: parsed.place, conversation: parsed.conversation } : {}),
     ...(parsed.presentationProject
       ? { presentationProject: parsed.presentationProject }
       : {}),
@@ -1520,36 +1461,4 @@ export function agentSpawnQueryExitCode(report) {
     return report.receipt?.state === "succeeded" ? 0 : 1;
   }
   return report.found ? 0 : 1;
-}
-
-export function formatAgentSpawnQuery(report) {
-  if (report.kind === "dure.agent_spawn.error") return spawnUnavailableText(report.error);
-  if (!report.found) return "Agent spawn receipt not found.";
-  const receipt = report.receipt;
-  const launch = normalizedLaunch(receipt.plan);
-  const lines = [
-    `operation\t${receipt.operationId}`,
-    `plan\t${receipt.plan.planToken}`,
-    `state\t${receipt.state}`,
-    `agent\t${receipt.plan.request.agentName}`,
-    `account\t${receipt.plan.request.executionProfile?.kind === "credential_reference" ? receipt.plan.request.executionProfile.reference_id : "provider_default"}`,
-    ...(receipt.plan.request.parent ? [`parent\t${receipt.plan.request.parent.sessionId}`] : []),
-    ...(receipt.plan.request.parentAgent ? [`parent_agent\t${receipt.plan.request.parentAgent.agentId}`] : []),
-    ...(receipt.plan.request.sendDelivery ? [`send_delivery\t${receipt.plan.request.sendDelivery}`] : []),
-  ];
-  lines.push(
-    launch?.interactionProfile === "native_cli"
-      ? `session\t${launch.sessionId}`
-      : "interaction\tstructured_protocol",
-  );
-  // A Run that stopped short says why: the gate the provider is stopped at
-  // and the failure the stage recorded, so nobody has to read the JSON.
-  const startupGate = receipt.completed.find((stage) => stage.stage === "runtime_launch")
-    ?.evidence.startup_gate;
-  if (startupGate) lines.push(`startup_gate\t${startupGate.kind}`);
-  if (receipt.recovery.stage) lines.push(`stage\t${receipt.recovery.stage}`);
-  if (receipt.recovery.error_code) lines.push(`error\t${receipt.recovery.error_code}`);
-  if (receipt.recovery.error_detail) lines.push(`detail\t${receipt.recovery.error_detail}`);
-  if (receipt.terminalCode) lines.push(`terminal\t${receipt.terminalCode}`);
-  return lines.join("\n");
 }

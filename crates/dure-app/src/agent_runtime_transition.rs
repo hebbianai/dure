@@ -498,6 +498,14 @@ pub struct AgentRuntimeTransitionIntentV1 {
     pub provider_conversation_ref: AgentProviderConversationPlanV1,
     pub target_interaction_profile: AgentInteractionProfileV1,
     pub target_execution_profile: AgentExecutionProfileV1,
+    /// Present when the target runs another provider than the source: the
+    /// same Agent goes on there with a new provider conversation, told what
+    /// came before by Dure's handover, from Dure's records (#2857). Absent
+    /// keeps the source's provider. A backend that predates it refuses a
+    /// record that names it, so it never starts the source's provider on the
+    /// target's account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_provider_id: Option<ProviderIdV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_launch_selection: Option<AgentRuntimeLaunchSelectionV1>,
     /// Same-host workspace handoff, committed with the selected runtime.
@@ -598,11 +606,13 @@ impl AgentRuntimeTransitionIntentV1 {
                 ));
             }
         }
+        self.validate_provider_move()?;
         let profile_changed = self.source.interaction_profile != self.target_interaction_profile;
         let execution_changed = self.source.execution_profile != self.target_execution_profile;
         if !source_already_stopped
             && !profile_changed
             && !execution_changed
+            && !self.moves_provider()
             && !self.launch_selection_changed()
             && self.workspace_move.is_none()
         {
@@ -622,9 +632,66 @@ impl AgentRuntimeTransitionIntentV1 {
     }
 
     /// Whether the target runs on another account than the source. A renewed
-    /// login of the same account is not a move.
+    /// login of the same account is not a move. Another provider's login is
+    /// always another account.
     pub fn moves_account(&self) -> bool {
-        self.source.execution_profile.reference_id() != self.target_execution_profile.reference_id()
+        self.moves_provider()
+            || self.source.execution_profile.reference_id()
+                != self.target_execution_profile.reference_id()
+    }
+
+    /// The provider the target runs: the source's, unless this change moves
+    /// the Agent to another one.
+    pub fn target_provider_id(&self) -> &ProviderIdV1 {
+        self.target_provider_id
+            .as_ref()
+            .unwrap_or(&self.source.provider_id)
+    }
+
+    /// Whether the target runs another provider than the source (#2857).
+    pub fn moves_provider(&self) -> bool {
+        self.target_provider_id.is_some()
+    }
+
+    /// The conversation the target resumes: the source's, except on another
+    /// provider, which starts a new one. `provider_conversation_ref` stays
+    /// the source's exact conversation, which its stop is fenced by.
+    pub fn target_conversation_plan(&self) -> AgentProviderConversationPlanV1 {
+        if self.moves_provider() {
+            AgentProviderConversationPlanV1::fresh()
+        } else {
+            self.provider_conversation_ref.clone()
+        }
+    }
+
+    /// A move to another provider names that provider, runs a Chat on both
+    /// sides, stays in the Agent's project, and installs a whole launch
+    /// selection: one provider's model, effort and permission mean nothing
+    /// to another, so none of them is inherited.
+    fn validate_provider_move(&self) -> Result<(), DomainStoreErrorV1> {
+        let Some(target) = &self.target_provider_id else {
+            return Ok(());
+        };
+        validate_token("targetProviderId", target.as_str())?;
+        let chat = AgentInteractionProfileV1::StructuredProtocol;
+        let names_permission = self
+            .target_launch_selection
+            .as_ref()
+            .is_some_and(|launch| launch.permission_mode.is_some());
+        if target == &self.source.provider_id
+            || self.source.interaction_profile != chat
+            || self.target_interaction_profile != chat
+            || self.workspace_move.is_some()
+            || self.pending_scheduled_prompts.is_some()
+            || !names_permission
+        {
+            return Err(invalid(
+                "targetProviderId",
+                "a move to another provider names that provider, keeps a Chat on both sides \
+                 and its project, and installs a whole launch selection",
+            ));
+        }
+        Ok(())
     }
 
     /// The launch selection the target runtime installs: the intent's
@@ -667,6 +734,7 @@ impl AgentRuntimeTransitionIntentV1 {
             AgentRuntimeBindingAuthorityV1::StructuredProtocol { .. }
         ) && self.source_stop_policy.is_preserve()
             && self.workspace_move.is_none()
+            && !self.moves_provider()
             && self.pending_scheduled_prompts.is_none()
             && self.source.changes_only_turn_settings_to(
                 self.target_interaction_profile,
@@ -691,7 +759,7 @@ impl AgentRuntimeTransitionIntentV1 {
         let selection = AgentRuntimeSelectionV1 {
             schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
             agent_id: self.source.agent_id.clone(),
-            provider_id: self.source.provider_id.clone(),
+            provider_id: self.target_provider_id().clone(),
             interaction_profile: self.target_interaction_profile,
             execution_profile: self.target_execution_profile.clone(),
             permission_mode: self.effective_permission_mode(),
@@ -850,6 +918,9 @@ pub struct AgentRuntimeTransitionRecordV1 {
     pub replacement_workspace: Option<crate::WorkspaceRecordV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_failure: Option<AgentRuntimeTargetFailureV1>,
+    /// The repair that started the target again in this same journal. Backends
+    /// up to v135 wrote it (`agent_runtime.repair`); their journals still read,
+    /// and a target such a repair started keeps the identity it launched with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_repair_operation_id: Option<OperationIdV1>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1100,8 +1171,8 @@ impl AgentRuntimeTransitionRecordV1 {
         if let Some(authority) = &self.replacement_authority {
             authority.validate_for_transition_identity(
                 &self.intent.source.agent_id,
-                &self.intent.source.provider_id,
-                &self.intent.provider_conversation_ref,
+                self.intent.target_provider_id(),
+                &self.intent.target_conversation_plan(),
             )?;
             if !matches!(
                 self.state,
@@ -1157,7 +1228,7 @@ impl AgentRuntimeTransitionRecordV1 {
             ) => {
                 authority.validate_for_transition_target(
                     &self.intent.target_selection_at(self.updated_at_ms)?,
-                    &self.intent.provider_conversation_ref,
+                    &self.intent.target_conversation_plan(),
                 )?;
                 if matches!(
                     authority,
@@ -1312,90 +1383,12 @@ impl AgentRuntimeTransitionAdvanceRequestV1 {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AgentRuntimeTransitionRepairRequestV1 {
-    pub schema_version: u16,
-    pub operation_id: OperationIdV1,
-    pub expected_journal_revision: i64,
-    pub repair_operation_id: OperationIdV1,
-    pub repaired_at_ms: i64,
-}
-
 /// Distinguishes the one journal mutation that grants target effects from a
 /// transport replay that may only observe the resulting transition record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AgentRuntimeTransitionEffectAuthorizationV1 {
     Authorized(AgentRuntimeTransitionRecordV1),
     Replayed(AgentRuntimeTransitionRecordV1),
-}
-
-impl AgentRuntimeTransitionRepairRequestV1 {
-    pub fn validate(&self) -> Result<(), DomainStoreErrorV1> {
-        if self.schema_version != AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1 {
-            return Err(invalid(
-                "schemaVersion",
-                "unsupported runtime transition repair schema",
-            ));
-        }
-        positive("expectedJournalRevision", self.expected_journal_revision)?;
-        timestamp("repairedAtMs", self.repaired_at_ms)?;
-        if self.operation_id == self.repair_operation_id {
-            return Err(invalid(
-                "repairOperationId",
-                "must differ from the transition operation",
-            ));
-        }
-        Ok(())
-    }
-}
-
-/// Consumes one exact repair authorization. Replaying its operation identity
-/// returns the current record at any later stage and cannot authorize another
-/// target effect.
-pub fn authorize_agent_runtime_transition_repair_v1(
-    current: &AgentRuntimeTransitionRecordV1,
-    request: &AgentRuntimeTransitionRepairRequestV1,
-) -> Result<AgentRuntimeTransitionEffectAuthorizationV1, DomainStoreErrorV1> {
-    current.validate()?;
-    request.validate()?;
-    if current.intent.operation_id != request.operation_id {
-        return Err(DomainStoreErrorV1::IdentityConflict {
-            entity: "agent runtime transition repair",
-            id: request.operation_id.as_str().into(),
-            reason: "transition operation identity changed".into(),
-        });
-    }
-    if current.last_repair_operation_id.as_ref() == Some(&request.repair_operation_id) {
-        return Ok(AgentRuntimeTransitionEffectAuthorizationV1::Replayed(
-            current.clone(),
-        ));
-    }
-    if current.journal_revision != request.expected_journal_revision {
-        return Err(DomainStoreErrorV1::RevisionConflict {
-            agent_id: current.intent.source.agent_id.as_str().into(),
-            expected_revision: request.expected_journal_revision,
-            actual_revision: Some(current.journal_revision),
-        });
-    }
-    if current.state != AgentRuntimeTransitionStateV1::RepairRequired {
-        return Err(DomainStoreErrorV1::InvalidEventStream {
-            reason: "runtime transition repair requires repair_required state".into(),
-        });
-    }
-    if request.repaired_at_ms < current.updated_at_ms {
-        return Err(invalid("repairedAtMs", "must not move backward"));
-    }
-    let mut next = current.clone();
-    next.state = AgentRuntimeTransitionStateV1::SourceStopped;
-    next.target_failure = None;
-    next.last_repair_operation_id = Some(request.repair_operation_id.clone());
-    next.journal_revision += 1;
-    next.updated_at_ms = request.repaired_at_ms;
-    next.validate()?;
-    Ok(AgentRuntimeTransitionEffectAuthorizationV1::Authorized(
-        next,
-    ))
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1603,6 +1596,7 @@ mod tests {
             requested_at_ms: 110,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         }
     }
 
@@ -1766,21 +1760,13 @@ mod tests {
             },
         )
         .unwrap();
-        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(repaired) =
-            authorize_agent_runtime_transition_repair_v1(
-                &parked,
-                &AgentRuntimeTransitionRepairRequestV1 {
-                    schema_version: 1,
-                    operation_id: parked.intent.operation_id.clone(),
-                    expected_journal_revision: parked.journal_revision,
-                    repair_operation_id: OperationIdV1::new("runtime-repair-1").unwrap(),
-                    repaired_at_ms: 120,
-                },
-            )
-            .unwrap()
-        else {
-            panic!("the first exact repair must authorize");
-        };
+        // As a backend that still served `agent_runtime.repair` left it.
+        let mut repaired = parked.clone();
+        repaired.state = AgentRuntimeTransitionStateV1::SourceStopped;
+        repaired.target_failure = None;
+        repaired.last_repair_operation_id = Some(OperationIdV1::new("runtime-repair-1").unwrap());
+        repaired.journal_revision += 1;
+        repaired.validate().unwrap();
         assert_eq!(
             (repaired.state, repaired.journal_revision),
             (AgentRuntimeTransitionStateV1::SourceStopped, 5)
@@ -2589,156 +2575,6 @@ mod tests {
     }
 
     #[test]
-    fn repair_replay_observes_the_later_failure_without_reopening_it() {
-        let admitted = AgentRuntimeTransitionRecordV1::admitted(intent()).unwrap();
-        let stopped = advance_agent_runtime_transition_v1(
-            &admitted,
-            &AgentRuntimeTransitionAdvanceRequestV1 {
-                schema_version: 1,
-                operation_id: admitted.intent.operation_id.clone(),
-                expected_journal_revision: 1,
-                advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
-                advanced_at_ms: 120,
-            },
-        )
-        .unwrap();
-        let failure = AgentRuntimeTargetFailureV1::new(
-            AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
-            "claude_credential_unavailable",
-        )
-        .unwrap();
-        let parked = advance_agent_runtime_transition_v1(
-            &stopped,
-            &AgentRuntimeTransitionAdvanceRequestV1 {
-                schema_version: 1,
-                operation_id: stopped.intent.operation_id.clone(),
-                expected_journal_revision: 2,
-                advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                    replacement_workspace: None,
-                    failure: failure.clone(),
-                    replacement_authority:
-                        AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-                },
-                advanced_at_ms: 130,
-            },
-        )
-        .unwrap();
-        let request = AgentRuntimeTransitionRepairRequestV1 {
-            schema_version: 1,
-            operation_id: parked.intent.operation_id.clone(),
-            expected_journal_revision: parked.journal_revision,
-            repair_operation_id: OperationIdV1::new("runtime-repair-1").unwrap(),
-            repaired_at_ms: 140,
-        };
-        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(authorized) =
-            authorize_agent_runtime_transition_repair_v1(&parked, &request).unwrap()
-        else {
-            panic!("the first exact repair must grant one authorization")
-        };
-        let failed_again = advance_agent_runtime_transition_v1(
-            &authorized,
-            &AgentRuntimeTransitionAdvanceRequestV1 {
-                schema_version: 1,
-                operation_id: authorized.intent.operation_id.clone(),
-                expected_journal_revision: authorized.journal_revision,
-                advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                    replacement_workspace: None,
-                    failure,
-                    replacement_authority:
-                        AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-                },
-                advanced_at_ms: 150,
-            },
-        )
-        .unwrap();
-
-        assert_eq!(
-            authorize_agent_runtime_transition_repair_v1(&failed_again, &request).unwrap(),
-            AgentRuntimeTransitionEffectAuthorizationV1::Replayed(failed_again.clone())
-        );
-        assert_eq!(
-            failed_again.state,
-            AgentRuntimeTransitionStateV1::RepairRequired
-        );
-    }
-
-    #[test]
-    fn an_older_exact_repair_cannot_reopen_a_later_repair_revision() {
-        let admitted = AgentRuntimeTransitionRecordV1::admitted(intent()).unwrap();
-        let stopped = advance_agent_runtime_transition_v1(
-            &admitted,
-            &AgentRuntimeTransitionAdvanceRequestV1 {
-                schema_version: 1,
-                operation_id: admitted.intent.operation_id.clone(),
-                expected_journal_revision: 1,
-                advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
-                advanced_at_ms: 120,
-            },
-        )
-        .unwrap();
-        let failure = AgentRuntimeTargetFailureV1::new(
-            AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
-            "claude_credential_unavailable",
-        )
-        .unwrap();
-        let park = |current: &AgentRuntimeTransitionRecordV1, at| {
-            advance_agent_runtime_transition_v1(
-                current,
-                &AgentRuntimeTransitionAdvanceRequestV1 {
-                    schema_version: 1,
-                    operation_id: current.intent.operation_id.clone(),
-                    expected_journal_revision: current.journal_revision,
-                    advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                        replacement_workspace: None,
-                        failure: failure.clone(),
-                        replacement_authority:
-                            AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-                    },
-                    advanced_at_ms: at,
-                },
-            )
-            .unwrap()
-        };
-        let first_parked = park(&stopped, 130);
-        let first_request = AgentRuntimeTransitionRepairRequestV1 {
-            schema_version: 1,
-            operation_id: first_parked.intent.operation_id.clone(),
-            expected_journal_revision: first_parked.journal_revision,
-            repair_operation_id: OperationIdV1::new("runtime-repair-revision-3").unwrap(),
-            repaired_at_ms: 140,
-        };
-        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(first_authorized) =
-            authorize_agent_runtime_transition_repair_v1(&first_parked, &first_request).unwrap()
-        else {
-            panic!("the first exact repair must be authorized")
-        };
-        let second_parked = park(&first_authorized, 150);
-        let second_request = AgentRuntimeTransitionRepairRequestV1 {
-            schema_version: 1,
-            operation_id: second_parked.intent.operation_id.clone(),
-            expected_journal_revision: second_parked.journal_revision,
-            repair_operation_id: OperationIdV1::new("runtime-repair-revision-5").unwrap(),
-            repaired_at_ms: 160,
-        };
-        let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(second_authorized) =
-            authorize_agent_runtime_transition_repair_v1(&second_parked, &second_request).unwrap()
-        else {
-            panic!("the newer exact repair must be authorized")
-        };
-        let third_parked = park(&second_authorized, 170);
-
-        assert!(matches!(
-            authorize_agent_runtime_transition_repair_v1(&third_parked, &first_request),
-            Err(DomainStoreErrorV1::RevisionConflict { .. })
-        ));
-        assert_eq!(
-            third_parked.last_repair_operation_id,
-            Some(second_request.repair_operation_id),
-            "the stale repair must not replace the current authorization receipt"
-        );
-    }
-
-    #[test]
     fn corrected_successor_preserves_the_stopped_source_and_conversation() {
         let admitted = AgentRuntimeTransitionRecordV1::admitted(intent()).unwrap();
         let stopped = advance_agent_runtime_transition_v1(
@@ -2941,5 +2777,207 @@ mod tests {
             .is_err(),
             "native resume superseding an admitted transition must preserve conversation identity"
         );
+    }
+
+    /// A Chat on Claude that goes on with Codex, on one of its logins (#2857).
+    fn move_to_codex() -> AgentRuntimeTransitionIntentV1 {
+        let mut source = native_selection();
+        source.interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+        AgentRuntimeTransitionIntentV1 {
+            source,
+            source_authority: structured_authority(),
+            target_execution_profile: AgentExecutionProfileV1::CredentialReference {
+                reference_id: "codex-work".into(),
+                credential_generation: Some("codex-v1".into()),
+            },
+            target_launch_selection: Some(AgentRuntimeLaunchSelectionV1 {
+                model: None,
+                effort: None,
+                permission_mode: Some(ProviderPermissionModeV1::Default),
+            }),
+            target_provider_id: Some(ProviderIdV1::new("codex").unwrap()),
+            ..intent()
+        }
+    }
+
+    #[test]
+    fn a_move_to_another_provider_starts_its_own_conversation_on_a_whole_selection() {
+        let plan = move_to_codex();
+        plan.validate().unwrap();
+        assert!(plan.moves_provider());
+        assert!(plan.moves_account());
+        assert!(!plan.changes_only_turn_settings());
+        assert_eq!(plan.target_provider_id().as_str(), "codex");
+        assert_eq!(
+            plan.target_conversation_plan(),
+            AgentProviderConversationPlanV1::fresh()
+        );
+        // The source's stop stays fenced by its own conversation.
+        assert_eq!(
+            plan.provider_conversation_ref.as_option(),
+            Some("conversation-1")
+        );
+        let target = plan.target_selection_at(130).unwrap();
+        assert_eq!(target.provider_id.as_str(), "codex");
+        assert_eq!(target.execution_profile, plan.target_execution_profile);
+        assert_eq!(target.permission_mode, ProviderPermissionModeV1::Default);
+        assert_eq!((target.model, target.effort), (None, None));
+        // Without one, the target runs the source's provider, as before.
+        assert_eq!(intent().target_provider_id().as_str(), "claude");
+        assert!(!intent().moves_provider());
+    }
+
+    #[test]
+    fn a_move_to_another_provider_is_refused_unless_it_names_another_chat_and_its_mode() {
+        let own_provider = AgentRuntimeTransitionIntentV1 {
+            target_provider_id: Some(ProviderIdV1::new("claude").unwrap()),
+            ..move_to_codex()
+        };
+        let inherited_mode = AgentRuntimeTransitionIntentV1 {
+            target_launch_selection: Some(AgentRuntimeLaunchSelectionV1 {
+                model: None,
+                effort: None,
+                permission_mode: None,
+            }),
+            ..move_to_codex()
+        };
+        let to_terminal = AgentRuntimeTransitionIntentV1 {
+            target_interaction_profile: AgentInteractionProfileV1::NativeCli,
+            ..move_to_codex()
+        };
+        let from_terminal = AgentRuntimeTransitionIntentV1 {
+            source: native_selection(),
+            source_authority: native_authority(),
+            ..move_to_codex()
+        };
+        for refused in [own_provider, inherited_mode, to_terminal, from_terminal] {
+            assert!(refused.validate().is_err(), "{refused:?}");
+        }
+    }
+
+    /// The target of a move is the other provider's Chat in a conversation
+    /// of its own, never the source's: it starts there, and a target that
+    /// failed there is what a repair replaces.
+    #[test]
+    fn a_move_advances_on_the_other_providers_own_conversation() {
+        let codex_target = || {
+            let mut authority = structured_authority_with_conversation(Some("codex-thread-1"));
+            let AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } = &mut authority
+            else {
+                unreachable!();
+            };
+            binding.provider_id = ProviderIdV1::new("codex").unwrap();
+            binding.execution_profile = move_to_codex().target_execution_profile;
+            authority
+        };
+        let advance = |record: &AgentRuntimeTransitionRecordV1, advance, at| {
+            advance_agent_runtime_transition_v1(
+                record,
+                &AgentRuntimeTransitionAdvanceRequestV1 {
+                    schema_version: 1,
+                    operation_id: record.intent.operation_id.clone(),
+                    expected_journal_revision: record.journal_revision,
+                    advance,
+                    advanced_at_ms: at,
+                },
+            )
+        };
+        let admitted = AgentRuntimeTransitionRecordV1::admitted(move_to_codex()).unwrap();
+        let stopped = advance(
+            &admitted,
+            AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            120,
+        )
+        .unwrap();
+
+        let started = advance(
+            &stopped,
+            AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                workspace: None,
+                authority: Box::new(codex_target()),
+                launch_idempotency_key: None,
+            },
+            130,
+        )
+        .unwrap();
+        started.validate().unwrap();
+        let repairable = advance(
+            &stopped,
+            AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                replacement_workspace: None,
+                failure: AgentRuntimeTargetFailureV1::new(
+                    AgentRuntimeTargetFailureKindV1::LaunchFailed,
+                    "structured_target_failed_after_identity",
+                )
+                .unwrap(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::Replace {
+                    authority: Some(Box::new(AgentRuntimeReplacementAuthorityV1(codex_target()))),
+                },
+            },
+            130,
+        )
+        .unwrap();
+        repairable.validate().unwrap();
+
+        let on_the_source = advance(
+            &stopped,
+            AgentRuntimeTransitionAdvanceV1::TargetStarted {
+                workspace: None,
+                authority: Box::new(structured_authority()),
+                launch_idempotency_key: None,
+            },
+            130,
+        );
+        assert!(on_the_source.is_err());
+    }
+
+    /// Every intent stored before #2857 reads as it did and is written back
+    /// unchanged: the field is absent unless a move names it.
+    #[test]
+    fn a_stored_intent_without_a_provider_move_reads_and_writes_as_before() {
+        let stored = serde_json::to_value(intent()).unwrap();
+        assert!(stored.get("targetProviderId").is_none());
+        let read: AgentRuntimeTransitionIntentV1 = serde_json::from_value(stored.clone()).unwrap();
+        assert_eq!(read, intent());
+        assert_eq!(serde_json::to_value(read).unwrap(), stored);
+    }
+
+    /// The intent as a backend before #2857 reads it, which knows no
+    /// `targetProviderId`.
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct IntentBeforeProviderMoves {
+        schema_version: u16,
+        operation_id: serde_json::Value,
+        idempotency_key: serde_json::Value,
+        source: serde_json::Value,
+        source_authority: serde_json::Value,
+        #[serde(default)]
+        source_stop_policy: serde_json::Value,
+        provider_conversation_ref: serde_json::Value,
+        target_interaction_profile: serde_json::Value,
+        target_execution_profile: serde_json::Value,
+        #[serde(default)]
+        target_launch_selection: serde_json::Value,
+        #[serde(default)]
+        workspace_move: serde_json::Value,
+        #[serde(default)]
+        pending_scheduled_prompts: serde_json::Value,
+        #[serde(default)]
+        continues_turn_stopped_by: serde_json::Value,
+        requested_at_ms: i64,
+    }
+
+    /// A backend that predates moves to another provider refuses a recorded
+    /// move instead of reading it as a switch of its own provider, which
+    /// would start Claude on a Codex login.
+    #[test]
+    fn a_backend_before_provider_moves_refuses_a_recorded_move() {
+        let switch = serde_json::to_value(intent()).unwrap();
+        serde_json::from_value::<IntentBeforeProviderMoves>(switch).unwrap();
+        let moved = serde_json::to_value(move_to_codex()).unwrap();
+        let error = serde_json::from_value::<IntentBeforeProviderMoves>(moved).unwrap_err();
+        assert!(error.to_string().contains("targetProviderId"), "{error}");
     }
 }

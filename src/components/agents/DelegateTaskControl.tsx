@@ -2,7 +2,7 @@ import { GitFork } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DialogActionFooter } from "@/components/common/DialogActionFooter";
 import { FormField } from "@/components/common/FormField";
-import { usePluginCatalog } from "@/components/plugins/usePluginViewCatalog";
+import { usePluginViewCatalog } from "@/components/plugins/usePluginViewCatalog";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -79,7 +79,7 @@ export function DelegateTaskControl({
 		open ? state.agents : CLOSED_DELEGATE_TARGET_AGENTS,
 	);
 	const language = useStore((state) => state.language);
-	const { catalog } = usePluginCatalog();
+	const { catalog } = usePluginViewCatalog();
 	const workflowAction = uniquePluginWorkflowAction(
 		catalog ?? [],
 		"workflow.delegate_once",

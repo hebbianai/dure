@@ -45,6 +45,23 @@ describe("credential switch recovery", () => {
 		});
 	});
 
+	it("leaves a folder whose own entries block the shared links to the failure, which names them (#2733)", () => {
+		for (const code of [
+			"credential_overlay_wrong_type",
+			"credential_overlay_wrong_target",
+		]) {
+			expect(
+				credentialProfileRecovery(
+					new Error(
+						`${code}: the account folder has its own skills where Dure links the shared ones from the provider's home; move them out of the folder and try again`,
+					),
+					account,
+				),
+				code,
+			).toBeUndefined();
+		}
+	});
+
 	it("routes a rejected manual switch to recovery instead of swallowing it", async () => {
 		const onRecovery = vi.fn();
 		const onFailure = vi.fn();

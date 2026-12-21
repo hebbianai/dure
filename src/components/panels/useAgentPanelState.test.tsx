@@ -57,16 +57,20 @@ vi.mock(
 	}),
 );
 
-vi.mock("@/lib/ipc/dureAgentRuntime", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@/lib/ipc/dureAgentRuntime")>()),
-	createDureAgentRuntimeClient: () => ({
-		inspect: mocks.inspect,
-		inspectExact: mocks.inspectExact,
-		inspectTransitionIntent: mocks.inspectTransitionIntent,
-		transition: mocks.transition,
-		repair: mocks.repair,
-	}),
-}));
+vi.mock("@/lib/ipc/dureAgentRuntime", async (importOriginal) => {
+	const { inspectChangeOver } = await import("@/test/dureAgentRuntimeFixtures");
+	return {
+		...(await importOriginal<typeof import("@/lib/ipc/dureAgentRuntime")>()),
+		createDureAgentRuntimeClient: () => ({
+			inspect: mocks.inspect,
+			inspectExact: mocks.inspectExact,
+			inspectChange: inspectChangeOver(mocks.inspectExact),
+			inspectTransitionIntent: mocks.inspectTransitionIntent,
+			transition: mocks.transition,
+			repair: mocks.repair,
+		}),
+	};
+});
 
 vi.mock("@/lib/sessions/managed/managedAgentCheckpointBinding", () => ({
 	adoptCurrentManagedAgentCheckpoint: mocks.adoptCheckpoint,

@@ -72,7 +72,7 @@ describe("attached files", () => {
 		).toBeNull();
 	});
 
-	it("lists a sent message's other files by name, with nothing to remove", () => {
+	it("lists a sent message's other files by name, to save but not to remove", () => {
 		render(
 			<ChatMessageFiles
 				align="start"
@@ -80,6 +80,9 @@ describe("attached files", () => {
 			/>,
 		);
 		expect(screen.getByText("1-build.log")).toBeTruthy();
-		expect(screen.queryByRole("button")).toBeNull();
+		expect(screen.queryByRole("button", { name: t("agents.chat.attachmentRemove") })).toBeNull();
+		// A file on this computer can be saved elsewhere, and shown where it sits (#3114).
+		expect(screen.getByRole("button", { name: t("common.save") })).toBeTruthy();
+		expect(screen.getByRole("button", { name: t("files.message.more") })).toBeTruthy();
 	});
 });

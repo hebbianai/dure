@@ -45,7 +45,7 @@ use super::deliver::{
 };
 use super::link::{Boxed, Gate, LinkFailure, ProfileLink, relay_gate_key, this_client};
 use super::message::{EntryKey, Kind, frame_relay, relay_source, relayed_sender, waiting_patterns};
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, remote_notice};
 use crate::capability_wire::clock;
 use crate::child_result_delivery::ChildParent;
 use crate::{BackendDispatchError, ServiceState};
@@ -133,6 +133,7 @@ async fn deliver_here(
         client_id,
         &request.text,
     );
+    let from = relayed_sender(&request.from_profile_id);
     let given = inbox
         .deliver(
             state,
@@ -140,9 +141,9 @@ async fn deliver_here(
                 ids: key.ids_for(&request.agent_id, Kind::Relay),
                 title,
                 markdown,
-                from: Some(relayed_sender(&request.from_profile_id)),
+                chat_notice: remote_notice(&from),
+                from: Some(from),
                 hearing: Hearing::OwnTurn,
-                chat_notice: true,
             },
         )
         .await;

@@ -369,6 +369,14 @@ export function scriptTestInvocations(selection) {
   });
 }
 
+/**
+ * The environment a script test runs in: fixtures in disposable homes keep the
+ * person's pinned Rust, as CI's test user does.
+ */
+export function scriptTestEnvironment(environment = process.env) {
+  return { ...environment, ...rustToolchainTestEnvironment({ environment }) };
+}
+
 export function runSelectedScriptTests({
   all = false,
   base =
@@ -403,9 +411,7 @@ export function runSelectedScriptTests({
   } else {
     console.log(`script tests: running ${selection.paths.length} changed file(s)`);
   }
-  // Fixtures in disposable homes keep the person's pinned Rust, as CI's test
-  // user does.
-  const env = { ...environment, ...rustToolchainTestEnvironment({ environment }) };
+  const env = scriptTestEnvironment(environment);
   for (const { command, args } of scriptTestInvocations(selection)) {
     const result = run(command, args, { stdio: "inherit", env });
     if (result.error) throw result.error;

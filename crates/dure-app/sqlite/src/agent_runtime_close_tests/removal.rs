@@ -293,6 +293,7 @@ async fn park_replaced_binding(
             target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
             provider_conversation_ref: Some("thread-1".into()),
             replaced_at_ms: 125,
+            target_provider_id: None,
         })
         .await
         .unwrap();

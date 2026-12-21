@@ -9,15 +9,21 @@
  * and a paste add up to five; pictures taken back from a queued or refused
  * message go in front of those already there, all of them, and the note says
  * when that makes more than five.
+ *
+ * Where a conversation takes other files too (`files`, #2824), the same row
+ * holds them beside the pictures, as they are and by name.
  */
 
+import iconFile from "./assets/icon-file.svg";
 import iconImage from "./assets/icon-image.svg";
+import iconPlus from "./assets/icon-plus-lg.svg";
 import iconX from "./assets/icon-x.svg";
 import { element, glyph, loader } from "./dom";
 import { t } from "./i18n";
 import {
   MAX_PROMPT_PICTURES,
   type PictureProblem,
+  type PictureType,
   type PreparedPicture,
   type PromptPicture,
   pictureUrl,
@@ -27,8 +33,17 @@ import {
 /** The types the picker offers and a paste may carry: what the computer takes. */
 const ACCEPTED = "image/png,image/jpeg,image/gif,image/webp";
 
-/** Why a picture was not added: its own problem, or a computer that takes none. */
-export type ComposerPictureProblem = PictureProblem | "unavailable";
+/**
+ * Why a picture or a file was not added: a picture's own problem, a computer
+ * that takes none, or a file that is empty, too large or one too many.
+ */
+export type ComposerProblem = PictureProblem | "unavailable" | "empty" | "large" | "many";
+
+/** What the row holds: a picture made ready, or another file as it is. */
+export type ComposerItem = { readonly id: string; readonly name: string } & (
+  | { readonly picture: PromptPicture }
+  | { readonly file: Blob }
+);
 
 export interface ComposerPicturesOptions {
   /**
@@ -36,10 +51,12 @@ export interface ComposerPicturesOptions {
    * button, and a picture pasted into the field is answered `unavailable`.
    */
   readonly offered: boolean;
+  /** Any other file may go too, up to `maxBytes`, and `most` in all. */
+  readonly files?: { readonly most: number; readonly maxBytes: number };
   /** The row changed: a picture came, went, or is ready. */
   readonly changed: () => void;
   /** A picture was not added, and why. */
-  readonly refused: (problem: ComposerPictureProblem) => void;
+  readonly refused: (problem: ComposerProblem) => void;
   readonly prepare?: (picture: Blob) => Promise<PreparedPicture>;
 }
 
@@ -50,6 +67,8 @@ export interface ComposerPictures {
   readonly tray: HTMLElement;
   /** The pictures ready to go, in order. */
   readonly pictures: readonly PromptPicture[];
+  /** Those and the other files, in the order they came. */
+  readonly items: readonly ComposerItem[];
   /** A picture is still being made ready: the message waits for it. */
   readonly preparing: boolean;
   /** Add pictures from the picker or a paste. */
@@ -62,13 +81,36 @@ export interface ComposerPictures {
   listen(field: HTMLElement): void;
   /** Put pictures taken back in front of those in the row. */
   putBack(pictures: readonly PromptPicture[]): void;
+  /** The same for a row that holds other files too. */
+  restore(items: readonly ComposerItem[]): void;
+  /** Take these out of the row. */
+  remove(ids: readonly string[]): void;
   /** Empty the row: its pictures went with a message. */
   clear(): void;
 }
 
+const ENDINGS: Record<PictureType, readonly [string, ...string[]]> = {
+  "image/png": ["png"],
+  "image/jpeg": ["jpg", "jpeg"],
+  "image/gif": ["gif"],
+  "image/webp": ["webp"],
+};
+
+/** A picture in the row. Drawn again it may have another type than its file,
+ * whose name then gets the ending of that type. */
+function pictureItem(picture: PromptPicture, name = ""): ComposerItem {
+  const endings = ENDINGS[picture.mediaType];
+  const dot = name.lastIndexOf(".");
+  const fits = dot > 0 && endings.includes(name.slice(dot + 1).toLowerCase());
+  const stem = dot > 0 ? name.slice(0, dot) : name || "picture";
+  return { id: picture.id, name: fits ? name : `${stem}.${endings[0]}`, picture };
+}
+
 export function createComposerPictures(options: ComposerPicturesOptions): ComposerPictures {
   const prepare = options.prepare ?? preparePicture;
-  let pictures: readonly PromptPicture[] = [];
+  const most = options.files?.most ?? MAX_PROMPT_PICTURES;
+  const tooMany: ComposerProblem = options.files ? "many" : "count";
+  let items: readonly ComposerItem[] = [];
   let preparing = 0;
   /** Bumped by `clear`: pictures made ready for a row that was emptied meanwhile are dropped. */
   let generation = 0;
@@ -84,36 +126,50 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
   let attach: HTMLElement | undefined;
   let button: HTMLButtonElement | undefined;
 
-  const tileOf = (picture: PromptPicture): HTMLElement => {
+  const takeOut = (ids: readonly string[]) => {
+    items = items.filter(({ id }) => !ids.includes(id));
+    draw();
+    options.changed();
+  };
+
+  const tileOf = (item: ComposerItem): HTMLElement => {
     const tile = element("div", "chat__picture");
     tile.setAttribute("role", "group");
-    const image = element("img", "chat__picture-image");
-    image.src = pictureUrl(picture);
-    image.alt = "";
+    if ("picture" in item) {
+      const image = element("img", "chat__picture-image");
+      image.src = pictureUrl(item.picture);
+      image.alt = "";
+      tile.append(image);
+    } else {
+      tile.classList.add("chat__picture--file");
+      tile.append(glyph(iconFile, 18), element("span", "chat__picture-name", item.name));
+    }
     const remove = element("button", "chat__picture-remove");
     remove.type = "button";
     const disc = element("span", "chat__picture-remove-disc");
     disc.append(glyph(iconX, 12));
     remove.append(disc);
-    remove.addEventListener("click", () => {
-      pictures = pictures.filter((kept) => kept !== picture);
-      draw();
-      options.changed();
-    });
-    tile.append(image, remove);
+    remove.addEventListener("click", () => takeOut([item.id]));
+    tile.append(remove);
     return tile;
   };
 
   const draw = () => {
-    tray.hidden = pictures.length === 0 && preparing === 0;
-    const shown = pictures.map((picture, index) => {
-      const tile = tiles.get(picture.id) ?? tileOf(picture);
-      tiles.set(picture.id, tile);
-      tile.setAttribute("aria-label", t("chat.pictures.picture", { n: index + 1 }));
-      tile.lastElementChild?.setAttribute("aria-label", t("chat.pictures.remove", { n: index + 1 }));
+    tray.hidden = items.length === 0 && preparing === 0;
+    const shown = items.map((item, index) => {
+      const tile = tiles.get(item.id) ?? tileOf(item);
+      tiles.set(item.id, tile);
+      const { name } = item;
+      const n = index + 1;
+      const [label, remove] =
+        "picture" in item
+          ? [t("chat.pictures.picture", { n }), t("chat.pictures.remove", { n })]
+          : [name, t("chat.files.remove", { name })];
+      tile.setAttribute("aria-label", label);
+      tile.lastElementChild?.setAttribute("aria-label", remove);
       return tile;
     });
-    for (const id of tiles.keys()) if (!pictures.some((picture) => picture.id === id)) tiles.delete(id);
+    for (const id of tiles.keys()) if (!items.some((item) => item.id === id)) tiles.delete(id);
     while (waiting.length < preparing) {
       const tile = element("div", "chat__picture chat__picture--preparing");
       tile.setAttribute("role", "status");
@@ -124,12 +180,24 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
     waiting.length = preparing;
     tray.replaceChildren(...shown, ...waiting);
     // At the limit the button is dimmed as Send is when there is nothing to send.
-    if (button) button.disabled = pictures.length + preparing >= MAX_PROMPT_PICTURES;
+    if (button) button.disabled = items.length + preparing >= most;
+  };
+
+  /** What `blob` is in the row. One that is no picture, or can't be made one
+   * that goes, goes as the file it is where files may. */
+  const made = async (blob: Blob): Promise<ComposerItem | ComposerProblem> => {
+    const name = blob instanceof File ? blob.name : "";
+    if (options.files && blob.size === 0) return "empty";
+    const result = await prepare(blob);
+    if (result.ok) return pictureItem(result.picture, name);
+    if (!options.files) return result.problem;
+    if (blob.size > options.files.maxBytes) return "large";
+    return { id: crypto.randomUUID(), name: name || "file", file: blob };
   };
 
   const add = async (files: readonly Blob[]) => {
-    const room = Math.max(0, MAX_PROMPT_PICTURES - pictures.length - preparing);
-    if (files.length > room) options.refused("count");
+    const room = Math.max(0, most - items.length - preparing);
+    if (files.length > room) options.refused(tooMany);
     const taken = files.slice(0, room);
     if (taken.length === 0) return;
     const started = generation;
@@ -137,10 +205,11 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
     draw();
     options.changed();
     const results = taken.map((file) => {
-      const next = line.then(
-        (): Promise<PreparedPicture> | PreparedPicture =>
-          started === generation ? prepare(file) : { ok: false, problem: "unreadable" },
-      ).catch((): PreparedPicture => ({ ok: false, problem: "unreadable" }));
+      const next = line
+        .then((): Promise<ComposerItem | ComposerProblem> | ComposerProblem =>
+          started === generation ? made(file) : "unreadable",
+        )
+        .catch((): ComposerProblem => "unreadable");
       line = next;
       return next;
     });
@@ -148,8 +217,8 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
       const result = await next;
       if (started !== generation) return;
       preparing -= 1;
-      if (result.ok) pictures = [...pictures, result.picture];
-      else options.refused(result.problem);
+      if (typeof result === "string") options.refused(result);
+      else items = [...items, result];
       draw();
       options.changed();
     }
@@ -158,7 +227,7 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
   if (options.offered) {
     const picker = element("input", "chat__picker");
     picker.type = "file";
-    picker.accept = ACCEPTED;
+    if (!options.files) picker.accept = ACCEPTED;
     picker.multiple = true;
     picker.hidden = true;
     picker.addEventListener("change", () => {
@@ -169,8 +238,8 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
     });
     button = element("button", "chat__attach");
     button.type = "button";
-    button.setAttribute("aria-label", t("chat.pictures.attach"));
-    button.append(glyph(iconImage, 18));
+    button.setAttribute("aria-label", t(options.files ? "chat.files.attach" : "chat.pictures.attach"));
+    button.append(glyph(options.files ? iconPlus : iconImage, 18));
     button.addEventListener("click", () => picker.click());
     attach = element("div", "chat__attach-slot");
     attach.append(button, picker);
@@ -178,7 +247,7 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
 
   /** A paste's or a drop's pictures; any text with them still goes in as text. */
   const take = (event: Event, data: DataTransfer | null) => {
-    const files = [...(data?.files ?? [])].filter((file) => file.type.startsWith("image/"));
+    const files = [...(data?.files ?? [])].filter((file) => options.files || file.type.startsWith("image/"));
     if (files.length === 0) return;
     if (!data?.types.includes("text/plain")) event.preventDefault();
     if (!options.offered) {
@@ -188,11 +257,22 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
     void add(files);
   };
 
+  const restore = (taken: readonly ComposerItem[]) => {
+    if (taken.length === 0) return;
+    items = [...taken, ...items];
+    draw();
+    options.changed();
+    if (items.length + preparing > most) options.refused(tooMany);
+  };
+
   return {
     attach,
     tray,
     get pictures() {
-      return pictures;
+      return items.flatMap((item) => ("picture" in item ? [item.picture] : []));
+    },
+    get items() {
+      return items;
     },
     get preparing() {
       return preparing > 0;
@@ -202,16 +282,12 @@ export function createComposerPictures(options: ComposerPicturesOptions): Compos
       field.addEventListener("paste", (event) => take(event, event.clipboardData));
       field.addEventListener("drop", (event) => take(event, event.dataTransfer));
     },
-    putBack(taken) {
-      if (taken.length === 0) return;
-      pictures = [...taken, ...pictures];
-      draw();
-      options.changed();
-      if (pictures.length + preparing > MAX_PROMPT_PICTURES) options.refused("count");
-    },
+    putBack: (taken) => restore(taken.map((picture) => pictureItem(picture))),
+    restore,
+    remove: takeOut,
     clear() {
       generation++;
-      pictures = [];
+      items = [];
       preparing = 0;
       draw();
     },

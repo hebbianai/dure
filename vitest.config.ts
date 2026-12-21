@@ -6,6 +6,7 @@ import {
   DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
   NODE_TEST_PATHS,
   PROCESS_FIXTURE_TEST_PATHS,
+  SLOW_SCRIPT_TEST_PATHS,
 } from "./scripts/lib/script-test-projects.mjs";
 
 const EXCLUDE = ["**/.worktrees/**", "**/.claude-worktrees/**"];
@@ -76,7 +77,18 @@ export default defineConfig({
             ...NODE_TEST_PATHS,
             ...DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
             ...PROCESS_FIXTURE_TEST_PATHS,
+            ...SLOW_SCRIPT_TEST_PATHS,
           ],
+          testTimeout: 60_000,
+          hookTimeout: 60_000,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "scripts-slow",
+          include: SLOW_SCRIPT_TEST_PATHS,
+          exclude: EXCLUDE,
           testTimeout: 60_000,
           hookTimeout: 60_000,
         },

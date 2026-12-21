@@ -38,10 +38,16 @@ function workspace(): WorkspaceState {
 		{ read: "conversations", replace: true },
 	);
 	state = withAnswer(state, { answer: "messages", messages: [message(1, { replies: 1 }), message(2)], more: false }, { read: "timeline", conversation: "c", range: "latest" });
-	return withAnswer(
+	state = withAnswer(
 		state,
 		{ answer: "channel_members", members: ["mina", "ray"] },
 		{ read: "channel_members", conversation: "c" },
+	);
+	// Who is in is read first, as the store does.
+	return withAnswer(
+		state,
+		{ answer: "people", people: ["mina", "ray"].map((id) => ({ kind: "person", id, name: id, handle: id })) },
+		{ read: "people" },
 	);
 }
 
@@ -273,6 +279,26 @@ describe("applyWatched", () => {
 		const held = workspace();
 		expect(replayEvents(held, [{ event: "members" }])).toBe(held);
 		expect(followUps(held, [{ event: "members" }, { event: "members" }])).toEqual({ conversations: false, people: true, roots: [] });
+	});
+
+	it("asks for the people again once an event names someone they don't, once each until a gap", () => {
+		const held = workspace();
+		const dm = { id: "d", kind: "dm", visibility: "private", parties: ["mina", "agent"], lastSeq: 1 } as const;
+		expect(followUps(held, [{ event: "conversation", conversation: dm }]).people).toBe(true);
+		expect(followUps(held, [{ event: "entered", conversation: "d", principal: "agent" }]).people).toBe(true);
+		expect(followUps(held, [{ event: "posted", message: message(1, { conversation: "d", author: "agent" }) }]).people).toBe(true);
+		// Nobody new: nothing to ask.
+		const known = { ...dm, parties: ["mina", "ray"] } as const;
+		expect(followUps(held, [{ event: "conversation", conversation: known }]).people).toBe(false);
+		expect(followUps(held, [{ event: "entered", conversation: "c", principal: "ray" }]).people).toBe(false);
+		expect(followUps(held, [{ event: "posted", message: message(3) }]).people).toBe(false);
+		// Once each: one the people never name costs one read, not one a batch.
+		const ghost = { event: "posted", message: message(3, { author: "agent" }) } as const;
+		const asked = applyWatched(held, watched([ghost]));
+		expect(followUps(asked, [{ event: "posted", message: message(4, { author: "agent" }) }]).people).toBe(false);
+		expect(followUps(asked, [{ event: "posted", message: message(4, { author: "zoe" }) }]).people).toBe(true);
+		// A gap reads everything again; after it, they are asked about anew.
+		expect(followUps(applyWatched(asked, watched([], true)), [ghost]).people).toBe(true);
 	});
 
 	it("asks for the list again when the person enters or leaves, passes over what it does not know, and marks a gap stale", () => {

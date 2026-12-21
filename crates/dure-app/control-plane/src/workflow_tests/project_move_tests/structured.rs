@@ -54,6 +54,7 @@ impl WorkspaceRuntime {
                 target_execution_profile: request.execution_profile,
                 provider_conversation_ref: request.provider_conversation_ref,
                 replaced_at_ms: binding.updated_at_ms + 1,
+                target_provider_id: None,
             })
             .await
             .unwrap();
@@ -469,6 +470,7 @@ fn chat_account_switch() -> agent_runtime_transition_apply::AgentRuntimeTransiti
         share_conversations: false,
         target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
         target_launch_selection: None,
+        target_provider_id: None,
     }
 }
 
@@ -637,37 +639,16 @@ async fn structured_move_busy_source_never_launches_destination() {
 }
 
 #[tokio::test]
-async fn structured_move_destination_repair_replays_one_target_and_commit_rejection_quiesces_it() {
+async fn a_failed_destination_opens_once_and_a_rejected_commit_quiesces_it() {
+    // What a failed destination leaves is continued by a switch that names
+    // it (structured_move_source_repair_keeps_failed_destination_and_exact_lineage).
+    // The same plan again opens nothing.
     for provider in ["codex", "claude"] {
         let (_root, _destination, state, runtime) = fixture(provider, true, false).await;
         let plan = preview(&state, "structured-retry").await.unwrap()["plan"].clone();
         assert!(apply(&state, plan.clone()).await.is_err());
-        let operation: OperationIdV1 = serde_json::from_value(plan["operationId"].clone()).unwrap();
-        let failed = state
-            .store
-            .agent_runtime_transition(&operation)
-            .await
-            .unwrap()
-            .unwrap();
-        let body = serde_json::from_value(
-            json!({"schemaVersion": 1, "agentId": "coordinator-1", "operationId": operation,
-            "expectedJournalRevision": failed.journal_revision, "action": {"kind": "retry"}}),
-        )
-        .unwrap();
-        let response = agent_runtime_transition_apply::repair(&state, "retry-destination", body)
-            .await
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(response).unwrap()["authority"]["binding"]["interactionSessionId"],
-            "move-interaction"
-        );
-        assert_eq!(
-            apply(&state, plan.clone()).await.unwrap()["workspace"],
-            plan["workspaceMove"]["targetWorkspace"]
-        );
-        assert_eq!(runtime.opens.lock().unwrap().len(), 2);
-        let opens = runtime.opens.lock().unwrap();
-        assert_eq!(opens[0], opens[1]);
+        assert!(apply(&state, plan).await.is_err());
+        assert_eq!(runtime.opens.lock().unwrap().len(), 1, "{provider}");
     }
 
     let (_root, _destination, state, runtime) = fixture("codex", false, false).await;

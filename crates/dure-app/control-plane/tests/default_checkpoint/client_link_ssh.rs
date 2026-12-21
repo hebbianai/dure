@@ -26,9 +26,10 @@ use super::*;
 
 use dure_app::AgentRuntimeTransitionStore as _;
 
-/// The agent on the remote that sends, and the one here that receives.
+/// The agent on the remote that sends, and the one here that receives, whose
+/// ID `dure` text shows by its first 8 characters, `4e7e1c0d` (#2924).
 const SENDER: &str = "agent-remote-1";
-const RECIPIENT: &str = "agent-here-1";
+const RECIPIENT: &str = "agent-4e7e1c0d5a5a5a5a5a5a5a5a5a5a5a5a";
 /// The managed Session `write_session_query_fixture` shows, which the
 /// recipient runs in, with the generation that fixture reports.
 const SESSION: &str = "session-remote-1";
@@ -351,13 +352,19 @@ fn add_profile_at(
 /// Leaves a message on the remote from its agent, as `dure send --to-client`
 /// does there: its entry ID.
 fn send(remote: &Path, recipient: &str, text: &str) -> String {
+    send_to(remote, json!({ "agentId": recipient }), text)
+}
+
+/// Leaves a message on the remote from its agent for `recipient`, as the
+/// remote's `client_outbox.send` names one: its entry ID.
+fn send_to(remote: &Path, recipient: Value, text: &str) -> String {
     let sent = ask(
         remote,
         "client_outbox.send",
         &["client_outbox.v1"],
         json!({
             "schemaVersion": 1,
-            "recipient": { "agentId": recipient },
+            "recipient": recipient,
             "content": { "kind": "message", "text": text },
             "sender": { "agentId": SENDER }
         }),
@@ -747,6 +754,16 @@ fn a_message_from_an_agent_on_a_remote_backend_reaches_an_agent_here_over_ssh() 
     );
     assert_eq!(lab.link()["delivered"], 5, "{}", lab.link());
     assert_eq!(lab.link()["notDelivered"], 1, "{}", lab.link());
+
+    // The short answer line's `dure send 4e7e1c0d <text>` there (#2924): the
+    // first 8 characters of the agent's ID reach it, and a beginning no agent
+    // here has reaches nobody.
+    for (name, state) in [("4e7e1c0d", "delivered"), ("4e7e1c0e", "not_delivered")] {
+        let entry = send_to(&lab.remote, json!({ "name": name }), "the short answer");
+        let settled = settled(&lab.remote, &entry, Duration::from_secs(20)).0;
+        assert_eq!(settled, state, "{name}");
+    }
+    assert_eq!(lab.delivered_messages().len(), 6);
     lab.stop();
 }
 

@@ -14,10 +14,25 @@ import {
 	panelsFromLayout,
 	removePanelIdsFromLayout,
 } from "@/lib/workspace/layout/layoutLifecycle";
+import { agentPinKey } from "@/lib/agents/agentPin";
 import { agentFixture } from "@/test/agentFixtures";
 import type { Agent, Project, SshHostConfig } from "@/types";
 
 type CommitOrder = "removal-first" | "change-first";
+
+describe("first-start invitations across concurrent clients", () => {
+	it("keeps the union of retired cards when two preference writers converge", () => {
+		const base = normalizePersistedState({ uiPrefs: { firstStartHintsSeen: [] } });
+		const local = { ...base, uiPrefs: { ...base.uiPrefs, firstStartHintsSeen: ["new" as const], onboardingDismissed: true } };
+		const remote = { ...base, uiPrefs: { ...base.uiPrefs, firstStartHintsSeen: ["phone" as const], onboardingDismissed: true } };
+		expect(convergePersistedAppState(base, local, remote).uiPrefs.firstStartHintsSeen).toEqual(["new", "phone"]);
+	});
+	it("keeps the legacy dismissal when a downgraded client drops the optional field", () => {
+		const base = normalizePersistedState({ uiPrefs: { firstStartHintsSeen: ["new"], onboardingDismissed: true } });
+		const older = normalizePersistedState({ uiPrefs: { onboardingDismissed: true } });
+		expect(convergePersistedAppState(base, base, older).uiPrefs.firstStartHintsSeen).toEqual(["new", "reply", "phone"]);
+	});
+});
 
 function project(
 	id: string,
@@ -1736,6 +1751,44 @@ describe("Project and SSH-host removal convergence", () => {
 				"space-a:file:unrelated": true,
 			});
 			expect(merged.stats.agentsStarted).toBe(base.stats.agentsStarted + 1);
+		},
+	);
+});
+
+describe("agent pin convergence", () => {
+	const home = project("project-home", "/repo/home");
+	const first = agent("agent-first", home.id, "session-first");
+	const second = agent("agent-second", home.id, "session-second");
+
+	it("keeps the pins two windows made on different agents", () => {
+		const base = appState({ projects: [home], agents: [first, second] });
+		const one = { ...base, pinnedPanes: { [agentPinKey("local", first.id)]: true } };
+		const other = { ...base, pinnedPanes: { [agentPinKey("local", second.id)]: true } };
+
+		expect(convergePersistedAppState(base, one, other).pinnedPanes).toEqual({
+			[agentPinKey("local", first.id)]: true,
+			[agentPinKey("local", second.id)]: true,
+		});
+	});
+
+	it.each(["removal-first", "change-first"] as const)(
+		"drops the pin another window made on an agent that was removed: %s",
+		(order) => {
+			const base = appState({
+				projects: [home],
+				agents: [first, second],
+				pinnedPanes: { [agentPinKey("local", second.id)]: true },
+			});
+			const removal = { ...base, agents: [second] };
+			const change = {
+				...base,
+				pinnedPanes: { ...base.pinnedPanes, [agentPinKey("local", first.id)]: true },
+			};
+
+			const merged = convergeOrder(base, change, removal, order);
+
+			expect(merged.agents).toEqual([second]);
+			expect(merged.pinnedPanes).toEqual({ [agentPinKey("local", second.id)]: true });
 		},
 	);
 });

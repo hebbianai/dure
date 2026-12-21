@@ -62,6 +62,24 @@ import {
 import { t } from "@/lib/i18n";
 import { track } from "@/lib/ipc/telemetry";
 
+/** How long queued messages wait with no turn running before they say they
+ * wait for the session (#3099). The backend ends one turn and starts the next
+ * queued one in two steps, so a healthy Chat can show none between them; it
+ * starts the next well within this. */
+const QUEUED_WITHOUT_TURN_MS = 5_000;
+
+/** Whether `held` has been true for `ms` without a break. */
+function useHeldFor(held: boolean, ms: number): boolean {
+	const [elapsed, setElapsed] = useState(false);
+	useEffect(() => {
+		setElapsed(false);
+		if (!held) return;
+		const timer = setTimeout(() => setElapsed(true), ms);
+		return () => clearTimeout(timer);
+	}, [held, ms]);
+	return held && elapsed;
+}
+
 function submissionAuthority(session: AgentChatSessionView): string | null {
 	const binding = session.page?.binding;
 	const identity = session.draftIdentity;
@@ -138,6 +156,7 @@ export function ChatComposer({
 	const [attachmentError, setAttachmentError] =
 		useState<ActionErrorPresentation | null>(null);
 	const rows = session.page?.rows;
+	const canInterrupt = session.page?.place?.kind !== "cloud" || session.page.binding.providerId !== "claude";
 	const historyFacts = useMemo(() => {
 		const page = rows ? { rows } : undefined;
 		return { commands: observedProviderCommands(page) };
@@ -210,10 +229,18 @@ export function ChatComposer({
 			}),
 		[rows, runtime, session.providerResume],
 	);
-	// While a runtime change did not start the session, nothing runs until
-	// its Resume, which replaces the exit's.
+	// A queued message follows the turn that runs. With none, as while the
+	// session ended, a runtime change did not start it, or, for a while now,
+	// the backend keeps a provider it can't attach to yet, it sends once the
+	// session runs again (#3099).
+	const queuedWithoutTurn = useHeldFor(
+		!session.activeTurn && session.queuedMessages.length > 0,
+		QUEUED_WITHOUT_TURN_MS,
+	);
 	const queuedHint = t(
-		runtimeRepair ? "agents.chat.queuedUntilRunning" : "agents.chat.queuedHint",
+		runtimeRepair || providerExit || queuedWithoutTurn
+			? "agents.chat.queuedUntilRunning"
+			: "agents.chat.queuedHint",
 	);
 	const [returnedExitedSendFor, setReturnedExitedSendFor] = useState<
 		string | null
@@ -659,7 +686,7 @@ export function ChatComposer({
 											{queuedHint}
 										</span>
 									</Titled>
-									{"activeTurn" in session && session.activeTurn && (
+									{canInterrupt && session.activeTurn && (
 										<ToolbarControl
 											label={t("agents.chat.queuedInterruptSend")}
 											icon={
@@ -770,7 +797,7 @@ export function ChatComposer({
 				</>
 			}
 			action={
-				session.activeTurn ? (
+				canInterrupt && session.activeTurn ? (
 					<Button
 						type="button"
 						size="icon-sm"

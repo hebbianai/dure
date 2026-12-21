@@ -1,18 +1,14 @@
 import { dispatchCliBackgroundRun } from "@/lib/cli/cliBackgroundRun";
 import { resolveCliRunAccount } from "@/lib/cli/cliRunAccount";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { addAgent } from "@/lib/agents/agentRegistration";
 import { dispatchCliAgentNotifyRequest } from "@/lib/agents/agentNotify";
 import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
 // Defer startup subscriptions until Tauri injects its IPC bridge.
 import { listenWhenReady as listen } from "@/lib/platform/tauriBridge";
-import { t } from "@/lib/i18n";
-import { terminalEnvironmentParam } from "@/lib/terminal/terminalEnvironmentParam";
 import { durableAppStorage, useStore } from "@/store";
 import { dispatchCliSettingsRequest } from "@/lib/cli/cliSettingsCommands";
 import {
   createTerminalPaneRelativeToSession,
-  openAgentPanel,
   movePaneToSpace,
   type PaneSplitDirection,
 } from "@/lib/workspace/dock";
@@ -25,22 +21,15 @@ import { openMobileSimulatorPanel } from "@/lib/workspace/dock/openMobileSimulat
 import { openHmuxTerminalPanel } from "@/lib/workspace/dock/terminalOpen";
 import { closePanelById } from "@/lib/workspace/pane/paneCloseCoordinator";
 import { publishedClientPaneBinding } from "@/lib/persistence/registry";
-import { hmux, type ProviderPreflight } from "@/lib/ipc";
+import { hmux } from "@/lib/ipc";
 import { inspectHmuxSessionExact } from "@/lib/hmux/identity/exactHmuxSessionInspection";
 import { runSpawnSagaFromCli } from "@/lib/sessions/launch/spawnSaga";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { hmuxLocalBinding } from "@/lib/terminal/terminalBinding";
-import type { Agent, Provider, TerminalEnvironment } from "@/types";
-import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
 import {
   handleExactHmuxInput,
 } from "@/lib/cli/cliHmuxInput";
-import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
-import { sendHmuxInitialAgentPrompt } from "@/lib/sessions/managed/managedAgentInput";
-import {
-  handleCliAgentReuse,
-  reuseAgentByName,
-} from "@/lib/cli/cliAgentReuse";
+import { handleCliAgentReuse } from "@/lib/cli/cliAgentReuse";
 import {
   executeHmuxSessionConversion,
   hmuxSessionConversionSyncPayload,
@@ -90,9 +79,9 @@ import { dispatchCliExternalWorkspaceRequest } from "@/lib/cli/cliExternalWorksp
 import { openExternalWorkspaceForPane } from "@/lib/workspace/externalWorkspace";
 import { dispatchCliWorktreePresentation } from "@/lib/cli/cliWorktreePresentation";
 import { dispatchCliUnopenedAgentVisibility } from "@/lib/cli/cliUnopenedAgentVisibility";
+import { workListCommand } from "@/lib/cli/cliWorkList";
 import { openLocalFilePane } from "@/lib/files/localFilePane";
 import { presentLocalFile } from "@/lib/files/localFilePresentation";
-import { ensureProviderLaunchDefaultsProjection } from "@/lib/settings/providerLaunchDefaults";
 
 const cliDesktopPaneDependencies = {
   openFile: openLocalFilePane,
@@ -147,6 +136,17 @@ export async function startCliServer(
     stopPaneOwnerReporter = await installMountedPaneWindowReporter();
     unlistenRequests = await listen<CliRequest>("cli:request", async (e) => {
       const { reqId, action, params } = e.payload;
+      if (action === "work.list") {
+        if (getCurrentWebviewWindow().label !== "main" || !(await claimCliRequest(reqId))) return;
+        const result = await workListCommand(params).then(
+          (work) => ({ ok: true, work }),
+          (error) => ({ ok: false, error: {
+            code: "work_list_failed", message: error instanceof Error ? error.message : "Could not update Work.",
+          } }),
+        );
+        await completeCliRequest(reqId, result, action);
+        return;
+      }
       if (await dispatchCliAgentNotifyRequest(e.payload, {
         claim: claimCliRequest,
         complete: completeCliRequest,
@@ -223,10 +223,6 @@ export async function startCliServer(
       } else if (action === "project.add") {
         const result = await handleCliProjectRegistration(params, reqId);
         if (result) await completeCliRequest(reqId, result, action);
-      } else if (action === "spawn") {
-        const result = await handleSpawn(params, reqId);
-        if (!result) return;
-        await completeCliRequest(reqId, result, "spawn");
       } else if (action === "agent.input") {
         const result = await handleCliAgentInput(params, reqId);
         if (!result) return;
@@ -560,145 +556,4 @@ async function handlePaneCreate(
       },
     };
   }
-}
-
-async function handleSpawn(params: Record<string, unknown>, reqId: string) {
-  const claimed = await claimCliRequest(reqId);
-  if (!claimed) return null;
-  try {
-    const provider = String(params.provider ?? "claude");
-    if (provider !== "claude" && provider !== "codex" && provider !== "kimi") {
-      throw new Error(t("cli.server.unsupportedProvider", { provider }));
-    }
-    const spawned = await spawnAgentInternal({
-      project: String(params.project ?? ""),
-      provider,
-      prompt: params.prompt ? String(params.prompt) : "",
-      name: params.name ? String(params.name) : "",
-      useWorktree: params.useWorktree !== false,
-      reuse: params.reuse === true,
-      terminalEnv: terminalEnvironmentParam(params.terminalEnv),
-    });
-    return {
-      ok: true,
-      preflight: spawned.preflight ?? null,
-      agent: {
-        id: spawned.agent.id,
-        name: spawned.agent.name,
-        projectId: spawned.agent.projectId,
-        provider: spawned.agent.provider,
-        sessionId: spawned.agent.sessionId,
-        worktreePath: spawned.agent.worktreePath,
-        reused: spawned.reused,
-      },
-    };
-  } catch (error) {
-    const preflight =
-      error instanceof ProviderPreflightError ? error.preflight : undefined;
-    return {
-      ok: false,
-      preflight: preflight ?? null,
-      error: {
-        code: preflight ? "provider_preflight_failed" : "spawn_failed",
-        message: error instanceof Error ? error.message : String(error),
-      },
-    };
-  }
-}
-
-/** Creates or reuses an agent and starts it with the requested initial prompt. */
-export async function spawnAgent(opts: {
-  project: string;
-  provider: Provider;
-  prompt?: string;
-  name?: string;
-  useWorktree?: boolean;
-  reuse?: boolean;
-  terminalEnv?: TerminalEnvironment;
-}): Promise<Agent> {
-  return (await spawnAgentInternal(opts)).agent;
-}
-
-async function spawnAgentInternal(opts: {
-  project: string;
-  provider: Provider;
-  prompt?: string;
-  name?: string;
-  useWorktree?: boolean;
-  reuse?: boolean;
-  terminalEnv?: TerminalEnvironment;
-}): Promise<{
-  agent: Agent;
-  preflight?: ProviderPreflight;
-  reused: boolean;
-}> {
-  const st = useStore.getState();
-  const project =
-    st.projects.find((p) => p.name === opts.project) ??
-    st.projects.find((p) => p.id === opts.project);
-  if (!project)
-    throw new Error(t("common.projectMissing", { project: opts.project }));
-
-  let name = opts.name || "";
-  if (!name) {
-    let n = 1;
-    const taken = new Set(
-      st.agents.filter((a) => a.projectId === project.id).map((a) => a.name),
-    );
-    while (taken.has(`${opts.provider}-${n}`)) n++;
-    name = `${opts.provider}-${n}`;
-  }
-
-  // Reuse one exact same-name Agent. If its managed source retired, reconcile
-  // the durable Hmux successor into the existing pane before sending input.
-  if (opts.reuse) {
-    const reused = await reuseAgentByName({
-      projectId: project.id,
-      projectName: project.name,
-      name,
-      provider: opts.provider,
-      prompt: opts.prompt ?? "",
-    });
-    if (reused) return { agent: reused, reused: true };
-  }
-
-  // An SSH Agent keeps the launch features turned on when it is registered.
-  if (project.kind === "ssh") {
-    await ensureProviderLaunchDefaultsProjection().catch(() => undefined);
-  }
-  const agent = await addAgent({
-    projectId: project.id,
-    name,
-    provider: opts.provider,
-    useWorktree: opts.useWorktree !== false,
-    terminalEnv: opts.terminalEnv,
-  });
-  let launched = agent;
-  let initialPromptAccepted = false;
-  // addAgent's single binding authority is hmux_managed_v1; an unbound record
-  // (project without a resolvable host) fails visibly at spawn instead, so the
-  // retired legacy PTY/SSH prompt delivery has no reachable target here.
-  if (agent.runtimeBinding?.runtime === "hmux_managed_v1") {
-    const runtime = beginManagedRuntimeEnsure(agent, {
-      columns: 120,
-      rows: 30,
-      initialPrompt: opts.prompt,
-    });
-    if (!runtime) throw new Error("managed runtime binding was lost before create");
-    const receipt = await runtime.receipt;
-    launched = receipt.agent;
-    initialPromptAccepted = receipt.initialPromptAccepted === true;
-  }
-  const desktopId = useStore.getState().activeSpaceId;
-  await waitForDesktopDockview(desktopId);
-  if (!openAgentPanel(desktopId, launched)) {
-    throw new PaneCommandError(
-      "pane_not_found",
-      `desktop ${desktopId} is not mounted`,
-    );
-  }
-  if (opts.prompt && !initialPromptAccepted) {
-    await sendHmuxInitialAgentPrompt(launched, opts.prompt);
-  }
-  return { agent: launched, reused: false };
 }

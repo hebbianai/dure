@@ -6,6 +6,7 @@ import { moduleImportClosure } from "./lib/module-import-closure.mjs";
 import {
   classifyChangedPaths,
   classifyNullDelimitedGitDiff,
+  decidesChecks,
   gitDiffNameOnlyArgs,
   parseNullDelimitedGitPaths,
   PUSH_GATE_SCOPES,
@@ -481,7 +482,7 @@ describe("push-gate-scope", () => {
   it("keeps local-runtime-only Hmux implementation changes off mobile gates", () => {
     for (const path of [
       "hmux/crates/hmux-host/src/session_host.rs",
-      "hmux/crates/hmux-host/src/terminal_replay/terminal_model.rs",
+      "hmux/crates/hmux-host/src/terminal_replay/ghostty_core.rs",
       "hmux/crates/hmux-client/src/runtime_broker.rs",
       "hmux/crates/hmux-client/src/transport/unix_socket.rs",
     ]) {
@@ -984,6 +985,7 @@ describe("push-gate-scope", () => {
       "tools/release/publish.mjs",
       "src/contracts/generated/unknown-contract.ts",
       ".cargo/config.toml",
+      "scripts/lib/ci-queue-wait.mjs",
       "scripts/lib/main-caches.mjs",
       "scripts/lib/main-merge-queue.mjs",
       "scripts/lib/package-manifest-script-impact.mjs",
@@ -1050,5 +1052,30 @@ describe("push-gate-scope", () => {
       PUSH_GATE_SCOPES,
     );
     expect(classifyNullDelimitedGitDiff(Uint8Array.from([0xff, 0]))).toEqual(PUSH_GATE_SCOPES);
+  });
+});
+
+describe("the files that decide the checks (#2866)", () => {
+  it("names the plan, what it accepts and the workflows that run it, nothing a change merely touches", () => {
+    for (const path of [
+      ".github/workflows/public-repository.yml",
+      ".github/workflows/hosted-macos-turn.yml",
+      "scripts/public-ci.mjs",
+      "scripts/lib/push-gate-scope.mjs",
+      "scripts/lib/main-merge-queue.mjs",
+      "scripts/lib/script-test-projects.mjs",
+    ]) {
+      expect(decidesChecks(path), path).toBe(true);
+    }
+    for (const path of [".github/workflows/release.yml", "scripts/release-public.mjs", "src/app.ts", "README.md"]) {
+      expect(decidesChecks(path), path).toBe(false);
+    }
+  });
+
+  it("names every workflow the public workflow calls", () => {
+    const workflow = fs.readFileSync(".github/workflows/public-repository.yml", "utf8");
+    for (const [, called] of workflow.matchAll(/uses: \.\/(\.github\/workflows\/[\w.-]+\.yml)/g)) {
+      expect(decidesChecks(called), called).toBe(true);
+    }
   });
 });

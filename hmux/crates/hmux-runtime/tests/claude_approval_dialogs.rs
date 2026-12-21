@@ -241,6 +241,13 @@ fn a_dialog_takes_no_answer_for_another_command() {
     ];
     let cases = cases.iter().map(|(case, other)| (*case, &**other));
     for (case, other) in cases.chain([
+        // Under the same name: a line break where Claude wrapped the line,
+        // and another blank, above Claude's reason (#2704).
+        (
+            "safety-check-wrapped-agent-bypass",
+            "cd build && rm -f * && scp -q release-host:/srv/releases/latest/artifacts.tar.gz . && tar -xzf\nartifacts.tar.gz && ls -la",
+        ),
+        ("safety-check-bypass", "cd build &&  rm -f *"),
         ("lines", "set -e for n in 1 2; do echo \"$n\" done"),
         ("lines", "set -e\n\nfor n in 1 2; do\necho \"$n\"\ndone"),
         ("command", "npm run\nbuild"),

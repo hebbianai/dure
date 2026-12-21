@@ -386,6 +386,32 @@ test("an exact Session a Chat runtime runs in waits for its agent's next finishe
   expect(querySession).toHaveBeenCalledTimes(1);
 });
 
+// The beginning of an Agent ID only the backend's Run records name (#2924).
+test.each([
+  ["waits for the one Run it fits", ["970661a0"],
+    { state: "completed", target: { agentId: `agent-970661a0${"0".repeat(24)}` }, observation: { turnCompletedSequence: "4" } }],
+  ["names each Run it fits whole, as --json carries the message too", ["970661a0", "970661ff"], undefined],
+])("dure wait on an ID beginning %s", async (_, heads, expected) => {
+  const run = (head) => ({ ...chatRun, agentId: `agent-${head.padEnd(32, "0")}`, operationId: `spawn-${head.padEnd(32, "0")}` });
+  const listRuns = vi.fn(async ({ cursor }) => ({ page: { runs: cursor ? heads.map(run) : [], nextCursor: null } }));
+  const { result } = observe([], { args: ["970661"], registry: { state: "available", agents: [] },
+    runBackend: async () => chatBackend, listRuns, observeRun: sequence(["3", "3", "4"].map(chatConversation)) });
+  expect(await result).toMatchObject(expected ?? { exitCode: 2, error: { code: "wait_arguments_invalid",
+    message: `2 Runs match 970661. Retry with one of them: agent-970661a0${"0".repeat(24)}, agent-970661ff${"0".repeat(24)}` } });
+  // The page after the beginning is read within the wait's request deadline, as the first one.
+  expect(listRuns.mock.calls.map(([{ selector, cursor, deadlineMs }]) => [selector, cursor, deadlineMs]))
+    .toEqual([["970661", undefined, 2500], [undefined, "spawn-970661", 2500]]);
+});
+
+test("dure wait on an ID beginning keeps the backend's code when the page after it cannot be read", async () => {
+  const listRuns = vi.fn(async ({ cursor }) => (cursor ? { error: { code: "runs_response_invalid" } }
+    : { page: { runs: [], nextCursor: null } }));
+  const { result } = observe([], { args: ["970661"], registry: { state: "available", agents: [] },
+    runBackend: async () => chatBackend, listRuns });
+  expect(await result).toMatchObject({ error: { code: "runs_response_invalid",
+    message: "The backend's Run records are unavailable." } });
+});
+
 test("a terminal Session's baseline is read before the backend says it runs no Chat runtime", async () => {
   let readsBefore;
   const findChatAgent = vi.fn(async () => {

@@ -54,7 +54,6 @@ const emptyUsage = {
 const report = (workPercent = 41): UsageRecentReport => ({
 	claude: emptyUsage,
 	codex: { ...emptyUsage, usedPercent: 99 },
-	claudeAccounts: [],
 	codexAccounts: [],
 	codexAccountSnapshots: accounts.slice(0, 2).map((a, i) => ({
 		credentialId: a.id,

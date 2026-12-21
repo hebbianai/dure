@@ -15,6 +15,7 @@ import Markdown, {
 import remarkGfm from "remark-gfm";
 import { MarkdownCodeBlock } from "@/components/common/MarkdownCodeBlock";
 import { MarkdownList } from "@/components/common/MarkdownList";
+import { MarkdownTableCell } from "@/components/common/MarkdownTableCell";
 import { RemoteImagePlaceholder } from "@/components/common/RemoteImagePlaceholder";
 import { remarkFilePathLinks } from "@/lib/files/markdownFilePaths";
 import { messageLang } from "@/lib/i18n";
@@ -48,7 +49,7 @@ const SELECTING = 3;
  * browsers don't allow from inside a control. The control after the last word
  * (a web link's icon; nothing for a file), named by the words, lets the
  * keyboard open the link too. */
-function MarkdownLink({
+export function MarkdownLink({
 	icon: Icon,
 	onOpen,
 	children,
@@ -115,6 +116,8 @@ export const SafeMarkdown = memo(function SafeMarkdown({
 			ul: ({ node: _node, ...props }) => <MarkdownList {...props} />,
 			ol: ({ node: _node, ...props }) => <MarkdownList {...props} ordered />,
 			pre: MarkdownCodeBlock,
+			th: ({ node: _node, ...props }) => <MarkdownTableCell header {...props} />,
+			td: ({ node: _node, ...props }) => <MarkdownTableCell {...props} />,
 			a: ({ href, children, node }) => {
 				// A linked image already owns one explicit image-open action below.
 				// Dropping the outer link prevents nested buttons and double opens.

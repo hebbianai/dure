@@ -10,15 +10,15 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+	AccountLoginUsage,
 	AntigravityUsageSnapshot,
 	ClaudeUsageSnapshot,
 	CodexUsageSnapshot,
 } from "@/lib/ipc";
-import type {
-	ClaudeAccountRateLimit,
-	CodexAccountUsage,
-} from "@/lib/usage/usageAccounts";
+import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
+import { usageDurationLabel } from "@/lib/usage/usageLabels";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
+import { claudeLogin } from "@/test/claudeLoginUsageFixture";
 import type { AccountProfile } from "@/types";
 
 const usageRecentMock = vi.fn();
@@ -112,7 +112,7 @@ function mockUsage(
 	claude: Partial<ProviderUsage>,
 	codex: Partial<ProviderUsage> = {},
 	accounts: {
-		claudeAccounts?: ClaudeAccountRateLimit[];
+		claudeLogins?: AccountLoginUsage[];
 		codexAccounts?: CodexAccountUsage[];
 		codexSnapshots?: CodexUsageSnapshot[];
 		claudeSnapshots?: ClaudeUsageSnapshot[];
@@ -122,28 +122,12 @@ function mockUsage(
 	usageRecentMock.mockResolvedValue({
 		claude: provider(claude),
 		codex: provider(codex),
-		claudeAccounts: accounts.claudeAccounts ?? [],
+		claudeLogins: accounts.claudeLogins ?? [],
 		codexAccounts: accounts.codexAccounts ?? [],
 		codexAccountSnapshots: accounts.codexSnapshots ?? [],
 		claudeAccountSnapshots: accounts.claudeSnapshots ?? [],
 		antigravityAccountSnapshots: accounts.antigravitySnapshots ?? [],
 	});
-}
-
-function claudeLimit(
-	profileKey: string,
-	usedPercent: number | null,
-	over: Partial<ClaudeAccountRateLimit> = {},
-): ClaudeAccountRateLimit {
-	return {
-		profileKey,
-		usedPercent,
-		usedPercentWeekly: null,
-		resetsAt: null,
-		weeklyResetsAt: null,
-		usedPercentCapturedAt: null,
-		...over,
-	};
 }
 
 /** 계정 목록·활성 지정을 시드한다 — dir은 `/accounts/<name>` 규칙을 따른다. */
@@ -448,9 +432,12 @@ describe("UsageBadge", () => {
 		expect(screen.getByText("85%")).toBeTruthy();
 		expect(meterRing(CLAUDE_METER).dataset.level).toBe("warning");
 		expect(meterRing(CODEX_METER).dataset.level).toBe("danger");
+		// The time until the reset, as the reader's language says it.
+		const reset = usageDurationLabel("2h") ?? "";
+		expect(reset).not.toBe("");
 		expect(
 			screen
-				.queryAllByText(/2h/)
+				.queryAllByText(new RegExp(reset))
 				.every((element) => element.classList.contains("sr-only")),
 		).toBe(true);
 		expect(
@@ -460,7 +447,7 @@ describe("UsageBadge", () => {
 		expect(
 			screen.getByLabelText(CLAUDE_METER).querySelector(".sr-only")
 				?.textContent,
-		).toContain("2h");
+		).toContain(reset);
 	});
 
 	it("compact ring의 빈 트랙은 패널 배경과 구분되는 테마 전경 중간톤을 쓴다", async () => {
@@ -875,7 +862,6 @@ describe("UsageBadge", () => {
 					u5: {
 						claude: provider(),
 						codex: provider(),
-						claudeAccounts: [],
 						codexAccounts: [],
 						codexAccountSnapshots: [],
 					},
@@ -911,7 +897,6 @@ describe("UsageBadge", () => {
 					u5: {
 						claude: provider(),
 						codex: provider(),
-						claudeAccounts: [],
 						codexAccounts: [],
 						codexAccountSnapshots: [],
 						claudeAccountSnapshots: [
@@ -925,6 +910,16 @@ describe("UsageBadge", () => {
 									{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 97, resetsAt: now + 2 * 86400 },
 								],
 							},
+						],
+						claudeLogins: [
+							claudeLogin("detail-check", {
+								capturedAt: now - 120,
+								weekly: { usedPercent: 44, resetsAt: now + 2 * 86400 },
+								modelWeekly: [
+									{ model: "Fable 5.1", usedPercent: 97, resetsAt: now + 2 * 86400 },
+								],
+								lastCheck: { checkedAt: now - 60, error: "claude_usage_rate_limited" },
+							}),
 						],
 					},
 					u24: null,
@@ -955,7 +950,6 @@ describe("UsageBadge", () => {
 					u5: {
 						claude: provider(),
 						codex: provider(),
-						claudeAccounts: [],
 						codexAccounts: [],
 						codexAccountSnapshots: [],
 						claudeAccountSnapshots: [
@@ -968,6 +962,13 @@ describe("UsageBadge", () => {
 									{ id: "seven_day", kind: "weekly", model: null, usedPercent: 88, resetsAt: now - 3600 },
 								],
 							},
+						],
+						claudeLogins: [
+							claudeLogin(null, {
+								capturedAt,
+								resetWindows: [{ kind: "weekly", resetAt: now - 3600 }],
+								lastCheck: { checkedAt: now - 60, error: "claude_usage_login_expired" },
+							}),
 						],
 					},
 					u24: null,
@@ -1006,18 +1007,16 @@ describe("UsageBadge", () => {
 			{},
 			{},
 			{
-				claudeAccounts: [
-					claudeLimit("claude-a", 22, {
-						usedPercentWeekly: 35,
-						resetsAt: now + 5400,
-						weeklyResetsAt: now + 86400,
-						usedPercentCapturedAt: now - 60,
+				claudeLogins: [
+					claudeLogin("acc-a", {
+						capturedAt: now - 60,
+						fiveHour: { usedPercent: 22, resetsAt: now + 5400 },
+						weekly: { usedPercent: 35, resetsAt: now + 86400 },
 					}),
-					claudeLimit("claude-b", 81, {
-						usedPercentWeekly: 90,
-						resetsAt: now + 1800,
-						weeklyResetsAt: now + 43200,
-						usedPercentCapturedAt: now - 7200,
+					claudeLogin("acc-b", {
+						capturedAt: now - 7200,
+						fiveHour: { usedPercent: 81, resetsAt: now + 1800 },
+						weekly: { usedPercent: 90, resetsAt: now + 43200 },
 					}),
 				],
 			},
@@ -1074,17 +1073,24 @@ describe("UsageBadge", () => {
 				{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: fable, resetsAt: now + 86400 + 7200 },
 			],
 		});
+		const checkLogin = (weekly: number, fable: number) => ({
+			capturedAt: now - 60,
+			fiveHour: { usedPercent: 12, resetsAt: now + 3600 },
+			weekly: { usedPercent: weekly, resetsAt: now + 3 * 86400 },
+			modelWeekly: [
+				{ model: "Fable 5.1", usedPercent: fable, resetsAt: now + 86400 + 7200 },
+			],
+		});
 		mockUsage(
 			{},
 			{},
 			{
-				// The active account's statusLine reading is older than its check.
-		// Names differ from other tests: login identities are cached by dir.
-				claudeAccounts: [
-					claudeLimit("check-a", 70, {
-						resetsAt: now + 1800,
-						usedPercentCapturedAt: now - 3600,
-					}),
+				// Each account's check is newer than any statusLine reading, so
+				// the report serves its windows.
+				// Names differ from other tests: login identities are cached by dir.
+				claudeLogins: [
+					claudeLogin("acc-a", checkLogin(30, 100)),
+					claudeLogin("acc-b", checkLogin(20, 10)),
 				],
 				claudeSnapshots: [check("acc-a", 30, 100), check("acc-b", 20, 10)],
 			},
@@ -1116,7 +1122,7 @@ describe("UsageBadge", () => {
 		expect(modelLimits[0]?.textContent).toContain("100%");
 		expect(modelLimits[0]?.textContent).toContain("1일 2시간 후 재설정");
 		expect(
-			view.getByText(t("usage.source.accountCheckCaptured", { ago: "1분" })),
+			view.getByText(t("usage.source.checkedAgo", { ago: "1분" })),
 		).toBeTruthy();
 
 		fireEvent.pointerDown(
@@ -1126,6 +1132,10 @@ describe("UsageBadge", () => {
 		const other = await screen.findByRole("menuitemradio", {
 			name: "Claude Code check-b",
 		});
+		const menuContent = other.closest('[data-slot="dropdown-menu-content"]');
+		expect(menuContent?.className).toContain("bg-glass-pane");
+		expect(menuContent?.className).toContain("backdrop-blur-none");
+		expect(menuContent?.className).not.toContain("backdrop-blur-[15px]");
 		const otherModel = other.querySelector(
 			'[data-slot="account-menu-separate-limit"]',
 		);
@@ -1152,6 +1162,19 @@ describe("UsageBadge", () => {
 						{ id: "weekly_all", kind: "other", model: null, usedPercent: 12, resetsAt: weeklyResetAt },
 					],
 				},
+			],
+			// The server's weekly_all row is the weekly window it already
+			// reported, so no window of its own reset.
+			claudeLogins: [
+				claudeLogin("acc-idle", {
+					capturedAt,
+					resetWindows: [
+						{ kind: "fiveHour", resetAt: capturedAt + 3600 },
+						{ kind: "weekly", resetAt: weeklyResetAt },
+						{ kind: "modelWeekly", name: "Fable 5.1", resetAt: weeklyResetAt },
+					],
+					lastCheck: { checkedAt: now - 120, error: "claude_usage_login_expired" },
+				}),
 			],
 		});
 		// Names differ from other tests: login identities are cached by dir.
@@ -1342,9 +1365,15 @@ describe("UsageBadge", () => {
 			{ usedPercent: 63 },
 			{},
 			{
-				claudeAccounts: [
-					claudeLimit("default", 7, { resetsAt: now + 3600 }),
-					claudeLimit("claude-work", 61, { resetsAt: now + 3600 }),
+				claudeLogins: [
+					claudeLogin(null, {
+						capturedAt: now - 60,
+						fiveHour: { usedPercent: 7, resetsAt: now + 3600 },
+					}),
+					claudeLogin("acc-cl", {
+						capturedAt: now - 60,
+						fiveHour: { usedPercent: 61, resetsAt: now + 3600 },
+					}),
 				],
 			},
 		);
@@ -1372,7 +1401,14 @@ describe("UsageBadge", () => {
 		mockUsage(
 			{ usedPercent: 63 },
 			{},
-			{ claudeAccounts: [claudeLimit("default", 7, { resetsAt: now + 3600 })] },
+			{
+				claudeLogins: [
+					claudeLogin(null, {
+						capturedAt: now - 60,
+						fiveHour: { usedPercent: 7, resetsAt: now + 3600 },
+					}),
+				],
+			},
 		);
 		seedAccounts([{ id: "acc-cl", provider: "claude", name: "claude-work" }], {
 			claude: "acc-cl",

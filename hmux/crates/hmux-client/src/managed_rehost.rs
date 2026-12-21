@@ -4,9 +4,9 @@ use crate::{
     SessionSelector,
 };
 use hmux_runtime_contract::{
-    MANAGED_REHOST_BROKER_SUBCOMMAND, MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND,
-    ManagedRehostBrokerResponse, ManagedRehostReceipt, ManagedRehostReconcileRequest,
-    ManagedRehostRequest,
+    MANAGED_CONVERSATION_WRITER_CONFLICT_CODE, MANAGED_REHOST_BROKER_SUBCOMMAND,
+    MANAGED_REHOST_RECONCILE_BROKER_SUBCOMMAND, ManagedRehostBrokerResponse, ManagedRehostReceipt,
+    ManagedRehostReconcileRequest, ManagedRehostRequest,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -234,7 +234,7 @@ fn receipt_from_response(
                 "hmux_managed_rehost_checkpoint_required" => {
                     "hmux_managed_rehost_checkpoint_required"
                 }
-                "hmux_managed_rehost_target_conflict" => "hmux_managed_rehost_target_conflict",
+                TARGET_CONFLICT_CODE => TARGET_CONFLICT_CODE,
                 "hmux_managed_rehost_target_build_changed" => {
                     "hmux_managed_rehost_target_build_changed"
                 }
@@ -254,6 +254,24 @@ fn receipt_from_response(
     }
 }
 
+const TARGET_CONFLICT_CODE: &str = "hmux_managed_rehost_target_conflict";
+
+/// Whether the runtime refused a rehost because another session writes its
+/// conversation. The runtime refuses its replacement before admitting it and
+/// names that cause first in the refusal's message, which
+/// [`receipt_from_response`] keeps after the code. Such a rehost could start
+/// only once that other writer is gone.
+#[must_use]
+pub fn refused_for_conversation_writer(error: &ClientError) -> bool {
+    error.code() == TARGET_CONFLICT_CODE
+        && error
+            .to_string()
+            .strip_prefix(TARGET_CONFLICT_CODE)
+            .and_then(|message| message.strip_prefix(": "))
+            .and_then(|cause| cause.strip_prefix(MANAGED_CONVERSATION_WRITER_CONFLICT_CODE))
+            .is_some_and(|rest| rest.starts_with(':'))
+}
+
 fn protocol_error(error: impl fmt::Display) -> ClientError {
     ClientError::transport("hmux_managed_rehost_protocol", error.to_string())
 }
@@ -264,7 +282,12 @@ fn runtime_error(error: impl fmt::Display) -> ClientError {
 
 #[cfg(test)]
 mod tests {
-    use super::{MANAGED_REHOST_SOURCE_DISCOVERY_ROOT_ENV, configure_source_discovery_root};
+    use super::{
+        MANAGED_REHOST_SOURCE_DISCOVERY_ROOT_ENV, configure_source_discovery_root,
+        receipt_from_response, refused_for_conversation_writer,
+    };
+    use crate::recovery_journal::managed_create_ledger::ManagedCreateAdmissionError;
+    use hmux_runtime_contract::ManagedRehostBrokerResponse;
     use std::ffi::OsStr;
     use std::path::Path;
     use std::process::Command;
@@ -291,5 +314,42 @@ mod tests {
             configured_source(&explicit),
             Some(Some(explicit_root.as_os_str()))
         );
+    }
+
+    fn refused(code: &str, message: &str) -> crate::ClientError {
+        receipt_from_response(ManagedRehostBrokerResponse::refused(code, message)).unwrap_err()
+    }
+
+    #[test]
+    fn a_rehost_refused_for_its_conversation_writer_is_told_from_other_conflicts() {
+        let writer = ManagedCreateAdmissionError::ConversationWriterConflict {
+            provider_id: "claude".into(),
+            owner_workspace_id: "workspace-current".into(),
+            owner_session_id: "session-current".into(),
+        };
+        let writer = writer.to_string();
+        assert!(refused_for_conversation_writer(&refused(
+            "hmux_managed_rehost_target_conflict",
+            &writer
+        )));
+        // Any other cause of a target conflict, and the same words under
+        // another code, are not this refusal.
+        for (code, message) in [
+            (
+                "hmux_managed_rehost_target_conflict",
+                "managed rehost target logical session is retired",
+            ),
+            (
+                "hmux_managed_rehost_target_conflict",
+                "hmux_managed_conversation_writer_conflict_v2: fixture",
+            ),
+            ("hmux_managed_rehost_outcome_unknown", writer.as_str()),
+            ("hmux_managed_rehost_unavailable", writer.as_str()),
+        ] {
+            assert!(
+                !refused_for_conversation_writer(&refused(code, message)),
+                "{code}: {message}"
+            );
+        }
     }
 }

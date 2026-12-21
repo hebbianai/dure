@@ -180,5 +180,5 @@ export function formatClientProjectBackendGuidance(backend) {
     : backend.profileAddCommand
       ? `\nTo use this SSH host as a backend from here, create its backend profile:\n  ${backend.profileAddCommand}`
       : "";
-  return `\n${status}\nOn ${location}, register the folder for dure run and schedules:\n  ${backend.registerCommand}${hint}\nUse the returned backend project ID with dure run --project ID ${backendFlag} or dure schedule create --project ID ${backendFlag} on ${location}.${profile}`;
+  return `\n${status}\nOn ${location}, register the folder for dure run and schedules:\n  ${backend.registerCommand}${hint}\nUse the project with dure run --project PROJECT ${backendFlag} or dure schedule create --project PROJECT ${backendFlag} on ${location}.${profile}`;
 }

@@ -1,40 +1,52 @@
-interface SettingsNavigationItem<TId, TIcon> {
-  id: TId;
-  icon: TIcon;
+interface SettingsNavigationItem<Id extends string, Icon> {
+  id: Id;
+  icon: Icon;
   label: string;
-  /** 이 페이지 안에 있는 설정 이름들. 페이지 이름만으로는 "폰트"·"미니맵"처럼
-   *  사용자가 실제로 찾는 말이 하나도 안 걸린다. */
-  keywords?: readonly string[];
+  sections?: Partial<Record<Id, string[]>>;
+  target?: Id;
 }
 
-export interface SettingsNavigationGroup<TId, TIcon> {
+export interface SettingsNavigationGroup<Id extends string, Icon> {
   group: string;
-  items: readonly SettingsNavigationItem<TId, TIcon>[];
+  items: readonly SettingsNavigationItem<Id, Icon>[];
 }
 
-export function filterSettingsNavigation<TId, TIcon>(
-  groups: readonly SettingsNavigationGroup<TId, TIcon>[],
-  query: string,
-): readonly SettingsNavigationGroup<TId, TIcon>[] {
-  const normalizedQuery = query.trim().toLowerCase();
-  if (!normalizedQuery) return groups;
+/** An old route names either a page or a section of its new owner. */
+export function settingsPageFor<Id extends string, Icon>(
+  groups: readonly SettingsNavigationGroup<Id, Icon>[],
+  route: Id,
+) {
+  return groups.flatMap(group => group.items)
+    .find(item => item.id === route || item.sections?.[route] !== undefined)?.id;
+}
 
-  // 그룹 이름도 함께 본다 — 헤더에 보이는 낱말을 그대로 쳤는데 목록이 비면
-  // 검색이 고장난 것처럼 읽힌다.
-  return groups
-    .map((group) => {
-      const groupMatches = group.group.toLowerCase().includes(normalizedQuery);
-      return {
-        ...group,
-        items: group.items.filter(
-          (item) =>
-            groupMatches ||
-            item.label.toLowerCase().includes(normalizedQuery) ||
-            (item.keywords ?? []).some((keyword) =>
-              keyword.toLowerCase().includes(normalizedQuery),
-            ),
-        ),
-      };
-    })
-    .filter((group) => group.items.length > 0);
+/** Search the labels without mounting pages that probe hosts or scan usage. */
+export function filterSettingsNavigation<Id extends string, Icon>(
+  groups: readonly SettingsNavigationGroup<Id, Icon>[],
+  query: string,
+): readonly SettingsNavigationGroup<Id, Icon>[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return groups;
+
+  const matches = (text: string) => text.toLowerCase().includes(needle);
+  const results: SettingsNavigationGroup<Id, Icon>[] = [];
+  for (const { group, items } of groups) {
+    const pages = items.filter(item => matches(group) || matches(item.label));
+    if (pages.length) results.push({ group, items: pages });
+    for (const item of items) {
+      const hits = new Map<string, SettingsNavigationItem<Id, Icon>>();
+      for (const [target, words] of Object.entries(item.sections ?? {}) as [Id, string[]][]) {
+        for (const label of words) {
+          if (matches(label) && label !== item.label)
+            hits.set(label, { ...item, target, label });
+        }
+      }
+      if (hits.size) results.push({ group: item.label, items: [...hits.values()] });
+    }
+  }
+  const exact = (label: string) => Number(label.toLowerCase() === needle);
+  for (const group of results) {
+    group.items = [...group.items].sort((a, b) => exact(b.label) - exact(a.label));
+  }
+  return results.sort((a, b) => exact(b.items[0].label) - exact(a.items[0].label));
 }

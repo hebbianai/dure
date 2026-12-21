@@ -142,7 +142,7 @@ async fn refusal_holds(
 
 /// How long a repeated refusal waits before the schedule asks again:
 /// 30 minutes, 1 hour, 2 hours, then every 4 hours.
-fn scheduled_backoff_ms(refusals: u32) -> i64 {
+pub(crate) fn scheduled_backoff_ms(refusals: u32) -> i64 {
     const HALF_HOUR_MS: i64 = 30 * 60 * 1_000;
     HALF_HOUR_MS << refusals.clamp(1, 4).saturating_sub(1)
 }

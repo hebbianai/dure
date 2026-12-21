@@ -1,0 +1,116 @@
+import type { TeamDraftFile } from "@/lib/team/teamModel";
+import type { CloudPlace } from "./cloudPlace";
+import type { Provider } from "@/types";
+import type { LaunchPermissionSelection } from "@/lib/agents/providerPermissions";
+import type { ComposerDraft } from "@/lib/team/composerDrafts";
+
+export const NEW_AGENT_DRAFT = "work:new-agent";
+
+/** Preserve the destination's words and files; moving is never a send. */
+export function appendNewAgentDraft(
+	target: ComposerDraft,
+	source: ComposerDraft,
+): Partial<ComposerDraft> {
+	return {
+		body: [target.body, source.body].filter(Boolean).join("\n\n"),
+		files: [...target.files, ...source.files],
+	};
+}
+
+/** An uncertain or ended agent is not a current project lead. */
+export function onlyCurrentLead<
+	T extends { projectId?: string; lead: boolean; current: boolean },
+>(projectId: string | null, agents: readonly T[]): T | undefined {
+	if (!projectId) return undefined;
+	const leads = agents.filter(
+		(agent) => agent.projectId === projectId && agent.lead && agent.current,
+	);
+	return leads.length === 1 ? leads[0] : undefined;
+}
+
+/** A known exhausted window blocks a new start until it resets. */
+export function accountAtLimit(
+	windows: readonly (
+		| { usedPercent: number; resetsAtMs: number | null }
+		| null
+		| undefined
+	)[],
+	nowMs: number,
+): boolean {
+	return windows.some(
+		(window) =>
+			window &&
+			window.usedPercent >= 100 &&
+			(window.resetsAtMs === null || window.resetsAtMs > nowMs),
+	);
+}
+
+export interface NewAgentChoices {
+	projectId: string | null;
+	folderPath?: string;
+	useWorktree?: boolean;
+	hostId: string | null;
+	cloud?: CloudPlace;
+	provider: Provider;
+	accountId: string | null;
+	model: string | null;
+	effort: string | null;
+	permission: LaunchPermissionSelection;
+	name: string | null;
+	reportsTo: string | null;
+}
+
+/** A place on another computer must not carry a local login or parent with it. */
+export function changeNewAgentChoices(
+	current: NewAgentChoices,
+	patch: Partial<NewAgentChoices>,
+): NewAgentChoices {
+	const moved = patch.hostId !== undefined && patch.hostId !== current.hostId;
+	const providerChanged =
+		patch.provider !== undefined && patch.provider !== current.provider;
+	return {
+		...current,
+		...(moved
+			? {
+					projectId: null,
+					folderPath: undefined,
+					reportsTo: null,
+					useWorktree: undefined,
+				}
+			: {}),
+		...(moved || providerChanged
+			? {
+					accountId: null,
+					model: null,
+					effort: null,
+					permission: "inherit" as const,
+				}
+			: {}),
+		...(moved || providerChanged
+			? { cloud: undefined }
+			: current.cloud &&
+					patch.accountId !== undefined &&
+					patch.accountId !== current.accountId
+				? { cloud: { kind: "cloud" as const } }
+				: {}),
+		...patch,
+	};
+}
+
+export interface StartNewAgentRequest extends NewAgentChoices {
+	requestId: string;
+	/** Reopening an unsettled request only reads its receipt. */
+	checkOnly?: boolean;
+	body: string;
+	files: readonly TeamDraftFile[];
+}
+
+export interface StartedNewAgent {
+	requestId: string;
+	agentId: string;
+	name: string;
+	profile: string;
+	conversation: string;
+	seq: number;
+	place: string;
+}

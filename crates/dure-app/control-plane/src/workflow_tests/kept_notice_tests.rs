@@ -7,7 +7,7 @@ use std::sync::Weak;
 
 use dure_team::conversation::beginning;
 
-use super::child_result_delivery_tests::chat_coordinator;
+use super::child_result_delivery_tests::{ChatConversation, chat_coordinator};
 use super::native_session_lookup_tests::seed_native_owner;
 use super::*;
 use crate::phone_hub::notices::{self, Notices};
@@ -202,6 +202,12 @@ async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() 
         answers[8]["phone"],
         json!({ "status": "not_sent", "reason": "computer_limit" })
     );
+    // Which limit, shared by every sender here, and for how long (#3151).
+    let limit = &answers[8]["computerLimit"];
+    assert_eq!(limit["limit"], "pace", "{limit}");
+    assert_eq!(limit["most"], 6, "{limit}");
+    assert!(limit["againInMs"].as_u64().unwrap() > 0, "{limit}");
+    assert_eq!(answers[5].get("computerLimit"), None, "{}", answers[5]);
     let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
     assert!(day.contains("\"count\":6"), "{day}");
 
@@ -217,6 +223,139 @@ async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() 
     for item in items {
         assert_eq!(item["unread"], 3, "{page}");
     }
+}
+
+#[tokio::test]
+async fn the_101st_notice_alerts_once_for_work_and_the_next_sender_joins_the_summary() {
+    let (root, state) = backend().await;
+    let state = Arc::new(state);
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+    for agent in [LEAD, "agent-two"] {
+        seed_native_owner(&state, agent, &format!("{agent}-session"), WORKSPACE).await;
+    }
+    let today = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .date_naive()
+        .to_string();
+    let day = root.path().join(notices::DAY_FILE);
+    let almost = json!({ "version": 1, "date": today, "count": notices::DAY_LIMIT - 1 });
+    crate::private_record::write(&day, &almost).unwrap();
+    let last = notify(&state, from(LEAD, "Starting")).await;
+    assert_eq!(last["result"].get("summary"), None);
+    let (subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+    let app = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move {
+            let event = events.recv().await.unwrap();
+            let receipt = json!({
+                "schemaVersion": 1,
+                "notice": event.id,
+                "subscriber": subscriber,
+                "desktop": { "status": "shown" },
+            });
+            request_over_test_connection(state, notices::RECEIPT, "phone_hub.v1", receipt).await;
+            (event, events)
+        }
+    });
+    let first = notify(&state, from(LEAD, "Ready for review")).await;
+    let sent = &first["result"];
+    assert_eq!(sent["alerted"], true, "{first}");
+    assert_eq!(sent["kept"]["seq"], 2);
+    assert_eq!(sent["summary"]["count"], 1);
+    assert_eq!(sent["summary"]["pending"], false);
+    let (event, mut events) = app.await.unwrap();
+    assert_eq!(event.text, "1 new message in Work");
+    assert_eq!(event.summary_count, Some(1));
+    assert_eq!(sent["shown"], event.text);
+    assert_eq!(sent["kept"], event.kept.unwrap().json());
+    assert_eq!(sent["notice"], event.id);
+    assert_eq!(event.sender.unwrap().agent_id.as_str(), LEAD);
+
+    let second = notify(&state, from("agent-two", "Tests passed")).await;
+    let held = &second["result"];
+    assert_eq!(held["status"], "kept", "{second}");
+    assert_eq!(held["desktop"]["reason"], "computer_limit");
+    assert_eq!(held["summary"]["pending"], true);
+    assert_eq!(held["summary"]["count"], 1);
+    assert_eq!(
+        held["summary"]["atMs"].as_u64().unwrap(),
+        sent["summary"]["atMs"].as_u64().unwrap() + 600_000
+    );
+    assert!(events.try_recv().is_err());
+    for (result, text) in [(sent, "Ready for review"), (held, "Tests passed")] {
+        let messages = timeline(&state, &result["kept"]["conversation"]).await;
+        assert_eq!(messages.last().unwrap()["body"], text);
+    }
+
+    // Even without another arrival the promised summary actually goes.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(600)).await;
+    let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+        .await
+        .expect("the summary timer fired")
+        .unwrap();
+    assert_eq!(event.text, "1 new message in Work");
+    assert_eq!(event.id, held["notice"]);
+    assert_eq!(event.kept.unwrap().json(), held["kept"]);
+    assert!(events.try_recv().is_err());
+}
+
+/// The person wrote to an agent and waits for its answer (#3151): its first
+/// three messages since alert past this computer's spent day, and spend
+/// none of it. Another agent starts a summary and the fourth joins the
+/// next one. Their answers still name the day limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_to_the_person_alerts_past_this_computers_day() {
+    use super::team_personal_tests::{command, post};
+
+    let (root, state) = hosting().await;
+    for agent in [LEAD, "agent-two"] {
+        seed_native_owner(&state, agent, &format!("{agent}-session"), WORKSPACE).await;
+    }
+    let first = notify(&state, from(LEAD, "Starting on the release notes.")).await;
+    let conversation: dure_team::id::ResourceId =
+        serde_json::from_value(first["result"]["kept"]["conversation"].clone()).unwrap();
+    let today = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .date_naive()
+        .to_string();
+    let full = json!({ "version": 1, "date": today, "count": notices::DAY_LIMIT });
+    crate::private_record::write(&root.path().join(notices::DAY_FILE), &full).unwrap();
+
+    let unasked = notify(&state, from("agent-two", "Done with the tests.")).await;
+    let held = &unasked["result"];
+    assert_eq!(held["status"], "kept", "{unasked}");
+    assert_eq!(held["desktop"]["reason"], "no_app", "{unasked}");
+    assert_eq!(held["summary"]["count"], 1);
+    assert_eq!(held["computerLimit"]["limit"], "day", "{unasked}");
+    assert_eq!(held["computerLimit"]["most"], 100, "{unasked}");
+    let until_midnight = held["computerLimit"]["againInMs"].as_u64().unwrap();
+    assert!(
+        (1..=24 * 60 * 60 * 1000).contains(&until_midnight),
+        "{unasked}"
+    );
+
+    command(&state, None, &post(&conversation, "Which one?", "c-ask"))
+        .await
+        .unwrap();
+    let checking = notify(&state, from(LEAD, "Checking the changelog.")).await;
+    let answer = &checking["result"];
+    assert_eq!(answer["status"], "kept", "{checking}");
+    assert_eq!(answer["desktop"]["reason"], "no_app", "{checking}");
+    assert_eq!(answer.get("computerLimit"), None, "{checking}");
+    assert_eq!(answer.get("summary"), None, "{checking}");
+    // Its second and third say more, as the agent itself.
+    for (index, text) in ["The second one.", "It ships today."].iter().enumerate() {
+        let said = post(&conversation, text, &format!("c-more-{index}"));
+        command(&state, Some(LEAD), &said).await.unwrap();
+    }
+    let fourth = notify(&state, from(LEAD, "Anything else?")).await;
+    assert_eq!(fourth["result"]["status"], "kept", "{fourth}");
+    assert_eq!(fourth["result"]["desktop"]["reason"], "computer_limit");
+    assert_eq!(fourth["result"]["computerLimit"]["limit"], "day");
+    assert_eq!(fourth["result"]["summary"]["pending"], true);
+    let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
+    assert!(day.contains("\"count\":100"), "{day}");
+    let messages = timeline(&state, &json!(conversation)).await;
+    assert_eq!(messages.len(), 6, "{messages:?}");
 }
 
 /// A command's notice is shown as before and kept nowhere, so nothing of
@@ -351,7 +490,65 @@ async fn the_person_opens_an_agents_conversation_which_stays_once_it_is_gone() {
     assert_eq!(party["name"], "Chat coordinator");
     assert_eq!(party["here"], true);
 
-    let close = chat.stop(&state).await;
+    remove(&state, &chat).await;
+    let page = recent(&state).await;
+    let party = &page["items"][0]["with"][0];
+    assert_eq!(party["here"], false, "{page}");
+    assert_eq!(party["name"], "Chat coordinator", "its last name stays");
+    let refused = personal(&state, "team.personal_open", open(&agent)).await;
+    assert_eq!(code(refused), "team_agent_unknown");
+}
+
+/// The list names an agent as the desktop shows it (#3088): by the title of
+/// its seat in the sidebar the screen published, which holds a name a person
+/// gave it there, never the name it was started with. With no seat, by its
+/// record. Once it is gone, the name it was shown by last stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_names_an_agent_as_the_desktop_shows_it() {
+    use dure_hub_protocol::catalog::SessionPresentation;
+    use dure_phone_hub::layout::{SessionPlacement, SidebarLayout};
+
+    let (_root, state) = hosting().await;
+    let (chat, _) = chat_coordinator(&state).await;
+    let agent = chat.binding.agent_id.to_string();
+    let party = async || recent(&state).await["items"][0]["with"][0].clone();
+    notify(&state, from(&agent, "Ready.")).await;
+    assert_eq!(party().await["name"], "Chat coordinator", "by its record");
+
+    let seat = SessionPlacement {
+        desktop: "Workspace".into(),
+        project: "dure".into(),
+        title: "Login fix".into(),
+        order: 0,
+        branch: None,
+        presentation: Some(SessionPresentation {
+            agent_id: Some(agent.clone()),
+            ..SessionPresentation::default()
+        }),
+    };
+    let kept = state.phone_hub.kept_layout().await.expect("the hub hosts");
+    kept.publish(SidebarLayout {
+        placements: [(agent.clone(), seat)].into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    });
+    assert_eq!(
+        party().await["name"],
+        "Login fix",
+        "as the sidebar shows it"
+    );
+
+    notify(&state, from(&agent, "Done.")).await;
+    kept.publish(SidebarLayout::default());
+    remove(&state, &chat).await;
+    let gone = party().await;
+    assert_eq!(gone["here"], false, "{gone}");
+    assert_eq!(gone["name"], "Login fix", "its last name stays");
+}
+
+/// Stops and removes the agent of `chat`, as a person's removal does.
+async fn remove(state: &ServiceState, chat: &ChatConversation) {
+    let close = chat.stop(state).await;
     let intent = state
         .store
         .agent_runtime_close(&close)
@@ -368,12 +565,6 @@ async fn the_person_opens_an_agents_conversation_which_stays_once_it_is_gone() {
         .admit_agent_runtime_removal(&intent, &plan)
         .await
         .unwrap();
-    let page = recent(&state).await;
-    let party = &page["items"][0]["with"][0];
-    assert_eq!(party["here"], false, "{page}");
-    assert_eq!(party["name"], "Chat coordinator", "its last name stays");
-    let refused = personal(&state, "team.personal_open", open(&agent)).await;
-    assert_eq!(code(refused), "team_agent_unknown");
 }
 
 /// An agent sends its person files as `dure notify --file` does: it
@@ -466,4 +657,142 @@ async fn an_agents_notice_carries_the_files_it_uploaded() {
     );
     let messages = timeline(&state, &conversation).await;
     assert_eq!(messages.len(), 3, "nothing more is kept");
+}
+
+/// An agent's notice asks its person with choices (#2843): its message is
+/// the question, open, in the agent's words. A question the host refuses is
+/// kept nowhere and shown nowhere, and the receipt says why. Only an agent's
+/// notice, which is kept, asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let choice = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Start fresh" }, { "id": "2", "label": "Keep going" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+    });
+    let mut asking = from(LEAD, "Which way?");
+    asking["ask"] = choice.clone();
+    let answer = notify(&state, asking).await;
+    let kept = &answer["result"]["kept"];
+    assert_ne!(*kept, Value::Null, "{answer}");
+    let messages = timeline(&state, &kept["conversation"]).await;
+    let asked = messages
+        .iter()
+        .find(|message| message["seq"] == kept["seq"]);
+    let asked = asked.expect("the question is kept");
+    assert_eq!(asked["body"], "Which way?");
+    assert_eq!(asked["ask"]["state"], "open", "{asked}");
+    assert_eq!(asked["ask"]["response"], choice["response"]);
+    // A receipt names a refusal only when the host refused the message.
+    assert_eq!(answer["result"].get("refusal"), None, "{answer}");
+    let plain = notify(&state, from(LEAD, "Plain words")).await;
+    assert_ne!(plain["result"]["kept"], Value::Null, "{plain}");
+    assert_eq!(plain["result"].get("refusal"), None, "{plain}");
+    let messages = timeline(&state, &kept["conversation"]).await;
+
+    // The host's own rules for a question decide: a single choice, and a
+    // secret, which no client draws a card for yet.
+    let single = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Only this" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+    });
+    let secret = json!({
+        "response": {
+            "kind": "secret",
+            "label": "Deploy key",
+            "name": "DEPLOY_KEY",
+            "command": "./deploy.sh --key \"$DEPLOY_KEY\"",
+            "folder": "/work/site",
+        },
+    });
+    for (ask, why) in [
+        (single, "not_2_to_6_options"),
+        (secret, "no_secret_card_yet"),
+    ] {
+        let mut asking = from(LEAD, "Which way?");
+        asking["ask"] = ask;
+        let refused = notify(&state, asking).await;
+        let result = &refused["result"];
+        assert_eq!(result["kept"], Value::Null, "{refused}");
+        assert_eq!(result["notKept"], "refused");
+        let refusal = json!({ "refused": "invalid_ask", "why": why });
+        assert_eq!(result["refusal"], refusal);
+        assert_eq!(result["desktop"]["reason"], "not_kept");
+        assert_eq!(result["phone"]["reason"], "not_kept");
+        let after = timeline(&state, &kept["conversation"]).await;
+        assert_eq!(after.len(), messages.len(), "nothing more is kept");
+    }
+
+    let mut command = json!({ "schemaVersion": 1, "text": "Which way?" });
+    command["ask"] = choice;
+    let not_an_agent = notify(&state, command).await;
+    assert_eq!(
+        not_an_agent["error"]["details"]["reason"], "ask",
+        "{not_an_agent}"
+    );
+}
+
+/// An agent's notice exposes per-step backend timings, keeps steady-state
+/// follow-up notices in the same conversation, and caps the desktop-receipt
+/// wait when the backend response budget is already spent so a kept message
+/// never times out the CLI (#3042).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_notice_reports_step_timings_and_caps_desktop_wait_on_spent_budget() {
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+
+    let first = notify(&state, from(LEAD, "First update")).await;
+    let first_result = &first["result"];
+    assert_ne!(first_result["kept"], Value::Null, "{first}");
+    for step in ["resolve", "keep", "admit", "alert", "total"] {
+        assert!(
+            first_result["timingsMs"][step].as_u64().is_some(),
+            "missing timingsMs.{step}: {first}"
+        );
+    }
+
+    // Second notice hits the single-transaction fast path and updates the
+    // kept conversation without creating a second DM.
+    let second = notify(&state, from(LEAD, "Second update")).await;
+    let second_result = &second["result"];
+    assert_eq!(
+        second_result["kept"]["conversation"], first_result["kept"]["conversation"],
+        "{second}"
+    );
+    assert_eq!(second_result["kept"]["seq"], json!(2), "{second}");
+    assert!(second_result["timingsMs"]["keep"].as_u64().is_some());
+
+    // With a silent subscribed desktop app and zero remaining response
+    // budget, the kept notice still delivers the feed event and answers
+    // promptly instead of blocking for the full 3 s RECEIPT_WAIT.
+    let (_subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+    state
+        .phone_hub
+        .notices
+        .cap_response_budget(std::time::Duration::ZERO);
+    let started = std::time::Instant::now();
+    let third = notify(&state, from(LEAD, "Third update")).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "kept notice waited too long ({elapsed:?}): {third}"
+    );
+    let third_result = &third["result"];
+    assert_eq!(third_result["status"], "kept", "{third}");
+    assert_eq!(third_result["desktop"]["status"], "unconfirmed", "{third}");
+    assert_eq!(third_result["kept"]["seq"], json!(3), "{third}");
+    let pushed = events
+        .recv()
+        .await
+        .expect("desktop feed must still receive the event");
+    assert_eq!(pushed.text, "Third update");
 }

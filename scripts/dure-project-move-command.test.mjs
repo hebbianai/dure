@@ -119,6 +119,21 @@ describe("conversation project move command", () => {
       requestId: "request-1", body: { plan: f.plan, confirmRestart: true } });
     expect(formatAgentProjectMove(preview, { agentId: "agent-1", name: "worker", selector: "worker" })).toContain("From: old — /old");
   });
+  it("moves to the project a name selects, by its whole ID (#2924)", async () => {
+    const f = fixture(); const preview = await collectAgentProjectMove(f);
+    const plan = preview.continuation.apply[preview.continuation.apply.indexOf("--move-plan") + 1];
+    const listed = { schemaVersion: 1, complete: true, projects: [{ id: "new", displayName: "New project",
+      rootId: `root_${"0".repeat(32)}`, repositoryId: `repo_${"0".repeat(32)}` }] };
+    f.backend.profile.expected = { capabilities: ["projects.list"] };
+    const answer = f.requestBackend.getMockImplementation();
+    f.requestBackend.mockImplementation(async (profile, request) =>
+      (request.operation === "projects.list" ? { result: listed } : answer(profile, request)));
+    const result = await collectRunsCommand({ opts: parseRunsOptions(["move", "agent-1", "--project", "New project",
+      "--move-plan", plan, "--confirm-restart"]), resolveBackend: async () => f.backend, requestBackend: f.requestBackend });
+    expect(result.projectMove).toMatchObject({ projectId: "new", projectSelector: "New project" });
+    expect(f.requestBackend.mock.calls.slice(1).map(([, request]) => request.operation))
+      .toEqual(["projects.list", "agent_runtime.project_move.apply.v1"]);
+  });
   it("requires a reviewed plan before restart", async () => {
     const f = fixture();
     const result = await collectRunsCommand({ opts: parseRunsOptions(["move", "agent-1", "--project", "new", "--confirm-restart"]),
@@ -273,7 +288,12 @@ describe("conversation project move command", () => {
     expect(result.error.message).toContain(words);
     // That answer ended the plan: no exact apply is offered again.
     expect(result.continuation).toEqual({ preview: ["runs", "move", "agent-1", "--project", "new", "--backend", "remote-owner", "--json"] });
-    expect(text).toContain("Preview again: dure runs move agent-1 --project new --backend remote-owner --json");
+    // Text selects the Agent again as the person did, on the backend they
+    // chose; --json keeps the exact preview.
+    expect(text).toContain("Preview again: dure runs move worker --project new");
+    expect(text).not.toMatch(/Preview again: .*--(?:json|backend)/u);
+    expect(formatAgentProjectMove(result, { agentId: "agent-1", name: "worker", selector: "worker", backendId: "remote-owner" }))
+      .toContain("Preview again: dure runs move worker --project new --backend remote-owner");
     expect(text).not.toContain("--move-plan");
     expect(text).not.toContain("After response loss");
   });

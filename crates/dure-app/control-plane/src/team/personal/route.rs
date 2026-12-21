@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 
+use dure_team::ask::quoted;
 #[cfg(test)]
 use dure_team::conversation::Delivery;
 use dure_team::conversation::DeliveryState;
@@ -31,6 +32,31 @@ pub(crate) struct Mention {
     pub(crate) channel: Option<String>,
     /// The agent of this backend that wrote it; `None` when the person did.
     pub(crate) by_agent: Option<AgentRef>,
+    /// The message it answers, when it says which: one the person named,
+    /// a question they answered on its card, or the one open question
+    /// their words settled.
+    pub(crate) answers: Option<Answered>,
+}
+
+/// The message a mention answers, as its agent is told: an agent with
+/// several messages out then knows which one "yes" belongs to (#2651).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Answered {
+    /// Its beginning on one line, with what looks like a secret taken out
+    /// ([`quoted`]). None where nothing of it is told: it is deleted, it
+    /// shows nothing, or it is what the person gave on a question's card.
+    pub(crate) words: Option<String>,
+    pub(crate) by: AnsweredBy,
+}
+
+/// Who wrote the message a mention answers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AnsweredBy {
+    /// The agent the mention goes to.
+    Reader,
+    /// Whoever wrote the mention.
+    Writer,
+    Other,
 }
 
 /// What the home rules decided and is not kept yet: what goes to inboxes
@@ -336,8 +362,8 @@ impl Opened {
 }
 
 /// What the host's records say of a mention besides what its agent gets:
-/// where in the channel it is, the channel's name, and which agent of this
-/// backend wrote it, if one did.
+/// where in the channel it is, the channel's name, which agent of this
+/// backend wrote it, if one did, and the message it answers.
 fn mention(facts: &dyn HostFacts, person: &PrincipalId, item: InboxItem, seq: u64) -> Mention {
     let channel = facts
         .conversation(&item.conversation)
@@ -346,10 +372,53 @@ fn mention(facts: &dyn HostFacts, person: &PrincipalId, item: InboxItem, seq: u6
     let by_agent = (author != person)
         .then(|| facts.agent_home(author).map(|(_, agent)| agent))
         .flatten();
+    let answers = answered(facts, &item, seq);
     Mention {
         item,
         seq,
         channel,
         by_agent,
+        answers,
     }
+}
+
+/// The message the mention at `seq` answers, read as it stands when the
+/// mention goes to its agent: one deleted since is quoted no more, and
+/// nothing of it is kept with the mention. That the mention answers one
+/// is told all the same.
+///
+/// What the person gave on a question's card is never quoted: a value
+/// given there is said once, to the agent that asked, and not again.
+fn answered(facts: &dyn HostFacts, item: &InboxItem, seq: u64) -> Option<Answered> {
+    let named = facts.message(&item.conversation, seq)?.answers?;
+    let unshown = Answered {
+        words: None,
+        by: AnsweredBy::Other,
+    };
+    let Some(answered) = facts.message(&item.conversation, named.seq) else {
+        return Some(unshown);
+    };
+    let given_on_a_card = matches!(&answered.answers, Some(given) if given.value.is_some());
+    if answered.deleted_at_ms.is_some() || given_on_a_card {
+        return Some(unshown);
+    }
+    // A message without words carries files: their names stand for it.
+    let names: Vec<&str> = answered
+        .attachments
+        .iter()
+        .map(|file| file.name.as_str())
+        .collect();
+    let words = quoted(&answered.body).or_else(|| quoted(&names.join(", ")));
+    let wrote = |agent: &AgentRef| {
+        let home = facts.agent_home(&answered.author);
+        home.is_some_and(|(_, wrote)| &wrote == agent)
+    };
+    let by = if wrote(&item.agent) {
+        AnsweredBy::Reader
+    } else if answered.author == item.sender.author {
+        AnsweredBy::Writer
+    } else {
+        AnsweredBy::Other
+    };
+    Some(Answered { words, by })
 }

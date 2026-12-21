@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fileLocationFromHref } from "./fileLocation";
-import { remarkFilePathLinks } from "./markdownFilePaths";
+import { filePathOfCode, filePathsInWords, remarkFilePathLinks } from "./markdownFilePaths";
 
 type Node = { type: string; value?: string; url?: string; children?: Node[] };
 
@@ -144,5 +144,25 @@ describe("the paths a message names, as links", () => {
 			line: 7,
 			column: 3,
 		});
+	});
+});
+
+describe("the paths a message names, for a renderer that is not Markdown's", () => {
+	it("gives the words in order, each path with its file", () => {
+		expect(filePathsInWords("Fixed in src/app.ts:12, see README.md.")).toEqual([
+			{ words: "Fixed in " },
+			{ words: "src/app.ts:12", file: "src/app.ts:12" },
+			{ words: ", see README.md." },
+		]);
+		expect(filePathsInWords("docs/50%off.md")).toEqual([{ words: "docs/50%off.md", file: "docs/50%25off.md" }]);
+		expect(filePathsInWords("No file here.")).toEqual([{ words: "No file here." }]);
+		expect(filePathsInWords("")).toEqual([]);
+	});
+
+	it("reads a code span that is one path and nothing else", () => {
+		expect(filePathOfCode(" src/app.ts:12 ")).toBe("src/app.ts:12");
+		expect(filePathOfCode("cat src/app.ts")).toBeUndefined();
+		expect(filePathOfCode("console.log")).toBeUndefined();
+		expect(filePathOfCode("")).toBeUndefined();
 	});
 });

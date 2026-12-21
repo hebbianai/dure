@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { DesktopBar } from "@/components/workspace/DesktopBar";
 import { homeDir } from "@/lib/ipc";
 import { qaLog } from "@/lib/qa/qaLog";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { DEFAULT_UI_PREFS, useStore } from "@/store";
 
 const proof = new URLSearchParams(location.search).get("qaDesktopTabReorder");
@@ -21,6 +22,8 @@ export function DesktopTabReorderQaRoot() {
 				throw new Error("Tab reorder QA requires its disposable HOME");
 			}
 			await useStore.persist.rehydrate();
+			// A fresh window opens on Work, where the Space tabs do not show.
+			useWindowSidebarStore.getState().setTab("spaces");
 			const checks: string[] = [];
 			for (const scenario of ["release-position", "tab-gap", "strip-end"]) {
 				useStore.setState({

@@ -1,36 +1,40 @@
 // @vitest-environment jsdom
-// Provider logos stay grayscale across glyphs, badge surfaces and caller
-// overrides. Each rendering path needs coverage because changing one does not
-// remove brand tint from the others.
-import { afterEach, describe, expect, it } from "vitest";
+// Shared rendering paths keep provider identity separate from badge surfaces.
+
 import { cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { ProviderBadge, ProviderGlyph } from "@/components/agents/ProviderLogo";
 import { PROVIDER_IDS } from "@/lib/agents/providers";
+import { providerGlyph, providerGlyphProbe } from "@/lib/menuBar/menuBarPictures";
+import type { Provider } from "@/types";
 
 /** Classes that apply a provider-specific brand tint. */
 const BRAND = /agent-(claude|codex|kimi)-(icon|fill)/;
 
 afterEach(cleanup);
 
-describe("grayscale provider icons", () => {
+describe("provider icons", () => {
 	it("renders Pi as a shared inline glyph without its background tile", () => {
 		const { container } = render(<ProviderGlyph provider="pi" />);
 		expect(container.querySelector("img")).toBeNull();
 		const glyph = container.querySelector("svg");
 		expect(glyph).toBeTruthy();
 		expect(glyph?.querySelector("rect")).toBeNull();
-		expect(glyph?.getAttribute("class") ?? "").toContain(
-			"text-muted-foreground",
-		);
+		expect(glyph?.getAttribute("class") ?? "").toContain("provider-glyph");
 	});
 
-	it("does not apply brand color classes to glyphs", () => {
+	it("gives every provider the shared palette without desaturating image marks", () => {
 		for (const provider of PROVIDER_IDS) {
 			const { container } = render(<ProviderGlyph provider={provider} />);
 			const glyph = container.querySelector("svg, img");
 			expect(glyph, provider).toBeTruthy();
-			expect(glyph?.getAttribute("class") ?? "", provider).not.toMatch(BRAND);
+			expect(glyph?.getAttribute("class") ?? "", provider).toContain(
+				"provider-glyph",
+			);
+			expect(glyph?.getAttribute("class") ?? "", provider).not.toContain(
+				"grayscale",
+			);
 			cleanup();
 		}
 	});
@@ -54,21 +58,50 @@ describe("grayscale provider icons", () => {
 				for (const attr of ["fill", "stroke"]) {
 					const value = el.getAttribute(attr);
 					if (value === null) continue;
-					expect(["currentColor", "none"], `${provider} ${el.tagName}[${attr}]`).toContain(
-						value,
-					);
+					expect(
+						["currentColor", "none"],
+						`${provider} ${el.tagName}[${attr}]`,
+					).toContain(value);
 				}
 			}
 			cleanup();
 		}
 	});
 
-	// Every provider uses the same muted foreground tone.
-	it("uses the muted foreground tone for painted glyphs", () => {
+	// A caller can size the mark without replacing its provider identity.
+	it("keeps palette identity when callers inherit a title tone", () => {
 		for (const provider of PROVIDER_IDS) {
-			const { container } = render(<ProviderGlyph provider={provider} />);
-			const svg = container.querySelector("svg");
-			if (svg) expect(svg.getAttribute("class") ?? "", provider).toContain("text-muted-foreground");
+			const { container } = render(
+				<ProviderGlyph
+					provider={provider}
+					className="size-full text-inherit"
+				/>,
+			);
+			const glyph = container.querySelector("svg, img");
+			expect(glyph?.getAttribute("data-provider"), provider).toBe(provider);
+			cleanup();
+		}
+	});
+
+	// The menu bar draws provider marks on a canvas in the colours the
+	// stylesheet gives this markup, read off a copy of it (#3098).
+	it("is the markup the menu bar reads its colours off", () => {
+		const painted = (element: Element) => ({
+			tag: element.tagName.toLowerCase(),
+			provider: element.getAttribute("data-provider"),
+			glyph: (element.getAttribute("class") ?? "").split(/\s+/).includes("provider-glyph"),
+			attributes: ["viewBox", "fill", "fill-rule", "aria-hidden"].map((name) => element.getAttribute(name)),
+			paths: [...element.querySelectorAll("path")].map((path) =>
+				["d", "fill", "stroke", "stroke-width", "stroke-linejoin"].map((name) => path.getAttribute(name)),
+			),
+		});
+		for (const provider of [...PROVIDER_IDS, "unknown-provider"]) {
+			const { container } = render(<ProviderGlyph provider={provider as Provider} />);
+			const shown = container.querySelector(".provider-glyph");
+			const probe = providerGlyphProbe(document, providerGlyph(provider));
+			// An image keeps its own colours: there is nothing to read.
+			if (!(shown instanceof SVGElement)) expect(probe, provider).toBeUndefined();
+			else expect(probe && painted(probe), provider).toEqual(painted(shown));
 			cleanup();
 		}
 	});

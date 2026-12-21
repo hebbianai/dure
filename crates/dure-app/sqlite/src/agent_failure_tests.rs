@@ -306,6 +306,7 @@ async fn a_turn_its_runtime_replacement_closed_clears_once_the_replacement_is_re
                 target_execution_profile: interaction_binding().execution_profile,
                 provider_conversation_ref: Some("conversation-1".into()),
                 replaced_at_ms: at_ms,
+                target_provider_id: None,
             };
         store
             .replace_agent_interaction_runtime(&replacement(1, 2, 1, 160))

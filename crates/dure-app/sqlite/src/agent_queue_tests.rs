@@ -1,6 +1,9 @@
 use super::*;
 use dure_app::{AgentCancelQueuedTurnV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore};
 
+#[path = "agent_queued_steer_tests.rs"]
+mod steers;
+
 fn queued_input(index: usize) -> AgentStartTurnIntentV1 {
     AgentStartTurnIntentV1 {
         turn_id: AgentTurnIdV1::new(format!("queued-turn-{index}")).unwrap(),
@@ -202,6 +205,7 @@ async fn cancellation_is_durable_and_runtime_replacement_preserves_accepted_inpu
             target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
             provider_conversation_ref: Some("conversation-1".into()),
             replaced_at_ms: 150,
+            target_provider_id: None,
         })
         .await
         .unwrap();

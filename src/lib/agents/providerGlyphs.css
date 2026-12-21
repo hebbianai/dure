@@ -1,0 +1,41 @@
+/* Provider identity, shared by the desktop and phone. Both clients set
+   color-scheme on their root, so the mark follows the selected theme.
+   Keep this outside the utility layer: a caller's text-inherit must not
+   turn a brand mark into its title's muted or status colour. */
+.provider-glyph {
+  color: var(--foreground);
+}
+
+/* Claude's official #d97757 (claude.com). The deeper light-mode terracotta
+   keeps this small silhouette readable on white and neutral row surfaces. */
+.provider-glyph[data-provider="claude"] {
+  color: light-dark(#b45d42, #d97757);
+}
+
+/* Pi's three-part mark (pi.dev/logo.svg): coral, blue, gold. Preserve the
+   official dark-surface colours and deepen each hue on light surfaces. */
+.provider-glyph[data-provider="pi"] path:nth-child(1) {
+  color: light-dark(#ac5549, #f09082);
+}
+.provider-glyph[data-provider="pi"] path:nth-child(2) {
+  color: light-dark(#286783, #4d9abf);
+}
+.provider-glyph[data-provider="pi"] path:nth-child(3) {
+  color: light-dark(#87621b, #f1be58);
+}
+
+/* Clear the mark beneath each corner dot and its surrounding 2px gap.
+   Transparency reveals the actual row ground, including selection and hover
+   tints, without a second copy of those surface colours. The dot centre is
+   half a pixel inside the mark's lower-right corner in both clients. */
+.provider-glyph:has(+ .agent-status-dot) {
+  mask-image: radial-gradient(
+    circle at calc(100% - 0.5px) calc(100% - 0.5px),
+    transparent var(--provider-dot-cutout, 4.5px),
+    currentColor calc(var(--provider-dot-cutout, 4.5px) + 0.25px)
+  );
+}
+/* Leave the same gap outside the unread ring as outside an ordinary dot. */
+.provider-glyph:has(+ .agent-status-dot.ring-2) {
+  --provider-dot-cutout: 6.5px;
+}

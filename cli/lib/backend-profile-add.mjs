@@ -57,6 +57,7 @@ import {
 import { readOwnerFile } from "./owner-file-read.mjs";
 import { isSshHostWord } from "./ssh-config-address.mjs";
 import { localBackendErrorReport } from "./local-backend-error.mjs";
+import { shortId } from "./short-id.mjs";
 
 const API_VERSION = "dure.backend-profiles/v1";
 const HOST_LOOKUP_CAPABILITY = "ssh_hosts.get_v1";
@@ -656,7 +657,7 @@ export function formatBackendProfileRepinReport(report) {
     report.previousGeneration === expected.generation
       ? `Backend profile ${id} already pins the backend running on ${report.destination}`
       : `Pinned backend profile ${id} to the backend now running on ${report.destination}${updateNote(report.update)}`,
-    `  backend: ${expected.backendId}@${expected.generation}`,
+    `  backend: ${expected.backendId}@${shortId(expected.generation)}`,
     `  capabilities: ${expected.capabilities.length}`,
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
   ].join("\n");
@@ -675,7 +676,7 @@ export function formatBackendProfileAddReport(report) {
   return [
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id} for SSH host ${report.hostId}`,
     ...hostLinkLines(report),
-    `  backend: ${expected.backendId}@${expected.generation}`,
+    `  backend: ${expected.backendId}@${shortId(expected.generation)}`,
     `  capabilities: ${expected.capabilities.length}`,
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,
   ].join("\n");

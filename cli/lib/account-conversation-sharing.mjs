@@ -17,8 +17,8 @@ export const refuseSharingByAgent = (scope) => refuseAgreementByAgent({ ...scope
 
 /** The accounts this switch changes, each with the folder that keeps its own
  * conversations. `sourceAccount` is the account ID the Agent runs on, null for
- * the provider's own login. A stopped Agent's is undefined, since the backend
- * doesn't say it: any of the others may be it, so each is listed as possible. */
+ * the provider's own login. It is undefined for a stopped Agent on a backend before #2733,
+ * which doesn't say it: any of the others may be it, so each is listed as possible. */
 export function accountsToShare({ profiles, sourceAccount, target, labelOf }) {
   return profiles.filter(({ keptFolder, referenceId }) => keptFolder &&
     (referenceId === target || sourceAccount === undefined || referenceId === sourceAccount))

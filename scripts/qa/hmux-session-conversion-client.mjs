@@ -217,15 +217,6 @@ function containsRollout(directory) {
 }
 
 try {
-  // Keep the existing official hook probe inside the client's owned process
-  // tree and disposable data root, before starting conversion conversations.
-  const hookProbe = spawnSync(process.execPath, [
-    path.resolve("scripts/qa/managed-claude-hook-channel-handoff-smoke.mjs"),
-  ], { encoding: "utf8", env: { ...process.env, TMPDIR: stateRoot }, timeout: 120_000 });
-  if (hookProbe.status !== 0) {
-    throw new Error(`channel handoff hook probe failed: ${hookProbe.error || hookProbe.stderr || hookProbe.stdout}`);
-  }
-  process.stdout.write(hookProbe.stdout);
   await waitFor(
     "QA project registration",
     () => {

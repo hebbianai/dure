@@ -1,4 +1,8 @@
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import {
+	type AgentRuntimeChange,
+	agentRuntimeChangeOutcome,
+} from "../../cli/lib/contracts/agent-runtime.mjs";
 
 export function agentRuntimeProjectionContext(agentId = "agent-1", providerId = "claude") {
 	return {
@@ -107,5 +111,62 @@ export function nativeRuntimeReceipt(
 				updatedAtMs: 1,
 			},
 		},
+	};
+}
+
+/** The inspection a backend sends that parses into `observed`, as far as the
+ * contract's reader of a change (`agentRuntimeChangeOutcome`) reads it. */
+function runtimeInspectionWire(observed: Record<string, unknown>) {
+	const o = observed as Record<string, never>;
+	// The backend omits a launch setting that has no value.
+	const launch = (o.launchSelection ?? {}) as Record<string, string | null>;
+	if (o.state === "stable")
+		return {
+			schemaVersion: 1,
+			state: "stable",
+			projectionContext: o.projectionContext,
+			receipt: {
+				agentId: o.agentId,
+				providerId: o.providerId,
+				selectionRevision: o.selectionRevision,
+				providerConversationRef: o.providerConversationRef,
+				transitionLineage: o.transitionLineage,
+				executionProfile: o.executionProfile,
+				...(launch.model == null ? {} : { model: launch.model }),
+				...(launch.effort == null ? {} : { effort: launch.effort }),
+				permissionMode: launch.permissionMode,
+				authority: {
+					interactionProfile: o.interactionProfile,
+					authority: { runtimeWorkspaceId: o.workspaceId },
+					binding: {
+						interactionSessionId: o.interactionSessionId,
+						agentId: o.agentId,
+						providerId: o.providerId,
+						providerConversationRef: o.providerConversationRef,
+					},
+				},
+			},
+		};
+	if (o.state === "repair_required" || o.state === "transitioning")
+		return {
+			schemaVersion: 1,
+			state: "transitioning",
+			stage: o.state === "repair_required" ? "repair_required" : o.stage,
+			operationId: o.operationId,
+			targetInteractionProfile: o.targetInteractionProfile,
+			targetExecutionProfile: o.targetExecutionProfile,
+		};
+	return { ...o, schemaVersion: 1 };
+}
+
+/** A runtime client's `inspectChange` over a mocked `inspect`, which reads the
+ * answer with the contract's own reader as the real client does. */
+export function inspectChangeOver(
+	inspect: (agentId: string, route: unknown) => Promise<Record<string, unknown>>,
+) {
+	return async (agentId: string, route: unknown, change: AgentRuntimeChange) => {
+		const observed = await inspect(agentId, route);
+		const wire = runtimeInspectionWire(observed);
+		return { outcome: agentRuntimeChangeOutcome(wire, change), observed };
 	};
 }

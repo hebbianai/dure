@@ -293,6 +293,30 @@ describe("dure stop acts on the one Agent it checked", () => {
     expect(f.app).toEqual([{ name: "agent-new", confirm: true }]);
   });
 
+  // A word that names one Agent and begins another's ID selects neither,
+  // as for dure remove (#2924), and a beginning alone selects by the ID.
+  it("refuses a word that is one Agent's name and the beginning of another's ID", async () => {
+    const part = (head) => head.padEnd(32, "0");
+    const recorded = { ...run, agentId: `agent-${part("970661a0")}`, operationId: `spawn-${part("970661a0")}`,
+      name: "worker" };
+    const named = listed(`agent-${part("aaaaaaaa")}`, "local", "970661a0");
+    for (const mode of [{}, { keep: true }, { backendId: "devbox" }]) {
+      const f = fixture({ agents: [named], runs: [recorded] });
+      const report = await f.collect("970661a0", mode);
+      expect(report).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous",
+        candidates: [{ agentId: named.id }, { agentId: recorded.agentId }] } });
+      const again = (id) => ["dure stop", id, ...(mode.keep ? ["--keep"] : []),
+        ...(mode.backendId ? ["--backend", mode.backendId] : []), ...(mode.keep ? [] : ["--yes"])].join(" ");
+      // Each retry is the beginning that fits it alone, never the refused word.
+      expect(formatAgentStopReport(report, "970661a0").split("\n").filter((line) => line.startsWith("    ")))
+        .toEqual([`    ${again("aaaaaaaa")}`, `    ${again("970661a00")}`]);
+      expect(f.app).toEqual([]);
+      expect(f.operations().filter((operation) => operation !== "agent_spawn.list")).toEqual([]);
+    }
+    const f = fixture({ agents: [named], runs: [recorded] });
+    expect(await f.collect("970661", { keep: true })).toMatchObject({ ok: true, agent: { id: recorded.agentId } });
+  });
+
   it("keeps nothing of an Agent that was removed, and leaves its removal alone", async () => {
     const f = fixture({ observation: { state: "closed", stage: "stopped", closedBy: "agent_removal", operationId: "close-1" } });
     const report = await f.collect("lead", { keep: true });

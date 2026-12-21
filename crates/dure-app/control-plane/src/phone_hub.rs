@@ -61,6 +61,7 @@
 mod alerts;
 mod chat_watch;
 mod chats;
+mod held_pushes;
 mod home;
 mod inbox_wakes;
 mod kept_boxes;
@@ -69,11 +70,16 @@ mod kept_layout;
 mod live_states;
 mod local_box;
 mod mutes;
+mod new_agents;
 pub(crate) mod notices;
+pub(crate) mod personal_delivery;
 mod personal_direct;
 mod personal_files;
+pub(crate) mod personal_nudges;
 pub(crate) mod personal_ops;
 mod personal_phones;
+mod personal_receipts;
+pub(crate) mod personal_replies;
 pub(crate) mod personal_route;
 mod reads;
 mod recorded_conversations;
@@ -93,6 +99,7 @@ use crate::team::{self, TeamHome, TeamHost};
 use crate::{BackendDispatchError, HmuxToolchainIdentity, ServiceState};
 use alerts::AlertOwner;
 use dure_agent_transcripts::TranscriptLocations;
+use dure_app::AgentRecordV1;
 use dure_hub_protocol::push::PushId;
 use dure_phone_hub::agent_chat::BackendAgentChats;
 use dure_phone_hub::agent_read::AgentReads;
@@ -133,8 +140,6 @@ use std::time::{Duration, Instant};
 use team_switch::{Offers, SwitchHome, TeamSwitch, Unsaved};
 use tokio::sync::Mutex;
 pub(crate) use watch::AlertWatch;
-#[cfg(test)]
-pub(crate) use watch::managed_by_an_agent;
 
 /// The phone hub's one control-plane capability, advertised when this backend
 /// hosts the phone hub.
@@ -322,6 +327,10 @@ pub(crate) struct PhoneHubService {
     /// What the watch raises through, kept beside `hosting` for a reader
     /// that cannot wait for it.
     alerting: std::sync::Mutex<Option<Alerting>>,
+    /// The sidebar layout of this hosting, beside `hosting` for the same
+    /// reason: it names this backend's agents as the desktop shows them
+    /// ([`Self::agent_name`]), also to a phone's request.
+    layout: std::sync::Mutex<Option<Arc<LayoutState>>>,
     /// The Host pass's nudges: through them the watch reads at once an agent
     /// the screen alerted about, or one a phone wrote to through this hub.
     /// Made with the hub, which may nudge before the pass starts.
@@ -723,6 +732,7 @@ impl PhoneHubService {
             generation: generation.to_string(),
             hosting: Mutex::new(None),
             alerting: std::sync::Mutex::new(None),
+            layout: std::sync::Mutex::new(None),
             nudges: Nudges::default(),
             stopped_unsaved: tokio::sync::Notify::new(),
             closing: tokio::sync::watch::Sender::new(false),
@@ -759,8 +769,26 @@ impl PhoneHubService {
             .clone()
     }
 
-    /// Keep what the watch raises through as `hosting` now has it.
-    fn hold_alerting(&self, hosting: Option<&Hosting>) {
+    /// The name the person knows one of this backend's Agents by (#3088),
+    /// wherever the hub names it to them: the title the desktop's sidebar
+    /// shows for it, as the screen last published it to this hosting, which
+    /// holds a name a person gave it there; else the name it is registered
+    /// by, which stays an address. So a phone names an agent as the desktop
+    /// does. Read without waiting for the hub.
+    pub(crate) fn agent_name(&self, record: AgentRecordV1) -> String {
+        let layout = self
+            .layout
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        layout
+            .and_then(|layout| layout.agent_title(record.agent_id.as_str()))
+            .unwrap_or(record.display_name)
+    }
+
+    /// Keep what the watch raises through, and the layout agents are named
+    /// by, as `hosting` now has them.
+    fn hold_readers(&self, hosting: Option<&Hosting>) {
         let alerting = hosting.and_then(|hosting| match &hosting.state {
             HomeState::Hosted(identity) if !identity.copied => Some(Alerting {
                 owner: Arc::clone(&hosting.alerts),
@@ -775,6 +803,8 @@ impl PhoneHubService {
             _ => None,
         });
         *self.alerting.lock().unwrap_or_else(PoisonError::into_inner) = alerting;
+        *self.layout.lock().unwrap_or_else(PoisonError::into_inner) =
+            hosting.map(|hosting| hosting.kept.layout());
     }
 
     pub(crate) async fn dispatch(
@@ -831,7 +861,7 @@ impl PhoneHubService {
         hosting.tend_kept();
         // What changed the hub changes how members reach this host.
         self.refresh_team(hosting).await;
-        self.hold_alerting(Some(hosting));
+        self.hold_readers(Some(hosting));
         answer
     }
 
@@ -1121,7 +1151,6 @@ impl PhoneHubService {
                     return Err(BackendDispatchError::from(CHOICES_FROM_SCREEN));
                 }
                 hosting.alerts.follow_choices(AlertRules {
-                    managed_agent_done: request.managed_agent_done,
                     agent_messages: request.agent_messages,
                 });
                 Ok(json!({ "schemaVersion": 1 }))
@@ -1376,7 +1405,7 @@ impl PhoneHubService {
         hosting.screen.listen();
         self.refresh_team(&mut hosting).await;
         let mut hosted = self.hosting.lock().await;
-        self.hold_alerting(Some(&hosting));
+        self.hold_readers(Some(&hosting));
         *hosted = Some(hosting);
     }
 
@@ -1521,6 +1550,7 @@ impl PhoneHubService {
     /// What a phone reaches through this backend.
     fn services(&self, hosting: &Hosting) -> HubServices {
         let own_chats = Arc::new(chats::BackendChats::new(Weak::clone(&hosting.backend)));
+        let new_agents = Arc::new(new_agents::NewAgents::new(Arc::clone(&own_chats)));
         let local = Arc::new(local_box::BackendBox {
             hmux: self.hmux.clone(),
             records: Arc::clone(&own_chats),
@@ -1569,6 +1599,7 @@ impl PhoneHubService {
             Arc::new(LocalPastes::new(local.clone())),
             Arc::clone(&hosting.pastes),
         )
+        .serving_agent_spawn(new_agents)
         .marking_reads(reads)
         .holding_mutes(mutes)
         .serving_conversations(Arc::new(NudgedConversations {
@@ -1635,7 +1666,7 @@ impl PhoneHubService {
         let Some(mut hosting) = self.hosting.lock().await.take() else {
             return;
         };
-        self.hold_alerting(None);
+        self.hold_readers(None);
         hosting.screen.close();
         hosting.reach.close();
         stop_link(&hosting.link).await;
@@ -1906,7 +1937,10 @@ struct StartOverRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AlertRulesRequest {
     schema_version: u16,
-    managed_agent_done: bool,
+    /// What an older app sends for the finished turns of managed agents.
+    /// Taken and left: a finished turn alerts nothing by itself (#3124).
+    #[serde(default, rename = "managedAgentDone")]
+    _managed_agent_done: bool,
     agent_messages: bool,
 }
 

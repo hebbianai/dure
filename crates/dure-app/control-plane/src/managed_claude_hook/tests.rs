@@ -1,9 +1,7 @@
 use super::*;
-use std::os::unix::fs::{PermissionsExt, symlink};
 
 mod broker;
 mod guidance;
-mod http;
 
 #[test]
 fn source_sequence_shares_the_direct_python_hook_clock() {
@@ -29,9 +27,9 @@ fn source_sequence_shares_the_direct_python_hook_clock() {
 }
 
 pub(super) fn environment() -> BTreeMap<String, String> {
-    FENCE_HEADERS
+    FENCE_VARIABLES
         .iter()
-        .map(|(_, key)| {
+        .map(|key| {
             (
                 (*key).into(),
                 if *key == "HMUX_CHANNEL_EPOCH" {
@@ -48,39 +46,31 @@ pub(super) fn environment() -> BTreeMap<String, String> {
 #[test]
 fn requires_all_exact_fence_fields_before_reporting() {
     let original = environment();
-    assert_eq!(fence_headers(&original).unwrap().len(), 7);
-    for (_, variable) in FENCE_HEADERS {
+    let fence = session_fence(&original).unwrap();
+    assert_eq!(fence.session_id, "fixture-id");
+    assert_eq!(fence.channel_epoch, 1);
+    for variable in FENCE_VARIABLES {
         let mut missing = original.clone();
         missing.remove(variable);
-        assert_eq!(fence_headers(&missing), Err(HookFailure::InvalidFence));
+        assert_eq!(session_fence(&missing), Err(HookFailure::InvalidFence));
+        let mut invalid = original.clone();
+        invalid.insert(variable.into(), "has spaces".into());
+        assert_eq!(session_fence(&invalid), Err(HookFailure::InvalidFence));
     }
-    for epoch in ["0", "-1", "+1", "18446744073709551616"] {
+    for epoch in ["0", "-1", "+1", "1.0", "18446744073709551616"] {
         let mut invalid = original.clone();
         invalid.insert("HMUX_CHANNEL_EPOCH".into(), epoch.into());
-        assert_eq!(fence_headers(&invalid), Err(HookFailure::InvalidFence));
+        assert_eq!(session_fence(&invalid), Err(HookFailure::InvalidFence));
     }
 }
 
 #[test]
-fn names_the_process_that_ran_the_hook_next_to_its_fence_and_order() {
+fn names_the_process_that_ran_the_hook() {
     // Claude starts each hook as its own child and the shim `exec`s this
     // companion, so its parent is the Claude process the event belongs to.
     assert_eq!(
         hook_parent_process(),
         Some(std::os::unix::process::parent_id()).filter(|process| *process > 1)
-    );
-    let named = report_headers(&environment(), 42, Some(4242)).unwrap();
-    assert_eq!(named[PARENT_PROCESS_HEADER], "4242");
-    assert_eq!(named[SOURCE_SEQUENCE_HEADER], "42");
-    assert_eq!(named.len(), FENCE_HEADERS.len() + 2);
-    let unnamed = report_headers(&environment(), 42, None).unwrap();
-    assert!(unnamed.get(PARENT_PROCESS_HEADER).is_none());
-    assert_eq!(unnamed.len(), FENCE_HEADERS.len() + 1);
-    let mut missing = environment();
-    missing.remove("HMUX_SESSION_ID");
-    assert_eq!(
-        report_headers(&missing, 42, Some(4242)),
-        Err(HookFailure::InvalidFence)
     );
 }
 
@@ -112,11 +102,43 @@ fn subagent_tool_calls_keep_their_identity_and_coalesce_apart() {
     let (parent, subagent) = (call(None), call(Some("agent-1")));
     let body: Value = serde_json::from_slice(&subagent.body).unwrap();
     assert_eq!(body["agent_id"], "agent-1");
-    assert_eq!(parent.pre_tool_conversation.as_deref(), Some("fixture"));
     assert_eq!(
-        subagent.pre_tool_conversation.as_deref(),
-        Some("fixture/subagent")
+        parent.coalescing,
+        Some(Coalescing::ToolCall("fixture".into()))
     );
+    assert_eq!(
+        subagent.coalescing,
+        Some(Coalescing::ToolCall("fixture/subagent".into()))
+    );
+}
+
+#[test]
+fn anything_else_the_main_thread_reports_ends_its_coalescing() {
+    let event = |name: &str, agent: Option<&str>| {
+        let mut input = serde_json::json!({ "hook_event_name": name, "session_id": "fixture" });
+        if let Some(agent) = agent {
+            input["agent_id"] = agent.into();
+        }
+        bounded_body(serde_json::to_vec(&input).unwrap())
+            .unwrap()
+            .coalescing
+    };
+    for name in [
+        "SessionStart",
+        "UserPromptSubmit",
+        "Stop",
+        "StopFailure",
+        "Notification",
+        "PermissionRequest",
+    ] {
+        assert_eq!(
+            event(name, None),
+            Some(Coalescing::Ends("fixture".into())),
+            "{name}"
+        );
+        // A subagent's own events say nothing of the parent's turn.
+        assert_eq!(event(name, Some("agent-1")), None, "{name}");
+    }
 }
 
 #[test]
@@ -220,27 +242,4 @@ fn oversized_stop_keeps_empty_registry_proof_but_never_invents_it() {
         }
         assert!(result.get("last_assistant_message").is_none());
     }
-}
-
-#[test]
-fn refuses_unsafe_or_misrouted_descriptors_without_contacting_them() {
-    let root = tempfile::tempdir().unwrap();
-    let descriptor_path = root.path().join("server.json");
-    let valid = serde_json::json!({
-        "channel": "stable", "port": 12345, "processId": 1,
-        "generation": "fixture-generation", "reportToken": "fixture-token",
-    });
-    std::fs::write(&descriptor_path, serde_json::to_vec(&valid).unwrap()).unwrap();
-    std::fs::set_permissions(&descriptor_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(descriptor::read(root.path(), &descriptor_path).is_some());
-    std::fs::set_permissions(&descriptor_path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(descriptor::read(root.path(), &descriptor_path).is_none());
-    std::fs::set_permissions(&descriptor_path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let link = root.path().join("alias.json");
-    symlink(&descriptor_path, &link).unwrap();
-    assert!(descriptor::read(root.path(), &link).is_none());
-    let mut misrouted = valid;
-    misrouted["channel"] = "another-channel".into();
-    std::fs::write(&descriptor_path, serde_json::to_vec(&misrouted).unwrap()).unwrap();
-    assert!(descriptor::read(root.path(), &descriptor_path).is_none());
 }

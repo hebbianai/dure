@@ -313,13 +313,38 @@ describe("reading a target's send delivery while its backend is busy", () => {
   it("names the backend's refusal once its tries run out", async () => {
     const f = refusingBackend("recovering", Infinity);
     await expect(sendTargetDelivery({ target: agent, ...f })).rejects.toMatchObject({
-      code: "dure_send_delivery_unreadable", message: "its backend refused the read (recovering)",
+      code: "dure_send_delivery_unreadable", message: "its backend is busy or starting (recovering)",
       cause: { details: { code: "recovering", disposition: "retry_same" },
         message: "the backend rejected the request. It was still switching to a new generation after about 4 s; " +
           "run the same command again shortly" },
     });
     expect(f.requests).toHaveLength(4);
     expect(f.pauses).toEqual([250, 1_000, 3_000]);
+  });
+
+  it("asks again past a deadline its backend ran out of while it started, within the send's (#3099)", async () => {
+    const f = refusingBackend("backend_request_deadline_exceeded", 6, { runs: [run({ sendDelivery: "inbox" })] });
+    const deadlines = [];
+    const request = f.requestBackend;
+    f.requestBackend = async (profile, asked, transport) => {
+      deadlines.push(transport.deadlineMs);
+      return request(profile, asked, transport);
+    };
+    f.backend = { ...f.backend, profile: { ...f.backend.profile, deadlineMs: 185_000 } };
+    expect(await sendTargetDelivery({ target: agent, ...f })).toBe("inbox");
+    expect(f.requests).toHaveLength(7);
+    expect(f.pauses).toEqual([250, 1_000, 3_000, 3_000, 3_000, 3_000]);
+    // A later try is given what is left of the send's deadline.
+    expect(deadlines[0]).toBeUndefined();
+    expect(deadlines.slice(1).every((ms) => ms > 180_000 && ms <= 185_000)).toBe(true);
+  });
+
+  it("asks a busy backend again one request at a time once its admission tries ran out", async () => {
+    const f = refusingBackend("backend_busy", 5, { runs: [run({ sendDelivery: "inbox" })] });
+    f.backend = { ...f.backend, profile: { ...f.backend.profile, deadlineMs: 185_000 } };
+    expect(await sendTargetDelivery({ target: agent, ...f })).toBe("inbox");
+    expect(f.requests).toHaveLength(6);
+    expect(f.pauses).toEqual([250, 1_000, 3_000, 250, 1_000]);
   });
 
   it("does not ask again after a refusal that waiting does not change", async () => {
@@ -339,6 +364,218 @@ describe("reading a target's send delivery while its backend is busy", () => {
     expect(c.send).toHaveBeenCalledTimes(1);
     expect(c.send.mock.calls[0][2]).toBe("[dure send · unregistered] report ready");
     expect(c.sendTracked).not.toHaveBeenCalled();
+  });
+});
+
+describe("following a backend switch during read-only send lookups (#2689)", () => {
+  const localBackend = (generation, capabilities = ["agent_spawn.send_delivery.v1", "agent_runtime.native_session.resolve.v1"]) => ({
+    profile: {
+      id: "local",
+      transport: { kind: "local", endpoint: { kind: "unix_socket", path: `/tmp/cp.${generation}.sock` } },
+      expected: { generation, capabilities },
+    },
+    transportOptions: {},
+  });
+
+  it("re-picks the current backend when the old generation answers recovering and its socket then disappears", async () => {
+    const oldBackend = localBackend("local-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    const newBackend = localBackend("local-v1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    const seen = [];
+    const pauses = [];
+    let picks = 0;
+    let activeBackend = oldBackend;
+
+    const requestBackend = async (profile, request) => {
+      seen.push([profile.expected.generation, request.operation]);
+      if (profile.expected.generation === oldBackend.profile.expected.generation) {
+        if (seen.length === 1) throw refusal("recovering");
+        throw new BackendTransportError("backend_transport_unavailable");
+      }
+      return { result: { schemaVersion: 1, runs: [run({ sendDelivery: "inbox" })], nextCursor: null } };
+    };
+
+    const pickBackend = async () => {
+      picks += 1;
+      // First re-pick after recovering still sees the old generation before it finishes switching;
+      // second re-pick after socket disappears sees the new generation.
+      if (picks >= 2) activeBackend = newBackend;
+      return activeBackend;
+    };
+
+    const picked = [];
+    const delivery = await sendTargetDelivery({
+      target: agent,
+      backend: oldBackend,
+      pickBackend,
+      onBackend: (next) => picked.push(next.profile.expected.generation),
+      requestBackend,
+      pause: async (ms) => { pauses.push(ms); },
+    });
+
+    expect(delivery).toBe("inbox");
+    expect(seen).toEqual([
+      [oldBackend.profile.expected.generation, "agent_spawn.list"],
+      [oldBackend.profile.expected.generation, "agent_spawn.list"],
+      [newBackend.profile.expected.generation, "agent_spawn.list"],
+    ]);
+    expect(picked).toEqual([newBackend.profile.expected.generation]);
+    expect(pauses).toEqual([250]);
+  });
+
+  it.each(["backend_transport_unavailable", "backend_transport_generation_mismatch"])(
+    "immediately re-picks and succeeds when %s occurs after a backend switch",
+    async (errorCode) => {
+      const oldBackend = localBackend("local-v1-11111111111111111111111111111111");
+      const newBackend = localBackend("local-v1-22222222222222222222222222222222");
+      const seen = [];
+      const pauses = [];
+      const requestBackend = async (profile, request) => {
+        seen.push([profile.expected.generation, request.operation]);
+        if (profile.expected.generation === oldBackend.profile.expected.generation) {
+          throw new BackendTransportError(errorCode);
+        }
+        return { result: { schemaVersion: 1, runs: [run({ sendDelivery: "inbox" })], nextCursor: null } };
+      };
+
+      const delivery = await sendTargetDelivery({
+        target: agent,
+        backend: oldBackend,
+        pickBackend: async () => newBackend,
+        requestBackend,
+        pause: async (ms) => { pauses.push(ms); },
+      });
+
+      expect(delivery).toBe("inbox");
+      expect(seen).toEqual([
+        [oldBackend.profile.expected.generation, "agent_spawn.list"],
+        [newBackend.profile.expected.generation, "agent_spawn.list"],
+      ]);
+      expect(pauses).toEqual([]);
+    },
+  );
+
+  it("does not loop when backend_transport_unavailable is not a generation switch", async () => {
+    const sameBackend = localBackend("local-v1-33333333333333333333333333333333");
+    const requestBackend = vi.fn(async () => {
+      throw new BackendTransportError("backend_transport_unavailable");
+    });
+    const pickBackend = vi.fn(async () => sameBackend);
+    const pause = vi.fn(async () => {});
+
+    await expect(sendTargetDelivery({
+      target: agent,
+      backend: sameBackend,
+      pickBackend,
+      requestBackend,
+      pause,
+    })).rejects.toMatchObject({
+      code: "dure_send_delivery_unreadable",
+      message: "its backend did not answer (backend_transport_unavailable)",
+    });
+    expect(requestBackend).toHaveBeenCalledTimes(1);
+    expect(pickBackend).toHaveBeenCalledTimes(1);
+    expect(pause).not.toHaveBeenCalled();
+  });
+
+  it("waits briefly when re-picking sees recovering and then switches to the new generation", async () => {
+    const oldBackend = localBackend("local-v1-44444444444444444444444444444444");
+    const newBackend = localBackend("local-v1-55555555555555555555555555555555");
+    const pauses = [];
+    let picks = 0;
+    const pickBackend = async () => {
+      picks += 1;
+      if (picks === 1) return { error: new LocalBackendError("recovering") };
+      return newBackend;
+    };
+    const requestBackend = async (profile) => {
+      if (profile.expected.generation === oldBackend.profile.expected.generation) {
+        throw new BackendTransportError("backend_transport_unavailable");
+      }
+      return { result: { schemaVersion: 1, runs: [run({ sendDelivery: "inbox" })], nextCursor: null } };
+    };
+
+    const delivery = await sendTargetDelivery({
+      target: agent,
+      backend: oldBackend,
+      pickBackend,
+      requestBackend,
+      pause: async (ms) => { pauses.push(ms); },
+    });
+
+    expect(delivery).toBe("inbox");
+    expect(picks).toBe(2);
+    expect(pauses).toEqual([250]);
+  });
+
+  it("follows a backend switch in runSendCommand for read-only delivery lookup and sends once to the new backend", async () => {
+    quiet();
+    const oldBackend = localBackend("local-v1-66666666666666666666666666666666");
+    const newBackend = localBackend("local-v1-77777777777777777777777777777777");
+    let targetBackendCalls = 0;
+    const targetBackend = vi.fn(async () => {
+      targetBackendCalls += 1;
+      return targetBackendCalls === 1 ? oldBackend : newBackend;
+    });
+    const requestBackend = vi.fn(async (profile) => {
+      if (profile.expected.generation === oldBackend.profile.expected.generation) {
+        throw new BackendTransportError("backend_transport_unavailable");
+      }
+      return { result: { schemaVersion: 1, runs: [run({ sendDelivery: "inbox" })], nextCursor: null } };
+    });
+    const sendTracked = vi.fn(async () => ({
+      sessionId: "session-1",
+      workspaceId: "workspace-1",
+      receipt: { kind: "durable_message", interactionId: "message.1", receiptPath: "/private/message.1.json", deliveries: [] },
+    }));
+    const failures = [];
+
+    await runSendCommand(["worker", "ship it"], {
+      parseOptions: parseOpts,
+      loadRegistry: () => ({ agents: [agent] }),
+      resolveAgent: () => agent,
+      send: vi.fn(),
+      sendExactSession: vi.fn(),
+      targetBackend,
+      requestBackend,
+      sendTracked,
+      fail: (message) => { failures.push(message); },
+      environment: {},
+    });
+
+    expect(failures).toEqual([]);
+    expect(targetBackend).toHaveBeenCalledTimes(2);
+    expect(requestBackend).toHaveBeenCalledTimes(2);
+    expect(sendTracked).toHaveBeenCalledTimes(1);
+    expect(sendTracked.mock.calls[0][3]).toBe(newBackend);
+  });
+
+  it("never retries a mutating send when it fails after reaching a backend", async () => {
+    quiet();
+    const oldBackend = localBackend("local-v1-88888888888888888888888888888888");
+    const requestBackend = vi.fn(async () => ({
+      result: { schemaVersion: 1, runs: [run({ sendDelivery: "inbox" })], nextCursor: null },
+    }));
+    const sendTracked = vi.fn(async () => {
+      throw new BackendTransportError("backend_transport_unavailable");
+    });
+    const targetBackend = vi.fn(async () => oldBackend);
+    const failures = [];
+
+    await runSendCommand(["worker", "do not duplicate"], {
+      parseOptions: parseOpts,
+      loadRegistry: () => ({ agents: [agent] }),
+      resolveAgent: () => agent,
+      send: vi.fn(),
+      sendExactSession: vi.fn(),
+      targetBackend,
+      requestBackend,
+      sendTracked,
+      fail: (message) => { failures.push(message); },
+      environment: {},
+    });
+
+    expect(sendTracked).toHaveBeenCalledTimes(1);
+    expect(failures).toHaveLength(1);
   });
 });
 
@@ -402,7 +639,7 @@ describe("which Runs may take dure send only through their inbox", () => {
   /** Releases that never carry the agy launcher's inbox: none may pass.
    * 0.2.130, 0.2.131, 0.2.134, 0.2.135, 0.2.136 and 0.2.138 were published
    * without it; the 0.2.132, 0.2.133 and 0.2.137 tags were burned. If one more is published without it before this
-   * lands, add it here and raise AGY_INBOX_FIRST_RELEASE in send-delivery.mjs
+   * lands, add it here and raise its firstBackendRelease in orchestration-launch-integration.mjs
    * (#1925). */
   const RELEASES_WITHOUT_AGY_INBOX = [
     "0.2.130", "0.2.131", "0.2.132", "0.2.133", "0.2.134", "0.2.135", "0.2.136", "0.2.137",
@@ -411,6 +648,22 @@ describe("which Runs may take dure send only through their inbox", () => {
 
   it.each(RELEASES_WITHOUT_AGY_INBOX)("refuses agy's inbox on %s, which never carries it", async (version) => {
     expect((await check("antigravity", { profile: profile(unix) }, reported(version)))?.code)
+      .toBe("run_send_delivery_unsupported");
+  });
+
+  it("requires Cursor's own inbox release, not merely a backend with Antigravity's inbox", async () => {
+    const backend = { profile: profile(unix) };
+    for (const version of ["0.2.139", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5"]) {
+      const refusal = await check("cursor", backend, reported(version));
+      expect(refusal?.code).toBe("run_send_delivery_unsupported");
+      expect(refusal.message).toContain("which a backend on Dure 0.3.6 or later has.");
+    }
+    for (const version of ["0.3.6", "1.0.0"]) {
+      expect(await check("cursor", backend, reported(version))).toBeNull();
+    }
+    expect((await check("cursor", { profile: profile(pipe, "local") }, reported("1.0.0")))?.message)
+      .toContain("runs only on a macOS or Linux host");
+    expect((await check("cursor", backend, vi.fn(async () => ({ state: "unknown" }))))?.code)
       .toBe("run_send_delivery_unsupported");
   });
 });

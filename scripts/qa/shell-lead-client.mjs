@@ -108,8 +108,9 @@ const installed = join(home, ".local/share/hebbian-ide-cli/channels", channel, "
 const dure = existsSync(installed) ? `'${installed}'` : `'${process.execPath}' '${cliPath}'`;
 const channelPrefix = shellEnv.DURE_APP_CHANNEL === channel ? "" : `DURE_APP_CHANNEL='${channel}' `;
 const workers = ["login-fix", "search-index", "release-notes"];
+writeFileSync(join(home, "worker-brief.txt"), "ok", { mode: 0o600 });
 for (const name of workers) {
-  type(`${channelPrefix}${dure} run --name ${name} --provider claude --runtime terminal --json ok > ~/run-${name}.json 2> ~/run-${name}.err; printf 'RUN_%s_%s\\n' DONE ${name}`);
+  type(`${channelPrefix}${dure} run --name ${name} --provider claude --runtime terminal --json --prompt-file ~/worker-brief.txt > ~/run-${name}.json 2> ~/run-${name}.err; printf 'RUN_%s_%s\\n' DONE ${name}`);
   await until(`dure run ${name}`, screen, (value) => value.includes(`RUN_DONE_${name}`), 240_000);
 }
 const runs = Object.fromEntries(workers.map((name) => {

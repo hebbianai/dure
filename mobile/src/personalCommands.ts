@@ -18,7 +18,14 @@ export interface PersonalWire {
 
 /** Why a computer gave no document (`PersonalFailure`). With `unavailable` it
  *  isn't known whether a command was done; sending it again is safe. */
-type PersonalFailure = "invalid_request" | "agent_unknown" | "remote_unsupported" | "unavailable" | "unknown";
+type PersonalFailure =
+	| "invalid_request"
+	| "agent_unknown"
+	| "remote_unsupported"
+	| "unavailable"
+	/** The upload named is none that is coming in: it waited too long. */
+	| "upload_lost"
+	| "unknown";
 
 /** `hub_personal_query`'s and `hub_personal_command`'s answer. */
 export type PersonalOutcome = { readonly result: unknown } | { readonly failed: PersonalFailure };
@@ -33,11 +40,41 @@ export type PersonalCommand =
 			/** Names this answer: sent again with the same one, it posts once. */
 			readonly clientId: string;
 			readonly readThrough?: number;
+			/** The files it carries, by the ids their uploads gave. */
+			readonly attachments?: readonly string[];
 	  }
-	| { readonly do: "mark_read"; readonly conversation: string; readonly seq: number };
+	| { readonly do: "mark_read"; readonly conversation: string; readonly seq: number }
+	| {
+			readonly do: "upload_begin";
+			readonly conversation: string;
+			readonly name: string;
+			readonly clientId: string;
+			readonly bytes: number;
+			readonly sha256: string;
+	  }
+	| { readonly do: "upload_part"; readonly upload: string; readonly offset: number; readonly data: string }
+	| { readonly do: "upload_end" | "upload_cancel"; readonly upload: string };
 
 /** What a phone may ask (`PersonalQuery`). */
-export type PersonalQuery = Extract<TeamQuery, { read: "recent" | "timeline" }>;
+export type PersonalQuery =
+	| Extract<TeamQuery, { read: "recent" | "timeline" }>
+	| {
+			readonly read: "file";
+			readonly conversation: string;
+			/** The message that carries it. */
+			readonly seq: number;
+			readonly attachment: string;
+			readonly offset: number;
+			readonly limit: number;
+	  };
+
+/** A file that came with a message, whole. */
+export interface ReceivedFile {
+	readonly name: string;
+	/** What its bytes are, as the computer found them. */
+	readonly mediaType: string;
+	readonly dataB64: string;
+}
 
 export const personalCommands = {
 	hubPersonalQuery: (hubId: string, query: PersonalQuery) =>
@@ -45,6 +82,10 @@ export const personalCommands = {
 
 	hubPersonalCommand: (hubId: string, command: PersonalCommand) =>
 		invoke<PersonalOutcome>("hub_personal_command", { id: hubId, input: { boxId: OWN_BOX, command } }),
+
+	/** Shows it in the phone's own viewer. Rejects with `no_app` where nothing
+	 * on the phone opens its kind. */
+	showReceivedFile: (file: ReceivedFile) => invoke<void>("show_received_file", { file }),
 };
 
 /** What `read` makes of the computer's document, or why there is none. */

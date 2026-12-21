@@ -261,13 +261,16 @@ impl AgentInteractionBindingV1 {
     }
 
     /// The timeline epoch a replacement of this binding's runtime writes to
-    /// when its `target` runtime resumes `conversation`. A timeline holds one
-    /// provider conversation: a replacement that continues it keeps the epoch,
-    /// and one that resumes another conversation, as a Chat move after
-    /// Claude's `/clear` in the Terminal does, opens a new, empty epoch named
-    /// by its target runtime. That conversation's history then seeds the new
-    /// epoch as on a first move into Chat, and the earlier rows stay under
-    /// their own epoch.
+    /// when its `target` runtime resumes `conversation`. A timeline holds the
+    /// person's conversation with the Agent: a replacement that continues the
+    /// provider conversation keeps the epoch, and so does one that starts a
+    /// new provider conversation (`None`), as a move to another provider
+    /// does (#2857), whose rows follow the earlier provider's. One that
+    /// resumes another existing conversation, as a Chat move after Claude's
+    /// `/clear` in the Terminal does, opens a new, empty epoch named by its
+    /// target runtime. That conversation's history then seeds the new epoch
+    /// as on a first move into Chat, and the earlier rows stay under their
+    /// own epoch.
     pub fn replacement_timeline_epoch(
         &self,
         conversation: Option<&str>,
@@ -307,6 +310,11 @@ pub struct AgentRuntimeReplacementV1 {
     pub target: AgentProviderRuntimeFenceV1,
     pub target_execution_profile: AgentExecutionProfileV1,
     pub provider_conversation_ref: Option<String>,
+    /// Present when the target runtime runs another provider (#2857): the
+    /// binding then names it, starts a new provider conversation with no
+    /// history of its own to seed, and keeps the timeline epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_provider_id: Option<ProviderIdV1>,
     pub replaced_at_ms: i64,
 }
 
@@ -323,6 +331,12 @@ impl AgentRuntimeReplacementV1 {
         }
         if let Some(reference) = &self.provider_conversation_ref {
             validate_token("providerConversationRef", reference)?;
+        }
+        if self.target_provider_id.is_some() && self.provider_conversation_ref.is_some() {
+            return invalid(
+                "targetProviderId",
+                "another provider starts a new provider conversation",
+            );
         }
         timestamp("replacedAtMs", self.replaced_at_ms)
     }
@@ -446,10 +460,13 @@ impl AgentTurnFailureReasonV1 {
     /// What the HTTP status of a request the provider refused says about the
     /// turn it ended, when the provider says nothing more exact. Only 401 says
     /// the sign-in is gone: a 403 can be a policy, plan or region refusal that
-    /// signing in again cannot fix.
+    /// signing in again cannot fix. A 402 is the account out of credits or
+    /// over its plan, and a 429 is its rate limit: another account can go on
+    /// at once (#3246).
     pub const fn from_http_status(status: Option<u64>) -> Self {
         match status {
             Some(401) => Self::AuthenticationFailed,
+            Some(402) => Self::UsageLimit,
             Some(429) => Self::RateLimit,
             _ => Self::ProviderError,
         }
@@ -643,12 +660,13 @@ impl AgentTimelineItemBodyV1 {
     #[must_use]
     pub fn for_read(self, version: u16) -> Self {
         match self {
-            Self::Notice { notice, markdown } if notice.kind.first_read_version() > version => {
-                Self::Message {
+            Self::Notice { notice, markdown } => match notice.for_read(version) {
+                Some(notice) => Self::Notice { notice, markdown },
+                None => Self::Message {
                     role: AgentTimelineMessageRoleV1::User,
                     markdown,
-                }
-            }
+                },
+            },
             body => body,
         }
     }
@@ -944,6 +962,17 @@ pub enum AgentTimelineMutationV1 {
     StartSession {
         item: AgentTimelineItemDraftV1,
     },
+    /// A turn its provider began by itself, such as Claude's on what a
+    /// background task returned. The store appends `item`, a `TurnStarted`
+    /// lifecycle row naming the turn and its client message, unless a turn
+    /// is active: a prompt's turn that began a moment earlier then holds what
+    /// the provider says. A provider that took the prompt into its own turn
+    /// ends that turn as the prompt's. One that had already ended its own
+    /// turn before the prompt reached it records that end inside the
+    /// prompt's turn, which stays active until its own end.
+    StartTurn {
+        item: AgentTimelineItemDraftV1,
+    },
     /// Something that stays true until the provider says otherwise. The store
     /// appends `item`, provider evidence, unless the newest evidence of its
     /// namespace and kind on the timeline says the same; a timeline without
@@ -1002,6 +1031,19 @@ impl AgentTimelineMutationV1 {
                         ..
                     } => Ok(()),
                     _ => invalid("startSession.item", "must be a session_ready lifecycle row"),
+                }
+            }
+            Self::StartTurn { item } => {
+                item.validate()?;
+                match item.body {
+                    AgentTimelineItemBodyV1::Lifecycle {
+                        state: AgentTimelineLifecycleStateV1::TurnStarted,
+                        ..
+                    } if item.turn_id.is_some() && item.client_message_id.is_some() => Ok(()),
+                    _ => invalid(
+                        "startTurn.item",
+                        "must be a turn_started lifecycle row naming its turn and client message",
+                    ),
                 }
             }
             Self::RecordChange { item, .. } => {
@@ -1532,6 +1574,8 @@ pub struct AgentTimelineFailureV1 {
     pub item_id: AgentTimelineItemIdV1,
     pub created_at_ms: i64,
     pub reason: AgentTurnFailureReasonV1,
+    /// The person's message that opened the turn; none when Dure's own notice
+    /// did, such as a move's, which nobody sends again.
     pub user_input: Option<String>,
 }
 
@@ -1639,6 +1683,18 @@ pub trait AgentTimelineStore: Send + Sync {
         gap: &'a AgentProviderGapV1,
     ) -> DomainStoreFuture<'a, AgentTimelineCommitReceiptV1>;
 
+    /// Replaces the markdown of a committed assistant message row in place when
+    /// a provider's own transcript holds the complete answer that a Host replay
+    /// gap dropped during handover (#2565). Returns the timeline cursor when
+    /// the row changed, or `None` when it already matched or was absent.
+    fn backfill_agent_timeline_assistant_message<'a>(
+        &'a self,
+        interaction_session_id: &'a AgentInteractionSessionIdV1,
+        timeline_epoch: &'a AgentTimelineEpochV1,
+        item_id: &'a AgentTimelineItemIdV1,
+        markdown: &'a str,
+    ) -> DomainStoreFuture<'a, Option<AgentTimelineCursorV1>>;
+
     fn agent_history_hydration_authority<'a>(
         &'a self,
         interaction_session_id: &'a AgentInteractionSessionIdV1,
@@ -1684,6 +1740,17 @@ pub trait AgentTimelineStore: Send + Sync {
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1> {
+        self.record_agent_steer_intent_from(intent, origin, None)
+    }
+
+    /// The same steer journal, with the steered row kept as Dure's `notice`
+    /// when the input is one, such as a backend link's verified sender.
+    fn record_agent_steer_intent_from<'a>(
+        &'a self,
+        intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&'a crate::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
     fn complete_agent_turn_effect<'a>(
@@ -1770,6 +1837,27 @@ fn invalid<T>(field: &'static str, reason: &'static str) -> Result<T, DomainStor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A provider that says no more than the HTTP status: 402 is the
+    /// account out of credits and 429 its rate limit, both limits another
+    /// account moves past (#3246); only 401 is a sign-out.
+    #[test]
+    fn an_http_status_names_the_accounts_limit_or_sign_out() {
+        for (status, reason) in [
+            (Some(401), AgentTurnFailureReasonV1::AuthenticationFailed),
+            (Some(402), AgentTurnFailureReasonV1::UsageLimit),
+            (Some(429), AgentTurnFailureReasonV1::RateLimit),
+            (Some(403), AgentTurnFailureReasonV1::ProviderError),
+            (Some(500), AgentTurnFailureReasonV1::ProviderError),
+            (None, AgentTurnFailureReasonV1::ProviderError),
+        ] {
+            assert_eq!(
+                AgentTurnFailureReasonV1::from_http_status(status),
+                reason,
+                "{status:?}"
+            );
+        }
+    }
 
     fn binding() -> AgentInteractionBindingV1 {
         AgentInteractionBindingV1 {

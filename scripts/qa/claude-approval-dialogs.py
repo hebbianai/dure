@@ -47,6 +47,11 @@ ROWS = 32
 PROMPT = 'Run the release checks.'
 AGENT_PROMPT = 'Check the other side.'
 LONG = 'git log --oneline  # ' + ' '.join(f'word{n}' for n in range(12)) + ' 가나다 라마바 사아자 차카타'
+# Commands Claude's own safety check asks about, also in bypass mode: it cannot
+# tell what `rm -f *` removes after a `cd`. Nothing approves them here.
+SAFETY = 'cd build && rm -f *'
+SAFETY_LONG = f'{SAFETY} && scp -q release-host:/srv/releases/latest/artifacts.tar.gz . && tar -xzf artifacts.tar.gz && ls -la'
+BYPASS = {'mode': 'bypassPermissions', 'ask': []}
 
 
 def bash(command):
@@ -81,9 +86,9 @@ def in_project(name, **fields):
 # pressed before a background agent asks, `after` ones into the dialog. `beside`
 # is what another agent asks at the same time; either may come first. Every
 # case but those with `ask: []` has a rule that Claude asks before it runs a
-# command, so its dialog has Yes and No. Without one, the second option saves
-# rules: the recording keeps the ones pressing `2` saved, and `offers` says
-# the Host offers "Always allow" with them.
+# command, so its dialog has Yes and No. Without one, the second option may
+# save rules: the recording keeps the ones pressing `2` saved, and `offers`
+# says the Host offers "Always allow" with them.
 CASES = {
     'command': (bash('npm run build'), 100, {}),
     'lines': (bash('set -e\n\nfor n in 1 2; do\n  echo "$n"\ndone'), 100, {}),
@@ -108,6 +113,18 @@ CASES = {
     'transcript': (bash('npm run build'), 100, {'before': [b'\x0f'], 'takes': False}),
     'amended': (bash('npm run build'), 100, {'after': [b'\t'], 'takes': False}),
     'taller-than-the-screen': (bash('\n'.join(f'echo {n}' for n in range(40))), 100, {'takes': False}),
+    # Claude's safety checks, the only requests in bypass mode, by the main
+    # conversation and by a background agent. Their dialog says why under the
+    # request, in bypass mode beside the time after which Claude refuses on
+    # its own (#2704).
+    'safety-check': (bash(SAFETY), 100, {}),
+    'safety-check-agent': (bash(SAFETY), 100, {'before': []}),
+    'safety-check-bypass': (bash(SAFETY), 100, BYPASS),
+    'safety-check-agent-bypass': (bash(SAFETY), 100, {**BYPASS, 'before': []}),
+    'safety-check-wrapped': (bash(SAFETY_LONG), 100, {}),
+    'safety-check-wrapped-agent': (bash(SAFETY_LONG), 100, {'before': []}),
+    'safety-check-wrapped-bypass': (bash(SAFETY_LONG), 100, BYPASS),
+    'safety-check-wrapped-agent-bypass': (bash(SAFETY_LONG), 100, {**BYPASS, 'before': []}),
     # Its own questions, which a card shows while the program names their dialog,
     # by the first question also once the person moved on to the next. An
     # option's number answers a question alone that takes one option, and
@@ -134,16 +151,24 @@ class StandIn(ThreadingHTTPServer):
         self.count = 0
 
     def blocks(self, body):
-        texts, results = [], 0
+        texts, results, answers = [], 0, []
         for message in body.get('messages', []):
             content = message['content']
             for block in content if isinstance(content, list) else [{'type': 'text', 'text': content}]:
                 results += block.get('type') == 'tool_result'
+                if block.get('type') == 'tool_result':
+                    answers.append(json.dumps(block.get('content')))
                 if block.get('type') == 'text' and message['role'] == 'user':
                     texts.append(block['text'])
         said = '\n'.join(texts)
         if not body.get('tools'):
             return []
+        # Claude Code 2.1.353 shows a plan from the file it names, not from
+        # the tool's input: write it there, then ask again.
+        plan_file = re.search(r'there is no file at (\S+\.md)\.', ' '.join(answers))
+        if plan_file and self.call[0] == 'ExitPlanMode' and PROMPT in said:
+            steps = [('Write', {'file_path': plan_file.group(1), 'content': self.call[1]['plan']}), self.call]
+            return steps[results - 1:results]
         if AGENT_PROMPT in said and PROMPT not in said:
             if results:
                 return []
@@ -224,7 +249,7 @@ class Claude:
             'hasCompletedOnboarding': True, 'theme': 'light', 'autoUpdates': False,
             'customApiKeyResponses': {'approved': [API_KEY[-20:]], 'rejected': []},
             'hasSeenAutoDefaultNudge': True, 'autoModeOptInDismissed': True,
-            'hasResetAutoModeOptInForDefaultOffer': True,
+            'hasResetAutoModeOptInForDefaultOffer': True, 'bypassPermissionsModeAccepted': True,
             'projects': {str(project): {'hasTrustDialogAccepted': True,
                                         'hasCompletedProjectOnboarding': True, 'allowedTools': []}}})
         (home / '.claude.json').write_text(state)
@@ -233,6 +258,7 @@ class Claude:
         keep = f"""printf '%s\\n' "$(cat)" >> '{self.hooks}'"""
         (home / '.claude' / 'settings.json').write_text(json.dumps({
             'permissions': {'defaultMode': mode, **({'ask': list(ask)} if ask else {})},
+            'skipDangerousModePermissionPrompt': True,
             'hooks': {'PermissionRequest': [{'hooks': [{'type': 'command', 'command': keep, 'timeout': 5}]}]}}))
         environment = {
             'PATH': os.environ.get('PATH', os.defpath), 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8',
@@ -368,9 +394,26 @@ def main():
         print(f'recorded {len(recordings)} dialogs of Claude Code {version} in {directory}', flush=True)
         if options.record_only:
             return 0
+        host, target = hmux_core_target()
+        # Name the target only where it is not the host's, so a Mac shares its usual build.
+        named = [] if target == host else ['--target', target]
         return subprocess.run(
-            ['cargo', 'test', '-p', 'hmux-runtime', '--test', 'claude_approval_dialogs'], cwd=REPOSITORY / 'hmux',
+            ['sh', str(REPOSITORY / 'scripts/build-hmux-product-runtime.sh'), target, '--',
+             'cargo', 'test', *named, '-p', 'hmux-runtime', '--test', 'claude_approval_dialogs'],
+            cwd=REPOSITORY / 'hmux',
             env={**os.environ, 'DURE_CLAUDE_DIALOG_RECORDINGS': str(directory.resolve())}).returncode
+
+
+def hmux_core_target():
+    """This host's triple, and the one it builds the shipping runtime for: its own on macOS, the static one on Linux."""
+    host = next(line.split(': ', 1)[1] for line in subprocess.run(
+        ['rustc', '-vV'], check=True, capture_output=True, text=True).stdout.splitlines() if line.startswith('host: '))
+    if host.endswith('-apple-darwin'):
+        return host, host
+    if host.startswith('x86_64-unknown-linux-'):
+        # A Linux host builds the terminal core only for the static target Dure ships.
+        return host, 'x86_64-unknown-linux-musl'
+    raise SystemExit(f'the Claude dialog check runs on macOS or Linux x86_64, not {host}')
 
 
 if __name__ == '__main__':

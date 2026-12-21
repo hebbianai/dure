@@ -166,9 +166,10 @@ function fixtureConversation(
 		readProviderHistory: refuse,
 		enqueueTurn: refuse,
 		continueTurn: refuse,
-		startTurn: async (request) => {
+		startTurn: refuse,
+		deliverInput: async (request) => {
 			onStart(request.input);
-			return "accepted";
+			return "started";
 		},
 		steerTurn: refuse,
 		answerPending: refuse,

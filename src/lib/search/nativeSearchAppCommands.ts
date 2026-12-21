@@ -7,13 +7,16 @@ import {
 	type AppCommandUnavailable,
 	appCommandApplies,
 	appCommandSpaceTargets,
+	appCommandViewTargets,
 	appCommands,
 	type PlainAppCommandId,
 	type SpaceCommandId,
+	type ViewCommandId,
 } from "@/lib/commands/appCommands";
 import { t } from "@/lib/i18n";
 import type { NativeSearchItem } from "@/lib/search/nativeSearch";
 import {
+	platformShortcutLabels,
 	resolveShortcuts,
 	type ShortcutOverrides,
 } from "@/lib/settings/shortcutBindings";
@@ -72,7 +75,7 @@ function spaceCommandItems(
 			title: t(perSpace.title, { name: space.name }),
 			detail: t("search.appCommand.label"),
 			keywords: commandKeywords(command),
-			...withKeys(step ? [step] : undefined),
+			...withKeys(step ? [platformShortcutLabels(step)] : undefined),
 			action: {
 				type: "app-command",
 				command: command.id as SpaceCommandId,
@@ -80,6 +83,26 @@ function spaceCommandItems(
 			},
 		};
 	});
+}
+
+/** One row per view the window can open, shown on the rail or not: a view
+ * the person hid stays one search away. */
+function viewCommandItems(
+	command: AppCommand,
+	context: AppCommandContext,
+): NativeSearchItem[] {
+	return appCommandViewTargets(context).map((view) => ({
+		id: `command:app:${command.id}:${view.key}`,
+		kind: "command",
+		title: t(command.title, { name: view.name }),
+		detail: t("search.appCommand.label"),
+		keywords: [...commandKeywords(command), ...view.keywords],
+		action: {
+			type: "app-command",
+			command: command.id as ViewCommandId,
+			view: view.key,
+		},
+	}));
 }
 
 export function appCommandSearchItems(
@@ -94,7 +117,9 @@ export function appCommandSearchItems(
 		.flatMap((command) =>
 			command.perSpace
 				? spaceCommandItems(command, command.perSpace, context)
-				: [
+				: command.perView
+					? viewCommandItems(command, context)
+					: [
 						commandItem(
 							command,
 							command.shortcutId ? keysById.get(command.shortcutId) : undefined,

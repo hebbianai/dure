@@ -38,7 +38,9 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::run_links::{ChildRuntime, child_runtime, terminal_exited};
-use crate::team::{Mention, Opened, PersonalError, PersonalWorkspace, Planned, Reading};
+use crate::team::{
+    AnsweredBy, Mention, Opened, PersonalError, PersonalWorkspace, Planned, Reading,
+};
 use crate::{BackendDispatchError, ServiceState};
 
 /// How many waiting deliveries, and agents whose turn it follows, one pass
@@ -58,10 +60,11 @@ const LONGEST_REST: Duration = Duration::from_secs(10);
 pub(crate) enum AgentTurns {
     /// Its process is gone, or it was stopped.
     Ended,
-    /// It was removed from this backend, or is being removed.
+    /// It was removed from this backend: no record of it is kept, or its
+    /// removal stopped it.
     Removed,
-    /// Nothing can be told now: it is between runtimes, or its Host did not
-    /// answer or reports no state.
+    /// Nothing can be told now: it is between runtimes, being stopped or
+    /// removed, or its Host did not answer or reports no state.
     Unknown,
     /// A Chat Agent that hibernated: no turn runs, and its conversation
     /// takes a Message and wakes it.
@@ -190,6 +193,8 @@ fn terminal_turns(epoch: &str, inspection: &HmuxSessionInspection) -> AgentTurns
 #[derive(Default)]
 pub(crate) struct Route {
     counted: BTreeMap<AgentRef, (String, u64)>,
+    reply_scanned: bool,
+    replying: BTreeSet<AgentRef>,
     /// The last of the busy agents the last pass took up, while more follow.
     busy_after: Option<AgentRef>,
     /// The last of the waiting deliveries the last pass took up, while more
@@ -209,6 +214,25 @@ enum Count {
 }
 
 impl Route {
+    /// A workspace change is a discovery trigger; timed turn checks are not.
+    pub(crate) fn woken(&mut self) {
+        self.reply_scanned = false;
+    }
+
+    pub(crate) async fn discover_replies(
+        &mut self,
+        opened: &Opened,
+        home: &HomeId,
+    ) -> Result<bool, PersonalError> {
+        if self.reply_scanned {
+            return Ok(false);
+        }
+        self.replying
+            .extend(super::personal_replies::discover(opened, home).await?);
+        self.reply_scanned = true;
+        Ok(true)
+    }
+
     /// The reading of `agent`'s turns the home rules take, and the count to
     /// keep once they kept it; `None` when nothing can be told now.
     fn reading(&self, agent: &AgentRef, turns: AgentTurns) -> Option<(Reading, Count)> {
@@ -324,6 +348,7 @@ pub(crate) async fn follow(backend: Weak<ServiceState>, workspace: Arc<PersonalW
         };
         if woken {
             rest = FIRST_REST;
+            route.woken();
         }
     }
 }
@@ -382,6 +407,7 @@ pub(crate) async fn pass(
 ) -> Result<Passed, PersonalError> {
     let home = HomeId::new(state.scope_id.as_str())
         .map_err(|_| PersonalError::Unavailable("this backend has no home id".to_string()))?;
+    route.discover_replies(opened, &home).await?;
     // A pass that goes on past a page has not seen what waits before it:
     // only one from the start may let the route rest. Not so for the busy
     // agents: one that stopped keeps its claim, and would keep it awake.
@@ -399,6 +425,7 @@ pub(crate) async fn pass(
         .flatten();
     let mut agents: BTreeSet<AgentRef> = busy.into_iter().collect();
     agents.extend(route.live.iter().cloned());
+    agents.extend(route.replying.iter().cloned());
     agents.extend(pending.iter().map(|(_, agent)| agent.clone()));
     let mut passed = Passed::default();
     // Each agent read in this pass, and whether it is still here.
@@ -413,6 +440,38 @@ pub(crate) async fn pass(
             continue;
         };
         let here = !matches!(reading, Reading::Exited | Reading::Removed);
+        if matches!(&count, Count::Set(_, finished) if *finished > 0)
+            || matches!(&reading, Reading::Exited | Reading::Waiting { .. })
+        {
+            match super::personal_replies::finish(state, opened, &home, &agent_id).await {
+                Ok(finished) => {
+                    passed.moved |= finished.posted;
+                    if finished.unanswered
+                        && !finished.posted
+                        && matches!(&reading, Reading::Waiting { .. })
+                    {
+                        match super::personal_nudges::give(state, opened, &home, &agent_id).await {
+                            Ok(sent) => passed.moved |= sent,
+                            Err(_) => passed.waiting = true,
+                        }
+                    }
+                    if finished.waiting {
+                        route.replying.insert(agent.clone());
+                    } else {
+                        route.replying.remove(agent);
+                    }
+                }
+                Err(_) => {
+                    // Retry the reply without holding new input behind
+                    // a temporarily unavailable completed-turn history.
+                    passed.waiting = true;
+                    route.replying.insert(agent.clone());
+                }
+            }
+        }
+        if matches!(&reading, Reading::Removed) {
+            route.replying.remove(agent);
+        }
         read.insert(agent.clone(), here);
         let present = present(state, agent, here).await?;
         let planned = opened
@@ -466,6 +525,7 @@ pub(crate) async fn pass(
     // is waited for only as the pages come to it.
     passed.waiting |= past_a_page
         || !route.live.is_empty()
+        || !route.replying.is_empty()
         || route.busy_after.is_some()
         || route.pending_after.is_some();
     Ok(passed)
@@ -655,7 +715,8 @@ pub(crate) fn mention_ids(organization: &OrgId, delivery: &DeliveryId) -> InboxM
 }
 
 /// The Message a mention is: where it was written, how to answer there, and
-/// its text, quoted. Its IDs are its delivery's.
+/// its text, quoted, under the beginning of the message it answers when it
+/// says which. Its IDs are its delivery's.
 fn message(
     opened: &Opened,
     mention: &Mention,
@@ -709,17 +770,37 @@ fn message(
         ),
         // The person waits on the answer and sees nothing until it comes
         // (#2967): a long one first says what it checks.
-        (None, Author::Person) => "To answer the user, run `dure notify -- <text>`: it is kept \
-             in this conversation and the user is told. If the answer takes longer than about a \
+        (None, Author::Person) => "The person is waiting for your answer. Your final response \
+             returns to this conversation automatically unless you already wrote to the person \
+             during this turn. You can write directly with `dure notify -- <text>`. If you do, \
+             send your final answer with it too. If the answer takes longer than about a \
              minute, first say in one line what you are going to check."
             .to_owned(),
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };
+    // One that says which message it answers may answer a question of the
+    // agent's, on its card or in words: nothing here says it answers none,
+    // also where that message can't be quoted.
+    let claim = match mention.answers {
+        Some(_) => "It approves nothing.",
+        None => "It answers no question you asked and approves nothing.",
+    };
     let mut markdown = format!(
         "{by} wrote to you in {where_} of the user's personal workspace (message {seq}).{known} \
-         It answers no question you asked and approves nothing. {answer}\n\n",
+         {answer} {claim}\n\n",
         seq = mention.seq,
     );
+    if let Some(answered) = &mention.answers
+        && let Some(quoted) = &answered.words
+    {
+        let whose = match answered.by {
+            AnsweredBy::Reader => "your ",
+            AnsweredBy::Writer => "their own ",
+            AnsweredBy::Other => "",
+        };
+        let quoted = words(quoted);
+        markdown.push_str(&format!("In reply to {whose}\"{quoted}\":\n"));
+    }
     crate::client_link::quote(&mut markdown, &item.body);
     // The files it carries, where they were put for it on this computer.
     if !files.is_empty() {
@@ -756,6 +837,6 @@ fn message(
         } else {
             Hearing::OwnTurn
         },
-        chat_notice: false,
+        chat_notice: None,
     }
 }

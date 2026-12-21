@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.2.156"
+version = "0.3.4"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -115,6 +115,14 @@ memchr = "2.8.2"
 # The one writer of a message's files, shared with the phone hubs; the
 # Windows app saves pastes and drops with it too.
 dure-private-files = { path = "../crates/dure-app/private-files" }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# The menu bar item, or tray icon, the frontend draws (`src/menu_bar.rs`). It
+# stays off the common `tauri` line above, the macos-private-api allowlist
+# contract that tauri-build and scripts/linux-desktop-contract.test.mjs read;
+# tauri-build leaves `tray-icon` out of that check (tauri-build 2.7.4
+# src/manifest.rs), and the tray exists on desktops alone.
+tauri = { version = "2", features = ["tray-icon"] }
 
 [target.'cfg(unix)'.dependencies]
 # The phone hub this app hosts (`src/hub`), and the transcript reads and

@@ -164,6 +164,7 @@ async fn admitted_switch(
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -189,6 +190,7 @@ fn switch(
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     }
 }
 

@@ -21,10 +21,6 @@
   justify-content: flex-start;
 }
 
-.talk__row--undelivered > .chat__meta {
-  color: var(--destructive);
-}
-
 /* An agent that was removed takes no message: that, and how old its messages
    are while the computer can't be reached. */
 .talk__closed {
@@ -34,4 +30,38 @@
 
 .talk__closed p {
   margin: 0;
+}
+
+/* One file a row, each as wide as it needs: side by side, the same files would
+   stand differently in each language. */
+.talk .chat__files {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* What the agent asks the person (`talkAsk.ts`), between the messages and the
+   box: the Work row's own card, whose text it may hold in full, scrolled where
+   it outgrows half the screen. */
+.talk__asks {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: 50%;
+  margin: 0;
+  padding: 0 16px 8px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.talk__asks[hidden] {
+  display: none;
+}
+
+.talk__asks > .work-approval {
+  margin: 0;
+}
+
+/* A question has the approval's frame: one kind of card above the box. */
+.talk__asks > .talk-ask {
+  border: 1px solid color-mix(in srgb, var(--status-blocked) 24%, transparent);
 }

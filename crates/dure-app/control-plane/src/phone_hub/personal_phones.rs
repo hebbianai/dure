@@ -71,14 +71,26 @@ impl PersonalBackend for PersonalPhones {
             .ok_or_else(BackendFailure::deadline_exceeded)?
             .map_err(|error| failure(personal_ops::personal_error(error)))?;
         let workspace = Arc::clone(&self.workspace);
+        let state = self.phones.backend()?;
         // Read before the phone is told that it is watching.
         let mut seen = opened.changed();
         Ok(self.phones.told(|tell| async move {
-            while opened.changed_past(seen, LOOKS_AGAIN).await.is_ok()
-                && workspace.opened().await.is_ok()
-            {
+            loop {
+                let delivery_changed = tokio::select! {
+                    changed = opened.changed_past(seen, LOOKS_AGAIN) => {
+                        if changed.is_err() { return; }
+                        false
+                    }
+                    changed = super::personal_delivery::changed(&state) => {
+                        if changed.is_err() { return; }
+                        true
+                    }
+                };
+                if workspace.opened().await.is_err() {
+                    return;
+                }
                 let now = opened.changed();
-                if now != seen && !tell.changed() {
+                if (delivery_changed || now != seen) && !tell.changed() {
                     return;
                 }
                 seen = now;

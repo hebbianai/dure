@@ -4,6 +4,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Sidebar } from "@/components/sidebar/Sidebar";
 import { t } from "@/lib/i18n";
+import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
 
@@ -17,8 +18,13 @@ vi.mock("@/components/automations/AutomationsPane", () => ({
 
 beforeEach(() => {
 	useWindowSidebarStore.setState({ open: true, tab: "automations" });
+	// An install that keeps every icon (#2847): the rail shows what it folds.
 	useStore.setState((state) => ({
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" },
+		uiPrefs: {
+			...state.uiPrefs,
+			interfaceMode: "pro",
+			railViews: normalizeRailViewMarks(undefined, true),
+		},
 	}));
 });
 

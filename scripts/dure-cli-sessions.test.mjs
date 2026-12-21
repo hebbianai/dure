@@ -416,6 +416,35 @@ describe("dure sessions list/show/read", () => {
     });
   });
 
+  // dure ls shows a Session and its workspace by their beginnings (#2924).
+  it.each([["sessions", "show"], ["inspect"]])("takes a Session and workspace as dure ls shows them through %j", (...command) => {
+    const root = temporaryRoot();
+    const part = (head) => head.padEnd(32, "0");
+    const own = hmuxSession(1, { session_id: `session-${part("970661a0")}`, workspace_id: `workspace-${part("970661a0")}` });
+    const twin = hmuxSession(2, { session_id: `session-${part("970661ff")}`, workspace_id: `workspace-${part("970661ff")}` });
+    const hmux = installHmuxStub(root, [own, twin]);
+
+    const shown = runCli(root, hmux, [...command, "970661a0", "--workspace", "970661a0", "--json"]);
+    expect(shown.status, shown.stderr).toBe(0);
+    expect(JSON.parse(shown.stdout).session).toMatchObject({ sessionId: own.session_id, workspaceId: own.workspace_id,
+      liveness: { state: "alive" } });
+
+    // Both take a Session without its workspace too.
+    const alone = runCli(root, hmux, [...command, "970661a0", "--json"]);
+    expect(alone.status, alone.stderr).toBe(0);
+    expect(JSON.parse(alone.stdout).session).toMatchObject({ sessionId: own.session_id, workspaceId: own.workspace_id });
+    // Without a Session, the command answers with its usage.
+    const missing = runCli(root, hmux, [...command, "--workspace", "970661a0"]);
+    expect(missing.status).not.toBe(0);
+    expect(missing.stderr).toContain("Usage:");
+    expect(missing.stderr).not.toContain("RangeError");
+
+    const refused = runCli(root, hmux, [...command, "970661", "--workspace", "970661"]);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("2 Sessions match 970661 --workspace 970661. Retry with one of them:\n" +
+      `  ${own.session_id} --workspace ${own.workspace_id}\n  ${twin.session_id} --workspace ${twin.workspace_id}`);
+  });
+
   it("projects the canonical exited failure through the existing show surface", () => {
     const root = temporaryRoot();
     const failure = {

@@ -224,6 +224,59 @@ describe("the conversations with the person's agents", () => {
 		stop();
 	});
 
+	it("are asked for at once when the person tries again, not after the pause their server is in", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		build.down = true;
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.getState().sources[0].state).toBe("unreachable");
+		const asked = build.status.mock.calls.length;
+		build.down = false;
+		made.again("build");
+		// It is read meanwhile, and says so.
+		expect(made.getState().sources[0].state).toBe("reading");
+		await vi.advanceTimersByTimeAsync(10);
+		expect(build.status).toHaveBeenCalledTimes(asked + 1);
+		expect(made.getState()).toMatchObject({ rows: { length: 1 }, sources: [{ state: "ready" }] });
+		// One that was read is left alone.
+		made.again();
+		await vi.advanceTimersByTimeAsync(10);
+		expect(build.status).toHaveBeenCalledTimes(asked + 1);
+		expect(made.getState().sources[0].state).toBe("ready");
+		stop();
+	});
+
+	it("of a server are listed for the view of one from what a server is asked, and again once the list holds more", async () => {
+		const build = backend(
+			"build",
+			Array.from({ length: 60 }, (_, at) => ({ conversation: `c${at}`, atMs: 1_000 - at })),
+		);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		const there = made.workspaceOf("build");
+		if (!there) throw new Error("the server's workspace was not reached");
+		const listed = async () => {
+			const answer = await there.client.query(there.organization, { read: "conversations", limit: 100 });
+			return "answer" in answer && answer.answer === "conversations" ? answer.items.length : answer;
+		};
+		expect(await listed()).toBe(50);
+		const heard = vi.fn();
+		const unwatch = there.client.watch(there.organization, heard);
+		await settle();
+		heard.mockClear();
+		await made.more();
+		// The view is told to read again, and lists each one the list holds.
+		expect(heard).toHaveBeenCalledWith({ gap: true, events: [] });
+		expect(await listed()).toBe(60);
+		expect(build.queries.every(({ read }) => read === "recent")).toBe(true);
+		unwatch();
+		stop();
+	});
+
 	it("ask a server that does not keep them yet for nothing but whether it does, less and less often", async () => {
 		const build = backend("build");
 		build.says = { says: "old" };
@@ -524,6 +577,71 @@ describe("the conversations with the person's agents", () => {
 		expect(build.held).toBe(3);
 		// What was read stays in sight for the next time.
 		expect(made.getState().rows).toHaveLength(1);
+	});
+
+	it("hold the same watch on a server as the conversation open beside them", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stopList = made.watch();
+		await settle();
+		expect(build.held).toBe(2);
+		const there = made.workspaceOf("build");
+		const open: unknown[] = [];
+		const stopOpen = there?.client.watch("org-build", (watched) => open.push(watched));
+		await settle();
+		// It reads what is there now, and asks the server for no watch of its own.
+		expect(open).toEqual([{ gap: true, events: [] }]);
+		expect(build.held).toBe(2);
+		await build.tell();
+		expect(open).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(build.held).toBe(3);
+		// The list going leaves the conversation its watch.
+		stopList();
+		await build.tell();
+		expect(open).toHaveLength(3);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(build.held).toBe(4);
+		stopOpen?.();
+		await build.tell();
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(build.held).toBe(4);
+	});
+
+	it("leave a conversation open beside them no watch while nobody sees the window", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		let seen = true;
+		const told = new Set<() => void>();
+		const see = async (now: boolean) => {
+			seen = now;
+			for (const listener of told) listener();
+			await settle();
+		};
+		const visibility = {
+			visible: () => seen,
+			onChange: (listener: () => void) => {
+				told.add(listener);
+				return () => told.delete(listener);
+			},
+		};
+		const { made } = list({ build }, { visibility });
+		made.setSources(sources("build"));
+		const stopList = made.watch();
+		await settle();
+		const open: unknown[] = [];
+		const stopOpen = made.workspaceOf("build")?.client.watch("org-build", (watched) => open.push(watched));
+		await settle();
+		await see(false);
+		await build.tell();
+		const held = build.held;
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(build.held).toBe(held);
+		await see(true);
+		expect(build.held).toBe(held + 1);
+		stopOpen?.();
+		stopList();
+		expect(told.size).toBe(0);
 	});
 
 	it("ask nothing while nobody sees the window, also of a server that is away", async () => {

@@ -4,6 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UsageRecentReport } from "@/lib/ipc";
+import { claudeLogin } from "@/test/claudeLoginUsageFixture";
 
 const {
 	addPanel,
@@ -269,7 +270,6 @@ describe("AccountsPage", () => {
 			u5: {
 				claude: emptyUsage(),
 				codex: emptyUsage(),
-				claudeAccounts: [],
 				codexAccounts: [],
 				codexAccountSnapshots: [
 					{
@@ -316,7 +316,7 @@ describe("AccountsPage", () => {
 		const scope = within(codexSection as HTMLElement);
 		expect(scope.getByText("7%")).toBeTruthy();
 		expect(scope.getByText("18%")).toBeTruthy();
-		expect(scope.getByText(/3일 후 재설정|resets in 3d/i)).toBeTruthy();
+		expect(scope.getByText(/3일 후 재설정|resets in 3 days/i)).toBeTruthy();
 	});
 
 	it("shows each Antigravity account's groups of models, and no usage line for the person's own login", () => {
@@ -343,7 +343,6 @@ describe("AccountsPage", () => {
 			u5: {
 				claude: emptyUsage(),
 				codex: emptyUsage(),
-				claudeAccounts: [],
 				codexAccounts: [],
 				antigravityAccountSnapshots: [
 					{
@@ -419,7 +418,6 @@ describe("AccountsPage", () => {
 			u5: {
 				claude: emptyUsage(),
 				codex: emptyUsage(),
-				claudeAccounts: [],
 				codexAccounts: [],
 				claudeAccountSnapshots: [
 					{
@@ -432,6 +430,15 @@ describe("AccountsPage", () => {
 							{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 100, resetsAt: nowSec + 2 * 86_400 },
 						],
 					},
+				],
+				claudeLogins: [
+					claudeLogin("acc-work", {
+						capturedAt: nowSec - 60,
+						weekly: { usedPercent: 31, resetsAt: nowSec + 3 * 86_400 },
+						modelWeekly: [
+							{ model: "Fable 5.1", usedPercent: 100, resetsAt: nowSec + 2 * 86_400 },
+						],
+					}),
 				],
 			},
 			u24: null,
@@ -469,7 +476,6 @@ describe("AccountsPage", () => {
 			u5: {
 				claude: emptyUsage(),
 				codex: emptyUsage(),
-				claudeAccounts: [],
 				codexAccounts: [],
 				claudeAccountSnapshots: [
 					{
@@ -482,6 +488,16 @@ describe("AccountsPage", () => {
 							{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 100, resetsAt: resetAt },
 						],
 					},
+				],
+				claudeLogins: [
+					claudeLogin("acc-idle", {
+						capturedAt,
+						resetWindows: [
+							{ kind: "weekly", resetAt },
+							{ kind: "modelWeekly", name: "Fable 5.1", resetAt },
+						],
+						lastCheck: { checkedAt: nowSec - 60, error: "claude_usage_login_expired" },
+					}),
 				],
 			},
 			u24: null,

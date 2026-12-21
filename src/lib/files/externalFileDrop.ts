@@ -81,6 +81,14 @@ export async function prepareDroppedFilePayloads(
   return payloads;
 }
 
+/** A file a draft holds, counted by its size (`bytes`) where it says one,
+ * else by its bytes read in (`dataB64`). A file sent already, which goes
+ * again as it is, says only its size. */
+export type DraftFile = { fileName: string } & (
+  | { dataB64: string }
+  | { bytes: number }
+);
+
 /** The files a draft that already holds `current` takes from `added`. One
  * send saves the whole draft at once, so the draft as a whole stays within
  * what one save takes (MAX_EXTERNAL_DROP_FILES, MAX_EXTERNAL_DROP_BYTES),
@@ -88,15 +96,15 @@ export async function prepareDroppedFilePayloads(
  * other file in the draft has, ignoring case (`notes-2.txt`): one message's
  * files are saved in one directory, which refuses two with one name, and on
  * a case-insensitive volume `Notes.txt` and `notes.txt` are one name. */
-export function draftFilesToAdd(
-  current: readonly DroppedFilePayload[],
-  added: readonly DroppedFilePayload[],
-): DroppedFilePayload[] {
+export function draftFilesToAdd<Added extends DraftFile>(
+  current: readonly DraftFile[],
+  added: readonly Added[],
+): Added[] {
   if (current.length + added.length > MAX_EXTERNAL_DROP_FILES) {
     throw new ExternalFileDropError("too_many_files");
   }
   const bytes = [...current, ...added].reduce(
-    (total, file) => total + payloadByteLength(file),
+    (total, file) => total + draftFileBytes(file),
     0,
   );
   if (bytes > MAX_EXTERNAL_DROP_BYTES) {
@@ -110,8 +118,10 @@ export function draftFilesToAdd(
   });
 }
 
-/** The decoded size of a payload's base64 data. */
-function payloadByteLength({ dataB64 }: DroppedFilePayload): number {
+/** A draft file's size: as it says, or its read bytes as decoded. */
+function draftFileBytes(file: DraftFile): number {
+  if ("bytes" in file) return file.bytes;
+  const { dataB64 } = file;
   const padding = dataB64.endsWith("==") ? 2 : dataB64.endsWith("=") ? 1 : 0;
   return (dataB64.length / 4) * 3 - padding;
 }
@@ -143,13 +153,13 @@ export function isExternalFileDrag(dataTransfer: DataTransfer | null): boolean {
  * system empties on its own. */
 export function pastedFiles(
   clipboard: {
-    readonly files: ArrayLike<File>;
-    readonly types: readonly string[];
+    readonly files?: ArrayLike<File>;
+    readonly types?: readonly string[];
     getData(format: string): string;
   } | null,
 ): File[] {
-  if (!clipboard || clipboard.files.length === 0) return [];
-  const words = clipboard.types.includes("text/plain")
+  if (!clipboard?.files || clipboard.files.length === 0) return [];
+  const words = clipboard.types?.includes("text/plain")
     ? clipboard.getData("text/plain").trim()
     : "";
   if (words && words !== clipboard.getData("text/uri-list").trim()) return [];

@@ -44,6 +44,20 @@ describe("observedProviderExit", () => {
 		).toEqual({ itemId: "exit", reason: null });
 	});
 
+	it("says until when the backend holds a session whose starts kept failing", () => {
+		expect(
+			observedProviderExit(
+				page([
+					lifecycle("exit", 1_000, "session_exited", '{"reason":"runtime_start_failed"}'),
+				]),
+			),
+		).toEqual({
+			itemId: "exit",
+			reason: "runtime_start_failed",
+			heldUntilMs: 1_000 + 30 * 60 * 1000,
+		});
+	});
+
 	it("ends the episode at a later ready and says nothing without session rows", () => {
 		expect(
 			observedProviderExit(

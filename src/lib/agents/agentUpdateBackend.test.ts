@@ -6,6 +6,9 @@ import {
 	type DureAgentRuntimeProjectionInspectResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { ManagedAgentInputError } from "@/lib/sessions/managed/managedAgentInputError";
+import { PaneCommandError } from "@/lib/workspace/pane/paneCommandError";
 import { useStore } from "@/store";
 import { managedAgentFixture } from "@/test/agentFixtures";
 
@@ -16,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 	route: vi.fn(),
 	follow: vi.fn(),
 	resume: vi.fn(),
+	send: vi.fn(),
 }));
 vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
 	...(await original<object>()),
@@ -32,6 +36,10 @@ vi.mock("@/lib/agents/agentRuntimeProfileSwitch", async (original) => ({
 vi.mock("@/lib/agents/agentRuntimeStoreProjector", () => ({
 	projectAgentRuntimeTransition: mocks.follow,
 }));
+vi.mock("@/lib/sessions/managed/managedAgentInput", async (original) => ({
+	...(await original<object>()),
+	sendHmuxAgentCommandInput: mocks.send,
+}));
 vi.mock("@/lib/agents/agentRuntimeTransitionAction", () => ({
 	resumeAgentRuntimeRepair: mocks.resume,
 }));
@@ -41,6 +49,7 @@ const candidate = {
 	agentId: AGENT,
 	sessionId: "session-1",
 	name: "docs",
+	profileId: "local",
 	fromVersion: "0.2.142",
 	toVersion: "0.2.150",
 };
@@ -356,5 +365,111 @@ describe("Start again", () => {
 			providerCode: "exit_1",
 			routeAuthority,
 		});
+	});
+});
+
+describe("a message to an agent", () => {
+	const { message, host, asks, setAsk } = agentUpdateBackend;
+
+	const failed = (
+		deliveryState: ManagedAgentInputError["deliveryState"],
+		code = "code",
+	) =>
+		Object.assign(new ManagedAgentInputError(code, "text"), { deliveryState });
+
+	it("goes to the session it is for, guarded, without waiting for the person's text", async () => {
+		mocks.send.mockResolvedValue({});
+		await expect(message(AGENT, "session-1", "hello")).resolves.toBe("sent");
+		expect(mocks.send).toHaveBeenCalledWith(
+			useStore.getState().agents[0],
+			"hello",
+			true,
+			0,
+		);
+		await expect(message(AGENT, "session-0", "hello")).resolves.toBe(
+			"not_sent",
+		);
+		await expect(message("gone", "session-1", "hello")).resolves.toBe(
+			"not_sent",
+		);
+		expect(mocks.send).toHaveBeenCalledTimes(1);
+	});
+
+	it("counts as sent unless nothing was written, and tells unsent text apart", async () => {
+		const outcomes = [
+			[failed("not_written"), "not_sent"],
+			[failed("not_written", "hmux_input_draft_pending"), "unsent_text"],
+			[new PaneCommandError("pane_changed", "moved"), "not_sent"],
+			[failed("unknown"), "sent"],
+			[failed("body_written_submit_unknown"), "sent"],
+		] as const;
+		for (const [error, outcome] of outcomes) {
+			mocks.send.mockRejectedValueOnce(error);
+			await expect(message(AGENT, "session-1", "hello")).resolves.toBe(outcome);
+		}
+	});
+
+	const reportedBy = (
+		source: HmuxAgentRuntimeState["source"],
+		programStatus?: HmuxAgentRuntimeState["programStatus"],
+	) =>
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				"session-1": {
+					terminalEpoch: "epoch-1",
+					revision: "1",
+					observedThroughOutputSeq: "1",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "none",
+					source,
+					programStatus,
+				},
+			},
+		});
+
+	it("reads whether the agent itself reported in its session, by its hooks or by its status line at rest", () => {
+		reportedBy("process_lifecycle");
+		expect(host(AGENT).reported).toBe(false);
+		for (const state of ["working", "blocked", "error"] as const) {
+			reportedBy("process_lifecycle", { state, app: "claude-code" });
+			expect(host(AGENT).reported).toBe(false);
+		}
+		for (const state of ["idle", "done"] as const) {
+			reportedBy("process_lifecycle", { state, app: "claude-code" });
+			expect(host(AGENT).reported).toBe(true);
+		}
+		reportedBy("provider_event");
+		expect(host(AGENT).reported).toBe(true);
+	});
+
+	it("names no session for a Chat or a removed agent", () => {
+		expect(host(AGENT).session).toBe("session-1");
+		expect(host("gone").session).toBeUndefined();
+		useStore.setState({
+			agents: [
+				managedAgentFixture({
+					id: AGENT,
+					sessionId: "session-1",
+					interactionProfile: {
+						kind: "structured_protocol",
+					} as never,
+				}),
+			],
+		});
+		expect(host(AGENT).session).toBeUndefined();
+	});
+
+	it("keeps what each agent was asked until it is forgotten", () => {
+		const ask = { sessionId: "session-1", version: "0.2.150" };
+		setAsk(AGENT, ask);
+		setAsk("agent-2", ask);
+		expect(asks()).toEqual({ [AGENT]: ask, "agent-2": ask });
+		setAsk(AGENT, null);
+		expect(useStore.getState().uiPrefs.agentUpdateAsks).toEqual({
+			"agent-2": ask,
+		});
+		setAsk("agent-2", null);
+		expect(asks()).toEqual({});
 	});
 });

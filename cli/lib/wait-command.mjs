@@ -18,9 +18,11 @@ import { CommandExit } from "./process-exit.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ambiguousSelectionText, listRunRecords, listedAgentsAmbiguity, selectRunRecord } from "./run-agent-selection.mjs";
 import { callerParent, registryParent } from "./run-parent.mjs";
+import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 import { childrenObserver, unfinishedLaunch } from "./run-children.mjs";
 import { parseChildrenCursor } from "./children-cursor.mjs";
 import { CHILDREN_WAIT_MODES, childrenCondition } from "./children-wait.mjs";
+import { shortIds } from "./short-id.mjs";
 
 const WAIT_HELP = `dure wait — Observe one completion condition without controlling its target
 
@@ -141,15 +143,20 @@ export function parseWaitArguments(args) {
   };
 }
 
-/** The Run record of the agent a selector names, or undefined when none does. */
+/** A backend's refusal to list its Run records, with its own code. */
+const runsUnavailable = (error) => Object.assign(
+  new Error(error.message ?? "The backend's Run records are unavailable."), { code: error.code });
+
+/** The Run record of the agent a selector names, or undefined when none does.
+ * The beginning of an Agent or operation ID selects too (selectRunRecord). */
 async function agentRun(selector, { backend, listRuns, deadlineMs }) {
   const listed = await listRuns({ backend, selector, deadlineMs });
-  if (listed.error) {
-    throw Object.assign(new Error(listed.error.message ?? "The backend's Run records are unavailable."),
-      { code: listed.error.code });
-  }
+  if (listed.error) throw runsUnavailable(listed.error);
   const selected = await selectRunRecord({ page: listed.page, selector, backend,
-    requestBackend: performBackendProfileRequest, retry: (agentId) => ["wait", agentId] });
+    requestBackend: performBackendProfileRequest, retry: (agentId) => ["wait", agentId],
+    listAfter: (cursor) => listRuns({ backend, cursor, deadlineMs }) });
+  // Reading the page a beginning selects on can fail as the first read can.
+  if (selected.error && !selected.error.candidates) throw runsUnavailable(selected.error);
   if (selected.error) invalid(selected.error.message + " " + selected.error.candidates.map((run) => run.agentId).join(", "));
   return selected.run;
 }
@@ -188,8 +195,14 @@ async function sessionConversation(session, { backend, localBackend, findChatAge
  * conversation of an agent a Run started. An explicit Session or the app's
  * Agent list names a Session; otherwise the Run record from `readRuns()`
  * names the agent and the runtime it runs on now. */
-async function responseTarget(options, { registry, backend, readRuns, listRuns, observeRun, environment }) {
-  if (options.workspaceId) return { sessionId: options.query, workspaceId: options.workspaceId };
+async function responseTarget(options, { registry, backend, readRuns, listRuns, observeRun, environment, querySession }) {
+  if (options.workspaceId) {
+    // A Session and workspace as `dure ls` shows them, by their beginnings.
+    const pair = await wholeSessionPair({ sessionId: options.query, workspaceId: options.workspaceId,
+      list: (keep) => sessionCensus(keep, { backend, collect: querySession }) });
+    if (pair.error) invalid(pair.error.message);
+    return pair;
+  }
   const registryAvailable = registry?.state === "available";
   const matches = registryAvailable
     ? matchingAgents(registry, options.query, { callerSessionId: environment.HMUX_SESSION_ID }) : [];
@@ -343,7 +356,7 @@ export async function collectWait(options, {
     if (chatInput && options.until === "acknowledged") invalid("A Chat agent's conversation input is never acknowledged; wait for it to be observed, which is when a turn takes it up.");
     if (subject === "children") await readRuns();
     if (subject === "response") {
-      target = await responseTarget(options, { registry, backend, readRuns, listRuns, observeRun, environment });
+      target = await responseTarget(options, { registry, backend, readRuns, listRuns, observeRun, environment, querySession });
       if (options.afterTurn !== undefined) {
         if (target.agentId !== undefined) invalid("--after-turn and --terminal-epoch resume a terminal Session's wait; this agent runs on the chat runtime.");
         target = { ...target, afterTurn: options.afterTurn, terminalEpoch: options.terminalEpoch };
@@ -528,9 +541,9 @@ export async function runWaitCommand(args, { resolveContext, hmuxCommand, signal
     if (error instanceof CommandExit) throw error;
     report = { apiVersion: "dure.wait/v1", state: "unknown", error: { code: "wait_arguments_invalid", message: error.message }, exitCode: 2 };
   }
-  const childLines = report.subject === "children" && Array.isArray(report.observation?.children)
-    ? report.observation.children.map((child) => `  ${child.name}\t${child.agentId}\t${child.state}\n`).join("")
-    : "";
+  const children = report.subject === "children" && Array.isArray(report.observation?.children) ? report.observation.children : [];
+  const shown = shortIds(children.map((child) => child.agentId));
+  const childLines = children.map((child) => `  ${child.name}\t${shown(child.agentId)}\t${child.state}\n`).join("");
   const nextLine = report.subject === "children" && report.observation?.cursor
     ? `next: ${nextChildrenWait(options, report.observation.cursor)}\n` : "";
   output(options?.json || args.includes("--json") ? `${JSON.stringify(report)}\n`

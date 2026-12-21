@@ -1,11 +1,13 @@
 //! Posting, editing and removing messages, and who each one reaches.
 
 use super::admit::Reach;
+use super::ask::Answered;
 use super::asked::Asked;
 use super::decide::Draft;
 use super::signed::{SignedDelete, SignedEdit, SignedPost, follows};
 use super::{Change, Host, Refusal, Reply};
 use crate::admission::AGENT_POSTS;
+use crate::ask::{Answers, Question};
 use crate::conversation::{
     Conversation, Delivery, DeliveryState, MAX_MENTIONS, Message, Sender, SignedAs, check_body,
 };
@@ -24,6 +26,8 @@ pub(super) struct Posting<'a> {
     pub(super) mentions: &'a [PrincipalId],
     pub(super) attachments: &'a [AttachmentId],
     pub(super) client_id: &'a ClientId,
+    pub(super) ask: Option<&'a Question>,
+    pub(super) answers: Option<&'a Answers>,
     pub(super) signed: Option<&'a SignedPost>,
 }
 
@@ -84,7 +88,17 @@ impl Draft<'_> {
         }
         let root = self.thread_root(posting)?;
         let files = self.attached(actor, posting, &place)?;
-        let body = self.wording(actor, posting.body, !files.is_empty())?;
+        let seq = found.last_seq + 1;
+        let ask = self.asks(actor, &found, posting)?;
+        let Answered {
+            answers,
+            words,
+            settles,
+        } = self.answered(actor, &found, posting, seq)?;
+        let body = match words {
+            Some(words) => words,
+            None => self.wording(actor, posting.body, !files.is_empty())?,
+        };
 
         let mentions = self.mentions(actor, posting.mentions, &found, &place)?;
         let signed = self.brought(&actor.principal, posting.signed)?;
@@ -97,7 +111,6 @@ impl Draft<'_> {
             delivered,
             not_delivered,
         } = self.admit_reach(&sender, reached, posting.conversation);
-        let seq = found.last_seq + 1;
         let thread_root = root.as_ref().map(|root| root.seq);
         let message = Message {
             id: self.ids.message(),
@@ -116,6 +129,8 @@ impl Draft<'_> {
             not_delivered: not_delivered.clone(),
             reactions: Vec::new(),
             attachments: files,
+            ask,
+            answers,
             device: signed.as_ref().and(self.caller.device.clone()),
             sent_at_ms: signed.as_ref().and(posting.signed).map(|it| it.sent_at_ms),
             signed,
@@ -125,6 +140,7 @@ impl Draft<'_> {
         }
         let append = Change::AppendMessage(Box::new(message.clone()));
         self.changes.push(append);
+        self.changes.extend(settles);
         for agent in delivered {
             let (home, agent_ref) = self
                 .host
@@ -298,7 +314,7 @@ impl Draft<'_> {
     /// one that was deleted. Asked before the message is looked for: whoever
     /// may not read there does not learn which messages exist, or which are
     /// gone.
-    fn readable(
+    pub(super) fn readable(
         &self,
         actor: &Actor,
         conversation: &ResourceId,
@@ -336,6 +352,18 @@ impl Draft<'_> {
             action::MESSAGE_EDIT_OWN,
             &self.host.message_ref(&message.id),
         )?;
+        // A card shows what was asked and what was chosen: whoever changes
+        // their mind writes another message.
+        if message.ask.is_some() {
+            return Err(Refusal::InvalidAsk("not_edited".into()));
+        }
+        if message
+            .answers
+            .as_ref()
+            .is_some_and(|it| it.value.is_some())
+        {
+            return Err(Refusal::InvalidAnswer("not_edited".into()));
+        }
         let signed = self.brought(&actor.principal, signed)?;
         if let Some(next) = &signed {
             // The same edit sent again is done.

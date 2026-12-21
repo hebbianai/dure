@@ -140,6 +140,7 @@ async fn incompatible_structured_target_is_rejected_before_admission_or_effects(
                 effort: None,
                 permission_mode: None,
             }),
+            target_provider_id: None,
         },
     )
     .await
@@ -242,6 +243,7 @@ async fn pi_unsupported_permission_preserves_source_before_any_effect() {
                     effort: None,
                     permission_mode: Some(permission),
                 }),
+                target_provider_id: None,
             },
         )
         .await

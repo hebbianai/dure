@@ -5,6 +5,7 @@ import {
 	type PersonalClientOptions,
 	createPersonalTeamClient,
 } from "@/lib/team/client/personalTeamClient";
+import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 
 const WORKSPACE = { organization: "org-mine", person: "prn-me" };
 
@@ -138,9 +139,10 @@ describe("the personal workspace's client", () => {
 			limit: 50,
 		});
 		if (!("answer" in read) || read.answer !== "messages") throw new Error(`no messages: ${JSON.stringify(read)}`);
-		// A state this build has no word for is not read as a settled question.
+		// A form or a state this build has no word for is read as unknown: never
+		// as a card it would draw half of, nor as a settled question.
 		expect(read.messages.map((each) => [each.ask, each.answers])).toEqual([
-			[ask, undefined],
+			[{ ...ask, response: { kind: "unknown" } }, undefined],
 			[undefined, answers],
 			[{ state: "unknown" }, undefined],
 		]);
@@ -582,5 +584,240 @@ describe("the personal workspace's watch", () => {
 		const watch = vi.fn(() => new Promise<unknown>(() => {}));
 		client(calls({ watch })).watch("org-other", () => {})();
 		expect(watch).not.toHaveBeenCalled();
+	});
+
+	/** A backend whose watch answers once it is told to, with `page(cursor)`
+	 * and what else it is given. */
+	function heldWatch() {
+		const asked: (string | undefined)[] = [];
+		const waiting: ((answer: unknown) => void)[] = [];
+		const watch = vi.fn(
+			(cursor: string | undefined) =>
+				new Promise<unknown>((resolve) => {
+					asked.push(cursor);
+					waiting.push(resolve);
+				}),
+		);
+		const answer = (cursor: string, extra: Record<string, unknown> = {}) => waiting.shift()?.(page(cursor, extra));
+		return { asked, watch, answer };
+	}
+	const posted = (seq: number) => ({ events: [{ event: "posted", ...message(seq, "prn-agent") }] });
+
+	it("holds one watch for all who watch the workspace, and tells each what came", async () => {
+		const backend = heldWatch();
+		const mine = client(calls({ watch: backend.watch }));
+		const list: unknown[] = [];
+		const open: unknown[] = [];
+		const stopList = mine.watch("org-mine", (watched) => list.push(watched));
+		const stopOpen = mine.watch("org-mine", (watched) => open.push(watched));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined]));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1"]));
+		backend.answer("k2", posted(4));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2"]));
+		const told = [
+			{ gap: true, events: [] },
+			{ gap: false, events: [{ event: "posted", message: expect.objectContaining({ seq: 4 }) }] },
+		];
+		expect(list).toEqual(told);
+		expect(open).toEqual(told);
+		stopList();
+		stopOpen();
+	});
+
+	it("tells one that comes once the watch is held a gap of its own at once, and asks nothing more for it", async () => {
+		const backend = heldWatch();
+		const mine = client(calls({ watch: backend.watch }));
+		const stopList = mine.watch("org-mine", () => {});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1"]));
+		const open: unknown[] = [];
+		const stopOpen = mine.watch("org-mine", (watched) => open.push(watched));
+		await vi.waitFor(() => expect(open).toEqual([{ gap: true, events: [] }]));
+		backend.answer("k2", posted(5));
+		await vi.waitFor(() => expect(open).toHaveLength(2));
+		expect(open[1]).toEqual({ gap: false, events: [expect.objectContaining({ event: "posted" })] });
+		expect(backend.asked).toEqual([undefined, "k1", "k2"]);
+		stopList();
+		stopOpen();
+	});
+
+	it("tells one that comes while the host is away the next page as a gap", async () => {
+		vi.useFakeTimers();
+		const answers: unknown[] = [page("k1", { gap: true })];
+		const watch = vi.fn(async () => {
+			const next = answers.shift();
+			if (next === undefined) throw { code: "team_unreachable" };
+			return next === "held" ? new Promise<unknown>(() => {}) : next;
+		});
+		const mine = client(calls({ watch }), [], { restartMs: 1_000 });
+		const stopList = mine.watch("org-mine", () => {});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(watch).toHaveBeenCalledTimes(2);
+		const open: unknown[] = [];
+		const stopOpen = mine.watch("org-mine", (watched) => open.push(watched));
+		// It is asked at once for the one that came, and is still away.
+		await vi.advanceTimersByTimeAsync(0);
+		expect(watch).toHaveBeenCalledTimes(3);
+		expect(open).toEqual([]);
+		// Back from where it was: what came meanwhile, and a gap for the one
+		// that has read nothing yet.
+		answers.push(page("k2", posted(6)), "held");
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(watch).toHaveBeenCalledTimes(5);
+		expect(open).toEqual([{ gap: true, events: [expect.objectContaining({ event: "posted" })] }]);
+		stopList();
+		stopOpen();
+	});
+
+	it("tells nothing more to one that stopped watching while it took in what it was told", async () => {
+		const backend = heldWatch();
+		const mine = client(calls({ watch: backend.watch }));
+		const stopList = mine.watch("org-mine", () => {});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1"]));
+		let taken = () => {};
+		const open = vi.fn(
+			() =>
+				new Promise<void>((resolve) => {
+					taken = resolve;
+				}),
+		);
+		const stopOpen = mine.watch("org-mine", open);
+		await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+		backend.answer("k2", posted(7));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		stopOpen();
+		taken();
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2"]));
+		expect(open).toHaveBeenCalledTimes(1);
+		stopList();
+	});
+
+	it("goes on for the others, and for itself, when one fails to take in a page", async () => {
+		const said = vi.spyOn(console, "error").mockImplementation(() => {});
+		const backend = heldWatch();
+		const mine = client(calls({ watch: backend.watch }));
+		const list: unknown[] = [];
+		let pages = 0;
+		const stopList = mine.watch("org-mine", (watched) => list.push(watched));
+		const stopOpen = mine.watch("org-mine", () => {
+			pages += 1;
+			if (pages === 2) throw new Error("taken in badly");
+		});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(2));
+		backend.answer("k2", posted(8));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2"]));
+		backend.answer("k3", posted(9));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2", "k3"]));
+		expect(list).toHaveLength(3);
+		expect(pages).toBe(3);
+		expect(said).toHaveBeenCalledTimes(1);
+		said.mockRestore();
+		stopList();
+		stopOpen();
+	});
+
+	it("asks at once for one that comes while it waits to ask again after a failure", async () => {
+		vi.useFakeTimers();
+		let away = true;
+		const asked: number[] = [];
+		const watch = vi.fn(async (): Promise<unknown> => {
+			asked.push(Date.now());
+			if (away) throw { code: "team_unreachable" };
+			return asked.length === 2 ? page("k1", { gap: true }) : new Promise<unknown>(() => {});
+		});
+		const mine = client(calls({ watch }), [], { restartMs: 30_000 });
+		const stopOpen = mine.watch("org-mine", () => {});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(watch).toHaveBeenCalledTimes(1);
+		away = false;
+		const list: unknown[] = [];
+		const stopList = mine.watch("org-mine", (watched) => list.push(watched));
+		await vi.advanceTimersByTimeAsync(0);
+		// Asked when it came, not 30 s after the failure; the gap is followed
+		// at once.
+		expect(asked).toEqual([asked[0], asked[0], asked[0]]);
+		expect(list).toEqual([{ gap: true, events: [] }]);
+		stopOpen();
+		stopList();
+	});
+
+	it("tells one that comes while nobody sees the window nothing until there is a page", async () => {
+		const backend = heldWatch();
+		let seen = true;
+		const mine = client(calls({ watch: backend.watch }), [], { visible: () => seen });
+		const stopList = mine.watch("org-mine", () => {});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1"]));
+		seen = false;
+		const open: unknown[] = [];
+		const stopOpen = mine.watch("org-mine", (watched) => open.push(watched));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(open).toEqual([]);
+		seen = true;
+		backend.answer("k2", posted(10));
+		await vi.waitFor(() => expect(open).toEqual([{ gap: true, events: [expect.objectContaining({ event: "posted" })] }]));
+		stopList();
+		stopOpen();
+	});
+
+	it("goes on while anyone watches, stops with the last, and starts from now after that", async () => {
+		const backend = heldWatch();
+		const mine = client(calls({ watch: backend.watch }));
+		const stopList = mine.watch("org-mine", () => {});
+		const stopOpen = mine.watch("org-mine", () => {});
+		await vi.waitFor(() => expect(backend.asked).toHaveLength(1));
+		backend.answer("k1", { gap: true });
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1"]));
+		stopOpen();
+		backend.answer("k2");
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2"]));
+		stopList();
+		backend.answer("k3");
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(backend.asked).toEqual([undefined, "k1", "k2"]);
+		const again: unknown[] = [];
+		const stopAgain = mine.watch("org-mine", (watched) => again.push(watched));
+		await vi.waitFor(() => expect(backend.asked).toEqual([undefined, "k1", "k2", undefined]));
+		backend.answer("k4", { gap: true });
+		await vi.waitFor(() => expect(again).toEqual([{ gap: true, events: [] }]));
+		stopAgain();
+	});
+});
+
+describe("the personal workspace in the client store", () => {
+	it("names an agent let in by its first message after the window read who is in (#2958)", async () => {
+		let registered = false;
+		let second: (page: unknown) => void = () => {};
+		const pages: Promise<unknown>[] = [
+			Promise.resolve({ schemaVersion: 1, answer: { answer: "watched", with: { gap: true, events: [], cursor: "k1", more: false } } }),
+			new Promise((resolve) => {
+				second = resolve;
+			}),
+		];
+		const given = calls({
+			watch: vi.fn(() => pages.shift() ?? new Promise<unknown>(() => {})),
+			// The backend knows it in the workspace only once it wrote.
+			agents: vi.fn(async () => ({
+				schemaVersion: 1,
+				agents: registered ? [{ agentId: "ag-scout", principal: "prn-scout" }] : [],
+			})),
+		});
+		const store = createTeamClientStore(client(given, [{ id: "ag-scout", name: "Scout" }]));
+		await store.start();
+		const people = () => store.getState().workspaces.get("org-mine")?.people;
+		await vi.waitFor(() => expect(people()?.has("prn-me")).toBe(true));
+		expect(people()?.has("prn-scout")).toBe(false);
+		registered = true;
+		const said = { event: "posted", ...message(1, "prn-scout", "Done.") };
+		second({ schemaVersion: 1, answer: { answer: "watched", with: { gap: false, events: [said], cursor: "k2", more: false } } });
+		await vi.waitFor(() => expect(people()?.get("prn-scout")?.name).toBe("Scout"));
+		store.stop();
 	});
 });

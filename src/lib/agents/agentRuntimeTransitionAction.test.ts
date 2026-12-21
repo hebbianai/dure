@@ -2,20 +2,29 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { agentRuntimeProjectionContext } from "@/test/dureAgentRuntimeFixtures";
 
 const mocks = vi.hoisted(() => ({
+	createClient: vi.fn(),
 	inspect: vi.fn(),
 	inspectTransitionIntent: vi.fn(),
 	transition: vi.fn(),
 	repair: vi.fn(),
 	project: vi.fn(),
+	prepare: vi.fn(),
 }));
 
-vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
-	...(await original<object>()),
-	createDureAgentRuntimeClient: () => ({
-		...mocks,
-		inspectExact: mocks.inspect,
-	}),
-}));
+vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => {
+	const { inspectChangeOver } = await import("@/test/dureAgentRuntimeFixtures");
+	return {
+		...(await original<object>()),
+		createDureAgentRuntimeClient: (options?: { profileId?: string }) => {
+			mocks.createClient(options);
+			return {
+				...mocks,
+				inspectExact: mocks.inspect,
+				inspectChange: inspectChangeOver(mocks.inspect),
+			};
+		},
+	};
+});
 vi.mock("@/lib/ipc/dureBackend", async (original) => ({
 	...(await original<object>()),
 	resolveSelectedDureBackendRouteAuthority: async () => routeAuthority,
@@ -26,7 +35,15 @@ vi.mock("@/lib/sessions/managed/managedAgentRehostConvergence", () => ({
 vi.mock("@/lib/agents/agentRuntimeStoreProjector", () => ({
 	projectAgentRuntimeTransition: mocks.project,
 }));
+vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", async (original) => ({
+	...(await original<object>()),
+	resolveAgentRuntimeCredentialPreparation: () =>
+		Object.assign(mocks.prepare, { targetCredentialId: "work" }),
+}));
 
+import { AmbiguousAgentRuntimeTargetError } from "@/lib/agents/agentBackendProfile";
+import { DureAgentRuntimeChangeRefusal } from "@/lib/ipc/dureAgentRuntime";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { useStore } from "@/store";
 import { agentFixture, managedBindingFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -34,6 +51,7 @@ import { prepareAgentProjectMove } from "./agentProjectMove";
 import {
 	refreshAgentRuntimeRepair,
 	resumeAgentRuntimeRepair,
+	switchAgentRuntimeCredential,
 	transitionAgentRuntime,
 } from "./agentRuntimeTransitionAction";
 
@@ -75,6 +93,19 @@ const result = {
 	backendProfileId: admitted.backendProfileId,
 	routeAuthority,
 };
+// The runtime at the revision the change was asked from (the intent's).
+const asItWas = {
+	...result,
+	state: "stable",
+	selectionRevision: intent.sourceSelectionRevision,
+	interactionProfile: "native_cli",
+	launchSelection: intent.sourceLaunchSelection,
+};
+const refused = (code: string) =>
+	new DureBackendRequestError(code, code, {
+		kind: "operation",
+		disposition: "retry_same",
+	});
 
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -146,6 +177,148 @@ describe("admitted runtime actions", () => {
 			}),
 		);
 		expect(mocks.repair).not.toHaveBeenCalled();
+	});
+});
+
+describe("a change the backend refused, read once after it (#2662)", () => {
+	/** Asks the change, which the backend answers with `answer`; the runtime
+	 * then reads as `after` (an Error for a read that fails). */
+	const toChat = (answer: Error, after: object) => {
+		mocks.transition.mockImplementation(async () => {
+			if (after instanceof Error) mocks.inspect.mockRejectedValue(after);
+			else mocks.inspect.mockResolvedValue(after);
+			throw answer;
+		});
+		return transitionAgentRuntime({
+			agentId: "agent-1",
+			targetInteractionProfile: "structured_protocol",
+		}).catch((error: unknown) => error);
+	};
+
+	it("says nothing changed, in the backend's own words, when the runtime reads as it was", async () => {
+		const answer = refused("provider_credential_profile_unavailable");
+		const error = await toChat(answer, asItWas);
+		expect(error).toBeInstanceOf(DureAgentRuntimeChangeRefusal);
+		expect(error).toMatchObject({
+			code: answer.code,
+			message: answer.message,
+			failure: answer.failure,
+		});
+		expect(mocks.transition).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		// A request lost on its way may still run.
+		["lost on its way", new Error("transport response lost"), asItWas],
+		[
+			"the backend did not give",
+			new DureBackendRequestError(
+				"agent_runtime_transition_transport_failed",
+				"The request was lost.",
+				{ kind: "transport" },
+			),
+			asItWas,
+		],
+		[
+			"still under way",
+			refused("provider_credential_profile_unavailable"),
+			admitted,
+		],
+		[
+			"read in vain",
+			refused("provider_credential_profile_unavailable"),
+			new Error("backend unavailable"),
+		],
+	])("keeps a refusal %s as it is", async (_, answer, after) => {
+		await expect(toChat(answer, after)).resolves.toBe(answer);
+		expect(mocks.transition).toHaveBeenCalledOnce();
+	});
+
+	// Sent again, it would name the same login and be refused the same way.
+	it("sends a change that names no login once, refused for the agent's own login added again", async () => {
+		const answer = refused("provider_credential_profile_stale_generation");
+		await expect(toChat(answer, asItWas)).resolves.toBeInstanceOf(
+			DureAgentRuntimeChangeRefusal,
+		);
+		expect(mocks.transition).toHaveBeenCalledOnce();
+	});
+});
+
+describe("a switch whose new login was added again since it read it (#2662, #2877)", () => {
+	const STALE = "provider_credential_profile_stale_generation";
+	const login = (generation: number) => ({
+		kind: "credential_reference",
+		reference_id: "work",
+		credential_generation: generation,
+	});
+	// This switch, admitted: it may still finish.
+	const switching = {
+		...admitted,
+		targetInteractionProfile: "native_cli",
+		targetExecutionProfile: login(1),
+	};
+	/** From the runtime as it was, the backend answers the first send with
+	 * `first`, after which the runtime reads as `after`, and a second send
+	 * with `second`. */
+	const switchToWork = (
+		first: Error,
+		after: object,
+		second: () => Promise<unknown>,
+	) => {
+		let generation = 0;
+		mocks.prepare.mockImplementation(async () => login(++generation));
+		mocks.inspect.mockResolvedValue(asItWas);
+		mocks.project.mockReturnValue({
+			selectionRevision: asItWas.selectionRevision,
+		});
+		mocks.transition
+			.mockImplementationOnce(async () => {
+				mocks.inspect.mockResolvedValue(after);
+				throw first;
+			})
+			.mockImplementationOnce(second);
+		return switchAgentRuntimeCredential("agent-1", "work").catch(
+			(error: unknown) => error,
+		);
+	};
+	const sentLogins = () =>
+		mocks.transition.mock.calls.map(
+			([request]) => request.targetExecutionProfile,
+		);
+
+	it("reads the login anew and sends the switch once more", async () => {
+		await expect(
+			switchToWork(refused(STALE), asItWas, async () => result),
+		).resolves.toEqual(result);
+		expect(sentLogins()).toEqual([login(1), login(2)]);
+	});
+
+	it("keeps the second refusal, after which nothing changed either", async () => {
+		const again = refused(STALE);
+		const error = await switchToWork(refused(STALE), asItWas, async () => {
+			throw again;
+		});
+		expect(error).toBeInstanceOf(DureAgentRuntimeChangeRefusal);
+		expect(error).toMatchObject({ code: STALE });
+		expect(sentLogins()).toEqual([login(1), login(2)]);
+	});
+
+	it.each([
+		[
+			"a login that can't be used",
+			refused("provider_credential_profile_unavailable"),
+			asItWas,
+		],
+		// It may still finish: a second send could apply it twice.
+		["a switch still under way", refused(STALE), switching],
+		[
+			"an answer the backend did not give",
+			new Error("transport response lost"),
+			asItWas,
+		],
+	])("sends nothing more for %s", async (_, answer, after) => {
+		await switchToWork(answer, after, async () => result);
+		expect(sentLogins()).toEqual([login(1)]);
 	});
 });
 
@@ -401,15 +574,181 @@ describe("reading a parked change afresh", () => {
 			}),
 		).rejects.toThrow();
 		await vi.waitFor(() =>
-			expect(
-				useStore.getState().agentRuntimeRepair["agent-1"]?.change,
-			).toBe("unknown"),
+			expect(useStore.getState().agentRuntimeRepair["agent-1"]?.change).toBe(
+				"unknown",
+			),
 		);
 		// The older read answers that the runtime was stable.
 		answer({ ...result, state: "stable" });
 		await older;
-		expect(
-			useStore.getState().agentRuntimeRepair["agent-1"]?.change,
-		).toBe("unknown");
+		expect(useStore.getState().agentRuntimeRepair["agent-1"]?.change).toBe(
+			"unknown",
+		);
+	});
+});
+
+describe("transitionAgentRuntime with two hosts sharing an agent ID", () => {
+	const remoteAuthority = testDureBackendRouteAuthority(
+		"ssh-dev",
+		"backend-remote-1",
+		"ssh-dev",
+	);
+	const localProject = {
+		id: "project-local",
+		name: "Local",
+		path: "/repo",
+		kind: "local" as const,
+		isRepo: true,
+	};
+	const remoteProject = {
+		id: "project-remote",
+		name: "Remote",
+		path: "/srv/repo",
+		kind: "ssh" as const,
+		sshHostId: "ssh-dev",
+		isRepo: true,
+	};
+	const localAgent = agentFixture({
+		id: "agent-1",
+		provider: "claude",
+		projectId: localProject.id,
+		sessionId: "sess-local",
+		runtimeBinding: managedBindingFixture({
+			source: "local",
+			hostId: "local",
+			backendProfileId: "local",
+			sessionId: "sess-local",
+		}),
+	});
+	const remoteAgent = agentFixture({
+		id: "agent-1",
+		provider: "claude",
+		projectId: remoteProject.id,
+		sessionId: "sess-remote",
+		runtimeBinding: {
+			schemaVersion: 1,
+			runtime: "hmux_managed_v1",
+			source: "ssh",
+			hostId: "ssh-dev",
+			backendProfileId: "ssh-dev",
+			sessionId: "sess-remote",
+			workspaceId: "ws-remote",
+			createIdempotencyKey: "create-remote-1",
+			commandBridgeNonce: "nonce-remote-1",
+		},
+	});
+
+	beforeEach(() => {
+		useStore.setState({
+			agents: [localAgent, remoteAgent],
+			projects: [localProject, remoteProject],
+		});
+		const remoteStable = {
+			state: "stable" as const,
+			agentId: "agent-1",
+			interactionProfile: "native_cli" as const,
+			executionProfile: { kind: "provider_default" as const },
+			selectionRevision: 2,
+			sessionId: "sess-remote",
+			providerConversationRef: null,
+			launchSelection: {
+				model: "claude-opus-4-6",
+				effort: "high",
+				permissionMode: "default" as const,
+			},
+			backend: { id: "ssh-dev", generation: "backend-remote-1" },
+			backendProfileId: "ssh-dev",
+			routeAuthority: remoteAuthority,
+		};
+		mocks.inspect.mockResolvedValue(remoteStable);
+		mocks.transition.mockResolvedValue({
+			...remoteStable,
+			selectionRevision: 3,
+			launchSelection: {
+				model: "claude-sonnet-4-6",
+				effort: "high",
+				permissionMode: "default" as const,
+			},
+		});
+		mocks.project.mockReturnValue({
+			ownerKey: "remote-owner",
+			routeAuthority: remoteAuthority,
+			selectionRevision: 2,
+			launchSelection: remoteStable.launchSelection,
+		});
+	});
+
+	it("reaches only the remote backend when backendProfileId matches the remote agent", async () => {
+		await transitionAgentRuntime({
+			agentId: "agent-1",
+			backendProfileId: "ssh-dev",
+			expectedRouteAuthority: remoteAuthority,
+			targetInteractionProfile: "preserve",
+			targetLaunchSelectionUpdate: (source) => ({
+				...source,
+				model: "claude-sonnet-4-6",
+			}),
+		});
+
+		expect(mocks.createClient).toHaveBeenCalledWith({ profileId: "ssh-dev" });
+		expect(mocks.createClient).not.toHaveBeenCalledWith({ profileId: "local" });
+		expect(mocks.transition).toHaveBeenCalledWith(
+			expect.objectContaining({
+				agentId: "agent-1",
+				routeAuthority: remoteAuthority,
+				targetLaunchSelection: expect.objectContaining({
+					model: "claude-sonnet-4-6",
+				}),
+			}),
+		);
+		expect(mocks.project).toHaveBeenCalledWith(
+			"agent-1",
+			expect.objectContaining({ backendProfileId: "ssh-dev" }),
+			"ssh-dev",
+		);
+	});
+
+	it("declines an ambiguous bare ID without inspecting or mutating either host", async () => {
+		await expect(
+			transitionAgentRuntime({
+				agentId: "agent-1",
+				targetInteractionProfile: "preserve",
+				targetLaunchSelectionUpdate: (source) => ({
+					...source,
+					model: "claude-sonnet-4-6",
+				}),
+			}),
+		).rejects.toThrow(AmbiguousAgentRuntimeTargetError);
+
+		expect(mocks.inspect).not.toHaveBeenCalled();
+		expect(mocks.transition).not.toHaveBeenCalled();
+		expect(mocks.project).not.toHaveBeenCalled();
+	});
+
+	it("declines when two records share both agent ID and backend profile", async () => {
+		useStore.setState({
+			agents: [
+				localAgent,
+				remoteAgent,
+				{ ...remoteAgent, sessionId: "sess-remote-2" },
+			],
+			projects: [localProject, remoteProject],
+		});
+
+		await expect(
+			transitionAgentRuntime({
+				agentId: "agent-1",
+				backendProfileId: "ssh-dev",
+				targetInteractionProfile: "preserve",
+				targetLaunchSelectionUpdate: (source) => ({
+					...source,
+					model: "claude-sonnet-4-6",
+				}),
+			}),
+		).rejects.toThrow(AmbiguousAgentRuntimeTargetError);
+
+		expect(mocks.inspect).not.toHaveBeenCalled();
+		expect(mocks.transition).not.toHaveBeenCalled();
+		expect(mocks.project).not.toHaveBeenCalled();
 	});
 });

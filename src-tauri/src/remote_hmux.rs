@@ -874,20 +874,9 @@ fn list_remote_sessions(
     within: Duration,
 ) -> Result<(Vec<RemoteCatalogSession>, Option<String>), String> {
     let started = Instant::now();
-    let remaining = || within.saturating_sub(started.elapsed());
     let config = build_config(target)?.opened_for(login);
-    let mut accepted = config.host_key.accepted().clone();
-    // The compatibility config (a second key-file read) is built only for a
-    // box whose gateway predates the facts protocol.
-    let listed = match list_sessions_with_facts_over_ssh(config, remaining()) {
-        Err(error) if error.is_unsupported_protocol_version() => {
-            let config = build_config(target)?.opened_for(login);
-            accepted = config.host_key.accepted().clone();
-            list_sessions_over_ssh(config, remaining())
-        }
-        listed => listed,
-    };
-    listed
+    let accepted = config.host_key.accepted().clone();
+    list_sessions_with_facts_over_ssh(config, within.saturating_sub(started.elapsed()))
         .map(|sessions| (sessions, accepted.fingerprint()))
         .map_err(|error| format!("{}: {error}", error.code()))
 }

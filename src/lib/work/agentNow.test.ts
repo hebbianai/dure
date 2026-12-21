@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { currentLang, setLang } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
-import { agentNow, unansweredSinceMs } from "./agentNow";
+import { resolveAgentState } from "@/lib/agents/agentStateModel";
+import { agentNow, unansweredSinceMs, workedFor } from "./agentNow";
 
 const running = (programStatus: HmuxAgentRuntimeState["programStatus"]) => ({
 	lifecycle: "running" as const,
@@ -8,25 +10,79 @@ const running = (programStatus: HmuxAgentRuntimeState["programStatus"]) => ({
 });
 
 describe("agentNow", () => {
-	it("says an agent responds while it works or connects, since the person's message waits for its answer", () => {
-		expect(agentNow("working", { askedAtMs: 1_000 })).toEqual({ kind: "responding", sinceMs: 1_000 });
-		expect(agentNow("connecting")).toEqual({ kind: "responding" });
+	it("says an agent works or connects, as its mark names it, since the person's message waits for its answer", () => {
+		expect(agentNow("working", { askedAtMs: 1_000 })).toEqual({ kind: "responding", display: "working", sinceMs: 1_000 });
+		expect(agentNow("connecting")).toEqual({ kind: "responding", display: "connecting" });
+	});
+
+	it("keeps counting once the agent wrote back and works on: since its Host showed the running turn start", () => {
+		const turn = { ...running(undefined), activity: "working" as const };
+		expect(agentNow("working", { runtime: turn, observed: true, activityAtMs: 5_000 })).toEqual({
+			kind: "responding",
+			display: "working",
+			sinceMs: 5_000,
+		});
+		// The person's wait never starts over at a later turn.
+		expect(agentNow("working", { runtime: turn, observed: true, askedAtMs: 1_000, activityAtMs: 5_000 })).toMatchObject({
+			sinceMs: 1_000,
+		});
+	});
+
+	it("dates no turn its Host doesn't show running under a live stream", () => {
+		const turn = { ...running(undefined), activity: "working" as const };
+		// A Chat has no Host runtime, and its activity time moves with its words.
+		expect(agentNow("working", { activityAtMs: 5_000 })).toEqual({ kind: "responding", display: "working" });
+		expect(agentNow("working", { runtime: turn, observed: false, activityAtMs: 5_000 })).not.toHaveProperty("sinceMs");
+		// Work a finished turn left is no running turn, nor is a session that ended.
+		for (const runtime of [
+			{ ...turn, backgroundWork: true as const },
+			{ ...turn, activity: "waiting" as const },
+			{ ...turn, lifecycle: "exited" as const },
+		]) {
+			expect(agentNow("working", { runtime, observed: true, activityAtMs: 5_000 })).not.toHaveProperty("sinceMs");
+		}
+	});
+
+	it("says its Host has had no sign of activity for long, as the pane's badge does, and only from a live stream", () => {
+		const progress = (progress_unconfirmed: boolean) =>
+			({ progress_unconfirmed }) as NonNullable<HmuxAgentRuntimeState["progress"]>;
+		const quiet = { ...running(undefined), activity: "working" as const, progress: progress(true) };
+		expect(agentNow("working", { runtime: quiet, observed: true })).toEqual({
+			kind: "responding",
+			display: "working",
+			unconfirmed: true,
+		});
+		expect(agentNow("working", { runtime: quiet, observed: false })).not.toHaveProperty("unconfirmed");
+		expect(agentNow("working", { runtime: { ...quiet, progress: progress(false) }, observed: true })).not.toHaveProperty(
+			"unconfirmed",
+		);
+		expect(agentNow("working", { runtime: { ...quiet, activity: "waiting" }, observed: true })).not.toHaveProperty(
+			"unconfirmed",
+		);
+	});
+
+	/** The Host settles a turn its account's limit stopped as an error, also
+	 * beside work the turn left: nothing answers until the limit resets or
+	 * the agent moves to another account (#2662). */
+	it("never says an agent responds once its turn settled on its account's limit", () => {
+		for (const backgroundWork of [false, true]) {
+			const display = resolveAgentState({
+				heuristic: "working",
+				hmux: { lifecycle: "running", activity: "waiting", attention: "error", backgroundWork },
+			});
+			expect(display).toBe("error");
+			expect(agentNow(display)).toEqual({ kind: "waits", display: "error" });
+		}
 	});
 
 	it("repeats what a working program reports, only while a live stream supports it", () => {
 		const runtime = running({ state: "working", message: "Reading src/​main.ts" });
-		expect(agentNow("working", { runtime, observed: true })).toEqual({
-			kind: "responding",
-			reported: "Reading src/main.ts",
-		});
-		expect(agentNow("working", { runtime, observed: false })).toEqual({ kind: "responding" });
+		const works = { kind: "responding", display: "working" };
+		expect(agentNow("working", { runtime, observed: true })).toEqual({ ...works, reported: "Reading src/main.ts" });
+		expect(agentNow("working", { runtime, observed: false })).toEqual(works);
 		// An exited runtime or a report of anything but work says nothing more.
-		expect(agentNow("working", { runtime: { ...runtime, lifecycle: "exited" }, observed: true })).toEqual({
-			kind: "responding",
-		});
-		expect(
-			agentNow("working", { runtime: running({ state: "idle", message: "Idle" }), observed: true }),
-		).toEqual({ kind: "responding" });
+		expect(agentNow("working", { runtime: { ...runtime, lifecycle: "exited" }, observed: true })).toEqual(works);
+		expect(agentNow("working", { runtime: running({ state: "idle", message: "Idle" }), observed: true })).toEqual(works);
 	});
 
 	it("names each wait for the person as its mark does, with the program's words when they say something", () => {
@@ -52,6 +108,29 @@ describe("agentNow", () => {
 		expect(agentNow("exited")).toEqual({ kind: "away", display: "exited" });
 		expect(agentNow("unknown")).toEqual({ kind: "away", display: "unknown" });
 		expect(agentNow("waiting")).toBeUndefined();
+	});
+});
+
+describe("workedFor", () => {
+	const minute = 60_000;
+	const shown = currentLang();
+	afterEach(() => setLang(shown));
+
+	it("says the time in the reader's language", () => {
+		setLang("ko");
+		expect(workedFor(0, 10 * minute)).toBe("10분");
+		expect(workedFor(0, 65 * minute)).toBe("1시간 5분");
+	});
+
+	it("is the line's time without its seconds, and nothing in the first minute or with no start", () => {
+		setLang("en");
+		expect(workedFor(0, 59_000)).toBe("");
+		expect(workedFor(0, minute)).toBe("1 min");
+		expect(workedFor(0, 9 * minute + 59_000)).toBe("9 min");
+		expect(workedFor(0, 65 * minute)).toBe("1 hr 5 min");
+		expect(workedFor(undefined, 65 * minute)).toBe("");
+		// A clock that reads before the start shows nothing, never a negative time.
+		expect(workedFor(minute, 0)).toBe("");
 	});
 });
 

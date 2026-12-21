@@ -25,7 +25,9 @@ use crate::claude_sdk_host_client::{
 use crate::claude_sdk_host_supervisor::{
     ClaudeSdkHostSupervisor, ClaudeSdkHostSupervisorConfiguration,
 };
-use crate::claude_timeline_bridge::{ClaudeTimelineBridge, ClaudeTimelineBridgeError};
+use crate::claude_timeline_bridge::{
+    ClaudeQueryMoves, ClaudeTimelineBridge, ClaudeTimelineBridgeError,
+};
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::managed_conversation_identity::ProviderConversationObserver;
 
@@ -362,9 +364,10 @@ where
     client_generation: String,
     predecessors: AsyncMutex<PredecessorHosts>,
     routes: Arc<RwLock<RouteMap<S>>>,
-    runtime_registry: Arc<AgentConversationRuntimeRegistry>,
+    pub(crate) runtime_registry: Arc<AgentConversationRuntimeRegistry>,
     service: Arc<AgentConversationService<S>>,
     supervisor: Mutex<ClaudeSdkHostSupervisor>,
+    moves: Arc<ClaudeQueryMoves>,
 }
 
 impl<S> ClaudeConversationHost<S>
@@ -393,7 +396,13 @@ where
             runtime_registry,
             service,
             supervisor: Mutex::new(ClaudeSdkHostSupervisor::new(configuration)),
+            moves: Arc::default(),
         })
+    }
+
+    /// The Queries that are moving to this build's host (#2553).
+    pub(crate) fn moves(&self) -> &ClaudeQueryMoves {
+        &self.moves
     }
 
     pub fn host_launch_count(&self) -> Result<u32, ClaudeConversationHostErrorV1> {
@@ -600,7 +609,8 @@ where
             )
             .map_err(bridge_error)?
             .with_transcript_home(claude_state_directory(&attachment.environment))
-            .with_conversation_observer(attachment.conversation_observer.clone()),
+            .with_conversation_observer(attachment.conversation_observer.clone())
+            .with_moves(Arc::clone(&self.moves)),
         );
         let route = Arc::new(ConversationRoute {
             host: host.clone(),
@@ -1101,6 +1111,7 @@ where
                 identity.clone(),
             )
             .map_err(bridge_error)?
+            .with_moves(Arc::clone(&self.moves))
             .reconcile_retired_provider_projection()
             .await
             .map_err(bridge_error)?;

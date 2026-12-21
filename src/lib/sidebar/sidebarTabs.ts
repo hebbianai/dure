@@ -33,3 +33,15 @@ export type MainView = "work" | "spaces" | "channels";
 export function mainViewOf(tab: SidebarTab): MainView {
   return tab === "work" || tab === "channels" ? tab : "spaces";
 }
+
+/** The main view on screen. Channels is the main view only while the team
+ * space shows; a window still on the Channels tab without it shows the deck. */
+export function shownMainView(view: MainView, channelsShown: boolean): MainView {
+  return view === "channels" && !channelsShown ? "spaces" : view;
+}
+
+/** The title bar shows the Space tabs only while a Space is on screen: in
+ * Work and Channels they say nothing about what the window shows (#3103). */
+export function showsSpaceTabs(view: MainView): boolean {
+  return view === "spaces";
+}

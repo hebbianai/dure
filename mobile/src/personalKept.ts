@@ -8,6 +8,9 @@
  * What is kept of a computer is its own answer, read again by whoever shows it.
  */
 
+import { recentKey } from "@/lib/team/recentConversations";
+import type { ComposerItem } from "./composerPictures";
+
 /** An answer as the computer gave it, and when. */
 export interface Kept {
 	readonly readAtMs: number;
@@ -23,6 +26,8 @@ interface KeptTalk extends Kept {
 export interface Answer {
 	readonly text: string;
 	readonly clientId: string;
+	/** The files it carries, by what they were sent as (`ComposerItem.id`). */
+	readonly files?: readonly string[];
 }
 
 /** What the person left in a conversation's field. */
@@ -30,6 +35,10 @@ export interface Draft {
 	readonly text: string;
 	/** The answer in it that a computer never confirmed. */
 	readonly answer?: Answer;
+	/** The files in it, for as long as the app runs: the store has no room. */
+	readonly items?: readonly ComposerItem[];
+	/** The files it had when the app ended, by their IDs. */
+	readonly filesLost?: readonly string[];
 }
 
 /** An answer that was not sent from where it was typed (Rust `UnsentAnswer`). */
@@ -40,11 +49,14 @@ export interface Unsent {
 }
 
 /** An answer given back stands before what was typed since. */
-export const before = (answer: string, typed: string) => (typed.trim() === "" ? answer : `${answer}\n${typed}`);
+export const before = (answer: string, typed: string) =>
+	answer === "" ? typed : typed.trim() === "" ? answer : `${answer}\n${typed}`;
 
-interface KeptDraft extends Draft {
+interface KeptDraft extends Omit<Draft, "items" | "filesLost"> {
 	readonly hubId: string;
 	readonly conversation: string;
+	/** The files with it, whose bytes only `leftItems` has. */
+	readonly files?: readonly string[];
 }
 
 const LISTS_KEY = "dure.phone.personal.v1";
@@ -76,6 +88,18 @@ function save(storage: Storage, key: string, value: unknown): void {
 	}
 }
 
+/** The files left in a field, by its conversation. Only a draft that is kept has any. */
+const leftItems = new Map<string, readonly ComposerItem[]>();
+
+function saveDrafts(storage: Storage, drafts: readonly KeptDraft[]): void {
+	save(storage, DRAFTS_KEY, drafts);
+	const kept = new Set(drafts.map((each) => recentKey(each.hubId, each.conversation)));
+	for (const key of leftItems.keys()) if (!kept.has(key)) leftItems.delete(key);
+}
+
+/** This phone forgets everything: the files go from memory too. */
+export const forgetLeftItems = (): void => leftItems.clear();
+
 /** Each computer's list, by its ID. */
 export function keptLists(storage: Storage): ReadonlyMap<string, Kept> {
 	const lists = load(storage, LISTS_KEY);
@@ -94,13 +118,12 @@ export function keepLists(
 	paired: ReadonlySet<string>,
 ): void {
 	save(storage, LISTS_KEY, Object.fromEntries(lists));
-	for (const [key, kept, computers] of [
-		[TALKS_KEY, keptTalks(storage), lists],
-		[DRAFTS_KEY, keptDrafts(storage), paired],
-	] as const) {
-		const left = kept.filter((each) => computers.has(each.hubId));
-		if (left.length < kept.length) save(storage, key, left);
-	}
+	const talks = keptTalks(storage);
+	const listed = talks.filter((talk) => lists.has(talk.hubId));
+	if (listed.length < talks.length) save(storage, TALKS_KEY, listed);
+	const drafts = keptDrafts(storage);
+	const left = drafts.filter((draft) => paired.has(draft.hubId));
+	if (left.length < drafts.length) saveDrafts(storage, left);
 }
 
 /** Nothing is kept of a computer whose list isn't: it was unpaired, though a
@@ -133,16 +156,24 @@ function keptDrafts(storage: Storage): readonly KeptDraft[] {
 }
 
 function isDraft(value: unknown): value is KeptDraft {
-	const { text, answer } = (value ?? {}) as Partial<KeptDraft>;
+	const { text, answer, files } = (value ?? {}) as Partial<KeptDraft>;
 	return (
 		typeof text === "string" &&
-		(answer === undefined || (typeof answer?.text === "string" && typeof answer.clientId === "string"))
+		(files === undefined || Array.isArray(files)) &&
+		(answer === undefined ||
+			(typeof answer?.text === "string" &&
+				typeof answer.clientId === "string" &&
+				(answer.files === undefined || Array.isArray(answer.files))))
 	);
 }
 
 /** What the person left in this conversation's field. */
 export function keptDraft(storage: Storage, hubId: string, conversation: string): Draft | undefined {
-	return keptDrafts(storage).find((each) => each.hubId === hubId && each.conversation === conversation);
+	const kept = keptDrafts(storage).find((each) => each.hubId === hubId && each.conversation === conversation);
+	if (!kept) return undefined;
+	const { text, answer, files } = kept;
+	const items = leftItems.get(recentKey(hubId, conversation));
+	return { text, ...(answer ? { answer } : {}), ...(items ? { items } : files ? { filesLost: files } : {}) };
 }
 
 /** Keeps it; an empty one is forgotten. */
@@ -153,15 +184,21 @@ export function keepDraft(storage: Storage, hubId: string, conversation: string,
 function writeDraft(storage: Storage, hubId: string, conversation: string, draft: Draft): void {
 	const drafts = keptDrafts(storage);
 	const others = drafts.filter((each) => each.hubId !== hubId || each.conversation !== conversation);
-	const empty = draft.text.trim() === "";
+	const { items = [], filesLost = [] } = draft;
+	const files = [...filesLost, ...items.map(({ id }) => id)];
+	const key = recentKey(hubId, conversation);
+	if (items.length > 0) leftItems.set(key, items);
+	else leftItems.delete(key);
+	const empty = draft.text.trim() === "" && items.length === 0;
 	if (empty && others.length === drafts.length) return;
 	const kept: KeptDraft = {
 		hubId,
 		conversation,
 		text: draft.text,
 		...(draft.answer ? { answer: draft.answer } : {}),
+		...(files.length > 0 ? { files } : {}),
 	};
-	save(storage, DRAFTS_KEY, empty ? others : [kept, ...others].slice(0, MOST_DRAFTS));
+	saveDrafts(storage, empty ? others : [kept, ...others].slice(0, MOST_DRAFTS));
 }
 
 /**
@@ -175,9 +212,9 @@ export function putBack(storage: Storage, hubId: string, conversation: string, u
 	const left = keptDraft(storage, hubId, conversation);
 	const { text, clientId } = unsent;
 	const draft: Draft = left?.answer
-		? { text: before(left.text, text), answer: left.answer }
+		? { text: before(left.text, text) }
 		: { text: before(text, left?.text ?? ""), ...(clientId === undefined ? {} : { answer: { text, clientId } }) };
-	writeDraft(storage, hubId, conversation, draft);
+	writeDraft(storage, hubId, conversation, { ...left, ...draft });
 }
 
 /** The answer with as many of its newest messages as are kept. */

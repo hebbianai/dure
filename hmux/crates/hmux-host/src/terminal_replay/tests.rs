@@ -62,7 +62,6 @@ fn output_sequence_is_strictly_monotonic() {
     assert_eq!(replay.current_output_seq(), 2);
 }
 
-#[cfg(feature = "ghostty-core")]
 #[test]
 fn command_bridge_marker_reaches_the_structured_stream_across_pty_reads() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
@@ -98,7 +97,6 @@ fn command_bridge_marker_reaches_the_structured_stream_across_pty_reads() {
     );
 }
 
-#[cfg(feature = "ghostty-core")]
 #[test]
 fn native_history_clear_advances_state_and_keeps_the_live_viewport() {
     let visible_viewport = |record: terminal_state_protocol::TerminalStateRecord| {
@@ -159,7 +157,6 @@ fn native_history_clear_advances_state_and_keeps_the_live_viewport() {
     );
 }
 
-#[cfg(feature = "ghostty-core")]
 #[test]
 fn ghostty_terminal_replies_leave_the_actor_as_one_redacted_effect() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());
@@ -237,6 +234,12 @@ fn recovered_presentation_seeds_successor_without_consuming_output_sequence() {
         )
         .unwrap();
     assert_eq!(successor.current_output_seq(), 0);
+    let seeded = successor.snapshot(ScreenSnapshotProfile::Full).unwrap();
+    assert_eq!(seeded.sequence_through, 0);
+    let mut restored = vt100_parser(seeded.rows, seeded.columns, DEFAULT_SCROLLBACK_ROWS);
+    restored.process(&seeded.repaint_bytes);
+    assert!(restored.screen().contents().contains("before-reboot"));
+
     assert_eq!(
         successor
             .ingest_output(b"after-reboot\r\n")
@@ -244,15 +247,143 @@ fn recovered_presentation_seeds_successor_without_consuming_output_sequence() {
             .output_seq,
         1
     );
-
     let combined = successor.snapshot(ScreenSnapshotProfile::Full).unwrap();
     assert_eq!(combined.recovered_presentation, Some(Box::new(recovered)));
     assert_eq!(combined.sequence_through, 1);
     let mut restored = vt100_parser(combined.rows, combined.columns, DEFAULT_SCROLLBACK_ROWS);
     restored.process(&combined.repaint_bytes);
-    let contents = restored.screen().contents();
-    assert!(contents.contains("before-reboot"));
-    assert!(contents.contains("after-reboot"));
+    assert!(restored.screen().contents().contains("after-reboot"));
+    restored.screen_mut().set_scrollback(usize::MAX);
+    assert!(
+        restored.screen().contents().contains("before-reboot"),
+        "plain repaint must draw recovered predecessor rows from durable history above hot history"
+    );
+
+    let viewport = successor
+        .snapshot(ScreenSnapshotProfile::ViewportOnly)
+        .unwrap();
+    assert_eq!(
+        viewport.actual_profile,
+        Some(ScreenSnapshotProfile::ViewportOnly)
+    );
+    assert!(!String::from_utf8_lossy(&viewport.repaint_bytes).contains("before-reboot"));
+}
+
+#[test]
+fn oversized_history_repaint_drops_oldest_rows_while_preserving_styles_and_screen() {
+    let limits = TerminalReplayLimits {
+        max_snapshot_bytes: 900,
+        ..TerminalReplayLimits::default()
+    };
+    let mut replay = TerminalReplay::new(fence(), 4, 24, limits.clone()).unwrap();
+    for line in 0..120 {
+        replay
+            .ingest_output(format!("\x1b[32mhist-{line:03}\x1b[0m\r\n").as_bytes())
+            .unwrap();
+    }
+    replay.ingest_output(b"\x1b[31mactive-red\x1b[0m").unwrap();
+
+    let full = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
+    assert!(full.truncated);
+    assert!(full.repaint_bytes.len() <= limits.max_snapshot_bytes);
+    assert_eq!(full.actual_profile, None);
+
+    let mut restored = vt100_parser(full.rows, full.columns, 200);
+    restored.process(&full.repaint_bytes);
+    assert!(restored.screen().contents().contains("active-red"));
+    assert_eq!(
+        restored.screen().cell(3, 0).unwrap().fgcolor(),
+        vt100::Color::Idx(1),
+        "visible active screen styles must survive history trimming"
+    );
+
+    let retained_scrollback = {
+        restored.screen_mut().set_scrollback(usize::MAX);
+        restored.screen().scrollback()
+    };
+    assert!(
+        retained_scrollback > 0 && retained_scrollback < 117,
+        "expected partial history retention after dropping oldest rows, got {retained_scrollback}"
+    );
+    let mut all_scrollback = String::new();
+    for offset in (1..=retained_scrollback).rev() {
+        restored.screen_mut().set_scrollback(offset);
+        all_scrollback.push_str(&restored.screen().rows(0, full.columns).next().unwrap());
+        all_scrollback.push('\n');
+    }
+    assert!(
+        !all_scrollback.contains("hist-000"),
+        "oldest history rows should be dropped first"
+    );
+    assert!(
+        all_scrollback.contains("hist-116"),
+        "newest history rows must be retained: {all_scrollback:?}"
+    );
+    restored.screen_mut().set_scrollback(1);
+    assert_eq!(
+        restored.screen().cell(0, 0).unwrap().fgcolor(),
+        vt100::Color::Idx(2),
+        "retained history rows must keep their styles"
+    );
+}
+
+#[test]
+fn recovered_native_checkpoint_preserves_cold_history_styles_and_soft_wraps_after_rehost() {
+    let mut predecessor =
+        TerminalReplay::new(fence(), 4, 10, TerminalReplayLimits::default()).unwrap();
+    predecessor
+        .ingest_output(
+            b"\x1b[31mRED-SOFT-WRAP\x1b[0m\r\nNORMAL-ANCHOR\r\n\x1b[?1049h\x1b[HALT-ACTIVE",
+        )
+        .unwrap();
+    let checkpoint = predecessor.checkpoint().unwrap();
+    assert!(checkpoint.alternate_screen);
+
+    let mut successor_fence = fence();
+    successor_fence.session_id = "successor-native".into();
+    successor_fence.runner_instance = "runner-2".into();
+    successor_fence.host_instance_id = "host-2".into();
+    successor_fence.terminal_epoch = "terminal-2".into();
+    let mut successor =
+        TerminalReplay::new(successor_fence, 4, 10, TerminalReplayLimits::default()).unwrap();
+    successor
+        .restore_checkpoint(
+            RecoveredPresentation {
+                source_fence: checkpoint.fence.clone(),
+                sequence_through: checkpoint.sequence_through,
+                captured_unix_ms: 20,
+                truncated: false,
+            },
+            checkpoint,
+        )
+        .unwrap();
+
+    successor
+        .ingest_output(b"\x1b[?1049l\r\nPOST-REHOST\r\n")
+        .unwrap();
+    let snapshot = successor.snapshot(ScreenSnapshotProfile::Full).unwrap();
+    assert!(!snapshot.alternate_screen);
+    assert!(!snapshot.truncated);
+
+    let mut restored = vt100_parser(snapshot.rows, snapshot.columns, 100);
+    restored.process(&snapshot.repaint_bytes);
+    assert!(restored.screen().contents().contains("POST-REHOST"));
+    restored.screen_mut().set_scrollback(usize::MAX);
+    assert!(restored.screen().scrollback() > 0);
+    assert_eq!(
+        restored.screen().cell(0, 0).unwrap().fgcolor(),
+        vt100::Color::Idx(1)
+    );
+    assert!(restored.screen().row_wrapped(0));
+    let mut combined = String::new();
+    let depth = restored.screen().scrollback();
+    for offset in (1..=depth).rev() {
+        restored.screen_mut().set_scrollback(offset);
+        combined.push_str(&restored.screen().rows(0, snapshot.columns).next().unwrap());
+        combined.push('\n');
+    }
+    assert!(combined.contains("RED-SOFT-W"));
+    assert!(combined.contains("NORMAL-ANC"));
 }
 
 #[test]
@@ -350,6 +481,124 @@ fn canonical_snapshot_restores_bounded_scrollback_before_the_visible_screen() {
     assert_eq!(restored.screen().contents(), visible_screen);
     assert!(snapshot.repaint_bytes.len() <= TerminalReplayLimits::default().max_snapshot_bytes);
     assert!(!snapshot.truncated);
+}
+
+#[test]
+fn canonical_snapshot_keeps_blank_history_rows_above_the_screen() {
+    // Blank rows at the end of the history, a history of only blank rows, and
+    // a row that holds only a background colour.
+    for (transcript, oldest) in [
+        ("A\r\nB\r\n\r\n\r\nC\r\nD\r\nE\r\n", "A\nB"),
+        ("\r\n\r\n\r\n\r\nC\r\nD\r\nE\r\n", ""),
+        (
+            "A\r\nB\r\n\x1b[44m\x1b[K\x1b[0m\r\n\r\nC\r\nD\r\nE\r\n",
+            "A\nB",
+        ),
+    ] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.ingest_output(transcript.as_bytes()).unwrap();
+
+        let snapshot = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
+        let mut restored = vt100_parser(snapshot.rows, snapshot.columns, 100);
+        restored.process(&snapshot.repaint_bytes);
+
+        assert_eq!(restored.screen().contents(), "C\nD\nE", "{transcript:?}");
+        assert_eq!(
+            restored.screen().cursor_position(),
+            (3, 0),
+            "{transcript:?}"
+        );
+        restored.screen_mut().set_scrollback(usize::MAX);
+        assert_eq!(restored.screen().scrollback(), 4, "{transcript:?}");
+        // A row of only background colour may come back as spaces or empty.
+        assert_eq!(
+            restored.screen().contents().trim_end(),
+            oldest,
+            "{transcript:?}"
+        );
+    }
+}
+
+#[test]
+fn canonical_snapshot_keeps_every_row_in_place() {
+    // Each transcript leaves a soft wrap that can't be joined back exactly.
+    let wide_at_history_end = "0123456789012345678가X\r\nC\r\nD\r\n";
+    let cleared_continuation = "01234567890123456789AB\r\x1b[K\nNEXT";
+    let cleared_continuation_in_history = "01234567890123456789AB\r\x1b[K\nN\r\nC\r\nD\r\nE\r\nF";
+    let autowrap_off = "01234567890123456789AB\r\nC\x1b[?7l";
+    // A line inserted above a continuation clears the wrap it continued.
+    let continuation_without_its_wrap = "ab\r\n01234567890123456789XY\x1b[1;2r\x1bM";
+    // A blank inserted before the wide character that wrapped leaves the
+    // spacer head above it.
+    let spacer_head_without_its_wide = "0123456789012345678가X\x1b[2;1H\x1b[@";
+    let cases = [
+        (
+            wide_at_history_end,
+            ["가X", "C", "D", ""],
+            &["0123456789012345678"][..],
+            (3, 0),
+        ),
+        (
+            cleared_continuation,
+            ["01234567890123456789", "", "NEXT", ""],
+            &[][..],
+            (2, 4),
+        ),
+        (
+            cleared_continuation_in_history,
+            ["C", "D", "E", "F"],
+            &["01234567890123456789", "", "N"][..],
+            (3, 1),
+        ),
+        (
+            autowrap_off,
+            ["01234567890123456789", "AB", "C", ""],
+            &[][..],
+            (2, 1),
+        ),
+        (
+            continuation_without_its_wrap,
+            ["", "ab", "XY", ""],
+            &[][..],
+            (0, 0),
+        ),
+        (
+            spacer_head_without_its_wide,
+            ["0123456789012345678", " 가X", "", ""],
+            &[][..],
+            (1, 0),
+        ),
+    ];
+    for (transcript, screen, history, cursor) in cases {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.ingest_output(transcript.as_bytes()).unwrap();
+
+        let snapshot = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
+        let mut restored = vt100_parser(snapshot.rows, snapshot.columns, 100);
+        restored.process(&snapshot.repaint_bytes);
+        // Where a row sits matters here, not spaces at its end.
+        let rows = |restored: &vt100::Parser| {
+            restored
+                .screen()
+                .rows(0, snapshot.columns)
+                .map(|row| row.trim_end().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(rows(&restored), screen, "{transcript:?}");
+        assert_eq!(
+            restored.screen().cursor_position(),
+            cursor,
+            "{transcript:?}"
+        );
+        restored.screen_mut().set_scrollback(usize::MAX);
+        assert_eq!(
+            restored.screen().scrollback(),
+            history.len(),
+            "{transcript:?}"
+        );
+        assert_eq!(rows(&restored)[..history.len()], *history, "{transcript:?}");
+    }
 }
 
 #[test]
@@ -645,49 +894,6 @@ fn active_alternate_checkpoint_restores_the_inactive_normal_screen() {
     );
 }
 
-#[cfg(feature = "ghostty-core")]
-#[test]
-fn native_terminal_checkpoint_rehosts_both_normal_and_alternate_buffers() {
-    let mut predecessor =
-        TerminalReplay::new(fence(), 12, 80, TerminalReplayLimits::default()).unwrap();
-    predecessor
-        .ingest_output(b"NORMAL_HISTORY_MARKER\r\n")
-        .unwrap();
-    predecessor
-        .ingest_output(b"\x1b[?1049h\x1b[HCODEX_ALT_MARKER")
-        .unwrap();
-    let checkpoint = predecessor.checkpoint().unwrap();
-    assert!(checkpoint.alternate_screen);
-
-    let recovered = RecoveredPresentation {
-        source_fence: checkpoint.fence.clone(),
-        sequence_through: checkpoint.sequence_through,
-        captured_unix_ms: 10,
-        truncated: false,
-    };
-    let mut successor_fence = fence();
-    successor_fence.runner_instance = "runner-2".into();
-    successor_fence.host_instance_id = "host-2".into();
-    successor_fence.terminal_epoch = "terminal-2".into();
-    let mut successor = TerminalReplay::new(
-        successor_fence,
-        checkpoint.rows,
-        checkpoint.columns,
-        TerminalReplayLimits::default(),
-    )
-    .unwrap();
-    successor.restore_checkpoint(recovered, checkpoint).unwrap();
-
-    assert!(successor.screen_contents().contains("CODEX_ALT_MARKER"));
-    successor.ingest_output(b"\x1b[?1049l").unwrap();
-    assert!(
-        successor
-            .screen_contents()
-            .contains("NORMAL_HISTORY_MARKER"),
-        "native checkpoint must preserve the inactive normal buffer"
-    );
-}
-
 #[test]
 fn bounded_history_and_output_free_resize_have_exact_canonical_observations() {
     let mut replay = TerminalReplay::new(fence(), 4, 40, TerminalReplayLimits::default()).unwrap();
@@ -702,13 +908,10 @@ fn bounded_history_and_output_free_resize_have_exact_canonical_observations() {
 
     let before_resize_seq = replay.current_output_seq();
     let before_resize_revision = replay.current_terminal_state_revision();
-    #[cfg(feature = "ghostty-core")]
-    {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !replay.reconcile_terminal_history().unwrap() {
-            assert!(std::time::Instant::now() < deadline);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !replay.reconcile_terminal_history().unwrap() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     replay.resize(7, 60).unwrap();
     let snapshot = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
@@ -740,7 +943,6 @@ fn bounded_history_and_output_free_resize_have_exact_canonical_observations() {
 }
 
 #[test]
-#[cfg(feature = "ghostty-core")]
 fn history_capacity_failure_does_not_block_terminal_liveness() {
     assert_eq!(
         TerminalReplayLimits::default().max_history_logical_lines,
@@ -833,7 +1035,6 @@ fn prepared_resize_reserves_revision_before_canonical_mutation() {
     assert_eq!(replay.current_terminal_state_revision(), u64::MAX);
 }
 
-#[cfg(feature = "ghostty-core")]
 #[test]
 fn resize_does_not_require_a_checkpointable_parser_continuation() {
     let mut replay = replay_with_limits(TerminalReplayLimits::default());

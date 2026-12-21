@@ -37,7 +37,7 @@ import {
   selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { ensureAppRoot } from "./app-control-location.mjs";
-import { readPastAdmission } from "./backend-admission.mjs";
+import { requestPastAdmission } from "./backend-admission.mjs";
 import {
   BackendTransportError,
   performBackendProfileRequest,
@@ -54,15 +54,15 @@ import {
   currentControlPlaneBundleIdentity,
 } from "./control-plane-contract.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
-import { localBackendServiceEnvironment } from "./local-backend-environment.mjs";
-import { LocalBackendError } from "./local-backend-error.mjs";
+import { localBackendServiceEnvironment, localBackendServiceWorkingDirectory } from "./local-backend-environment.mjs";
+import { LocalBackendError, bundleRuntimeError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import {
   LOCAL_BACKEND_ID,
   LOCAL_PROFILE_ID,
   profileForDescriptor,
   readPastSwitch,
-  recordsProfile,
+  recordCanonicalLocalProfile,
   servedProfile,
 } from "./local-backend-profile.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
@@ -366,26 +366,6 @@ function writeMissingCatalog(root, profile) {
   }
 }
 
-function replaceCanonicalLocalProfile(root, catalog, profile, environment) {
-  const path = join(root, BACKEND_PROFILES_FILE);
-  const source = readOwnerFile(path, MAX_BACKEND_PROFILES_READ_BYTES);
-  if (source === null) fail("local_backend_catalog_changed");
-  const observed = parseBackendProfiles(source);
-  const selected = observed.profiles.find((candidate) => candidate.id === LOCAL_PROFILE_ID);
-  if (
-    !selected ||
-    !isCanonicalManagedLocalProfile(selected, environment) ||
-    JSON.stringify(observed) !== JSON.stringify(catalog)
-  ) {
-    fail("local_backend_catalog_changed");
-  }
-  const document = JSON.parse(source);
-  document.profiles = document.profiles.map((candidate) =>
-    candidate.id === LOCAL_PROFILE_ID ? profile : candidate,
-  );
-  replaceOwnerStateFile(path, `${JSON.stringify(document, null, 2)}\n`, source);
-}
-
 /** Atomically replace one owner-only Dure state file, refusing if it changed
  * since `expectedSource` was read (`null` means it must still be absent). */
 export function replaceOwnerStateFile(path, source, expectedSource) {
@@ -657,6 +637,17 @@ async function pingObservation(descriptor) {
   }
 }
 
+// The Claude runtime the CLI bundle of `cliScriptPath` carries, or null for a
+// source checkout. A bundle it refuses fails as what repairs it.
+function bundledClaudeRuntime(root, cliScriptPath) {
+  try {
+    return resolveBundledClaudeStructuredRuntime({ appRoot: root, cliScriptPath });
+  } catch (error) {
+    if (!(error instanceof ClaudeStructuredRuntimeBundleError)) throw error;
+    throw bundleRuntimeError(error);
+  }
+}
+
 function claudeRuntimeForControlPlane({
   controlPlaneIdentity,
   currentControlPlaneIdentity,
@@ -677,10 +668,7 @@ function claudeRuntimeForControlPlane({
   } catch {
     return currentRuntime;
   }
-  return resolveBundledClaudeStructuredRuntime({
-    appRoot: root,
-    cliScriptPath,
-  });
+  return bundledClaudeRuntime(root, cliScriptPath);
 }
 
 function currentService(
@@ -764,10 +752,8 @@ function startService({
   // and removes it from its own environment. An older hub ignores it.
   serviceEnvironment[HUB_LAUNCH_REASON_ENVIRONMENT] = launchReason ?? "unspecified";
   const child = spawn(executable, argv, {
-    detached: true,
-    env: serviceEnvironment,
-    stdio: "ignore",
-    windowsHide: true,
+    cwd: localBackendServiceWorkingDirectory(environment), detached: true,
+    env: serviceEnvironment, stdio: "ignore", windowsHide: true,
   });
   child.unref();
   return startedProcess(child);
@@ -1003,7 +989,7 @@ async function joinCompatibleService(descriptor, root, environment, required = [
     fail("cli_update_required");
   }
   const { hmuxIdentity } = observeRecordedInstallation(descriptor, environment);
-  const response = await readPastAdmission(() => performBackendProfileRequest(
+  const response = await requestPastAdmission(() => performBackendProfileRequest(
     profileForDescriptor(descriptor, required), { body: { schemaVersion: 1 }, operation: "backend.ping" }));
   if (response.result?.schemaVersion !== 1 || response.result.status !== "ready") {
     fail("local_backend_unavailable");
@@ -1070,16 +1056,7 @@ async function ensureService(options) {
       }
     }
   }
-  let claudeRuntime;
-  try {
-    claudeRuntime = resolveBundledClaudeStructuredRuntime({
-      appRoot: root,
-      cliScriptPath: options.cliScriptPath,
-    });
-  } catch (error) {
-    if (!(error instanceof ClaudeStructuredRuntimeBundleError)) throw error;
-    fail("cli_update_required", { cause: error });
-  }
+  const claudeRuntime = bundledClaudeRuntime(root, options.cliScriptPath);
   const controlPlaneIdentity = resolveControlPlaneIdentity(
     options.cliScriptPath,
     options.environment,
@@ -1249,19 +1226,20 @@ async function readBackendProfilesWithDefault({
       isCanonicalManagedLocalProfile(profile, environment),
     );
     if (!managedLocal) return catalog;
+    const catalogPath = join(appHome(environment), BACKEND_PROFILES_FILE);
     let recorded = catalog;
     // Also while the new service still waits for the one it replaced: what only
     // reads, as `dure backend status` does, then asks the one that says so.
     const record = (currentProfile) => {
-      const previous = recorded.profiles.find((profile) => isCanonicalManagedLocalProfile(profile, environment));
-      if (recordsProfile(previous, currentProfile)) return;
-      replaceCanonicalLocalProfile(
-        appHome(environment),
-        recorded,
-        { ...currentProfile, default: previous.default },
-        environment,
-      );
-      recorded = loadBackendProfiles({ environment });
+      recorded = recordCanonicalLocalProfile({
+        expectedPrevious: managedLocal,
+        currentProfile,
+        isCanonical: (profile) => isCanonicalManagedLocalProfile(profile, environment),
+        parseCatalog: parseBackendProfiles,
+        readCatalogSource: () => readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES),
+        replaceCatalogSource: (next, source) => replaceOwnerStateFile(catalogPath, next, source),
+        fail,
+      });
     };
     record(await ensureService({ cliScriptPath, environment, activation, onSwitch: record }));
     return recorded;

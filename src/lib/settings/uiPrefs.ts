@@ -7,8 +7,11 @@ import {
   DEFAULT_SESSIONS_VIEW_OPTIONS,
   type SessionsViewOptions,
 } from "@/lib/sessions/sessionsViewOptions";
+import type { AgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
+import type { AgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 import type { Provider } from "@/types";
 import type { QuickCommand } from "@/lib/workspace/pane/quickCommands";
+import type { RailViewMarks } from "@/lib/sidebar/railViews";
 
 /** 외관 설정 (설정 창 '외관' 페이지) — store에서 추출(god-file 다이어트). */
 export interface UiPrefs {
@@ -26,6 +29,9 @@ export interface UiPrefs {
   /** 툴바 우클릭 "숨기기"가 쌓는 컨트롤별 오버라이드 — 모드 베이스라인 위에
    *  얹히고, 복원은 항목 삭제다. 알 수 없는 id는 무해하게 무시된다. */
   hiddenToolbarControls?: string[];
+  /** Views the person kept on the rail or hid from it, and those the rail
+   *  kept once they had something in it. Read through lib/sidebar/railViews. */
+  railViews: RailViewMarks;
   /** 앱 테마 — system은 OS 다크모드를 따른다 */
   theme: "system" | "dark" | "light";
   /** 다크/라이트 각각에 적용할 컬러 스킴 id (lib/theme/themeRegistry).
@@ -50,12 +56,18 @@ export interface UiPrefs {
    *  이다 — 단계별 완료를 저장하면 실제 상태(폴더·CLI 유무)와 어긋나 화면이
    *  거짓말을 한다. 각 단계는 열릴 때마다 라이브로 판정한다. */
   onboardingDismissed: boolean;
-  /** The Dure version whose "agents still run an older Dure" card the person
-   *  answered with "Not now". The card comes back with the next version. */
-  agentUpdateNotNow?: string;
+  /** First-start cards already seen or skipped, kept after their work is removed. */
+  firstStartHintsSeen?: import("@/lib/onboarding/firstStartHistory").FirstStartHint[];
+  /** What the "agents still run an older Dure" card offered on each backend
+   *  when the person answered "Not now". The card comes back once a backend
+   *  offers a newer release. */
+  agentUpdateNotNow?: AgentUpdateNotNow;
   /** "Update agents after each update": after Dure updates, the main window
    *  restarts agents on an older Dure once they rest. Off unless set. */
   agentUpdateAutomatic?: boolean;
+  /** The agents Update agents asked to end their background work and hasn't
+   *  told yet that they restarted. Written by its run alone. */
+  agentUpdateAsks?: AgentUpdateAsks;
   /** diff 창 좌측 파일 목록 패널 폭(px). 창을 다시 열어도 유지된다 — 매번
    *  다시 끌게 만들면 조절 기능이 없는 것과 크게 다르지 않다. */
   diffFileListWidth: number;
@@ -114,6 +126,9 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   // production availability is enforced by the effective-mode resolver.
   interfaceMode: "basic",
   agentFinalResponseOnly: false,
+  // Present from the first save, so a saved state without it is one from
+  // before the rail had marks (normalizeRailViewMarks).
+  railViews: {},
   // Chat by default (#552); v11 migrates the former stored Terminal default.
   defaultAgentPane: "chat",
   theme: "dark", // 기존 동작 유지 (라이트는 아직 하드코딩 다크 표면이 남음)
@@ -162,6 +177,7 @@ export const UI_PREFS_KEYS = [
   "slackTeamProfileId",
   "agentFinalResponseOnly",
   "hiddenToolbarControls",
+  "railViews",
   "theme",
   "themeScheme",
   "terminalFontFamily",
@@ -169,8 +185,10 @@ export const UI_PREFS_KEYS = [
   "hiddenUsageProviders",
   "shortcutTerminalFirst",
   "onboardingDismissed",
+  "firstStartHintsSeen",
   "agentUpdateNotNow",
   "agentUpdateAutomatic",
+  "agentUpdateAsks",
   "diffFileListWidth",
   "usageScanProviders",
   "usageScanDays",

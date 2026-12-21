@@ -3,6 +3,7 @@ import type { EnglishTranslationDictionary } from "@/lib/settings/englishTransla
 /** Copy shared by multiple product surfaces. */
 export const commonEnglishTranslations = {
 	"common.backend.thisComputer": "This computer",
+	"common.backend.updatingData": "Updating your data…",
 
 	"common.closePane": "Close pane",
 	"common.accountSwitchAfterFirstMessage": "You can switch accounts after the first message starts the conversation.",
@@ -10,7 +11,6 @@ export const commonEnglishTranslations = {
 	"common.active": "Active",
 	"common.add": "Add",
 	"common.addSshHost": "Add SSH host",
-	"common.advanced": "Advanced",
 	"common.agent": "Agents",
 	"common.agentDeleted": "This agent has been deleted",
 	"common.agentNotFound": "Agent not found",
@@ -56,7 +56,6 @@ export const commonEnglishTranslations = {
 	"common.fileExplorer": "File explorer",
 	"common.folderOpenFailed": "Failed to open folder: {e}",
 	"common.forkFailed": "Fork failed: {e}",
-	"common.getStarted": "Get started",
 	"common.hidden": "Hidden",
 	"common.hideDetails": "Hide details",
 	"common.hideFromList": "Hide from list",

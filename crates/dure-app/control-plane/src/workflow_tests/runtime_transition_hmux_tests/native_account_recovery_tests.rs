@@ -949,6 +949,7 @@ async fn native_account_switch_moves_a_signed_out_agent_uses_real_hmux() {
         share_conversations: false,
         target_execution_profile: Some(accounts[1].execution_profile()),
         target_launch_selection: None,
+        target_provider_id: None,
     };
     state_reporter::report(
         &hmux,
@@ -1408,6 +1409,7 @@ async fn a_writer_conflict_stops_recovery_without_setting_accounts_aside() {
     } = native_recovery_claiming("native-writer-conflict", None).await;
     let holder = launch(&state, &hmux, "native-writer-conflict-holder").await;
     let held = hmux.session(&holder);
+    let original = hmux.session(&source);
     state_reporter::report_turn_failure(&hmux, &source, Some(AgentTurnFailure::RateLimit));
     assert_eq!(
         agent_recovery::advance(&state, &agent_id).await,
@@ -1431,15 +1433,33 @@ async fn a_writer_conflict_stops_recovery_without_setting_accounts_aside() {
     assert!(prompts.requests().is_empty());
     // The stopped attempt owns nothing and launches nothing more.
     let launched = hmux.requests().len();
-    assert!(
-        !agent_recovery::advance(&state, &agent_id)
-            .await
-            .unwrap()
-            .owns()
+    // The retained source still reports this failure, so replay returns
+    // the stopped attempt's failure too.
+    assert_eq!(
+        agent_recovery::advance(&state, &agent_id).await,
+        Err("agent_recovery_failed")
     );
     assert_eq!(hmux.requests().len(), launched);
+    assert!(
+        !agent_recovery::owns_unfinished_attempt(&state, &agent_id)
+            .await
+            .unwrap(),
+        "stopped recovery owns no unfinished work"
+    );
+    assert!(prompts.requests().is_empty());
+    assert_eq!(
+        native_attempt(&state, &attempt.attempt_id).await.stopped,
+        attempt.stopped,
+        "re-driving recovery keeps the specific refusal"
+    );
     // Recovery stopped nothing it does not own: the writer keeps running.
     assert!(hmux.session(&holder).same_generation(&held));
+    // Handoff refuses the switch before the source stops, too.
+    assert!(hmux.session(&source).same_generation(&original));
+    assert_eq!(
+        hmux.session(&source).lifecycle,
+        hmux_client::SessionLifecycle::Ready
+    );
 }
 
 /// When the backend's inbox wake asks the Host to hold its prompt: only
@@ -1809,6 +1829,7 @@ async fn native_preserve_switch_admits_a_settled_turn_failure_uses_real_hmux() {
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     state_reporter::report_conversation(
         &hmux,
@@ -1908,6 +1929,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     state_reporter::report_conversation(
         &hmux,
@@ -1961,6 +1983,7 @@ async fn native_preserve_switch_goes_ahead_over_scheduled_prompts_uses_real_hmux
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     let refused = agent_runtime_transition_apply::apply(
         &state,

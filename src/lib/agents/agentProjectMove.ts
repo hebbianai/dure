@@ -8,20 +8,25 @@ import {
 	type AgentProjectMovePlan,
 	createAgentProjectMoveClient,
 } from "@/lib/ipc/dureAgentProjectMove";
+import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import {
-	createDureAgentRuntimeClient,
-	type DureAgentRuntimeProjectionInspectResultV1,
-} from "@/lib/ipc/dureAgentRuntime";
-import { resolveSelectedDureBackendRouteAuthority } from "@/lib/ipc/dureBackend";
+	DureBackendRequestError,
+	resolveSelectedDureBackendRouteAuthority,
+} from "@/lib/ipc/dureBackend";
 import { sameDureBackendRouteTarget } from "@/lib/ipc/dureBackendRoute";
 import type { PreparedAgentProjectMove } from "./agentProjectMoveTypes";
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { useStore } from "@/store";
+import { agentProjectMoveChange } from "../../../cli/lib/contracts/agent-project-move.mjs";
 
-/** A local refusal is known not to have submitted the reviewed operation. */
-class AgentProjectMovePreparationError extends Error {
+/** A refusal known not to have submitted the reviewed operation: a local one,
+ * or the backend's own when the Agent's runtime then read as it was. */
+class AgentProjectMoveRefusal extends Error {
 	readonly submitted = false;
-	constructor(readonly code: string) {
+	constructor(
+		readonly code: string,
+		readonly details?: Record<string, unknown>,
+	) {
 		super(code);
 	}
 }
@@ -41,7 +46,7 @@ export async function prepareAgentProjectMove(
 		agentId,
 		(value) => {
 			if (conversation !== undefined && value !== conversation)
-				throw new AgentProjectMovePreparationError(
+				throw new AgentProjectMoveRefusal(
 					"client_project_move_preview_stale",
 				);
 			conversation = value;
@@ -60,7 +65,7 @@ export async function prepareAgentProjectMove(
 				? source.source?.selectionRevision
 				: recoveredPlan?.source.revision;
 	if (sourceRevision === undefined)
-		throw new AgentProjectMovePreparationError(
+		throw new AgentProjectMoveRefusal(
 			"client_project_move_source_unavailable",
 		);
 	const assertInputPreserved = () => {
@@ -68,7 +73,7 @@ export async function prepareAgentProjectMove(
 			.getState()
 			.agents.find((candidate) => candidate.id === agentId);
 		if (!current || current.pendingCmd || current.pendingCredentialSwitch)
-			throw new AgentProjectMovePreparationError(
+			throw new AgentProjectMoveRefusal(
 				"client_project_move_pending_input",
 			);
 	};
@@ -77,9 +82,9 @@ export async function prepareAgentProjectMove(
 			checkpoint();
 			assertInputPreserved();
 		} catch (error) {
-			throw error instanceof AgentProjectMovePreparationError
+			throw error instanceof AgentProjectMoveRefusal
 				? error
-				: new AgentProjectMovePreparationError(
+				: new AgentProjectMoveRefusal(
 						"client_project_move_preview_stale",
 					);
 		}
@@ -93,8 +98,10 @@ export async function prepareAgentProjectMove(
 		? { projects: [], complete: true }
 		: await client.projects(authority);
 	let attempted = !!recoveredPlan;
-	// A fresh reader may observe a new generation, but cannot retarget this owner.
-	const inspect = async () => {
+	/** What became of the plan's move, as the CLI reads it (#2662). A repair
+	 * back into the source folder also ends it. A fresh reader may observe a
+	 * new generation, but cannot retarget this owner. */
+	const check = async (plan: AgentProjectMovePlan) => {
 		const readAuthority = await resolveSelectedDureBackendRouteAuthority(
 			source.backendProfileId,
 		);
@@ -104,37 +111,18 @@ export async function prepareAgentProjectMove(
 			!sameDureBackendRouteTarget(readAuthority.target, authority.target)
 		)
 			throw new Error("client_project_move_backend_changed");
-		return createDureAgentRuntimeClient({
+		const read = await createDureAgentRuntimeClient({
 			profileId: source.backendProfileId,
-		}).inspectExact(agentId, readAuthority);
-	};
-
-	const isCompleted = (
-		plan: AgentProjectMovePlan,
-		observed: DureAgentRuntimeProjectionInspectResultV1,
-	) =>
-		observed.state === "stable" &&
-		observed.agentId === plan.source.agentId &&
-		observed.providerId === plan.source.providerId &&
-		observed.interactionProfile === plan.targetInteractionProfile &&
-		(observed.interactionProfile !== "structured_protocol" ||
-			observed.interactionSessionId ===
-				plan.sourceAuthority?.binding?.interactionSessionId) &&
-		observed.providerConversationRef === plan.providerConversationRef &&
-		observed.selectionRevision === plan.source.revision + 1 &&
-		observed.projectionContext?.workspaceMove?.operationId ===
-			plan.operationId &&
-		observed.projectionContext.workspace.workspaceId ===
-			plan.workspaceMove.targetWorkspace.workspaceId &&
-		observed.projectionContext.workspace.projectId ===
-			plan.workspaceMove.targetWorkspace.projectId &&
-		observed.projectionContext.workspace.rootPath ===
-			plan.workspaceMove.targetWorkspace.rootPath;
-	const observeCompleted = async (plan: AgentProjectMovePlan) => {
-		const observed = await inspect();
-		if (!isCompleted(plan, observed) || observed.state !== "stable")
-			throw new Error("client_project_move_unconfirmed");
+		}).inspectChange(agentId, readAuthority, agentProjectMoveChange(plan));
+		const { observed } = read;
+		if (
+			observed.state !== "stable" ||
+			(read.outcome !== "completed" &&
+				!agentRuntimeWorkspaceRepairMatches(plan, observed))
+		)
+			return read;
 		projectAgentRuntimeTransition(agentId, observed);
+		return { ...read, outcome: "completed" as const };
 	};
 	return {
 		projects,
@@ -148,47 +136,16 @@ export async function prepareAgentProjectMove(
 				plan.source.revision !== sourceRevision ||
 				(conversation != null && plan.providerConversationRef !== conversation)
 			)
-				throw new AgentProjectMovePreparationError(
+				throw new AgentProjectMoveRefusal(
 					"client_project_move_preview_stale",
 				);
 			return plan;
 		},
-		async status(plan: AgentProjectMovePlan) {
-			const observed = await inspect();
-			if (
-				observed.state === "stable" &&
-				(isCompleted(plan, observed) ||
-					agentRuntimeWorkspaceRepairMatches(plan, observed))
-			) {
-				projectAgentRuntimeTransition(agentId, observed);
-				return "completed" as const;
-			}
-			if (
-				(observed.state === "repair_required" ||
-					observed.state === "transitioning") &&
-				observed.operationId === plan.operationId
-			)
-				return observed.state === "repair_required"
-					? ("repair_required" as const)
-					: ("unconfirmed" as const);
-			if (
-				(observed.state === "stable" &&
-					observed.selectionRevision === plan.source.revision &&
-					observed.providerConversationRef === plan.providerConversationRef) ||
-				(observed.state === "closed" &&
-					observed.stage === "stopped" &&
-					observed.source?.selectionRevision === plan.source.revision)
-			)
-				return "not_submitted" as const;
-			return "unconfirmed" as const;
-		},
+		status: async (plan: AgentProjectMovePlan) => (await check(plan)).outcome,
 		async repair(plan: AgentProjectMovePlan) {
 			preDispatch();
-			const observed = await inspect();
-			if (
-				observed.state !== "repair_required" ||
-				observed.operationId !== plan.operationId
-			)
+			const { outcome, observed } = await check(plan);
+			if (outcome !== "repair_required")
 				throw new Error("client_project_move_unconfirmed");
 			// Reuse runtime repair/reconciliation, including a lost repair response.
 			// Its beforeTransition check runs after all awaited repair preparation.
@@ -207,11 +164,8 @@ export async function prepareAgentProjectMove(
 			preDispatch();
 			let mutationAuthority = authority;
 			if (attempted) {
-				const observed = await inspect();
-				if (isCompleted(plan, observed) && observed.state === "stable") {
-					projectAgentRuntimeTransition(agentId, observed);
-					return;
-				}
+				const { outcome, observed } = await check(plan);
+				if (outcome === "completed") return;
 				// Only an exact admitted journal can authorize resuming this request
 				// on a refreshed route. Unknown outcomes never mint another operation.
 				if (
@@ -227,14 +181,19 @@ export async function prepareAgentProjectMove(
 			try {
 				await client.apply(plan, mutationAuthority);
 			} catch (error) {
-				try {
-					await observeCompleted(plan);
-					return;
-				} catch {
-					throw error;
-				}
+				const { outcome } = await check(plan).catch(() => ({ outcome: "unknown" as const }));
+				if (outcome === "completed") return;
+				// Only the backend's own answer says no request is still on its way.
+				if (
+					outcome === "not_changed" &&
+					error instanceof DureBackendRequestError &&
+					error.failure.kind === "operation"
+				)
+					throw new AgentProjectMoveRefusal(error.code, error.details);
+				throw error;
 			}
-			await observeCompleted(plan);
+			if ((await check(plan)).outcome !== "completed")
+				throw new Error("client_project_move_unconfirmed");
 		},
 	};
 }

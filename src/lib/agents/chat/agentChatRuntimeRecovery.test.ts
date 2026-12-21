@@ -3,6 +3,7 @@ import {
 	type AgentChatSessionPort,
 	currentProviderExit,
 	recoverConversationRuntime,
+	resumeChoosesAccountAgain,
 	resumeExitedProvider,
 } from "@/lib/agents/chat/agentChatRuntimeRecovery";
 import type {
@@ -14,6 +15,8 @@ import type {
 	AgentTimelinePageV1,
 	AgentTimelineRowV1,
 } from "@/lib/agents/chat/agentConversationContract";
+import { presentProviderExit } from "@/lib/agents/chat/providerExitPresentation";
+import { t } from "@/lib/i18n";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
@@ -261,6 +264,140 @@ describe("resumeExitedProvider", () => {
 				message: "launch_failed: Claude needs to sign in again",
 			},
 		});
+	});
+
+	describe("refused for the session's own login (#2662)", () => {
+		/** A refusal with the code it always had and the runtime's own code
+		 * beside it, as the backend names it since #2662. */
+		const refusedFor = (code: string, reasonCode: unknown) =>
+			new DureBackendRequestError(
+				code,
+				code,
+				{ kind: "operation", disposition: "retry_same" },
+				{ reasonCode },
+			);
+		const changed = (reason: string) =>
+			t("agents.chat.resumeLoginChanged", { reason: t(reason) });
+		/** Claude's Resume codes name the managed failures of the same kind. */
+		const CLAUDE_AS_MANAGED: Record<string, string> = {
+			claude_conversation_credential_stale: "managed_provider_credential_stale",
+			claude_conversation_credential_unavailable:
+				"managed_provider_credential_unavailable",
+		};
+
+		it.each([
+			[
+				"agent_conversation_conflict",
+				"managed_provider_credential_stale",
+				changed("agents.runtime.keptLogin.stale"),
+				true,
+			],
+			[
+				"agent_conversation_conflict",
+				"claude_conversation_credential_stale",
+				changed("agents.runtime.keptLogin.stale"),
+				true,
+			],
+			// A switch to the account a Codex session names answers that
+			// nothing changed, so the words name no switch.
+			[
+				"agent_conversation_conflict",
+				"codex_app_server_credential_stale",
+				t("agents.runtime.keptLogin.otherFolder"),
+				false,
+			],
+			[
+				"agent_conversation_runtime_unavailable",
+				"managed_provider_credential_unavailable",
+				t("agents.runtime.keptLogin.unavailable"),
+				false,
+			],
+			[
+				"agent_conversation_runtime_unavailable",
+				"claude_conversation_credential_unavailable",
+				t("agents.runtime.keptLogin.unavailable"),
+				false,
+			],
+			[
+				"agent_conversation_runtime_unavailable",
+				"codex_app_server_credential_unavailable",
+				t("agents.runtime.keptLogin.signedOut"),
+				false,
+			],
+		])(
+			"words %s for %s, and never resends",
+			async (code, reason, words, again) => {
+				const recover = vi.fn(async () =>
+					Promise.reject(refusedFor(code, reason)),
+				);
+				const { port, current } = resumeSession(recover);
+				await resumeExitedProvider(port).catch(() => {});
+				expect(recover).toHaveBeenCalledOnce();
+				expect(current().providerResume).toEqual({
+					exitItemId: "lifecycle-2",
+					state: "failed",
+					refusal: {
+						code,
+						message: words,
+						loginFailure: CLAUDE_AS_MANAGED[reason] ?? reason,
+					},
+				});
+				expect(resumeChoosesAccountAgain(current())).toBe(again);
+				// A later exit says nothing about this refusal.
+				expect(
+					resumeChoosesAccountAgain({
+						...current(),
+						page: page(
+							lifecycle(1, "session_ready"),
+							lifecycle(2, "session_exited"),
+							lifecycle(3, "session_ready"),
+							lifecycle(4, "session_exited"),
+						),
+					}),
+				).toBe(false);
+				const shown = presentProviderExit(
+					{ itemId: "lifecycle-2", reason: null },
+					current().providerResume,
+				).outcome;
+				expect(shown).toEqual({
+					message: t("agents.chat.resumeFailed", { reason: words }),
+					detail: code,
+				});
+				expect(shown?.message).not.toContain(reason);
+			},
+		);
+
+		it.each([
+			["agent_conversation_conflict", "agents.chat.error.conflict"],
+			[
+				"agent_conversation_runtime_unavailable",
+				"agents.chat.error.runtimeUnavailable",
+			],
+		])(
+			"reads %s with a reason it doesn't know as the old line",
+			async (code, line) => {
+				for (const reason of [
+					"agent_future_login_reason",
+					"toString",
+					7,
+					undefined,
+				]) {
+					const { port, current } = resumeSession(async () =>
+						Promise.reject(refusedFor(code, reason)),
+					);
+					await resumeExitedProvider(port).catch(() => {});
+					const shown = presentProviderExit(
+						{ itemId: "lifecycle-2", reason: null },
+						current().providerResume,
+					).outcome;
+					expect(shown, String(reason)).toEqual({
+						message: t("agents.chat.resumeFailed", { reason: t(line) }),
+						detail: code,
+					});
+					expect(shown?.message).not.toContain("agent_future_login_reason");
+				}
+			},
+		);
 	});
 
 	it("leaves an answer for another exit alone when it settles", async () => {

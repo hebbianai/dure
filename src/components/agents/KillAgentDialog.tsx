@@ -20,7 +20,7 @@ import { InsetPanel } from "@/components/ui/inset-panel";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { agentDisplayName } from "@/lib/agents/agentDisplayName";
-import { sameAgentRemovalPreview } from "@/lib/agents/agentRemovalPreview";
+import { retainedNewAgentFolder, sameAgentRemovalPreview } from "@/lib/agents/agentRemovalPreview";
 import {
 	agentRemovalRegistrationIdentity,
 	sameAgentRemovalTarget,
@@ -111,6 +111,7 @@ export function KillAgentDialog({
   );
   const { agent: confirmedAgent, worktree } = confirmation;
   const expectedIdentity = agentRemovalRegistrationIdentity(confirmedAgent);
+  const keptFolder = retainedNewAgentFolder(confirmedAgent.worktreePath, Boolean(worktree));
 	const initialRemovalPreview: AgentRemovalPreview | null = worktree
 		? {
 				agents: [confirmedAgent],
@@ -248,6 +249,7 @@ export function KillAgentDialog({
             })}
           </DialogDescription>
         </DialogHeader>
+        {keptFolder && <p className="text-xs break-all text-muted-foreground">{t("agents.remove.keptFolder", { path: keptFolder })}</p>}
         {worktree && (
           <InsetPanel className="border-border bg-muted/40">
             <div className="flex items-center justify-between gap-3">

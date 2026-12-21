@@ -2,8 +2,8 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
-import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -46,7 +46,8 @@ function conversation(key: string): HTMLElement | null {
 
 /** The file links in the conversation as a person meets them: the words
  * they open, whether they sit in a code span or a code block, and the
- * weight of their words beside the message's own; and the web links. */
+ * weight of their words beside the message's own; the web links; and the
+ * files the person sent that open from their names. */
 function linkFacts(key: string) {
 	const root = conversation(key);
 	const links = Array.from(
@@ -72,6 +73,10 @@ function linkFacts(key: string) {
 				),
 			};
 		}),
+		sent: Array.from(
+			root?.querySelectorAll('[data-slot="message-files"] button') ?? [],
+			(button) => button.textContent ?? "",
+		),
 		blocks: Array.from(
 			root?.querySelectorAll("pre") ?? [],
 			(block) => block.textContent ?? "",
@@ -126,7 +131,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 	useStore.setState((state) => ({
 		agents: [...state.agents, ...fixture.agents],
 	}));
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	await waitFor(
 		"The ended agents did not read Exited",
 		() =>

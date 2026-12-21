@@ -10,10 +10,10 @@ import { parseHmuxManagedGenerationV1 } from "@/lib/hmux/identity/hmuxManagedGen
 import { t } from "@/lib/i18n";
 import {
 	createDureBackendRequester,
-	type DureBackendIdentity,
-	type DureBackendInvoke,
+	type DureBackendIdentity, type DureBackendInvoke,
 	DureBackendRequestError,
 	type DureBackendResponse,
+	projectRootRefusalMessage,
 } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import type { DureProviderPermissionModeV1 } from "@/lib/ipc/dureAgentRuntimeTypes";
@@ -126,7 +126,7 @@ const PROVIDER_SETUP_MESSAGES = new Map([
 	["provider_executable_path_missing", "ipc.dureRun.providerPathMissing"],
 ]);
 
-class DureAgentRunError extends Error {
+export class DureAgentRunError extends Error {
 	constructor(
 		readonly code: string,
 		message: string,
@@ -138,7 +138,7 @@ class DureAgentRunError extends Error {
 			code === "agent_spawn_provider_unavailable" && typeof reason === "string"
 				? PROVIDER_SETUP_MESSAGES.get(reason)
 				: undefined;
-		super(key ? t(key) : message);
+		super(key ? t(key) : (projectRootRefusalMessage(code) ?? message));
 		this.name = "DureAgentRunError";
 	}
 }
@@ -238,7 +238,7 @@ type ParsedReceiptLifecycle =
 
 type ParsedReceipt = ParsedReceiptBase & ParsedReceiptLifecycle;
 
-function parseReceiptLifecycle(
+export function parseReceiptLifecycle(
 	state: unknown,
 	recovery: Record<string, unknown>,
 	terminalCode: unknown,
@@ -347,7 +347,7 @@ function normalizedExecutionProfile(
 	return value ?? { kind: "provider_default" };
 }
 
-function stageFailed(
+export function stageFailed(
 	stage: string,
 	errorCode: string,
 	detail: string | null,
@@ -1087,7 +1087,7 @@ export function canonicalAddAgentRunIdempotencyKey(actionId: string): string {
 	return `add-agent:${actionId}`;
 }
 
-export { invalidReceipt as invalidRunReceipt };
+export { invalidReceipt as invalidRunReceipt, transportError as agentRunTransportError };
 
 export function createRunRequester(invokeCommand?: DureBackendInvoke) {
 	return createDureBackendRequester({

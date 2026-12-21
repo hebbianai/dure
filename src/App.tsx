@@ -78,6 +78,7 @@ import {
   useWindowMainView,
   useWindowSidebarStore,
 } from "@/lib/sidebar/windowSidebarStore";
+import { shownMainView } from "@/lib/sidebar/sidebarTabs";
 import {
   initialDesktopId,
   isFullWindow,
@@ -165,11 +166,7 @@ export default function App() {
   const activeSpaceId = useStore((s) => s.activeSpaceId);
   const activeVisible = visibleActiveDesktopId(spaces, activeSpaceId);
   const sidebarOpen = useWindowSidebarStore((state) => state.open);
-  const storedMainView = useWindowMainView();
-  // Channels is the main view only while the team space shows.
-  const channelsShown = useChannelsTabShown();
-  const mainView =
-    storedMainView === "channels" && !channelsShown ? "spaces" : storedMainView;
+  const mainView = shownMainView(useWindowMainView(), useChannelsTabShown());
   // 언어: 모듈 전역에 반영하고 루트 key 리마운트로 전체 UI에 전파.
   // bare-root 창들도 같은 훅을 써야 한다 — 창마다 i18n 전역이 별개다.
   const lang = useAppLanguage();

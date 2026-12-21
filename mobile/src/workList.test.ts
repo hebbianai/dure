@@ -1,0 +1,467 @@
+import { describe, expect, it } from "vitest";
+import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import type { CensusModel } from "./censusView";
+import type { HubSessions } from "./allSessions";
+import type { HubProbeSession } from "./ipc";
+import {
+	projectWork,
+	searchWork,
+	type WorkItem,
+	type WorkList,
+	workItemName,
+	workItemOpens,
+	workItems,
+	workItemWords,
+	workItemWorks,
+	workScopes,
+} from "./workList";
+
+const now = 1_700_000_000_000;
+const MINUTE = 60_000;
+
+interface AgentOptions {
+	readonly minutes?: number;
+	readonly manager?: string;
+	readonly pinned?: boolean;
+	readonly project?: string;
+	readonly patch?: Partial<HubProbeSession>;
+}
+
+/** An agent its computer names, in `displayState`, last active `minutes` ago. */
+function agent(id: string, displayState: string, options: AgentOptions = {}): HubProbeSession {
+	const { minutes = 60, manager, pinned, project = "Atlas", patch = {} } = options;
+	return {
+		session_id: `session-${id}`,
+		session_name: `Agent ${id}`,
+		workspace_id: "qa",
+		session_class: "standalone",
+		lifecycle: "ready",
+		provider_id: "claude",
+		runner_principal: "qa",
+		runner_instance: "i",
+		channel_epoch: "e",
+		host_instance_id: "h",
+		terminal_epoch: `epoch-${id}`,
+		capabilities: [],
+		ready: true,
+		box_id: "this-laptop",
+		box_label: "Alpha Mac",
+		...patch,
+		presentation: {
+			displayState: displayState as never,
+			activityAt: now - minutes * MINUTE,
+			projectName: project,
+			kind: "agent",
+			provider: "claude",
+			agentId: `agent-${id}`,
+			...(pinned ? { pinned: true } : {}),
+			...(manager ? { managerAgentId: `agent-${manager}` } : {}),
+			...patch.presentation,
+		},
+	};
+}
+
+interface TalkOptions {
+	readonly unread?: number;
+	readonly asking?: number;
+	readonly files?: number;
+	/** The agent the conversation is with, when not `agent-${id}`. */
+	readonly with?: string;
+}
+
+/** What agent `id` last said to the person, `minutes` ago. */
+function talk(id: string, minutes: number, text: string, options: TalkOptions = {}): TeamRecentConversation {
+	const unread = options.unread ?? 0;
+	return {
+		conversation: `cnv-${id}`,
+		kind: "dm",
+		with: [{ principal: `prn-${id}`, kind: "agent", agentId: options.with ?? `agent-${id}`, name: `Talk ${id}` }],
+		newest: { seq: 4, atMs: now - minutes * MINUTE, author: `prn-${id}`, text, files: options.files ?? 0 },
+		unread,
+		lastReadSeq: 4 - unread,
+		...(options.asking === undefined ? {} : { asking: options.asking }),
+	} as TeamRecentConversation;
+}
+
+function hub(id: string, label: string, sessions: HubProbeSession[], reachable = true): HubSessions {
+	return { hubId: id, hubLabel: label, reachable, sessions };
+}
+
+function said(id: string, label: string, rows: TeamRecentConversation[]): RecentSource {
+	return { id, label, reachable: true, readAtMs: now, rows };
+}
+
+function model(hubs: HubSessions[], sources: RecentSource[] = [], placed = false): CensusModel {
+	const sessions = hubs.flatMap((each) => each.sessions);
+	return {
+		census: [],
+		hubs,
+		failures: [],
+		busy: false,
+		emptyMessage: "",
+		layout: placed
+			? {
+					desktop_order: ["Work"],
+					placements: { [sessions[0].session_id]: { desktop: "Work", project: "Atlas", order: 0 } },
+				}
+			: { desktop_order: [], placements: {} },
+		said: sources,
+	};
+}
+
+const listOf = (census: CensusModel, first?: string): WorkList =>
+	projectWork(census, now, first === undefined ? {} : { first }).list;
+const names = (items: readonly WorkItem[]) => items.map((item) => workItemName(item));
+/** Each group as its name ("(pinned)" for the pinned ones, none where no
+ * project is known), then its rows' names. */
+const grouped = (list: WorkList) =>
+	list.groups.map((group) => [group.pinned ? "(pinned)" : group.name, ...names(group.items)]);
+/** The rows under the groups' headings, in the list's order. */
+const inGroups = (list: WorkList) => list.groups.flatMap((group) => group.items);
+
+describe("the Work list's order", () => {
+	it("puts what waits first, then the newest words, then live agents before ones it can't reach", () => {
+		const list = listOf(
+			model(
+				[
+					hub("alpha", "Alpha Mac", [
+						agent("quiet", "working", { minutes: 1 }),
+						agent("older", "waiting"),
+						agent("newer", "waiting"),
+						agent("asks", "input", { minutes: 40 }),
+						agent("unread", "waiting"),
+						agent("unseen", "unknown", { minutes: 0 }),
+					]),
+				],
+				[
+					said("alpha", "Alpha Mac", [
+						talk("older", 5, "Older words"),
+						talk("newer", 2, "Newer words"),
+						talk("unread", 30, "Words not read yet", { unread: 1 }),
+					]),
+				],
+			),
+		);
+		// What waits is on top, out of its project's group.
+		expect(names(list.top)).toEqual(["Agent unread", "Agent asks"]);
+		expect(list.top.every((item) => item.waits)).toBe(true);
+		expect(grouped(list)).toEqual([["Atlas", "Agent newer", "Agent older", "Agent quiet", "Agent unseen"]]);
+		expect(list.waiting).toBe(2);
+		// A row's time is its newest word's, else its agent's last activity.
+		const at = (name: string) => workItems(list).find((item) => workItemName(item) === name)?.atMs;
+		expect(at("Agent newer")).toBe(now - 2 * MINUTE);
+		expect(at("Agent asks")).toBe(now - 40 * MINUTE);
+	});
+
+	it("puts the pins in their own group before the projects, each once, an ended one too", () => {
+		const list = listOf(
+			model(
+				[
+					hub("alpha", "Alpha Mac", [
+						agent("pinned", "waiting", { pinned: true }),
+						agent("plain", "waiting"),
+						agent("gone", "exited", { pinned: true, patch: { ready: false, lifecycle: "exited" } }),
+					]),
+				],
+				[said("alpha", "Alpha Mac", [talk("pinned", 3, "Pinned words")])],
+			),
+		);
+		expect(grouped(list)).toEqual([
+			["(pinned)", "Agent pinned", "Agent gone"],
+			["Atlas", "Agent plain"],
+		]);
+		expect(list.groups.map((group) => group.key)).toEqual(["pinned", "project:Atlas"]);
+		expect(list.others).toEqual([]);
+		expect(names(workItems(list))).toEqual(["Agent pinned", "Agent gone", "Agent plain"]);
+	});
+
+	it("lists every agent whose session goes on, a lead's worker too, and leaves an ended one to Search", () => {
+		const list = listOf(
+			model([
+				hub("alpha", "Alpha Mac", [
+					agent("lead", "working", { minutes: 1 }),
+					agent("worker", "working", { manager: "lead", minutes: 2 }),
+					agent("stuck", "input", { manager: "lead", minutes: 9 }),
+					agent("gone", "exited", { minutes: 3, patch: { ready: false, lifecycle: "exited" } }),
+				]),
+			]),
+		);
+		// The worker that waits is on top; the other stands under its lead.
+		expect(names(list.top)).toEqual(["Agent stuck"]);
+		expect(list.top[0].waits).toBe(true);
+		expect(grouped(list)).toEqual([["Atlas", "Agent lead", "Agent worker"]]);
+		const [group] = list.groups;
+		expect(names(group.items.filter((item) => group.under.has(item.key)))).toEqual(["Agent worker"]);
+		expect(names(list.others)).toEqual(["Agent gone"]);
+		expect(names(searchWork(list, { query: "worker" }))).toEqual(["Agent worker"]);
+		expect(names(searchWork(list, { query: "gone" }))).toEqual(["Agent gone"]);
+	});
+});
+
+describe("the Work list's groups", () => {
+	it("groups the rows by project, by name, one project on two computers as one, and no project last", () => {
+		const list = listOf(
+			model([
+				hub("alpha", "Alpha Mac", [
+					agent("web", "working", { project: "web-app", minutes: 9 }),
+					agent("data", "working", { project: "data-pipeline", minutes: 5 }),
+					agent("loose", "working", { project: "", minutes: 1 }),
+				]),
+				hub("beta", "Beta Mac", [agent("web-two", "working", { project: "web-app", minutes: 3 })]),
+			]),
+		);
+		expect(list.top).toEqual([]);
+		expect(grouped(list)).toEqual([
+			["data-pipeline", "Agent data"],
+			["web-app", "Agent web-two", "Agent web"],
+			[undefined, "Agent loose"],
+		]);
+		expect(list.groups.map((group) => group.key)).toEqual(["project:data-pipeline", "project:web-app", "other"]);
+		// Search reads them in the list's order.
+		expect(names(workItems(list))).toEqual(["Agent data", "Agent web-two", "Agent web", "Agent loose"]);
+	});
+
+	it("stands a lead before its workers, each under it, and leaves a worker of another project on its own", () => {
+		const list = listOf(
+			model([
+				hub("alpha", "Alpha Mac", [
+					agent("solo", "working", { project: "web-app", minutes: 1 }),
+					agent("worker", "working", { project: "web-app", manager: "lead", minutes: 2 }),
+					agent("lead", "working", { project: "web-app", minutes: 30 }),
+					agent("far", "working", { project: "docs", manager: "lead", minutes: 4 }),
+				]),
+			]),
+		);
+		expect(grouped(list)).toEqual([
+			["docs", "Agent far"],
+			["web-app", "Agent lead", "Agent worker", "Agent solo"],
+		]);
+		const under = list.groups.map((group) => names(group.items.filter((item) => group.under.has(item.key))));
+		expect(under).toEqual([[], ["Agent worker"]]);
+	});
+
+	it("puts a pinned row that waits on top with the others that wait, and counts it as pinned", () => {
+		const list = listOf(
+			model([
+				hub("alpha", "Alpha Mac", [
+					agent("asks", "input", { pinned: true, minutes: 2 }),
+					agent("kept", "working", { pinned: true, minutes: 8 }),
+					agent("plain", "working", { minutes: 1 }),
+				]),
+			]),
+		);
+		expect(names(list.top)).toEqual(["Agent asks"]);
+		expect(grouped(list)).toEqual([
+			["(pinned)", "Agent kept"],
+			["Atlas", "Agent plain"],
+		]);
+		expect(workScopes(list).pinned).toBe(2);
+		expect(names(searchWork(list, { query: "", scope: { kind: "pinned" } }))).toEqual(["Agent asks", "Agent kept"]);
+	});
+});
+
+describe("the Work list's conversations", () => {
+	it("gives a conversation its agent's row by the agent's id, and one with no listed agent its own", () => {
+		const list = listOf(
+			model(
+				[hub("alpha", "Alpha Mac", [agent("known", "waiting")])],
+				[
+					said("alpha", "Alpha Mac", [
+						talk("known", 3, "From a listed agent"),
+						talk("removed", 1, "From an agent no computer lists"),
+					]),
+				],
+			),
+		);
+		// The one with no listed agent is of no known project.
+		expect(grouped(list)).toEqual([
+			["Atlas", "Agent known"],
+			[undefined, "Talk removed"],
+		]);
+		const [known, removed] = inGroups(list);
+		expect(known.view?.row.sessionId).toBe("session-known");
+		expect(known.talk?.key).toBe(recentKey("alpha", "cnv-known"));
+		expect(removed.view).toBeUndefined();
+		expect(workItemName(removed)).toBe("Talk removed");
+		expect(workItemWords(removed)).toBe("From an agent no computer lists");
+	});
+
+	it("keeps a row for each of two computers' conversations with one agent, under keys of their own", () => {
+		const list = listOf(
+			model(
+				[hub("alpha", "Alpha Mac", [agent("both", "waiting")])],
+				[
+					said("alpha", "Alpha Mac", [talk("both", 4, "Said on Alpha")]),
+					said("beta", "Beta Mac", [{ ...talk("both", 2, "Said on Beta"), conversation: "cnv-both-beta" }]),
+				],
+			),
+		);
+		// Both are of the agent's project, whichever computer keeps them.
+		expect(list.groups.map((group) => group.name)).toEqual(["Atlas"]);
+		const rows = inGroups(list);
+		expect(rows.map((item) => workItemWords(item))).toEqual(["Said on Beta", "Said on Alpha"]);
+		expect(rows.filter((item) => item.view)).toHaveLength(1);
+		const keys = rows.map((item) => item.key);
+		expect(new Set(keys).size).toBe(keys.length);
+	});
+
+	it("puts the conversation named first on top, ahead of one that waits and out of its group, unless it is pinned", () => {
+		const census = model(
+			[hub("alpha", "Alpha Mac", [agent("asks", "input"), agent("fresh", "waiting"), agent("pin", "waiting", { pinned: true })])],
+			[said("alpha", "Alpha Mac", [talk("fresh", 50, "Started from New"), talk("pin", 1, "Pinned words")])],
+		);
+		const resting = [
+			["(pinned)", "Agent pin"],
+			["Atlas", "Agent fresh"],
+		];
+		expect(names(listOf(census).top)).toEqual(["Agent asks"]);
+		expect(grouped(listOf(census))).toEqual(resting);
+		const list = listOf(census, recentKey("alpha", "cnv-fresh"));
+		expect(names(list.top)).toEqual(["Agent fresh", "Agent asks"]);
+		// Its group held nothing else, so it goes.
+		expect(grouped(list)).toEqual([["(pinned)", "Agent pin"]]);
+		// A pinned one stays under Pinned.
+		const pinned = listOf(census, recentKey("alpha", "cnv-pin"));
+		expect(names(pinned.top)).toEqual(["Agent asks"]);
+		expect(grouped(pinned)).toEqual(resting);
+		// A key no row has changes nothing.
+		const none = listOf(census, recentKey("alpha", "cnv-none"));
+		expect(names(none.top)).toEqual(["Agent asks"]);
+		expect(grouped(none)).toEqual(resting);
+	});
+
+	it("lists every row a computer's sidebar seats nowhere", () => {
+		const list = listOf(
+			model([hub("alpha", "Alpha Mac", [agent("seated", "waiting"), agent("unseated", "waiting", { minutes: 1 })])], [], true),
+		);
+		expect(names(workItems(list))).toEqual(["Agent unseated", "Agent seated"]);
+	});
+
+	it("gives a row to an agent an older computer says little of", () => {
+		const { presentation: _presentation, ...bare } = agent("old", "waiting");
+		const list = listOf(model([hub("alpha", "Alpha Mac", [bare])]));
+		expect(names(workItems(list))).toEqual(["Agent old"]);
+		const [item] = workItems(list);
+		expect(item.atMs).toBeUndefined();
+		expect(workItemWords(item)).toBeUndefined();
+		expect(workItemOpens(item)).toEqual({ source: item.view?.row.source });
+	});
+});
+
+describe("a Work row", () => {
+	it("says its newest words as one paragraph, and none for a message of only files", () => {
+		const list = listOf(
+			model(
+				[hub("alpha", "Alpha Mac", [agent("lines", "waiting"), agent("files", "waiting")])],
+				[
+					said("alpha", "Alpha Mac", [
+						talk("lines", 2, "  First line\n\n   second\tline  "),
+						talk("files", 1, "   ", { files: 2 }),
+					]),
+				],
+			),
+		);
+		const words = Object.fromEntries(workItems(list).map((item) => [workItemName(item), workItemWords(item)]));
+		expect(words).toEqual({ "Agent lines": "First line second line", "Agent files": undefined });
+	});
+
+	it("says its agent works now, unless something waits for the person", () => {
+		const list = listOf(
+			model(
+				[
+					hub("alpha", "Alpha Mac", [
+						agent("busy", "working"),
+						agent("asks", "working"),
+						agent("rests", "waiting"),
+						agent("alone", "working"),
+					]),
+				],
+				[
+					said("alpha", "Alpha Mac", [
+						talk("busy", 2, "On it."),
+						talk("asks", 1, "A or B?", { unread: 1 }),
+						talk("rests", 3, "Done."),
+					]),
+				],
+			),
+		);
+		const works = Object.fromEntries(workItems(list).map((item) => [workItemName(item), workItemWorks(item)]));
+		expect(works).toEqual({ "Agent busy": true, "Agent asks": false, "Agent rests": false, "Agent alone": true });
+	});
+
+	it("opens its conversation, else its agent's session where that opens now", () => {
+		const list = listOf(
+			model(
+				[
+					hub("alpha", "Alpha Mac", [
+						agent("talks", "waiting"),
+						agent("ready", "waiting", { minutes: 1 }),
+						agent("starting", "waiting", { minutes: 2, patch: { ready: false, lifecycle: "starting" } }),
+						agent("chat", "waiting", { minutes: 3, patch: { ready: false, lifecycle: "starting", agent_chat: true } }),
+					]),
+					hub("beta", "Beta Mac", [agent("away", "waiting", { minutes: 4 })], false),
+				],
+				[said("alpha", "Alpha Mac", [talk("talks", 5, "Hello")])],
+			),
+		);
+		const opens = Object.fromEntries(
+			workItems(list).map((item) => {
+				const way = workItemOpens(item);
+				return [workItemName(item), way === undefined ? "nothing" : "talk" in way ? "talk" : "session"];
+			}),
+		);
+		expect(opens).toEqual({
+			"Agent talks": "talk",
+			"Agent ready": "session",
+			"Agent starting": "nothing",
+			"Agent chat": "session",
+			"Agent away": "nothing",
+		});
+	});
+});
+
+describe("Search over the Work list", () => {
+	const census = model(
+		[
+			hub("alpha", "Alpha Mac", [
+				agent("billing", "working", { project: "Ledger", minutes: 1, pinned: true }),
+				agent("docs", "input", { project: "Handbook", minutes: 9 }),
+				agent("idle", "waiting", { project: "Handbook", minutes: 20 }),
+			]),
+			hub("beta", "Beta Mac", [agent("search", "working", { project: "Index", minutes: 3 })]),
+		],
+		[said("alpha", "Alpha Mac", [talk("billing", 2, "The invoice export is ready")])],
+	);
+	const list = listOf(census);
+
+	it("finds a row only when every word is in its name, its newest words or its project", () => {
+		expect(names(searchWork(list, { query: "billing export" }))).toEqual(["Agent billing"]);
+		expect(names(searchWork(list, { query: "BILLING   Invoice" }))).toEqual(["Agent billing"]);
+		expect(names(searchWork(list, { query: "billing missing" }))).toEqual([]);
+		expect(names(searchWork(list, { query: "handbook" }))).toEqual(["Agent docs", "Agent idle"]);
+		expect(names(searchWork(list, { query: "   " }))).toEqual(names(workItems(list)));
+	});
+
+	it("keeps to a quick scope", () => {
+		expect(names(searchWork(list, { query: "", scope: { kind: "waiting" } }))).toEqual(["Agent docs"]);
+		expect(names(searchWork(list, { query: "", scope: { kind: "working" } }))).toEqual([
+			"Agent billing",
+			"Agent search",
+		]);
+		expect(names(searchWork(list, { query: "", scope: { kind: "pinned" } }))).toEqual(["Agent billing"]);
+		expect(names(searchWork(list, { query: "", scope: { kind: "computer", label: "Beta Mac" } }))).toEqual([
+			"Agent search",
+		]);
+		expect(names(searchWork(list, { query: "handbook", scope: { kind: "waiting" } }))).toEqual(["Agent docs"]);
+	});
+
+	it("counts each scope and names each computer once, in the order the list first names them", () => {
+		expect(workScopes(list)).toEqual({
+			waiting: 1,
+			working: 2,
+			pinned: 1,
+			computers: ["Alpha Mac", "Beta Mac"],
+		});
+	});
+});

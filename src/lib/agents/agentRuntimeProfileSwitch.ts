@@ -1,3 +1,4 @@
+import { managedBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { supportsBackendRuntime } from "@/lib/agents/providers";
 import {
 	exactGenerationConversationIdentity,
@@ -86,7 +87,8 @@ function matchesCommittedWorkspaceMove(
 			profile.interactionSessionId === source.interactionSessionId &&
 			source.agentId === agent.id &&
 			source.providerId === agent.provider &&
-			source.providerConversationRef === agent.conversationId
+			(agent.conversationId === undefined ||
+				source.providerConversationRef === agent.conversationId)
 		);
 	}
 	const binding = agent.runtimeBinding;
@@ -433,16 +435,6 @@ function applyNativeCliProjection(
 		skipPermissions:
 			transition.launchSelection.permissionMode === "skip_permissions",
 	};
-}
-
-/** The backend a terminal Agent's managed runtime runs on: its recorded
- * control plane, or the local one for records that predate the field. */
-export function managedBackendProfileId(agent: Agent): string | undefined {
-	const binding = agent.runtimeBinding;
-	if (binding?.runtime !== "hmux_managed_v1") return undefined;
-	return binding.source === "local"
-		? (binding.backendProfileId ?? "local")
-		: binding.backendProfileId;
 }
 
 export function projectRuntimeTransition(

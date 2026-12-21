@@ -1411,7 +1411,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dure"
-version = "0.2.156"
+version = "0.3.4"
 dependencies = [
  "base64 0.23.1",
  "block2",
@@ -2698,7 +2698,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-client"
-version = "0.2.156"
+version = "0.1.0"
 dependencies = [
  "dirs",
  "fs2",
@@ -2719,7 +2719,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-host"
-version = "0.2.156"
+version = "0.1.0"
 dependencies = [
  "fs2",
  "hmux-local-platform",
@@ -2732,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-local-platform"
-version = "0.2.156"
+version = "0.1.0"
 dependencies = [
  "hmux-session-protocol",
  "libc",
@@ -2741,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-runtime-contract"
-version = "0.2.156"
+version = "0.1.0"
 dependencies = [
  "hmux-session-protocol",
  "serde",
@@ -2750,7 +2750,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-session-protocol"
-version = "0.2.156"
+version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "hebbian-agent-provider",
@@ -2760,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "hmux-ssh-transport"
-version = "0.2.156"
+version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "fs2",
@@ -3448,9 +3448,9 @@ dependencies = [
 
 [[package]]
 name = "libsqlite3-sys"
-version = "0.37.0"
+version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f111c8c41e7c61a49cd34e44c7619462967221a6443b0ec299e0ac30cfb9b1"
+checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
  "cc",
  "pkg-config",
@@ -6736,7 +6736,7 @@ dependencies = [
 
 [[package]]
 name = "terminal-state-protocol"
-version = "0.2.156"
+version = "0.1.0"
 dependencies = [
  "prost",
 ]

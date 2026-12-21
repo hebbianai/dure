@@ -2,14 +2,19 @@ import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { listedAgentBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { agentDisplayName, agentMayRunOn, agentSelector, matchingAgents } from "./client-registry.mjs";
+import { agentDisplayName, agentMayRunOn, agentSelector, agentsByBeginning, matchingAgents }
+  from "./client-registry.mjs";
 import { agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { collectProjectCommand } from "./project-client.mjs";
+import { listProjects } from "./project-selector.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
+import { beginsWith, idBeginning, idFits, shortForm } from "./short-id.mjs";
 
 const MAX_INSPECTED_CANDIDATES = 8;
+// A Run's Agent and operation IDs carry this many random characters.
+const RUN_RANDOM_PART = 32;
 
 const RUN_LAUNCH_STATES = new Set(["applying", "ready_to_succeed", "inspect_before_retry", "retry_required",
   "prompt_delivery_uncertain", "succeeded", "failed", "manual_intervention_required"]);
@@ -101,11 +106,9 @@ const liveFirst = (placed) => [...placed.filter(runsNow), ...placed.filter((run)
 
 /** The names the backend's project records give its projects, by project
  * ID, as `{ names }`, or `{ error }` when it cannot list them. */
-async function backendProjectNames({ backend, requestBackend }) {
-  const report = await collectProjectCommand({ action: "list", backend, requestBackend });
-  return report.kind === "dure.projects.list"
-    ? { names: new Map(report.projects.map((project) => [project.id, project.displayName])) }
-    : { error: report.error };
+async function backendProjectNames(scope) {
+  const { projects, error } = await listProjects(scope);
+  return projects ? { names: new Map(projects.map((project) => [project.id, project.displayName])) } : { error };
 }
 
 /** The name the backend's project records give the project the Agent of a
@@ -147,10 +150,19 @@ async function launchedRunMatches(matches, inspect) {
  * with its runtime `state`. `inspect` reads an Agent's runtime view for the
  * whole selection (runtimeReader of the Runs with the name) and may be shared
  * with the caller's own reads. A partial page cannot establish uniqueness, so
- * each candidate carries its exact `retry(agentId)` command. Returns `{ run:
- * undefined }` when no Run record matches. */
-export async function selectRunRecord({ page, selector, retry, backend, requestBackend, narrow,
-  inspect = runtimeReader({ backend, requestBackend }, page.runs) }) {
+ * each candidate carries its exact `retry(agentId)` command. When a page has
+ * no Run of that name or ID, a caller that asked the app's Agent list first
+ * may pass `listAfter(cursor)`, which reads the records from a cursor, to
+ * select by the beginning of an Agent or operation ID (selectRunByBeginning),
+ * in `workspaceId` when given. Returns `{ run: undefined }` when no Run record
+ * matches. */
+export async function selectRunRecord({ page, selector, retry, backend, requestBackend, narrow, workspaceId,
+  listAfter, listed, inspect = runtimeReader({ backend, requestBackend }, page.runs) }) {
+  const beginning = listAfter && page.runs.length === 0 ? idBeginning(selector) : null;
+  // A whole random part fits no other ID than the ones the page has.
+  if (beginning && beginning.part.length < RUN_RANDOM_PART) {
+    return selectRunByBeginning({ selector, beginning, retry, backend, workspaceId, listAfter, listed });
+  }
   const exact = page.runs.filter((entry) => entry.agentId === selector || entry.operationId === selector);
   let matches = exact.length ? exact : page.runs.length > 1 && page.nextCursor === null
     ? await launchedRunMatches(page.runs, inspect) : page.runs;
@@ -203,17 +215,6 @@ export function runtimeStateLabel(observation) {
     ? `${observation.state}:${observation.stage}` : observation.state;
 }
 
-/** Each candidate by name, with the command that selects only it: by its
- * `selector`, or by the Agent ID its exact `retry` carries when no name can. */
-export function formatRunCandidates(candidates = []) {
-  return candidates.flatMap((candidate) => [
-    `  ${candidate.name ?? "-"}\t${candidate.project ?? candidate.projectId ?? "-"}\t` +
-      `${candidate.state ?? candidate.launchState ?? "-"}`,
-    `    ${dureCommandLine(candidate.retry.map((arg) =>
-      arg === candidate.agentId ? candidate.selector ?? arg : arg))}`,
-  ]);
-}
-
 /** The Agent or Run with the name that selects it in the app's Agent list,
  * as `selector`. One the list does not hold is returned unchanged. */
 export function withSelector(registry, entry) {
@@ -235,12 +236,18 @@ function listedCandidate(registry, agent) {
 
 /** The app's Agent list maps a name, project/name, Session or pane to an
  * Agent ID; it never proves that the selected backend owns a runtime for that
- * Agent. An Agent the list places on another backend is not a candidate. */
-function clientAgentCandidates(registry, selector, backend) {
+ * Agent. An Agent the list places on another backend is not a candidate,
+ * unless `backend` is null, for the app, which acts on its Agents anywhere. */
+function clientAgentCandidates(registry, selector, backend, options) {
   if (registry?.state !== "available") return [];
+  return listedCandidates(registry, matchingAgents(registry, selector, options), backend);
+}
+
+/** `agents` of the app's list as candidates (clientAgentCandidates). */
+function listedCandidates(registry, agents, backend) {
   const seen = new Set();
-  return matchingAgents(registry, selector)
-    .filter((agent) => agentMayRunOn(agent, backend) && isDureDomainIdV1(agent.id) &&
+  return agents
+    .filter((agent) => (backend === null || agentMayRunOn(agent, backend)) && isDureDomainIdV1(agent.id) &&
       !seen.has(agent.id) && seen.add(agent.id))
     .map((agent) => listedCandidate(registry, agent));
 }
@@ -279,6 +286,24 @@ export function listedAgentsAmbiguity({ selector, registry, agents, retry,
  * nothing was selected, so that the last line never reads as a candidate. */
 export function ambiguousSelectionText({ message, candidates }, closing = "No Agent was selected.") {
   return [message, ...formatRunCandidates(candidates), closing].join("\n");
+}
+
+/** The Run records in the workspace `workspaceId` selects, typed whole or as
+ * a beginning (#2924); all of them without one. */
+const inWorkspace = (runs, workspaceId) =>
+  runs.filter((entry) => workspaceId === undefined || idFits(entry.workspaceId, workspaceId));
+
+/** Whether a typed `workspaceId`, a beginning, selected `runs` in more than
+ * one workspace. */
+const severalWorkspaces = (runs, workspaceId) =>
+  workspaceId !== undefined && new Set(runs.map((entry) => entry.workspaceId)).size > 1;
+
+/** The refusal of a workspace beginning that fits the workspaces of several
+ * Runs: it picks none, and each Run is retried by its own ID. */
+function workspacesRefusal({ runs, page, selector, workspaceId, retry }) {
+  return { error: { code: "run_selector_ambiguous", candidates: runs.map((entry) => runCandidate(entry, retry)),
+    message: `${runCount(runs, page)} Runs match ${selector} in workspaces that begin with ${workspaceId}. ` +
+      "Retry with one of them:" } };
 }
 
 function outsideWorkspace(selector, backend, workspaceId) {
@@ -344,18 +369,51 @@ async function withProjectNames({ candidates, namesakes, name, names, backend, r
   });
 }
 
-/** The Run a Run name, Agent ID, operation ID or `qualified` project/name
- * selects in the backend's records (selectRunRecord), with `{ run:
- * undefined }` when none has that name or ID. A project/name the records do
- * not resolve is not found, since it names nothing else. */
-async function selectRecordedRun({ selector, qualified, retry, backend, requestBackend, workspaceId, narrow }) {
+/** The Run whose Agent or operation ID starts with `beginning` (idBeginning)
+ * in the backend's records, `{ listed }` for the one Agent of the app's list
+ * among `listed` it fits instead, or `{ run: undefined }` when none does. A
+ * Run's operation and Agent IDs share their random part (`spawn-<part>`,
+ * `agent-<part>`), and the backend lists Runs in operation ID order, so every
+ * Run that fits follows `spawn-<beginning>` on one page. A beginning that fits
+ * several Agents of both, or a page that may not hold them all, selects none
+ * of them. */
+async function selectRunByBeginning({ selector, beginning, retry, backend, workspaceId, listAfter, listed = [] }) {
+  const read = await listAfter(`spawn-${beginning.part}`);
+  if (read.error) return read;
+  const { page } = read;
+  const fitting = page.runs.filter((entry) =>
+    beginsWith(entry.agentId, beginning) || beginsWith(entry.operationId, beginning));
+  const runs = inWorkspace(fitting, workspaceId);
+  const others = listed.filter((candidate) => !fitting.some((entry) => entry.agentId === candidate.agentId));
+  if (runs.length + others.length === 0 && fitting.length > 0) return outsideWorkspace(selector, backend, workspaceId);
+  const complete = page.nextCursor === null || fitting.length < page.runs.length;
+  if (severalWorkspaces(runs, workspaceId)) {
+    return workspacesRefusal({ runs, page: { nextCursor: complete ? null : page.nextCursor }, selector, workspaceId, retry });
+  }
+  if (runs.length + others.length > 1 || (runs.length === 1 && !complete)) {
+    const count = runCount([...runs, ...others], { nextCursor: complete ? null : page.nextCursor });
+    return { error: { code: "run_selector_ambiguous",
+      message: `${count} ${others.length ? "Agents" : "Runs"} match ${selector}. Retry with one of them:`,
+      candidates: [...runs.map((entry) => runCandidate(entry, retry)),
+        ...others.map((candidate) => ({ ...candidate, retry: retry(candidate.agentId) }))] } };
+  }
+  return others.length ? { listed: others[0] } : { run: runs[0] };
+}
+
+/** The Run a Run name, Agent ID, operation ID, `qualified` project/name or
+ * the beginning of an Agent or operation ID selects in the backend's records
+ * (selectRunRecord), with `{ run: undefined }` when none does. A project/name
+ * the records do not resolve is not found, since it names nothing else. */
+async function selectRecordedRun({ selector, qualified, retry, backend, requestBackend, workspaceId, narrow,
+  listedAgents }) {
   const scope = { backend, requestBackend };
   const name = qualified?.name ?? selector;
   const listed = await listRunRecords({ ...scope, selector: name });
   if (listed.error) return listed;
   const named = qualified ? listed.page.runs.filter((entry) => entry.name === name) : listed.page.runs;
-  const runs = named.filter((entry) => workspaceId === undefined || entry.workspaceId === workspaceId);
+  const runs = inWorkspace(named, workspaceId);
   if (runs.length === 0 && named.length > 0) return outsideWorkspace(selector, backend, workspaceId);
+  if (severalWorkspaces(runs, workspaceId)) return workspacesRefusal({ runs, page: listed.page, selector, workspaceId, retry });
   const namesakes = runs.filter((entry) => entry.name === name);
   const inspect = runtimeReader(scope, namesakes);
   const placed = qualified
@@ -363,7 +421,7 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
     : { runs };
   if (placed.error) return placed;
   const selection = await selectRunRecord({ page: { ...listed.page, runs: placed.runs }, selector, retry, ...scope,
-    narrow, inspect });
+    narrow, inspect, workspaceId, listed: listedAgents, listAfter: (cursor) => listRunRecords({ ...scope, cursor }) });
   if (selection.error?.candidates && namesakes.length && listed.page.nextCursor === null) {
     const candidates = await withProjectNames({ candidates: selection.error.candidates, namesakes, name,
       names: placed.names, ...scope, inspect });
@@ -372,31 +430,82 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
   return qualified && selection.run ? { run: { ...selection.run, selector } } : selection;
 }
 
+/** The whole Agent ID an ID beginning selects among the app's list, on any
+ * backend, and the Run records of `backend` (selectRunByBeginning), for the
+ * app, whose own lookups take names and whole IDs: `{ agentId }`, `{ error }`
+ * when it fits several, `{ fitsNone: true }` when it fits none, or `{}` for a
+ * selector that is no beginning, that a whole ID or a name alone selects, or
+ * that the records could not be read for (`unread`, the reason), which the
+ * caller then reports as it would without a beginning. A name
+ * that is also the beginning of another Agent's ID selects several: the
+ * removal it is for is permanent, and text shows Agents by beginnings. */
+export async function wholeAgentId({ selector, retry, registry, backend, requestBackend }) {
+  if (!shortForm(selector)) return {};
+  const listedNamesakes = matchingAgents(registry, selector, { beginnings: false });
+  const whole = ({ id, sessionId }) => id === selector || sessionId === selector;
+  if (listedNamesakes.some(whole) || !backend?.profile || backend.error) return {};
+  const scope = { backend, requestBackend };
+  const named = await listRunRecords({ ...scope, selector });
+  if (named.error) return { unread: named.error };
+  if (named.page.runs.some((entry) => entry.agentId === selector || entry.operationId === selector)) return {};
+  const listed = registry?.state === "available"
+    ? listedCandidates(registry, agentsByBeginning(registry, selector), null) : [];
+  const selection = await selectRunRecord({ page: { ...named.page, runs: [] }, selector, retry, ...scope, listed,
+    listAfter: (cursor) => listRunRecords({ ...scope, cursor }) });
+  if (selection.error && !selection.error.candidates) return { unread: selection.error };
+  const namesakes = uniqueAgents([...listedNamesakes.map((agent) => listedCandidate(registry, agent)),
+    ...named.page.runs.map((entry) => runCandidate(entry, retry))]);
+  if (namesakes.length === 0) {
+    const agentId = selection.run?.agentId ?? selection.listed?.agentId;
+    return selection.error ? selection : agentId ? { agentId } : { fitsNone: true };
+  }
+  const fitting = selection.error?.candidates ?? [selection.run && runCandidate(selection.run, retry), selection.listed]
+    .filter(Boolean);
+  const others = fitting.filter((candidate) => !namesakes.some(({ agentId }) => agentId === candidate.agentId));
+  if (others.length === 0) return {};
+  // Each is retried by its ID, since the name is the word that selects several.
+  const candidates = [...namesakes, ...others].map((candidate) =>
+    ({ ...candidate, selector: undefined, retry: retry(candidate.agentId) }));
+  return { error: { code: "run_selector_ambiguous", candidates, message: `${candidates.length} Agents match ` +
+    `${selector}: by name and by the beginning of an ID. Retry with one of them:` } };
+}
+
+/** The candidates in order, each Agent once. */
+function uniqueAgents(candidates) {
+  return candidates.filter((candidate, index) =>
+    candidates.findIndex(({ agentId }) => agentId === candidate.agentId) === index);
+}
+
 /** The Agent a selector names on this backend: `{ run }` when it has a Run
  * record, or `{ agent, observation }` when it has none. An Agent in the app's
  * list comes before the Runs that used its name earlier, because every
  * project reuses the same names. `retry(agentId)` is the command, as
  * arguments, that repeats the caller's request for one exact candidate. With
  * `workspaceId`, only an Agent in that workspace is selected. `narrow` picks
- * among Runs that share a name (selectRunRecord). An Agent without a Run
- * record comes with the runtime get report its selection read, as `runtime`;
- * the refusal of the one such Agent it selected, because the backend manages
- * no runtime for it, carries that candidate as `unmanaged`, for
- * runtimeToActOn. */
+ * among Runs that share a name (selectRunRecord). The beginning of an ID
+ * (short-id.mjs) selects as the list's or else the records' Agent IDs fit it.
+ * An Agent without a Run record comes with the runtime get report its
+ * selection read, as `runtime`; the refusal of the one such Agent it
+ * selected, because the backend manages no runtime for it, carries that
+ * candidate as `unmanaged`, for runtimeToActOn. */
 export async function resolveRunAgent({ selector, retry, registry, backend, requestBackend, workspaceId, narrow }) {
-  const projected = clientAgentCandidates(registry, selector, backend);
+  let projected = clientAgentCandidates(registry, selector, backend, { beginnings: false });
   // Only an ID, a Run name or project/name can select a record; a listed
   // Agent has its ID.
   const recordSelector = projected.length === 1 ? projected[0].agentId : selector;
   const qualified = projected.length ? null : projectQualifiedName(selector);
   if (projected.length < 2 && (qualified || isDureDomainIdV1(recordSelector))) {
+    // Where neither the list nor the records have that name or ID, a
+    // beginning selects among the Agents of both that it fits.
+    const listedAgents = projected.length ? [] : clientAgentCandidates(registry, selector, backend);
     const selection = await selectRecordedRun({ selector: recordSelector, qualified, retry, backend, requestBackend,
-      workspaceId, narrow });
+      workspaceId, narrow, listedAgents });
     if (selection.error) return { error: selection.error };
     if (selection.run) return { run: withSelector(registry, selection.run) };
+    if (selection.listed) projected = [selection.listed];
   }
   const resolved = await resolveAgentWithoutRun({ selector, retry, registry, projected, backend, requestBackend });
-  return workspaceId === undefined || resolved.error || resolved.agent.workspaceId === workspaceId
+  return workspaceId === undefined || resolved.error || idFits(resolved.agent.workspaceId, workspaceId)
     ? resolved : outsideWorkspace(selector, backend, workspaceId);
 }
 

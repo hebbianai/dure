@@ -36,8 +36,9 @@ const git = (root, ...args) =>
 		env: withoutLocalGitOverrides(),
 		stdio: ["ignore", "pipe", "pipe"],
 	}).trim();
-// #1161 renamed this crate on main after v0.2.87's source was cut.
-const RENAMED_AFTER_TAG = { "terminal-core-ghostty": "terminal-core-ghostty-proof" };
+// A crate main renames after a tag's source was cut, as #1161 did after
+// v0.2.87's.
+const RENAMED_AFTER_TAG = { "hmux-runtime": "hmux-runtime-renamed" };
 const renamedWorkspaces = (names) =>
 	RELEASE_CARGO_WORKSPACES.map((workspace) => ({
 		...workspace,
@@ -152,7 +153,7 @@ function fixture({
 test("plans without writes, then applies only version fields while preserving newer main", () => {
 	const input = fixture();
 	const plan = planReleaseBookkeeping(input);
-	expect(plan.files).toHaveLength(9);
+	expect(plan.files).toHaveLength(7);
 	expect(git(input.root, "status", "--porcelain")).toBe("");
 	applyReleaseBookkeeping(plan);
 	expect(
@@ -161,8 +162,9 @@ test("plans without writes, then applies only version fields while preserving ne
 	const diff = git(input.root, "diff", "--numstat")
 		.split("\n")
 		.map((line) => line.split("\t").map(Number));
-	expect(diff.reduce((sum, row) => sum + row[0], 0)).toBe(38);
-	expect(diff.reduce((sum, row) => sum + row[1], 0)).toBe(38);
+	// The five version fields and the three programs' lock entries (#2866).
+	expect(diff.reduce((sum, row) => sum + row[0], 0)).toBe(8);
+	expect(diff.reduce((sum, row) => sum + row[1], 0)).toBe(8);
 });
 
 test("reconciles a release that stepped from a published release main had not reconciled (#1598)", () => {
@@ -202,8 +204,8 @@ test.each(["json", "legacy"])(
 		expect(plan.files.map((file) => file.path)).toContain("hmux/Cargo.lock");
 		applyReleaseBookkeeping(plan);
 		const lock = readFileSync(join(input.root, "hmux/Cargo.lock"), "utf8");
-		expect(lock).toContain('name = "terminal-core-ghostty"\nversion = "0.2.5"');
-		expect(lock).not.toContain("terminal-core-ghostty-proof");
+		expect(lock).toContain('name = "hmux-runtime"\nversion = "0.2.5"');
+		expect(lock).not.toContain("hmux-runtime-renamed");
 	},
 );
 
@@ -270,7 +272,7 @@ test("the CLI dry run reports the reserved transition without writing", () => {
 		[...RELEASE_CANDIDATE_FILES].sort(),
 	);
 	expect(lines[0]).toContain(`Reconcile 0.2.4 -> 0.2.5 from v0.2.5 (${input.tagSha})`);
-	expect(lines).toContain("  src-tauri/Cargo.lock: 8 version line(s)");
+	expect(lines).toContain("  src-tauri/Cargo.lock: 1 version line(s)");
 	expect(lines.at(-1)).toContain("Dry run; no files changed");
 	expect(git(input.root, "status", "--porcelain")).toBe("");
 });
@@ -346,7 +348,7 @@ test("the CLI counts a release between only when its release is published and ta
 	).toThrow("release_bookkeeping_transition_invalid");
 });
 
-test("the CLI applies the nine files after Cargo accepts them unchanged, then has nothing left", () => {
+test("the CLI applies the version files after Cargo accepts them unchanged, then has nothing left", () => {
 	const input = fixture();
 	const remote = reserve(input);
 	const regenerated = [];

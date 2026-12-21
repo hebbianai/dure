@@ -183,6 +183,16 @@ export interface ClaudeUsageSnapshot extends AccountUsageCheck {
 	windows: ClaudeUsageWindow[];
 }
 
+/** One account of the usage check's catalog with its limits as this
+ * computer's usage caches describe them, read by the reader the backend
+ * observes logins with. `usage` has the shape `provider_recovery.get` serves
+ * a login's (`parseLoginUsage`); null when nothing describes the account. A
+ * null credential is the provider's default login. */
+export interface AccountLoginUsage {
+	credentialId: string | null;
+	usage: unknown;
+}
+
 /** One quota an Antigravity account reported: a window over one group of
  * agy's models, by agy's names for the group and the window (`5h`,
  * `weekly`). */
@@ -214,14 +224,18 @@ export const accountUsageCheckBehind = (provider: UsageRefreshProvider) =>
 export interface UsageRecentReport {
 	claude: import("@/lib/usage/usageMeter").ProviderUsage;
 	codex: import("@/lib/usage/usageMeter").ProviderUsage;
-	/** 계정별 Claude 실측 한도 — 토큰은 계정 공유 저장소라 분해 불가. */
-	claudeAccounts: import("@/lib/usage/usageAccounts").ClaudeAccountRateLimit[];
 	/** 계정별 Codex 사용량 + 미분류 묶음. */
 	codexAccounts: import("@/lib/usage/usageAccounts").CodexAccountUsage[];
 	/** 사용 여부와 무관하게 주기 수집한 credential별 마지막 성공 snapshot. */
 	codexAccountSnapshots?: CodexUsageSnapshot[];
-	/** Each Claude account's latest account usage check, used or not. */
+	/** Each Claude account's latest account usage check, used or not: how
+	 * its last attempt went. */
 	claudeAccountSnapshots?: ClaudeUsageSnapshot[];
+	/** Each Claude account's limits: its check, with the statusLine
+	 * collector's 5-hour and weekly windows when that reading is newer. Only
+	 * limits: Claude's accounts share one transcript store, so tokens cannot
+	 * be told apart by account. */
+	claudeLogins?: AccountLoginUsage[];
 	/** Each Dure Antigravity account's latest account usage check. */
 	antigravityAccountSnapshots?: AntigravityUsageSnapshot[];
 }
@@ -313,6 +327,11 @@ export interface DroppedFilePayload {
 
 export const saveTempFiles = (files: DroppedFilePayload[]) =>
 	invoke<string[]>("save_temp_files", { files });
+
+/** Saves a conversation's file at the path the save dialog gave, over a file
+ *  the dialog already agreed to replace (#3114). */
+export const saveFileAs = (path: string, dataB64: string) =>
+	invoke<void>("save_file_as", { path, dataB64 });
 
 /** Where a file from a conversation was put (#2651): `binary`, a kind the
  * file window doesn't show, is in Downloads; any other kind alone in a new

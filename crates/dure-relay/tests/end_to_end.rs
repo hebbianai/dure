@@ -18,7 +18,7 @@ use dure_hub_protocol::relay::{
     encode_bytes, encode_nonce, registration_transcript,
 };
 use dure_hub_protocol::{fingerprint, hello};
-use dure_relay::{DialRate, PAIR_TIMEOUT, Relay, RelayLimits, Sources, serve};
+use dure_relay::{DialRate, OnLoopback, PAIR_TIMEOUT, Relay, RelayLimits, Sources};
 use ring::rand::SystemRandom;
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
@@ -50,6 +50,33 @@ fn read_frame<T: serde::de::DeserializeOwned>(stream: &mut TcpStream) -> Result<
     frame::read(stream, MAX_RELAY_FRAME_BYTES)
 }
 
+/// A relay a test drops lets go of its hubs, and its threads end, so it ends
+/// with the test that started it (#2346).
+#[test]
+fn a_dropped_relay_lets_its_hubs_go_and_its_threads_end() {
+    let served = OnLoopback::serve(Relay::new()).expect("a loopback relay");
+    let endpoint = served.endpoint().to_string();
+    let mut control = register_control(&endpoint, "server-closed", &hub_identity());
+    assert!(wait_until(|| served.relay().live_hub_count() == 1));
+    let relay = Arc::clone(served.relay());
+
+    drop(served);
+
+    control
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a deadline");
+    let ended = control.read(&mut [0u8; 1]);
+    assert!(
+        matches!(ended, Ok(0))
+            || ended
+                .as_ref()
+                .is_err_and(|error| error.kind() == ErrorKind::ConnectionReset),
+        "the hub's connection ended: {ended:?}"
+    );
+    // `serve` and the hub's connection held the relay while they ran.
+    assert!(wait_until(|| Arc::strong_count(&relay) == 1));
+}
+
 /// 릴레이 하나를 띄운다.
 fn start_relay() -> String {
     start_relay_with(RelayLimits::default()).0
@@ -60,14 +87,11 @@ fn start_relay_with(limits: RelayLimits) -> (String, Arc<Relay>) {
     start(Relay::with_limits(limits))
 }
 
-/// Serve `relay` on a loopback port of its own.
+/// Serve `relay` on a loopback port of its own, until the test ends.
 fn start(relay: Relay) -> (String, Arc<Relay>) {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("바인드");
-    let endpoint = listener.local_addr().expect("주소").to_string();
-    let relay = Arc::new(relay);
-    let served = Arc::clone(&relay);
-    thread::spawn(move || serve(&listener, &served));
-    (endpoint, relay)
+    OnLoopback::serve(relay)
+        .expect("a loopback relay")
+        .for_this_thread()
 }
 
 /// Connect to the relay and say who is calling.
@@ -1059,6 +1083,68 @@ fn a_connection_without_a_thread_is_dropped_and_the_relay_goes_on() {
         dropped,
         "the relay stopped, or kept a connection without a thread"
     );
+}
+
+/// Whether every thread of the process `id` is in `state`, as Linux reports it:
+/// `S` for one that waits, `T` for one that is stopped.
+#[cfg(target_os = "linux")]
+fn all_threads(id: u32, state: char) -> bool {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{id}/task")) else {
+        return false;
+    };
+    let states: Vec<_> = tasks
+        .flatten()
+        .filter_map(|task| std::fs::read_to_string(task.path().join("stat")).ok())
+        .filter_map(|stat| stat.rsplit_once(") ")?.1.chars().next())
+        .collect();
+    !states.is_empty() && states.iter().all(|each| *each == state)
+}
+
+/// Send the signal `name` to the process `id`.
+#[cfg(target_os = "linux")]
+fn signal(name: &str, id: u32) {
+    let sent = Command::new("sh")
+        .args(["-c", "kill -s \"$1\" \"$2\"", "sh", name, &id.to_string()])
+        .status()
+        .expect("sh runs");
+    assert!(sent.success(), "could not send {name}");
+}
+
+/// A relay that was stopped and continued keeps its pairs and its computers
+/// (#2948). On Linux every read that waits with a timeout comes back
+/// interrupted after that, as it does after a signal handler ran. The relay took
+/// that for the end of the connection, so a phone lost the answer its hub was
+/// about to send, and the computer its registration.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_relay_that_was_stopped_and_continued_keeps_its_pairs_and_computers() {
+    let (relay, endpoint) = start_binary(&[]);
+    let id = relay.0.id();
+    let hub_ends = spawn_hub_ends(&endpoint, "server-paused", &hub_identity());
+    let (mut phone, mut hub) = pair(&endpoint, "server-paused", &hub_ends);
+    hub.set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("deadline");
+    let mut heard = [0u8; 5];
+    phone.write_all(b"asked").expect("the phone asks");
+    hub.read_exact(&mut heard).expect("the hub hears it");
+
+    // Every thread of the relay waits to read, the pair's two as well.
+    assert!(wait_until(|| all_threads(id, 'S')));
+    signal("STOP", id);
+    assert!(wait_until(|| all_threads(id, 'T')));
+    signal("CONT", id);
+
+    hub.write_all(b"the answer").expect("the hub answers");
+    let mut answer = [0u8; 10];
+    phone
+        .read_exact(&mut answer)
+        .expect("the phone gets the answer");
+    assert_eq!(&answer, b"the answer");
+    phone.write_all(b"again").expect("the phone asks again");
+    hub.read_exact(&mut heard).expect("the hub hears it again");
+    assert_eq!(&heard, b"again");
+    // The computer is still there for the next phone.
+    pair(&endpoint, "server-paused", &hub_ends);
 }
 
 const UNKNOWN: RelayAnswer = RelayAnswer::Unavailable {

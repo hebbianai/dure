@@ -5,7 +5,7 @@ mod fixture_executable;
 use fixture_executable::write_fixture_executable;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -223,6 +223,7 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
             })
             .await
             .unwrap();
+        store.create_agent_interaction(&binding()).await.unwrap();
         store.close().await;
     });
     fs::set_permissions(&database, fs::Permissions::from_mode(0o600)).unwrap();
@@ -327,32 +328,6 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
             .is_some_and(|generation| generation.starts_with("credential-v2-"))
     );
     assert!(!credential_profile.to_string().contains("claude-work"));
-
-    let mut changed_credential = binding();
-    changed_credential.execution_profile = AgentExecutionProfileV1::CredentialReference {
-        reference_id: "credential-fixture-a".into(),
-        credential_generation: Some("credential-generation-2".into()),
-    };
-    let rejected_credential = backend_request(
-        &descriptor,
-        "conversation-create-stale-credential",
-        "agent_conversation.create",
-        json!({ "schemaVersion": 1, "binding": changed_credential }),
-    );
-    assert_eq!(rejected_credential["kind"], "dure.backend.error");
-    assert_eq!(
-        rejected_credential["error"]["code"],
-        "agent_conversation_conflict"
-    );
-    assert_eq!(commands.starts.load(Ordering::SeqCst), 0);
-
-    let created = backend_request(
-        &descriptor,
-        "conversation-create-1",
-        "agent_conversation.create",
-        json!({ "schemaVersion": 1, "binding": binding() }),
-    );
-    assert_eq!(created["kind"], "dure.backend.response");
 
     let inspected = backend_request(
         &descriptor,
@@ -570,12 +545,18 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
     assert_eq!(stopped["kind"], "dure.backend.response");
     server.join().unwrap().unwrap();
     // Each subscription under way ends with its connection, as before the
-    // backend let go of its listener first.
+    // backend let go of its listener first. macOS refuses a read timeout with
+    // `EINVAL` once the other end has closed; with the other end gone no read
+    // can block, so read without one.
     for mut connection in saturated_subscriptions {
-        connection
+        match connection
             .get_ref()
             .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
+        {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::InvalidInput => {}
+            Err(error) => panic!("subscription read timeout failed: {error}"),
+        }
         let mut rest = Vec::new();
         connection
             .read_to_end(&mut rest)

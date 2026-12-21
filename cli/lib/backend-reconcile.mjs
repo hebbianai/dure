@@ -1,3 +1,5 @@
+import { shortId } from "./short-id.mjs";
+
 const API_VERSION = "dure.backend-reconcile/v1";
 
 function reconciliationReceipt(selection) {
@@ -72,7 +74,7 @@ export async function runBackendReconcileFromCli({
     stdout.write(
       json
         ? `${JSON.stringify(report)}\n`
-        : `Backend ${report.profile.id} is ${report.status} (${report.authority.generation}).\n`,
+        : `Backend ${report.profile.id} is ${report.status} (${shortId(report.authority.generation)}).\n`,
     );
     return 0;
   } catch (error) {

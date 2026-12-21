@@ -194,7 +194,7 @@ describe("project client contract", () => {
     });
     expect(projectCommandExitCode(listed)).toBe(0);
     expect(formatProjectCommand(shown)).toContain(
-      `dure\tDure\t${rootId}\t${repositoryId}`,
+      "dure\tDure\t01234567\tfedcba98",
     );
     expect(JSON.stringify(listed)).not.toMatch(/(?:cwd|path|pane|layout|focus)/i);
   });
@@ -331,6 +331,7 @@ function remoteProfile(id, defaultProfile) {
       capabilities: [
         "agent_spawn.apply",
         "agent_spawn.preview.v2",
+        "agent_spawn.start.v1",
         "projects.list",
         "projects.register",
         "projects.show",
@@ -395,6 +396,7 @@ function installRemoteFixture(root) {
     ssh,
     `#!/usr/bin/env node
 const { existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { createHash } = require("node:crypto");
 const request = JSON.parse(readFileSync(0, "utf8"));
 const argv = process.argv.slice(2);
 const materials = Object.fromEntries([
@@ -425,6 +427,7 @@ if (request.operation === "projects.register" && projects.length === 0) {
 const capabilities = [
   "agent_spawn.apply",
   "agent_spawn.preview.v2",
+  "agent_spawn.start.v1",
   "projects.list",
   "projects.register",
   "projects.show",
@@ -441,17 +444,21 @@ if (request.operation === "projects.list") {
   result = { schemaVersion: 1, complete: true, projects };
 } else if (request.operation === "projects.register" || request.operation === "projects.show") {
   result = { schemaVersion: 1, project: projects[0] };
-} else if (request.operation === "agent_spawn.preview" && projects.length === 0) {
+} else if (request.operation === "agent_spawn.start" && projects.length === 0) {
   error = {
     code: "agent_spawn_project_not_found",
     message: "agent_spawn_project_not_found",
     details: { disposition: "retry_same" },
   };
-} else if (request.operation === "agent_spawn.preview") {
+} else if (request.operation === "agent_spawn.start" && request.body.prepareOnly) {
   const permissionOverride = request.body.permissionOverride ?? null;
+  const { note, place, name, prepareOnly, ...settings } = request.body;
   const normalizedRequest = {
-    ...request.body,
+    ...settings,
     projectId: project.id,
+    agentName: name ?? "check-the-project",
+    agentNameSupplied: true,
+    promptDigest: "sha256:" + createHash("sha256").update(note).digest("hex"),
     providerConversationRef: request.body.providerConversationRef ?? null,
     permissionMode: permissionOverride === "auto_edit"
       ? "auto_edit"
@@ -573,6 +580,11 @@ if (request.operation === "projects.list") {
     },
   };
 }
+if (!error && request.operation === "agent_spawn.start") {
+  const registration = observations.find(({ request }) => request.operation === "projects.register");
+  result.place = { kind: "project", projectId: project.id, path: registration.request.body.root };
+  result.conversation = request.body.prepareOnly ? null : { conversation: "conversation-remote-run", seq: 1 };
+}
 process.stdout.write(JSON.stringify({
   schemaVersion: 1,
   apiVersion: "dure.backend-transport/v1",
@@ -630,12 +642,20 @@ describe("dure projects CLI", () => {
     });
     expect(result.status, result.stderr || result.stdout).toBe(0);
     expect(result.stderr).toBe("");
-    expect(result.stdout).toContain("dure projects register <project-id>");
-    for (const flag of ["--path", "--name", "--backend", "--json", "--verbose", "--deadline-ms"]) {
+    const sub = args[0] === "help" ? args[2] : args[1];
+    if (sub === "list") {
+      expect(result.stdout).toContain("dure projects list [--backend ID]");
+    } else if (sub === "show") {
+      expect(result.stdout).toContain("dure projects show <id>");
+    } else {
+      expect(result.stdout).toContain("dure projects register <id>");
+      for (const flag of ["--path", "--name"]) expect(result.stdout).toContain(flag);
+      expect(result.stdout).toContain("absolute path on the selected backend");
+    }
+    for (const flag of ["--backend", "--json", "--verbose", "--deadline-ms"]) {
       expect(result.stdout).toContain(flag);
     }
     expect(result.stdout).toContain("current directory");
-    expect(result.stdout).toContain("absolute path on the selected backend");
     expect(existsSync(join(root, "backend-profiles.json"))).toBe(false);
     expect(existsSync(join(root, "backend"))).toBe(false);
   });
@@ -670,7 +690,7 @@ describe("dure projects CLI", () => {
     expect(existsSync(remote.state)).toBe(false);
     expect(existsSync(remote.runState)).toBe(false);
     expect(JSON.parse(readFileSync(remote.log, "utf8")).map(({ request }) => request.operation))
-      .toEqual(["agent_spawn.preview"]);
+      .toEqual(["agent_spawn.start"]);
 
     const registered = runCli(root, ["projects", "register", "dure", "--path", "/remote/project",
       "--name", "Dure", "--backend", "remote-b", "--json"], environment);
@@ -680,7 +700,7 @@ describe("dure projects CLI", () => {
     expect(JSON.parse(retried.stdout).receipt.state).toBe("succeeded");
     const requests = JSON.parse(readFileSync(remote.log, "utf8")).map(({ request }) => request);
     expect(requests.map(({ operation }) => operation)).toEqual([
-      "agent_spawn.preview", "projects.register", "agent_spawn.preview", "agent_spawn.apply",
+      "agent_spawn.start", "projects.register", "agent_spawn.start", "agent_spawn.start",
     ]);
     expect(requests.every(({ expected }) => expected.backendId === "remote-b-backend")).toBe(true);
     expect(requests[2].body).toEqual(requests[0].body);
@@ -757,7 +777,7 @@ describe("dure projects CLI", () => {
       id: "remote-b-backend",
       generation: "remote-b-generation-1",
       protocol: { major: 1, minor: 0 },
-      capabilityCount: 5,
+      capabilityCount: 6,
       observedAtMs: expect.any(Number),
       sourceAgeMs: expect.any(Number),
     });
@@ -806,10 +826,11 @@ describe("dure projects CLI", () => {
     );
     expect(verbose.status, `${verbose.stdout}\n${verbose.stderr}`).toBe(0);
     expect(JSON.parse(verbose.stdout).source.backend).toMatchObject({
-      capabilityCount: 5,
+      capabilityCount: 6,
       capabilities: [
         "agent_spawn.apply",
         "agent_spawn.preview.v2",
+        "agent_spawn.start.v1",
         "projects.list",
         "projects.register",
         "projects.show",
@@ -878,17 +899,18 @@ describe("dure projects CLI", () => {
       id: "remote-b-backend",
       generation: "remote-b-generation-1",
       protocol: { major: 1, minor: 0 },
-      capabilityCount: 5,
+      capabilityCount: 6,
       observedAtMs: expect.any(Number),
       sourceAgeMs: expect.any(Number),
     });
-    expect(run.stdout).not.toContain(remoteProject);
+    expect(runReport.place).toEqual({ kind: "project", projectId: "dure", path: realpathSync(remoteProject) });
+    expect(run.stderr).toContain(`Folder: ${realpathSync(remoteProject)}`);
     expect(run.stdout).not.toContain(prompt);
     const observations = JSON.parse(readFileSync(remote.log, "utf8"));
     const preview = observations.find(
-      ({ request }) => request.operation === "agent_spawn.preview",
+      ({ request }) => request.operation === "agent_spawn.start",
     );
-    expect(preview.request.body.projectPath).toBe(realpathSync(remoteChild));
+    expect(preview.request.body.place).toEqual({ kind: "current_directory", path: realpathSync(remoteChild) });
   });
 
   it("documents projects without bootstrapping app or profile state", () => {

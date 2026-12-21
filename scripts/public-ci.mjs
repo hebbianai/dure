@@ -32,26 +32,44 @@
 // that reaches the pushed commit, the push run repeats no code check; a commit
 // that skipped the queue stops it there, and the push run checks the rest.
 //
+// A maintainer's pull request, from a branch of this repository and not opened by
+// Dependabot, runs only the quick checks:
+// documentation, the store steps, types and lint, and the JavaScript suites. Its
+// Rust and macOS jobs run in its merge queue entry and on main (the Dure lead,
+// 2026-12-21, #2866: the account's hosted machines were full of pull request runs
+// while the queue's waited for one). A fork's pull request runs every check, for
+// nobody else runs its code before a maintainer queues it, and so does Dependabot's,
+// whose updates of dependencies fail on the Rust that uses them.
+//
 // A pull request leaves the checks that need a hosted macOS runner to its merge
 // queue entry, unless somebody asks for them with a label
-// (lib/pull-request-macos-checks.mjs). Only pull requests do: their runs are
+// (lib/pull-request-macos-checks.mjs). On a maintainer's pull request the label
+// brings back every check the quick ones leave out. Only pull requests do: their runs are
 // evidence for no commit of main, and every other event runs the ones it waits for.
-// Linux formats and lints the same code on the pull request (runLinuxLints), and in
-// every other run, so that a commit is never released past a lint nobody ran.
+// Linux formats and lints the same code on a fork's pull request (runLinuxLints), and
+// in every run but a maintainer's pull request, so that a commit is never released
+// past a lint nobody ran.
 //
 // The plan also names the commit it verifiably compared against, so checks
 // relative to a base (the god-file growth check) measure the same change. A
 // run that could not compare has no base and runs those checks without one.
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
+import { latestRunJobs } from "./lib/ci-queue-wait.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { cacheHashes, externalLockEntries, readMainCaches, removeReplacedCopies } from "./lib/main-caches.mjs";
 import { gitHubApi } from "./lib/github-api.mjs";
-import { mergeQueueEntryBase } from "./lib/main-merge-queue.mjs";
+import { entryReplaced, mergeQueueEntryBase, mergeQueueEntryPullRequest, queueBranchCommits } from "./lib/main-merge-queue.mjs";
 import { isReleaseTag } from "./lib/public-release-contract.mjs";
 import { howToAskForMacosChecks, macosRequest } from "./lib/pull-request-macos-checks.mjs";
 import { replaceVersion, VERSION_FILES } from "./lib/release-version.mjs";
-import { classifyChangedPaths, gitDiffNameOnlyArgs, parseNullDelimitedGitPaths, suiteOwnsPath } from "./lib/push-gate-scope.mjs";
+import {
+  classifyChangedPaths,
+  gitDiffNameOnlyArgs,
+  onSensitiveGround,
+  parseNullDelimitedGitPaths,
+  suiteOwnsPath,
+} from "./lib/push-gate-scope.mjs";
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
 // Every other event runs all checks that its ref has.
@@ -119,6 +137,17 @@ export const LONG_JOBS = Object.freeze({
   runDesktopChecks: "desktop",
   runHmuxChecks: "hmux-core",
 });
+// The jobs of each long job in a run, by name. App core's tests have parts; its
+// lints are a job of their own, and a short one.
+export const LONG_JOB_NAMES = Object.freeze({
+  runAppTests: /^App core checks \((?!lints\)).+\)$/,
+  runDesktopChecks: /^Desktop checks$/,
+  runHmuxChecks: /^Hmux checks$/,
+});
+// How old a pull request's green run may be for its merge queue entry to trust it.
+// main moves meanwhile; what two changes break only together shows on main, in the
+// run after the merge.
+export const TRUSTED_RUN_HOURS = 6;
 const PLAN_KEYS = Object.freeze([
   "runCodeChecks",
   ...Object.keys(RUST_JOB_SCOPES),
@@ -130,6 +159,9 @@ const PLAN_KEYS = Object.freeze([
 // against (empty when it could not compare).
 const PLAN_OUTPUT_KEYS = Object.freeze([...PLAN_KEYS, "comparisonBase"]);
 const planOutputName = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+// What a maintainer's pull request leaves to its merge queue entry and main: every
+// job but the quick ones (runCodeChecks).
+const LEFT_TO_THE_QUEUE = Object.freeze(PLAN_KEYS.filter((key) => key !== "runCodeChecks"));
 // Each code job must succeed when its plan output selects it and be skipped
 // otherwise.
 const CODE_RESULTS = Object.freeze({
@@ -139,7 +171,8 @@ const CODE_RESULTS = Object.freeze({
   SCRIPTS_VITEST_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_GROUPED_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
-  // Holds the hosted macOS jobs of a pull request; on other events it does nothing.
+  // Holds the hosted macOS jobs of a pull request, and those of a merge queue entry
+  // while the release asks for a Mac first; on other events it does nothing.
   MACOS_TURN_RESULT: "RUN_MACOS_TURN",
   // Only says on the pull request's page where those jobs run.
   MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
@@ -248,6 +281,33 @@ export function lastCheckedMainRun({
   return history.find((commit, index) => index > 0 && checkedCommits.has(commit)) ?? null;
 }
 
+/**
+ * Whether main's checks reached head (#2866): a successful push or dispatch run
+ * on it, or, above main's newest such run below it, the merge queue's check of
+ * every commit on top of its parent. A Beta starts on this; main's other runs
+ * decide Stable.
+ */
+export function mainChecksReach({ head: given, checkedCommits, queueEntries, cwd, environment }) {
+  const head = String(given ?? "").toLowerCase();
+  if (checkedCommits.has(head)) return { reached: true, base: head, checked: true };
+  const { base, checked } = findPushBase({ head, checkedCommits, queueEntries, cwd, environment });
+  return { reached: checked && base === head, base, checked };
+}
+
+/**
+ * Main's checked commits and the queue's checked entries, as findPushBase takes
+ * them. After the merge only after-merge.yml's own runs count: the merge queue
+ * checked no more than a change waits for, so its runs don't move that base.
+ */
+export function readCheckedMain({ repository, afterMerge = false }) {
+  const workflowFile = afterMerge ? AFTER_MERGE_WORKFLOW_FILE : WORKFLOW_FILE;
+  const runsOf = (event, branch) => listSuccessfulRuns({ repository, workflowFile, event, branch });
+  return {
+    checkedCommits: new Set(CHECKED_MAIN_EVENTS.flatMap((event) => [...checkedMainCommits(runsOf(event, "main"))])),
+    queueEntries: afterMerge ? new Map() : checkedQueueEntries(runsOf("merge_group")),
+  };
+}
+
 const listSuccessfulRuns = ({ repository, workflowFile, event, branch }) =>
   gitHubApi(
     `repos/${repository}/actions/workflows/${workflowFile}/runs` +
@@ -289,8 +349,14 @@ export function planPublicCi({
   staleMainCacheJobs = [],
   // Whether this run checks on main what no change waited for (after-merge.yml).
   afterMerge = false,
+  // The long jobs that a merge queue entry's pull request passed in its own run
+  // (pullRequestPasses).
+  passedInPullRequest = [],
   // The ref the run is on, as GITHUB_REF names it.
   ref = "",
+  // Whether a pull request is a maintainer's: from a branch of this repository, and
+  // not opened by Dependabot.
+  maintainerBranch = false,
   cwd = process.cwd(),
   environment = process.env,
 }) {
@@ -298,7 +364,12 @@ export function planPublicCi({
   // The long tests of main's commits, and of the release tags made from them, run there.
   const tag = /^refs\/tags\/(.+)$/.exec(ref)?.[1];
   const longTestsElsewhere = ref === "refs/heads/main" || (tag !== undefined && isReleaseTag(tag));
-  const full = (reason) => ({
+  const quick = eventName === "pull_request" && maintainerBranch && !macosRequested;
+  // quickChecksOnly says that it left something out, which the run's page then explains.
+  const leftToTheQueue = (plan) => quick && LEFT_TO_THE_QUEUE.some((key) => plan[key])
+    ? { ...plan, ...Object.fromEntries(LEFT_TO_THE_QUEUE.map((key) => [key, false])), quickChecksOnly: true }
+    : plan;
+  const full = (reason) => leftToTheQueue({
     ...Object.fromEntries(
       PLAN_KEYS.map((key) => [key, afterMerge ? runsAfterMerge(key) : !(longTestsElsewhere && Object.hasOwn(LONG_JOBS, key))]),
     ),
@@ -359,6 +430,10 @@ export function planPublicCi({
       for (const [job, suite] of Object.entries(LONG_JOBS)) {
         const asked = macosHere && HOSTED_MACOS_JOBS.includes(job);
         if (!asked && !code.some((path) => suiteOwnsPath(suite, path))) rustJobs[job] = false;
+        // A merge queue entry doesn't run again what its pull request's own run
+        // passed, unless it changes the part's own files on the sensitive ground (#2866).
+        const sensitive = code.some((path) => onSensitiveGround(path) && suiteOwnsPath(suite, path));
+        if (eventName === "merge_group" && passedInPullRequest.includes(job) && !sensitive) rustJobs[job] = false;
       }
     }
     const needsMacos = HOSTED_MACOS_JOBS.some((job) => rustJobs[job]);
@@ -366,7 +441,7 @@ export function planPublicCi({
     if (macosInQueue) {
       for (const job of HOSTED_MACOS_JOBS) if (!PARTLY_MACOS_JOBS.includes(job)) rustJobs[job] = false;
     }
-    return {
+    return leftToTheQueue({
       runCodeChecks: !afterMerge && scopes.length > 0,
       ...rustJobs,
       runMacosTurn: needsMacos && !macosInQueue,
@@ -382,7 +457,7 @@ export function planPublicCi({
           : "documentation-only",
       changedPathCount: paths.length,
       scopes,
-    };
+    });
   } catch {
     return full("comparison-unavailable");
   }
@@ -407,6 +482,68 @@ export function requirePublicCiSuccess(environment) {
   }
 }
 
+/**
+ * The long jobs (keys of LONG_JOBS) that the pull request of the merge queue entry
+ * on `branch` passed in its newest successful run on its current head, from the
+ * last TRUSTED_RUN_HOURS, through `api(route)`, and why. When GitHub can't be read,
+ * none counts as passed and every long job runs.
+ */
+export function pullRequestPasses({ api, repository, branch, now = Date.now() }) {
+  const number = mergeQueueEntryPullRequest(branch);
+  if (!number) return { jobs: [], reason: "This run is no merge queue entry, so every long job runs." };
+  try {
+    const head = api(`repos/${repository}/pulls/${number}`).head.sha;
+    const runs = api(
+      `repos/${repository}/actions/workflows/${WORKFLOW_FILE}/runs?event=pull_request&status=success&head_sha=${head}&per_page=20`,
+    ).workflow_runs;
+    const trusted = runs
+      .filter((run) => run.head_sha === head && now - Date.parse(run.created_at) <= TRUSTED_RUN_HOURS * 3_600_000)
+      .toSorted((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+    if (trusted.length === 0) {
+      return { jobs: [], reason: `Pull request #${number} has no successful run on ${head} from the last ${TRUSTED_RUN_HOURS} hours, so every long job runs.` };
+    }
+    const [run] = trusted;
+    const jobs = latestRunJobs(api, repository, run.id);
+    const passed = Object.entries(LONG_JOB_NAMES)
+      .filter(([, name]) => {
+        const own = jobs.filter((job) => name.test(job.name));
+        return own.length > 0 && own.every((job) => job.conclusion === "success");
+      })
+      .map(([key]) => key);
+    return { jobs: passed, reason: `The run ${run.html_url} of pull request #${number} passed ${passed.join(", ") || "no long job"}.` };
+  } catch (error) {
+    return { jobs: [], reason: `Could not read what the pull request's own run passed, so every long job runs: ${error.message}` };
+  }
+}
+
+/** Whether a merge queue run stops before its jobs fan out, because GitHub replaced or
+ * removed its entry and nothing waits for its result (#2866), and why. When GitHub
+ * can't be read the run goes on: a look that couldn't be made has found nothing, and
+ * merge-queue-cleanup.yml looks again. */
+export function replacedEntry({ api, repository, entry }) {
+  try {
+    if (!entryReplaced({ api, repository, entry, branches: queueBranchCommits({ api, repository }) })) {
+      return { stop: false, reason: "This entry is still in the merge queue, or already on main." };
+    }
+  } catch (error) {
+    return { stop: false, reason: `Could not tell whether this entry is still in the merge queue, so its checks go on: ${error.message}` };
+  }
+  return {
+    stop: true,
+    reason: "GitHub replaced or removed this merge queue entry, so nothing waits for its checks, and they stop here. " +
+      "A pull request that is still queued is checked by the run of its new entry.",
+  };
+}
+
+/** What the page of a pull request that runs only the quick checks says about the others. */
+export function quickChecksSummary() {
+  return (
+    "This pull request runs the quick checks only: documentation, store steps, types and lint, and the JavaScript suites.\n" +
+    "Its Rust and macOS checks run in the merge queue, on the commit it puts on main.\n" +
+    `To run them here as well, ${howToAskForMacosChecks({ fromFork: false, workflow: WORKFLOW_FILE })}.\n`
+  );
+}
+
 function main() {
   const [command, ...extra] = process.argv.slice(2);
   if (extra.length > 0) throw new Error("Unexpected public CI arguments");
@@ -419,8 +556,13 @@ function main() {
       afterMerge: process.env.CI_TIER === AFTER_MERGE,
       ref: process.env.GITHUB_REF,
       staleMainCacheJobs: (process.env.CI_STALE_MAIN_CACHES ?? "").split(",").filter(Boolean),
+      passedInPullRequest: (process.env.CI_PASSED_IN_PULL_REQUEST ?? "").split(",").filter(Boolean),
+      maintainerBranch: process.env.CI_MAINTAINER_BRANCH === "true",
     });
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+    if (plan.quickChecksOnly && process.env.GITHUB_STEP_SUMMARY) {
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, quickChecksSummary());
+    }
     appendFileSync(
       process.env.GITHUB_OUTPUT,
       PLAN_OUTPUT_KEYS.map((key) => `${planOutputName(key)}=${plan[key] ?? ""}\n`).join(""),
@@ -444,17 +586,10 @@ function main() {
   } else if (command === "push-base") {
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     const head = process.env.CI_HEAD_SHA;
-    // The merge queue checked no more than a change waits for, so its runs don't
-    // move the base of what runs after the merge.
     const afterMerge = process.env.CI_TIER === AFTER_MERGE;
-    const workflowFile = afterMerge ? AFTER_MERGE_WORKFLOW_FILE : WORKFLOW_FILE;
-    const runsOf = (event, branch) =>
-      listSuccessfulRuns({ repository: process.env.GITHUB_REPOSITORY, workflowFile, event, branch });
-    const look = () => ({
-      checkedCommits: new Set(CHECKED_MAIN_EVENTS.flatMap((event) => [...checkedMainCommits(runsOf(event, "main"))])),
-      queueEntries: afterMerge ? new Map() : checkedQueueEntries(runsOf("merge_group")),
-    });
-    const { checkedCommits, queueEntries } = checkedSoFar(look);
+    const { checkedCommits, queueEntries } = checkedSoFar(() =>
+      readCheckedMain({ repository: process.env.GITHUB_REPOSITORY, afterMerge }),
+    );
     const { base, checked } = findPushBase({ head, checkedCommits, queueEntries });
     const lastRun = lastCheckedMainRun({ head, checkedCommits });
     appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\nlast-run=${lastRun ?? ""}\n`);
@@ -499,11 +634,23 @@ function main() {
     const hashes = cacheHashes({ cwd: process.cwd() });
     appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(hashes).map(([name, hash]) => `${name}=${hash}\n`).join(""));
     console.log(JSON.stringify(hashes));
+  } else if (command === "pull-request-passes") {
+    if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
+    const branch = (process.env.GITHUB_REF ?? "").replace(/^refs\/heads\//, "");
+    const { jobs, reason } = pullRequestPasses({ api: gitHubApi, repository: process.env.GITHUB_REPOSITORY, branch });
+    appendFileSync(process.env.GITHUB_OUTPUT, `jobs=${jobs.join(",")}\n`);
+    console.log(reason);
+  } else if (command === "replaced") {
+    const { GITHUB_REPOSITORY: repository, CI_HEAD_SHA: entry } = process.env;
+    if (!repository || !entry) throw new Error("GITHUB_REPOSITORY and CI_HEAD_SHA are required");
+    const { stop, reason } = replacedEntry({ api: gitHubApi, repository, entry });
+    console.log(stop ? `::error::${reason}` : reason);
+    if (stop) process.exitCode = 1;
   } else if (command === "check") {
     requirePublicCiSuccess(process.env);
     console.log("Every selected public repository check succeeded.");
   } else {
-    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|macos-in-queue|plan|push-base|main-caches|trim-caches|cache-keys|check>");
+    throw new Error("Usage: node scripts/public-ci.mjs <macos-request|macos-in-queue|plan|push-base|main-caches|trim-caches|cache-keys|pull-request-passes|replaced|check>");
   }
 }
 

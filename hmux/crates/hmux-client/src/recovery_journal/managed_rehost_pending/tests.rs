@@ -13,6 +13,7 @@ const OPERATION_ID: &str =
 const SOURCE_SESSION: &str = "runtime-native-fixture-source";
 const WORKSPACE: &str = "workspace-fixture";
 const CONVERSATION: &str = "00000000-0000-4000-8000-000000000000";
+const REPLACEMENT: &str = "managed_rehost_00000000000000000000000000000000";
 const FIVE_MINUTES: Duration = Duration::from_secs(5 * 60);
 const ELEVEN_HOURS_MS: u64 = 11 * 60 * 60 * 1_000;
 
@@ -77,8 +78,8 @@ fn stranded_payload() -> String {
         "replacement": {
             "schema": "hmux-managed-create-v6",
             "schemaVersion": 6,
-            "idempotencyKey": "managed_rehost_00000000000000000000000000000000",
-            "sessionId": "managed_rehost_00000000000000000000000000000000",
+            "idempotencyKey": REPLACEMENT,
+            "sessionId": REPLACEMENT,
             "workspaceId": WORKSPACE,
             "providerId": "claude",
             "permissionMode": "bypass_approvals",
@@ -121,7 +122,21 @@ fn resolve(root: &Path) -> ManagedRehostResolutionLookup {
 }
 
 fn expire_at(root: &Path, now_unix_ms: u64) -> ManagedRehostExpiry {
-    expire_pending_managed_rehost_at(root, &request(), FIVE_MINUTES, now_unix_ms).unwrap()
+    expire_for(root, ManagedRehostExpiryCause::Refused, now_unix_ms)
+}
+
+fn expire_for(
+    root: &Path,
+    cause: ManagedRehostExpiryCause,
+    now_unix_ms: u64,
+) -> ManagedRehostExpiry {
+    expire_pending_managed_rehost_at(root, &request(), FIVE_MINUTES, cause, now_unix_ms).unwrap()
+}
+
+fn stop_source(reservation: &mut RecoveryReservation) {
+    reservation
+        .checkpoint_source_stop_receipt(json!({ "kind": "managed_stop_fixture" }).to_string())
+        .unwrap();
 }
 
 #[test]
@@ -136,6 +151,10 @@ fn a_reboot_stranded_rehost_is_listed_and_fails_closed_until_expired() {
     assert_eq!(operation.source_session_id, SOURCE_SESSION);
     assert_eq!(operation.source_workspace_id, WORKSPACE);
     assert!(!operation.progress_checkpointed);
+    assert_eq!(
+        operation.conversation,
+        Some(ProviderConversationIdentitySeed::new("claude", CONVERSATION).unwrap())
+    );
     assert_eq!(operation.reconcile_request().unwrap(), request());
     assert!(matches!(
         resolve(root.path()),
@@ -213,12 +232,10 @@ fn expiry_frees_the_operation_identity_for_a_fresh_admission() {
 }
 
 #[test]
-fn an_operation_that_recorded_progress_is_never_expired() {
+fn a_refusal_never_expires_an_operation_that_recorded_progress() {
     let root = private_root();
     let mut reservation = strand(root.path());
-    reservation
-        .checkpoint_source_stop_receipt(json!({ "kind": "managed_stop_fixture" }).to_string())
-        .unwrap();
+    stop_source(&mut reservation);
     drop(reservation);
 
     let pending = pending_managed_rehost_operations(root.path()).unwrap();
@@ -226,6 +243,110 @@ fn an_operation_that_recorded_progress_is_never_expired() {
     assert!(pending[0].progress_checkpointed);
     assert_eq!(
         expire_at(root.path(), pending[0].created_unix_ms + ELEVEN_HOURS_MS),
+        ManagedRehostExpiry::ProgressCheckpointed
+    );
+    assert_eq!(
+        pending_managed_rehost_operations(root.path()).unwrap(),
+        pending
+    );
+    assert!(matches!(
+        resolve(root.path()),
+        ManagedRehostResolutionLookup::RetryRequired { .. }
+    ));
+}
+
+#[test]
+fn a_conversation_that_went_on_ends_an_operation_whose_only_progress_is_its_source_stop() {
+    let root = private_root();
+    let mut reservation = strand(root.path());
+    stop_source(&mut reservation);
+    drop(reservation);
+    let created = pending_managed_rehost_operations(root.path()).unwrap()[0].created_unix_ms;
+    let went_on = ManagedRehostExpiryCause::ConversationWentOn;
+
+    // The client that admitted it still owns a young reservation.
+    assert_eq!(
+        expire_for(root.path(), went_on, created + 1_000),
+        ManagedRehostExpiry::TooRecent
+    );
+    assert_eq!(
+        expire_for(root.path(), went_on, created + ELEVEN_HOURS_MS),
+        ManagedRehostExpiry::Expired
+    );
+    assert!(
+        pending_managed_rehost_operations(root.path())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        resolve(root.path()),
+        ManagedRehostResolutionLookup::NotFound
+    ));
+    let RecoveryReservationState::Pending(readmitted) =
+        reserve_prepared(root.path(), identity(), Some(stranded_payload())).unwrap()
+    else {
+        panic!("an ended operation id must admit a fresh reservation")
+    };
+    assert!(!readmitted.was_existing());
+}
+
+#[test]
+fn a_created_replacement_keeps_the_operation_although_its_conversation_went_on() {
+    let root = private_root();
+    let mut reservation = strand(root.path());
+    stop_source(&mut reservation);
+    reservation
+        .checkpoint_replacement_receipt(json!({ "kind": "managed_create_fixture" }).to_string())
+        .unwrap();
+    drop(reservation);
+    let pending = pending_managed_rehost_operations(root.path()).unwrap();
+
+    assert_eq!(
+        expire_for(
+            root.path(),
+            ManagedRehostExpiryCause::ConversationWentOn,
+            pending[0].created_unix_ms + ELEVEN_HOURS_MS
+        ),
+        ManagedRehostExpiry::ProgressCheckpointed
+    );
+    assert_eq!(
+        pending_managed_rehost_operations(root.path()).unwrap(),
+        pending
+    );
+    assert!(matches!(
+        resolve(root.path()),
+        ManagedRehostResolutionLookup::RetryRequired { .. }
+    ));
+}
+
+#[test]
+fn a_replacement_the_ledger_reserved_keeps_the_operation_although_its_conversation_went_on() {
+    let root = private_root();
+    let mut reservation = strand(root.path());
+    stop_source(&mut reservation);
+    drop(reservation);
+    // Continuation reserved the replacement, which claims the conversation,
+    // and died in its launch before a receipt was journaled.
+    let managed_create_ledger::ManagedCreateLedgerState::Prepared(_) =
+        managed_create_ledger::reserve(
+            root.path(),
+            WORKSPACE,
+            REPLACEMENT,
+            REPLACEMENT,
+            &request_fingerprint(&[REPLACEMENT]),
+        )
+        .unwrap()
+    else {
+        panic!("the fixture replacement must be prepared")
+    };
+    let pending = pending_managed_rehost_operations(root.path()).unwrap();
+
+    assert_eq!(
+        expire_for(
+            root.path(),
+            ManagedRehostExpiryCause::ConversationWentOn,
+            pending[0].created_unix_ms + ELEVEN_HOURS_MS
+        ),
         ManagedRehostExpiry::ProgressCheckpointed
     );
     assert_eq!(
@@ -289,11 +410,13 @@ fn completed_and_unknown_operations_are_not_pending() {
         .unwrap();
     drop(reservation);
 
-    assert!(
-        pending_managed_rehost_operations(root.path())
-            .unwrap()
-            .is_empty()
+    // A refused precondition replaced nothing: it is not a completed rehost,
+    // and no session came from its source.
+    assert_eq!(
+        managed_rehost_operations(root.path()).unwrap(),
+        ManagedRehostOperations::default()
     );
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
     assert_eq!(
         expire_at(root.path(), u64::MAX / 2),
         ManagedRehostExpiry::NotPending
@@ -309,6 +432,98 @@ fn completed_and_unknown_operations_are_not_pending() {
     );
 }
 
+/// The record `hmux managed-rehost` leaves once the stranded fixture ran to
+/// its receipt. The receipts are fixture values: listing never reads them.
+fn write_completed(root: &Path, completed_unix_ms: u64) {
+    let directory = root.join(".recovery");
+    ensure_private_directory(&directory).unwrap();
+    let payload = stranded_payload();
+    let record = RecoveryRecord {
+        schema_version: RECOVERY_SCHEMA_VERSION,
+        recovery_id: identity().recovery_id,
+        source_session_id: SOURCE_SESSION.into(),
+        source_workspace_id: WORKSPACE.into(),
+        request_fingerprint: request_fingerprint(&[payload.as_str()]),
+        action: MANAGED_REHOST_RECOVERY_ACTION.into(),
+        created_unix_ms: completed_unix_ms - 1_000,
+        state: RecoveryRecordState::Completed {
+            target_session_id: REPLACEMENT.into(),
+            target_workspace_id: WORKSPACE.into(),
+            target_build_id: "0.0.0+fixture".into(),
+            outcome: "rehosted".into(),
+            resume_checkpoint: None,
+            operation_checkpoint: Some(RecoveryOperationCheckpoint {
+                canonical_payload: payload,
+                source_stop_receipt: Some(json!({ "kind": "managed_stop_fixture" }).to_string()),
+                replacement_receipt: Some(json!({ "kind": "managed_create_fixture" }).to_string()),
+            }),
+            completed_unix_ms: Some(completed_unix_ms),
+        },
+    };
+    validate_stored_record(&record).unwrap();
+    let path = directory.join(format!("operation_{}.json", digest(&record.recovery_id)));
+    write_record(&directory, &path, &record).unwrap();
+}
+
+#[test]
+fn a_rehost_that_ran_to_its_receipt_is_listed_as_completed() {
+    let root = private_root();
+    let before = unix_time_ms();
+    write_completed(root.path(), before);
+
+    let operations = managed_rehost_operations(root.path()).unwrap();
+    assert!(operations.pending.is_empty());
+    let [completed] = operations.completed.as_slice() else {
+        panic!("one completed rehost: {:?}", operations.completed)
+    };
+    assert_eq!(completed.operation_id, OPERATION_ID);
+    assert_eq!(completed.source_session_id, SOURCE_SESSION);
+    assert_eq!(completed.source_workspace_id, WORKSPACE);
+    assert_eq!(
+        completed
+            .conversation
+            .as_ref()
+            .map(ProviderConversationIdentitySeed::conversation_id),
+        Some(CONVERSATION)
+    );
+    let completed_at = completed
+        .completed_unix_ms
+        .expect("a completion keeps its time");
+    assert_eq!(completed_at, before);
+    assert_eq!(completed.age(completed_at + 1_000), Duration::from_secs(1));
+    assert_eq!(completed.age(completed_at - 1), Duration::ZERO);
+    // A record from before completions kept their time ages from admission.
+    let legacy = CompletedManagedRehostOperation {
+        completed_unix_ms: None,
+        ..completed.clone()
+    };
+    assert_eq!(
+        legacy.age(legacy.created_unix_ms + 2_000),
+        Duration::from_secs(2)
+    );
+}
+
+#[test]
+fn a_completion_the_index_has_not_seen_yet_is_an_edge() {
+    let root = private_root();
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
+    // Pending, it made no edge yet.
+    drop(strand(root.path()));
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
+
+    let root = private_root();
+    write_completed(root.path(), unix_time_ms());
+    assert_eq!(
+        managed_rehost_edges(root.path()).unwrap(),
+        [ManagedRehostEdge {
+            source_session_id: SOURCE_SESSION.into(),
+            source_workspace_id: WORKSPACE.into(),
+            target_session_id: REPLACEMENT.into(),
+            target_workspace_id: WORKSPACE.into(),
+        }]
+    );
+}
+
 #[test]
 fn expiry_refuses_an_identity_that_names_another_source() {
     let root = private_root();
@@ -320,8 +535,14 @@ fn expiry_refuses_an_identity_that_names_another_source() {
     )
     .unwrap();
 
-    let error = expire_pending_managed_rehost_at(root.path(), &other, FIVE_MINUTES, u64::MAX / 2)
-        .unwrap_err();
+    let error = expire_pending_managed_rehost_at(
+        root.path(),
+        &other,
+        FIVE_MINUTES,
+        ManagedRehostExpiryCause::Refused,
+        u64::MAX / 2,
+    )
+    .unwrap_err();
 
     assert!(error.contains("belongs to another request"), "{error}");
     assert_eq!(

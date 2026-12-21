@@ -5,12 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { IconButton } from "@/components/ui/icon-button";
 import { Titled } from "@/components/ui/tooltip";
 import { t } from "@/lib/i18n";
-import {
-	clampZoom,
-	fitScale,
-	stepZoom,
-	wheelZoom,
-} from "@/lib/files/imageZoom";
+import { clampZoom, stepZoom, wheelZoom } from "@/lib/files/imageZoom";
 
 /** "fit"이면 컨테이너 맞춤(기본), 숫자면 원본 대비 배율. */
 type ZoomState = "fit" | number;
@@ -42,12 +37,14 @@ export function ImageViewerBody({ src, name }: { src: string; name: string }) {
 	const [zoom, setZoom] = useState<ZoomState>("fit");
 	const [natural, setNatural] = useState<{ w: number; h: number }>();
 
-	/** 이벤트 시점의 실제 배율 — fit 상태에서도 줌 시작점이 자연스럽다. */
+	/** The scale the picture shows at now, so a zoom from fit starts where
+	 * the picture is. In fit it is the picture's laid-out width over its
+	 * own: what the CSS fitted, padding and all, never larger than 1. */
 	const currentScale = () => {
 		if (typeof zoom === "number") return zoom;
-		const box = containerRef.current?.getBoundingClientRect();
-		if (!box || !natural) return 1;
-		return fitScale(natural.w, natural.h, box.width, box.height);
+		const shown = imageRef.current?.clientWidth;
+		if (!shown || !natural?.w) return 1;
+		return shown / natural.w;
 	};
 
 	// React의 위임 wheel 리스너는 preventDefault를 보장하지 않는다 —
@@ -78,7 +75,11 @@ export function ImageViewerBody({ src, name }: { src: string; name: string }) {
 				className={
 					zoomed
 						? "h-full overflow-auto"
-						: "flex h-full items-center justify-center overflow-hidden p-4"
+						: // In a dialog the fitted picture keeps clear of the dialog's
+							// controls: 40px from the close button above and the zoom
+							// tray below (#3104), 56px from the margins that step to
+							// the next picture (#3114).
+							"flex h-full items-center justify-center overflow-hidden p-4 in-data-[slot=dialog-content]:px-14 in-data-[slot=dialog-content]:py-10"
 				}
 				onDoubleClick={() => setZoom((previous) => (previous === "fit" ? 1 : "fit"))}
 			>

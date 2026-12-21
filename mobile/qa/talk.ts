@@ -2,22 +2,51 @@
  * A conversation with one agent, for design captures (#2824): `&lang=en|ko`
  * as the other pages, and `?case=`
  * - `question` (default): an agent asks, and the person has not answered;
- * - `answered`: answers it took, one that waits for its turn and one it did
- *   not get;
+ * - `answered`: the person's answers after the question;
  * - `long`: two days of them, with a list, code and files;
+ * - `files`: pictures and other files, from both; `files-opening`: one is being
+ *   read; `files-failed`: each reason why one did not open; `text-files`: a
+ *   long Markdown note, a code file and a log over 64 KB, as their first
+ *   lines, under a message with emphasis and a link (#3114);
+ * - `markdown`: an answer with a heading, a list, a command, a table and a
+ *   link (#3014); `&picture`: and a picture and a file with it; `&scrolled`:
+ *   its table scrolled to the end;
  * - `unreachable`: the computer can't be reached, and an answer was refused;
  * - `gone`: the agent was removed; `gone-away`: and its computer can't be
  *   reached;
  * - `given-back`: an answer typed on the message's notification was not sent;
  *   `given-back-unsure`: and may have arrived after all;
+ * - `attach`: files wait in the field with an answer; `attach-many`: as many as
+ *   go; `sending`: they are on their way; `attach-refused`: the computer is too
+ *   old to take them; `attach-lost`: the app ended before they were sent;
+ * - `delivery`: messages waiting for a step, approval, question or unknown reason;
+ * - `unconfirmed`: a message whose arrival is unknown, with a manual way to send again;
  * - `empty`: nothing was read yet and the computer can't be reached.
+ * - `receipts`: answered, read and sent messages beside a delivery wait;
+ * - `asks-approval`: the agent asks for an approval the phone answers, above
+ *   the box (#3113); `asks-terminal`: one only its terminal answers;
+ *   `asks-question`: it waits for the person's answer; `asks-answered`: its
+ *   computer took the answer and the agent works again.
+ *
+ * `&works` has the agent work now.
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
-import type { PersonalOutcome } from "../src/personalCommands";
+import { bytesToBase64, base64ToBytes } from "@/lib/platform/base64";
+import { sha256Hex } from "@/lib/platform/sha256";
+import type { ComposerItem } from "../src/composerPictures";
+import { t } from "../src/i18n";
+import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/personalCommands";
 import { createTalkView } from "../src/talkView";
+import { talkAskCard } from "../src/talkAsk";
+import type { HubProbeSession } from "../src/ipc";
+import { type RecentListRow, recentKey } from "@/lib/team/recentConversations";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
+import { fixtureText } from "@/qa/teamChannelsTexts";
+import { markdownAnswer, markdownQuestion } from "./messageMarkdown";
+import { picturePng } from "./pictures";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -26,6 +55,8 @@ document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
 const scene = query.get("case") ?? "question";
+const computer = scene === "receipts" ? "Work computer" : ["delivery", "unconfirmed"].includes(scene) ? "Laptop" : "MacBook Pro";
+const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
 const now = Date.now();
 let seq = 0;
 const said = (author: string, minutesAgo: number, body: string, more: object = {}) => {
@@ -34,80 +65,328 @@ const said = (author: string, minutesAgo: number, body: string, more: object = {
 	return { id: `m-${seq}`, conversation: "cnv", seq, author, body, createdAtMs, ...more };
 };
 const agent = (minutesAgo: number, body: string, more?: object) => said("agent", minutesAgo, body, more);
-const me = (minutesAgo: number, body: string, state = "taken", reason?: string) =>
-	said("me", minutesAgo, body, { deliveries: [{ agent: "agent", state, reason }] });
+const me = (minutesAgo: number, body: string, attachments?: object[]) =>
+	said("me", minutesAgo, body, attachments ? { attachments } : {});
+
+/** The files the computer keeps, by their id. */
+const kept = new Map<string, Uint8Array<ArrayBuffer>>();
+const file = async (name: string, mediaType: string, bytes: Uint8Array<ArrayBuffer>) => {
+	const id = `att-${kept.size}`;
+	kept.set(id, bytes);
+	return { id, name, mediaType, bytes: bytes.length, sha256: await sha256Hex(bytes) };
+};
+const shot = (index: number, name: string, width: number, height: number) =>
+	file(name, "image/png", base64ToBytes(picturePng(index, width, height)));
+/** A text file with real lines, as the backend marks one. */
+const text = (name: string) => file(name, "text/plain", new TextEncoder().encode(fixtureText(name) ?? ""));
+/** Of the types a backend finds by the bytes. */
+const other = (name: string, mediaType: "application/pdf" | "text/plain" | "application/octet-stream", size: number) =>
+	file(name, mediaType, new Uint8Array(size));
 
 const question = [
 	me(52, "The login test fails on main since this morning. Can you look?"),
 	agent(31, "Found it. The refresh token is dropped when two windows sign in at once."),
 	agent(3, "Two ways to fix it:\n\n- **A** keeps the old tokens valid for a week.\n- **B** is simpler, but signs everyone out once.\n\nWhich one?"),
 ];
-const SCENES: Record<string, () => object[]> = {
+const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	receipts: () => [
+		me(8, "Please check the phone layout."),
+		me(7, "Use the narrow screen too."),
+		agent(5, "Both sizes fit. The change is ready."),
+		me(3, "Please check the dark theme."),
+		{ ...me(0, "And include the Korean screen."), notDelivered: [{ agent: "agent", limit: "agent.step" }] },
+	],
+	unconfirmed: () => [
+		agent(4, "I am checking the build."),
+		said("me", 1, "Please check the phone layout too.", {
+			notDelivered: [{ agent: "agent", limit: "delivery.unconfirmed" }],
+		}),
+	],
+	delivery: () => [
+		agent(4, "I am running the checks."),
+		...["step", "approval", "question", "future"].map((reason, index) =>
+			said("me", 3 - index, ["Check the phone layout too.", "Keep the current settings.", "Use the smaller option.", "Send the result here."][index], {
+				notDelivered: [{ agent: "agent", limit: `agent.${reason}` }],
+			}),
+		),
+	],
 	answered: () => [
 		...question,
 		me(2, "B, please."),
-		me(1, "And add a line to the release notes.", "held"),
-		me(0, "Also tell docs-search about it.", "dropped", "inbox_full"),
+		me(1, "And add a line to the release notes."),
+		me(0, "Also tell docs-search about it."),
 	],
-	long: () => [
+	files: async () => [
+		me(52, "The sign-in button sits too low on small phones.", [await shot(0, "sign-in.png", 390, 844)]),
+		agent(31, "Fixed. Before and after, and the numbers for every size I checked:", {
+			attachments: [
+				await shot(1, "before.png", 1200, 800),
+				await shot(2, "after.png", 1200, 800),
+				await other("sizes.csv", "text/plain", 4_300),
+				await other("release-checklist-for-the-sign-in-change.pdf", "application/pdf", 1_240_000),
+			],
+		}),
+		me(4, "Can I see it move?"),
+		agent(3, "Here.", { attachments: [await other("sign-in.mp4", "application/octet-stream", 5 * 1024 * 1024)] }),
+	],
+	"files-failed": async () => [
+		agent(31, "The report, the build log and the whole trace:", {
+			attachments: [
+				await other("report.pdf", "application/pdf", 1_240_000),
+				await other("build.log", "text/plain", 88_000),
+				await other("trace.perfetto", "application/octet-stream", 9_000_000),
+				await other("notes.md", "text/plain", 2_100),
+				await other("summary.csv", "text/plain", 900),
+				await shot(2, "after.png", 1200, 800),
+			],
+		}),
+	],
+	"text-files": async () => [
+		me(40, "Can you write down how fixtures are named?"),
+		agent(31, "The rules, the renderer and _today's_ build log, as [the policy](https://example.com/policy) asks:", {
+			attachments: [await text("message-rules.md"), await text("renderMessage.ts"), await text("build.log")],
+		}),
+	],
+	long: async () => [
 		agent(1500, "The nightly run found 3 flaky tests. I have a fix for two of them.", {
-			attachments: [{ id: "a", name: "flaky-tests.csv", mediaType: "text/csv", bytes: 900 }],
+			attachments: [await other("flaky-tests.csv", "text/plain", 900)],
 		}),
 		me(1490, "Fix all three before the release."),
 		...question,
 		me(2, "B, please."),
 		agent(1, "Done. This is the whole change:\n\n```\nexpect(session.tokens).toHaveLength(1);\n```\n\nThe test now signs in from two windows at once.", {
 			attachments: [
-				{ id: "b", name: "before.png", mediaType: "image/png", bytes: 9 },
-				{ id: "c", name: "after.png", mediaType: "image/png", bytes: 9 },
+				await shot(1, "before.png", 1200, 800),
+				await shot(2, "after.png", 1200, 800),
 			],
 		}),
 	],
 	empty: () => [],
+	markdown: async () => [
+		me(4, markdownQuestion()),
+		agent(1, markdownAnswer(), query.has("picture")
+			? {
+					attachments: [
+						await shot(1, "login-suite.png", 1200, 800),
+						await other("login-suite.log", "text/plain", 12_000),
+					],
+				}
+			: {}),
+	],
 };
-const messages = (SCENES[scene] ?? (() => question))();
+const messages = await (SCENES[scene === "files-opening" ? "files" : scene] ?? (() => question))();
 const gone = scene.startsWith("gone");
 const away = ["unreachable", "gone-away", "empty"].includes(scene);
-const answer = { answer: "messages", with: { messages, more: scene === "long" } };
+const answer = { answer: "messages", with: { messages, more: scene === "long", ...(scene === "receipts" ? {
+	receipts: [
+		{ seq: 4, status: "answered" }, { seq: 5, status: "answered" },
+		{ seq: 7, status: "read" }, { seq: 8, status: "sent" },
+	],
+} : {}) } };
 /** What the failed answer's notice puts into the field. */
 const givenBack = scene.startsWith("given-back") ? "B, please. And add a line to the release notes." : undefined;
-const draft = givenBack && {
-	text: givenBack,
-	...(scene === "given-back-unsure" ? { answer: { text: givenBack, clientId: "alert-4" } } : {}),
+const pictureItem = (index: number, name: string, width: number, height: number): ComposerItem => {
+	const id = `item-${name}`;
+	return { id, name, picture: { id, mediaType: "image/png", dataB64: picturePng(index, width, height) } };
+};
+const fileItem = (name: string, bytes: number): ComposerItem => ({
+	id: `item-${name}`,
+	name,
+	file: new Blob([new Uint8Array(bytes)]),
+});
+const attached = [
+	pictureItem(0, "sign-in.png", 390, 844),
+	fileItem("release-checklist-for-the-sign-in-change.pdf", 5 * 1024 * 1024),
+];
+const ITEMS: Record<string, readonly ComposerItem[]> = {
+	attach: attached,
+	sending: attached,
+	"attach-refused": attached,
+	"attach-many": [
+		...attached,
+		pictureItem(1, "before.png", 1200, 800),
+		pictureItem(2, "after.png", 1200, 800),
+		...["a.csv", "build.log", "notes.md", "trace.perfetto", "plan.pdf", "sizes.csv"].map((name) => fileItem(name, 900)),
+	],
+};
+const items = ITEMS[scene];
+const filesLost = scene === "attach-lost";
+const left = givenBack ?? ((items || filesLost) && "B, please. This is how it should look.");
+const draft = left && {
+	text: left,
+	...(items ? { items } : {}),
+	...(filesLost ? { filesLost: ["item-sign-in.png"] } : {}),
+	...(scene === "given-back-unsure" ? { answer: { text: left, clientId: "alert-4" } } : {}),
 };
 const reached = async (outcome: PersonalOutcome) => {
 	if (away) throw new Error("away");
 	return outcome;
 };
 
-const view = createTalkView({
-	row: {
-		conversation: "cnv",
-		kind: "dm",
-		with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: "login-fix", ...(gone ? { here: false } : {}) }],
-		newest: { seq, atMs: now, author: "agent", text: "", files: 0 },
-		unread: 1,
-		asking: 0,
-		lastReadSeq: scene === "question" || scene === "unreachable" ? 2 : seq,
+/** What the computer answers for a file: in `files-opening` the first part of a
+ * large one and then nothing, in `files-failed` one reason after another. */
+const FAILURES = [
+	{ failed: "unavailable" },
+	{ failed: "invalid_request" },
+	undefined,
+	{ result: { refused: { refused: "not_found" } } },
+	{ result: { refused: { refused: "denied" } } },
+	{ failed: "invalid_request" },
+] as const;
+const fileAnswer = (asked: Extract<PersonalQuery, { read: "file" }>): Promise<PersonalOutcome> => {
+	const bytes = kept.get(asked.attachment)!;
+	const failed = scene === "files-failed" ? FAILURES[Number(asked.attachment.slice("att-".length))] : undefined;
+	if (failed) return reached(failed);
+	if (scene === "files-opening" && asked.offset > 0) return new Promise(() => {});
+	const part = bytes.subarray(asked.offset, asked.offset + asked.limit);
+	const carried = messages.flatMap((each) => (each as { attachments?: { id: string }[] }).attachments ?? []);
+	return reached({
+		result: {
+			file: carried.find(({ id }) => id === asked.attachment),
+			data: bytesToBase64(part),
+			more: asked.offset + part.length < bytes.length,
+		},
+	});
+};
+
+/** What the computer answers for a file it is sent: in `sending` the large one
+ * stays on its way after two parts (`halted`). */
+let halted = false;
+const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
+	if (scene === "attach-refused") return reached({ failed: "invalid_request" });
+	if (asked.do === "upload_begin") return reached({ result: { upload: asked.name } });
+	if (asked.do === "upload_end") return reached({ result: { reply: { reply: "uploaded", attachment: asked.upload } } });
+	if (asked.do !== "upload_part") return reached({ result: { reply: { reply: "done" } } });
+	if (asked.offset >= 2 * 1024 * 1024) {
+		halted = true;
+		return new Promise(() => {});
+	}
+	return reached({ result: { received: asked.offset + base64ToBytes(asked.data).length } });
+};
+
+const row: TeamRecentConversation = {
+	conversation: "cnv",
+	kind: "dm",
+	with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: agentName, ...(gone ? { here: false } : {}) }],
+	newest: { seq, atMs: now, author: "agent", text: "", files: 0 },
+	unread: 1,
+	asking: 0,
+	lastReadSeq: scene === "question" || scene === "unreachable" ? 2 : seq,
+};
+
+/** The agent as its computer lists it in the `asks-` scenes: in which state,
+ * and whether the computer takes its approval's answer from the phone. */
+const ASKING: Record<string, readonly [string, boolean]> = {
+	"asks-approval": ["blocked", true],
+	"asks-terminal": ["blocked", false],
+	"asks-question": ["input", true],
+	"asks-answered": ["working", true],
+};
+const asking = scene in ASKING ? ASKING[scene] : undefined;
+const listedAgent = ([displayState, answers]: readonly [string, boolean]): HubProbeSession => ({
+	session_id: "session-login",
+	session_name: agentName,
+	workspace_id: "qa",
+	session_class: "standalone",
+	lifecycle: "ready",
+	provider_id: "claude",
+	runner_principal: "qa",
+	runner_instance: "i",
+	channel_epoch: "e",
+	host_instance_id: "h",
+	terminal_epoch: "epoch-login",
+	capabilities: [],
+	ready: true,
+	box_id: "this-laptop",
+	box_label: computer,
+	approval_answer: answers,
+	presentation: {
+		displayState: displayState as never,
+		activityAt: now - 2 * MINUTE,
+		projectName: "dure",
+		kind: "agent",
+		provider: "claude",
+		agentId: "agent-login",
+		approval: {
+			attentionId: "attention-1",
+			request: {
+				toolName: "Bash",
+				summary: "pnpm vitest run src/auth/session.test.ts",
+				choices: ["approve", "approve_always", "deny"],
+				dialogName: "approve Bash: pnpm vitest run src/auth/session.test.ts",
+				whole: true,
+			},
+		},
 	},
-	computer: "MacBook Pro",
-	query: () => reached({ result: { answer } }),
-	command: () => reached({ result: { reply: { reply: "done" } } }),
+});
+const asks =
+	asking &&
+	(() =>
+		talkAskCard(
+			{
+				listing: () => ({
+					census: [],
+					hubs: [{ hubId: "laptop", hubLabel: computer, reachable: true, sessions: [listedAgent(asking)] }],
+					layout: { desktop_order: [], placements: {} },
+					said: [{ id: "laptop", label: computer, reachable: true, readAtMs: now, rows: [row] }],
+				}),
+				answers: () => ({}),
+				open: () => {},
+				answer: async () => {},
+			},
+			{ key: recentKey("laptop", row.conversation) } as RecentListRow,
+		));
+
+const view = createTalkView({
+	row,
+	...(asks ? { asks } : {}),
+	computer,
+	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
+	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
 	keep: () => {},
 	draft: { read: () => draft || undefined, write: () => {} },
 	copyText: async () => true,
+	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
+// `&works` has its agent work now, as home's row for it says.
+view.agentWorks(query.has("works"));
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
-		{ title: "login-fix", machine: "dure · MacBook Pro" },
+		{ title: agentName, machine: `dure · ${computer}` },
 		{ back: () => {}, chat: (container) => view.mount(container), ...(gone ? {} : { work: () => {} }) },
 	),
 );
 view.setVisible(true);
+if (query.has("scrolled")) {
+	// Once the answer is drawn.
+	setTimeout(() => {
+		const table = document.querySelector(".chat__table");
+		if (table) table.scrollLeft = table.scrollWidth;
+	}, 900);
+}
 if (scene === "unreachable") {
 	const input = document.querySelector<HTMLTextAreaElement>(".chat__input")!;
 	input.value = "B, please.";
 	input.dispatchEvent(new Event("input"));
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
+}
+const soon = () => new Promise((passed) => setTimeout(passed, 10));
+if (scene === "sending" || scene === "attach-refused") {
+	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
+	const refused = t("talk.refused.update", { computer });
+	while (!halted && !document.body.textContent?.includes(refused)) await soon();
+	document.documentElement.dataset.tapped = "all";
+}
+if (scene === "files-opening" || scene === "files-failed") {
+	const chips = () => [...document.querySelectorAll<HTMLButtonElement>(".chat__file--opens")];
+	while (chips().length === 0) await soon();
+	if (scene === "files-opening") for (const last of chips().slice(-1)) last.click();
+	// One file opens at a time: each is answered before the next is tapped.
+	else
+		for (const chip of chips()) {
+			chip.click();
+			while (chip.getAttribute("aria-busy") === "true") await soon();
+		}
+	document.documentElement.dataset.tapped = "all";
 }

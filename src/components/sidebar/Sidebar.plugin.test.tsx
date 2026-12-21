@@ -13,6 +13,7 @@ import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import type { PluginCatalogResourceSnapshot } from "@/lib/plugins/pluginCatalogResource";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { t } from "@/lib/i18n";
+import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import {
 	createWindowSidebarStore,
 	useWindowSidebarStore,
@@ -39,7 +40,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // Permission transitions are covered by ActivityRail and the shared resource.
-vi.mock("@/components/plugins/usePluginPermissionWorkspace", () => ({
+vi.mock("@/lib/plugins/usePluginPermissionWorkspace", () => ({
+	usePluginsEnabled: (pluginIds: readonly string[]) =>
+		new Set(mocks.pluginEnabled ? pluginIds : []),
 	usePluginPermissionWorkspace: () => ({
 		permission: {
 			enabled: mocks.pluginEnabled,
@@ -134,8 +137,13 @@ function setCatalog(
 
 beforeEach(() => {
 	// Shared plugin flows run in Pro; Basic and production are covered below.
+	// The install keeps every icon (#2847), GitHub's view included.
 	useStore.setState((state) => ({
-		uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
+		uiPrefs: {
+			...state.uiPrefs,
+			interfaceMode: "pro" as const,
+			railViews: normalizeRailViewMarks(undefined, true),
+		},
 	}));
 	setCatalog("idle");
 	mocks.pluginEnabled = true;

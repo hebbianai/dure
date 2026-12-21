@@ -126,6 +126,68 @@ describe("Dure agent conversation client", () => {
 		]);
 	});
 
+	it("asks the backend where one input goes, without a runtime, and throws a refused turn", async () => {
+		const turn = {
+			schemaVersion: 1 as const,
+			interactionSessionId: "interaction-1",
+			runtime: read().page.binding.runtime,
+			turnId: "turn-1",
+			clientMessageId: "input-1",
+			input: "Write it to the other folder instead.",
+			requestedAtMs: 10,
+		};
+		const { runtime: _, ...asked } = turn;
+		const answer = (
+			delivery: string,
+			providerReceipt: unknown = null,
+			intent: object = turn,
+		) =>
+			envelope({
+				delivery,
+				input: { kind: "turn", receipt: { intent, providerReceipt } },
+			});
+		const invokeCommand = vi.fn(
+			async (_command: string, _arguments: Record<string, unknown>) =>
+				answer("steered"),
+		);
+		const client = createDureAgentConversationClient({ invokeCommand });
+		expect(await client.deliverInput(turn, routeAuthority(), "person")).toBe(
+			"steered",
+		);
+		const [, sent] = invokeCommand.mock.calls[0]!;
+		expect(sent).toMatchObject({
+			operation: "agent_conversation.deliver_input",
+			body: asked,
+			inputOrigin: "person",
+		});
+		expect(sent.body).not.toHaveProperty("runtime");
+
+		invokeCommand.mockResolvedValueOnce(
+			answer("refused", { errorCode: "usage_limit", errorDetail: "Wait." }),
+		);
+		await expect(
+			client.deliverInput(turn, routeAuthority()),
+		).rejects.toMatchObject({
+			code: "agent_conversation_provider_failed",
+			details: { providerCode: "usage_limit" },
+		});
+		// Kept under its second ID after a refused steer.
+		const queued = { ...turn, clientMessageId: "input-1-queued" };
+		invokeCommand.mockResolvedValueOnce(answer("queued", null, queued));
+		expect(await client.deliverInput(turn, routeAuthority())).toBe("queued");
+		for (const wrong of [
+			answer("delivered"),
+			answer("started", null, { ...turn, clientMessageId: "input-2" }),
+			answer("started", null, { ...turn, interactionSessionId: "other" }),
+			answer("started", null, { ...turn, input: "Something else." }),
+		]) {
+			invokeCommand.mockResolvedValueOnce(wrong);
+			await expect(
+				client.deliverInput(turn, routeAuthority()),
+			).rejects.toMatchObject({ code: "agent_conversation_receipt_invalid" });
+		}
+	});
+
 	it("retains the provider explanation and terminal disposition without replaying a failed command", async () => {
 		const failure = {
 			code: "agent_conversation_provider_failed",
@@ -573,7 +635,7 @@ describe("Dure agent conversation client", () => {
 		const channel = { onmessage: (_message: unknown) => {} };
 		const invokeCommand = vi.fn(async (command: string) => {
 			if (command === "dure_backend_subscribe") {
-				return envelope({ read: read() });
+				return envelope({ read: read(), place: { kind: "cloud" } });
 			}
 			if (command === "dure_backend_unsubscribe") return true;
 			throw new Error(command);
@@ -595,6 +657,9 @@ describe("Dure agent conversation client", () => {
 			},
 			(event) => invalidations.push(event),
 		);
+		expect(subscription.initial).toMatchObject({
+			page: { place: { kind: "cloud" } },
+		});
 		expect(invokeCommand).toHaveBeenNthCalledWith(1, "dure_backend_subscribe", {
 			route: { kind: "selected", profileId: "local" },
 			subscriptionId: "chat-subscription-1",
@@ -700,6 +765,31 @@ describe("Dure agent conversation client", () => {
 			routeAuthority: routeA,
 		});
 	});
+
+	it.each(["cloud", "future", undefined])(
+		"projects only a known place beside the strict read (%s)",
+		async (kind) => {
+			const payload = envelope({
+				read: read(),
+				...(kind ? { place: { kind } } : {}),
+			});
+			const client = createDureAgentConversationClient({
+				invokeCommand: async () => payload,
+			});
+			const request = {
+				schemaVersion: 1 as const,
+				interactionSessionId: "interaction-1",
+				direction: "tail" as const,
+				cursor: null,
+				limit: 128,
+			};
+			const { read: result } = await client.read(request);
+			expect(result.type === "page" && result.page.place).toEqual(
+				kind === "cloud" ? { kind } : undefined,
+			);
+			expect(payload.result).toMatchObject({ read: read() });
+		},
+	);
 
 	it("reads the timeline from the current complete backend snapshot", async () => {
 		const invokeCommand = vi.fn(async () => envelope({ read: read() }));

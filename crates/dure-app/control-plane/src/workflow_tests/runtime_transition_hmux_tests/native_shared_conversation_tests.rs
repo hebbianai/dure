@@ -277,6 +277,7 @@ impl Accounts {
             share_conversations,
             target_execution_profile: Some(self.profiles[1].clone()),
             target_launch_selection: None,
+            target_provider_id: None,
         }
     }
 

@@ -133,10 +133,11 @@ describe("sendToClient", () => {
     const send = (request) => sendToClient({ to: { agent: "claude-1" }, text: "hi", backend: backend(),
       environment: insideChatAgent, request });
     await expect(send(refusedWith("client_outbox_no_linked_client"))).rejects.toThrow(/No computer reads messages from this backend yet/);
+    // Each by its short ID (#2924).
     await expect(send(refusedWith("client_outbox_client_ambiguous", [
-      { clientId: "laptop-0123456789abcdef", label: "work laptop", lastSeenAtMs: 1 },
-      { clientId: "desktop-0123456789abcdef", label: "desk", lastSeenAtMs: 2 },
-    ]))).rejects.toThrow("laptop-0123456789abcdef (\"work laptop\"), desktop-0123456789abcdef (\"desk\"). Name one with --client ID");
+      { clientId: "4cce086b".repeat(4), label: "work laptop", lastSeenAtMs: 1 },
+      { clientId: "711e9f4d".repeat(4), label: "desk", lastSeenAtMs: 2 },
+    ]))).rejects.toThrow("4cce086b (\"work laptop\"), 711e9f4d (\"desk\"). Name one with --client ID");
     await expect(send(refusedWith("client_outbox_full"))).rejects.toMatchObject({ code: "client_outbox_full" });
     // Without --client, the computer was the one whose agent started this one.
     await expect(send(refusedWith("client_outbox_client_unknown"))).rejects.toThrow(/whose agent started this one doesn't read messages/);
@@ -149,6 +150,51 @@ describe("sendToClient", () => {
       request: refusedWith("client_outbox_request_invalid") })).rejects.toMatchObject({ code: "dure_send_to_client_unsupported" });
     await expect(send(refusedWith("client_outbox_request_invalid"))).rejects.toBeInstanceOf(BackendTransportError);
     await expect(send(refusedWith("client_outbox_sender_unknown"))).rejects.toMatchObject({ code: "client_outbox_sender_unknown" });
+  });
+});
+
+describe("--client by the beginning of a computer's ID (#2924)", () => {
+  const [desk, laptop, tower] = ["4cce086b", "4cce08ff", "711e9f4d"].map((seed) => seed.repeat(4));
+  const clients = [{ clientId: desk, label: "desk" }, { clientId: laptop, label: "laptop" }, { clientId: tower, label: "tower" }];
+  // As the backend answers: an ID shorter than a computer ID is invalid, and one no computer has is unknown.
+  const request = vi.fn(async (_profile, { operation, body }) => {
+    if (operation === "client_outbox.clients") return { result: { schemaVersion: 1, clients } };
+    if (body.clientId.length < 16) throw remote("client_outbox_request_invalid");
+    if (!clients.some(({ clientId }) => clientId === body.clientId)) throw remote("client_outbox_client_unknown");
+    return { result: { ...receipt, clientId: body.clientId } };
+  });
+  const send = (clientId) => sendToClient({ to: { agent: "claude-1" }, text: "hi", clientId, backend: backend(),
+    environment: insideChatAgent, request });
+  const asked = () => request.mock.calls.map(([, { operation, body }]) =>
+    (operation === "client_outbox.send" ? body.clientId : operation));
+
+  it("leaves the message for the one computer whose ID begins so, by its whole ID", async () => {
+    request.mockClear();
+    await expect(send("711e9f")).resolves.toMatchObject({ clientId: tower });
+    expect(asked()).toEqual(["client_outbox.clients", tower]);
+    // A whole ID goes as typed, and the computers aren't read.
+    request.mockClear();
+    await expect(send(desk)).resolves.toMatchObject({ clientId: desk });
+    expect(asked()).toEqual([desk]);
+    // A beginning as long as a whole ID may be, once the backend knows no computer with that ID.
+    request.mockClear();
+    await expect(send(tower.slice(0, 20))).resolves.toMatchObject({ clientId: tower });
+    expect(asked()).toEqual([tower.slice(0, 20), "client_outbox.clients", tower]);
+  });
+
+  it("refuses a beginning that fits several or none, naming each that fits by its short ID, and leaves nothing", async () => {
+    request.mockClear();
+    await expect(send("4cce08")).rejects.toMatchObject({
+      code: "client_outbox_client_ambiguous",
+      message: "2 computers that take messages from this backend have IDs that begin with 4cce08: 4cce086b (\"desk\"), " +
+        "4cce08ff (\"laptop\"). Name one with --client ID. Nothing was sent.",
+    });
+    await expect(send("abcdef12")).rejects.toMatchObject({ code: "client_outbox_client_unknown",
+      message: "No computer with that ID takes messages from this backend. Nothing was sent." });
+    await expect(send("abcdef12".repeat(3))).rejects.toMatchObject({ code: "client_outbox_client_unknown" });
+    expect(asked()).toEqual(["client_outbox.clients", "client_outbox.clients", "abcdef12".repeat(3), "client_outbox.clients"]);
+    // Fewer than 6 characters is no beginning.
+    await expect(send("4cce0")).rejects.toMatchObject({ code: "dure_send_to_client_invalid" });
   });
 });
 
@@ -178,7 +224,7 @@ describe("dure send --to-client", () => {
   it("leaves the text for the computer and never resolves a local agent", async () => {
     const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     const c = collaborators();
-    await runSendCommand(["--to-client", "claude-1", "the", "build", "is", "green", "--json"], c);
+    await runSendCommand(["--to-client", "claude-1", "--json", "the", "build", "is", "green"], c);
     expect(c.failures).toEqual([]);
     // The outbox is this host's own backend's: the one a target with no
     // runtime binding is on, whichever profile is selected.
@@ -211,7 +257,7 @@ describe("dure send --to-client", () => {
     expect(c.sendToClient).toHaveBeenCalledWith({ to: { relay: { profileId: "gpu-box", agentId: "claude-7" } },
       text: "tests pass", clientId: undefined, backend: hostBackend });
     expect(output.mock.calls[0][0]).toBe(
-      `Left for claude-7 on gpu-box, through computer ${receipt.clientId}: entry ${receipt.entryId}, queued. ` +
+      `Left for claude-7 on gpu-box, through computer ${receipt.clientId}: entry 00000000, queued. ` +
       "That computer passes it on only if it relays messages from this backend to that one; for one that doesn't, " +
       "this backend settles it unsupported.\n");
   });
@@ -224,7 +270,7 @@ describe("dure send --to-client", () => {
     expect(c.sendToClient).toHaveBeenCalledWith({ to: { parent: true }, text: "PR opened", clientId: undefined,
       backend: hostBackend });
     expect(output.mock.calls[0][0]).toBe(
-      `Left for the agent that started this one on computer ${receipt.clientId}: entry ${receipt.entryId}, queued. ` +
+      `Left for the agent that started this one on computer ${receipt.clientId}: entry 00000000, queued. ` +
       "That computer delivers it to its agent's inbox when it next reads this backend.\n");
   });
 
@@ -236,4 +282,30 @@ describe("dure send --to-client", () => {
       expect(c.sendToClient).not.toHaveBeenCalled();
     }
   });
+
+  it.each([
+    ["--to-client", "claude-1"], ["--to-client", "--parent"],
+    ["--to-client", "--via", "gpu-box", "claude-7"],
+  ])("checks message options before the outbox for %j", async (...target) => {
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    for (const message of [["--", "hello"], ["hello", "--"]]) {
+      const c = collaborators();
+      c.fail = vi.fn();
+      await runSendCommand([...target, ...message, "--json"], c);
+      expect(c.fail).toHaveBeenCalledWith("--json came after the message; put options before the message or before --", 2);
+      expect(c.sendToClient).not.toHaveBeenCalled();
+      expect(c.targetBackend).not.toHaveBeenCalled();
+    }
+    for (const [args, text] of [
+      [["--json", "use --json here"], "use --json here"],
+      [["use --json here", "--json"], "use --json here"],
+      [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
+    ]) {
+      const c = collaborators();
+      await runSendCommand([...target, ...args], c);
+      expect(c.failures).toEqual([]);
+      expect(c.sendToClient.mock.calls[0][0].text).toBe(text);
+    }
+  });
+
 });

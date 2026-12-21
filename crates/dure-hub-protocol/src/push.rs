@@ -223,9 +223,6 @@ pub struct PushAlertContext {
     pub notice: Option<PushId>,
 }
 
-/// The longest notice id a computer mints or keeps.
-const MAX_NOTICE_ID_BYTES: usize = 64;
-
 impl PushAlertContext {
     /// Reads the context from a delivered alert's whole JSON payload, field
     /// by field: an alert from an older relay has none, and a malformed field
@@ -252,7 +249,7 @@ impl PushAlertContext {
             notice: serde_json::from_value::<PushId>(field("notice"))
                 .ok()
                 .filter(|notice| {
-                    kind == Some(PushKind::Message) && notice.as_str().len() <= MAX_NOTICE_ID_BYTES
+                    kind == Some(PushKind::Message) && crate::notice::is_notice_id(notice.as_str())
                 }),
         }
     }

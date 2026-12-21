@@ -120,6 +120,7 @@ fn switch_to(
         share_conversations: false,
         target_execution_profile: Some(AgentExecutionProfileV1::ProviderDefault),
         target_launch_selection: None,
+        target_provider_id: None,
     }
 }
 
@@ -278,12 +279,15 @@ async fn a_hibernation_that_wakes_after_its_stop_goes_ahead_over_scheduled_promp
     assert!(launcher.requests().is_empty());
 }
 
-/// An update waits out a provider limit, whether or not the Host reports work
-/// beside it: a wakeup scheduled there can't be seen, and the new session's
-/// notice couldn't be answered, so it would be lost. A plain hibernation still
-/// takes the same settled source.
+/// At its account's limit a session's provider answers nothing until the
+/// limit resets, so a switch goes at once, whatever else the Host reports
+/// beside the limit: work, unsent input or cron jobs in its records, and it
+/// continues the turn the limit stopped (#2662). An update's restart no
+/// longer waits for the limit itself, but it and a plain hibernation still
+/// wait for work beside it, which runs without the provider, and for unsent
+/// input. Busy anywhere else, each keeps its rule (the tests above).
 #[tokio::test]
-async fn a_hibernation_that_wakes_after_its_stop_waits_out_a_provider_limit() {
+async fn at_the_limit_a_switch_goes_at_once_and_a_restart_waits_only_for_work_beside_it() {
     let at_limit = |failure: &str, background_work: bool| {
         json!({"attention": "error", "attention_id": "attention-3", "turn_failure": failure,
             "background_work": background_work})
@@ -296,34 +300,74 @@ async fn a_hibernation_that_wakes_after_its_stop_waits_out_a_provider_limit() {
             "expectedSourceRevision": 1, "wakeAfterStop": wake_after_stop });
         request
     };
-    for (failure, background_work) in [("usage_limit", false), ("rate_limit", true)] {
-        let (_root, _destination, mut state, launcher) = setup(Vec::new()).await;
-        make_fixture_mutation_authority(&mut state);
-        write_runtime_inspection(&mut state, at_limit(failure, background_work), false);
-        let refused = dispatch(&state, &hibernate(&state, "limit-update", true))
-            .await
-            .unwrap_err();
-        assert_eq!(refused.code, "agent_runtime_source_busy", "{failure}");
-        assert_eq!(
-            reason(&refused),
-            Some("agent_provider_limit"),
-            "{failure}: {refused:?}"
-        );
-        assert_eq!(refused.disposition, BackendFailureDispositionV1::RetrySame);
-        assert_eq!(active_switch(&state).await, None);
-        assert!(launcher.requests().is_empty());
+    use dure_app::AgentRuntimeDeferredTargetV1::{Waiting, WakeAfterStop};
+    for (failure, background_work, pending) in [
+        ("usage_limit", false, false),
+        ("rate_limit", true, false),
+        ("rate_limit", false, true),
+    ] {
+        for (change, expected) in [
+            ("switch", None),
+            ("update", Some(WakeAfterStop)),
+            ("hibernate", Some(Waiting)),
+        ] {
+            let label = format!("{failure}, work {background_work}, typed {pending}: {change}");
+            let (root, _destination, mut state, launcher) =
+                setup_provider(Vec::new(), "claude").await;
+            make_fixture_mutation_authority(&mut state);
+            write_restart_inspection(
+                &mut state,
+                "claude",
+                at_limit(failure, background_work),
+                pending,
+                None,
+            );
+            record_cron_job(root.path(), "job-1");
+            // The fake Host stops nothing, so each goes no further than this.
+            let answer = match change {
+                "switch" => agent_runtime_transition_apply::apply(
+                    &state,
+                    "limit-switch",
+                    switch_to(AgentInteractionProfileV1::NativeCli),
+                )
+                .await
+                .map(|_| ())
+                .map_err(|error| error.code),
+                _ => dispatch(&state, &hibernate(&state, change, change == "update"))
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.code),
+            };
+            // A hibernation keeps its rule: it takes the limit only with
+            // nothing beside it, where it is a stop boundary.
+            if change != "switch" && (background_work || pending) {
+                assert_eq!(
+                    answer,
+                    Err("agent_runtime_source_busy".to_owned()),
+                    "{label}"
+                );
+                assert_eq!(active_switch(&state).await, None, "{label}");
+                assert!(launcher.requests().is_empty(), "{label}");
+                continue;
+            }
+            let admitted = active_switch(&state)
+                .await
+                .unwrap_or_else(|| panic!("{label}: {answer:?}"));
+            assert_eq!(admitted.deferred_target, expected, "{label}");
+            if change == "switch" {
+                assert_eq!(
+                    admitted.intent.continues_turn_stopped_by,
+                    Some(match failure {
+                        "usage_limit" => dure_app::AgentTurnFailureReasonV1::UsageLimit,
+                        _ => dure_app::AgentTurnFailureReasonV1::RateLimit,
+                    }),
+                    "{label}"
+                );
+            }
+            assert_eq!(admitted.intent.pending_scheduled_prompts, None, "{label}");
+            assert!(launcher.requests().is_empty(), "{label}");
+        }
     }
-
-    let (_root, _destination, mut state, _launcher) = setup(Vec::new()).await;
-    make_fixture_mutation_authority(&mut state);
-    write_runtime_inspection(&mut state, at_limit("usage_limit", false), false);
-    // The fake Host stops nothing, so the hibernation goes no further than this.
-    let _ = dispatch(&state, &hibernate(&state, "limit-hibernate", false)).await;
-    let admitted = active_switch(&state).await.unwrap();
-    assert_eq!(
-        admitted.deferred_target,
-        Some(dure_app::AgentRuntimeDeferredTargetV1::Waiting)
-    );
 }
 
 /// An update's restart, asked to wait for scheduled tasks or not.
@@ -423,8 +467,9 @@ fn record_wakeup(root: &std::path::Path, due_in_ms: i64) {
 /// (#2694). The Host reports them only after a turn that ended normally, so
 /// the restart also waits at a turn that settled on an error, whether or not
 /// the records name a task, and where only the records name one, as after a
-/// resume with no turn since. Each is refused and nothing stops; a limit
-/// keeps its own reason. Without the field, each answers as before.
+/// resume with no turn since. Each is refused and nothing stops; a limit is
+/// such an error. Without the field, each answers as before, and a limit
+/// alone no longer holds it (#2662).
 #[tokio::test]
 async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_them() {
     let provider_error = json!({"attention": "error", "attention_id": "attention-3", "turn_failure": "provider_error"});
@@ -457,8 +502,8 @@ async fn a_restart_that_waits_for_scheduled_tasks_takes_no_agent_that_may_hold_t
             "usage-limit",
             usage_limit,
             false,
-            "agent_provider_limit",
-            Some("agent_provider_limit"),
+            "agent_attention_required",
+            None,
         ),
     ];
     for (case, runtime, recorded, held, without) in cases {

@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
@@ -439,7 +440,15 @@ describe("hosted macOS turn wiring", () => {
   );
   const TURN = "./.github/workflows/hosted-macos-turn.yml";
   const runnerLabels = (job) => {
-    const runsOn = job["runs-on"];
+    let runsOn = job["runs-on"];
+    // Resolve the hosted fallback before enumerating a matrix. Trusted Linux
+    // routing must not hide the macOS members from this dependency check.
+    if (typeof runsOn === "string" && runsOn.includes("vars.QUEUE_RUNNERS")) {
+      runsOn = runInNewContext(runsOn.slice(3, -2), {
+        vars: { QUEUE_RUNNERS: "hosted" },
+        matrix: { os: "${{ matrix.os }}" },
+      });
+    }
     const matrixKey = typeof runsOn === "string" ? runsOn.match(/^\$\{\{\s*matrix\.(\w+)\s*\}\}$/)?.[1] : null;
     if (!matrixKey) return [runsOn].flat();
     const matrix = job.strategy.matrix;
@@ -462,7 +471,7 @@ describe("hosted macOS turn wiring", () => {
     expect(turn.permissions).toEqual({ contents: "read" });
     expect(Object.keys(turn.jobs)).toEqual(["check", "wait"]);
     for (const [mode, job] of Object.entries(turn.jobs)) {
-      expect(job["runs-on"]).toBe("ubuntu-24.04");
+      expect(runnerLabels(job)).toEqual(["ubuntu-24.04"]);
       // Only the wait reads a label: the switch, on the repository.
       const labels = mode === "wait" ? { "pull-requests": "read" } : {};
       expect(job.permissions).toEqual({ actions: "read", contents: "read", ...labels });
@@ -536,6 +545,7 @@ describe("hosted macOS turn wiring", () => {
     }
     expect(gated.sort()).toEqual([
       "control-plane-macos-artifact.yml build",
+      "full-verification-of-main.yml macos",
       "linux-desktop.yml packages",
       "macos-provisioning-check.yml check",
       "public-repository.yml desktop",

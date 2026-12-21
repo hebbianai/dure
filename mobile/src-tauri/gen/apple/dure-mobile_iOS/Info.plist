@@ -19,15 +19,17 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.13</string>
+	<string>0.1.15</string>
 	<key>CFBundleVersion</key>
-	<string>13</string>
+	<string>15</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSCameraUsageDescription</key>
 	<string>페어링 QR 코드를 읽을 때와 에이전트에게 보낼 사진을 찍을 때 카메라를 씁니다. / Used to read the pairing QR code and to take photos you send to an agent.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>승인 전에 기기 소유자인지 확인할 때만 씁니다. / Used only to confirm it is you before an approval.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>에이전트에게 보낼 동영상을 찍을 때만 마이크를 씁니다. / Used only when you record a video to send to an agent.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

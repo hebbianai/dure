@@ -68,10 +68,11 @@ pub(crate) fn build_history_iterator(
         global_cache.join("p").join(UUCODE_PACKAGE),
     )
     .unwrap_or_else(|error| panic!("stage exact-pin uucode package: {error}"));
-    if let Some(highway) = artifacts.highway_archive.as_ref() {
-        fs::copy(highway, global_cache.join("p").join(HIGHWAY_PACKAGE))
-            .unwrap_or_else(|error| panic!("stage exact-pin highway package: {error}"));
-    }
+    fs::copy(
+        &artifacts.highway_archive,
+        global_cache.join("p").join(HIGHWAY_PACKAGE),
+    )
+    .unwrap_or_else(|error| panic!("stage exact-pin highway package: {error}"));
 
     let zig_toolchain = root.join("zig-toolchain");
     fs::create_dir(&zig_toolchain)

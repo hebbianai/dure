@@ -1,3 +1,4 @@
+import { useEffect, useReducer } from "react";
 import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,15 @@ export function ChatProviderExitNotice({
 	disabled: boolean;
 }) {
 	const notice = presentProviderExit(exit, session.providerResume);
+	// While the backend holds the session (#3099), Resume waits for the time
+	// the notice names, and comes back on its own then.
+	const [, held] = useReducer((count: number) => count + 1, 0);
+	const heldUntilMs = notice.heldUntilMs;
+	useEffect(() => {
+		if (heldUntilMs === undefined) return;
+		const timer = setTimeout(held, Math.max(0, heldUntilMs - Date.now()));
+		return () => clearTimeout(timer);
+	}, [heldUntilMs]);
 	return (
 		<ChatAlert
 			tone="warn"
@@ -29,7 +39,7 @@ export function ChatProviderExitNotice({
 					type="button"
 					size="xs"
 					variant="attention"
-					disabled={disabled || notice.pending}
+					disabled={disabled || notice.pending || heldUntilMs !== undefined}
 					onClick={() => void session.resumeProvider().catch(() => {})}
 				>
 					{notice.action}

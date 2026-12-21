@@ -1,12 +1,10 @@
 import { ImageOff } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ImageViewerBody } from "@/components/files/ImageViewerBody";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-	Dialog,
-	DialogContent,
-	DialogTitle,
-	DialogTrigger,
-} from "@/components/ui/dialog";
+	MessagePictures,
+	useMessagePictures,
+	type ViewedPicture,
+} from "@/components/agents/chat/MessagePictures";
 import {
 	THUMBNAIL_LAYOUT,
 	thumbnailBox,
@@ -24,6 +22,8 @@ export interface ShownMessageImage {
 	fileName?: string;
 	/** The number of the `[Image #N]` token that stands for it. */
 	pasteId?: number;
+	/** Its file on this computer, when it is one. */
+	path?: string;
 }
 
 function imageLabel({ fileName, pasteId }: ShownMessageImage) {
@@ -33,28 +33,46 @@ function imageLabel({ fileName, pasteId }: ShownMessageImage) {
 		: t("agents.chat.image.pasted", { number: pasteId });
 }
 
+/** The picture the viewer opens for `image`, read by `read`. */
+export function viewedPicture<T extends ShownMessageImage>(
+	image: T,
+	read: (image: T) => Promise<InlineImage>,
+): ViewedPicture {
+	return {
+		key: image.key,
+		label: imageLabel(image),
+		fileName: image.fileName,
+		pasteId: image.pasteId,
+		path: image.path,
+		read: () => read(image),
+	};
+}
+
 const rem = (pixels: number) => `${pixels / 16}rem`;
 
 /** One image of a message, in the box it keeps from before its bytes
  * arrive (`thumbnailBox`), so nothing moves when they do. Its bytes are
  * read when the box nears the viewport, by the reader its owner gives. A click
- * opens it in the viewer the file pane uses, and closing the viewer gives
- * focus back to the thumbnail. One that cannot be shown tells the row,
- * which says so once for all of them. */
+ * opens it in its conversation's viewer (`MessagePictures`), and closing the
+ * viewer gives focus back to the thumbnail. One that cannot be shown tells
+ * the row, which says so once for all of them. */
 function MessageImageThumbnail<T extends ShownMessageImage>({
 	image,
 	count,
 	read,
 	onUnavailable,
+	onSelect,
 }: {
 	image: T;
 	read: (image: T) => Promise<InlineImage>;
 	/** How many images its message holds. */
 	count: number;
 	onUnavailable: (key: string) => void;
+	onSelect?: (image: T) => void;
 }) {
 	const targetRef = useRef<HTMLSpanElement>(null);
-	const [source, setSource] = useState<string>();
+	const pictures = useMessagePictures();
+	const [bytes, setBytes] = useState<InlineImage>();
 	// The size a file of unknown size turns out to have.
 	const [natural, setNatural] = useState<{ width: number; height: number }>();
 	const label = imageLabel(image);
@@ -78,8 +96,8 @@ function MessageImageThumbnail<T extends ShownMessageImage>({
 				requested = true;
 				observer.disconnect();
 				void read(image).then(
-					({ mime, dataB64 }) => {
-						if (!cancelled) setSource(`data:${mime};base64,${dataB64}`);
+					(loaded) => {
+						if (!cancelled) setBytes(loaded);
 					},
 					() => {
 						if (!cancelled) onUnavailable(key);
@@ -102,6 +120,7 @@ function MessageImageThumbnail<T extends ShownMessageImage>({
 		image.size ?? natural,
 	);
 	const style = { width: rem(box.width), height: rem(box.height) };
+	const source = useMemo(() => bytes && `data:${bytes.mime};base64,${bytes.dataB64}`, [bytes]);
 	if (source === undefined) {
 		return (
 			<span
@@ -115,38 +134,34 @@ function MessageImageThumbnail<T extends ShownMessageImage>({
 		);
 	}
 	return (
-		<Dialog>
-			<DialogTrigger asChild>
-				<button
-					type="button"
-					aria-label={t("agents.chat.image.open", { name: label })}
-					style={style}
-					className="block max-w-full cursor-zoom-in overflow-hidden rounded-md border border-glass-hairline outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-				>
-					<img
-						src={source}
-						alt={label}
-						draggable={false}
-						onLoad={(event) => {
-							const { naturalWidth: width, naturalHeight: height } =
-								event.currentTarget;
-							if (!image.size && width > 0 && height > 0) {
-								setNatural({ width, height });
-							}
-						}}
-						onError={() => onUnavailable(key)}
-						className="block size-full object-cover"
-					/>
-				</button>
-			</DialogTrigger>
-			<DialogContent
-				aria-describedby={undefined}
-				className="h-[85vh] w-[90vw] max-w-none gap-0 overflow-hidden p-0 sm:max-w-none"
-			>
-				<DialogTitle className="sr-only">{label}</DialogTitle>
-				<ImageViewerBody src={source} name={label} />
-			</DialogContent>
-		</Dialog>
+		<button
+			type="button"
+			aria-label={t("agents.chat.image.open", { name: label })}
+			style={style}
+			onClick={(event) => {
+				if (onSelect) {
+					onSelect(image);
+					return;
+				}
+				pictures?.open(key, event.currentTarget, bytes);
+			}}
+			className="block max-w-full cursor-zoom-in overflow-hidden rounded-md border border-glass-hairline outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+		>
+			<img
+				src={source}
+				alt={label}
+				draggable={false}
+				onLoad={(event) => {
+					const { naturalWidth: width, naturalHeight: height } =
+						event.currentTarget;
+					if (!image.size && width > 0 && height > 0) {
+						setNatural({ width, height });
+					}
+				}}
+				onError={() => onUnavailable(key)}
+				className="block size-full object-cover"
+			/>
+		</button>
 	);
 }
 
@@ -158,10 +173,14 @@ export function ChatMessageImages<T extends ShownMessageImage>({
 	images,
 	read,
 	align = "start",
+	onSelect,
 }: {
 	images: readonly T[];
 	read: (image: T) => Promise<InlineImage>;
 	align?: "start" | "end";
+	/** When given, clicking a thumbnail calls this instead of opening the modal
+	 * image viewer (used by Work to preview inside the conversation's right side). */
+	onSelect?: (image: T) => void;
 }) {
 	const [unavailable, setUnavailable] = useState<ReadonlySet<string>>(
 		() => new Set(),
@@ -173,7 +192,13 @@ export function ChatMessageImages<T extends ShownMessageImage>({
 	);
 	const shown = images.filter(({ key }) => !unavailable.has(key));
 	const missing = images.length - shown.length;
-	return (
+	const conversation = useMessagePictures();
+	const inConversation = conversation !== null && images.every(({ key }) => conversation.has(key));
+	const own = useMemo(
+		() => (inConversation ? [] : images.map((image) => viewedPicture(image, read))),
+		[inConversation, images, read],
+	);
+	const row = (
 		<span
 			data-slot="message-images"
 			className={`flex flex-col gap-1 ${align === "end" ? "items-end" : "items-start"}`}
@@ -189,6 +214,7 @@ export function ChatMessageImages<T extends ShownMessageImage>({
 							count={images.length}
 							read={read}
 							onUnavailable={markUnavailable}
+							onSelect={onSelect}
 						/>
 					))}
 				</span>
@@ -206,4 +232,7 @@ export function ChatMessageImages<T extends ShownMessageImage>({
 			)}
 		</span>
 	);
+	// Outside a conversation that lists them, the message's own pictures are
+	// the ones the viewer steps through.
+	return inConversation ? row : <MessagePictures pictures={own}>{row}</MessagePictures>;
 }

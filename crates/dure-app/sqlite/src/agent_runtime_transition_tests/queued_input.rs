@@ -160,6 +160,7 @@ async fn commit_to_chat(
             target_execution_profile: source.execution_profile,
             provider_conversation_ref: source.provider_conversation_ref,
             replaced_at_ms: 160,
+            target_provider_id: None,
         })
         .await
         .unwrap();

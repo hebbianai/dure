@@ -32,6 +32,7 @@ import { collectAllBackendsSessionQuery } from "../cli/lib/session-query-all-bac
 import { attachChatRuntimes } from "../cli/lib/session-chat-runtime.mjs";
 import { withBackendProjections, withChatRuntimes, withRecoveryWaits } from "../cli/lib/session-query-collector.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
+import { shortId } from "../cli/lib/short-id.mjs";
 
 const temporaryRoots = [];
 
@@ -71,6 +72,37 @@ describe("dure ls canonical session projection", () => {
         },
       ],
     });
+  });
+
+  it("shows each Session and workspace by its short ID, longer only where 8 characters fit two (#2924)", () => {
+    const root = temporaryRoot();
+    const part = (tail) => `970661a0${tail.repeat(24)}`;
+    const own = { sessionId: `session-${part("b")}`, workspaceId: `workspace-${part("b")}` };
+    const hmux = installHmuxStub(root, [
+      hmuxSession(1, { session_id: own.sessionId, workspace_id: own.workspaceId }),
+      hmuxSession(2, { session_id: `runtime-native-${part("f")}`, workspace_id: "proj-AQQ6h5bq" }),
+      hmuxSession(3, { session_id: `managed_shell_12345678${"c".repeat(24)}`, workspace_id: "dure-local-shells-v1" }),
+    ]);
+    // An Agent the app knows only by its ID, as one started without a name.
+    const agentId = `agent-${part("b")}`;
+    writeRegistry(root, [{ ...localAgent(agentId), sessionId: own.sessionId,
+      runtimeBinding: { runtime: "hmux_managed_v1", source: "local", hostId: "local", ...hostGeneration(own) } }]);
+
+    const [header, ...rows] = runSessionCli(root, hmux, ["ls"]).stdout.trim().split("\n");
+    const columns = header.split("\t");
+    // Scripts read the columns by position, so none moves.
+    expect(columns.slice(0, 3)).toEqual(["SESSION", "WORKSPACE", "PROVIDER"]);
+    const cells = rows.map((row) => row.split("\t")).map((cell) => [cell[0], cell[1], cell[columns.indexOf("AGENTS")]]);
+    // A workspace that is not generated, such as a project's, stays whole.
+    expect(cells).toEqual(expect.arrayContaining([["970661a0b", "970661a0b", "970661a0b"],
+      ["970661a0f", "proj-AQQ6h5bq", "-"], ["12345678", "dure-local-shells-v1", "-"]]));
+    expect(cells).toHaveLength(3);
+
+    const json = JSON.parse(runSessionCli(root, hmux, ["ls", "--json"]).stdout);
+    expect(json.sessions.map(({ sessionId, workspaceId }) => [sessionId, workspaceId])).toEqual(expect.arrayContaining([
+      [own.sessionId, own.workspaceId], [`runtime-native-${part("f")}`, "proj-AQQ6h5bq"]]));
+    expect(json.sessions.find((session) => session.sessionId === own.sessionId).clientProjection.agents[0].id)
+      .toBe(agentId);
   });
 
   it("shows CWD in table output when working directory is available", () => {
@@ -1504,7 +1536,8 @@ describe("dure ls and dure inspect say that Claude stands at its folder question
       expect(row.runtime.agentRuntimeState.inputReason).toBe("terminal_dialog");
       expect(row.folderQuestion).toEqual({ agentId: "agent-local", name: "agent-local", backendProfileId: "local" });
       const table = await runSessionCliAsync(root, hmux, ["ls"]);
-      expect(rowOf(table.stdout, generation.sessionId)[8]).toBe("folder_question");
+      // The table shows the Session by its short ID (#2924).
+      expect(rowOf(table.stdout, shortId(generation.sessionId))[8]).toBe("folder_question");
       expect(table.stdout).toContain("dure runs open agent-local --space SPACE --backend local");
       const shown = await runSessionCliAsync(root, answers(session), ["inspect", generation.sessionId, "--workspace", generation.workspaceId, "--json"]);
       expect(JSON.parse(shown.stdout).session.folderQuestion).toMatchObject({ agentId: "agent-local" });

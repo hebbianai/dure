@@ -17,6 +17,7 @@ use crate::agent_final_response::AgentInterface;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::{AgentRuntimeLifecycle, HmuxSessionInspection};
+use crate::host_pass::HostAbsences;
 use crate::{BackendDispatchError, ServiceState};
 
 const LISTING_PAGE: u32 = 256;
@@ -238,16 +239,87 @@ pub(crate) fn terminal_exited(inspection: &HmuxSessionInspection) -> bool {
 }
 
 /// Whether a Run's child has ended, from its own state: stopped through Dure,
-/// removed, or its terminal exited by its Host's word. `terminal` is the
-/// Host's inspection of a terminal child; without it a terminal child still
-/// runs.
+/// removed, its exact Host generation archived as gone (`not_found` or
+/// `exited`, #2180), or its terminal exited by its Host's word. `terminal` is
+/// the Host's inspection of a terminal child; without it (and without a
+/// current absence for that generation) a terminal child still runs.
 pub(crate) fn child_ended(
     runtime: &ChildRuntime,
     terminal: Option<&HmuxSessionInspection>,
+    absences: &HostAbsences,
 ) -> bool {
     match runtime {
         ChildRuntime::Stopped { .. } | ChildRuntime::Gone => true,
-        ChildRuntime::Terminal(..) => terminal.is_some_and(terminal_exited),
+        ChildRuntime::Terminal(_, authority) => {
+            absences.archives(authority) || terminal.is_some_and(terminal_exited)
+        }
         ChildRuntime::Chat(_) | ChildRuntime::Changing => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dure_app::{
+        AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+        AgentExecutionProfileV1, AgentInteractionProfileV1, AgentRuntimeSelectionV1, ProviderIdV1,
+        ProviderPermissionModeV1, RuntimeKindIdV1, SessionBindingRecordV1,
+    };
+
+    use super::*;
+
+    fn terminal_runtime(
+        binding_generation: i64,
+        terminal_epoch: &str,
+    ) -> (ChildRuntime, AgentCheckpointBindingAuthorityV1) {
+        let agent_id = AgentIdV1::new("agent-child-1").unwrap();
+        let selection = AgentRuntimeSelectionV1 {
+            schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
+            agent_id: agent_id.clone(),
+            provider_id: ProviderIdV1::new("claude").unwrap(),
+            interaction_profile: AgentInteractionProfileV1::NativeCli,
+            execution_profile: AgentExecutionProfileV1::ProviderDefault,
+            permission_mode: ProviderPermissionModeV1::Default,
+            model: None,
+            effort: None,
+            revision: 1,
+            selected_by_operation_id: None,
+            updated_at_ms: 1,
+        };
+        let authority = AgentCheckpointBindingAuthorityV1 {
+            schema_version: AGENT_CHECKPOINT_SCHEMA_VERSION_V1,
+            binding: SessionBindingRecordV1 {
+                agent_id,
+                runtime_kind_id: RuntimeKindIdV1::new("runtime.hmux").unwrap(),
+                session_id: "session-1".into(),
+                provider_conversation_id: None,
+                credential_reference_id: None,
+                binding_generation,
+                bound_at_ms: 1,
+            },
+            runtime_workspace_id: "workspace-1".into(),
+            runner_principal: "runner-1".into(),
+            runner_instance: "instance-1".into(),
+            channel_epoch: "1".into(),
+            host_instance_id: "host-1".into(),
+            terminal_epoch: terminal_epoch.into(),
+            updated_at_ms: 1,
+        };
+        (
+            ChildRuntime::Terminal(Box::new(selection), authority.clone()),
+            authority,
+        )
+    }
+
+    #[test]
+    fn an_archived_host_absence_counts_as_child_ended_until_resumed_on_a_new_generation() {
+        let absences = HostAbsences::default();
+        let (first_runtime, first_authority) = terminal_runtime(1, "terminal-1");
+        assert!(!child_ended(&first_runtime, None, &absences));
+
+        absences.record(&first_authority);
+        assert!(child_ended(&first_runtime, None, &absences));
+
+        let (resumed_runtime, _) = terminal_runtime(2, "terminal-2");
+        assert!(!child_ended(&resumed_runtime, None, &absences));
     }
 }

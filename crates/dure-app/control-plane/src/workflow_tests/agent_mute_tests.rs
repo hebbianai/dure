@@ -279,6 +279,7 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
         state.phone_hub.notice_to_phones(PhoneNotice {
             id: "notice-1",
             text: "Done",
+            summary_count: None,
             server: None,
             key: Some(agent),
             sender: Some(&Sender {
@@ -289,6 +290,7 @@ async fn a_phone_mutes_an_agent_through_the_hub_with_no_app() {
                 provider: None,
             }),
             told_by_host: &[],
+            unless_read: None,
         })
     };
     // What a sidebar last said of it is nothing beside what the backend holds.

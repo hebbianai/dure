@@ -1,13 +1,5 @@
-// Opening the quick-dispatch compose surface from somewhere other than its
-// keyboard chord.
-//
-// The overlay's open state belongs to LazyQuickDispatchOverlay — it owns the
-// lazy chunk and unmounts on close so every reopen starts clean. Menus must
-// not get a second way to mount it, so they ask instead: this is a request
-// bus, and the launcher stays the only component that decides it is open.
-//
-// Same window-CustomEvent idiom as search/nativeSearchBus.ts:
-// presentation-only signalling, no store, no second authority.
+// Existing New entrypoints request the one Work composer. The event carries
+// only an optional draft; useWorkNewStore owns its window presentation.
 
 const ACTIVATION_EVENT = "dure:quick-dispatch-activate";
 

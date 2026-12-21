@@ -1,6 +1,7 @@
 import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from "react";
 import { broughtFiles } from "@/components/files/broughtFiles";
 import {
+	type DraftFile,
 	type DroppedFilePayload,
 	describeExternalFileDropError,
 	draftFilesToAdd,
@@ -8,11 +9,13 @@ import {
 } from "@/lib/files/externalFileDrop";
 import { t } from "@/lib/i18n";
 
-/** Own the capture lifetime of files pasted or dropped on a prompt
+/** Own the capture lifetime of files picked, pasted or dropped on a prompt
  * (broughtFiles): each is read into the draft's files while its scope
- * lasts. Words pasted stay the field's. Callers own draft text, files and
- * submission. */
-export function usePromptAttachments({
+ * lasts, so the draft holds a copy and never the system's file. Words
+ * pasted stay the field's. Callers own draft text, files and submission;
+ * `keep` says what the draft holds of a file read in, where that is more
+ * than its payload. */
+export function usePromptAttachments<Kept extends DraftFile = DroppedFilePayload>({
 	attachments,
 	setAttachments,
 	scope,
@@ -20,14 +23,16 @@ export function usePromptAttachments({
 	onError,
 	onAttach,
 	onReadyToSubmit,
+	keep = (payload) => payload as Kept,
 }: {
-	attachments: DroppedFilePayload[];
-	setAttachments: Dispatch<SetStateAction<DroppedFilePayload[]>>;
+	attachments: Kept[];
+	setAttachments: Dispatch<SetStateAction<Kept[]>>;
 	scope: string | null;
 	unavailable?: string;
 	onError: (error: string) => void;
 	onAttach?: () => void;
 	onReadyToSubmit?: () => void;
+	keep?: (payload: DroppedFilePayload, file: File) => Kept;
 }) {
 	const capture = useRef<{ pending: number; submitRequested: boolean } | null>(null);
 	// The draft's files as of the latest render or add: a capture that
@@ -56,7 +61,7 @@ export function usePromptAttachments({
 		void prepareDroppedFilePayloads(files).then(
 			(payloads) => {
 				if (capture.current !== ticket) return;
-				add(payloads);
+				add(payloads.map((payload, at) => keep(payload, files[at] as File)));
 				ticket.pending--;
 				settle((current) => current + 1);
 			},
@@ -69,9 +74,9 @@ export function usePromptAttachments({
 			},
 		);
 	}
-	function add(files: DroppedFilePayload[]) {
+	function add(files: Kept[]) {
 		if (!files.length) return;
-		let added: DroppedFilePayload[];
+		let added: Kept[];
 		try {
 			added = draftFilesToAdd(latest.current, files);
 		} catch (error) {
@@ -99,6 +104,9 @@ export function usePromptAttachments({
 		remove(index: number) {
 			setAttachments((current) => current.filter((_, at) => at !== index));
 		},
+		/** Files brought some other way than to the field: its file picker, or
+		 * a drop elsewhere on the conversation. */
+		take,
 		inputProps: broughtFiles<HTMLTextAreaElement>(take),
 	};
 }

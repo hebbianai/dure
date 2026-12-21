@@ -1,3 +1,10 @@
+/**
+ * Old-Work-screen-only managed-agent list. Replaced by the Team tab
+ * (`WorkSideTeam`) on the new Work screen (#2651).
+ *
+ * Removal marker (0.4.0): delete this file with the old Work screen once the
+ * `work_screen_v2` preview gate is removed.
+ */
 import { AgentManagedFold } from "@/components/agents/AgentManagedFold";
 import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useAgentRevealSpaceNames } from "@/components/agents/useNextUp";

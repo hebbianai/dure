@@ -12,6 +12,14 @@ eats `--to worker`, takes the message itself as the recipient, and fails with
 Always name the recipient as the first positional argument. `dure send --from
 NAME` labels the sender, not the recipient; see the send section below.
 
+For messages and prompts (`notify`, `send`, `feedback`, `channel post`, `run`,
+`spawn`, `schedule create`/`put`), put options before the text or before `--`.
+Options that the command parses still work after text, before `--` (feedback
+keeps its stricter options-before-text rule). A separate own option after the
+text is refused with exit 2 if it would become message words, including after
+`--`. Quote it inside the message to send it as words:
+`dure notify --json -- "use --json here"`.
+
 ## Browser tasks
 
 For website inspection and interaction in Dure, read `dure skills get dure-browser`
@@ -83,7 +91,10 @@ worktree, or with paths that can name the same file, and exits 3 when there is
 any overlap (0 none, 2 not claimed). The overlap check errs toward reporting:
 a character class or `**` counts as a possible match. A claim stays until its
 holder or anyone else runs `dure claim --release HOLDER`; it does not expire
-with its Session.
+with its Session. Without HOLDER, `dure claim --release` releases this
+Session's claim or, when it holds none, the one claim recorded for this
+checkout, such as one you made in an earlier Session; when there are several,
+it lists each with the command that releases it.
 
 ## Check disk space and reclaim finished worktrees
 
@@ -92,7 +103,7 @@ build output before anyone deletes anything:
 
 ```sh
 dure storage                       # free space, then build output per worktree, largest first
-dure storage --project ID --all    # every worktree of one registered project
+dure storage --project app --all   # every worktree of one project, by its name or ID
 dure storage reclaim               # list finished worktrees Dure created; removes nothing
 dure storage reclaim --yes         # remove them; branches and commits are kept
 ```
@@ -109,7 +120,8 @@ removed. `--json` returns the backend's full answer.
 Measuring reads every build-output folder, so on a large host give the command
 up to 3 minutes. When the time runs out it shows what it measured and prints the
 command that measures each remaining project alone; `--json` lists what is left
-under `unmeasured`. `dure projects list` shows the IDs `--project` takes.
+under `unmeasured`. `--project` takes a project's name or ID, or the first 6 or
+more characters of an ID that `dure projects list` shows short.
 
 When a volume holding registered projects runs low, or its free space falls
 fast, the backend sends one Message per episode to the lead of each live Run
@@ -159,6 +171,11 @@ Stopping an Agent does not submit a completion report for its assigned work.
 ```sh
 # Uses the project containing the current directory.
 dure run "implement user authentication"
+
+# Keep a brief out of process listings. The CLI reads local UTF-8 input,
+# even when the agent runs on another computer.
+dure run --prompt-file brief.md
+dure run --prompt-file - < brief.md
 
 # Select a registered project by stable ID or a directory within its root.
 dure run --project project-id --provider codex "implement feature X"
@@ -350,7 +367,9 @@ that capability reports nothing to a chat parent; use `dure wait --children`
 there.
 
 `--project` and `--path` are mutually exclusive. Both select an existing backend
-registration. `--path` selects the deepest registered project containing that
+registration. `--project` takes the project's name when exactly one project has
+it, its ID, or the first 6 or more characters of an ID that `dure projects list`
+shows short; a name or beginning that fits several projects is refused with each one. `--path` selects the deepest registered project containing that
 directory; it does not register a project or change the Run's working directory
 to a child folder. With no selector, the current directory selects the project.
 An unregistered path fails before a Run is created. Check `dure projects list`,
@@ -388,7 +407,9 @@ A Codex Run with a hook that is new or changed stops at Codex's question about
 it ("Hooks need review"), with `agent_spawn_prompt_behind_hook_review` and the
 gate `hook_review`: the person answers it in the session, and Codex then submits
 the prompt.
-With `--json` the receipt's `summary.startupGate` names the gate.
+With `--json` the receipt's `summary.startupGate` names the gate, and
+`summary.error.message` gives the commands that show a person the waiting
+terminal and says what becomes of the brief once they answer.
 A Codex Chat Run has no sign-in screen: when its login is missing or expired the
 receipt ends `retry_required` with `codex_app_server_credential_unavailable`, and
 the output says how to start on another account or keep the Run.
@@ -397,19 +418,21 @@ Generated worktrees inside a checkout are excluded through Git's local
 `info/exclude`, shared by interactive and scheduled Runs. This preserves tracked
 ignore files and the index; files already tracked before the fix stay tracked.
 
-Pane placement is a separate client-only result. Inside an exact Hmux pane,
-omitting `--space` opens the new Agent in the same Space. The client prefers
+Pane placement is a separate client-only result. When a person runs the command
+in a plain Hmux terminal pane, omitting `--space` opens the Agent in the same Space. The client prefers
 splitting the invoking pane right or below, targeting at least 480×300 px per
 pane. If neither split fits, it chooses another fitting pane. A full Space uses
 the best available split; this does not create another Space or rearrange the
 existing layout. Explicit split directions and drop positions are respected.
-A worker started from its lead's pane joins the lead's worker column, a grid
+A worker explicitly placed in its lead's Space joins the lead's worker column, a grid
 beside the lead. Once one more worker would make those cells smaller than
 about 220×160 px, `dure run` gives the new worker no pane: it exits 0 with
 `presentation.state: background` and `reason: worker_column_full`, the worker
 keeps running, and the lead's pane header counts it as "+N workers", which
 opens the lead's workers in Work. `dure runs open` still places it.
-Outside a provable pane, the Run remains headless. A headless Run uses the
+An agent started by another agent opens no Space pane by default and appears in
+Work under its lead. Pass `--space` to open a pane. Closing a pane never stops
+its agent. Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and
 wait for its next finished turn with `dure wait <agent-id>`, not `dure read`. A local Run the connected app adopts stays a terminal
@@ -491,10 +514,14 @@ dure transcript AGENT_ID --backend ID           # a chat agent's conversation
 `dure send --backend ID AGENT_ID TEXT` reaches it before that. Either way the
 message names the agent that sends it as `SENDER_ID on client COMPUTER_ID`
 there, and introduces that agent to that backend once it took the message. It
-ends with the send that answers it from there,
-`dure send --to-client SENDER_ID --client COMPUTER_ID TEXT`, unless messages
-from that backend are off on this computer or the line would take the message
-over 64 KiB, which `dure send` tells you instead. An
+ends with the send that answers it from there: `dure send SENDER_SHORT_ID TEXT`,
+the first 8 characters of the sender's Agent ID, which there goes as
+`dure send --to-client` without `--client` does (several computers that read
+that backend are named for `--client`, which takes the first 6 or more
+characters of a computer's ID); or, where Dure on either side is older,
+`dure send --to-client SENDER_ID --client COMPUTER_ID TEXT`. The line is left
+out while messages from that backend are off on this computer or when it would
+take the message over 64 KiB, which `dure send` tells you instead. An
 agent on that backend reaches an agent on this computer only while that consent
 holds: it sends with `dure send --to-client AGENT TEXT`, to the computer whose
 agent started it, and the message arrives as untrusted text. If you run
@@ -530,7 +557,10 @@ Automatic account recovery moves an agent only within its account's organization
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
 instead. An agent on a registered account that is not on the recovery list also
-stays there. `dure runs recovery NAME on|off` changes either later.
+stays there. `dure runs recovery NAME on|off` changes either later. While
+recovery switches accounts, `dure recovery get` marks each account the list
+leaves out `not on the recovery list`, and `dure runs switch-account` says so
+when it moves an agent to one.
 
 ## Switch an existing Agent's account
 
@@ -722,7 +752,7 @@ places its pane.
 
 Resume, Refresh and runtime/account switching keep the Agent's original project
 and working folder. Recovery still rejects `--project`, `--path` and `--cwd`.
-Use `dure runs move AGENT --project REGISTERED_ID --json` to preview moving an
+Use `dure runs move AGENT --project PROJECT --json` to preview moving an
 idle or stopped Claude or Codex conversation on its owning backend. Review the
 exact source, destination, conversation and credential reference, then use the returned Apply
 command with its `--move-plan` and `--confirm-restart`. Retain the exact plan and
@@ -1506,7 +1536,7 @@ dure read <name> -f          # follow live
 dure read <session-id> --workspace <workspace-id> --backend <id>
 dure send <name> "message"    # explicit terminal control only; never an orchestration transport
 dure send <name> --from ci-bot "build is green"  # recipient reads "[dure send · from <you> · label ci-bot] build is green"
-dure send <name> --track "message" --json  # durable inbox message; receipt.receiptPath
+dure send <name> --track --json "message"  # durable inbox message; receipt.receiptPath
 dure wait --message <receiptPath> --timeout 0 --json  # now: stored, wake held, or read
 dure wait --message <receiptPath> --json  # waits until the agent reads it
 ```
@@ -1644,20 +1674,53 @@ host's Dure backend, which keeps an agent's message for the person as a direct
 message in their personal workspace, where they can read and answer it. Their
 answer reaches you as a message after your turn; answer it with `dure notify`
 again. The Dure app also shows it as a desktop notification titled with your
-name and project (clicking it opens your pane, on macOS), and the person's
-paired phone gets it too when its notifications are set to All. Run outside an
-agent's pane, it is titled "Message from a command" and is shown but not kept.
+name and project (clicking it opens your conversation with them in Work, on
+macOS), and the person's paired phone gets it too when its notifications are
+set to All. Run outside an agent's pane, it is titled "Message from a command"
+and is shown but not kept.
 
 ```sh
 dure notify "Release v1.4 is published"
-dure notify "I need your decision on the schema migration; the options are in my pane" --json
-dure notify "The chart you asked for" --file ./chart.png
+dure notify --json "I need your decision on the schema migration; the options are in my pane"
+dure notify --file ./chart.png "The chart you asked for"
 ```
+
+The conversation shows your message as Markdown, as Chat does: headings,
+lists, tables, **bold**, `code` and links. A command the person should paste
+into a terminal goes in a fenced code block, which gets a copy button, never
+inside a sentence. Begin with a plain sentence that says what you need: the
+notification shows the message's beginning as written. Pass several lines as
+one argument:
+
+````sh
+dure notify "$(cat <<'EOF'
+The release job needs you: the GitHub CLI on the build Mac is signed out.
+Paste this into Terminal, then answer here:
+
+```sh
+gh auth login --web
+```
+EOF
+)"
+````
 
 `--file PATH` sends a file with your message, up to 10 of them, each a file
 you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open
 it there.
+
+When the person has to choose, ask with the choices on a card: give
+`--option` 2 to 6 times (`--many` lets them pick more than one), or `--field`
+1 to 4 times for short answers they fill in. Your message's words are the
+question. Their answer comes to you as their message, in the words of what
+they chose; they may answer in their own words instead. The receipt names the
+question's message: once it needs no answer any more, withdraw it with
+`dure notify --withdraw SEQ`. Never ask for a password, a key or a token.
+
+```sh
+dure notify --option "Add the column now" --option "Wait for the backfill" "Which migration should I run?"
+dure notify --field "Day=Monday" --field "Time" "When should the release go out?"
+```
 
 Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are
@@ -1675,16 +1738,29 @@ refused with exit 2. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour, and while 256 senders have each sent within the hour, a
 new sender waits; past that the message is neither kept nor shown, and its
 receipt carries `retryAfterMs`. A computer shows at most 6 at once, then 1 a
-minute, and 100 a day; past that, an agent's message is still kept, without a
-notification. So is one from a muted agent, or while notifications are off: do
-not retry or route around a mute. The command exits 0 when the message was kept
+minute, and 100 a UTC day, for all its senders together. Past either limit,
+your message is still kept. A burst over the pace limit stays quiet. After
+the daily limit, Dure sends a count of new messages in Work at most once
+every 10 minutes. The receipt's `summary` gives the count, time (`atMs` in
+Unix milliseconds) and whether the summary is still `pending`. The receipt's
+`computerLimit` names the limit (`pace` or `day`), its `most` and `againInMs`
+until individual notifications resume. Do not send it again. Your first 3
+messages after the person wrote to you answer them, and the limits of the
+computer that runs you do not hold back their notifications; on a server, the
+phone part still counts against the person's computer's limits. A message from a muted agent, or while
+notifications are off, is kept without one too: do not retry or route around a
+mute. The command exits 0 when the message was kept
 or shown, and 1 when neither. `--json` prints the receipt: `status`
-(`delivered`, `kept` for kept without a notification, `not_delivered` or
+(`delivered`, `kept` for kept with no notification known of, `not_delivered` or
 `rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with
-the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. A
+the reason in `notKept`), `agent`, `desktop.status` and `phone.status`. Desktop
+`unconfirmed` means the app was told and has not said whether it showed the
+message, which it may have: do not send it again. A
 `queued` phone part means this computer took it for the phone; past the
 phone's own limits (about 100 a day, 10 at once from one computer) it arrives
-late or not at all.
+late or not at all. When a Dure app was told of an agent's message, a phone
+paired with this computer gets it 10 seconds later, and not at all when the
+person reads it in the app first.
 
 The sender is self-declared. As with `dure send`, any process of the same OS
 user can claim a pane's Session, so a notification does not prove who sent it.
@@ -1702,7 +1778,7 @@ runs you, and add you to them. Post there what they asked to read there:
 ```sh
 dure channel list
 dure channel post notes "The tests pass; the report is in my pane"
-dure channel post notes "Fixed in the pull request" --reply-to 12
+dure channel post notes --reply-to 12 "Fixed in the pull request"
 ```
 
 Run in your own shell or terminal, it speaks as you, the agent: only an agent

@@ -40,6 +40,8 @@ const COLUMN: Readonly<Record<ChatColumnLayout, { column: string; latest: string
 
 /** How close to its last row a view still shows the end. */
 const END_THRESHOLD_PX = 70;
+/** How close to its first row a view the person scrolled up has reached it. */
+const START_THRESHOLD_PX = 200;
 
 export interface ChatTimelineContent {
 	key: string;
@@ -48,31 +50,22 @@ export interface ChatTimelineContent {
 	keepMounted?: boolean;
 }
 
-/** The first visible layout opens at the end; a later resize keeps a view
- * that follows the end there. */
+/** Opens at the end and keeps a following view there across resizes, hiding
+ * and reparenting (moving a pane to another group), reconciling as unmeasured
+ * rows report their true heights. */
 function observeChatViewport(
 	endFollow: ScrollEndFollow,
 ): typeof observeElementRect<HTMLDivElement> {
-	return (instance, callback) => {
-		let firstVisibleLayout = true;
-		return observeElementRect(instance, (rect) => {
+	return (instance, callback) =>
+		observeElementRect(instance, (rect) => {
 			// A hidden pane has no usable geometry. Retain its window so unanswered
 			// request cards keep their local form state until the pane is shown again.
 			if (rect.height === 0) return;
-			const initialize = firstVisibleLayout;
-			firstVisibleLayout = false;
 			callback(rect);
-			if (initialize) {
+			if (endFollow.following) {
 				instance.scrollToEnd();
-			} else if (endFollow.following) {
-				instance.options.scrollToFn(
-					Math.max(0, instance.getTotalSize() - rect.height),
-					{},
-					instance,
-				);
 			}
 		});
-	};
 }
 
 /** One geometry owner handles windowing, prepend anchors and tail following.
@@ -83,6 +76,8 @@ export function AgentChatVirtualTimeline({
 	layout = "centered",
 	rowsAtEnd = false,
 	onAtEndChange,
+	onStartShown,
+	showRow,
 }: {
 	items: readonly ChatTimelineContent[];
 	header?: ReactNode;
@@ -93,6 +88,16 @@ export function AgentChatVirtualTimeline({
 	/** Told whether the newest row is on screen, the same test that hides
 	 * the scroll-to-latest button, whenever that changes. */
 	onAtEndChange?: (atEnd: boolean) => void;
+	/** Told the first row's key while the person has scrolled up to it, and
+	 * nothing once they are below it: who holds rows before it can add
+	 * them. Told again when another row is first and the person is still
+	 * there. A view that follows its end has not scrolled up, however few
+	 * rows it has. */
+	onStartShown?: (first: string | undefined) => void;
+	/** Brings the row of this key on screen, once for each token, and stops
+	 * following the end for it. A key that is not among the items does
+	 * nothing. */
+	showRow?: { readonly key: string; readonly token: number };
 }) {
 	const [disclosures] = useState(() => new Map<string, Map<string, boolean>>());
 	const [toolViewports] = useState(
@@ -266,12 +271,7 @@ export function AgentChatVirtualTimeline({
 		headerAdjustment.current = null;
 		if (!adjustment) return;
 		if (endFollow.following) {
-			deviation.scrollTo(
-				Math.max(
-					0,
-					virtualizer.getTotalSize() - (virtualizer.scrollRect?.height ?? 0),
-				),
-			);
+			virtualizer.scrollToEnd();
 		} else if (adjustment.offset > 0) {
 			virtualizer.scrollToOffset(
 				Math.max(0, deviation.offset() + adjustment.delta),
@@ -291,10 +291,22 @@ export function AgentChatVirtualTimeline({
 			virtualizer.scrollToEnd();
 	}, [tailKey, virtualizer, endFollow]);
 
+	const handledShowToken = useRef<number | undefined>(undefined);
+	useLayoutEffect(() => {
+		if (!showRow || handledShowToken.current === showRow.token) return;
+		const index = items.findIndex((item) => item.key === showRow.key);
+		if (index < 0) return;
+		handledShowToken.current = showRow.token;
+		deviation.release();
+		endFollow.unfollow();
+		virtualizer.scrollToIndex(index, { align: "center" });
+	}, [showRow, items, virtualizer, deviation, endFollow]);
+
 	// Measured once the commit's rows are in place, with the layout the next
 	// frame draws from. Measuring during render lays out the whole window once
 	// more, for rows that are about to be replaced.
 	const [atEnd, setAtEnd] = useState(true);
+	const [startShown, setStartShown] = useState<string>();
 	useLayoutEffect(() => {
 		const scroller = scrollRef.current;
 		if (!scroller) return;
@@ -303,8 +315,19 @@ export function AgentChatVirtualTimeline({
 			END_THRESHOLD_PX;
 		// Setting the value it has would still render the list once more.
 		if (showsEnd !== atEnd) setAtEnd(showsEnd);
+		// Kept only for who asked: a list nobody adds rows before renders no
+		// more for it. A hidden pane reports no height and no offset: it is
+		// nowhere.
+		const showsStart =
+			onStartShown !== undefined &&
+			scroller.clientHeight > 0 &&
+			!endFollow.following &&
+			deviation.offset() <= START_THRESHOLD_PX;
+		const first = showsStart ? items[0]?.key : undefined;
+		if (first !== startShown) setStartShown(first);
 	});
 	useEffect(() => onAtEndChange?.(atEnd), [atEnd, onAtEndChange]);
+	useEffect(() => onStartShown?.(startShown), [startShown, onStartShown]);
 
 	return (
 		<div
@@ -322,8 +345,13 @@ export function AgentChatVirtualTimeline({
 					ref={contentLayerRef}
 					className={`relative ${COLUMN[layout].column} ${rowsAtEnd ? "mt-auto shrink-0" : ""}`}
 				>
+					{/* The header and every row only lay out what they hold: a
+					    selection that runs past the words paints nothing in a row's
+					    own space, such as the end inset, and cannot end in an empty
+					    row (#2858). */}
 					<div
 						ref={headerRef}
+						data-layout-only
 						className="absolute top-2.5 left-0 w-full px-2.5 @2xl/chat:px-4"
 					>
 						{header}
@@ -333,6 +361,7 @@ export function AgentChatVirtualTimeline({
 							key={item.key}
 							ref={virtualizer.measureElement}
 							data-index={item.index}
+							data-layout-only
 							className="absolute top-0 left-0 w-full px-2.5 @2xl/chat:px-4"
 							onFocusCapture={() => setFocusedKey(items[item.index]!.key)}
 							onBlurCapture={(event) => {

@@ -96,6 +96,8 @@ fn say(
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: client(&format!("c-{}", caller.context.now_ms)),
+        ask: None,
+        answers: None,
         signed: None,
     };
     match host.run(policy, caller, &post) {

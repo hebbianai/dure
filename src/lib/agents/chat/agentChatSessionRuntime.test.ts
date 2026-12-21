@@ -14,7 +14,8 @@ const fixture = vi.hoisted(() => ({
 	client: undefined as DureAgentConversationClient | undefined,
 	stored: undefined as Map<string, AgentChatSubmission> | undefined,
 }));
-vi.mock("@/lib/ipc/dureAgentConversation", () => ({
+vi.mock("@/lib/ipc/dureAgentConversation", async (importOriginal) => ({
+	...(await importOriginal<object>()),
 	createDureAgentConversationClient: () => fixture.client,
 }));
 vi.mock("./agentChatSubmissionStore", async () => {

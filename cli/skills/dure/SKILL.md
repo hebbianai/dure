@@ -17,7 +17,8 @@ account. On a server without the app, link the file in your answer instead:
 `[/path/report.csv](/path/report.csv)` opens from Chat. The guide covers it.
 When the person has to act or would want to know
 now (a decision, a blocker, the end of long work), tell them with
-`dure notify "..."`; the guide says when not to. It also covers
+`dure notify "..."`; a command they should paste goes in a fenced code
+block, which gets a copy button. The guide says when not to. It also covers
 `dispatch.deadline.set` / `dispatch.deadline.get` for durable coordinator attention.
 To work on another server, add it yourself with `dure client host add`: it puts
 the server in the running Dure app's SSH host list and prints the host ID that

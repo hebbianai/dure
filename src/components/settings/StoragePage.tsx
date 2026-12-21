@@ -6,7 +6,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Folder } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ProjectStorageSection } from "@/components/settings/ProjectStorageSection";
-import { PageTitle } from "@/components/settings/PageTitle";
+import { SectionTitle } from "@/components/settings/SettingsSection";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { t } from "@/lib/i18n";
@@ -75,10 +75,7 @@ export function StoragePage() {
 
 	return (
 		<div>
-			<PageTitle
-				title={t("settings.storage.title")}
-				desc={t("settings.storage.description")}
-			/>
+			<SectionTitle title={t("settings.storage.title")} />
 			{error ? (
 				<ErrorText className="pt-8">{error}</ErrorText>
 			) : !info ? (

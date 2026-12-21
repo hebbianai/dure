@@ -747,6 +747,8 @@ impl Team {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: self.client_id(),
+            ask: None,
+            answers: None,
             signed: None,
         };
         self.run(author, &command)

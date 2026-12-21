@@ -15,13 +15,13 @@ use std::time::Duration;
 
 use dure_app::DomainStore as _;
 use dure_team::host::RecentPage;
-use dure_team::id::{AgentRef, AttachmentId, ClientId, OrgId, PrincipalKind, ResourceId};
+use dure_team::id::{AgentRef, ClientId, OrgId, PrincipalKind, ResourceId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::notices::Sender;
 use super::personal_ops::{Versioned, decided, here, opened, parse, personal_error};
-use crate::team::{Decided, PersonalWorkspace};
+use crate::team::{Decided, PersonalWorkspace, Said};
 use crate::{BackendDispatchError, ServiceState};
 
 pub(crate) const OPEN: &str = "team.personal_open";
@@ -67,8 +67,9 @@ async fn open(
     ))
 }
 
-/// The name this backend runs `agent` under now, or none once it no longer
-/// runs it.
+/// The name the person knows `agent` by now
+/// ([`PhoneHubService::agent_name`](crate::phone_hub::PhoneHubService::agent_name)),
+/// or none once this backend no longer runs it.
 async fn live_name(
     state: &ServiceState,
     agent: &AgentRef,
@@ -84,7 +85,7 @@ async fn live_name(
         .agent(&agent_id)
         .await
         .map_err(|error| BackendDispatchError::from(format!("team_storage_failed: {error}")))?;
-    Ok(record.map(|record| record.display_name))
+    Ok(record.map(|record| state.phone_hub.agent_name(record)))
 }
 
 /// Fills in what the core does not know of this backend's agents in a
@@ -131,6 +132,9 @@ pub(crate) struct KeptAt {
     pub(crate) organization: OrgId,
     pub(crate) conversation: ResourceId,
     pub(crate) seq: u64,
+    /// It answers what the person wrote to the agent
+    /// ([`Opened::say`](crate::team::Opened::say)).
+    pub(crate) answers_the_person: bool,
 }
 
 impl KeptAt {
@@ -161,12 +165,7 @@ pub(crate) enum Keeping {
 /// its message in their direct conversation, opened first if it must be.
 /// While this backend does not host the workspace, as for a moment at an
 /// update, it waits a little for it.
-pub(crate) async fn keep_notice(
-    state: &ServiceState,
-    sender: &Sender,
-    text: String,
-    attachments: Vec<AttachmentId>,
-) -> Keeping {
+pub(crate) async fn keep_notice(state: &ServiceState, sender: &Sender, said: Said) -> Keeping {
     let unavailable = Keeping::NotKept("store_unavailable", None);
     let Ok(agent) = AgentRef::new(sender.agent_id.as_str()) else {
         return Keeping::NotKept("not_an_agent", None);
@@ -187,21 +186,15 @@ pub(crate) async fn keep_notice(
     let Some(client_id) = notice_client_id() else {
         return unavailable;
     };
-    let said = opened
-        .say(
-            &home,
-            agent,
-            sender.name.clone(),
-            text,
-            attachments,
-            client_id,
-        )
+    let posted = opened
+        .say(&home, agent, sender.name.clone(), said, client_id)
         .await;
-    match said {
-        Ok(Decided::Done((conversation, seq))) => Keeping::Kept(KeptAt {
+    match posted {
+        Ok(Decided::Done((conversation, seq, answers_the_person))) => Keeping::Kept(KeptAt {
             organization: opened.organization.clone(),
             conversation,
             seq,
+            answers_the_person,
         }),
         Ok(Decided::Refused(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),
         Ok(Decided::RefusedAtHome(refusal)) => Keeping::NotKept("refused", Some(json!(refusal))),

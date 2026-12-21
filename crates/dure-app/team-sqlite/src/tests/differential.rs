@@ -9,13 +9,14 @@ use dure_team::admission::{
     AGENT_RUN, Counter, CounterKey, LIMITS, Limit, LimitPlace, MEMBER_ALERTS, MEMBER_CHANGES,
     MEMBER_MARKS, MEMBER_WRITES, ORGANIZATION_EVENTS,
 };
+use dure_team::ask::{Answers, AskAnswer};
 use dure_team::audit::{AUDIT_WINDOW_MS, AuditRecord, GENESIS, seal, window};
 use dure_team::conversation::{
     Conversation, ConversationKind, Message, NotDelivered, Range, SignedAs, Visibility, dm_parties,
 };
 use dure_team::frame::Cursor;
 use dure_team::host::{
-    Among, Answer, CURSOR_LASTS_MS, Caller, Change, Command, CursorAt, CursorFor, Cursors,
+    Among, Answer, AskTo, CURSOR_LASTS_MS, Caller, Change, Command, CursorAt, CursorFor, Cursors,
     HostFacts, MAX_PAGE_ITEMS, Query, Refusal, Reply, Settlement, log_keeps,
 };
 use dure_team::id::{
@@ -358,6 +359,8 @@ impl Script {
                     mentions,
                     attachments: Vec::new(),
                     client_id: self.client(),
+                    ask: None,
+                    answers: None,
                     signed: None,
                 }
             }
@@ -407,7 +410,7 @@ impl Script {
                 Command::SetLimit { limit, place, to }
             }
             // What a team of people has none of.
-            _ => match self.draw.below(4) {
+            _ => match self.draw.below(7) {
                 0 => Command::SeatAgent {
                     conversation,
                     agent: self.person(),
@@ -424,7 +427,40 @@ impl Script {
                     mentions: Vec::new(),
                     attachments: vec![AttachmentId::new("att-none").expect("an id")],
                     client_id: self.client(),
+                    ask: None,
+                    answers: None,
                     signed: None,
+                },
+                // Only an agent asks, of its own person.
+                3 => Command::Post {
+                    conversation,
+                    thread: None,
+                    body: "which one?".to_string(),
+                    mentions: Vec::new(),
+                    attachments: Vec::new(),
+                    client_id: self.client(),
+                    ask: Some(Box::default()),
+                    answers: None,
+                    signed: None,
+                },
+                4 => Command::Post {
+                    conversation,
+                    thread: None,
+                    body: String::new(),
+                    mentions: Vec::new(),
+                    attachments: Vec::new(),
+                    client_id: self.client(),
+                    ask: None,
+                    answers: Some(Box::new(Answers {
+                        seq,
+                        value: Some(AskAnswer::Secret { given: false }),
+                    })),
+                    signed: None,
+                },
+                5 => Command::SetAsk {
+                    conversation,
+                    seq,
+                    to: AskTo::Withdrawn,
                 },
                 _ => Command::Unsupported,
             },
@@ -777,6 +813,8 @@ fn odd_records() -> Vec<Change> {
         // about: both are kept as they came.
         device: Some(DeviceId::new("dev-theo").expect("an id")),
         sent_at_ms: Some(u64::MAX),
+        ask: None,
+        answers: None,
         signed: Some(SignedAs {
             log: LogHead {
                 seq: i64::MAX as u64,

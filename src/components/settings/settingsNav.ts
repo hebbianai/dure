@@ -1,127 +1,107 @@
-// 설정 왼쪽 탐색 트리 데이터 — SettingsDialog에서 분리(god-file ratchet).
-// 페이지를 추가할 때는 여기의 항목·검색 키워드와 SettingsDialog 본문의 페이지
-// 스위치를 함께 고친다.
-import {
-	BarChart3,
-	Bell,
-	Bot,
-	HardDrive,
-	Keyboard,
-	Lock,
-	Palette,
-	Server,
-	Shield,
-	SlidersVertical,
-	Smartphone,
-	Wrench,
-	TerminalSquare,
-	User,
-	Users,
-} from "lucide-react";
+import { Bell, Bot, HardDrive, Keyboard, Lock, Palette, Server, Smartphone, TerminalSquare, Users } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { providerLaunchFeatureNames } from "@/lib/settings/providerLaunchFeatures";
-import type { SettingsNavigationGroup } from "@/lib/settings/settingsNavigation";
+import { allShortcuts } from "@/lib/settings/settingsShortcuts";
+import { settingsEnglishTranslations } from "@/locales/en/settings";
+import { usageProviderName, usageProviders } from "@/lib/usage/accountUsageProfiles";
+import { PROVIDERS, type AccountProfile, type Provider } from "@/types";
 
-// 설정 페이지 id 유니언 — SettingsDialog와의 순환을 끊기 위해 nav가 소유한다
-// (nav 항목의 id 리터럴이 이 유니언의 원천이다).
-export type PageId =
-	| "accounts"
-	| "providers"
-	| "agentTooling"
-	| "general"
-	| "terminal"
-	| "appearance"
-	| "notifications"
-	| "shortcuts"
-	| "storage"
-	| "environments"
-	| "backends"
-	| "usage"
-	| "macos"
-	| "mobile"
-	| "workspaces"
-	| "privacy";
+// The same destinations serve the sidebar, search and links from older clients.
+export type PageId = "agents" | "accounts" | "providers" | "agentTooling" | "usage"
+  | "terminal" | "shortcuts" | "notifications" | "mobile" | "workspaces"
+  | "servers" | "backends" | "environments" | "appearance" | "general"
+  | "storage" | "updates" | "privacy" | "macos";
 
+const fields = Object.entries(settingsEnglishTranslations)
+  .filter(([key, text]) => /\.(title|label|name)$/.test(key) && !key.includes(".dialog.") && !text.includes("{"))
+  .map(([key]) => key);
 
-/** Pages whose subject this window lacks: Workspaces without the team's
- * source mounted, Backends without a configured SSH backend. They leave the
- * navigation, and the dialog does not open on them. */
-export function absentSettingsPages({
-	teamMounted,
-	sshBackends,
-}: {
-	teamMounted: boolean;
-	sshBackends: boolean;
-}): ReadonlySet<PageId> {
-	return new Set<PageId>([
-		...(teamMounted ? [] : (["workspaces"] as const)),
-		...(sshBackends ? [] : (["backends"] as const)),
-	]);
+function labels(prefix: string) {
+  return fields.filter(key => key.startsWith(`settings.${prefix}.`)).map(key => t(key));
 }
 
-/** Basic mode folds advanced navigation, not page routing or deep links.
- * Accounts, Agent CLI and Agent tooling stay reachable for setup and
- * troubleshooting, regardless of account count. Mobile stays too: pairing a
- * phone is first-run setup, and every route to it says Settings → Mobile.
- * General always stays visible because it hosts the mode toggle. */
-export function basicFoldedSettingsPages(): ReadonlySet<PageId> {
-	return new Set<PageId>([
-		"terminal",
-		"shortcuts",
-		"storage",
-		"macos",
-	]);
+function titles(prefix: string, names: string) {
+  return names.split(" ").map(name => t(`settings.${prefix}.${name}.title`));
 }
 
-export function settingsNavigationGroups(
-	macPlatform: boolean,
-	foldedPages: ReadonlySet<PageId> = new Set(),
-): readonly SettingsNavigationGroup<PageId, typeof User>[] {
-	return ([
-		{
-			group: t("AI"),
-			items: [
-				{ id: "accounts" as const, icon: User, label: t("settings.accounts.title"), keywords: [t("settings.accounts.add"), t("common.systemDefault"), t("common.login"), t("settings.accounts.rename")] },
-				{ id: "providers" as const, icon: Bot, label: t("settings.providers.title"), keywords: [t("common.provider"), t("settings.nav.keyword.wiring"), t("settings.providers.notifySource.title"), t("settings.nav.keyword.hooks"), t("settings.nav.keyword.version"), "notify", "CLI", "provider"] },
-				{ id: "agentTooling" as const, icon: Wrench, label: t("settings.agentTooling.title"), keywords: [t("common.install"), t("settings.nav.keyword.hooks"), t("settings.nav.keyword.checkpoint"), t("settings.nav.keyword.skills"), "dure", "CLI", "hooks"] },
-			],
-		},
-		{
-			group: t("settings.common.app"),
-			items: [
-				{ id: "general" as const, icon: SlidersVertical, label: t("settings.common.general"), keywords: [t("settings.general.tabOrder.title"), t("settings.general.autoSaveFiles.title"), t("settings.general.autoSaveDelay.title"), t("settings.general.defaultDiffView.title"), t("settings.general.diffWordWrap.title"), t("settings.general.minimap.title"), t("settings.general.markdownReviewNotes.title"), t("settings.general.language.title"), t("settings.recovery.title"), ...providerLaunchFeatureNames().map((feature) => t(`settings.general.launchFeature.${feature}.title`))] },
-				{ id: "terminal" as const, icon: TerminalSquare, label: t("common.terminal"), keywords: [t("settings.terminal.copyOnSelect.title"), t("settings.terminal.osc52.title"), t("settings.terminal.finalResponseOnly.title")] },
-				{ id: "mobile" as const, icon: Smartphone, label: t("settings.mobilePairing.title") },
-				// Shown only where the team's source is mounted (SettingsDialog folds it otherwise).
-				{ id: "workspaces" as const, icon: Users, label: t("team.flows.settings.title"), keywords: [t("team.flows.settings.members"), t("team.flows.settings.leave"), t("team.flows.settings.freeze")] },
-				{ id: "environments" as const, icon: HardDrive, label: t("environments.title"), keywords: ["VM", "SSH", "Beta"] },
-				// Shown while an SSH backend is configured or a Host could have one set up (SettingsDialog folds it otherwise).
-				{ id: "backends" as const, icon: Server, label: t("settings.backends.title"), keywords: ["SSH", t("settings.backends.status.outdated"), t("settings.backends.status.behind"), ...providerLaunchFeatureNames().map((feature) => t(`settings.general.launchFeature.${feature}.title`))] },
-			],
-		},
-		{
-			group: t("settings.nav.group.interface"),
-			items: [
-				{ id: "appearance" as const, icon: Palette, label: t("settings.appearance.title"), keywords: [t("settings.appearance.theme.title"), t("settings.appearance.section.terminalFont"), t("settings.appearance.fontFamily.title"), t("settings.appearance.fontSize.title"), t("settings.appearance.lineHeight.title"), t("settings.appearance.section.statusBar")] },
-				{ id: "notifications" as const, icon: Bell, label: t("settings.notifications.title"), keywords: [t("settings.notifications.enable.title"), t("settings.notifications.event.approvalRequired.title"), t("settings.notifications.event.terminalBell.title"), t("settings.notifications.sound.title"), t("settings.notifications.suppressFocused.title")] },
-				{ id: "shortcuts" as const, icon: Keyboard, label: t("settings.shortcuts.title"), keywords: [t("settings.shortcuts.list.title"), t("settings.shortcuts.search.title"), t("settings.shortcuts.priority.title")] },
-				{ id: "storage" as const, icon: HardDrive, label: t("settings.storage.title"), keywords: [t("settings.storage.appHome.name"), t("settings.nav.keyword.paths"), "DURE_HOME", ".dure", "agents.json", t("settings.nav.keyword.settingsFileLocation"), t("settings.storage.worktrees.title")] },
-				{ id: "usage" as const, icon: BarChart3, label: t("settings.stats.title"), keywords: [t("settings.stats.activity.agentsStarted"), t("settings.stats.usage.overviewLabel"), t("settings.stats.dailyIntensity.title"), t("settings.stats.tokens.compositionTitle"), t("settings.stats.providers.title")] },
-			],
-		},
-		{
-			group: t("settings.nav.group.privacySecurity"),
-			items: [
-				...(macPlatform
-					? [{ id: "macos" as const, icon: Shield, label: t("settings.macosPerms.title"), keywords: [t("settings.macosPerms.microphone.label"), t("settings.macosPerms.camera.label"), t("settings.macosPerms.screenRecording.label"), t("settings.macosPerms.accessibility.label"), t("settings.macosPerms.fullDisk.label"), t("settings.macosPerms.bluetooth.label")] }]
-					: []),
-				{ id: "privacy" as const, icon: Lock, label: t("settings.privacy.title"), keywords: [t("settings.privacy.title")] },
-			],
-		},
-	] as const)
-		.map((group) => ({
-			...group,
-			items: group.items.filter((item) => !foldedPages.has(item.id)),
-		}))
-		.filter((group) => group.items.length > 0);
+function page(id: PageId, icon: typeof Bot, label: string, sections: Partial<Record<PageId, string[]>>) {
+  return { id, icon, label, sections };
+}
+
+export function betaSetting(label: string) {
+  return [
+    ...titles("appearance", "splitter resourceMonitor"),
+    t("settings.appearance.section.statusBar"),
+    t("settings.terminal.finalResponseOnly.title"),
+    t("settings.recovery.title"),
+    t("settings.recovery.continueAfterReset"),
+  ].includes(label);
+}
+
+export function settingsNavigationGroups(mac: boolean, team: boolean, backends: boolean, personal = false, providers: readonly Provider[] = [], accounts: readonly AccountProfile[] = []) {
+  const features = providerLaunchFeatureNames().map(name => t(`settings.general.launchFeature.${name}.title`));
+  return [
+    { group: t("work.title"), items: [
+      page("agents", Bot, t("common.agent"), {
+        agents: [...titles("general", "defaultAgentPane defaultProvider"), t("settings.general.defaultProvider.auto"),
+          t("settings.general.defaultAgentPane.chat"), t("settings.providers.capability.skipPermissions"),
+          t("settings.recovery.title"), t("settings.recovery.continueAfterReset"), ...features,
+          ...providers.filter(p => PROVIDERS[p].skipPermFlag)
+            .map(p => t("settings.general.providerSkipPermissions", { label: PROVIDERS[p].label }))],
+        accounts: [t("settings.accounts.title"), t("settings.accounts.add"), t("settings.accounts.removeAccount"), t("common.systemDefault"),
+          t("common.login"), t("settings.accounts.rename"), ...providers.map(p => PROVIDERS[p].label)],
+        providers: [...labels("providers"), t("settings.nav.keyword.wiring"), t("settings.nav.keyword.version"),
+          t("common.provider"), t("common.install"), t("common.update"), "notify", "CLI", "provider"],
+        agentTooling: [...labels("agentTooling"), t("common.install"), t("settings.nav.keyword.hooks"), t("settings.nav.keyword.checkpoint"),
+          t("settings.nav.keyword.skills"), "Dure CLI", "hooks"],
+        usage: [...labels("stats"), ...usageProviders(accounts).map(p => t("settings.appearance.usage.title", { provider: usageProviderName(p) })), t("settings.stats.activity.agentsStarted"), t("settings.stats.activity.workTime"), t("settings.stats.activity.prComposeOpened"),
+          t("settings.stats.usage.overviewLabel"), t("settings.stats.tokens.compositionTitle"), t("settings.nav.rings")],
+      }),
+      page("terminal", TerminalSquare, t("settings.nav.terminal"), {
+        terminal: [t("common.terminal"), t("common.editor"), ...labels("terminal"),
+          t("settings.appearance.section.terminalFont"), t("settings.nav.textSize"),
+          ...titles("appearance", "fontFamily fontSize lineHeight showGitIgnored"),
+          ...titles("general", "autoSaveFiles autoSaveDelay defaultDiffView diffWordWrap diffFileTree minimap markdownReviewNotes")],
+      }),
+      page("shortcuts", Keyboard, t("settings.shortcuts.title"), {
+        shortcuts: [...labels("shortcuts"), ...allShortcuts().map(s => t(s.command))],
+      }),
+      page("notifications", Bell, t("settings.notifications.title"), {
+        notifications: [...labels("notifications"), t("settings.notifications.sound.none"), t("settings.notifications.test.send")],
+      }),
+    ] },
+    { group: t("settings.nav.connections"), items: [
+      page("mobile", Smartphone, t("settings.nav.phone"), {
+        mobile: [t("settings.mobilePairing.title"), t("settings.mobile.install.pairCta"), t("settings.mobile.devices.title"),
+          t("settings.mobile.devices.revoke"), t("settings.mobile.pair.useOneTime"), "QR"],
+      }),
+      ...(team ? [page("workspaces", Users, t("team.flows.settings.title"), {
+        workspaces: [t("team.space.title"), ...(personal ? [t("team.personal.channelsTab")] : []), t("team.flows.settings.members"),
+          t("team.flows.settings.leave"), t("team.flows.settings.freeze"), t("team.flows.start.join"), t("team.flows.start.create")],
+      })] : []),
+      page("servers", Server, t("settings.nav.servers"), {
+        ...(backends ? { backends: [t("settings.backends.title"), ...labels("backends"), "SSH", t("settings.backends.status.outdated"),
+          t("settings.backends.status.behind"), t("settings.backends.messages.scope.any"), t("settings.backends.messages.scope.introduced"),
+          t("settings.backends.relays.add"), t("settings.nav.serverMessages"), ...features] } : {}),
+        environments: [t("environments.title"), t("environments.suspend"), t("environments.resume"), t("environments.destroy"), "VM"],
+      }),
+    ] },
+    { group: "Dure", items: [
+      page("appearance", Palette, t("settings.nav.appearance"), {
+        appearance: [t("settings.appearance.title"), ...titles("appearance","theme scheme splitter resourceMonitor"),
+          t("settings.appearance.scheme.lightTitle"), t("settings.appearance.scheme.import.action"), t("settings.appearance.section.statusBar")],
+        general: [t("settings.common.general"), t("settings.common.app"), ...titles("general","language tabOrder confirmClosePinnedTab hiddenControls interfaceMode"),
+          ...(!team && personal ? [t("team.personal.channelsTab")] : []), t("settings.general.interfaceMode.basic"), t("settings.general.interfaceMode.pro")],
+      }),
+      page("storage", HardDrive, t("settings.nav.storage"), {
+        storage: [...labels("storage"), t("settings.nav.keyword.paths"), t("settings.nav.keyword.settingsFileLocation"),
+          "DURE_HOME", ".dure", "agents.json"],
+        updates: [t("settings.general.appUpdates.section"), t("settings.general.appUpdates.check"),
+          t("settings.general.appUpdates.installedVersion"), t("agents.update.auto.title")],
+      }),
+      page("privacy", Lock, t("settings.nav.privacy"), {
+        privacy: [t("settings.privacy.title"), ...labels("privacy")], ...(mac ? { macos: labels("macosPerms") } : {}),
+      }),
+    ] },
+  ];
 }

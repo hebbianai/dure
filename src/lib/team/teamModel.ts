@@ -51,6 +51,9 @@ interface TeamOrganization {
 	/** The actions the host grants the reader on the organization itself,
 	 * such as `conversation.create` and `dm.open`. */
 	granted: readonly string[];
+	/** Its host keeps which message a message answers: one can be replied
+	 * to in a direct conversation there. */
+	answers?: true;
 	/** This app's own record of what it checked there was changed outside
 	 * it: nothing shows as signed until the person resets it. `prompt` says
 	 * whether the system then asks them to confirm it's them, as it does on
@@ -264,34 +267,40 @@ export interface TeamNotDelivered {
 	untilMs?: number;
 }
 
-/** What became of the person's words for one agent they were for. */
-export interface TeamDelivery {
-	agent: PrincipalId;
-	/** `waiting` for the agent's turn, `taken` by it, or `undelivered`. */
-	state: "waiting" | "taken" | "undelivered";
-	/** Why it was not delivered, by the host's word. */
-	reason?: string;
+/** One choice an agent offers: the option shape Dure's Decisions use. */
+export type TeamAskOption = Extract<DecisionResponseProjection, { kind: "select" }>["options"][number];
+
+/** One field an agent asks the person to fill in, with what it filled in
+ * already. */
+export interface TeamAskField {
+	id: string;
+	label: string;
+	value?: string;
 }
 
-/** A message of kind `question` (design 9.5): the one option shape and
- * answer shape Dure already uses for Decisions. */
-export interface TeamQuestion {
-	response: DecisionResponseProjection;
-	/** Who may answer. By default only the asking agent's owner. */
-	answerers: readonly PrincipalId[] | "members";
-	answer?: {
-		by: PrincipalId;
-		value: DecisionAnswerProjection;
-		atMs: number;
-	};
-}
+/** What an agent's message asks for (#2651): choices, in the shape Dure's
+ * Decisions use, or up to four fields. `unknown`: a form this build can't
+ * draw, which a newer Dure can answer. */
+export type TeamAskResponse =
+	| Extract<DecisionResponseProjection, { kind: "select" }>
+	| { kind: "fields"; fields: readonly TeamAskField[] }
+	| { kind: "unknown" };
+
+/** What the person chose or filled in for a question. `unknown`: a form this
+ * build can't read; it is still an answer given that way, not in words. */
+export type TeamAnswerValue =
+	| Extract<DecisionAnswerProjection, { kind: "select" }>
+	| { kind: "fields"; values: readonly { id: string; value: string }[] }
+	| { kind: "unknown" };
+
+/** What this build sends as an answer: a form it can read. */
+export type TeamAnswerGiven = Exclude<TeamAnswerValue, { kind: "unknown" }>;
 
 /** What an agent's message asks the person, and where that stands. The host
  * keeps the state, so every client shows the same one. */
 export interface TeamAsk {
-	/** The choices or fields, in the host's own form: whoever draws them
-	 * reads them, and says so for a form this build does not know. */
-	response?: unknown;
+	/** The choices or fields. Absent for a question asked in words only. */
+	response?: TeamAskResponse;
 	/** `passed`: no answer came in time. `unknown`: a state this build has no
 	 * word for. */
 	state: "open" | "answered" | "withdrawn" | "passed" | "unknown";
@@ -307,9 +316,9 @@ export interface TeamAsk {
  * the same conversation. */
 export interface TeamAnswers {
 	seq: number;
-	/** What was chosen or filled in for a question, in the host's own form;
-	 * absent for an answer in words alone. */
-	value?: unknown;
+	/** What was chosen or filled in for a question; absent for an answer in
+	 * words alone. */
+	value?: TeamAnswerValue;
 }
 
 export interface TeamMessage {
@@ -326,6 +335,8 @@ export interface TeamMessage {
 	body: string;
 	mentions: readonly PrincipalId[];
 	clientId: string;
+	/** A personal page's projection of the backend's existing receipts. */
+	receipt?: "sent" | "read" | "answered";
 	createdAtMs: number;
 	editedAtMs?: number;
 	deletedAtMs?: number;
@@ -341,10 +352,6 @@ export interface TeamMessage {
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
-	/** What became of the person's words in their personal workspace, one per
-	 * agent they were for. */
-	deliveries?: readonly TeamDelivery[];
-	question?: TeamQuestion;
 	ask?: TeamAsk;
 	answers?: TeamAnswers;
 }
@@ -416,6 +423,9 @@ export interface TeamChannelsSnapshot {
 	moreMembers?: ReadonlySet<ConversationKey>;
 	/** Top-level messages and replies, in sequence order. */
 	messages: ReadonlyMap<ConversationKey, readonly TeamMessage[]>;
+	/** Conversations with messages before the first one held: the host
+	 * gives them a page at a time (`showEarlier`). */
+	earlier?: ReadonlySet<ConversationKey>;
 	/** Where messages are missing that could not be checked: at a
 	 * conversation's top level, and in each of its threads. */
 	missing?: ReadonlyMap<ConversationKey, readonly TeamMissingMessages[]>;
@@ -465,9 +475,10 @@ export interface TeamDraftFile {
 	fileName: string;
 	mediaType: string;
 	bytes: number;
-	/** The person's file, read only as it is sent. In memory only, as the
-	 * draft is. */
-	source?: Blob;
+	/** The person's file as it was read in when picked, pasted or dropped,
+	 * base64: a copy, so it still goes once the system removed its own (a
+	 * file pasted from another device). In memory only, as the draft is. */
+	dataB64?: string;
 	/** Sent already, with a message that did not go out: it goes again as
 	 * it is. */
 	sent?: TeamAttachment;
@@ -479,6 +490,8 @@ interface TeamDraft {
 	body: string;
 	mentions: readonly PrincipalId[];
 	files: readonly TeamDraftFile[];
+	/** The message it replies to, by its number. */
+	answers?: number;
 }
 
 /** What the host says about a request: a refusal (`denied`,
@@ -524,9 +537,14 @@ export interface TeamChannelsActions {
 	/** The view shows this conversation, or one thread of it: a source that
 	 * reads from a host reads it now and keeps it current. */
 	show(conversation: ConversationKey, threadRoot?: number): void;
+	/** Reads the displayed page again while a delivery wait line is visible. */
+	refreshMessages?(conversation: ConversationKey, threadRoot?: number): Promise<unknown>;
 	/** Lists more of the conversation's members, while `moreMembers` says
 	 * the host has more. */
 	showMoreMembers(conversation: ConversationKey): Promise<TeamOutcome>;
+	/** Reads the page of messages before the first one held, while
+	 * `earlier` says the host has one: `came` says whether any did. */
+	showEarlier(conversation: ConversationKey): Promise<TeamOutcome<{ came: boolean }>>;
 	post(
 		conversation: ConversationKey,
 		draft: TeamDraft,
@@ -540,11 +558,9 @@ export interface TeamChannelsActions {
 		emoji: string,
 		on: boolean,
 	): Promise<TeamOutcome>;
-	answer(
-		conversation: ConversationKey,
-		seq: number,
-		value: DecisionAnswerProjection,
-	): Promise<TeamOutcome>;
+	/** Answers the question of message `seq` with what was chosen or filled
+	 * in, as one of the person's messages. */
+	answer(conversation: ConversationKey, seq: number, value: TeamAnswerGiven): Promise<TeamOutcome>;
 	markRead(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt. */
@@ -556,6 +572,15 @@ export interface TeamChannelsActions {
 		attachment: TeamAttachment,
 		seq: number,
 	): Promise<{ mime: string; dataB64: string }>;
+	/** At most the first `limit` bytes of one attachment of message `seq`,
+	 * for a text file's preview; `whole` when they are all of it. Rejects
+	 * when they cannot be read; the file keeps its chip then. */
+	readAttachmentHead(
+		conversation: ConversationKey,
+		attachment: TeamAttachment,
+		seq: number,
+		limit: number,
+	): Promise<{ bytes: Uint8Array; whole: boolean }>;
 	/** Puts one attachment of message `seq` in front of the person. Rejects
 	 * when it can't; its chip says so. */
 	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<void>;
@@ -599,6 +624,27 @@ export interface TeamChannelsActions {
 export interface TeamChannelsSource {
 	snapshot: TeamChannelsSnapshot;
 	actions: TeamChannelsActions;
+}
+
+/** Whether the people were read: they always name the viewer. Until then a
+ * name that is not held is on its way; after it, the people don't say it. */
+export function peopleRead(snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">): boolean {
+	return snapshot.directory.has(snapshot.viewer);
+}
+
+/** Who a sender nobody names is, as far as its place says: the viewer
+ * themself; an agent, where the host vouches for its message or only agents
+ * write besides the person; else someone. */
+export type UnnamedSender = "you" | "agent" | "someone";
+
+/** Who wrote `message`, for when nobody names them. */
+export function unnamedAuthor(
+	message: Pick<TeamMessage, "author" | "shownAs">,
+	viewer: PrincipalId,
+	organization: { personal?: boolean } | undefined,
+): UnnamedSender {
+	if (message.author === viewer) return "you";
+	return message.shownAs === "agent" || organization?.personal ? "agent" : "someone";
 }
 
 /** The name of `id`; none until the people who say it are read, and never

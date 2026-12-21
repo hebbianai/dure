@@ -40,7 +40,6 @@ import { AgentPermissionModeDialog } from "@/components/agents/AgentPermissionMo
 import { openAgentRemovalDialog } from "@/lib/agents/agentRemovalDialog";
 import { closePaneWithPinGuard } from "@/lib/workspace/pane/paneClose";
 import { dockFloatingPaneToGrid } from "@/lib/workspace/pane/paneDropCoordinator";
-import { panePinKey } from "@/lib/workspace/pane/panePin";
 import { usePaneHideAndHistoryActions } from "@/components/workspace/PaneHideAndHistoryItems";
 import { cn } from "@/lib/utils";
 import {
@@ -177,7 +176,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
   const [paneContextMenuOpen, setPaneContextMenuOpen] = useState(false);
   // 고정 — 설정 › 일반 › 탐색 › 고정된 탭을 닫기 전에 확인이 켜져 있으면
   // 이 pane의 닫기 경로(여기 X 버튼과 ⌘W)가 확인을 한 번 거친다.
-  const pinKey = panePinKey(desktopId, props.api.id);
   const {
     agent,
     projects,
@@ -196,6 +194,7 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     hmuxHealth,
     agentExited,
     getHmuxHealthSnapshot,
+    pinKey,
     pinned,
     togglePanePin,
     allAgents,
@@ -209,7 +208,6 @@ export function PaneChrome(props: IDockviewPanelHeaderProps) {
     component,
     desktopId,
     paneRuntimeId,
-    pinKey,
     includeSwitchCandidates: paneMenuOpen || paneContextMenuOpen,
   });
   const paneActionParams: PaneParams | undefined = component === "agent"

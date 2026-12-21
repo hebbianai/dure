@@ -1091,6 +1091,182 @@ async fn a_turn_claude_ran_on_its_own_is_where_the_conversation_stopped() {
     assert_eq!(tail(&store).await.latest_failure, None);
 }
 
+/// hebbianai/dure#2836: a background task ended after its turn, and Claude
+/// began a turn by itself to work on what it returned. In the order the SDK
+/// Host records it, the turn ends, the task reports, Claude's own turn starts
+/// and then ends: the conversation reads working until that turn ends, a
+/// person's message steers it, and its answer is the conversation's latest.
+#[tokio::test]
+async fn a_turn_claude_began_by_itself_runs_and_its_answer_is_the_latest() {
+    use crate::agent_conversation_outcome::ConversationOutcome;
+
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture_with_provider_ref(&temp_dir.path().join("domain.sqlite"), None).await;
+    let bridge = bridge_over(&store);
+    let session = AgentInteractionSessionIdV1::new("interaction-claude").unwrap();
+    let intent = |turn: &str, id: &str| AgentStartTurnIntentV1 {
+        schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
+        interaction_session_id: session.clone(),
+        runtime: runtime(),
+        turn_id: AgentTurnIdV1::new(turn).unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(id).unwrap(),
+        input: format!("input for {id}"),
+        requested_at_ms: 10,
+    };
+    let answer = |sequence: i64, message: &str, text: &str| {
+        [
+            claude_event(
+                sequence,
+                "assistant_delta",
+                json!({
+                    "blockIndex": 0,
+                    "parentToolUseId": null,
+                    "providerMessageId": message,
+                    "text": text,
+                }),
+            ),
+            claude_event(
+                sequence + 1,
+                "assistant_message_completed",
+                json!({
+                    "blockCount": 1,
+                    "parentToolUseId": null,
+                    "providerMessageId": message,
+                    "providerSessionId": "session-claude-1",
+                }),
+            ),
+        ]
+    };
+    let ended = |sequence: i64, id: &str| {
+        claude_event(
+            sequence,
+            "turn_completed",
+            json!({ "clientMessageId": id, "result": null }),
+        )
+    };
+    let reading = async || ConversationOutcome::from_page(&tail(&store).await);
+
+    bridge
+        .ingest_pushed(&claude_event(
+            1,
+            "initialized",
+            json!({ "providerSessionId": null }),
+        ))
+        .await
+        .unwrap();
+    store
+        .record_agent_turn_intent(&intent("turn-1", "turn-1"), None)
+        .await
+        .unwrap();
+    bridge
+        .ingest_pushed(&claude_session_initialized(2))
+        .await
+        .unwrap();
+    for event in answer(3, "message-1", "I started the build in the background.") {
+        bridge.ingest_pushed(&event).await.unwrap();
+    }
+    bridge.ingest_pushed(&ended(5, "turn-1")).await.unwrap();
+    assert!(!reading().await.activity.working);
+
+    bridge
+        .ingest_pushed(&claude_event(
+            6,
+            "turn_started",
+            json!({ "clientMessageId": "provider-turn-1" }),
+        ))
+        .await
+        .unwrap();
+    let running = reading().await;
+    assert!(
+        running.activity.working,
+        "Claude works on what the task returned"
+    );
+    assert_eq!(
+        tail(&store)
+            .await
+            .active_turn
+            .map(|turn| turn.client_message_id.as_str().to_owned())
+            .as_deref(),
+        Some("provider-turn-1")
+    );
+    assert!(
+        store
+            .record_agent_turn_intent(&intent("turn-2", "turn-2"), None)
+            .await
+            .is_err(),
+        "a person's message does not start a second turn"
+    );
+    store
+        .record_agent_steer_intent(&intent("provider-turn-1", "turn-2"), None)
+        .await
+        .expect("a person's message steers Claude's turn");
+    for event in answer(7, "message-own", "The build passed.") {
+        bridge.ingest_pushed(&event).await.unwrap();
+    }
+    bridge
+        .ingest_pushed(&ended(9, "provider-turn-1"))
+        .await
+        .unwrap();
+
+    let finished = reading().await;
+    assert!(!finished.activity.working);
+    assert_eq!(
+        finished
+            .turn_completed
+            .and_then(|turn| turn.final_response)
+            .as_deref(),
+        Some("The build passed."),
+        "a parent hears the answer of the last turn"
+    );
+}
+
+/// A start the SDK Host names a turn by is that turn's start, under the ID as
+/// its turn and its client message, so the turn's end, which names only the
+/// client message, ends it.
+#[test]
+fn a_turn_claude_began_by_itself_starts_under_the_id_the_host_named_it_by() {
+    let session = AgentInteractionSessionIdV1::new("interaction-claude-1").unwrap();
+    let mapped = |payload: Value| {
+        map_event(
+            &session,
+            &identity(),
+            &ClaudeDch1ProviderEvent {
+                sequence: 7,
+                kind: "turn_started".into(),
+                payload,
+            },
+            1_000,
+        )
+    };
+    let mutations = mapped(json!({ "clientMessageId": "provider-turn-1" }))
+        .unwrap()
+        .mutations;
+    let [AgentTimelineMutationV1::StartTurn { item }] = mutations.as_slice() else {
+        panic!("expected one turn start: {mutations:?}");
+    };
+    assert_eq!(
+        item.body,
+        AgentTimelineItemBodyV1::Lifecycle {
+            state: AgentTimelineLifecycleStateV1::TurnStarted,
+            detail: None,
+        }
+    );
+    assert_eq!(
+        item.turn_id.as_ref().map(AgentTurnIdV1::as_str),
+        Some("provider-turn-1")
+    );
+    assert_eq!(
+        item.client_message_id
+            .as_ref()
+            .map(AgentClientMessageIdV1::as_str),
+        Some("provider-turn-1")
+    );
+    assert_eq!(
+        mapped(json!({})).unwrap_err().reason(),
+        "client_message_id_invalid"
+    );
+}
+
 fn permission() -> Value {
     json!({
         "clientMessageId": "client-claude-1",
@@ -2029,6 +2205,7 @@ async fn replace_with_chat_runtime_resuming(
             target_execution_profile: current.execution_profile.clone(),
             provider_conversation_ref: conversation,
             replaced_at_ms: 30,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -2564,4 +2741,211 @@ fn a_prompt_claude_holds_is_kept_on_that_prompts_client_message() {
             "provider_prompt_state_invalid"
         );
     }
+}
+
+/// A Query that moves to this build's host ends without a word (#2553): its
+/// exit is committed, so the replay goes on from after it, but no row says
+/// the session ended, and the next launch's start adds none either. A Query
+/// that is not moving ends as before, with a row.
+#[tokio::test]
+async fn a_moving_query_ends_without_a_row() {
+    for moving in [true, false] {
+        let temp_dir = TempDir::new().unwrap();
+        let store = fixture(&temp_dir.path().join("domain.sqlite")).await;
+        let exit = json!({
+            "events": [{
+                "sequence": 1,
+                "kind": "query_exited",
+                "payload": { "code": 0, "signal": null }
+            }],
+            "gap": null,
+            "hasMore": false,
+            "latestSequence": 1,
+            "nextAfterSequence": 1
+        });
+        let snapshot = json!({ "observedThroughSequence": 1, "requests": [] });
+        let transport = FakeTransport::new(Arc::clone(&store), [exit], [snapshot]);
+        let moves = Arc::new(ClaudeQueryMoves::default());
+        if moving {
+            moves.begin(&identity().runtime_generation);
+        }
+        let bridge = ClaudeTimelineBridge::new(
+            Arc::new(AgentConversationService::new(Arc::clone(&store))),
+            transport,
+            AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+            identity(),
+        )
+        .unwrap()
+        .with_moves(moves);
+        bridge
+            .reconcile_retired_provider_projection()
+            .await
+            .unwrap();
+
+        let exits = tail(&store)
+            .await
+            .rows
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.item.body,
+                    AgentTimelineItemBodyV1::Lifecycle {
+                        state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(exits, usize::from(!moving), "moving: {moving}");
+        assert!(bridge.query_exited());
+    }
+}
+
+/// When a backend handover drops streamed words past the Host's replay bound
+/// (`provider_replay_gap`), finishing the turn backfills the assistant's
+/// answer from Claude's own JSONL transcript so the finished message is whole
+/// (#2565).
+#[tokio::test]
+async fn a_replay_gap_during_handover_is_backfilled_from_the_claude_transcript_on_turn_end() {
+    let temp_dir = TempDir::new().unwrap();
+    let store = fixture_with_provider_ref(&temp_dir.path().join("domain.sqlite"), None).await;
+    let transcript_home = temp_dir.path().join("claude-home");
+    let project_dir = transcript_home.join("projects/workspace-project");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    let full_answer = "w1 w2 w3 w4 w5 w6 w7 w8 w9 w10";
+    let transcript_path = project_dir.join("claude-session-gap.jsonl");
+    let transcript_body = format!(
+        "{}\n{}\n",
+        json!({
+            "type": "user",
+            "uuid": "user-1",
+            "message": { "role": "user", "content": "count to ten" },
+        }),
+        json!({
+            "type": "assistant",
+            "uuid": "asst-1",
+            "message": {
+                "id": "msg_gap_1",
+                "role": "assistant",
+                "content": [{ "type": "text", "text": full_answer }],
+            },
+        }),
+    );
+    std::fs::write(&transcript_path, transcript_body).unwrap();
+
+    let service = Arc::new(AgentConversationService::new(Arc::clone(&store)));
+    // First backend receives the session init, turn start, and the prefix
+    // before handover (sequences 1..=3).
+    let before_handover = FakeTransport::new(
+        Arc::clone(&store),
+        [json!({
+            "events": [
+                {
+                    "sequence": 1,
+                    "kind": "provider_session_initialized",
+                    "payload": { "providerSessionId": "claude-session-gap" }
+                },
+                {
+                    "sequence": 2,
+                    "kind": "turn_started",
+                    "payload": { "clientMessageId": "turn-gap-1" }
+                },
+                {
+                    "sequence": 3,
+                    "kind": "assistant_delta",
+                    "payload": {
+                        "providerMessageId": "msg_gap_1",
+                        "blockIndex": 0,
+                        "text": "w1 w2 "
+                    }
+                }
+            ],
+            "gap": null,
+            "hasMore": false,
+            "latestSequence": 3,
+            "nextAfterSequence": 3
+        })],
+        [json!({ "observedThroughSequence": 3, "requests": [] })],
+    );
+    let first_bridge = ClaudeTimelineBridge::new(
+        Arc::clone(&service),
+        before_handover,
+        AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+        identity(),
+    )
+    .unwrap()
+    .with_transcript_home(Some(transcript_home.clone()));
+    first_bridge.reconcile().await.unwrap();
+
+    // New backend takes over after the Host dropped sequences 4..=9
+    // ("w3 w4 w5 w6 w7 w8 "), receiving the tail, completion, and turn end.
+    let after_handover = FakeTransport::new(
+        Arc::clone(&store),
+        [json!({
+            "events": [
+                {
+                    "sequence": 10,
+                    "kind": "assistant_delta",
+                    "payload": {
+                        "providerMessageId": "msg_gap_1",
+                        "blockIndex": 0,
+                        "text": "w9 w10"
+                    }
+                },
+                {
+                    "sequence": 11,
+                    "kind": "assistant_message_completed",
+                    "payload": {
+                        "providerMessageId": "msg_gap_1",
+                        "blockCount": 1,
+                        "parentToolUseId": null,
+                        "providerSessionId": "claude-session-gap"
+                    }
+                },
+                {
+                    "sequence": 12,
+                    "kind": "turn_completed",
+                    "payload": {
+                        "clientMessageId": "turn-gap-1",
+                        "result": null
+                    }
+                }
+            ],
+            "gap": {
+                "requestedAfter": 3,
+                "droppedThrough": 9
+            },
+            "hasMore": false,
+            "latestSequence": 12,
+            "nextAfterSequence": 12
+        })],
+        [json!({ "observedThroughSequence": 12, "requests": [] })],
+    );
+    let second_bridge = ClaudeTimelineBridge::new(
+        Arc::clone(&service),
+        after_handover,
+        AgentInteractionSessionIdV1::new("interaction-claude").unwrap(),
+        identity(),
+    )
+    .unwrap()
+    .with_transcript_home(Some(transcript_home));
+    second_bridge.reconcile().await.unwrap();
+
+    let page = tail(&store).await;
+    assert!(page.rows.iter().any(|row| matches!(
+        &row.item.body,
+        AgentTimelineItemBodyV1::HistoryBoundary { reason, .. } if reason == "provider_replay_gap"
+    )));
+    let assistant_messages: Vec<String> = page
+        .rows
+        .iter()
+        .filter_map(|row| match &row.item.body {
+            AgentTimelineItemBodyV1::Message {
+                role: dure_app::AgentTimelineMessageRoleV1::Assistant,
+                markdown,
+            } => Some(markdown.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(assistant_messages, vec![full_answer.to_owned()]);
 }

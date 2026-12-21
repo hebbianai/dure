@@ -73,3 +73,17 @@ describe("visiblePaneFromLayout", () => {
 			expect(visiblePaneFromLayout(tree)).toBeUndefined();
 	});
 });
+
+
+it("does not restore a missing, hidden or floating pane in a cold Space", () => {
+	const layout = {
+		grid: { root: { type: "branch", data: [
+			{ type: "leaf", data: { id: "shown", views: ["one", "two"], activeView: "one" } },
+			{ type: "leaf", visible: false, data: { id: "hidden", views: ["closed"] } },
+		] } },
+		floatingGroups: [{ data: { views: ["floating"] } }],
+	};
+	expect(visiblePaneFromLayout(layout, "two")).toBe("two");
+	for (const pane of ["missing", "closed", "floating"])
+		expect(visiblePaneFromLayout(layout, pane)).toBeUndefined();
+});

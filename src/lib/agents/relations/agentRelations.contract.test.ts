@@ -58,12 +58,6 @@ describe("relation coverage", () => {
 			"relations.managerOf(agentId)",
 		);
 		// Every reader outside React takes the store's facts, shells included.
-		expect(source("lib/agents/agentAttentionNotifier.ts")).toContain(
-			"isManagedByAnAgent(useStore.getState(), agent.id)",
-		);
-		expect(source("lib/agents/relations/agentRelationFacts.ts")).toContain(
-			"agentRelationsOfState(state).managerOf(agentId)",
-		);
 		expect(source("lib/workspace/dock.ts")).toContain(
 			"agentRelationFactsOf(useStore.getState())",
 		);

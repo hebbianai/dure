@@ -1,9 +1,10 @@
+import { TextSettings } from "./AppearancePage";
+import { EditorSettings } from "./GeneralPage";
 import { PageTitle } from "@/components/settings/PageTitle";
 import {
-	SettingRow,
+	SettingSwitch,
 	SettingsSection,
 } from "@/components/settings/SettingsSection";
-import { Switch } from "@/components/ui/switch";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { t } from "@/lib/i18n";
 import { useStore } from "@/store";
@@ -20,53 +21,36 @@ export function TerminalPage() {
 
 	return (
 		<>
-			<PageTitle title={t("common.terminal")} />
+			<PageTitle title={t("settings.nav.terminal")} />
 			<div className="flex w-full flex-col">
+				<TextSettings />
 				{mode === "pro" && (
 					<SettingsSection
-						first
 						label={t("settings.terminal.section.agentResponses")}
 					>
-						<SettingRow
-							title={t("settings.terminal.finalResponseOnly.title")}
-							desc={t("settings.terminal.finalResponseOnly.desc")}
-						>
-							<Switch
-								checked={finalResponseOnly === true}
-								aria-label={t("settings.terminal.finalResponseOnly.title")}
-								onCheckedChange={(agentFinalResponseOnly) =>
-									setUiPrefs({ agentFinalResponseOnly })
-								}
-							/>
-						</SettingRow>
+						<SettingSwitch
+							name="terminal.finalResponseOnly"
+							checked={finalResponseOnly === true}
+							onChange={(agentFinalResponseOnly) =>
+								setUiPrefs({ agentFinalResponseOnly })
+							}
+						/>
 					</SettingsSection>
 				)}
-				<SettingsSection
-					label={t("settings.terminal.section.interaction")}
-					first={mode !== "pro"}
-				>
-					<SettingRow
-						title={t("settings.terminal.copyOnSelect.title")}
-						desc={t("settings.terminal.copyOnSelect.desc")}
-					>
-						<Switch
-							checked={prefs.copyOnSelect}
-							aria-label={t("settings.terminal.copyOnSelect.title")}
-							onCheckedChange={(copyOnSelect) => set({ copyOnSelect })}
-						/>
-					</SettingRow>
+				<SettingsSection label={t("settings.terminal.section.interaction")}>
+					<SettingSwitch
+						name="terminal.copyOnSelect"
+						checked={prefs.copyOnSelect}
+						onChange={(copyOnSelect) => set({ copyOnSelect })}
+					/>
 
-					<SettingRow
-						title={t("settings.terminal.osc52.title")}
-						desc={t("settings.terminal.osc52.desc")}
-					>
-						<Switch
-							checked={prefs.osc52}
-							aria-label={t("settings.terminal.osc52.title")}
-							onCheckedChange={(osc52) => set({ osc52 })}
-						/>
-					</SettingRow>
+					<SettingSwitch
+						name="terminal.osc52"
+						checked={prefs.osc52}
+						onChange={(osc52) => set({ osc52 })}
+					/>
 				</SettingsSection>
+				<EditorSettings />
 			</div>
 		</>
 	);

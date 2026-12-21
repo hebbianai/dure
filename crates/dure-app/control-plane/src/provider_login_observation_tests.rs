@@ -1,4 +1,9 @@
 use super::*;
+use dure_provider_profile::login_usage::{
+    ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK,
+    CODEX_LOGIN_EXPIRED, CODEX_USAGE_CHECK, GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1,
+    OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, UsageCreditsV1, UsageWindowV1,
+};
 use serde_json::json;
 
 const NOW_MS: i64 = 2_000_000_000_000;
@@ -36,7 +41,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
     let profile = application_home.join("accounts/claude-work");
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-work.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 30.0, "resets_at": NOW_S + 600},
@@ -48,7 +53,7 @@ fn claude_reads_the_profile_cache_and_its_own_account() {
     );
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("default.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 99.0, "resets_at": NOW_S - 1},
@@ -122,14 +127,14 @@ fn claude_reads_the_statusline_cache_from_the_application_home() {
     };
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("default.json"),
         &reading(25.0),
     );
     write(
         &home
             .join(".dure")
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("default.json"),
         &reading(90.0),
     );
@@ -182,7 +187,7 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
     );
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("default.json"),
         &json!({"captured_at": NOW_S - 600, "rate_limits": {
             "seven_day": {"used_percentage": 70.0, "resets_at": NOW_S + 6000}}}),
@@ -284,7 +289,7 @@ fn claude_reads_the_app_check_by_account_id_with_its_model_windows() {
     // Without a check the statusLine reading still answers.
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-other.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "seven_day": {"used_percentage": 55.0, "resets_at": NOW_S + 6000}}}),
@@ -398,7 +403,7 @@ fn an_expired_logins_windows_that_reset_are_served_as_when_they_reset() {
     // so the check's resets of them no longer stand.
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-idle.json"),
         &json!({"captured_at": NOW_S - 120, "rate_limits": {
             "seven_day": {"used_percentage": 5.0, "resets_at": NOW_S + 6 * 86_400}}}),
@@ -421,7 +426,7 @@ fn an_expired_logins_windows_that_reset_are_served_as_when_they_reset() {
     let line_captured = NOW_S - 2 * 86_400;
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-idle.json"),
         &json!({"captured_at": line_captured, "rate_limits": {
             "five_hour": {"used_percentage": 30.0, "resets_at": line_captured + 3600},
@@ -528,7 +533,7 @@ fn a_newer_status_line_reading_gives_the_windows_over_every_model() {
     );
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-busy.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "five_hour": {"used_percentage": 64.0, "resets_at": NOW_S + 3600},
@@ -608,7 +613,7 @@ fn claude_extra_usage_keeps_a_full_window_from_stopping_the_login() {
     );
     write(
         &application_home
-            .join(CLAUDE_USAGE_CACHE)
+            .join(CLAUDE_STATUS_LINE_READINGS)
             .join("claude-line.json"),
         &json!({"captured_at": NOW_S - 60, "rate_limits": {
             "seven_day": {"used_percentage": 100.0, "resets_at": NOW_S + 6000}}}),
@@ -683,7 +688,7 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
             "usedPercentWeekly": weekly, "weeklyResetsAt": NOW_S + 600, "credits": credits}])
     };
     write(
-        &application_home.join(CODEX_USAGE_CACHE),
+        &application_home.join(CODEX_USAGE_CHECK),
         &json!({"schemaVersion": 1, "snapshots": [
             {"credentialId": "acc-work", "capturedAt": NOW_S - 100, "attemptedAt": NOW_S - 100,
                 "error": null, "rateLimits": limit(12.0, 40.0, Value::Null)},
@@ -835,7 +840,7 @@ fn a_window_read_before_it_started_is_unknown_one_length_after_the_reading() {
     };
     let ages = [HOUR_S, 6 * HOUR_S, 8 * 24 * HOUR_S];
     write(
-        &application_home.join(CODEX_USAGE_CACHE),
+        &application_home.join(CODEX_USAGE_CHECK),
         &json!({"schemaVersion": 1, "snapshots": ages.map(codex)}),
     );
     write(
@@ -938,37 +943,6 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
     ))
     .unwrap();
     assert_eq!(serde_json::to_value(&login).unwrap(), served);
-}
-
-#[test]
-fn equally_full_windows_reset_when_the_later_one_does() {
-    let window = |used_percent, resets_at_ms| {
-        Some(UsageWindowV1 {
-            used_percent,
-            resets_at_ms,
-            captured_at_ms: NOW_MS,
-        })
-    };
-    assert_eq!(
-        fuller([
-            window(100.0, Some(NOW_MS + 600)),
-            window(100.0, Some(NOW_MS + 60))
-        ]),
-        window(100.0, Some(NOW_MS + 600))
-    );
-    assert_eq!(
-        fuller([
-            window(99.0, Some(NOW_MS + 600)),
-            window(100.0, Some(NOW_MS + 60))
-        ]),
-        window(100.0, Some(NOW_MS + 60))
-    );
-    // A window that reports no reset never hides one that does.
-    assert_eq!(
-        fuller([window(100.0, None), window(100.0, Some(NOW_MS + 60))]),
-        window(100.0, Some(NOW_MS + 60))
-    );
-    assert_eq!(fuller([None, None]), None);
 }
 
 #[test]
@@ -1343,10 +1317,20 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
         observe_at(Some(&profile), &["acc-out"]).signed_in,
         Some(false)
     );
-    // A login in the account's folder now is a sign-in since that check.
+    // A login in the account's folder now is a sign-in since that check, only
+    // once both of agy's unified login files are present (#2645).
     let login = profile.join(".gemini/antigravity-cli/antigravity-oauth-token-unified");
     fs::create_dir_all(login.parent().unwrap()).unwrap();
     fs::write(&login, b"fixture").unwrap();
+    assert_eq!(
+        observe_at(Some(&profile), &["acc-out"]).signed_in,
+        Some(false)
+    );
+    fs::write(
+        profile.join(".gemini/antigravity-cli/antigravity-oauth-token-unified-session"),
+        b"",
+    )
+    .unwrap();
     assert_eq!(observe_at(Some(&profile), &["acc-out"]).signed_in, None);
     assert_eq!(observe_at(None, &[]), ProviderLoginObservationV1::default());
 }
@@ -1368,7 +1352,7 @@ fn a_reading_is_the_logins_by_its_registered_id_or_its_folder() {
         ),
         (
             "codex",
-            CODEX_USAGE_CACHE,
+            CODEX_USAGE_CHECK,
             json!({"rateLimits": [{"limitId": "codex",
                 "usedPercentWeekly": 40.0, "weeklyResetsAt": NOW_S + 600}]}),
         ),

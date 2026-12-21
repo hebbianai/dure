@@ -87,6 +87,7 @@ mod managed_hooks;
 mod managed_create_resolution;
 #[path = "hmux/managed_provider_launch.rs"]
 mod managed_provider_launch;
+mod menu_bar;
 mod mobile_pairing;
 mod native_title_bar;
 mod notification_click_qa;
@@ -1363,8 +1364,9 @@ async fn usage_recent_snapshot(
     })
     .await
     .map_err(|error| format!("usage snapshot task failed: {error}"))?;
-    collector.attach_snapshots(&mut snapshot.five_hours);
-    collector.attach_snapshots(&mut snapshot.twenty_four_hours);
+    collector
+        .attach_snapshots(&mut [&mut snapshot.five_hours, &mut snapshot.twenty_four_hours])
+        .await;
     Ok(snapshot)
 }
 
@@ -1386,7 +1388,7 @@ async fn usage_recent(
             .await
             .map_err(|error| format!("usage scan task failed: {error}"))?
     };
-    collector.attach_snapshots(&mut report);
+    collector.attach_snapshots(&mut [&mut report]).await;
     Ok(report)
 }
 
@@ -2308,6 +2310,7 @@ pub fn run() {
             mobile_simulator::mobile_simulator_act,
             #[cfg(target_os = "macos")]
             durable_window_exit::set_app_quit_confirmation_copy,
+            menu_bar::menu_bar_show,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,
@@ -2513,6 +2516,7 @@ pub fn run() {
             read_clipboard_image,
             save_temp_image,
             dropped_files::save_temp_file,
+            dropped_files::save_file_as,
             dropped_files::save_temp_files,
             dropped_files::save_received_file,
             dropped_files::save_files_to_directory,

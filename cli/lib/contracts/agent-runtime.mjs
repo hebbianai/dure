@@ -211,14 +211,15 @@ export function parseAgentRuntimeRepairIntent(value, { agentId, operationId, exp
 /** A stopped close retains its source selection. The backend admits it as the
  * source of an explicit successor transition, as the app's restart does,
  * unless Agent removal owns the close: `dure remove` and the app's Remove keep it
- * as a permanent fence. Older backends omit `closedBy`. */
+ * as a permanent fence. Older backends omit `closedBy`, and the account it ran on (#2733). */
 export function agentRuntimeRestartableClosedSource(value) {
   const source = value?.source;
   return record(value) && value.schemaVersion === 1 && value.state === "closed" &&
     value.stage === "stopped" && value.closedBy !== "agent_removal" && record(source) &&
     Number.isSafeInteger(source.selectionRevision) && source.selectionRevision > 0 &&
     ["native_cli", "structured_protocol"].includes(source.interactionProfile)
-    ? { selectionRevision: source.selectionRevision, interactionProfile: source.interactionProfile }
+    ? { selectionRevision: source.selectionRevision, interactionProfile: source.interactionProfile,
+      ...(record(source.executionProfile) ? { executionProfile: source.executionProfile } : {}) }
     : undefined;
 }
 
@@ -408,6 +409,25 @@ export const agentExecutionProfile = (account, credentialGeneration) => account 
 export const sameAgentExecutionProfile = (left, right) =>
   ["kind", "reference_id", "credential_generation"].every((field) => left?.[field] === right?.[field]);
 
+/** A change of an agent's mode, login or launch settings, asked from
+ * `sourceRevision`, as agentRuntimeChangeOutcome reads it, for `dure runs
+ * switch-account` and the app alike (#2662). Unnamed targets are kept. A
+ * stable runtime is its result when the next revision runs the targets: a
+ * later one may be another change's. */
+export const agentRuntimeSelectionChange = ({ sourceRevision, interactionProfile, executionProfile, launchSelection }) => {
+  const runs = (mode, profile) => mode === interactionProfile &&
+    (!executionProfile || sameAgentExecutionProfile(profile, executionProfile));
+  return {
+    sourceRevision,
+    ours: (transition) => runs(transition.targetInteractionProfile, transition.targetExecutionProfile),
+    done: ({ receipt }) => receipt.selectionRevision === sourceRevision + 1 &&
+      runs(receipt.authority?.interactionProfile, receipt.executionProfile) &&
+      (!launchSelection || ((receipt.model ?? null) === launchSelection.model &&
+        (receipt.effort ?? null) === launchSelection.effort &&
+        (launchSelection.permissionMode === undefined || receipt.permissionMode === launchSelection.permissionMode))),
+  };
+};
+
 /** Serialize an intent, not an observation-derived recovery plan. Omitted
  * targets inherit backend selection; explicit null model/effort reset it. */
 export function agentRuntimeTransitionBody({
@@ -420,6 +440,7 @@ export function agentRuntimeTransitionBody({
   shareConversations = false,
   targetExecutionProfile,
   targetLaunchSelection,
+  targetProviderId,
 }) {
   return {
     schemaVersion: 1,
@@ -431,6 +452,7 @@ export function agentRuntimeTransitionBody({
     ...(onlyIfEnded ? { onlyIfEnded } : {}),
     ...(shareConversations ? { shareConversations } : {}),
     ...(targetExecutionProfile === undefined ? {} : { targetExecutionProfile }),
+    ...(targetProviderId === undefined ? {} : { targetProviderId }),
     ...(targetLaunchSelection === undefined
       ? {}
       : { targetLaunchSelection: runtimeLaunchSelectionBody(targetLaunchSelection) }),

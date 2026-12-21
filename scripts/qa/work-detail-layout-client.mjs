@@ -32,16 +32,12 @@ function receipt(phase, timeoutMs = 240_000) {
 
 const near = (value, target, slack = 1) => Math.abs(value - target) <= slack;
 
-/** The room a note that there is no conversation keeps below the rows. */
-const NOTE_ROOM = 128;
-
 /** The card with the detail's controls at its trailing edge, the managed
  * agents under a hairline, then the conversation with no label: the fold's
  * label on the rows' dots, the card not saying what the fold says, each
  * request on one line, the fold line and its rows at their own height up to
- * two fifths of the room below the header while a conversation shows below
- * (all of it but the note's lines while none does), and an end of the rows
- * that hides more fading. */
+ * two fifths of the room below the header, and an end of the rows that
+ * hides more fading. */
 function verifyLayout(phase, facts) {
   const shown = facts.shown;
   const { bands } = shown;
@@ -56,8 +52,7 @@ function verifyLayout(phase, facts) {
     `${phase}: the conversation is pushed off screen`);
   assert.ok(near(shown.bodyHeight, shown.conversation.bottom - bands.header.bottom, 1),
     `${phase}: the managed rows and the conversation do not share the room below the header`);
-  const note = shown.transcript.none;
-  assert.ok(shown.conversation.height >= (note ? NOTE_ROOM : shown.bodyHeight * 0.6) - 1,
+  assert.ok(shown.conversation.height >= shown.bodyHeight * 0.6 - 1,
     `${phase}: the conversation keeps ${shown.conversation.height}px of ${shown.bodyHeight}px`);
   assert.equal(shown.cardSaysManaged, false, `${phase}: the card repeats what it manages`);
   if (phase.includes("-talk-")) verifyEnded(phase, shown.transcript);
@@ -84,7 +79,7 @@ function verifyLayout(phase, facts) {
     assert.equal(activity.clamp, "1", `${phase}: a request is not clamped to one line`);
     assert.ok(near(activity.height, activity.lineHeight), `${phase}: a request takes more than one line`);
   }
-  const room = note ? shown.bodyHeight - NOTE_ROOM : shown.bodyHeight * 0.4;
+  const room = shown.bodyHeight * 0.4;
   assert.ok(managed.rect.height <= room + 1,
     `${phase}: the managed part takes ${managed.rect.height}px, more than its ${room}px`);
   const { scroller } = managed;
@@ -108,18 +103,14 @@ function verifyLayout(phase, facts) {
 
 /** An ended agent, which reads Exited through the real observer, shows its
  * last conversation with its last message in view, no composer, nothing
- * reported failed and one line saying the session ended; one whose history
- * is gone (the solo agent) says it has no record, as before. */
+ * reported failed and the same recovery line even when the history is gone. */
 function verifyEnded(phase, transcript) {
   assert.equal(transcript.composer, false, `${phase}: an ended agent offers a composer`);
   assert.equal(transcript.alert, false, `${phase}: the conversation reports a failure`);
-  if (phase.startsWith("empty")) {
-    assert.equal(transcript.none, true, `${phase}: a gone history does not say there is no record`);
-    return;
-  }
-  assert.equal(transcript.none, false, `${phase}: the ended conversation says there is no record`);
+  assert.equal(transcript.terminal, false, `${phase}: a terminal attached to an ended agent`);
   assert.ok(transcript.endedLine?.startsWith("Session ended"),
     `${phase}: no line says the session ended (${transcript.endedLine})`);
+  if (phase.startsWith("empty")) return;
   assert.ok(transcript.shows.length > 0 && transcript.shows.every(Boolean),
     `${phase}: the conversation misses a message (${transcript.shows})`);
   assert.equal(transcript.lastVisible, true, `${phase}: the last message is out of view`);
@@ -244,4 +235,4 @@ const report = { result: failures.length === 0 ? "passed" : "failed", failures, 
 writeFileSync(join(evidence, "work-detail-layout.json"), JSON.stringify(report, null, 2));
 writeFileSync(join(imageDir, "work-detail-layout.json"), JSON.stringify(report, null, 2));
 assert.deepEqual(failures, [], JSON.stringify(failures));
-console.log("PASS: Work detail shows its controls beside the card's first line, the managed agents under a hairline at their own height up to the room the conversation or its note leaves, fading where more follow, and the conversation, in light and dark, folded, pinned and at 22rem, an ended agent's last conversation read only, and closes columns down to the empty detail, through a control's tooltip on Esc", { imageDir });
+console.log("PASS: Work detail shows its controls beside the card's first line, the managed agents under a hairline at their own height up to the room the conversation leaves, fading where more follow, and the conversation, in light and dark, folded, pinned and at 22rem, an ended agent's last conversation read only, and closes columns down to the empty detail, through a control's tooltip on Esc", { imageDir });
