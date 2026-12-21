@@ -72,8 +72,9 @@ mod tests {
         .unwrap()
     }
 
-    /// The terminal environment is shown by name alone, and still checked
-    /// before the request is built.
+    /// The terminal environment is shown by name alone. A variable the
+    /// policy refuses still reads from the JSON, and the request is refused
+    /// with exactly what the old conversion, `TerminalEnvironment::new`, said.
     #[test]
     fn a_requests_terminal_environment_shows_its_names_alone_and_is_checked() {
         let named = request(serde_json::json!({ "COLORTERM": "fixture-secret-colorterm" }));
@@ -84,9 +85,13 @@ mod tests {
         let refused = request(serde_json::json!({ "PATH": "/opt/bin" }))
             .prepare(vec!["/bin/sh".to_owned()])
             .unwrap_err();
-        assert!(
-            refused.contains("unsupported terminal environment override"),
-            "{refused}"
-        );
+        let before = TerminalEnvironment::new(std::collections::BTreeMap::from([(
+            "PATH".to_owned(),
+            Some("/opt/bin".to_owned()),
+        )]))
+        .unwrap_err()
+        .to_string();
+        assert_eq!(refused, before);
+        assert_eq!(refused, "unsupported terminal environment override: PATH");
     }
 }

@@ -87,6 +87,31 @@ mod tests {
         }
     }
 
+    /// A variable the policy refuses is no parse error: the payload reads, and
+    /// the check the create command runs refuses it with exactly what the old
+    /// conversion, `TerminalEnvironment::new`, said.
+    #[test]
+    fn a_payload_with_a_refused_variable_reads_and_is_refused_as_before() {
+        let payload = serde_json::from_value::<ManagedCreateCommandPayload>(payload(
+            serde_json::json!({ "PATH": "/opt/bin" }),
+        ))
+        .expect("a refused variable is no parse error");
+        let refused = payload
+            .terminal_env
+            .unwrap_or_default()
+            .validate()
+            .map_err(|error| error.to_string())
+            .unwrap_err();
+        let before = TerminalEnvironment::new(std::collections::BTreeMap::from([(
+            "PATH".to_owned(),
+            Some("/opt/bin".to_owned()),
+        )]))
+        .unwrap_err()
+        .to_string();
+        assert_eq!(refused, before);
+        assert_eq!(refused, "unsupported terminal environment override: PATH");
+    }
+
     #[test]
     fn serialization_keeps_one_exhaustive_discriminator_for_every_transport() {
         let current = ManagedCreateAdvanceCommandResolution::Current { receipt: "receipt" };
