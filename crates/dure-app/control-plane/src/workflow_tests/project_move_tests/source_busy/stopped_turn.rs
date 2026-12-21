@@ -95,6 +95,57 @@ async fn a_move_to_another_account_tells_the_new_session_to_continue_the_turn_it
     }
 }
 
+/// A switch at the limit goes at once, so Claude Code drops the wakeup the
+/// session had set as it resumes on the new account: the same first prompt
+/// names it, to be set again. Its cron jobs come back, so it names none,
+/// and with no wakeup pending it adds nothing (#2662).
+#[tokio::test]
+async fn a_move_at_the_limit_names_the_wakeup_it_dropped_and_never_a_cron_job() {
+    for wakeup in [true, false] {
+        let (root, _destination, mut state, _launcher) = setup_provider(Vec::new(), "claude").await;
+        let deliverer = FakePromptDeliverer::new([DeliveryOutcome::Fail(
+            workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START,
+            true,
+        )]);
+        state.workflow_prompt_deliverer = Arc::new(deliverer.clone());
+        record_cron_job(root.path(), "job-1");
+        if wakeup {
+            record_wakeup(root.path(), 12 * 60_000);
+        }
+        // Unsent text beside the limit doesn't hold the switch either.
+        write_restart_inspection(&mut state, "claude", settled_on("usage_limit"), true, None);
+        let switch = switch_to(AgentInteractionProfileV1::NativeCli);
+        let _ = agent_runtime_transition_apply::apply(&state, "limit-wakeup", switch.clone()).await;
+        let (told, _) = commit(&state, &deliverer, "limit-wakeup", switch).await;
+        assert_eq!(told.len(), 1, "wakeup {wakeup}: one prompt");
+        let continued = format!(
+            "Your previous turn stopped at a usage limit. Dure moved this conversation to \
+             another account, as requested; continue where you left off. {}",
+            agent_recovery::ACCOUNT_MOVE_ENDED
+        );
+        let handoff = &told[0].handoff;
+        assert!(handoff.starts_with(&continued), "{handoff}");
+        assert!(!handoff.contains("Check the inbox"), "{handoff}");
+        if wakeup {
+            let dropped = &handoff[continued.len()..];
+            assert!(
+                dropped.starts_with(
+                    " The wakeup you had set with ScheduleWakeup did not carry over. \
+                     It is due in 12 minutes, at "
+                ),
+                "{handoff}"
+            );
+            assert!(
+                dropped.contains(r#""prompt":"Check the deploy""#),
+                "{handoff}"
+            );
+            assert_eq!(handoff.matches("did not carry over").count(), 1);
+        } else {
+            assert_eq!(*handoff, continued);
+        }
+    }
+}
+
 /// A move that would stop the same way, a failure another account does not
 /// fix, and a source that did not stop continue nothing, and their new
 /// session is sent nothing.

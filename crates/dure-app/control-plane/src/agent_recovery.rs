@@ -41,6 +41,9 @@ use dure_app::{
 
 use crate::agent_conversation_api::AgentConversationApiErrorV1;
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_locked};
+use crate::agent_runtime_transition_apply::source_background_work::{
+    dropped_wakeup, wakeup_notice,
+};
 use crate::agent_runtime_transition_apply::{self, AgentRuntimeTransitionApplyBodyV1};
 use crate::hmux_session_inspection::{HmuxSessionInspection, HmuxSessionInspectionFailure};
 use crate::provider_credential_profile::ProviderCredentialProfileErrorV1;
@@ -48,16 +51,22 @@ use crate::{ServiceState, authority_stop_fence, now_ms, query_hmux_for_runtime_t
 
 /// The one prompt a native Agent receives after its conversation moved to
 /// another account: why it moved, which account and organization it left and
-/// which it runs on now, then what the move ended. Fixed text around the
-/// person's names for the accounts and the provider's for the organizations,
-/// each on one quoted line, so it never carries other provider output.
-fn native_continuation(cause: Option<AccountRecoveryCauseV1>, moved: &AccountMoveV1) -> String {
+/// which it runs on now, then what the move ended, naming the wakeup it
+/// dropped (#2662). Fixed text around the person's names for the accounts
+/// and the provider's for the organizations, each on one quoted line, and
+/// the wakeup's own call, so it never carries other provider output.
+fn native_continuation(
+    cause: Option<AccountRecoveryCauseV1>,
+    moved: &AccountMoveV1,
+    dropped: Option<String>,
+) -> String {
     format!(
         "{} Dure moved this conversation from {} to {}; continue where you left off. \
-        {ACCOUNT_MOVE_ENDED}",
+        {ACCOUNT_MOVE_ENDED}{}",
         dure_app::turn_stopped_by(cause),
         moved.from,
-        moved.to
+        moved.to,
+        dropped.unwrap_or_default()
     )
 }
 
@@ -1243,6 +1252,19 @@ async fn continue_native(
     let Some(provider_conversation_id) = conversation else {
         return Ok(AgentRecoveryHoldV1::Owned);
     };
+    // Claude Code drops a pending wakeup as it resumes the conversation on
+    // the account it moved to; the old account's records name it, as of the
+    // failure that moved it (#2662).
+    let wakeup = if record.target.is_some() && !after_reset {
+        let source = AgentRuntimeSelectionV1 {
+            execution_profile: record.source_execution_profile.clone(),
+            ..selection.clone()
+        };
+        let as_of = u64::try_from(record.native_failure.observed_at_ms).unwrap_or_default();
+        dropped_wakeup(state, &source, &provider_conversation_id, as_of).await
+    } else {
+        None
+    };
     let session = WorkflowSessionGenerationV1 {
         session_id: authority.binding.session_id,
         workspace_id: authority.runtime_workspace_id,
@@ -1288,7 +1310,9 @@ async fn continue_native(
                     to: moved_account(state, &record.provider_id, &target.execution_profile(), now)
                         .await?,
                 };
-                native_continuation(attempt.cause(), &moved)
+                let dropped = wakeup
+                    .map(|wakeup| wakeup_notice(&wakeup, u64::try_from(now).unwrap_or_default()));
+                native_continuation(attempt.cause(), &moved, dropped)
             }
             _ => NATIVE_RESET_CONTINUATION.to_owned(),
         },

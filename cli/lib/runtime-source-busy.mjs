@@ -23,6 +23,8 @@ const REASONS = {
   agent_state_unavailable: "The session has not reported that it is idle.",
   controller_input_pending: "The session has typed input that was not submitted.",
   agent_observation_changed: "The session changed after it was observed idle.",
+  // A backend before #2662's limit rule waits out the limit for a restart;
+  // a newer one restarts at once and tells the session what was dropped.
   agent_provider_limit: "The session stopped at its account's usage limit. A restart could lose a wakeup it " +
     "scheduled, which can't be seen while it is at the limit, so it restarts only after its next turn.",
 };

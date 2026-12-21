@@ -82,7 +82,16 @@ pub(super) async fn stop_source(
     .map_err(|_| SourceStopFailure::SourceRetained(None))?;
     let operation_id = &transition.intent.operation_id;
     let mut observed = observe_source(state, &transition.intent.source, authority).await?;
-    if !transition.intent.source_stop_policy.requires_idle() {
+    // At its account's limit a session runs nothing until the limit resets,
+    // so a switch or restart stops it without waiting for an idle moment,
+    // with the exact stop a discarding change takes: fenced to the
+    // conversation, which the target resumes (#2662). A move keeps its plan.
+    let at_limit = transition.intent.source_stop_policy
+        == dure_app::AgentRuntimeSourceStopPolicyV1::Preserve
+        && transition.intent.workspace_move.is_none()
+        && matches!(&observed, SourceObservation::Inspected(inspection)
+            if inspection.is_at_provider_limit());
+    if !transition.intent.source_stop_policy.requires_idle() || at_limit {
         match observed {
             SourceObservation::Inspected(inspection) => {
                 admit_stop(transition, &inspection)?;

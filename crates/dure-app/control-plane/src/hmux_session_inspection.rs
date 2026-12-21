@@ -429,10 +429,6 @@ pub(crate) enum AgentBusyReason {
     InputPending,
     /// The source changed after the caller's exact idle observation.
     ObservationChanged,
-    /// The turn settled on the account's usage or rate limit. Only a restart
-    /// that wakes after its stop refuses it: what the provider scheduled may
-    /// not survive that restart while the limit holds.
-    ProviderLimit,
 }
 
 /// What a live provider reports doing, from either runtime mode's Host. One
@@ -476,7 +472,6 @@ impl AgentBusyReason {
             Self::AttentionRequired => "agent_attention_required",
             Self::InputPending => "controller_input_pending",
             Self::ObservationChanged => "agent_observation_changed",
-            Self::ProviderLimit => "agent_provider_limit",
         }
     }
 }
@@ -800,8 +795,7 @@ mod tests {
             Some(BackgroundWork) => Some(AttentionRequired),
             Some(AttentionRequired) => Some(InputPending),
             Some(InputPending) => Some(ObservationChanged),
-            Some(ObservationChanged) => Some(ProviderLimit),
-            Some(ProviderLimit) => None,
+            Some(ObservationChanged) => None,
         }
     }
 
@@ -1039,10 +1033,6 @@ mod tests {
             parse_exact_hmux_session(&serde_json::to_vec(&inspection()).unwrap(), &expected())
                 .unwrap();
         assert!(!idle.is_at_provider_limit());
-        assert_eq!(
-            AgentBusyReason::ProviderLimit.code(),
-            "agent_provider_limit"
-        );
     }
 
     #[test]

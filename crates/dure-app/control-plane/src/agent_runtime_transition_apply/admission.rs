@@ -369,17 +369,19 @@ pub(super) async fn load_or_admit_with_activation(
                 {
                     return Err("agent_runtime_provider_conversation_unavailable".into());
                 }
-                // A restart that wakes after its stop waits out a provider limit:
-                // once a turn settles there, the Host stops reporting what the
-                // provider scheduled to run later, so a wakeup can't be seen, the
-                // new session's notice can't be answered, and it would be lost.
-                if activation.wakes_after_stop() && inspection.is_at_provider_limit() {
-                    return Err(source_busy(AgentBusyReason::ProviderLimit, None));
-                }
+                // At its account's limit a session runs nothing until the limit
+                // resets, so a switch or restart goes at once, whatever else the
+                // session holds: never refused as busy, never waiting for a turn.
+                // A wakeup it had set may be lost; the new session is told
+                // (`successor_prompt`). The founder's rule (#2662).
+                let goes_at_limit = body.source_stop_policy
+                    == AgentRuntimeSourceStopPolicyV1::Preserve
+                    && inspection.is_at_provider_limit();
                 // A turn that settled on a provider error (a usage limit, or one
                 // its reporter did not name) is a stop boundary too: nothing runs
                 // and the conversation resumes.
                 if body.source_stop_policy.requires_idle()
+                    && !goes_at_limit
                     && !inspection.is_exited_exact()
                     && !inspection.is_stop_boundary()
                 {
@@ -410,7 +412,10 @@ pub(super) async fn load_or_admit_with_activation(
                 // them doesn't take the source: at a turn that settled on an
                 // error, which it would also clear before anyone saw it, and
                 // where the records still name some.
-                if activation.scheduled_work_holds() && !inspection.is_exited_exact() {
+                if activation.scheduled_work_holds()
+                    && !goes_at_limit
+                    && !inspection.is_exited_exact()
+                {
                     if inspection.is_settled_on_error() {
                         return Err(source_busy(AgentBusyReason::AttentionRequired, None));
                     }
