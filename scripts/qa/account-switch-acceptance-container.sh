@@ -11,6 +11,7 @@
 # default latest) and DURE_QA_IMAGE (default the pinned Node image below).
 # Needs Docker. Exits as the run does: 0 only when every case passed.
 set -euo pipefail
+umask 022
 
 bundle=$(realpath "${1:?usage: account-switch-acceptance-container.sh <backend bundle> <work folder> [case...]}")
 work=${2:?usage: account-switch-acceptance-container.sh <backend bundle> <work folder> [case...]}
@@ -25,6 +26,7 @@ mkdir "$work/bundle" "$work/runs"
 # The Dure home that keeps the runtime, as Dure makes one: only its user reads it.
 mkdir -m 700 "$work/claude-runtime"
 tar -xzf "$bundle" -C "$work/bundle"
+chmod -R go-w "$work/bundle"
 
 # Every container runs as this user, named qa with home /tmp, whatever its
 # uid: tools that look the user up find it on a runner as on a workstation.
