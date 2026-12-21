@@ -4,6 +4,7 @@ import ctypes
 import errno
 import json
 import os
+import resource
 import select
 import signal
 import subprocess
@@ -451,8 +452,12 @@ def reap_exec(arguments):
     if not arguments:
         fail("missing reaped command", 2)
     establish_subreaper()
+    forwarded = {signal.SIGHUP, signal.SIGINT, signal.SIGTERM}
+    # Held until the handlers are in place, so none ends this process alone.
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, forwarded)
     command = os.fork()
     if command == 0:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         try:
             os.execvp(arguments[0], arguments)
         except OSError as error:
@@ -466,8 +471,9 @@ def reap_exec(arguments):
         except ProcessLookupError:
             pass
 
-    for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    for number in forwarded:
         signal.signal(number, forward)
+    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
     while True:
         pid, status = os.wait()
         if pid == command:
@@ -479,6 +485,7 @@ def reap_exec(arguments):
         except (OSError, ValueError):
             pass  # SIGKILL and SIGSTOP keep their default action anyway.
         signal.pthread_sigmask(signal.SIG_UNBLOCK, [number])
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # The program's core is the one.
         os.kill(os.getpid(), number)
         raise SystemExit(128 + number)
     raise SystemExit(os.WEXITSTATUS(status))

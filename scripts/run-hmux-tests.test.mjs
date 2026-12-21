@@ -859,17 +859,17 @@ describe("Hmux test guardian", () => {
       // is the reaper, the command's parent. Once it ends, nothing is left of
       // it: not even a zombie.
       const script = [
-        '(sleep 0.3 & echo $! > "$0")',
+        '(sleep 2 & echo $! > "$0")',
         'pid=$(cat "$0")',
         '[ "$(cut -d " " -f 4 /proc/$pid/stat)" = "$PPID" ] || exit 8',
-        "sleep 1",
-        "[ -e /proc/$pid ] && exit 9",
+        "tries=0",
+        "while [ -e /proc/$pid ]; do tries=$((tries + 1)); [ $tries -gt 100 ] && exit 9; sleep 0.1; done",
         "exit 7",
       ].join("; ");
       const reap = (...command) =>
         spawnSync("python3", [path.join(directory, "native/linux-process-boundary.py"), "reap-exec", ...command], {
           encoding: "utf8",
-          timeout: 10_000,
+          timeout: 20_000,
         });
       const reaped = reap("sh", "-c", script, orphan);
       expect(reaped.status, reaped.stderr).toBe(7);

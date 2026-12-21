@@ -452,8 +452,17 @@ export async function runGuardian(
   // would stay a zombie until the run ends, and a test that waits for it to
   // end would fail. There cargo runs each test program under a subreaper that
   // reaps them, as init does; what still runs when it ends passes to the lead.
-  if (testRunner) {
-    environment[testRunner] = `python3 ${LINUX_PROCESS_BOUNDARY} reap-exec`;
+  // A runner set before runs under it. Cargo splits the variable at
+  // whitespace, so the reaper's path must have none.
+  if (testRunner && /\s/u.test(LINUX_PROCESS_BOUNDARY)) {
+    console.error(
+      `hmux_test_guardian_warning: cargo cannot start ${LINUX_PROCESS_BOUNDARY} as its runner, ` +
+        "since the path has whitespace; tests that wait for an orphan to end can fail.",
+    );
+  } else if (testRunner) {
+    environment[testRunner] = ["python3", LINUX_PROCESS_BOUNDARY, "reap-exec", previous.testRunner]
+      .filter(Boolean)
+      .join(" ");
   }
   environment.DURE_HMUX_TEST_STATE_ROOT = stateRoot;
   environment.HMUX_DISCOVERY_ROOT = discoveryRoot;
