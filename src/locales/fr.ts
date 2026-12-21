@@ -29,7 +29,6 @@ import { feedback } from "./fr/feedback";
 import { platform } from "./fr/platform";
 import { updates } from "./fr/updates";
 import { persistence } from "./fr/persistence";
-import { cli } from "./fr/cli";
 
 // fr 사전 — en/과 같은 조각 구조. 클러스터별 이관 에이전트가 자기 조각만 소유한다.
 export const fr: Record<string, string> = {
@@ -64,5 +63,4 @@ export const fr: Record<string, string> = {
 	...platform,
 	...updates,
 	...persistence,
-	...cli,
 };

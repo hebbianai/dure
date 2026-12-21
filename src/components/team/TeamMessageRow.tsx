@@ -12,7 +12,7 @@ import {
 } from "@/components/team/TeamMessageParts";
 import { TeamName } from "@/components/team/TeamName";
 import { TeamInlineNotice } from "@/components/team/TeamNotice";
-import { TeamQuestion } from "@/components/team/TeamQuestion";
+import { TeamAsk } from "@/components/team/TeamAsk";
 import { TeamRefusedChanges, TeamUnsentChangeLine } from "@/components/team/TeamUnsent";
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
@@ -260,7 +260,7 @@ export function TeamMessageRow({
 					/>
 				)}
 				{!deleted && <TeamAttachments conversation={conversation} message={message} />}
-				{!deleted && message.question && <TeamQuestion conversation={conversation} message={message} />}
+				{!deleted && message.ask?.response && <TeamAsk conversation={conversation} message={message} />}
 				{!deleted && (
 					<Reactions
 						message={message}

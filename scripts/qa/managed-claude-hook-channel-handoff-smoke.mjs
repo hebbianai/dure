@@ -351,38 +351,24 @@ lines.on("line", (line) => {
     throw new Error("slimmed Claude Stop lost its stable completion identity");
   }
 
+  // The hook forwards each event as Claude sent it; Hmux reads it. Its next
+  // tool call after anything else the main thread reports, here the Stop,
+  // reports again (#2785).
   const directClaudeCases = [
-    [
-      { hook_event_name: "SessionStart", source: "startup" },
-      "waiting",
-      "none",
-      false,
-      undefined,
-    ],
-    [
-      { hook_event_name: "SessionStart", source: "resume" },
-      "waiting",
-      "none",
-      false,
-      undefined,
-    ],
-    [{ hook_event_name: "UserPromptSubmit", prompt: "first turn" }, "working", "none", false, "86400000"],
-    [{ hook_event_name: "PreToolUse", tool_name: "Read" }, "working", "none", false, "86400000"],
-    [
-      { hook_event_name: "Notification", notification_type: "permission_prompt" },
-      "waiting",
-      "approval_required",
-      false,
-      undefined,
-    ],
-    [{ hook_event_name: "Stop", prompt_id: "claude-turn-1", background_tasks: [], session_crons: [] }, "waiting", "none", true, undefined],
+    { hook_event_name: "SessionStart", source: "startup" },
+    { hook_event_name: "SessionStart", source: "resume" },
+    { hook_event_name: "UserPromptSubmit", prompt: "first turn" },
+    { hook_event_name: "PreToolUse", tool_name: "Read" },
+    { hook_event_name: "Notification", notification_type: "permission_prompt" },
+    { hook_event_name: "Stop", prompt_id: "claude-turn-1", background_tasks: [], session_crons: [] },
+    { hook_event_name: "PreToolUse", tool_name: "Read" },
   ];
   const reportOffset = (await codexReports()).length;
   const localClaudeReportCount = requests.live.filter(
     (request) => request.path === "/hooks/claude",
   ).length;
   const claudeTranscript = path.join(root, "claude-conversation-direct.jsonl");
-  for (const [native] of directClaudeCases) {
+  for (const native of directClaudeCases) {
     if (native.hook_event_name === "UserPromptSubmit") {
       await writeFile(claudeTranscript, "{}\n", { mode: 0o600, flag: "wx" });
     }
@@ -407,21 +393,15 @@ lines.on("line", (line) => {
   if (directClaudeReports.length !== directClaudeCases.length) {
     throw new Error("remote Claude lifecycle did not reach direct Hmux ingress exactly once");
   }
-  for (const [index, [, activity, attention, completed, ttl]] of directClaudeCases.entries()) {
+  for (const [index, native] of directClaudeCases.entries()) {
     const request = directClaudeReports[index];
-    const expectedIdentity = index < 2
-      ? undefined
-      : { provider_id: "claude", conversation_id: "claude-conversation-direct" };
+    const event = { ...native, session_id: "claude-conversation-direct", transcript_path: claudeTranscript };
     if (
-      request.report?.activity !== activity ||
-      request.report?.attention !== attention ||
-      request.report?.turn_completed !== completed ||
-      request.report?.working_ttl_ms !== ttl ||
+      Object.entries(event).some(
+        ([field, value]) => JSON.stringify(request.claudeHook?.event?.[field]) !== JSON.stringify(value),
+      ) ||
       request.schema !== "hmux-managed-agent-state-report-v1" ||
-      request.schemaVersion !== 1 ||
-      request.report?.request_id !== "claude-conversation-direct" ||
-      request.report?.identity_only !== false ||
-      JSON.stringify(request.report?.conversation_identity) !== JSON.stringify(expectedIdentity) ||
+      request.schemaVersion !== 4 ||
       request.expectedFence?.session_id !== "managed-session-1" ||
       request.expectedFence?.workspace_id !== "workspace-1" ||
       request.expectedFence?.runner_principal !== "local-user" ||
@@ -430,11 +410,8 @@ lines.on("line", (line) => {
       request.expectedFence?.host_instance_id !== "host-1" ||
       request.expectedFence?.terminal_epoch !== "terminal-1"
     ) {
-      throw new Error(`remote Claude direct lifecycle projection ${index} was invalid`);
+      throw new Error(`remote Claude direct report ${index} did not carry its event and fence`);
     }
-  }
-  if (directClaudeReports.at(-1)?.report?.turn_completion_id !== "claude-turn-1") {
-    throw new Error("remote Claude Stop lost its stable completion identity");
   }
   if (
     requests.live.filter((request) => request.path === "/hooks/claude").length !==
@@ -465,8 +442,7 @@ lines.on("line", (line) => {
   if (
     secondHostReports.length !== 1 ||
     secondHostReports[0].expectedFence?.session_id !== "managed-session-2" ||
-    secondHostReports[0].report?.conversation_identity?.conversation_id !==
-      "claude-conversation-direct"
+    secondHostReports[0].claudeHook?.event?.session_id !== "claude-conversation-direct"
   ) {
     throw new Error("Claude PreToolUse coalescing leaked across Host sessions");
   }

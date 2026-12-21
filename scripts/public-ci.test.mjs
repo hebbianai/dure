@@ -34,6 +34,7 @@ import {
   findPushBase,
   lastCheckedMainRun,
   LONG_JOBS,
+  mainChecksReach,
   HOSTED_MACOS_JOBS,
   LINUX_LINTED_JOBS,
   PARTLY_MACOS_JOBS,
@@ -198,7 +199,7 @@ describe("public CI main pushes", () => {
     expect(JSON.stringify(workflow.jobs.plan)).not.toMatch(/github\.actor|secrets\./);
   });
 
-  it("reads GitHub only in the push base step, on pull requests for the labels, and on pushes to main for main's caches", () => {
+  it("reads GitHub only in the push base step, on pull requests for the labels and to give way, and on pushes to main for main's caches", () => {
     const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
     expect(lookup.run).toBe("node scripts/public-ci.mjs push-base");
     expect(lookup.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}", CI_TIER: "${{ inputs.tier }}" });
@@ -215,6 +216,10 @@ describe("public CI main pushes", () => {
       CI_HEAD_SHA: "${{ github.sha }}",
       CI_LAST_RUN_SHA: "${{ steps.push-base.outputs.last-run }}",
     });
+    // It reads the runs of main and releases, and orders pull request runs behind them (#2866).
+    const giveWay = workflow.jobs.plan.steps.find((step) => step.name === "Give way to merges and releases");
+    expect(giveWay.if).toBe("github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off'");
+    expect(giveWay.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     // In the merge queue it reads whether GitHub still has the entry (#2866).
     const replaced = workflow.jobs.plan.steps.find((step) => step.name === "Stop if GitHub replaced this merge queue entry");
@@ -224,7 +229,7 @@ describe("public CI main pushes", () => {
     const [cancel] = workflow.jobs["stop-early"].steps;
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
-        if (![lookup, labels, cache, replaced, passed, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
+        if (![lookup, labels, cache, giveWay, replaced, passed, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
       }
     }
     expect(lookup["continue-on-error"]).toBeUndefined();
@@ -619,6 +624,26 @@ describe("public CI main push base", () => {
     });
   });
 
+  it("tells a Beta whether main's checks reached its commit, whatever main's other runs say (#2866)", () => {
+    const { fixture, commits } = mainHistory(4);
+    const [green, first, direct, third, head] = commits;
+    const reach = (checked, queue) =>
+      mainChecksReach({ cwd: fixture.cwd, head, checkedCommits: new Set(checked), queueEntries: new Map(queue) });
+    // Every commit above main's newest green run came through the queue on top of its parent;
+    // main's own runs on them failed or haven't finished.
+    const queued = [[first, green], [direct, first], [third, direct], [head, third]];
+    expect(reach([green], queued)).toEqual({ reached: true, base: head, checked: true });
+    // A commit put on main outside the queue holds it until main's run on it, or above it, succeeds.
+    const outside = queued.filter(([commit]) => commit !== direct);
+    expect(reach([green], outside)).toEqual({ reached: false, base: first, checked: true });
+    expect(reach([green, direct], outside)).toEqual({ reached: true, base: head, checked: true });
+    expect(reach([green, head], outside)).toEqual({ reached: true, base: head, checked: true });
+    // A queue entry counts only on top of the parent it has on main.
+    expect(reach([green], [[first, green], [direct, green], [third, direct], [head, third]]).reached).toBe(false);
+    // No green run of main within reach.
+    expect(reach([], queued)).toEqual({ reached: false, base: green, checked: false });
+  });
+
   it("checks everything since the last checked commit once one commit skipped the queue", () => {
     const { fixture, commits } = mainHistory(4);
     const [green, entry, direct, after, head] = commits;
@@ -821,6 +846,16 @@ describe("public CI workflow wiring", () => {
   const packageScripts = JSON.parse(readFileSync(resolve(repositoryRoot, "package.json"), "utf8"))
     .scripts;
 
+  // A job's limit on an event: a number, or an expression of the event's name
+  // (the plan gives pull requests time to give way, #2866).
+  const EVENTS = ["pull_request", "merge_group", "push", "workflow_dispatch"];
+  const timeoutOf = (job, eventName) =>
+    typeof job["timeout-minutes"] === "number"
+      ? job["timeout-minutes"]
+      : runInNewContext(String(job["timeout-minutes"]).replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
+          github: { event_name: eventName },
+        });
+
   it("pins every action to a full commit and never persists checkout credentials", () => {
     for (const step of steps.filter((step) => step.uses)) {
       expect(step.uses).toMatch(/^[\w.-]+(?:\/[\w.-]+)+@[0-9a-f]{40}$/);
@@ -829,7 +864,7 @@ describe("public CI workflow wiring", () => {
       }
     }
     for (const [name, job] of jobs.filter(([, job]) => !job.uses)) {
-      expect(job["timeout-minutes"], name).toBeGreaterThan(0);
+      for (const eventName of EVENTS) expect(timeoutOf(job, eventName), `${name} ${eventName}`).toBeGreaterThan(0);
     }
   });
 
@@ -840,7 +875,7 @@ describe("public CI workflow wiring", () => {
     // macOS turn is a reusable workflow with its own limits, and queue runs
     // pass it at once.
     for (const [name, job] of jobs.filter(([, job]) => !job.uses)) {
-      expect(job["timeout-minutes"], name).toBeLessThanOrEqual(60);
+      for (const eventName of EVENTS) expect(timeoutOf(job, eventName), `${name} ${eventName}`).toBeLessThanOrEqual(60);
     }
     expect(workflow.jobs.hmux["timeout-minutes"]).toBeLessThanOrEqual(45);
     expect(workflow.jobs.desktop["timeout-minutes"]).toBeLessThanOrEqual(45);
