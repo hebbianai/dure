@@ -1,7 +1,14 @@
 // What the card under an agent's question shows (#2651): how its question
 // was settled, what the person may send, and the one note beside it. The
 // host keeps the question's state; this only reads it.
-import type { TeamAnswerGiven, TeamAnswerValue, TeamAsk, TeamAskField, TeamMessage } from "@/lib/team/teamModel";
+import type {
+	TeamAnswerGiven,
+	TeamAnswerValue,
+	TeamAsk,
+	TeamAskField,
+	TeamHeldSecret,
+	TeamMessage,
+} from "@/lib/team/teamModel";
 
 /** The most bytes one field's answer may be (`dure_team::ask`). */
 export const FIELD_ANSWER_BYTES = 1024;
@@ -62,8 +69,72 @@ export function askNoteKey(ask: TeamAsk, settled: TeamAnswerValue | "words" | un
 
 /** The project the person may keep this question's answer for (#2846):
  * one they chose or filled in on its card, to a question that names its
- * project and asks no leave. Their own words may say more than it asked. */
+ * project and asks no leave. Their own words may say more than it asked,
+ * and a value given for one command holds for that command alone. */
 export function keptFor(ask: TeamAsk, settled: TeamAnswerValue | "words" | undefined): string | undefined {
 	if (ask.state !== "answered" || ask.permission || settled === undefined || settled === "words") return undefined;
-	return settled.kind === "unknown" ? undefined : ask.project;
+	return settled.kind === "unknown" || settled.kind === "secret" ? undefined : ask.project;
+}
+
+/** The fewest and the most bytes a value may be (`personal_secret.rs`). */
+export const SECRET_VALUE_BYTES = { fewest: 4, most: 4096 } as const;
+
+/** Why a value can't be given, as this computer's backend would refuse it:
+ * one line, 4 to 4,096 bytes, no control character. */
+export function secretValueProblem(value: string): "lines" | "short" | "long" | "control" | undefined {
+	if (/[\r\n]/.test(value)) return "lines";
+	if (/\p{Cc}/u.test(value)) return "control";
+	const bytes = encoder.encode(value).length;
+	if (bytes < SECRET_VALUE_BYTES.fewest) return "short";
+	if (bytes > SECRET_VALUE_BYTES.most) return "long";
+	return undefined;
+}
+
+/** Whether pasted text holds more than one line, once one line break at
+ * its end is left out: a box of one line would join the lines silently. */
+export function pastesLines(pasted: string): boolean {
+	return /[\r\n]/.test(pasted.replace(/\r?\n$/, ""));
+}
+
+/** What a secret's card shows (#2843):
+ * - `give`: the box and its buttons, where this computer's backend takes
+ *   the value;
+ * - `elsewhere`: that it can't be given here;
+ * - `held`: given, until `untilMs`, and the button that takes it back;
+ * - `used`, `takenBack`, `timeUp`, `declined`: how it ended;
+ * - `given`: given, where this client can't read what became of it;
+ * - `gone`: given, and the backend that held it no longer knows it, as
+ *   after it restarted;
+ * - `closed`: the question ended another way, which its note says. */
+export type SecretCardView =
+	| { view: "give" }
+	| { view: "elsewhere" }
+	| { view: "held"; untilMs: number }
+	| { view: "used" | "takenBack" | "timeUp" | "declined" | "given" | "gone" | "closed" };
+
+/** The view of a secret's card, from the question, how it was settled, and
+ * what this computer's backend holds of it. `held` is undefined where no
+ * backend is asked or it has not answered yet, and an empty list where it
+ * holds nothing of this card. A value held past its hour is gone: the
+ * backend refuses to read it, though it may not have said so yet. */
+export function secretCardView(
+	ask: TeamAsk,
+	settled: TeamAnswerValue | "words" | undefined,
+	held: TeamHeldSecret | "none" | undefined,
+	here: boolean,
+	nowMs: number,
+): SecretCardView {
+	if (held !== undefined && held !== "none") {
+		if (held.state === "held") return held.untilMs > nowMs ? { view: "held", untilMs: held.untilMs } : { view: "timeUp" };
+		if (held.state === "used") return { view: "used" };
+		if (held.state === "taken_back") return { view: "takenBack" };
+		if (held.state === "time_up") return { view: "timeUp" };
+		return { view: "given" };
+	}
+	if (settled !== undefined && settled !== "words" && settled.kind === "secret") {
+		if (!settled.given) return { view: "declined" };
+		return held === "none" ? { view: "gone" } : { view: "given" };
+	}
+	if (ask.state === "open") return here ? { view: "give" } : { view: "elsewhere" };
+	return { view: "closed" };
 }

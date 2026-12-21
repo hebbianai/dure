@@ -126,13 +126,20 @@ What it can't do:
 
 - **An agent that sets out to get the value can.** It wrote the command, so a command can send the value anywhere or print it encoded.
 - **Everything the agent's session starts is trusted**, the same as the agent itself.
-- **While the command runs, its own programs and other programs running as your user can read its environment.**
+- **While the command runs, its own programs and other programs running as your user can read its environment.** Dure's own view of the programs you run shows environment variables by name, never their values.
 - **The output filter catches only the value as it is**, not encoded or split into pieces. A script's name doesn't tell you what the script does.
 - **Some commands keep it themselves.** A sign-in command may write it to a file the agent can read later.
 - **What the command leaves running keeps it.** Its output after the command ended isn't shown.
 - **Dure never puts the value on the clipboard**, but if you paste it, it's on the clipboard, where the agent's shell can read it.
+- **On Linux, Dure relies on its own folder of releases.** When Dure updates, the new backend takes over each agent's terminal from the one it replaces once it has checked that one. On macOS it checks Dure's signature. On Linux it checks that the backend runs from the folder Dure installs its releases in, which your user can write to.
 
-For now this works for an agent in a terminal pane on this computer, not on a server, and the card is in the new Work screen only. Your phone shows that the agent asked, not the card.
+When Dure updates while an agent runs, the agent goes on using values in the same terminal. In some cases `dure secret run` says the agent's terminal must be restarted first:
+
+- the agent was started by a Dure from before this feature;
+- Dure's backend stopped without an update, or the update came from a build that isn't a Dure release, such as one built from source;
+- on Linux, a kernel older than 6.5.
+
+For now this works for an agent in a terminal pane on this computer, not on a server, and the card is in Work only. Your phone shows that the agent asked, not the card.
 
 ## Move between agents from a terminal
 
