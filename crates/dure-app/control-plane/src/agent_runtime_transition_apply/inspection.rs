@@ -99,10 +99,7 @@ pub(crate) async fn inspect(
         return Err("agent_runtime_inspect_request_invalid".into());
     }
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    // The request only reads, so a commit that landed between the selection
-    // and binding reads is read once more.
-    let observed =
-        crate::agent_runtime_projection::read_locked_before_effects(state, &body.agent_id).await?;
+    let observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
     inspect_observed(state, body.agent_id, observed).await
 }
 
@@ -165,9 +162,7 @@ pub(crate) async fn inspect_projection(
         return Err("agent_runtime_projection_inspect_request_invalid".into());
     }
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    // As in `inspect`: the request only reads.
-    let observed =
-        crate::agent_runtime_projection::read_locked_before_effects(state, &body.agent_id).await?;
+    let observed = crate::agent_runtime_projection::read_locked(state, &body.agent_id).await?;
     project_inspection(
         state,
         inspect_observed(state, body.agent_id, observed).await?,

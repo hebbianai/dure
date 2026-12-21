@@ -296,6 +296,22 @@ const SELECTOR = /^[^\u0000-\u001f\u007f]{1,512}$/u;
 const WHEN_IDLE_MAX_SECONDS = 86_400;
 const validWaitSeconds = (value) => /^[1-9][0-9]{0,4}$/.test(value) && Number(value) <= WHEN_IDLE_MAX_SECONDS;
 
+/** Unwraps `backend_transport_remote_error` on a backend refusal so scripts
+ * reading `.error.code` get the backend's typed refusal code (for example
+ * `agent_runtime_source_busy`) rather than the generic transport wrapper, while
+ * keeping `backend_transport_*` for genuine transport failures (#2662). */
+function typedRunsError(error) {
+  if (!error || error.code !== "backend_transport_remote_error" || typeof error.remoteCode !== "string") {
+    return error;
+  }
+  return { ...error, code: error.remoteCode };
+}
+
+function withTypedRunsError(subreport) {
+  if (!subreport || subreport.ok || !subreport.error) return subreport;
+  return { ...subreport, error: typedRunsError(subreport.error) };
+}
+
 export async function collectRunsCommand({
   opts, resolveBackend, resolveAppBackend, resolveTarget, descriptor, command,
   requestBackend = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
@@ -308,7 +324,7 @@ export async function collectRunsCommand({
   // What was asked, so text can repeat the request for the same Agent.
   const chosenBackend = opts.backendSpecified ? { backendProfileId: opts.backend } : {};
   const asked = { selector, ...chosenBackend };
-  const failure = (error, details = {}) => ({ ...base, ok: false, ...details, error });
+  const failure = (error, details = {}) => ({ ...base, ok: false, ...details, error: typedRunsError(error) });
   if (opts.conversation !== undefined) {
     return collectConversationResume({ opts, base, chosenBackend, errorOutput, failure, resolveBackend, resolveAppBackend, descriptor,
       requestBackend, register, currentDirectory, loadRegistry, environment, native: { command, run, settle }, wait: { now, pause, signal } });
@@ -324,8 +340,8 @@ export async function collectRunsCommand({
     try {
       backend = await resolveBackend();
       if (!backend?.profile || backend.error) return failure(backendRequestFailure(backend?.error, backend?.profile));
-      return { ...base, ...chosenBackend, ...await collectAgentManagerChoice({ selectors, parent: opts.parent,
-        runParent: opts.runParent === true, registry: loadRegistry(), backend, resolveAppBackend, requestBackend }) };
+      return { ...base, ...chosenBackend, ...withTypedRunsError(await collectAgentManagerChoice({ selectors, parent: opts.parent,
+        runParent: opts.runParent === true, registry: loadRegistry(), backend, resolveAppBackend, requestBackend })) };
     } catch (error) {
       return failure(backendRequestFailure(error, backend?.profile));
     }
@@ -358,9 +374,9 @@ export async function collectRunsCommand({
     const project = action === "move" ? await wholeProjectId(opts.project, { backend, requestBackend }) : {};
     if (project.error) return failure(project.error);
     if (action === "move" && opts.movePlan) {
-      const projectMove = withSelector(loadRegistry(), await collectAgentProjectMove({ agentId: selector,
+      const projectMove = withTypedRunsError(withSelector(loadRegistry(), await collectAgentProjectMove({ agentId: selector,
         projectId: project.projectId, projectSelector: project.word, movePlan: opts.movePlan, confirmRestart: opts.confirmRestart,
-        backend, requestBackend }));
+        backend, requestBackend })));
       return { ...base, ok: projectMove.ok, ...asked, projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     const registry = loadRegistry();
@@ -411,15 +427,15 @@ export async function collectRunsCommand({
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), pin };
     }
     if (action === "move") {
-      const projectMove = await collectAgentProjectMove({ agentId: selected.agentId, projectId: project.projectId,
-        projectSelector: project.word, backend, requestBackend });
+      const projectMove = withTypedRunsError(await collectAgentProjectMove({ agentId: selected.agentId, projectId: project.projectId,
+        projectSelector: project.word, backend, requestBackend }));
       return { ...base, ok: projectMove.ok, ...owner(), projectMove, ...(!projectMove.ok ? { error: projectMove.error } : {}) };
     }
     if (action === "resume") {
       const recover = opts.confirmRestart ? collectManagedRehostNamed : collectManagedRehostPreview;
-      const recovery = await recover({ opts: { rest: ["rehost", selector], confirmRestart: opts.confirmRestart },
+      const recovery = withTypedRunsError(await recover({ opts: { rest: ["rehost", selector], confirmRestart: opts.confirmRestart },
         agentId: selected.agentId, runtime: resolved.runtime, resolveBackend: async () => backend, requestBackend,
-        command, run, settle });
+        command, run, settle }));
       return { ...base, ok: recovery.ok, ...owner(), recovery, ...(!recovery.ok ? { error: recovery.error } : {}) };
     }
     const app = action === "open" ? (typeof descriptor === "function" ? descriptor() : descriptor) : undefined;
@@ -441,13 +457,13 @@ export async function collectRunsCommand({
       return { ...base, ok: true, ...owner(), presentation };
     }
     if (action === "switch-account") {
-      const accountSwitch = await collectRunAccountSwitch({ run: selected, observation: runtime.result,
+      const accountSwitch = withTypedRunsError(await collectRunAccountSwitch({ run: selected, observation: runtime.result,
         account: opts.account, confirmRestart: opts.confirmRestart, shareConversations: opts.shareConversations,
         backend, requestBackend, native: { command, run, settle }, whenIdle: opts.whenIdle ? {
           timeoutMs: Number(opts.timeout ?? WHEN_IDLE_MAX_SECONDS) * 1000, signal, environment, now, pause,
           resolveBackend: () => resolveBackend({ takesChanges: true }), onWaiting: (event) => errorOutput(opts.json ? JSON.stringify(event)
             : formatAccountSwitchWaiting(event, runReference({ ...base, ...owner() }))),
-        } : undefined });
+        } : undefined }));
       return { ...base, ok: accountSwitch.ok, ...owner(), accountSwitch,
         ...(!accountSwitch.ok ? { error: accountSwitch.error } : {}) };
     }
@@ -468,7 +484,9 @@ export async function collectRunsCommand({
   } catch (error) {
     // The CLI's refusal from loadRegistry or resolveTarget ends the command.
     if (error instanceof CommandExit) throw error;
-    return failure(error?.code ? { code: error.code, message: error.message } : backendRequestFailure(error, backend?.profile));
+    return failure(isBackendRequestError(error) || !error?.code
+      ? backendRequestFailure(error, backend?.profile)
+      : { code: error.code, message: error.message });
   }
 }
 
@@ -500,8 +518,11 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
     const project = await wholeProjectId(opts.project, { backend, requestBackend });
     if (project.error) return failure(project.error);
     const asked = { conversationId: opts.conversation, providerId: opts.provider };
-    const report = (conversationResume) => ({ ...base, ok: conversationResume.ok, conversationResume,
-      ...(!conversationResume.ok ? { error: conversationResume.error } : {}) });
+    const report = (raw) => {
+      const conversationResume = withTypedRunsError(raw);
+      return { ...base, ok: conversationResume.ok, conversationResume,
+        ...(!conversationResume.ok ? { error: conversationResume.error } : {}) };
+    };
     // Every refusal that names Agents prints the command that continues exactly
     // that one, and that leaves it alone if it still runs.
     const candidates = (agentIds) => agentIds.map((agentId) =>
@@ -587,7 +608,9 @@ async function collectConversationResume({ opts, base, chosenBackend, errorOutpu
       descriptor: typeof descriptor === "function" ? descriptor() : descriptor,
     }));
   } catch (error) {
-    return failure(error?.code ? { code: error.code, message: error.message } : backendRequestFailure(error, backend?.profile));
+    return failure(isBackendRequestError(error) || !error?.code
+      ? backendRequestFailure(error, backend?.profile)
+      : { code: error.code, message: error.message });
   }
 }
 

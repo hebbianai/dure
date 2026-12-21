@@ -402,33 +402,13 @@ async fn a_prepared_first_stage_keeps_its_single_catalog_read() {
     assert_eq!(recorded(&state, &preview["receipt"]).await, prepared);
 }
 
-/// Commits a new selection and binding on another account during the next
-/// read of the Agent, between its selection and binding reads, on top of
-/// whatever was committed before.
-fn commit_selection_during_next_read(state: &ServiceState, agent_id: &AgentIdV1) {
-    let store = Arc::clone(&state.store);
-    let owned = agent_id.clone();
-    seam::change_during_next_read(agent_id.as_str(), move || async move {
-        let source = store
-            .agent_runtime_selection(&owned)
-            .await
-            .unwrap()
-            .unwrap();
-        let binding = store
-            .agent_interaction_for_agent(&owned)
-            .await
-            .unwrap()
-            .unwrap();
-        commit_intervening_selection(&store, &source, &binding, true).await;
-    });
-}
-
-/// A Chat Agent of its own, so no other test reads it while a change waits.
-async fn chat_agent(
-    state: &ServiceState,
-    name: &str,
-) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
-    let agent_id = AgentIdV1::new(name).unwrap();
+/// A single-read caller (`agent_runtime_projection::read_from`, used by child
+/// listing and other single-read paths) always observes a coherent commit even
+/// while concurrent commits switch accounts and replace bindings (#2946).
+#[tokio::test]
+async fn single_read_runtime_projection_never_splits_selection_and_binding_across_commits() {
+    let (_root, state, _launcher, _) = fixture(Vec::new()).await;
+    let agent_id = AgentIdV1::new("reread-single-tx").unwrap();
     let provider_id = ProviderIdV1::new("provider.codex").unwrap();
     state
         .store
@@ -436,203 +416,66 @@ async fn chat_agent(
             agent_id: agent_id.clone(),
             workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
             provider_id: provider_id.clone(),
-            display_name: name.into(),
+            display_name: "SingleTx".into(),
             created_at_ms: 2,
             updated_at_ms: 2,
         })
         .await
         .unwrap();
-    initialize_structured_source_for_provider(state, agent_id, provider_id).await
-}
+    let (mut selection, mut binding) =
+        initialize_structured_source_for_provider(&state, agent_id.clone(), provider_id).await;
 
-#[tokio::test]
-async fn a_binding_committed_while_inspect_read_it_is_read_once_more() {
-    // The desktop asks for the projection, the CLI for the plain inspection.
-    for (shape, operation) in [
-        ("desktop", "agent_runtime.projection.inspect"),
-        ("cli", "agent_runtime.inspect"),
-    ] {
-        let (_root, state, launcher, _) = fixture(Vec::new()).await;
-        let (source, _) = chat_agent(&state, &format!("reread-inspect-{shape}")).await;
-        let subject = source.agent_id.as_str();
-        let inspect = wire(
-            &state,
-            "reread-inspect",
-            operation,
-            &[operation],
-            json!({ "schemaVersion": 1, "agentId": subject }),
-        );
-        let before = dispatch(&state, &inspect).await.unwrap();
-        assert_eq!(seam::reads(subject), 1, "{shape}");
+    let writer_store = Arc::clone(&state.store);
+    let writer_agent = agent_id.clone();
+    let writer = tokio::spawn(async move {
+        for _ in 0..24 {
+            commit_intervening_selection(&writer_store, &selection, &binding, true).await;
+            selection = writer_store
+                .agent_runtime_selection(&writer_agent)
+                .await
+                .unwrap()
+                .unwrap();
+            binding = writer_store
+                .agent_interaction_for_agent(&writer_agent)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    });
 
-        commit_selection_during_next_read(&state, &source.agent_id);
-        let raced = dispatch(&state, &inspect).await.unwrap();
-        assert_eq!(seam::reads(subject), 3, "{shape}");
-        assert_ne!(raced, before, "{shape}: the read after the commit");
-        assert_eq!(dispatch(&state, &inspect).await.unwrap(), raced, "{shape}");
-        assert_eq!(seam::reads(subject), 4, "{shape}");
-
-        // Committed again during each of the two reads: refused without a
-        // third read, although a third would have found them agreeing.
-        commit_selection_during_next_read(&state, &source.agent_id);
-        commit_selection_during_next_read(&state, &source.agent_id);
-        assert_eq!(
-            dispatch(&state, &inspect).await.unwrap_err().code,
-            "agent_runtime_observation_authority_stale",
-            "{shape}"
-        );
-        assert_eq!(seam::reads(subject), 6, "{shape}");
-        let settled = dispatch(&state, &inspect).await.unwrap();
-        assert_ne!(settled, raced, "{shape}");
-        assert_eq!(seam::reads(subject), 7, "{shape}");
-        assert!(launcher.requests().is_empty());
+    let mut observed_revisions = Vec::new();
+    while !writer.is_finished() {
+        match crate::agent_runtime_projection::read_from(&state.store, &agent_id).await {
+            Ok(crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+                selection,
+                authority,
+            }) => {
+                authority
+                    .validate_for_selection(&selection)
+                    .expect("single-transaction read must return matching selection and binding");
+                observed_revisions.push(selection.revision);
+            }
+            Ok(crate::agent_runtime_projection::AgentRuntimeObservedV1::Transitioning {
+                ..
+            }) => {}
+            other => panic!(
+                "expected coherent stable or transitioning observation, got {}",
+                other.err().unwrap_or_else(|| "unexpected state".into())
+            ),
+        }
+        tokio::task::yield_now().await;
     }
-}
-
-fn transition_wire(
-    state: &ServiceState,
-    attempt: &str,
-    source: &AgentRuntimeSelectionV1,
-    expected_source_revision: Option<i64>,
-) -> BackendRequest {
-    wire(
-        state,
-        attempt,
-        "agent_runtime.transition",
-        &["agent_runtime.transition"],
-        serde_json::to_value(
-            agent_runtime_transition_apply::AgentRuntimeTransitionApplyBodyV1 {
-                schema_version: 1,
-                agent_id: source.agent_id.clone(),
-                target_interaction_profile: source.interaction_profile,
-                expected_source_revision,
-                expected_operation_id: None,
-                source_stop_policy: dure_app::AgentRuntimeSourceStopPolicyV1::Preserve,
-                only_if_ended: false,
-                share_conversations: false,
-                target_execution_profile: None,
-                target_launch_selection: None,
-                target_provider_id: None,
-            },
-        )
-        .unwrap(),
-    )
-}
-
-async fn request_receipt(state: &ServiceState, attempt: &str) -> Option<Value> {
-    let key = agent_runtime_transition_apply::runtime_transition_identity(attempt)
-        .unwrap()
-        .1;
-    state
-        .store
-        .agent_runtime_request_receipt(&key)
+    writer.await.unwrap();
+    let final_observed = crate::agent_runtime_projection::read_from(&state.store, &agent_id)
         .await
-        .unwrap()
-        .map(|receipt| serde_json::to_value(receipt).unwrap())
-}
-
-#[tokio::test]
-async fn a_fresh_transition_goes_on_from_a_binding_committed_during_its_first_read() {
-    let (_root, state, launcher, _) = fixture(Vec::new()).await;
-    let (source, _) = chat_agent(&state, "reread-transition").await;
-    let subject = source.agent_id.as_str();
-    // A stable request reads the Agent for its decision and again for its
-    // answer; the commit during the first read adds exactly one read.
-    dispatch(
-        &state,
-        &transition_wire(&state, "reread-stable", &source, None),
-    )
-    .await
-    .unwrap();
-    let stable_reads = seam::reads(subject);
-    commit_selection_during_next_read(&state, &source.agent_id);
-    let request = transition_wire(&state, "reread-transition", &source, None);
-    let receipt = dispatch(&state, &request).await.unwrap();
-    assert_eq!(seam::reads(subject), stable_reads * 2 + 1);
-    // The request continued from the second read: the selection the commit
-    // made is the one it found already selected, and it records one result.
-    let current = state
-        .store
-        .agent_runtime_selection(&source.agent_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(current.revision, 2);
-    let recorded = request_receipt(&state, "reread-transition").await.unwrap();
-    assert_eq!(
-        recorded["outcome"]["selection"]["revision"], 2,
-        "{recorded}"
-    );
-    assert!(
-        state
-            .store
-            .active_agent_runtime_transition(&source.agent_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(launcher.requests().is_empty());
-    // Its replay answers the same without reading the Agent again for a new
-    // decision.
-    assert_eq!(dispatch(&state, &request).await.unwrap(), receipt);
-}
-
-#[tokio::test]
-async fn a_fresh_transition_never_applies_its_expected_revision_to_a_newer_selection() {
-    let (_root, state, launcher, _) = fixture(Vec::new()).await;
-    let (source, _) = chat_agent(&state, "reread-expected").await;
-    let subject = source.agent_id.as_str();
-    // The account changed between the two reads; the request named revision 1.
-    commit_selection_during_next_read(&state, &source.agent_id);
-    let failure = dispatch(
-        &state,
-        &transition_wire(&state, "reread-expected", &source, Some(1)),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(failure.code, "agent_runtime_transition_conflict");
-    assert_eq!(seam::reads(subject), 2);
-    assert_eq!(request_receipt(&state, "reread-expected").await, None);
-    assert!(
-        state
-            .store
-            .active_agent_runtime_transition(&source.agent_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(launcher.requests().is_empty());
-
-    // Changed during both reads: refused after two reads with nothing
-    // recorded, although a third read would have found them agreeing.
-    commit_selection_during_next_read(&state, &source.agent_id);
-    commit_selection_during_next_read(&state, &source.agent_id);
-    let twice = dispatch(
-        &state,
-        &transition_wire(&state, "reread-twice", &source, None),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(twice.code, "agent_runtime_observation_authority_stale");
-    assert_eq!(seam::reads(subject), 4);
-    assert_eq!(request_receipt(&state, "reread-twice").await, None);
-    assert!(
-        state
-            .store
-            .active_agent_runtime_transition(&source.agent_id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    dispatch(
-        &state,
-        &transition_wire(&state, "reread-settled", &source, None),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        request_receipt(&state, "reread-settled").await.unwrap()["outcome"]["selection"]["revision"],
-        4
-    );
-    assert!(launcher.requests().is_empty());
+        .expect("final read succeeds");
+    let crate::agent_runtime_projection::AgentRuntimeObservedV1::Stable {
+        selection,
+        authority,
+    } = final_observed
+    else {
+        panic!("expected final stable observation");
+    };
+    authority.validate_for_selection(&selection).unwrap();
+    assert!(selection.revision > 1, "{observed_revisions:?}");
 }

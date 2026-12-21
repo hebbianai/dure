@@ -124,9 +124,9 @@ describe("dure runs parent", () => {
       fixtureBackend({ answer: { schemaVersion: 1, managerChoice: { topLevel: true }, agents: [] } }));
     expect(unconfirmed).toMatchObject({ ok: false, error: { code: "agent_manager_response_invalid" } });
 
-    const { report: transport } = await runsParent(["worker-1", "--no-parent"],
+    const { report: busy } = await runsParent(["worker-1", "--no-parent"],
       fixtureBackend({ refusal: "backend_busy" }));
-    expect(transport).toMatchObject({ ok: false, error: { code: "backend_transport_remote_error" } });
+    expect(busy).toMatchObject({ ok: false, error: { code: "backend_busy", remoteCode: "backend_busy" } });
   });
 
   it("refuses a manager the app's Agent list puts in another project, as the Work view offers none", async () => {
