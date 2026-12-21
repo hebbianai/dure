@@ -325,6 +325,7 @@ export const ko: Record<string, string> = {
   "home.phoneUpdate.empty": "이 폰의 Dure를 업데이트하면 세션이 여기에 나타납니다.",
   "settings.update.available": "업데이트 가능",
   "settings.privacyPolicy": "개인정보 처리방침",
+  "work.row.other": "기타",
   "work.search": "검색",
   "work.search.clear": "검색어 지우기",
   "work.search.scopes": "검색 범위",
