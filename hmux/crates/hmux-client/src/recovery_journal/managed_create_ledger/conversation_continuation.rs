@@ -100,8 +100,8 @@ fn claim_observed(
     let Some(writer) = live_writer(&directory, workspace_id, session_id)? else {
         return Ok(ConversationContinuationClaim::NotManaged);
     };
-    // The ordinary claim wins, so a writer an older runtime admitted where it
-    // can't see an observed claim is named here, never overruled.
+    // An unreleased ordinary claim wins, so a writer an older runtime admitted
+    // where it can't see an observed claim is named here, never overruled.
     if let Some(claim) = admission.claim() {
         if claim.owner == writer.owner {
             // A record that lost its observation (an older runtime's

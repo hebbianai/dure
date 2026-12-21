@@ -917,3 +917,76 @@ fn a_replayed_resume_reserves_nothing_once_its_target_let_the_conversation_go() 
     assert_eq!(holder(root.path(), &observed), None);
     prepare(root.path(), 4, Some(&observed)).unwrap();
 }
+
+#[test]
+fn a_released_ordinary_claim_gives_way_to_the_observed_session_that_still_runs() {
+    let root = secure_root();
+    let observed = conversation("released-by-older");
+    let fresh = prepare(root.path(), 1, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 1, &observed),
+        ConversationContinuationClaim::Claimed
+    );
+    // An older runtime, which never opens the observed file, admits a resume
+    // of the conversation, and that session stops while the fresh one runs.
+    let files = shard_files(root.path(), &observed);
+    let key = conversation_writer_key(&observed);
+    let aside = files.observed.with_extension("aside");
+    fs::rename(&files.observed, &aside).unwrap();
+    let older = prepare(root.path(), 2, Some(&observed)).unwrap();
+    fs::rename(&aside, &files.observed).unwrap();
+    assert_eq!(holder(root.path(), &observed).as_deref(), Some("session-2"));
+    abandon(older);
+    assert!(claims_in(&files.ordinary).contains_key(&key));
+    assert!(claims_in(&files.observed).contains_key(&key));
+
+    // The fresh session still writes the conversation, so a new create of it
+    // is refused, every time.
+    for _ in 0..2 {
+        assert_eq!(holder(root.path(), &observed).as_deref(), Some("session-1"));
+        let refused = prepare(root.path(), 3, Some(&observed)).err().unwrap();
+        assert_eq!(conflict_owner(refused), "session-1");
+        assert_eq!(
+            observe_first(root.path(), 1, &observed),
+            ConversationContinuationClaim::Held
+        );
+    }
+    // A write of another conversation in the shard keeps that claim.
+    let _neighbour = prepare(root.path(), 4, Some(&neighbour_of(&observed, "neighbour"))).unwrap();
+    assert!(claims_in(&files.observed).contains_key(&key));
+    assert_eq!(holder(root.path(), &observed).as_deref(), Some("session-1"));
+
+    // Once the fresh session stops too, the conversation is free.
+    abandon(fresh);
+    assert_eq!(holder(root.path(), &observed), None);
+    prepare(root.path(), 5, Some(&observed)).unwrap();
+}
+
+#[test]
+fn a_move_into_the_observed_file_cut_short_still_refuses_a_second_writer() {
+    let root = secure_root();
+    let observed = conversation("taken-over");
+    let named = prepare(root.path(), 2, Some(&observed)).unwrap();
+    abandon(named);
+    let files = shard_files(root.path(), &observed);
+    let key = conversation_writer_key(&observed);
+    let released = fs::read(&files.ordinary).unwrap();
+
+    // A fresh session takes the released conversation: its observed claim is
+    // written, then the released ordinary one goes.
+    let _fresh = prepare(root.path(), 1, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 1, &observed),
+        ConversationContinuationClaim::Claimed
+    );
+    assert!(!claims_in(&files.ordinary).contains_key(&key));
+    // A crash between the two writes leaves both.
+    fs::write(&files.ordinary, &released).unwrap();
+    assert!(claims_in(&files.observed).contains_key(&key));
+
+    for _ in 0..2 {
+        assert_eq!(holder(root.path(), &observed).as_deref(), Some("session-1"));
+        let refused = prepare(root.path(), 3, Some(&observed)).err().unwrap();
+        assert_eq!(conflict_owner(refused), "session-1");
+    }
+}

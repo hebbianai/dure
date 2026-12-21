@@ -300,13 +300,8 @@ pub fn pending_conversation_writer_handoffs(
         let Ok((shard, observed)) = read_conversation_writer_shards(&paths, index) else {
             continue;
         };
-        for claim in shard.claims.values().chain(
-            observed
-                .claims
-                .iter()
-                .filter(|(key, _)| !shard.claims.contains_key(*key))
-                .map(|(_, claim)| claim),
-        ) {
+        let observed_first = observed_claims_outranking_ordinary(&directory, &shard, &observed);
+        for claim in conversation_writer_claims(&shard, &observed, &observed_first) {
             let Some(handoff) = &claim.handoff else {
                 continue;
             };

@@ -1021,6 +1021,9 @@ struct ManagedConversationWriterAdmission {
     shard: ManagedConversationWriterShard,
     observed_path: PathBuf,
     observed: ManagedConversationWriterShard,
+    /// Conversations whose observed claim outranks the ordinary one, read
+    /// under the lock before any record lock is taken.
+    observed_first: BTreeSet<String>,
     _lock: RecoveryLock,
 }
 
@@ -5264,6 +5267,7 @@ fn begin_conversation_writer_admission(
     let paths = ConversationWriterPaths::new(directory, index);
     let lock = acquire_shard_lock(&paths.lock)?;
     let (shard, observed) = read_conversation_writer_shards(&paths, index)?;
+    let observed_first = observed_claims_outranking_ordinary(directory, &shard, &observed);
     Ok(ManagedConversationWriterAdmission {
         directory: directory.to_path_buf(),
         shard_path: paths.ordinary,
@@ -5271,8 +5275,57 @@ fn begin_conversation_writer_admission(
         shard,
         observed_path: paths.observed,
         observed,
+        observed_first,
         _lock: lock,
     })
+}
+
+/// The conversations of one shard whose observed claim outranks the ordinary
+/// claim: that owner released it while the observed claim's session still
+/// runs. Both files hold a conversation only after a move was cut short, or
+/// once an older runtime claimed it where it can't see the observed claim.
+/// An unreleased ordinary claim wins, and so does one whose owner this
+/// runtime can't read. Read under the shard's lock, before any record lock,
+/// the order every admission keeps.
+fn observed_claims_outranking_ordinary(
+    directory: &Path,
+    ordinary: &ManagedConversationWriterShard,
+    observed: &ManagedConversationWriterShard,
+) -> BTreeSet<String> {
+    let Some(discovery_root) = directory.parent() else {
+        return BTreeSet::new();
+    };
+    let released = |claim: &ManagedConversationWriterClaim| {
+        conversation_writer_owner_is_released(discovery_root, directory, claim)
+    };
+    observed
+        .claims
+        .iter()
+        .filter(|(key, observed_claim)| {
+            ordinary.claims.get(*key).is_some_and(|ordinary_claim| {
+                matches!(released(ordinary_claim), Ok(true))
+                    && matches!(released(observed_claim), Ok(false))
+            })
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// The claim of each conversation in one shard, ordered as
+/// [`ManagedConversationWriterAdmission::claim`] orders them.
+fn conversation_writer_claims<'a>(
+    ordinary: &'a ManagedConversationWriterShard,
+    observed: &'a ManagedConversationWriterShard,
+    observed_first: &'a BTreeSet<String>,
+) -> impl Iterator<Item = &'a ManagedConversationWriterClaim> {
+    ordinary
+        .claims
+        .iter()
+        .filter(|(key, _)| !observed_first.contains(*key))
+        .chain(observed.claims.iter().filter(|(key, _)| {
+            observed_first.contains(*key) || !ordinary.claims.contains_key(*key)
+        }))
+        .map(|(_, claim)| claim)
 }
 
 /// The files of one conversation writer shard. Both are read and written
@@ -5324,15 +5377,16 @@ fn read_conversation_writer_shards(
 }
 
 impl ManagedConversationWriterAdmission {
-    /// The conversation's claim. An ordinary claim wins over an observed one:
-    /// both exist only after a move was cut short, or once an older runtime
-    /// claimed the conversation where it can't see the observed claim, and
-    /// this runtime follows what every runtime reads.
+    /// The conversation's claim. An ordinary claim wins over an observed one,
+    /// as every runtime reads it, unless its owner released it while the
+    /// observed claim's session still runs: that session still writes the
+    /// conversation, so a new create of it is refused.
     fn claim(&self) -> Option<&ManagedConversationWriterClaim> {
-        self.shard
-            .claims
-            .get(&self.claim_key)
-            .or_else(|| self.observed.claims.get(&self.claim_key))
+        let observed = self.observed.claims.get(&self.claim_key);
+        if self.observed_first.contains(&self.claim_key) {
+            return observed;
+        }
+        self.shard.claims.get(&self.claim_key).or(observed)
     }
 
     fn commit(
@@ -5362,7 +5416,8 @@ impl ManagedConversationWriterAdmission {
     /// observed one when a create that names the conversation takes it, and
     /// an observed claim replaces an ordinary one only once that owner has
     /// released it with no successor. A crash between leaves both, which
-    /// reads as the ordinary claim. Every write also drops observed claims
+    /// reads as the observed claim while its session runs, and as the
+    /// ordinary one once it stops. Every write also drops observed claims
     /// that an ordinary one in this shard outranks.
     fn write_claim(&mut self, claim: ManagedConversationWriterClaim) -> Result<(), String> {
         if self.claim() == Some(&claim) {
@@ -5379,6 +5434,7 @@ impl ManagedConversationWriterAdmission {
         } else {
             insert_conversation_writer_claim(&mut self.shard, &key, claim)?;
             write_conversation_writer_shard(&self.directory, &self.shard_path, &self.shard)?;
+            self.observed_first.remove(&key);
             if self.drop_outranked_observations(None) {
                 write_conversation_writer_shard(
                     &self.directory,
@@ -5390,14 +5446,15 @@ impl ManagedConversationWriterAdmission {
         Ok(())
     }
 
-    /// Drop observed claims of conversations the ordinary file also claims,
-    /// except `keep`. Whether any went.
+    /// Drop observed claims of conversations the ordinary file also claims
+    /// and outranks, except `keep`. Whether any went.
     fn drop_outranked_observations(&mut self, keep: Option<&String>) -> bool {
         let before = self.observed.claims.len();
         let ordinary = &self.shard.claims;
-        self.observed
-            .claims
-            .retain(|key, _| Some(key) == keep || !ordinary.contains_key(key));
+        let observed_first = &self.observed_first;
+        self.observed.claims.retain(|key, _| {
+            Some(key) == keep || !ordinary.contains_key(key) || observed_first.contains(key)
+        });
         self.observed.claims.len() != before
     }
 
