@@ -1427,24 +1427,30 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         let window = registrations() - settled;
+        let sampled = sampling.elapsed();
         for hub in &hubs {
             hub.stop();
             hub.join();
         }
 
+        // Fewer samples would make the share below mean nothing.
+        assert!(
+            samples >= 20,
+            "{samples} samples in {sampled:?}: the test barely ran"
+        );
         // The copy that waits takes the route and the other takes it back: two
         // registrations every 1.5 s to 3 s.
         assert!(
             window >= 2,
-            "no hub replaced the other in 6 s: the relay keeps both"
+            "no hub replaced the other in {sampled:?}: the relay keeps both"
         );
         assert!(
             window <= 8,
-            "{window} registrations in 6 s: the hubs keep replacing each other"
+            "{window} registrations in {sampled:?}: the hubs keep replacing each other"
         );
         let most = held.iter().max().copied().unwrap_or_default();
         assert!(
-            most >= samples * 9 / 10,
+            most * 10 >= samples * 9,
             "neither hub held the route: {held:?} of {samples}"
         );
     }
