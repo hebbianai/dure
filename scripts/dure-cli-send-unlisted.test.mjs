@@ -919,14 +919,15 @@ describe("dure send to an Agent its backend found", () => {
       }
       const outbox = (c) => c.f.requests.filter((request) => request.operation.startsWith("client_outbox."));
 
-      it.each(["970661a0", "agent-970661a0", `agent-970661a0${"0".repeat(24)}`])(
-        "leaves %s for the agent of the one computer that reads this backend", async (target) => {
+      // The receipt names the agent and the entry as text names IDs, by their beginnings.
+      it.each([["970661a0", "970661a0"], ["agent-970661a0", "agent-970661a0"], [`agent-970661a0${"0".repeat(24)}`, "970661a0"]])(
+        "leaves %s for the agent of the one computer that reads this backend", async (target, shown) => {
           const c = await sent(target, [MAC]);
           expect(c.failures).toEqual([]);
           // As dure send --to-client sends it: the backend picks the computer.
           expect(outbox(c).map((request) => request.body)).toEqual([{ schemaVersion: 1, recipient: { name: target },
             content: { kind: "message", text: "hello" }, sender: { agentId: "agent-chat" } }]);
-          expect(c.printed).toBe(`Left for ${target} on computer ${MAC.clientId}: entry ${ENTRY}, queued. ` +
+          expect(c.printed).toBe(`Left for ${shown} on computer ${MAC.clientId}: entry 00000000, queued. ` +
             "That computer delivers it to its agent's inbox when it next reads this backend.\n");
           expect(c.sendExactSession).not.toHaveBeenCalled();
         });

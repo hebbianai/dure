@@ -56,7 +56,11 @@ import {
 	formatWorkedDuration,
 	opaqueJsonText,
 } from "@/lib/agents/chat/chatFormat";
-import { presentLifecycleRow } from "@/lib/agents/chat/lifecycleRowPresentation";
+import {
+	presentLifecycleRow,
+	sessionExitDetail,
+	sessionHeldUntil,
+} from "@/lib/agents/chat/lifecycleRowPresentation";
 import { readSkippedHooks } from "@/lib/agents/chat/skippedHooks";
 import { readMessageImage } from "@/lib/agents/chat/messageImageReads";
 import {
@@ -501,7 +505,17 @@ function TimelineRow({
 						{reason ? t(presentTurnFailure(reason).copy) : lifecycleLabel(body)}
 					</span>
 					{!reason && lifecycle.detail && (
-						<span data-selectable>{lifecycle.detail}</span>
+						<span data-selectable>
+							{body.state === "session_exited"
+								? sessionExitDetail(
+										lifecycle.detail,
+										sessionHeldUntil(
+											lifecycle.detail,
+											projected.timeline.item.createdAtMs,
+										),
+									)
+								: lifecycle.detail}
+						</span>
 					)}
 				</CenteredNotice>
 			);

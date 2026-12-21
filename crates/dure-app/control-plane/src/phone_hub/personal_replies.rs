@@ -6,22 +6,75 @@ use std::collections::BTreeSet;
 use agent_orchestration::domain::SenderOrigin;
 use dure_app::AgentIdV1;
 use dure_provider_profile::transcript::final_turn::InputOrigin;
+use dure_team::conversation::ConversationKind;
+use dure_team::host::{Answer, Query};
 use dure_team::id::{AgentRef, ClientId, HomeId};
 use sha2::{Digest, Sha256};
 
 use crate::agent_final_response::{cut, turn};
-use crate::team::{Decided, Opened, PersonalError};
+use crate::team::{Decided, Opened, PersonalError, Who};
 use crate::{ServiceState, caller_agent_claim::CallerAgentClaimV1};
 
 use super::personal_direct::KeptAt;
 use super::personal_route::mention_ids;
+
+/// Recovery discovery runs only at route startup or a workspace wake.
+/// These queries never mark a message read or write as the person.
+pub(crate) async fn discover(
+    opened: &Opened,
+    home: &HomeId,
+) -> Result<BTreeSet<AgentRef>, PersonalError> {
+    let mut agents = BTreeSet::new();
+    let mut after = None;
+    for _ in 0..4 {
+        let query = Query::Recent {
+            kinds: vec![ConversationKind::Dm],
+            after,
+            limit: 50,
+        };
+        let Decided::Done(Answer::Recent(page)) = opened
+            .ask(
+                home,
+                Who::Person {
+                    present: BTreeSet::new(),
+                },
+                query,
+            )
+            .await?
+        else {
+            break;
+        };
+        for item in page.items {
+            for agent in item.with.into_iter().filter_map(|party| party.agent_id) {
+                if !opened
+                    .reply_candidates(home.clone(), agent.clone())
+                    .await?
+                    .is_empty()
+                {
+                    agents.insert(agent);
+                }
+            }
+        }
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    Ok(agents)
+}
+
+#[derive(Default)]
+pub(super) struct Finished {
+    pub posted: bool,
+    pub waiting: bool,
+}
 
 pub(super) async fn finish(
     state: &ServiceState,
     opened: &Opened,
     home: &HomeId,
     agent: &AgentIdV1,
-) -> Result<bool, PersonalError> {
+) -> Result<Finished, PersonalError> {
     let candidates = opened
         .reply_candidates(
             home.clone(),
@@ -29,7 +82,7 @@ pub(super) async fn finish(
         )
         .await?;
     let Some(first) = candidates.first() else {
-        return Ok(false);
+        return Ok(Finished::default());
     };
     let deliveries = opened
         .message_deliveries(
@@ -41,12 +94,24 @@ pub(super) async fn finish(
         delivery.agent.as_str() == agent.as_str()
             && delivery.state == dure_team::conversation::DeliveryState::Taken
     }) {
-        return Ok(false);
+        return Ok(Finished {
+            posted: false,
+            waiting: true,
+        });
     }
     let Some(completed) = turn::read(state, agent).await.map_err(unavailable)? else {
-        return Ok(false);
+        return Ok(Finished {
+            posted: false,
+            waiting: true,
+        });
     };
-    answer(state, opened, home, agent, &completed).await
+    let posted = answer(state, opened, home, agent, &completed).await?;
+    // The next pass verifies the remaining cutoff, including any later
+    // input, without another discovery query in the person's name.
+    Ok(Finished {
+        posted,
+        waiting: true,
+    })
 }
 
 pub(crate) async fn answer(

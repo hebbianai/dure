@@ -253,6 +253,8 @@ fn said(conversation: &ResourceId, body: &str) -> Command {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: fresh_client_id().unwrap(),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }
