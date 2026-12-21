@@ -6606,6 +6606,8 @@ describe("세션 화면의 데스크탑 묶음", () => {
   const ONCHAIN = "Onchain";
 
   function pairedLaptop(): void {
+    // These read the desktops as tabs: the Space view, which a person chooses.
+    localStorage.setItem("dure.homeView.v1", JSON.stringify({ groupBy: "space" }));
     hubRows = [hubRow()];
     hubLayouts = {
       [HUB_ID]: {

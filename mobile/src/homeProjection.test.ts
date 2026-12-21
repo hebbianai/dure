@@ -132,12 +132,18 @@ function titles() {
 	);
 }
 
+/** The person chose to see home by Space: the desktop's Spaces as tabs. */
+function bySpace() {
+	saveHomeViewOptions({ ...loadHomeViewOptions(), groupBy: "space" });
+}
+
 function pinSession(id: string, pinned = true) {
 	const row = model.hubs[0].sessions.find(session => session.session_id === id)!;
 	row.presentation = { ...row.presentation, pinned };
 }
 
 it("keeps desktop-pinned panes first only inside their selected Space", () => {
+	bySpace();
 	pinSession("three");
 	draw();
 	expect(titles()).toEqual(["one"]);
@@ -195,6 +201,7 @@ it.each<SpacesGrouping>([
 });
 
 it("applies filters before showing pins and preserves ordering within the pinned band", () => {
+	bySpace();
 	pinSession("one");
 	pinSession("three");
 	model = {
@@ -218,6 +225,7 @@ it("applies filters before showing pins and preserves ordering within the pinned
 });
 
 it("keeps switcher pins inside their Space and opens their original target", () => {
+	bySpace();
 	pinSession("three");
 	const options = loadHomeViewOptions();
 	const open = vi.fn();
@@ -234,6 +242,7 @@ it("keeps switcher pins inside their Space and opens their original target", () 
 });
 
 it("renders only pinned matches in the switcher and keeps unavailable pins disabled", () => {
+	bySpace();
 	pinSession("three");
 	const defaults = loadHomeViewOptions();
 	const options = { ...defaults, filters: { ...defaults.filters, environment: ["ssh"] as const } };
@@ -289,23 +298,26 @@ afterEach(() => {
 	document.body.replaceChildren();
 });
 
-it("defaults to Space and changes the chip axis through the menu, persisting the choice", () => {
+it("opens by project and changes the chip axis through the menu, persisting the choice", () => {
+	const tabs = () => [...document.querySelectorAll(".tab")].map((node) => node.textContent);
 	draw();
-	expect(titles()).toEqual(["one"]);
-	click(t("spaces.pane.viewOptions"));
-	clickIn("grouping", t("spaces.pane.groupByRepository"));
-	expect(loadHomeViewOptions().groupBy).toBe("repository");
-	// The sheet has no close button: the scrim dismisses it, as it does 추가.
-	document.querySelector<HTMLElement>(".home-menu")?.click();
-	expect(
-		[...document.querySelectorAll(".tab")].map((node) => node.textContent),
-	).toEqual(["Dure", "Other"]);
+	// Nothing chosen yet: one tab for each project, as the desktop's Work list groups.
+	expect(tabs()).toEqual(["Dure", "Other"]);
 	expect(titles()).toEqual(["one", "two"]);
 	click("Other");
 	expect(titles()).toEqual(["three"]);
+	click(t("spaces.pane.viewOptions"));
+	clickIn("grouping", t("common.space"));
+	expect(loadHomeViewOptions().groupBy).toBe("space");
+	// The sheet has no close button: the scrim dismisses it, as it does 추가.
+	document.querySelector<HTMLElement>(".home-menu")?.click();
+	expect(tabs()).toEqual(["Work", "Personal"]);
+	expect(titles()).toEqual(["one"]);
+	// The choice stands over the default from then on.
 	model = { ...fixture(), viewOptions: loadHomeViewOptions() };
 	draw();
-	expect(titles()).toEqual(["one", "two"]);
+	expect(tabs()).toEqual(["Work", "Personal"]);
+	expect(titles()).toEqual(["one"]);
 });
 
 it("orders by observed activity, draws no Git marks, and lets Show hide branch, details and age", () => {
@@ -466,6 +478,7 @@ it("keeps a suppressed Show preference when changing grouping and reloading", ()
 });
 
 it("shows a session's age only while it is not working, as the desktop row does", () => {
+	bySpace();
 	draw();
 	// "one" is working: the loader in its lead says now, so no age beside it.
 	expect(titles()).toEqual(["one"]);
@@ -600,6 +613,7 @@ it("names no server on a computer's own row that came by SSH, and keeps a server
 });
 
 it("selects a remaining Space when filters remove the current group's rows", () => {
+	bySpace();
 	draw();
 	click(t("spaces.pane.viewOptions"));
 	clickIn("status", t("agents.status.approvalRequired"));

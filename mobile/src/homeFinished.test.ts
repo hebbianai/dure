@@ -607,7 +607,8 @@ describe("the Recently finished section on home", () => {
 	it("is absent without an answer, and the list below keeps every row", () => {
 		draw([session("done", "waiting"), session("working", "working")], {});
 		expect(section()).toBeNull();
-		expect(document.querySelectorAll(".session-row")).toHaveLength(1);
+		// Both are of one project, the tab home opens on.
+		expect(document.querySelectorAll(".session-row")).toHaveLength(2);
 	});
 
 	it("sits under Needs you and above the list, and opens the agent", () => {

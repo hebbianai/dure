@@ -5,16 +5,17 @@ import {
 
 const STORAGE_KEY = "dure.homeView.v1";
 
+/** The person's saved view. Until they choose a grouping, home opens by
+ * project, as the desktop's Work list does. */
 export function loadHomeViewOptions(
 	storage: Pick<Storage, "getItem"> = localStorage,
 ): SpacesViewOptions {
 	try {
 		return normalizeSpacesViewOptions(
 			JSON.parse(storage.getItem(STORAGE_KEY) ?? "null"),
-			"space",
 		);
 	} catch {
-		return normalizeSpacesViewOptions(undefined, "space");
+		return normalizeSpacesViewOptions(undefined);
 	}
 }
 

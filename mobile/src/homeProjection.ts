@@ -138,6 +138,8 @@ interface HomeFold {
 export interface HomeGroup {
 	readonly key: string;
 	readonly label: string;
+	/** Its sessions name no Space or project: its label says only "Unknown". */
+	readonly unnamed?: true;
 	/** The person's pins first, then every row still open. */
 	readonly rows: readonly HomeRow[];
 	/** Below them, Idle then Ended (`TREE_FOLDS`), each possibly empty. A
@@ -794,6 +796,7 @@ export function projectHome(
 			const group = grouped.get(facet.value) ?? {
 				key: facet.value,
 				label: facet.label ?? t("common.unknown"),
+				...(facet.label === undefined ? { unnamed: true as const } : {}),
 				rows: [],
 			};
 			group.rows.push(row);

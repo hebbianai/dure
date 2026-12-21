@@ -271,13 +271,17 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   const pins = selected?.rows.filter(row => row.pinned === true) ?? [];
   screen.dataset.group = JSON.stringify([options.groupBy, selected?.key]);
   screen.append(header(actions));
-  // The strip stands only when it has a tab. With none — every group hidden
-  // by a filter, or no desktop yet under the Space grouping — it was a lone
-  // "+" under the wordmark, and the way in from here is the FAB. Pairing
-  // another computer keeps its seat at the end of a strip that exists, and
-  // its own door under 설정 › 호스트; Home is never reached with nothing paired
-  // (2026-09-15 승연).
-  const tabGroups = options.groupBy === "space" && model.layout.desktop_order.length === 0 ? [] : groups;
+  // The strip stands only when it has a tab that names something. With none —
+  // every group hidden by a filter, no desktop yet under the Space grouping,
+  // or sessions that name no project, as a phone with servers only has — it
+  // was a lone "+" or "Unknown" under the wordmark, and the way in from here
+  // is the FAB. Pairing another computer keeps its seat at the end of a strip
+  // that exists, and its own door under 설정 › 호스트; Home is never reached
+  // with nothing paired (2026-09-15 승연).
+  const tabGroups =
+    (options.groupBy === "space" && model.layout.desktop_order.length === 0) || groups.every((group) => group.unnamed)
+      ? []
+      : groups;
   if (tabGroups.length) screen.append(tabs(tabGroups, selected?.key ?? "", actions));
   const body = element("div", "home__body");
   // Rows that scroll under the tab strip fade at the edge rather than being

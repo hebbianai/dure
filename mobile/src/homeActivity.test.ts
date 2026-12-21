@@ -62,6 +62,8 @@ function draw(
 		emptyMessage: "",
 		opening,
 		// An ended row folds under Ended; these read its mark, so it is open.
+		// The fold is named by its group: by Space here, the Space's name.
+		viewOptions: { ...loadHomeViewOptions(), groupBy: "space" },
 		foldsOpen: ["ended:Dure"],
 	};
 	return renderHomeScreen(model, actions).querySelector(".session-row__lead")!;

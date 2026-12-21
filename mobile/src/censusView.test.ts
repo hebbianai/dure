@@ -85,6 +85,10 @@ function model(overrides: Partial<CensusModel> = {}): CensusModel {
   };
 }
 
+/** Home as a person who chose the Space view sees it: the desktop's Spaces
+ * as tabs, and each fold named by its Space. */
+const BY_SPACE = { ...DEFAULT_SPACES_VIEW_OPTIONS, groupBy: "space" as const };
+
 const ONE_DESKTOP = {
   census: [censusRow("s-1")],
   layout: layout({ "s-1": { desktop: "Workspace", project: "agent-ide", order: 0 } }, [
@@ -134,6 +138,39 @@ describe("home header", () => {
   });
 });
 
+describe("project tabs", () => {
+  const placedIn = (projects: Record<string, string>) =>
+    layout(
+      Object.fromEntries(
+        Object.entries(projects).map(([id, project], order) => [id, { desktop: "Workspace", project, order }]),
+      ),
+      ["Workspace"],
+    );
+
+  it("opens with one tab per project until the person chooses another grouping", () => {
+    const screen = renderHomeScreen(
+      model({
+        census: [censusRow("s-1"), censusRow("s-2"), censusRow("s-3")],
+        layout: placedIn({ "s-1": "web-app", "s-2": "data-pipeline", "s-3": "web-app" }),
+      }),
+      noActions,
+    );
+
+    expect([...screen.querySelectorAll(".tab")].map((tab) => tab.textContent)).toEqual(["web-app", "data-pipeline"]);
+    expect(screen.textContent).toContain("s-1");
+    expect(screen.textContent).toContain("s-3");
+    expect(screen.textContent).not.toContain("s-2");
+  });
+
+  it("draws no strip where no session names a project, and keeps every row", () => {
+    const screen = renderHomeScreen(model({ census: [censusRow("s-1"), censusRow("s-2")] }), noActions);
+
+    expect(screen.querySelectorAll(".tab")).toHaveLength(0);
+    expect(screen.textContent).toContain("s-1");
+    expect(screen.textContent).toContain("s-2");
+  });
+});
+
 describe("desktop tabs", () => {
   const TWO = {
     census: [censusRow("s-1"), censusRow("s-2")],
@@ -145,6 +182,7 @@ describe("desktop tabs", () => {
       ["Workspace", "Onchain"],
     ),
     syncedAtMs: NOW,
+    viewOptions: BY_SPACE,
   };
 
   it("shows one tab per desktop and only the selected one's rows", () => {
@@ -567,7 +605,7 @@ describe("ended fold", () => {
   it("folds ended agents into a closed Ended at the bottom of the group", () => {
     const setFoldOpen = vi.fn();
     const closed = renderHomeScreen(
-      model({ hubs: hub(sessions()), layout: placed(["live", "gone", "quit"]) }),
+      model({ hubs: hub(sessions()), layout: placed(["live", "gone", "quit"]), viewOptions: BY_SPACE }),
       { ...noActions, setFoldOpen },
     );
     expect(titles(closed)).toEqual(["live"]);
@@ -579,7 +617,7 @@ describe("ended fold", () => {
     expect(setFoldOpen).toHaveBeenCalledWith("ended:Workspace", true);
 
     const open = renderHomeScreen(
-      model({ hubs: hub(sessions()), layout: placed(["live", "gone", "quit"]), foldsOpen: ["ended:Workspace"] }),
+      model({ hubs: hub(sessions()), layout: placed(["live", "gone", "quit"]), foldsOpen: ["ended:Workspace"], viewOptions: BY_SPACE }),
       { ...noActions, setFoldOpen },
     );
     expect(titles(open)).toEqual(["live", "gone", "quit"]);
@@ -605,6 +643,7 @@ describe("ended fold", () => {
           hubs: hub([{ ...hubSession("gone", { ready: false, lifecycle: "exited" }), last_conversation: offers }]),
           layout: placed(["gone"]),
           foldsOpen: ["ended:Workspace"],
+          viewOptions: BY_SPACE,
         }),
         { ...noActions, open },
       ).querySelector<HTMLButtonElement>(".list__open");
@@ -688,6 +727,7 @@ describe("idle fold", () => {
     const listing = model({
       hubs: [{ hubId: "h1", hubLabel: "맥북", reachable: true, sessions }],
       layout: placed(sessions.map((row) => row.session_id)),
+      viewOptions: BY_SPACE,
       ...patch,
     });
     return renderHomeScreen(
@@ -871,6 +911,7 @@ describe("empty home", () => {
           },
           ["Workspace"],
         ),
+        viewOptions: BY_SPACE,
       }),
       noActions,
     );

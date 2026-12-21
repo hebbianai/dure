@@ -364,7 +364,8 @@ describe("the Needs you section on home", () => {
 	it("is absent while nothing waits, and the list below keeps its rows", () => {
 		draw([session("working", "working"), session("idle", "waiting")]);
 		expect(section()).toBeNull();
-		expect(document.querySelectorAll(".session-row")).toHaveLength(1);
+		// Both are of one project, the tab home opens on.
+		expect(document.querySelectorAll(".session-row")).toHaveLength(2);
 	});
 
 	it("says on the agent's row when it continues instead of listing it", () => {
