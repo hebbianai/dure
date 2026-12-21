@@ -51,6 +51,10 @@ enum MenuBarEntry {
         picture: Option<String>,
         /// Enabled unless it says otherwise.
         enabled: Option<bool>,
+        /// The keys that do the same from anywhere, shown beside the text
+        /// (`Control+Space`). The system only shows them: nothing is held
+        /// here, and text that names no keys shows none.
+        accelerator: Option<String>,
     },
     Separator,
 }
@@ -195,25 +199,27 @@ fn replace_entries<R: Runtime>(
                 text,
                 enabled,
                 picture: None,
+                accelerator,
             } => menu.append(&MenuItem::with_id(
                 app,
                 menu_id,
                 text,
                 *enabled,
-                None::<&str>,
+                accelerator.as_deref(),
             )?)?,
             PlannedEntry::Item {
                 menu_id,
                 text,
                 enabled,
                 picture: Some(picture),
+                accelerator,
             } => menu.append(&IconMenuItem::with_id(
                 app,
                 menu_id,
                 text,
                 *enabled,
                 Some(picture.image()),
-                None::<&str>,
+                accelerator.as_deref(),
             )?)?,
         }
     }
@@ -242,6 +248,7 @@ enum PlannedEntry {
         text: String,
         enabled: bool,
         picture: Option<Picture>,
+        accelerator: Option<String>,
     },
     Separator,
 }
@@ -283,6 +290,7 @@ fn plan(model: &MenuBarModel) -> Result<Plan, String> {
                 text,
                 picture: key,
                 enabled,
+                accelerator,
             } => {
                 if !ids.insert(id.as_str()) {
                     return Err(format!("the menu bar lists {id:?} twice"));
@@ -293,6 +301,7 @@ fn plan(model: &MenuBarModel) -> Result<Plan, String> {
                     text: text.replace('&', "&&"),
                     enabled: enabled.unwrap_or(true),
                     picture: key.as_deref().map(picture).transpose()?,
+                    accelerator: accelerator.clone(),
                 }
             }
         });
@@ -519,7 +528,7 @@ mod tests {
             "items": [
                 { "kind": "item", "id": "agent:a", "text": "Fix & ship", "picture": "dot" },
                 { "kind": "separator" },
-                { "kind": "item", "id": "agent:b", "text": "Waiting", "enabled": false },
+                { "kind": "item", "id": "agent:b", "text": "Waiting", "enabled": false, "accelerator": "Control+Space" },
                 { "kind": "item", "id": "quit", "text": "Quit Dure", "picture": null, "enabled": true },
             ],
             "pictures": {
@@ -545,6 +554,7 @@ mod tests {
                     text: "Fix & ship".into(),
                     picture: Some("dot".into()),
                     enabled: None,
+                    accelerator: None,
                 },
                 MenuBarEntry::Separator,
                 MenuBarEntry::Item {
@@ -552,12 +562,14 @@ mod tests {
                     text: "Waiting".into(),
                     picture: None,
                     enabled: Some(false),
+                    accelerator: Some("Control+Space".into()),
                 },
                 MenuBarEntry::Item {
                     id: "quit".into(),
                     text: "Quit Dure".into(),
                     picture: None,
                     enabled: Some(true),
+                    accelerator: None,
                 },
             ]
         );
@@ -623,6 +635,7 @@ mod tests {
                         height: 1,
                         rgba: vec![255, 0, 0, 255, 0, 255, 0, 255],
                     }),
+                    accelerator: None,
                 },
                 PlannedEntry::Separator,
                 PlannedEntry::Item {
@@ -630,12 +643,14 @@ mod tests {
                     text: "Waiting".into(),
                     enabled: false,
                     picture: None,
+                    accelerator: Some("Control+Space".into()),
                 },
                 PlannedEntry::Item {
                     menu_id: "dure-menu-bar:quit".into(),
                     text: "Quit Dure".into(),
                     enabled: true,
                     picture: None,
+                    accelerator: None,
                 },
             ]
         );
