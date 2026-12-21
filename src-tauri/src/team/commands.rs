@@ -629,7 +629,7 @@ fn shown_message(shown: Shown) -> Value {
     written
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamError {
     /// The name a window branches on.

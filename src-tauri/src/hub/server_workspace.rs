@@ -53,6 +53,12 @@ impl Backend {
         self.profile == LOCAL_PROFILE
     }
 
+    /// What a window asks of this backend, as one key: windows that ask the
+    /// same backend, as the same person, for the same are given one answer.
+    pub(super) fn asking(&self, body: &Value) -> String {
+        json!([self.profile, self.person, body]).to_string()
+    }
+
     /// Sends `body` to the `operation` of a server's backend, over the
     /// connection the app has to it, and gives back what a window may be
     /// shown of the answer.
@@ -786,6 +792,35 @@ mod tests {
         }
         for unnamed in [json!({}), json!(null), json!({ "person": "prn-me" })] {
             assert!(serde_json::from_value::<Backend>(unnamed).is_err());
+        }
+    }
+
+    /// Windows that ask one backend, as one person, for one watch ask the
+    /// same; another backend, person or watch is another.
+    #[test]
+    fn what_a_window_asks_is_told_apart_by_backend_person_and_body() {
+        let asking = |backend: Value, body: Value| {
+            serde_json::from_value::<Backend>(backend)
+                .unwrap()
+                .asking(&body)
+        };
+        let me = json!({ "profile": "ssh-build", "person": "prn-me" });
+        let watch = json!({ "cursor": "c-1", "limit": 100 });
+        let mine = asking(me.clone(), watch.clone());
+        assert_eq!(mine, asking(me.clone(), watch.clone()));
+        for other in [
+            asking(
+                json!({ "profile": "ssh-other", "person": "prn-me" }),
+                watch.clone(),
+            ),
+            asking(
+                json!({ "profile": "ssh-build", "person": "prn-you" }),
+                watch.clone(),
+            ),
+            asking(json!({ "profile": "ssh-build" }), watch),
+            asking(me, json!({ "cursor": "c-2", "limit": 100 })),
+        ] {
+            assert_ne!(mine, other);
         }
     }
 
