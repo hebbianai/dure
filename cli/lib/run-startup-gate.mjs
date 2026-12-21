@@ -17,13 +17,17 @@ const PROMPT_DELIVERY_GATES = {
 /** What the agent shows a person at each gate. Only a person answers it. */
 const GATE_QUESTIONS = {
   workspace_trust: "The agent is asking whether to trust this folder, and only a person decides that.",
-  login: "The agent is showing its sign-in screen, and only a person signs in there.",
+  login: "The agent's account is not signed in, and only a person signs it in.",
   code_mode: "The agent is asking once whether to turn on Code Mode, and only a person decides that.",
   hook_review: "The agent is asking about hooks that are new or changed, and only a person decides that.",
 };
 
 /** The evidence of the Run's runtime launch. */
-const launchEvidence = (receipt) => receipt.completed.find((stage) => stage?.stage === "runtime_launch")?.evidence;
+const launchEvidence = (receipt) => Array.isArray(receipt?.completed)
+  ? receipt.completed.find((stage) => stage?.stage === "runtime_launch")?.evidence : undefined;
+
+/** The gate a prompt delivery's failure code names, or null. */
+const gateNamedBy = (code) => (Object.hasOwn(PROMPT_DELIVERY_GATES, code ?? "") ? PROMPT_DELIVERY_GATES[code] : null);
 
 /**
  * The first-run gate a Run that has not succeeded is stopped at: `login` (the
@@ -46,7 +50,7 @@ export function stoppedAtStartupGate(receipt) {
  * without a prompt succeeds while its provider still stands at one. */
 export function recordedStartupGate(receipt) {
   if (!Array.isArray(receipt?.completed)) return null;
-  const kind = launchEvidence(receipt)?.startup_gate?.kind ?? PROMPT_DELIVERY_GATES[receipt.recovery?.error_code];
+  const kind = launchEvidence(receipt)?.startup_gate?.kind ?? gateNamedBy(receipt.recovery?.error_code);
   return STARTUP_GATES.includes(kind) ? kind : null;
 }
 
@@ -62,10 +66,10 @@ export function waitingTerminalCommands({ agentId, sessionId, workspaceId, backe
   ].join(", or ");
 }
 
-/** What becomes of the task once the person is past the gate. A gate the
- * launch recorded stood before the prompt went in, so the provider or the
- * Host holds the task behind it; for a gate only the delivery names, the
- * backend's detail says. Null for a Run that does neither. */
+/** What becomes of the task once the person is past the gate. The same gate
+ * recorded by the launch stood before the prompt went in, so the launch
+ * command or the Host holds the task behind it; for a gate only the delivery
+ * names, the backend's detail says. Null for a Run that does neither. */
 function taskPastGate(receipt, gate) {
   if (receipt.recovery?.kind === "retry_required") {
     return "Nothing was typed into it: once they're past it, run the same command again with " +
@@ -77,12 +81,14 @@ function taskPastGate(receipt, gate) {
     : "The detail says what becomes of the task once they're past it.";
 }
 
-/** What `dure run` says about a Run stopped at a first-run gate: that only a
- * person answers it, how to show them the agent's waiting terminal, unless its
- * pane is open in the app, and what becomes of the task then. Null for any
- * other Run. */
+/** What `dure run` says about a Run whose prompt delivery stopped at a
+ * first-run gate: that only a person answers it, how to show them the agent's
+ * waiting terminal, unless its pane is open in the app, and what becomes of
+ * the task then. Null for any other Run. */
 export function startupGateGuidance({ receipt, source }, presentation = null) {
-  const gate = stoppedAtStartupGate(receipt);
+  // The gate the delivery's failure names: a gate the launch recorded may have
+  // been answered since, before the delivery stopped for another reason.
+  const gate = receipt?.state === "succeeded" ? null : gateNamedBy(receipt?.recovery?.error_code);
   const task = gate && taskPastGate(receipt, gate);
   if (!task) return null;
   const session = launchEvidence(receipt)?.session;

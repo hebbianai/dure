@@ -454,8 +454,34 @@ describe("agent spawn query contract", () => {
     it("needs no command when the agent's pane is open in the app", async () => {
       const opened = { state: "opened", pane: { spaceId: "space-1", panelId: "panel-1" } };
       const [where] = guidance(await stopped(loginGatedNativeReceipt()), opened);
-      expect(where).toBe("The agent is showing its sign-in screen, and only a person signs in there. " +
+      expect(where).toBe("The agent's account is not signed in, and only a person signs it in. " +
         "Its pane is open in the app.");
+    });
+
+    it("names the gate the delivery stopped at, not one the person answered before it", async () => {
+      // The folder was trusted while the Host held the brief, then Claude ended
+      // that turn at sign-in: the backend's detail says to send it again.
+      const value = trustGatedNativeReceipt();
+      value.completed[1].evidence.startup_gate.launch_prompt_carried = false;
+      value.recovery.error_code = "agent_spawn_prompt_behind_login";
+      value.recovery.error_detail = "Claude Code ended its first turn at sign-in because the selected account's login " +
+        "is missing or expired; nothing ran and Claude does not retry that turn, so sign in again with /login in the " +
+        "session, then send the prompt again";
+      expect(guidance(await stopped(value), headless).map((line) => line.split(". Show")[0])).toEqual([
+        "The agent's account is not signed in, and only a person signs it in",
+        "The detail says what becomes of the task once they're past it.",
+      ]);
+      // A prompt that went in after the question and was not taken up, and a
+      // delivery that recorded no failure yet, stop at no question.
+      const unanswered = trustGatedNativeReceipt();
+      unanswered.recovery.error_code = "agent_spawn_prompt_unanswered";
+      const inFlight = trustGatedNativeReceipt();
+      delete inFlight.recovery.error_code;
+      delete inFlight.recovery.error_detail;
+      for (const receipt of [unanswered, inFlight]) {
+        expect(formatAgentRun(applied(receipt), { presentation: headless })).not.toContain("only a person");
+        expect(runReceiptSummary(applied(receipt), headless).error?.message ?? null).toBeNull();
+      }
     });
 
     it("says to run the command again when nothing was typed in", async () => {
@@ -1765,7 +1791,12 @@ const receipt = {
                 error_code: "agent_spawn_prompt_behind_login",
                 error_detail: "Codex is showing its sign-in screen because the selected account's login is missing or expired"
               }
-            : { error_code: "workflow_prompt_provider_exited" })
+            : startupGate === "workspace_trust"
+              ? {
+                  error_code: "agent_spawn_prompt_behind_workspace_trust",
+                  error_detail: "Claude Code is asking whether to trust this folder before it reads anything"
+                }
+              : { error_code: "workflow_prompt_provider_exited" })
         }
       : { kind: "continue", stage: "worktree", next_attempt: 1 },
   terminalCode: null,
@@ -3304,7 +3335,7 @@ describe("dure run and spawn CLI", () => {
     });
 
     // Its pane is open, and the brief rode the launch command (#3181).
-    const advice = "The agent is showing its sign-in screen, and only a person signs in there. Its pane is open in " +
+    const advice = "The agent's account is not signed in, and only a person signs it in. Its pane is open in " +
       "the app.\nOnce they're past it, the agent starts on the task by itself: do not send the task again.";
     expect(report.summary.error.message).toBe(advice);
 
