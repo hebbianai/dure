@@ -36,7 +36,10 @@ useStore.setState({ quickMessageShortcut: saved, shortcutOverrides: {} });
 useQuickMessageShortcutState.setState({ native, followed: true });
 
 createRoot(document.getElementById("root") as HTMLElement).render(
-	<div className="min-h-screen bg-background px-8 text-foreground">
+	// The height is inline: Tailwind scans only src/, so a class no app file
+	// uses (min-h-screen) is never generated, and the dark page showed the
+	// body's ground below the row.
+	<div className="bg-background px-8 text-foreground" style={{ minHeight: "100vh" }}>
 		<QuickMessageShortcutSetting />
 	</div>,
 );
