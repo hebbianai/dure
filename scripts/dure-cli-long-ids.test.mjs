@@ -149,12 +149,15 @@ describe("text names every ID by its beginning, and --json keeps it whole", () =
     ["storage", "reclaim", "--project", "711e9f4d"],
     ["storage", "--project", "4cce08"],
     ["projects", "show", "4cce08"],
+    // The catalog's backend generation is local-v1- and 32 hex characters.
+    ["profiles", "show", "local"],
+    ["backend", "reconcile"],
   ];
 
   it("prints no long run of hex or of letters and digits", async () => {
     const { printed } = await withBackend(PROJECTS, TEXT, { app: true });
     for (const { args, status, text } of printed) {
-      // The last two are refusals that name each project that fits.
+      // Those with 4cce08 are refusals that name each project that fits.
       expect(status === 0 || args.includes("4cce08"), `${args.join(" ")}\n${text}`).toBe(true);
       expect(longRuns(text), `dure ${args.join(" ")}`).toEqual([]);
     }
@@ -164,10 +167,12 @@ describe("text names every ID by its beginning, and --json keeps it whole", () =
   });
 
   it("says the same in --json with the whole IDs", async () => {
-    const { printed } = await withBackend(PROJECTS, [["projects", "list", "--json"], ["storage", "--json"]]);
+    const { printed } = await withBackend(PROJECTS, [["projects", "list", "--json"], ["storage", "--json"],
+      ["profiles", "show", "local", "--json"]]);
     expect(JSON.parse(printed[0].text).projects.map(({ id }) => id)).toEqual(PROJECTS.map(({ id }) => id));
     expect(printed[1].text).toContain(APP);
     expect(printed[1].text).toContain(STOPPED);
+    expect(printed[2].text).toContain(`local-v1-${"1".repeat(32)}`);
   });
 });
 

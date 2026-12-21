@@ -9,7 +9,7 @@ const agent = `agent-${part}`;
 describe("IDs as text shows them (#2924)", () => {
   it("shows the first 8 characters of a generated ID's random part, whatever its kind", () => {
     for (const id of [agent, `session-${part}`, `workspace-${part}`, `spawn-${part}`, `runtime-native-${part}`,
-      `managed_shell_${part}`, part]) {
+      `managed_shell_${part}`, `local-v1-${part}`, part]) {
       expect(shortId(id)).toBe("970661a0");
     }
   });
