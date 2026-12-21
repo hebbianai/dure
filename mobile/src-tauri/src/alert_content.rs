@@ -26,7 +26,7 @@ use dure_hub_protocol::{
     hello::HubRequest,
     notice::{HubNoticeAnswer, NoticeStatus},
     push::{
-        PushAlertContext, PushApproval, PushKind, PUSH_APPROVAL_CATEGORY,
+        PushAlertContext, PushApproval, PushKind, PUSH_APPROVAL_CATEGORY, PUSH_REPLY_CATEGORY,
         PUSH_WHOLE_APPROVAL_CATEGORY,
     },
 };
@@ -45,9 +45,13 @@ pub struct AlertText {
     pub subtitle: Option<String>,
     pub body: String,
     /// The category whose actions this text allows, for an alert about an
-    /// approval. Any other alert keeps its own.
+    /// approval or a message. Any other alert keeps its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<&'static str>,
+    /// The conversation a message is in: the system puts its alerts in one
+    /// stack, the newest on top with how many more there are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
 }
 
 /// The category of an alert with no actions: the system knows none by it.
@@ -85,10 +89,10 @@ pub fn read(payload: &[u8], root: &Path) -> Option<AlertText> {
         .find(|row| row.session.session_id == session.as_str())?;
     if kind == PushKind::Message {
         let deadline = started + ANSWER_BUDGET;
-        let (subtitle, body) = message_said(&context, generic, actions.via(), |notice| {
+        let said = message_said(&context, actions.via(), |notice| {
             ask_notice(&entry, notice, deadline)
         });
-        return alert_saying(&probe, row, None, subtitle, body);
+        return message_alert(&probe, row, &context, generic, said);
     }
     let detail = match kind {
         PushKind::Approval => approval_detail(row, context.approval.as_ref(), actions.more()),
@@ -124,19 +128,33 @@ fn ask_notice(
 }
 
 /// The subtitle and body of a message alert: the words of the notice it
-/// names, as `ask` gets them by that exact id, or the relay's sentence.
+/// names, as `ask` gets them by that exact id. None keeps the relay's sentence.
 fn message_said(
     context: &PushAlertContext,
-    generic: String,
     via: &str,
     ask: impl FnOnce(&str) -> Option<HubNoticeAnswer>,
-) -> (Option<String>, String) {
-    context
-        .notice
-        .as_ref()
-        .zip(context.session.as_ref())
-        .and_then(|(notice, session)| shown_notice(ask(notice.as_str())?, via, session.as_str()))
-        .unwrap_or((None, generic))
+) -> Option<(Option<String>, String)> {
+    let (notice, session) = context.notice.as_ref().zip(context.session.as_ref())?;
+    shown_notice(ask(notice.as_str())?, via, session.as_str())
+}
+
+/// The alert of a message: its words, or the relay's sentence. One that shows
+/// its words takes a typed answer where the computer keeps the conversation.
+fn message_alert(
+    probe: &HubProbe,
+    row: &HubProbeSession,
+    context: &PushAlertContext,
+    generic: String,
+    said: Option<(Option<String>, String)>,
+) -> Option<AlertText> {
+    let talk = context.message().filter(|_| probe.personal);
+    let category = said.as_ref().and(talk).map(|_| PUSH_REPLY_CATEGORY);
+    let (subtitle, body) = said.unwrap_or((None, generic));
+    Some(AlertText {
+        category,
+        thread: talk.map(|(conversation, _)| conversation.to_string()),
+        ..alert_saying(probe, row, None, subtitle, body)?
+    })
 }
 
 /// What an alert about the agent `session` says for a notice the computer
@@ -231,6 +249,7 @@ fn alert_saying(
         subtitle,
         body,
         category,
+        thread: None,
     })
 }
 
@@ -467,6 +486,7 @@ mod tests {
                 subtitle: Some("An agent is waiting for your approval.".into()),
                 body: "Bash: npm test".into(),
                 category: None,
+                thread: None,
             })
         );
         // A newer approval than the alerted one is not what its actions answer.
@@ -553,6 +573,7 @@ mod tests {
             subtitle: None,
             body: "Bash: npm test".into(),
             category,
+            thread: None,
         };
         assert_eq!(
             serde_json::to_value(text(Some(PUSH_WHOLE_APPROVAL_CATEGORY))).unwrap(),
@@ -672,6 +693,7 @@ mod tests {
                 subtitle: Some("via Build box".into()),
                 body: "Tests pass.".into(),
                 category: None,
+                thread: None,
             })
         );
     }
@@ -689,37 +711,72 @@ mod tests {
                 .as_bytes(),
             )
         };
-        let generic = || "An agent sent you a message.".to_string();
         let asked = std::cell::RefCell::new(Vec::new());
         let ask = |id: &str| {
             asked.borrow_mut().push(id.to_string());
             Some(found("Tests pass.", None))
         };
         assert_eq!(
-            message_said(
-                &context(r#","notice":"n.7f3a""#),
-                generic(),
-                "via {server}",
-                ask
-            ),
-            (None, "Tests pass.".into())
+            message_said(&context(r#","notice":"n.7f3a""#), "via {server}", ask),
+            Some((None, "Tests pass.".into()))
         );
         assert_eq!(asked.borrow().as_slice(), ["n.7f3a".to_string()]);
         assert_eq!(
-            message_said(&context(""), generic(), "via {server}", |_| {
+            message_said(&context(""), "via {server}", |_| {
                 panic!("no notice to ask for")
             }),
-            (None, generic())
+            None
         );
         assert_eq!(
-            message_said(
-                &context(r#","notice":"n.7f3a""#),
-                generic(),
-                "via {server}",
-                |_| None
-            ),
-            (None, generic())
+            message_said(&context(r#","notice":"n.7f3a""#), "via {server}", |_| None),
+            None
         );
+    }
+
+    /// A message kept in a conversation joins that conversation's alerts, and
+    /// takes a typed answer once its words are shown, where the computer still
+    /// keeps it. Any other message is an alert of its own, with no action.
+    #[test]
+    fn a_kept_messages_alert_takes_an_answer_beside_its_words() {
+        let hub = dure_hub_protocol::fingerprint::of_der(b"hub certificate");
+        let alert = |personal: bool, notice: &str, said: Option<&str>| {
+            let presentation = SessionPresentation::default();
+            let mut probe = probe(vec![entry(
+                "managed_1",
+                Some("Fix the login"),
+                presentation,
+            )]);
+            probe.personal = personal;
+            let payload = format!(
+                r#"{{"aps":{{}},"dure":{{"session":"managed_1","kind":"message","hub":"{hub}","notice":"{notice}"}}}}"#
+            );
+            let context = PushAlertContext::from_payload(payload.as_bytes());
+            let generic = "An agent sent you a message.".to_string();
+            let said = said.map(|words| (None, words.to_string()));
+            let text = message_alert(&probe, &probe.sessions[0], &context, generic, said).unwrap();
+            assert_eq!(text.title, "Fix the login");
+            (text.body, text.category, text.thread)
+        };
+        let (words, generic) = ("A or B?", "An agent sent you a message.");
+        let thread = || Some("cnv-0b".to_string());
+        for (personal, notice, said, shown) in [
+            (
+                true,
+                "cnv-0b:7",
+                Some(words),
+                (words, Some("dure.reply"), thread()),
+            ),
+            (true, "cnv-0b:7", None, (generic, None, thread())),
+            (true, "n.7f3a", Some(words), (words, None, None)),
+            (false, "cnv-0b:7", Some(words), (words, None, None)),
+        ] {
+            let (body, category, thread) = alert(personal, notice, said);
+            assert_eq!(
+                (body.as_str(), category, thread),
+                shown,
+                "{notice} {personal}"
+            );
+        }
     }
 
     #[test]
@@ -743,6 +800,7 @@ mod tests {
                 subtitle: None,
                 body: "An agent finished its turn.".into(),
                 category: None,
+                thread: None,
             })
         );
         assert_eq!(approval_detail(&probe.sessions[0], None, MORE), None);
@@ -973,6 +1031,7 @@ mod tests {
                 subtitle: None,
                 body: canary.into(),
                 category: None,
+                thread: None,
             })
         );
         assert_eq!(

@@ -57,7 +57,8 @@ gh label delete "ci: macos on every pull request" --repo hebbianai/dure --yes
 ```
 
 Runs read it when they start, so it counts for the next push, or for a rerun of
-all jobs. The merge queue and `main` run every check either way. If GitHub can't
+all jobs. The merge queue runs the checks a change waits for, and `main` the others
+after the merge, either way. If GitHub can't
 be read, a pull request runs its macOS checks itself.
 
 Go back to the old rule when real macOS failures take more than one in twenty

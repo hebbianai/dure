@@ -234,6 +234,14 @@ computer (`agent_manager.servers.v1`): only this computer keeps that, and it
 only changes where the agent is listed. Its Run keeps the parent it was started
 with, which `dure wait --children` and child result Messages follow.
 
+`dure runs rename AGENT "NAME"` gives an agent a name in plain words, in any
+language and up to 60 characters. The backend keeps it (`agent_name.v1`), and
+`dure runs list` and `dure runs show` print it. Its worktree, branch, handle
+and Agent ID stay as they were, and the handle and ID still select it. Only a
+person changes a name a person gave; a rename from an agent's own shell is that
+agent's. Until the app reads names from the backend, it goes on showing its own
+name.
+
 ```sh
 dure run --worktree fix-12 "fix #12"
 dure run --worktree fix-13 "fix #13"

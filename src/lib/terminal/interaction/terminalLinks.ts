@@ -7,7 +7,7 @@ import type {
 	TerminalRow,
 	TerminalTables,
 } from "@/contracts/terminalStateProtocol";
-import { isMachineLocalUrl } from "@/lib/browser/browserAddress";
+import { isWebAddress, sshHostOfLocalAddress } from "@/lib/browser/browserAddress";
 import {
 	type FileLocationContext,
 	hasFileExtension,
@@ -202,16 +202,13 @@ export function terminalLinkDestination(
 	options: { readonly external: boolean },
 ): TerminalLinkDestination | null {
 	if (link.kind === "url") {
-		if (!isHttpUrl(link.url)) return null;
+		if (!isWebAddress(link.url)) return null;
 		// `localhost` printed on an SSH Host names that Host, not this computer.
-		return context.backend.source === "ssh" &&
-			!options.external &&
-			isMachineLocalUrl(link.url)
-			? {
-					kind: "host_browser",
-					url: link.url,
-					hostId: context.backend.hostId,
-				}
+		const hostId = options.external
+			? undefined
+			: sshHostOfLocalAddress(link.url, context.backend);
+		return hostId
+			? { kind: "host_browser", url: link.url, hostId }
 			: { kind: "external_url", url: link.url };
 	}
 	const file = locatedFile(link, context);
@@ -344,13 +341,4 @@ function count(text: string, character: string): number {
 	let total = 0;
 	for (const current of text) if (current === character) total += 1;
 	return total;
-}
-
-function isHttpUrl(value: string): boolean {
-	try {
-		const protocol = new URL(value).protocol;
-		return protocol === "http:" || protocol === "https:";
-	} catch {
-		return false;
-	}
 }

@@ -9,6 +9,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # after-merge.yml runs on main what a change didn't wait for (#2866).
+  workflow_call:
+    inputs:
+      tier:
+        description: "\"after-merge\" selects the jobs that no change waited for"
+        required: true
+        type: string
+    outputs:
+      base:
+        description: The newest earlier main commit that a successful run checked
+        value: ${{ jobs.plan.outputs.push_base }}
 
 permissions:
   contents: read
@@ -29,7 +40,8 @@ concurrency:
   # own group, so it cannot replace HEAD's waiting run. Every manual dispatch and
   # every merge queue entry has its own group and finishes, unless GitHub
   # replaces the entry (merge-queue-cleanup.yml) or it stops itself (stop-early).
-  group: public-repository-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == '1' && github.ref_name || github.run_id }}
+  # after-merge.yml groups its own runs.
+  group: public-repository-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'push' && !inputs.tier && github.run_attempt == '1' && github.ref_name || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -51,6 +63,7 @@ jobs:
       run_code_checks: ${{ steps.plan.outputs.run_code_checks }}
       run_hmux_checks: ${{ steps.plan.outputs.run_hmux_checks }}
       run_app_checks: ${{ steps.plan.outputs.run_app_checks }}
+      run_app_tests: ${{ steps.plan.outputs.run_app_tests }}
       run_desktop_checks: ${{ steps.plan.outputs.run_desktop_checks }}
       run_relay_checks: ${{ steps.plan.outputs.run_relay_checks }}
       run_shared_protocol_checks: ${{ steps.plan.outputs.run_shared_protocol_checks }}
@@ -73,15 +86,16 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       # Pushes and dispatches, also on a tag or another branch, check from the
-      # newest earlier main commit that a successful run checked. Any lookup
-      # error fails this job, and with it the run, so the base never moves past
-      # an unchecked range.
+      # newest earlier main commit that a successful run checked. When GitHub
+      # can't be read, nothing counts as checked, so the base never moves past an
+      # unchecked range.
       - name: Find the last checked main commit
         id: push-base
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.sha }}
+          CI_TIER: ${{ inputs.tier }}
         run: node scripts/public-ci.mjs push-base
       # Some caches are saved only by main's runs of a job, which a push skips
       # once the merge queue checked it. When main's copy of one no longer fits
@@ -113,6 +127,7 @@ jobs:
           CI_HEAD_SHA: ${{ github.sha }}
           CI_MACOS_REQUEST: ${{ steps.macos.outputs.reason }}
           CI_STALE_MAIN_CACHES: ${{ steps.main-caches.outputs.stale }}
+          CI_TIER: ${{ inputs.tier }}
         run: node scripts/public-ci.mjs plan
 
   documentation:
@@ -428,7 +443,7 @@ jobs:
   # The part of the Hmux and desktop checks that needs no Mac: formatting and lints.
   # A pull request leaves those checks to the merge queue, where a failure takes it
   # out and starts everything behind it again. Other runs repeat this job: the
-  # release runs every check on its tag, and a lint that only Linux reports must not
+  # release runs this job on its tag, and a lint that only Linux reports must not
   # show up there first.
   linux-lints:
     name: Rust lints on Linux
@@ -445,8 +460,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
-            hmux -> target
-            src-tauri -> target
+            hmux
+            src-tauri
+          shared-key: linux-lints
           # Pull requests restore main's cache without evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install the libraries the desktop app is built against
@@ -737,7 +753,7 @@ jobs:
       - name: Keep the finished Ghostty VT proof
         # Only main's caches are visible to every other run; a copy for each
         # merge queue entry would push the Rust caches out. On main this job runs
-        # for a direct push, such as the one after a release, and for a dispatch.
+        # after the merge, and for a direct push that changes its code.
         if: github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -776,7 +792,7 @@ jobs:
   app:
     name: App core checks (${{ matrix.part }})
     needs: plan
-    if: ${{ needs.plan.outputs.run_app_checks == 'true' }}
+    if: ${{ needs.plan.outputs.run_app_tests == 'true' }}
     # The tests of `pnpm app:verify`; app-lints runs the rest. Those that start and
     # replace whole backends run one at a time and take half of the test time, so
     # they have a part of their own: it selects the names the other tests skip.
@@ -848,8 +864,7 @@ jobs:
             src-tauri
           shared-key: desktop
           # Only main's runs save it: a push refills it when main's copy no
-          # longer fits (main-caches.mjs). The plan runs the Linux lints with
-          # this job, so their copy is refilled as well.
+          # longer fits (main-caches.mjs).
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Fetch the pinned Node
         shell: bash
@@ -898,7 +913,7 @@ jobs:
       - name: Keep the finished Ghostty VT proof
         # Only main's caches are visible to every other run; a copy for each
         # merge queue entry would push the Rust caches out. On main this job runs
-        # for a direct push, such as the one after a release, and for a dispatch.
+        # after the merge, and for a direct push that changes its code.
         if: github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -954,8 +969,8 @@ jobs:
       - name: Test and lint the process sampler on macOS
         # The sampler checks run on Linux; its census code differs here, and
         # Linux clippy never compiles the macOS code. A step of this job, which
-        # runs on a hosted Mac anyway, instead of a job that takes another. The
-        # plan selects this job whenever it selects the sampler.
+        # runs on a hosted Mac anyway, instead of a job that takes another. A
+        # change to the sampler waits for this job.
         if: needs.plan.outputs.run_sampler_checks == 'true'
         run: pnpm sampler:test && pnpm sampler:clippy
 
@@ -1064,6 +1079,7 @@ jobs:
           RUN_CODE_CHECKS: ${{ needs.plan.outputs.run_code_checks }}
           RUN_HMUX_CHECKS: ${{ needs.plan.outputs.run_hmux_checks }}
           RUN_APP_CHECKS: ${{ needs.plan.outputs.run_app_checks }}
+          RUN_APP_TESTS: ${{ needs.plan.outputs.run_app_tests }}
           RUN_DESKTOP_CHECKS: ${{ needs.plan.outputs.run_desktop_checks }}
           RUN_RELAY_CHECKS: ${{ needs.plan.outputs.run_relay_checks }}
           RUN_SHARED_PROTOCOL_CHECKS: ${{ needs.plan.outputs.run_shared_protocol_checks }}

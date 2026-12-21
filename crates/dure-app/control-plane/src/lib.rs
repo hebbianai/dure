@@ -16,6 +16,7 @@ mod agent_dispatch_stop_apply;
 mod agent_final_response;
 mod agent_manager;
 mod agent_mute;
+mod agent_name;
 mod agent_operation_lock;
 mod agent_read;
 mod agent_runtime_api;
@@ -4252,6 +4253,9 @@ async fn dispatch_authorized(
         }
         agent_mute::SET_OPERATION => {
             boxed_operation(|| agent_mute::set(state, &request.body)).await
+        }
+        agent_name::SET_OPERATION => {
+            boxed_operation(|| agent_name::set(state, &request.body)).await
         }
         agent_read::MARKS_OPERATION => {
             boxed_operation(|| agent_read::marks(state, &request.body)).await

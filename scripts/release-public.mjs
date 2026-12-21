@@ -214,7 +214,7 @@ const { exactCi, betaCi, releaseCommitsCi } = releaseCiEvidence({
   api,
   repository: RELEASE_REPOSITORY,
   checksReach: (head) =>
-    mainChecksReach({ head, ...(checkedMain ??= readCheckedMain({ repository: RELEASE_REPOSITORY, environment })) }),
+    mainChecksReach({ head, ...(checkedMain ??= readCheckedMain({ repository: RELEASE_REPOSITORY })) }),
   // The tag as this checkout has it, never a branch of the same name.
   checkFilesChanged: (since, head) => {
     let tag;
