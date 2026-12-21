@@ -1183,10 +1183,13 @@ impl GhosttyCoreAdapter {
         if omit_history {
             return Ok(screen);
         }
-        let mut bytes = self
-            .core
-            .format(Format::StyledHistoryVt)
-            .map_err(|error| engine_error("format history", error.0))?;
+        // The history starts at the receiver's first column, in no style.
+        let mut bytes = b"\r\x1b[0m".to_vec();
+        bytes.extend(
+            self.core
+                .format(Format::StyledHistoryVt)
+                .map_err(|error| engine_error("format history", error.0))?,
+        );
         let blank_tail = self
             .core
             .blank_history_tail()

@@ -1613,7 +1613,7 @@ mod external {
         }
 
         /// Rows at the end of the history that `Format::StyledHistoryVt`
-        /// leaves out because they are blank.
+        /// leaves out because no cell in them has text.
         pub fn blank_history_tail(&self) -> Result<usize, CoreError> {
             let mut rows = 0;
             // SAFETY: the core and output pointer remain live during the call.

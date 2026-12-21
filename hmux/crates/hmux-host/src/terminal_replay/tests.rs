@@ -360,10 +360,15 @@ fn canonical_snapshot_restores_bounded_scrollback_before_the_visible_screen() {
 
 #[test]
 fn canonical_snapshot_keeps_blank_history_rows_above_the_screen() {
-    // Blank rows at the end of the history, then a history of only blank rows.
+    // Blank rows at the end of the history, a history of only blank rows, and
+    // a row that holds only a background colour.
     for (transcript, oldest) in [
         ("A\r\nB\r\n\r\n\r\nC\r\nD\r\nE\r\n", "A\nB"),
         ("\r\n\r\n\r\n\r\nC\r\nD\r\nE\r\n", ""),
+        (
+            "A\r\nB\r\n\x1b[44m\x1b[K\x1b[0m\r\n\r\nC\r\nD\r\nE\r\n",
+            "A\nB",
+        ),
     ] {
         let mut replay = replay_with_limits(TerminalReplayLimits::default());
         replay.ingest_output(transcript.as_bytes()).unwrap();
@@ -380,7 +385,67 @@ fn canonical_snapshot_keeps_blank_history_rows_above_the_screen() {
         );
         restored.screen_mut().set_scrollback(usize::MAX);
         assert_eq!(restored.screen().scrollback(), 4, "{transcript:?}");
-        assert_eq!(restored.screen().contents(), oldest, "{transcript:?}");
+        // A row of only background colour may come back as spaces or empty.
+        assert_eq!(
+            restored.screen().contents().trim_end(),
+            oldest,
+            "{transcript:?}"
+        );
+    }
+}
+
+#[test]
+fn canonical_snapshot_keeps_every_row_in_place() {
+    let wide_at_history_end = "0123456789012345678가X\r\nC\r\nD\r\n";
+    let cleared_continuation = "01234567890123456789AB\r\x1b[K\nNEXT";
+    let cleared_continuation_in_history = "01234567890123456789AB\r\x1b[K\nN\r\nC\r\nD\r\nE";
+    let autowrap_off = "01234567890123456789AB\r\nC\x1b[?7l";
+    for (transcript, screen, history_rows, cursor) in [
+        (wide_at_history_end, ["가X", "C", "D", ""], 1, (3, 0)),
+        (
+            cleared_continuation,
+            ["01234567890123456789", "", "NEXT", ""],
+            0,
+            (2, 4),
+        ),
+        (
+            cleared_continuation_in_history,
+            ["N", "C", "D", "E"],
+            2,
+            (3, 1),
+        ),
+        (
+            autowrap_off,
+            ["01234567890123456789", "AB", "C", ""],
+            0,
+            (2, 1),
+        ),
+    ] {
+        let mut replay = replay_with_limits(TerminalReplayLimits::default());
+        replay.ingest_output(transcript.as_bytes()).unwrap();
+
+        let snapshot = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
+        let mut restored = vt100_parser(snapshot.rows, snapshot.columns, 100);
+        restored.process(&snapshot.repaint_bytes);
+
+        // Where a row sits matters here, not spaces at its end.
+        let rows = restored
+            .screen()
+            .rows(0, snapshot.columns)
+            .map(|row| row.trim_end().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(rows, screen, "{transcript:?}");
+        assert_eq!(
+            restored.screen().cursor_position(),
+            cursor,
+            "{transcript:?}"
+        );
+        restored.screen_mut().set_scrollback(usize::MAX);
+        assert_eq!(
+            restored.screen().scrollback(),
+            history_rows,
+            "{transcript:?}"
+        );
     }
 }
 

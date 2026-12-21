@@ -1885,9 +1885,37 @@ int hmux_ghostty_core_content_rows(HmuxGhosttyCore *core, uint16_t *rows) {
   return GHOSTTY_SUCCESS;
 }
 
-/* Rows at the end of the normal screen's history that styled formatting
-   leaves out: the formatter drops trailing rows whose cells hold no text, no
-   style and no background colour. */
+/* One row of `tag`'s rows, for reading its flags and cells. */
+static int hmux_row_reference(HmuxGhosttyCore *core, GhosttyPointTag tag,
+                              uint32_t y, GhosttyGridRef *reference,
+                              GhosttyRow *row) {
+  GhosttyPoint point = {
+      .tag = tag,
+      .value = {.coordinate = {.x = 0, .y = y}},
+  };
+  *reference = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+  int result = ghostty_terminal_grid_ref(core->terminal, point, reference);
+  if (result != GHOSTTY_SUCCESS) return result;
+  return ghostty_grid_ref_row(reference, row);
+}
+
+/* Whether a cell of the row has text: the formatter writes no other row. */
+static int hmux_row_has_text(GhosttyGridRef *reference, uint16_t columns,
+                             bool *has_text) {
+  *has_text = false;
+  for (uint16_t column = 0; column < columns && !*has_text; ++column) {
+    reference->x = column;
+    GhosttyCell cell = 0;
+    int result = ghostty_grid_ref_cell(reference, &cell);
+    if (result != GHOSTTY_SUCCESS) return result;
+    result = ghostty_cell_get(cell, GHOSTTY_CELL_DATA_HAS_TEXT, has_text);
+    if (result != GHOSTTY_SUCCESS) return result;
+  }
+  return GHOSTTY_SUCCESS;
+}
+
+/* Rows at the end of the normal screen's history without text, which the
+   formatter leaves out. */
 int hmux_ghostty_core_blank_history_tail(HmuxGhosttyCore *core, size_t *rows) {
   if (core == NULL || rows == NULL) return HMUX_GHOSTTY_SHIM_ERROR;
   *rows = 0;
@@ -1898,43 +1926,56 @@ int hmux_ghostty_core_blank_history_tail(HmuxGhosttyCore *core, size_t *rows) {
   if (observation.scrollback_rows > UINT32_MAX) return HMUX_GHOSTTY_SHIM_ERROR;
 
   while (*rows < observation.scrollback_rows) {
-    GhosttyPoint point = {
-        .tag = GHOSTTY_POINT_TAG_HISTORY,
-        .value = {.coordinate = {
-                      .x = 0,
-                      .y = (uint32_t)(observation.scrollback_rows - 1 - *rows)}},
-    };
-    GhosttyGridRef reference = GHOSTTY_INIT_SIZED(GhosttyGridRef);
-    result = ghostty_terminal_grid_ref(core->terminal, point, &reference);
+    GhosttyGridRef reference;
+    GhosttyRow row = 0;
+    result = hmux_row_reference(
+        core, GHOSTTY_POINT_TAG_HISTORY,
+        (uint32_t)(observation.scrollback_rows - 1 - *rows), &reference, &row);
     if (result != GHOSTTY_SUCCESS) return result;
-    for (uint16_t column = 0; column < observation.columns; ++column) {
-      reference.x = column;
+    bool has_text = false;
+    result = hmux_row_has_text(&reference, observation.columns, &has_text);
+    if (result != GHOSTTY_SUCCESS || has_text) return result;
+    *rows += 1;
+  }
+  return GHOSTTY_SUCCESS;
+}
+
+/* Whether the formatter can join soft-wrapped rows (`unwrap`) so that the
+   receiver wraps them again at the same columns. It can't when autowrap is
+   off, when a wrapped row with text is followed by a row without text (the
+   pair gets one line break), or when the last row ends in a spacer head (the
+   formatter then takes the next row's first cell). Otherwise every row ends
+   its line, which loses only the soft wraps. */
+static int hmux_unwrap_is_exact(HmuxGhosttyCore *core, GhosttyPointTag tag,
+                                uint32_t last_row, uint16_t columns,
+                                bool *exact) {
+  *exact = hmux_mode(core, GHOSTTY_MODE_WRAPAROUND);
+  bool previous_wraps_text = false;
+  for (uint32_t y = 0; *exact && y <= last_row; ++y) {
+    GhosttyGridRef reference;
+    GhosttyRow row = 0;
+    int result = hmux_row_reference(core, tag, y, &reference, &row);
+    if (result != GHOSTTY_SUCCESS) return result;
+    bool wraps = false;
+    result = ghostty_row_get(row, GHOSTTY_ROW_DATA_WRAP, &wraps);
+    if (result != GHOSTTY_SUCCESS) return result;
+    bool has_text = false;
+    if (wraps || previous_wraps_text) {
+      result = hmux_row_has_text(&reference, columns, &has_text);
+      if (result != GHOSTTY_SUCCESS) return result;
+    }
+    if (previous_wraps_text && !has_text) *exact = false;
+    previous_wraps_text = wraps && has_text;
+    if (y == last_row && *exact) {
+      reference.x = columns - 1;
       GhosttyCell cell = 0;
       result = ghostty_grid_ref_cell(&reference, &cell);
       if (result != GHOSTTY_SUCCESS) return result;
-      bool text = false, styled = false;
-      GhosttyCellContentTag tag = GHOSTTY_CELL_CONTENT_CODEPOINT;
       GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
-      const GhosttyCellData keys[] = {
-          GHOSTTY_CELL_DATA_HAS_TEXT, GHOSTTY_CELL_DATA_HAS_STYLING,
-          GHOSTTY_CELL_DATA_CONTENT_TAG, GHOSTTY_CELL_DATA_WIDE,
-      };
-      void *values[] = {&text, &styled, &tag, &wide};
-      size_t written = 0;
-      result = ghostty_cell_get_multi(cell, sizeof(keys) / sizeof(keys[0]),
-                                      keys, values, &written);
-      if (result != GHOSTTY_SUCCESS || written != sizeof(keys) / sizeof(keys[0])) {
-        return result == GHOSTTY_SUCCESS ? HMUX_GHOSTTY_SHIM_ERROR : result;
-      }
-      if (wide == GHOSTTY_CELL_WIDE_SPACER_HEAD ||
-          wide == GHOSTTY_CELL_WIDE_SPACER_TAIL)
-        continue;
-      if (text || styled ||
-          (tag != GHOSTTY_CELL_CONTENT_CODEPOINT &&
-           tag != GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME))
-        return GHOSTTY_SUCCESS;
+      result = ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide);
+      if (result != GHOSTTY_SUCCESS) return result;
+      if (wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) *exact = false;
     }
-    *rows += 1;
   }
   return GHOSTTY_SUCCESS;
 }
@@ -1959,14 +2000,36 @@ int hmux_ghostty_core_format(HmuxGhosttyCore *core,
                              size_t *written) {
   if (core == NULL || written == NULL || region > HMUX_FORMAT_HISTORY)
     return HMUX_GHOSTTY_SHIM_ERROR;
+  HmuxGhosttyObservation observation = {0};
+  GhosttyResult result = hmux_observe(core, &observation);
+  if (result != GHOSTTY_SUCCESS) return result;
+  if (observation.columns == 0 || observation.rows == 0 ||
+      observation.scrollback_rows > UINT32_MAX - observation.rows)
+    return HMUX_GHOSTTY_SHIM_ERROR;
+  GhosttyPointTag tag = GHOSTTY_POINT_TAG_SCREEN;
+  uint32_t last_row = (uint32_t)observation.scrollback_rows + observation.rows - 1;
+  if (region == HMUX_FORMAT_ACTIVE) {
+    tag = GHOSTTY_POINT_TAG_ACTIVE;
+    last_row = observation.rows - 1;
+  } else if (region == HMUX_FORMAT_HISTORY) {
+    if (observation.alternate_screen || observation.scrollback_rows == 0) {
+      *written = 0;
+      return GHOSTTY_SUCCESS;
+    }
+    tag = GHOSTTY_POINT_TAG_HISTORY;
+    last_row = (uint32_t)(observation.scrollback_rows - 1);
+  }
+
   GhosttyFormatterTerminalOptions options =
       GHOSTTY_INIT_SIZED(GhosttyFormatterTerminalOptions);
   options.emit = styled ? GHOSTTY_FORMATTER_FORMAT_VT
                         : GHOSTTY_FORMATTER_FORMAT_PLAIN;
-  /* The text is what the terminal holds. A soft-wrapped line stays one line,
-     so a terminal of the same width wraps it softly again, and spaces that a
-     program wrote stay. */
-  options.unwrap = true;
+  /* The text is what the terminal holds: soft-wrapped rows stay one line
+     where the receiver can wrap them again, and spaces a program wrote stay. */
+  bool unwrap = false;
+  result = hmux_unwrap_is_exact(core, tag, last_row, observation.columns, &unwrap);
+  if (result != GHOSTTY_SUCCESS) return result;
+  options.unwrap = unwrap;
   options.trim = false;
   /* History is formatted without the terminal's state; the active screen
      that follows it carries that state. */
@@ -1987,22 +2050,6 @@ int hmux_ghostty_core_format(HmuxGhosttyCore *core,
   }
   GhosttySelection selection = GHOSTTY_INIT_SIZED(GhosttySelection);
   if (region != HMUX_FORMAT_ALL) {
-    HmuxGhosttyObservation observation = {0};
-    GhosttyResult result = hmux_observe(core, &observation);
-    if (result != GHOSTTY_SUCCESS) return result;
-    if (observation.columns == 0 || observation.rows == 0)
-      return HMUX_GHOSTTY_SHIM_ERROR;
-    GhosttyPointTag tag = GHOSTTY_POINT_TAG_ACTIVE;
-    uint32_t last_row = observation.rows - 1;
-    if (region == HMUX_FORMAT_HISTORY) {
-      if (observation.alternate_screen || observation.scrollback_rows == 0) {
-        *written = 0;
-        return GHOSTTY_SUCCESS;
-      }
-      if (observation.scrollback_rows > UINT32_MAX) return HMUX_GHOSTTY_SHIM_ERROR;
-      tag = GHOSTTY_POINT_TAG_HISTORY;
-      last_row = (uint32_t)(observation.scrollback_rows - 1);
-    }
     selection.start = GHOSTTY_INIT_SIZED(GhosttyGridRef);
     selection.end = GHOSTTY_INIT_SIZED(GhosttyGridRef);
     GhosttyPoint start = {
@@ -2021,7 +2068,7 @@ int hmux_ghostty_core_format(HmuxGhosttyCore *core,
     options.selection = &selection;
   }
   GhosttyFormatter formatter = NULL;
-  GhosttyResult result = ghostty_formatter_terminal_new(
+  result = ghostty_formatter_terminal_new(
       NULL, &formatter, core->terminal, options);
   if (result != GHOSTTY_SUCCESS) return result;
   /* Only styled output carries tab-stop setup that must precede the screen. */
