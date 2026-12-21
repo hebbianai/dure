@@ -2881,6 +2881,16 @@ async fn record_steer_intent_on(
             reason: "the steering target is no longer the active turn".into(),
         });
     }
+    if !pending_for_runtime(connection, &intent.interaction_session_id, &intent.runtime)
+        .await?
+        .is_empty()
+    {
+        return Err(DomainStoreErrorV1::IdentityConflict {
+            entity: "agent_turn",
+            id: intent.turn_id.to_string(),
+            reason: "an open question or approval holds input to the running turn".into(),
+        });
+    }
     let user = AgentTimelineItemDraftV1 {
         item_id: stable_item_id(
             "user-message",

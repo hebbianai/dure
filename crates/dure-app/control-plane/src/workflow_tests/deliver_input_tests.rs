@@ -533,29 +533,24 @@ async fn an_input_the_last_backend_left_unconfirmed_is_not_sent_again() {
     }
 }
 
-/// A message is never an answer: an approval that waits still waits after it,
-/// however the message reached the agent.
+/// Input waits outside the provider while a request is open, even when the
+/// provider can steer. Only the request's own answer may release the hold.
 #[tokio::test]
-async fn an_approval_that_waits_still_waits_after_an_input() {
-    for (lacks_steering, refusal, delivery) in [
-        (false, None, "steered"),
-        (true, None, "queued"),
-        (false, Some("turn_not_running"), "queued"),
+async fn input_waits_outside_the_provider_while_a_question_or_approval_is_open() {
+    for kind in [
+        AgentPendingRequestKindV1::Permission,
+        AgentPendingRequestKindV1::Question,
     ] {
         let mut chat = Chat::working().await;
-        let ask = chat
-            .conversation
-            .ask("permission-1", AgentPendingRequestKindV1::Permission);
+        let ask = chat.conversation.ask("request-1", kind);
         chat.conversation.commit(&chat.state, vec![ask]).await;
-        let provider = &chat.provider;
-        provider
-            .lacks_steering
-            .store(lacks_steering, Ordering::SeqCst);
-        *provider.refusal.lock().unwrap() = refusal;
-
-        let answer = chat.asked("m-1", "yes").await;
-        assert_eq!(answer["result"]["delivery"], delivery, "{answer}");
-        assert_eq!(chat.waiting().await, ["permission-1"], "{delivery}");
+        for _ in 0..2 {
+            let answer = chat.asked("m-1", "yes").await;
+            assert_eq!(answer["result"]["delivery"], "queued", "{answer}");
+            assert_eq!(chat.waiting().await, ["request-1"]);
+            assert!(chat.provider.heard().is_empty());
+            assert_eq!(chat.queue().await, ["m-1"]);
+        }
     }
 }
 
