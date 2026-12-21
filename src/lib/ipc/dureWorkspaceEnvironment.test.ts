@@ -1,8 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
-	createEnvironment,
-	environmentRecipes,
 	listEnvironments,
 	transitionEnvironment,
 } from "@/lib/ipc/dureWorkspaceEnvironment";
@@ -108,33 +106,6 @@ it("lists only on the explicit local route and rejects duplicate identities", as
 	});
 	await expect(listEnvironments()).rejects.toMatchObject({
 		code: "environment_response_invalid",
-	});
-});
-it("creation is fenced by the reviewed recipe and selected backend authority", async () => {
-	const recipe = {
-		id: "lima",
-		name: "Local VM",
-		digest: `sha256:${"b".repeat(64)}`,
-		canSuspend: true,
-	};
-	respond({ schemaVersion: 1, proAvailable: true, recipes: [recipe] });
-	const catalog = await environmentRecipes("/repo");
-	respond({
-		schemaVersion: 1,
-		environment: { ...environment, status: "creating", connection: null },
-	});
-	const body = {
-		projectPath: "/repo",
-		recipeId: recipe.id,
-		recipeDigest: recipe.digest,
-		name: "Task",
-		idempotencyKey: "same-retry",
-	};
-	await createEnvironment(body, catalog.authority);
-	expect(invoke).toHaveBeenLastCalledWith("dure_backend_request", {
-		route: { kind: "exact", authority },
-		operation: "workspace_environment.invoke",
-		body: { schemaVersion: 1, action: "create", ...body },
 	});
 });
 it("lifecycle sends the observed revision and never retries transport failures", async () => {

@@ -1,7 +1,7 @@
 use dure_app::{
     AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentInteractionBindingV1, AgentInteractionProfileV1,
     AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentRuntimeTransitionRecordV1,
-    AgentTimelineEpochV1,
+    AgentTimelineEpochV1, ProviderIdV1,
 };
 
 use crate::structured_provider_runtime::{
@@ -61,7 +61,7 @@ pub(super) fn transition_runtime(
         .as_ref()
         .unwrap_or(&transition.intent.operation_id);
     runtime_for_operation(
-        transition.intent.source.provider_id.as_str(),
+        transition.intent.target_provider_id().as_str(),
         operation_id.as_str(),
     )
 }
@@ -121,11 +121,14 @@ pub(super) fn is_native_transition_target(
 /// it leaves out `history_complete`: the store derives it from the timeline's
 /// rows and the target's attach settles it, so a transition applied again
 /// after that attach still finds its own target.
+/// `target_provider` runs the target: another than the source's after a
+/// move to another provider (#2857).
 pub(super) fn is_structured_transition_target(
     candidate: &AgentInteractionBindingV1,
     source: &AgentInteractionBindingV1,
     request: &StructuredProviderOpenRequestV1,
     target: &AgentProviderRuntimeFenceV1,
+    target_provider: &ProviderIdV1,
     requested_at_ms: i64,
 ) -> bool {
     let Some(published_revision) = source.binding_revision.checked_add(1) else {
@@ -133,7 +136,7 @@ pub(super) fn is_structured_transition_target(
     };
     is_transition_target(candidate, request)
         && &candidate.runtime == target
-        && candidate.provider_id == source.provider_id
+        && &candidate.provider_id == target_provider
         && candidate.schema_version == source.schema_version
         && candidate.interaction_session_id == source.interaction_session_id
         && source
@@ -212,12 +215,12 @@ pub(super) fn validate_replacement_request(
     validate_request(request)?;
     transition.validate().map_err(|_| conflict())?;
     if !transition.permits_target_effects()
-        || transition.intent.source.provider_id.as_str() != provider_id
+        || transition.intent.target_provider_id().as_str() != provider_id
         || transition.intent.source.agent_id != request.agent_id
         || transition.intent.target_interaction_profile
             != AgentInteractionProfileV1::StructuredProtocol
         || transition.intent.target_execution_profile != request.execution_profile
-        || transition.intent.provider_conversation_ref.as_option()
+        || transition.intent.target_conversation_plan().as_option()
             != request.provider_conversation_ref.as_deref()
         || transition.intent.effective_permission_mode() != request.permission_mode
         // The intent's effective launch selection is the one authority for
@@ -347,6 +350,7 @@ mod tests {
             requested_at_ms: 11,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .unwrap();
         let stopped = advance_agent_runtime_transition_v1(
@@ -399,6 +403,7 @@ mod tests {
                 &binding,
                 &request,
                 &failed_target.runtime,
+                &binding.provider_id,
                 11,
             ),
             "runtime lineage without exact target selection is not effect authority"
@@ -425,6 +430,27 @@ mod tests {
             &binding,
             &fresh_request,
             &allocated_target.runtime,
+            &binding.provider_id,
+            11,
+        ));
+        // After a move to another provider (#2857), the target is that
+        // provider's, and only that provider's.
+        let mut moved = allocated_target.clone();
+        moved.provider_id = ProviderIdV1::new("claude").unwrap();
+        assert!(!is_structured_transition_target(
+            &moved,
+            &binding,
+            &fresh_request,
+            &moved.runtime,
+            &binding.provider_id,
+            11,
+        ));
+        assert!(is_structured_transition_target(
+            &moved,
+            &binding,
+            &fresh_request,
+            &moved.runtime,
+            &moved.provider_id,
             11,
         ));
     }
