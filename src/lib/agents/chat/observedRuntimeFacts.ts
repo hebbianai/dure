@@ -1,4 +1,5 @@
 import type { AgentTimelinePageV1 } from "@/lib/agents/chat/agentConversationContract";
+import { sessionHeldUntil } from "@/lib/agents/chat/lifecycleRowPresentation";
 import type { ObservedProviderModelV1 } from "@/lib/agents/providerModels";
 import { parseProviderModels } from "@/lib/agents/providerModels";
 import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
@@ -51,6 +52,9 @@ export interface ObservedProviderExit {
 	readonly itemId: string;
 	/** How it ended (`exit 143`), or null for a clean exit. */
 	readonly reason: string | null;
+	/** Until when its backend starts nothing for it, when it holds it
+	 * (`sessionHeldUntil`). */
+	readonly heldUntilMs?: number;
 }
 
 /** Whether the provider behind this conversation has exited, read from the
@@ -71,9 +75,14 @@ export function observedProviderExit(
 			(body.state !== "session_ready" && body.state !== "session_exited")
 		)
 			continue;
-		return body.state === "session_exited"
-			? { itemId: item.itemId, reason: sessionExitReason(body.detail) }
-			: undefined;
+		if (body.state !== "session_exited") return undefined;
+		const reason = sessionExitReason(body.detail);
+		const heldUntilMs = sessionHeldUntil(reason, item.createdAtMs);
+		return {
+			itemId: item.itemId,
+			reason,
+			...(heldUntilMs !== undefined && { heldUntilMs }),
+		};
 	}
 	return undefined;
 }

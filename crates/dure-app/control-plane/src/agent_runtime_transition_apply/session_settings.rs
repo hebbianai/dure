@@ -170,6 +170,7 @@ mod tests {
             requested_at_ms: 2,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         };
         intent.validate().unwrap();
         intent

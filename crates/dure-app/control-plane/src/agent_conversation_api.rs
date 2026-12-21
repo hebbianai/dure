@@ -125,6 +125,33 @@ pub enum AgentConversationApiErrorV1 {
     /// The provider history the read named could not be read: its
     /// transcript, or the credential profile holding it, is gone or changed.
     HistoryUnavailable,
+    /// The runtime's own login failed (#2662). It answers as its failure
+    /// always did and names the runtime's code beside it for the clients'
+    /// words.
+    OwnLogin {
+        failure: OwnLoginFailureV1,
+        reason_code: String,
+    },
+}
+
+/// How the runtime's own login failed (#2662).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnLoginFailureV1 {
+    /// The session no longer runs on the login its account names.
+    Stale,
+    /// The login can't be used.
+    Unavailable,
+}
+
+impl OwnLoginFailureV1 {
+    /// The error this failure answered as before it named its reason, whose
+    /// code and disposition it keeps.
+    pub fn answers_as(self) -> AgentConversationApiErrorV1 {
+        match self {
+            Self::Stale => AgentConversationApiErrorV1::Conflict,
+            Self::Unavailable => AgentConversationApiErrorV1::RuntimeUnavailable,
+        }
+    }
 }
 
 impl AgentConversationApiErrorV1 {
@@ -138,6 +165,7 @@ impl AgentConversationApiErrorV1 {
             Self::ProviderFailed(_) => "agent_conversation_provider_failed",
             Self::StoreFailed => "agent_conversation_store_failed",
             Self::HistoryUnavailable => "agent_conversation_history_unavailable",
+            Self::OwnLogin { failure, .. } => failure.answers_as().code(),
         }
     }
 }
@@ -431,7 +459,7 @@ fn refused_steer_requeue(
 pub(crate) fn refused_steer_requeue_id(
     id: &dure_app::AgentClientMessageIdV1,
 ) -> Result<dure_app::AgentClientMessageIdV1, AgentConversationApiErrorV1> {
-    dure_app::AgentClientMessageIdV1::new(format!("{}-queued", id.as_str()))
+    dure_app::AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(id.as_str()))
         .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)
 }
 
@@ -713,10 +741,7 @@ where
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 
-    /// Queues input Dure didn't write, such as a message from a remote
-    /// backend: it starts a turn of its own once no turn runs and no
-    /// question or approval waits for an answer, and never reaches a running
-    /// turn, so it can't answer one. Its input ID is the idempotency key:
+    /// Queues input no running turn took. Its input ID is the idempotency key:
     /// input already queued, or taken into a turn, is not queued again.
     /// `origin` marks what the person wrote themselves.
     pub(crate) async fn queue_input(
@@ -770,8 +795,21 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let steered = self.steer_input(intent, None).await?;
-        self.queue_unsteered(intent, steered, None)
+        self.deliver_input_from(intent, None).await
+    }
+
+    /// A backend link's message follows the same path, keeping its verified
+    /// sender both when a turn takes it and while it waits in the queue.
+    pub(crate) async fn deliver_input_from(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        from: Option<&dure_app::AgentNoticeSenderV1>,
+    ) -> Result<(), AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        let steered = self.steer_input_from(intent, None, from).await?;
+        self.queue_unsteered_from(intent, steered, None, from)
             .await
             .map(|_| ())
     }
@@ -789,6 +827,18 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
+        self.steer_input_from(intent, origin, None).await
+    }
+
+    async fn steer_input_from(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        from: Option<&dure_app::AgentNoticeSenderV1>,
+    ) -> Result<InputState, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
         intent
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
@@ -802,7 +852,7 @@ where
             if let Ok(commands) = self.commands(&intent.interaction_session_id).await {
                 let _ = self
                     .service
-                    .steer_turn(commands.as_ref(), &steer, origin)
+                    .steer_turn_from(commands.as_ref(), &steer, origin, from)
                     .await;
             }
         }
@@ -822,6 +872,20 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
+        self.queue_unsteered_from(intent, steered, origin, None)
+            .await
+    }
+
+    async fn queue_unsteered_from(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        steered: InputState,
+        origin: Option<AgentInputOriginV1>,
+        from: Option<&dure_app::AgentNoticeSenderV1>,
+    ) -> Result<HeldInput, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
         let intent = match steered {
             InputState::Undelivered => intent.clone(),
             InputState::SteerRefused => {
@@ -833,8 +897,8 @@ where
             }
             state => return Ok(held(intent, state)),
         };
-        self.service.enqueue_turn(&intent, origin, None).await?;
-        Ok(held(&intent, InputState::Queued))
+        self.queue_input(&intent, from, origin).await?;
+        Ok(held(&intent, self.intent_state(&intent).await?))
     }
 
     /// Tells the conversation's readers that Dure's notice that waits in its

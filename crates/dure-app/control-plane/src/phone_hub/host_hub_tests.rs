@@ -347,8 +347,9 @@ async fn a_hosts_own_hub_takes_the_persons_rules_from_a_computer() {
     let alerting = restarted.alerting().expect("the hub raises alerts");
     assert_eq!(
         alerting.owner.rules(),
+        // An older computer's rule for managed agents is taken and left
+        // (#3124).
         AlertRules {
-            managed_agent_done: true,
             agent_messages: true,
         }
     );

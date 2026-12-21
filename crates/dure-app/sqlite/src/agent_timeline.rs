@@ -463,6 +463,10 @@ async fn replace_runtime_on(
         && current.runtime == replacement.target
         && current.execution_profile == replacement.target_execution_profile
         && current.provider_conversation_ref == replacement.provider_conversation_ref
+        && replacement
+            .target_provider_id
+            .as_ref()
+            .is_none_or(|provider| provider == &current.provider_id)
     {
         let retired_source = sqlx::query_scalar::<_, i64>(
             r#"
@@ -593,6 +597,9 @@ async fn replace_runtime_on(
         "agent_execution_profile",
         &replacement.target_execution_profile,
     )?;
+    // Another provider's runtime starts a new conversation with no history
+    // of its own: the earlier provider's rows stay in this epoch, and
+    // nothing is seeded after them (#2857).
     sqlx::query(
         r#"
         UPDATE agent_interaction_sessions SET
@@ -603,7 +610,12 @@ async fn replace_runtime_on(
             updated_at_ms = ?6,
             execution_profile_json = ?7,
             timeline_epoch = ?8,
-            history_complete = CASE WHEN ?9 THEN 0 ELSE history_complete END
+            history_complete = CASE
+                WHEN ?9 THEN 0
+                WHEN ?10 IS NOT NULL THEN 1
+                ELSE history_complete
+            END,
+            provider_id = COALESCE(?10, provider_id)
         WHERE interaction_session_id = ?1
         "#,
     )
@@ -616,6 +628,12 @@ async fn replace_runtime_on(
     .bind(target_execution_profile)
     .bind(target_timeline_epoch.as_str())
     .bind(opens_timeline)
+    .bind(
+        replacement
+            .target_provider_id
+            .as_ref()
+            .map(dure_app::ProviderIdV1::as_str),
+    )
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("replace_agent_interaction_runtime", error))?;
@@ -2803,13 +2821,14 @@ pub(crate) async fn record_steer_intent(
     pool: &SqlitePool,
     intent: &AgentStartTurnIntentV1,
     origin: Option<dure_app::AgentInputOriginV1>,
+    from: Option<&dure_app::AgentNoticeSenderV1>,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     intent.validate()?;
     let mut connection = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
-    let result = record_steer_intent_on(&mut connection, intent).await?;
+    let result = record_steer_intent_on(&mut connection, intent, from).await?;
     if result.newly_prepared {
         crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
     }
@@ -2822,9 +2841,10 @@ pub(crate) async fn record_steer_intent(
 
 /// A steer joins the RUNNING turn: one durable user row under the active
 /// turn's id, no TurnStarted lifecycle row, same idempotent effect tracking.
-async fn record_steer_intent_on(
+pub(crate) async fn record_steer_intent_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
+    from: Option<&dure_app::AgentNoticeSenderV1>,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     if let Some(mut receipt) = turn_effect_on(
         connection,
@@ -2863,6 +2883,16 @@ async fn record_steer_intent_on(
             reason: "the steering target is no longer the active turn".into(),
         });
     }
+    let body = match from {
+        Some(from) => {
+            from.validate()?;
+            AgentTimelineItemBodyV1::Notice {
+                notice: dure_app::AgentNoticeV1::remote_message(from.clone()),
+                markdown: intent.input.clone(),
+            }
+        }
+        None => crate::child_result_notices::input_body_on(connection, intent).await?,
+    };
     let user = AgentTimelineItemDraftV1 {
         item_id: stable_item_id(
             "user-message",
@@ -2874,7 +2904,7 @@ async fn record_steer_intent_on(
         turn_id: Some(intent.turn_id.clone()),
         client_message_id: Some(intent.client_message_id.clone()),
         provider_message_id: None,
-        body: crate::child_result_notices::input_body_on(connection, intent).await?,
+        body,
         created_at_ms: intent.requested_at_ms,
     };
     append_item_on(connection, &binding, &user).await?;
@@ -3132,6 +3162,15 @@ async fn complete_turn_effect_on(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
+    if completion.state == AgentTurnEffectStateV1::Failed {
+        crate::agent_queued_steer::requeue_refused_on(
+            connection,
+            &binding,
+            &receipt.intent,
+            completion.updated_at_ms,
+        )
+        .await?;
+    }
     turn_effect_on(
         connection,
         &completion.interaction_session_id,
@@ -3492,6 +3531,12 @@ async fn read_on(
             .unwrap_or_else(|| request.cursor.as_ref().expect("validated cursor").clone()),
         AgentTimelineReadDirectionV1::Tail => latest_cursor,
     };
+    let rows = crate::remote_message_notices::project_replaced_steers(
+        connection,
+        &binding.interaction_session_id,
+        rows,
+    )
+    .await?;
     let live_text = live_text_for_session(connection, &binding.interaction_session_id).await?;
     let pending_requests = pending_for_runtime(
         connection,

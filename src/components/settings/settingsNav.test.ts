@@ -43,7 +43,7 @@ describe("Settings by subject", () => {
     for (const [id, label] of [
       ["terminal", "settings.appearance.lineHeight.title"],
       ["terminal", "settings.general.autoSaveDelay.title"],
-      ["notifications", "settings.notifications.event.managedAgentDone.title"],
+      ["notifications", "settings.notifications.event.agentMessage.title"],
       ["mobile", "settings.mobilePairing.title"],
       ["updates", "agents.update.auto.title"],
       ["macos", "settings.macosPerms.usb.label"],

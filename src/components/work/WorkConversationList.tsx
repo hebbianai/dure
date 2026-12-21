@@ -1,45 +1,58 @@
-import { Bot, Paperclip } from "lucide-react";
+import { WorkNewRow } from "./WorkNewRow";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { Paperclip, TriangleAlert } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
-import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
+import { WorkListHead } from "@/components/work/WorkListHead";
+import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
+import { useWorkFound } from "@/components/work/useWorkFound";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
+import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
 /** The new Work screen's list (#2651): one row for each agent the person
- * works with, what waits for them first. */
+ * works with, what waits for them first. While they search, every agent
+ * and conversation that matches, with nothing folded away. */
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
+	const newOpen = useWorkNewStore((state) => state.open);
 	const all = useWorkConversationStore((state) => state.all);
 	const showAll = useWorkConversationStore((state) => state.showAll);
 	const select = useWorkConversationStore((state) => state.select);
 	// Times say "Yesterday" from midnight on.
 	useLocalDayTick();
-	const rows = all ? list.rows : list.rows.slice(0, list.shown);
+	const found = useWorkFound(list);
+	const rows = found ?? (all ? list.rows : list.rows.slice(0, list.shown));
 	return (
 		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
-			<SectionHeaderRow as="h2" className="shrink-0" label={t("work.title")} />
-			{list.rows.length === 0 ? (
-				<p className="px-3 py-2 text-meta text-muted-foreground">{t("work.list.empty")}</p>
+			<WorkListHead />
+			<WorkNewRow />
+			{rows.length === 0 ? (
+				<p className="px-3 py-2 text-meta text-muted-foreground">
+					{t(found ? "work.conversations.noMatches" : "work.list.empty")}
+				</p>
 			) : (
 				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pb-3">
 					<ul className="flex flex-col gap-px px-1.5">
 						{rows.map((row) => (
 							<li key={row.key}>
-								<WorkConversationRow
-									row={row}
-									selected={row.key === list.selected?.key}
-									onSelect={() => select(row.key)}
-								/>
+								<WorkRowMenu row={row}>
+									<WorkConversationRow
+										row={row}
+										selected={!newOpen && row.key === list.selected?.key}
+										onSelect={() => { useWorkNewStore.getState().close(); select(row.key); }}
+									/>
+								</WorkRowMenu>
 							</li>
 						))}
 					</ul>
-					{!all && list.shown < list.rows.length && (
+					{!found && !all && list.shown < list.rows.length && (
 						<button
 							type="button"
 							className="mx-1.5 mt-1 rounded-md px-2 py-1 text-left text-meta text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground"
@@ -77,7 +90,7 @@ function WorkConversationRow({
 	onSelect(): void;
 }) {
 	const name = useRowName(row);
-	const activity = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
+	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
 	const words = rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
 	const unread = row.direct?.unread ?? 0;
@@ -91,21 +104,26 @@ function WorkConversationRow({
 			)}
 			onClick={onSelect}
 		>
-			{row.agent ? (
-				<AgentActivityGlyph
-					size={14}
-					provider={row.agent.app.provider}
-					activity={activity}
-					className="h-4 items-center"
-				/>
-			) : (
-				<Bot aria-hidden="true" className="mt-px size-3.5 shrink-0 text-muted-foreground" />
-			)}
+			{/* An agent this app doesn't list has no provider to show, and
+			    the same dot while it waits. */}
+			<AgentActivityGlyph
+				agent
+				size={14}
+				provider={row.agent?.app.provider}
+				activity={rowMarkState(row.waits, session)}
+				className="h-4 items-center"
+			/>
 			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 				<span className="flex min-w-0 items-center gap-1.5">
 					<span className={cn("min-w-0 flex-1 truncate text-xs", row.waits ? "font-medium text-foreground" : "text-foreground/90")}>
 						{name}
 					</span>
+					{row.direct?.notSent && (
+						<TriangleAlert
+							aria-label={t("work.conversations.notSent")}
+							className="size-3 shrink-0 text-status-error"
+						/>
+					)}
 					{files > 0 && (
 						<Paperclip
 							aria-label={t("work.conversations.files", { count: files })}
@@ -136,23 +154,22 @@ function WorkConversationRow({
 	);
 }
 
-/** What the person has not read yet, under the row's time in the accent of
- * the timeline's "New" line: a dot, with the number when there is more than
- * one (#2970). A screen reader hears the number with "unread". */
+/** How many words the person has not read yet, under the row's time in the
+ * accent of the timeline's "New" line, from two up (#2970). One unread has no
+ * second sign: the dot on the row's mark says it already. A screen reader
+ * hears the number with "unread" either way. */
 function UnreadMark({ count }: { count: number }) {
+	const said = <span className="sr-only">, {t("work.conversations.unread", { count })}</span>;
+	if (count < 2) return said;
 	return (
 		<span className="flex h-4 shrink-0 items-center">
-			{count > 1 ? (
-				<span
-					aria-hidden="true"
-					className="min-w-4 rounded-full bg-status-warn px-1 text-center text-[10px] leading-4 font-medium text-background tabular-nums"
-				>
-					{count > 99 ? "99+" : count}
-				</span>
-			) : (
-				<span aria-hidden="true" className="size-2 rounded-full bg-status-warn" />
-			)}
-			<span className="sr-only">, {t("work.conversations.unread", { count })}</span>
+			<span
+				aria-hidden="true"
+				className="min-w-4 rounded-full bg-status-warn px-1 text-center text-[10px] leading-4 font-medium text-background tabular-nums"
+			>
+				{count > 99 ? "99+" : count}
+			</span>
+			{said}
 		</span>
 	);
 }

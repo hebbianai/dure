@@ -54,9 +54,11 @@ recorded. The runners do the same for theirs.
 ## Which smoke for which change
 
 "Apple silicon" below means the command builds Hmux with the Ghostty terminal
-core, so it needs a Mac with Apple silicon: elsewhere the step that prepares the
-core's proof stops and says so (see
+core for macOS, so it needs a Mac with Apple silicon: elsewhere the step that
+prepares the core's proof stops and says so (see
 [without a Mac with Apple silicon](../../CONTRIBUTING.md#without-a-mac-with-apple-silicon)).
+Single Hmux crates can be
+[tested on Linux x86_64](../../CONTRIBUTING.md#hmux-tests-on-linux).
 Every smoke through the app runner builds it.
 
 | Change | Package scripts | Runs on | Needs |
@@ -91,6 +93,7 @@ Every smoke through the app runner builds it.
 | CLI | `pnpm test:dure-tui` | macOS; Linux untested | Rust, python3 |
 | | `pnpm test:cli-hmux-space-owner` | Apple silicon, app runner | |
 | Mobile | `pnpm test:mobile-simulator` | Apple silicon, app runner | Xcode and its iOS Simulator |
+| | `pnpm test:hmux-phone-hub-native`: the backend's phone hub serves a phone from real Hmux with no app running. A prompt needs the product Hmux runtime, which this command builds. The nightly full verification of main runs it | Apple silicon | Rust |
 | | `pnpm test:mobile-android` | Apple silicon, app runner | a JDK and the Android SDK in `ANDROID_HOME` (default `~/Library/Android/sdk`) with build-tools 35.0.0, platform android-35, the emulator and the android-35 arm64-v8a Google Play system image; it creates its own emulator and adb server |
 | Windows desktop | `pnpm app:windows:doctor`, `pnpm app:windows:verify` | Windows x86_64 | see [Windows and Linux desktop](../../CONTRIBUTING.md#windows-and-linux-desktop) |
 | Linux desktop | `pnpm app:linux:doctor`, then `sh scripts/qa/linux-package-smoke.sh <AppImage or installed dure>` | Linux | a display (`xvfb-run -a`), `xdotool`, `setsid` and `jq`; with `DURE_LINUX_SMOKE_TERMINAL=1`, python3; with `DURE_LINUX_SMOKE_AGENT=1`, the fake `claude` first on `PATH` |

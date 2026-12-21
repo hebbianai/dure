@@ -1,6 +1,7 @@
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { BACKEND_RECOVERY, formatRecoveryOutcome, recoveryGuidance, restartNowLines } from "./managed-rehost-preview.mjs";
 import { runCommandLine, withAgentId } from "./run-reference.mjs";
+import { resumeLoginSteps } from "./runtime-source-busy.mjs";
 
 /** What to run next about one recovery. A preview is applied by name, and so
  * is a recovery that is safe to repeat. Once any other operation may have been
@@ -22,8 +23,11 @@ export function runRecoverySteps(recovery, reference) {
     ...(continuation.restartNow ? restartNowLines(continuation) : []),
   ];
   // A running Agent the backend refused to restart between turns. One refused
-  // for its conversation has no restart now that could help.
-  if (state === "refused") return continuation.restartNow ? restartNowLines(continuation) : [];
+  // for its conversation has no restart now that could help, and a Resume
+  // refused for its own login names its own step.
+  if (state === "refused") {
+    return continuation.restartNow ? restartNowLines(continuation) : resumeLoginSteps(recovery.error, reference);
+  }
   // The backend answered that nothing started; a new resume reads it again.
   if (state === "failed") return [`Status: ${runCommandLine(reference, "show")}`, `Resume again: ${resume}`];
   return [

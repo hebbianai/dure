@@ -233,6 +233,7 @@ pub(crate) async fn replace_runtime_during_a_turn(
             target_execution_profile: binding.execution_profile.clone(),
             provider_conversation_ref: binding.provider_conversation_ref.clone(),
             replaced_at_ms: binding.updated_at_ms + 1,
+            target_provider_id: None,
         })
         .await
         .unwrap()

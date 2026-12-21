@@ -20,7 +20,7 @@ import { parse } from "yaml";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { REPLACED_ENTRY_STEP } from "./lib/main-merge-queue.mjs";
 import { MACOS_LABEL } from "./lib/pull-request-macos-checks.mjs";
-import { classifyChangedPaths, PUSH_GATE_SCOPES } from "./lib/push-gate-scope.mjs";
+import { classifyChangedPaths, onSensitiveGround, PUSH_GATE_SCOPES, SENSITIVE_GROUND, suiteOwnsPath } from "./lib/push-gate-scope.mjs";
 import {
   DEADLINE_SENSITIVE_PROCESS_TEST_PATHS,
   NODE_TEST_PATHS,
@@ -38,9 +38,12 @@ import {
   HOSTED_MACOS_JOBS,
   LINUX_LINTED_JOBS,
   PARTLY_MACOS_JOBS,
+  LONG_JOB_NAMES,
   planPublicCi,
+  pullRequestPasses,
   replacedEntry,
   RUST_JOB_SCOPES,
+  TRUSTED_RUN_HOURS,
 } from "./public-ci.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -70,6 +73,11 @@ const codeResults = {
   RELAY_RESULT: "RUN_RELAY_CHECKS",
 };
 const fixtures = [];
+// Test the hosted branch here; ci-queue-runners.test.mjs exhausts event routing.
+const hostedRunner = (job, os = "ubuntu-24.04") => job["runs-on"].startsWith("${{")
+  ? runInNewContext(job["runs-on"].slice(3, -2), { vars: {}, github: {}, matrix: { os } })
+  : job["runs-on"];
+
 // Evaluates a GitHub expression as JavaScript, with GitHub's null-safe property
 // access and hyphenated job ids.
 const evaluateExpression = (source, context) =>
@@ -184,7 +192,7 @@ describe("public CI main pushes", () => {
   it("gives the planner no actor identity, ref or credentials to exempt a push with", () => {
     const plan = workflow.jobs.plan.steps.find((step) => step.id === "plan");
     expect(Object.keys(plan.env).sort()).toEqual([
-      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA", "CI_MACOS_REQUEST", "CI_STALE_MAIN_CACHES", "CI_TIER",
+      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA", "CI_MACOS_REQUEST", "CI_PASSED_IN_PULL_REQUEST", "CI_STALE_MAIN_CACHES", "CI_TIER",
     ]);
     // Only after-merge.yml sets it. It selects what no change waited for.
     expect(plan.env.CI_TIER).toBe("${{ inputs.tier }}");
@@ -220,11 +228,13 @@ describe("public CI main pushes", () => {
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     // In the merge queue it reads whether GitHub still has the entry (#2866).
     const replaced = workflow.jobs.plan.steps.find((step) => step.name === "Stop if GitHub replaced this merge queue entry");
+    // And what its pull request's own run passed.
+    const passed = workflow.jobs.plan.steps.find((step) => step.id === "passed");
     // The only other step with the token cancels the run, in a job that checks nothing out.
     const [cancel] = workflow.jobs["stop-early"].steps;
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
-        if (![lookup, labels, cache, giveWay, replaced, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
+        if (![lookup, labels, cache, giveWay, replaced, passed, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
       }
     }
     expect(lookup["continue-on-error"]).toBeUndefined();
@@ -1042,6 +1052,97 @@ describe("public CI workflow wiring", () => {
     }
   });
 
+  it("gives the plan the long jobs that a merge queue entry's pull request passed in its own run", () => {
+    const steps = workflow.jobs.plan.steps;
+    const step = steps.find((candidate) => candidate.id === "passed");
+    expect(step.run).toBe("node scripts/public-ci.mjs pull-request-passes");
+    expect(step.if).toBe("github.event_name == 'merge_group'");
+    expect(step.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
+    const plan = steps.find((candidate) => candidate.id === "plan");
+    expect(steps.indexOf(step)).toBeLessThan(steps.indexOf(plan));
+    expect(plan.env.CI_PASSED_IN_PULL_REQUEST).toBe("${{ steps.passed.outputs.jobs }}");
+    // Each long job's names match its jobs in the workflow, and no other job.
+    expect(Object.keys(LONG_JOB_NAMES)).toEqual(Object.keys(LONG_JOBS));
+    const names = Object.values(workflow.jobs).flatMap((job) =>
+      job.strategy?.matrix?.part ? job.strategy.matrix.part.map((part) => job.name.replace("${{ matrix.part }}", part)) : [job.name ?? ""],
+    );
+    const owners = { runAppTests: "app", runDesktopChecks: "desktop", runHmuxChecks: "hmux" };
+    for (const [key, pattern] of Object.entries(LONG_JOB_NAMES)) {
+      const job = workflow.jobs[owners[key]];
+      const own = job.strategy?.matrix?.part ? job.strategy.matrix.part.map((part) => job.name.replace("${{ matrix.part }}", part)) : [job.name];
+      expect(names.filter((name) => pattern.test(name)), key).toEqual(own);
+    }
+  });
+
+  it("trusts a pull request's newest green run on its head from the last hours, and nothing it can't read", () => {
+    const head = "c".repeat(40);
+    const now = Date.parse("2026-12-21T12:00:00Z");
+    const hoursAgo = (hours) => new Date(now - hours * 3_600_000).toISOString();
+    const job = (name, conclusion = "success") => ({ name, conclusion });
+    const passes = ({ runs = [], jobs = {}, pull = { head: { sha: head } }, branch = `gh-readonly-queue/main/pr-77-${"0".repeat(40)}` }) =>
+      pullRequestPasses({
+        repository: "hebbianai/dure",
+        branch,
+        now,
+        api: (route) => {
+          if (route === "repos/hebbianai/dure/pulls/77") {
+            if (pull instanceof Error) throw pull;
+            return pull;
+          }
+          if (route === `repos/hebbianai/dure/actions/workflows/public-repository.yml/runs?event=pull_request&status=success&head_sha=${head}&per_page=20`) {
+            return { workflow_runs: runs };
+          }
+          const id = route.match(/\/actions\/runs\/(\d+)\/jobs\?filter=latest&per_page=100&page=1$/)?.[1];
+          if (id && jobs[id]) return { total_count: jobs[id].length, jobs: jobs[id] };
+          throw new Error(`unexpected route ${route}`);
+        },
+      }).jobs;
+    const run = (id, hours) => ({ id, head_sha: head, created_at: hoursAgo(hours), html_url: `https://example.invalid/${id}` });
+    const green = [job("App core checks (lints)"), job("App core checks (tests)"), job("App core checks (backends)"), job("Desktop checks", "skipped")];
+    expect(passes({ runs: [run(1, 30), run(2, 2)], jobs: { 2: green } })).toEqual(["runAppTests"]);
+    // The newest run counts, and every part of a long job must have passed in it.
+    expect(passes({ runs: [run(2, 2), run(3, 1)], jobs: { 2: green, 3: [job("App core checks (tests)"), job("App core checks (backends)", "failure")] } })).toEqual([]);
+    expect(passes({ runs: [run(1, TRUSTED_RUN_HOURS + 1)], jobs: { 1: green } })).toEqual([]);
+    expect(passes({ runs: [{ ...run(2, 2), head_sha: "d".repeat(40) }], jobs: { 2: green } })).toEqual([]);
+    expect(passes({ runs: [run(2, 2)], jobs: { 2: [job("App core checks (lints)")] } })).toEqual([]);
+    expect(passes({ branch: "main", runs: [run(2, 2)], jobs: { 2: green } })).toEqual([]);
+    expect(passes({ pull: new Error("HTTP 502"), runs: [run(2, 2)], jobs: { 2: green } })).toEqual([]);
+    expect(passes({ runs: [run(2, 2)], jobs: {} })).toEqual([]);
+  });
+
+  it("names, for each sensitive area, files of a long part that still exist", () => {
+    const tracked = execFileSync("git", ["-C", repositoryRoot, "ls-files", "-z"], {
+      env: withoutLocalGitOverrides(),
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    }).split("\0");
+    // An entry that no long part's tests cover would protect nothing.
+    const ownedByALongPart = (path) => Object.values(LONG_JOBS).some((suite) => suiteOwnsPath(suite, path));
+    for (const [area, starts] of Object.entries(SENSITIVE_GROUND)) {
+      for (const start of starts) {
+        const matching = tracked.filter((path) => new RegExp(`^(?:${start})`).test(path));
+        expect(matching.some(ownedByALongPart), `${area}: ${start}`).toBe(true);
+      }
+    }
+    const sensitive = [
+      "crates/dure-app/sqlite/src/schema/migration.rs",
+      "crates/dure-app/src/agent_runtime_close.rs",
+      "crates/dure-app/team/src/wire.rs",
+      "cli/lib/updater-signature.mjs",
+      "hmux/crates/hmux-cli/src/key_removal.rs",
+      "src-tauri/src/secrets.rs",
+    ];
+    const elsewhere = [
+      "crates/dure-app/control-plane/src/workflow_tests.rs",
+      "crates/dure-app/src/schedule.rs",
+      "hmux/crates/hmux-host/src/terminal_replay/agent_progress.rs",
+      "docs/maintainers/ci.md",
+    ];
+    for (const path of [...sensitive, ...elsewhere]) expect(tracked, path).toContain(path);
+    for (const path of sensitive) expect(onSensitiveGround(path), path).toBe(true);
+    for (const path of elsewhere) expect(onSensitiveGround(path), path).toBe(false);
+  });
+
   it("runs the parts of the app core gate side by side, which together are the whole gate", () => {
     const job = workflow.jobs.app;
     expect([job.needs].flat()).toEqual(["plan"]);
@@ -1080,8 +1181,9 @@ describe("public CI workflow wiring", () => {
     const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
     for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    // The parts share one copy, which the control plane's saves: all but one build that package.
-    expect(cache.if).toBeUndefined();
+    // Hosted parts share the control plane's copy. Persistent runners keep
+    // their local caches without the action's destructive cargo/bin cleanup.
+    expect(cache.if).toBe("runner.environment == 'github-hosted'");
     expect(cache.with).toEqual({
       workspaces: "crates/dure-app\n",
       "shared-key": "app-core",
@@ -1119,7 +1221,7 @@ describe("public CI workflow wiring", () => {
     const { os, exclude } = job.strategy.matrix;
     const excluded = (planned) =>
       exclude.map((entry) => evaluateExpression(entry.os, { needs: { plan: { outputs: { run_macos_turn: planned } } } }));
-    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     expect(os).toEqual(systems);
     expect(excluded("false")).toEqual(["macos-15"]);
     expect(excluded("true")).toEqual(["none"]);
@@ -1144,7 +1246,7 @@ describe("public CI workflow wiring", () => {
 
   it("checks the phone crate on Linux with its local gate's commands, and compiles it for iOS on macOS", () => {
     const job = workflow.jobs["mobile-rust"];
-    const on = (system) => job.steps.filter((step) => step.if === undefined || step.if === `runner.os == '${system}'`);
+    const on = (system) => job.steps.filter((step) => step.if === undefined || evaluateExpression(step.if, { runner: { os: system, environment: "github-hosted" } }));
     const commands = (system) => on(system).map((step) => step.run).filter(Boolean);
     // The local gate wraps the same commands in the build storage admission a
     // shared computer needs, which a hosted runner doesn't.
@@ -1171,8 +1273,9 @@ describe("public CI workflow wiring", () => {
     // rustup installs the iOS standard library with the pinned toolchain.
     const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
     expect(toolchain.targets).toContain("aarch64-apple-ios");
-    for (const step of job.steps.filter((step) => step.if)) expect(["runner.os == 'Linux'", "runner.os == 'macOS'"]).toContain(step.if);
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    expect(cache.if).toBe("runner.environment == 'github-hosted'");
+    for (const step of job.steps.filter((step) => step.if && step !== cache)) expect(["runner.os == 'Linux'", "runner.os == 'macOS'", "runner.os == 'Linux' && runner.environment == 'github-hosted'"]).toContain(step.if);
     // The pairing tests build the Hmux CLI into the crate's own target, which is
     // the one folder the cache keeps.
     expect(cache.with.workspaces.trim().split("\n")).toEqual(["mobile/src-tauri"]);
@@ -1187,7 +1290,7 @@ describe("public CI workflow wiring", () => {
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_windows_checks == 'true' }}");
     expect(job.strategy.matrix.os).toEqual(["windows-2025"]);
-    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     // PowerShell, a Windows job's default: the vendored OpenSSL's build needs
     // Strawberry Perl, and Git Bash puts its own perl first. Only the download
     // of Node, which builds nothing, runs in Git Bash.
@@ -1224,7 +1327,7 @@ describe("public CI workflow wiring", () => {
     expect([job.needs].flat()).toEqual(["plan"]);
     expect(job.if).toBe("${{ needs.plan.outputs.run_sampler_checks == 'true' }}");
     expect(job.strategy.matrix.os).toEqual(["ubuntu-24.04"]);
-    expect(job["runs-on"]).toBe("${{ matrix.os }}");
+    expect(hostedRunner(job, job.strategy.matrix.os[0])).toBe(job.strategy.matrix.os[0]);
     expect(job.steps.map((step) => step.run).filter(Boolean)).toEqual([
       "rustup show active-toolchain",
       "bash scripts/fetch-pinned-node.sh",
@@ -1281,13 +1384,14 @@ describe("public CI workflow wiring", () => {
     const standInChecks = STAND_INS.map((path) => `[ -e ${path} ] || echo "missing ${path}" >>"${log}"`).join("\n");
     writeFileSync(
       join(bin, "cargo"),
-      `#!/bin/sh\necho "cargo $*" >>"${log}"\n${standInChecks}\n${failOn ? `case "$*" in *"${failOn}"*) exit 3 ;; esac\n` : ""}`,
+      `#!/bin/sh\necho "cargo $*" >>"${log}"\n[ -z "\${HMUX_GHOSTTY_VT_PROOF_PREFIX+set}" ] || echo "proof given to cargo $*" >>"${log}"\n${standInChecks}\n${failOn ? `case "$*" in *"${failOn}"*) exit 3 ;; esac\n` : ""}`,
       { mode: 0o755 },
     );
     const run = spawnSync("sh", [resolve(repositoryRoot, "scripts/ci-rust-linux-lints.sh")], {
       cwd,
       encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}${posix.delimiter}${process.env.PATH}` },
+      // A proof for one target, as the macOS job exports, is never given to a lint.
+      env: { ...process.env, HMUX_GHOSTTY_VT_PROOF_PREFIX: join(cwd, "proof"), PATH: `${bin}${posix.delimiter}${process.env.PATH}` },
     });
     const commands = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
     return { cwd, run, commands };
@@ -1295,7 +1399,7 @@ describe("public CI workflow wiring", () => {
 
   it("lints on Linux what the Hmux and desktop checks build, without a step that needs a Mac", () => {
     const job = workflow.jobs["linux-lints"];
-    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(hostedRunner(job)).toBe("ubuntu-24.04");
     expect([job.needs].flat()).toEqual(["plan"]);
     const commands = job.steps.map((step) => step.run ?? "").join("\n");
     expect(commands).not.toMatch(/ghostty|pnpm/);
@@ -1305,16 +1409,20 @@ describe("public CI workflow wiring", () => {
     ]);
     expect(packageScripts["verify:push:rust-linux"]).toBe(LINUX_LINTS);
     expect(LINUX_LINTED_JOBS).toEqual(["runHmuxChecks", "runDesktopChecks"]);
-    // The commands of the Hmux and desktop gates, except the one that builds the
-    // Ghostty core.
-    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"].flatMap((name) => packageScripts[name].split(" && "));
-    const ghostty = gate.filter((command) => command.includes("--features terminal-state-stream"));
-    expect(ghostty).toHaveLength(1);
+    // The commands of the Hmux and desktop gates. On a Mac the test runner only
+    // adds its Ghostty proof to one, and another drops the proof again.
+    const gate = ["hmux:fmt", "hmux:clippy", "hmux:windows", "desktop:windows"]
+      .flatMap((name) => packageScripts[name].split(" && "))
+      .map((command) => command.replace(/^(?:node scripts\/run-hmux-tests\.mjs --|env -u HMUX_GHOSTTY_VT_PROOF_PREFIX) /, ""));
+    // The core that ships is linted for Linux and for Windows, the Windows one
+    // without the Mac's proof that the macOS job exports.
+    expect(gate.filter((command) => command.includes("--features terminal-state-stream"))).toHaveLength(2);
+    expect(packageScripts["hmux:windows"]).toMatch(/^env -u HMUX_GHOSTTY_VT_PROOF_PREFIX cargo clippy .*--target x86_64-pc-windows-msvc /);
     expect(packageScripts["verify:push:desktop"]).toContain("pnpm desktop:windows");
     const desktop = packageScripts["verify:push:desktop"].split(" && ").find((command) => command.startsWith("cargo clippy"));
     const { run, commands: ran } = runLinuxLints();
     expect(run.status, run.stderr).toBe(0);
-    expect(ran).toEqual([...gate.filter((command) => !ghostty.includes(command)), desktop]);
+    expect(ran).toEqual([...gate, desktop]);
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(cache.with.workspaces.trim().split("\n")).toEqual(["hmux", "src-tauri"]);
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' }}");
@@ -1425,7 +1533,7 @@ describe("public CI workflow wiring", () => {
     const job = workflow.jobs["macos-in-queue"];
     expect(job.name).toBe("macOS checks run in the merge queue");
     expect(job.if).toBe("${{ needs.plan.outputs.macos_in_queue == 'true' }}");
-    expect(job["runs-on"]).toBe("ubuntu-24.04");
+    expect(hostedRunner(job)).toBe("ubuntu-24.04");
     expect(job.steps[0].with).toMatchObject({ "persist-credentials": false, "sparse-checkout": "scripts" });
     const say = job.steps.at(-1);
     // A branch of another repository is a fork's.
@@ -1459,7 +1567,7 @@ describe("public CI workflow wiring", () => {
     expect(job.steps[proof].run).toContain("--target aarch64-apple-darwin");
     expect(job.steps[proof].run).toContain("HMUX_GHOSTTY_VT_PROOF_PREFIX=");
     expect(proof).toBeLessThan(job.steps.length - 1);
-    expect(workflow.jobs.app["runs-on"]).toBe("ubuntu-24.04");
+    expect(hostedRunner(workflow.jobs.app)).toBe("ubuntu-24.04");
   });
 
   it.each(["hmux", "desktop"])("restores the pinned Ghostty build inputs for %s from the Actions cache before preparing the proof", (name) => {
@@ -1769,6 +1877,28 @@ describe("public CI change planning", () => {
     expect(entry(documentation, relay)).toMatchObject({ runHmuxChecks: false, runRelayChecks: true });
     // Without the entry's base every check runs.
     expect(entry("", relay)).toMatchObject({ runHmuxChecks: true, reason: "missing-comparison" });
+  });
+
+  it("leaves out of a merge queue entry the long jobs its pull request passed, unless the change is on the sensitive ground", () => {
+    const fixture = repositoryFixture();
+    fixture.write("crates/dure-app/control-plane/src/workflow_tests.rs");
+    const plain = fixture.commit();
+    fixture.write("crates/dure-app/sqlite/src/schema/migration.rs");
+    const sensitive = fixture.commit();
+    fixture.write("crates/dure-app/control-plane/src/workflow_tests.rs", "again\n");
+    fixture.write("hmux/crates/hmux-host/src/session_host.rs");
+    const elsewhere = fixture.commit();
+    const plan = (base, head, eventName, passedInPullRequest) => {
+      fixture.git("checkout", "--quiet", "--detach", head);
+      return planPublicCi({ cwd: fixture.cwd, eventName, base, head, passedInPullRequest });
+    };
+    expect(plan(fixture.base, plain, "merge_group", [])).toMatchObject({ runAppTests: true });
+    expect(plan(fixture.base, plain, "merge_group", ["runAppTests"])).toMatchObject({ runAppTests: false, runAppChecks: true });
+    expect(plan(plain, sensitive, "merge_group", ["runAppTests"])).toMatchObject({ runAppTests: true });
+    // A pull request's run never leaves them out for that reason.
+    expect(plan(fixture.base, plain, "pull_request", ["runAppTests"])).toMatchObject({ runAppTests: true });
+    // Sensitive ground of another part doesn't bring this one back.
+    expect(plan(sensitive, elsewhere, "merge_group", ["runAppTests", "runHmuxChecks"])).toMatchObject({ runAppTests: false, runHmuxChecks: true });
   });
 
   it("skips code suites for documentation and README media, including newline filenames", () => {
@@ -2289,6 +2419,7 @@ describe("public CI change planning", () => {
     // accidental package imports fail as they would in the planning job.
     for (const path of [
       "scripts/public-ci.mjs",
+      "scripts/lib/ci-queue-wait.mjs",
       "scripts/lib/main-caches.mjs",
       "scripts/lib/git-environment.mjs",
       "scripts/lib/github-api.mjs",

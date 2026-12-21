@@ -2,12 +2,13 @@ import { randomUUID } from "node:crypto";
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
 import { listedAgentBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { agentDisplayName, agentMayRunOn, agentSelector, matchingAgents } from "./client-registry.mjs";
+import { agentDisplayName, agentMayRunOn, agentSelector, agentsByBeginning, matchingAgents }
+  from "./client-registry.mjs";
 import { agentRuntimeWakeTarget } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
-import { collectProjectCommand } from "./project-client.mjs";
+import { listProjects } from "./project-selector.mjs";
 import { beginsWith, idBeginning, nameOrShortId, shortForm, shortIds } from "./short-id.mjs";
 
 const MAX_INSPECTED_CANDIDATES = 8;
@@ -104,11 +105,9 @@ const liveFirst = (placed) => [...placed.filter(runsNow), ...placed.filter((run)
 
 /** The names the backend's project records give its projects, by project
  * ID, as `{ names }`, or `{ error }` when it cannot list them. */
-async function backendProjectNames({ backend, requestBackend }) {
-  const report = await collectProjectCommand({ action: "list", backend, requestBackend });
-  return report.kind === "dure.projects.list"
-    ? { names: new Map(report.projects.map((project) => [project.id, project.displayName])) }
-    : { error: report.error };
+async function backendProjectNames(scope) {
+  const { projects, error } = await listProjects(scope);
+  return projects ? { names: new Map(projects.map((project) => [project.id, project.displayName])) } : { error };
 }
 
 /** The name the backend's project records give the project the Agent of a
@@ -218,10 +217,11 @@ export function runtimeStateLabel(observation) {
 /** Each candidate by name, with the command that selects only it: by its
  * `selector`, or, when no name can, by the Agent ID its exact `retry`
  * carries, whole unless `short` text asks for the beginning that fits no
- * other candidate (short-id.mjs). A message --json also carries keeps it
+ * other candidate and is none of the `besides` words, such as the one that
+ * selected them all (short-id.mjs). A message --json also carries keeps it
  * whole. */
-export function formatRunCandidates(candidates = [], { short = false } = {}) {
-  const show = short ? shortIds(candidates.map((candidate) => candidate.agentId)) : (id) => id;
+export function formatRunCandidates(candidates = [], { short = false, besides = [] } = {}) {
+  const show = short ? shortIds(candidates.map((candidate) => candidate.agentId), besides) : (id) => id;
   return candidates.flatMap((candidate) => [
     `  ${candidate.name ?? "-"}\t${candidate.project ?? candidate.projectId ?? "-"}\t` +
       `${candidate.state ?? candidate.launchState ?? "-"}`,
@@ -255,8 +255,13 @@ function listedCandidate(registry, agent) {
  * unless `backend` is null, for the app, which acts on its Agents anywhere. */
 function clientAgentCandidates(registry, selector, backend, options) {
   if (registry?.state !== "available") return [];
+  return listedCandidates(registry, matchingAgents(registry, selector, options), backend);
+}
+
+/** `agents` of the app's list as candidates (clientAgentCandidates). */
+function listedCandidates(registry, agents, backend) {
   const seen = new Set();
-  return matchingAgents(registry, selector, options)
+  return agents
     .filter((agent) => (backend === null || agentMayRunOn(agent, backend)) && isDureDomainIdV1(agent.id) &&
       !seen.has(agent.id) && seen.add(agent.id))
     .map((agent) => listedCandidate(registry, agent));
@@ -422,18 +427,45 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
  * backend, and the Run records of `backend` (selectRunByBeginning), for the
  * app, whose own lookups take names and whole IDs: `{ agentId }`, `{ error }`
  * when it fits several, or `{}` for a selector that is no beginning, that a
- * name or an ID of either already selects, or that the records could not be
- * read for, which the caller then reports as it would without a beginning. */
+ * whole ID or a name alone selects, or that the records could not be read
+ * for, which the caller then reports as it would without a beginning. A name
+ * that is also the beginning of another Agent's ID selects several: the
+ * removal it is for is permanent, and text shows Agents by beginnings. */
 export async function wholeAgentId({ selector, retry, registry, backend, requestBackend }) {
-  if (!shortForm(selector) || matchingAgents(registry, selector, { beginnings: false }).length) return {};
-  if (!backend?.profile || backend.error) return {};
+  if (!shortForm(selector)) return {};
+  const listedNamesakes = matchingAgents(registry, selector, { beginnings: false });
+  const whole = ({ id, sessionId }) => id === selector || sessionId === selector;
+  if (listedNamesakes.some(whole) || !backend?.profile || backend.error) return {};
   const scope = { backend, requestBackend };
   const named = await listRunRecords({ ...scope, selector });
-  if (named.error || named.page.runs.length) return {};
-  const selection = await selectRunRecord({ page: named.page, selector, retry, ...scope,
-    listed: clientAgentCandidates(registry, selector, null), listAfter: (cursor) => listRunRecords({ ...scope, cursor }) });
-  if (selection.error) return selection.error.candidates ? selection : {};
-  return { agentId: selection.run?.agentId ?? selection.listed?.agentId };
+  if (named.error || named.page.runs.some((entry) => entry.agentId === selector || entry.operationId === selector)) {
+    return {};
+  }
+  const listed = registry?.state === "available"
+    ? listedCandidates(registry, agentsByBeginning(registry, selector), null) : [];
+  const selection = await selectRunRecord({ page: { ...named.page, runs: [] }, selector, retry, ...scope, listed,
+    listAfter: (cursor) => listRunRecords({ ...scope, cursor }) });
+  if (selection.error && !selection.error.candidates) return {};
+  const namesakes = uniqueAgents([...listedNamesakes.map((agent) => listedCandidate(registry, agent)),
+    ...named.page.runs.map((entry) => runCandidate(entry, retry))]);
+  if (namesakes.length === 0) {
+    return selection.error ? selection : { agentId: selection.run?.agentId ?? selection.listed?.agentId };
+  }
+  const fitting = selection.error?.candidates ?? [selection.run && runCandidate(selection.run, retry), selection.listed]
+    .filter(Boolean);
+  const others = fitting.filter((candidate) => !namesakes.some(({ agentId }) => agentId === candidate.agentId));
+  if (others.length === 0) return {};
+  // Each is retried by its ID, since the name is the word that selects several.
+  const candidates = [...namesakes, ...others].map((candidate) =>
+    ({ ...candidate, selector: undefined, retry: retry(candidate.agentId) }));
+  return { error: { code: "run_selector_ambiguous", candidates, message: `${candidates.length} Agents match ` +
+    `${selector}: by name and by the beginning of an ID. Retry with one of them:` } };
+}
+
+/** The candidates in order, each Agent once. */
+function uniqueAgents(candidates) {
+  return candidates.filter((candidate, index) =>
+    candidates.findIndex(({ agentId }) => agentId === candidate.agentId) === index);
 }
 
 /** The Agent a selector names on this backend: `{ run }` when it has a Run

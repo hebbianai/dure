@@ -14,12 +14,36 @@ export const AGENT_LOGIN_FAILURES = Object.freeze([
 /** A change that restarts the session on its own login, such as a project
  * move, checks that login before anything stops. The account registry's
  * refusal then names one of the failures above, as the backend maps it for a
- * running session; a Rust test reads this map too (#2662). */
+ * running session. A Rust test reads this map too (#2662). */
 export const OWN_LOGIN_REFUSALS = Object.freeze({
   provider_credential_profile_unavailable: "managed_provider_credential_unavailable",
   provider_credential_profile_stale_generation: "managed_provider_credential_stale",
 });
 
+/** Claude's Chat runtime names the same two failures in its own codes, which
+ * a Resume gives as its `reasonCode`. Only a Resume reads this map, so the
+ * other callers of `ownLoginFailure` are unchanged. A Rust test reads it too
+ * (#2662). */
+export const RESUME_LOGIN_REFUSALS = Object.freeze({
+  claude_conversation_credential_unavailable: "managed_provider_credential_unavailable",
+  claude_conversation_credential_stale: "managed_provider_credential_stale",
+});
+
+const mapped = (map, code) => (Object.hasOwn(map, code ?? "") ? map[code] : undefined);
+
 /** The login failure a refusal of the session's own login names, if any. */
-export const ownLoginFailure = (code) =>
-  Object.hasOwn(OWN_LOGIN_REFUSALS, code ?? "") ? OWN_LOGIN_REFUSALS[code] : undefined;
+export const ownLoginFailure = (code) => mapped(OWN_LOGIN_REFUSALS, code);
+
+/** The login failure a Resume refused for the session's own login names as
+ * its `reasonCode`: one of the failures above, or Claude's code for one of
+ * them. Undefined for any other code, which clients read as before
+ * (#2662). */
+export const resumeLoginFailure = (reasonCode) =>
+  AGENT_LOGIN_FAILURES.includes(reasonCode) ? reasonCode : mapped(RESUME_LOGIN_REFUSALS, reasonCode);
+
+/** Whether switching the session to its own account again clears this
+ * failure: the switch reads the account's registered login anew. Only a
+ * login registered again since the session started clears that way. A
+ * Codex session on another account folder doesn't, since a switch to the
+ * account it names answers that nothing changed (#2662). */
+export const clearsBySwitchingAgain = (failure) => failure === "managed_provider_credential_stale";

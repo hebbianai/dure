@@ -576,6 +576,7 @@ pub(super) async fn move_child_to_chat(
             requested_at_ms: at_ms,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1451,7 +1452,27 @@ impl AgentProviderCommands for RecordingCommands {
 pub(super) async fn chat_coordinator(
     state: &ServiceState,
 ) -> (ChatConversation, Arc<RecordingCommands>) {
-    let agent = AgentIdV1::new("chat-coordinator").unwrap();
+    chat_agent(
+        state,
+        "chat-coordinator",
+        "Chat coordinator",
+        "coordinator-conversation",
+        "interaction-retained",
+    )
+    .await
+}
+
+/// An Agent `agent` called `name` on the chat runtime, with its
+/// `conversation` in the interaction session `interaction` and a running
+/// provider that records the turns it starts.
+pub(super) async fn chat_agent(
+    state: &ServiceState,
+    agent: &str,
+    name: &str,
+    conversation: &str,
+    interaction: &str,
+) -> (ChatConversation, Arc<RecordingCommands>) {
+    let agent = AgentIdV1::new(agent).unwrap();
     let provider = ProviderIdV1::new("codex").unwrap();
     state
         .store
@@ -1459,17 +1480,20 @@ pub(super) async fn chat_coordinator(
             agent_id: agent.clone(),
             workspace_id: WorkspaceIdV1::new("workspace-1").unwrap(),
             provider_id: provider.clone(),
-            display_name: "Chat coordinator".into(),
+            display_name: name.into(),
             created_at_ms: 1,
             updated_at_ms: 1,
         })
         .await
         .unwrap();
-    let (_, binding) = initialize_structured_source_with_conversation(
+    let (_, binding) = initialize_structured_source_as(
         state,
         agent,
         provider,
-        Some("coordinator-conversation"),
+        Some(conversation),
+        None,
+        AgentExecutionProfileV1::ProviderDefault,
+        interaction,
     )
     .await;
     let commands = Arc::new(RecordingCommands::default());

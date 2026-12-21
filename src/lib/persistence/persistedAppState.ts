@@ -1,4 +1,5 @@
 import { type AgentChatSubmission, normalizeAgentChatSubmissions } from "@/lib/agents/chat/agentChatSubmission";
+import { normalizeAgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
 import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 // 영속 슬라이스와 그 정규화 — store에서 추출(god-file 다이어트).
@@ -14,8 +15,7 @@ import type { KeyChord, ShortcutOverride } from "@/lib/settings/shortcutBindings
 import { normalizeSessionsViewOptions } from "@/lib/sessions/sessionsViewOptions";
 import { normalizeQuickCommands } from "@/lib/workspace/pane/quickCommands";
 import {
-  DEFAULT_NOTIFY_PREFS,
-  normalizedNotificationSoundPreference,
+  normalizedNotifyPrefs,
   type AppStats,
   type NotifyPrefs,
 } from "@/lib/settings/notifyPrefs";
@@ -253,7 +253,9 @@ function normalizeCanonicalPersistedState(
   uiPrefs.railViews = normalizeRailViewMarks(uiPrefs.railViews, savedBeforeRailMarks);
   delete uiPrefs.surfaceOpacity;
   if (!isDureBackendProfileIdV1(uiPrefs.slackTeamProfileId)) delete uiPrefs.slackTeamProfileId;
-  if (typeof uiPrefs.agentUpdateNotNow !== "string") delete uiPrefs.agentUpdateNotNow;
+  const agentUpdateNotNow = normalizeAgentUpdateNotNow(uiPrefs.agentUpdateNotNow);
+  if (agentUpdateNotNow) uiPrefs.agentUpdateNotNow = agentUpdateNotNow;
+  else delete uiPrefs.agentUpdateNotNow;
   if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
   const agentUpdateAsks = normalizeAgentUpdateAsks(uiPrefs.agentUpdateAsks);
   if (agentUpdateAsks) uiPrefs.agentUpdateAsks = agentUpdateAsks;
@@ -309,11 +311,7 @@ function normalizeCanonicalPersistedState(
       : DEFAULT_TERMINAL_FONT_SIZE,
     terminalPrefs: normalizeTerminalPrefs(raw.terminalPrefs),
     uiPrefs: { ...DEFAULT_UI_PREFS, ...uiPrefs } as UiPrefs,
-    notifyPrefs: {
-      ...DEFAULT_NOTIFY_PREFS,
-      ...recordValue(raw.notifyPrefs),
-      sound: normalizedNotificationSoundPreference(recordValue(raw.notifyPrefs).sound),
-    } as NotifyPrefs,
+    notifyPrefs: normalizedNotifyPrefs(recordValue(raw.notifyPrefs)),
     stats: {
       agentsStarted: 0,
       prsCreated: 0,

@@ -2,10 +2,9 @@
 //! started a Run. A terminal Session receives one durable Message through the
 //! same path as `dure send --track` and is woken to read it. A Chat Agent
 //! receives the text as input in its conversation. What Dure writes itself
-//! reaches a running turn at the provider's next step, and otherwise starts
-//! the next turn; text Dure didn't write, such as a remote backend's message
-//! (#1799), only starts a turn of its own once no turn runs and no question
-//! or approval waits. A running turn is never interrupted.
+//! reaches a running turn at the provider's next step, as messages from
+//! people and other agents do. What no running turn takes waits for the
+//! next turn. A message never answers an open request or interrupts a turn.
 //!
 //! Each Message carries IDs its sender derives from what it reports, which
 //! are also its idempotency keys: a restarted control plane that sends the
@@ -83,13 +82,15 @@ pub(crate) enum Hearing {
     /// At its next step: in the running turn, which the provider takes up at
     /// its next tool step, or in the next turn. For what Dure writes itself.
     NextStep,
-    /// Only in a turn of its own, once no turn runs and no question or
-    /// approval waits for an answer. For text Dure didn't write, which must
-    /// never answer one.
+    /// Other agents' words, with a backend-verified sender where available.
+    /// Like person input, they reach the next step or wait in the queue;
+    /// they never answer or close an open request.
     OwnTurn,
-    /// As [`Self::OwnTurn`], and as the person's own input: text the person
-    /// wrote for this agent elsewhere, such as a channel message that
-    /// mentions it (#2651). It lifts a pause of theirs as their typing does.
+    /// The person's own input: text the person wrote for this agent
+    /// elsewhere, such as a Work or channel message that mentions it
+    /// (#2651). As their typing in the agent's own box does, it reaches the
+    /// running turn at its next step, and only what no running turn takes
+    /// waits for a turn of its own (#3132). It lifts a pause of theirs.
     PersonsTurn,
 }
 
@@ -290,8 +291,7 @@ async fn open_message(
 
 /// Gives the conversation's agent one Message, heard at its next step
 /// ([`crate::agent_conversation_api::AgentConversationApi::deliver_input`])
-/// or only in a turn of its own
-/// ([`crate::agent_conversation_api::AgentConversationApi::queue_input`]).
+/// or in the queue when no running turn takes it.
 /// One `from` someone waits as Dure's notice of who it is from (#1799);
 /// the agent's input is `input`, as this backend framed it.
 async fn give_input(
@@ -306,13 +306,23 @@ async fn give_input(
     let given = match hearing {
         Hearing::NextStep => state.agent_conversations.deliver_input(&intent).await,
         Hearing::OwnTurn => {
-            let queued = state.agent_conversations.queue_input(&intent, from, None);
-            queued.await
+            state
+                .agent_conversations
+                .deliver_input_from(&intent, from)
+                .await
         }
+        // The person's words reach the running turn as their typing does;
+        // only what no turn takes waits for one of its own (#3132).
         Hearing::PersonsTurn => {
             let person = Some(dure_app::AgentInputOriginV1::Person);
-            let queued = state.agent_conversations.queue_input(&intent, from, person);
-            queued.await
+            let conversations = &state.agent_conversations;
+            match conversations.steer_input(&intent, person).await {
+                Ok(steered) => conversations
+                    .queue_unsteered(&intent, steered, person)
+                    .await
+                    .map(|_| ()),
+                Err(error) => Err(error),
+            }
         }
     };
     given.map_err(|error| error.code().into())
