@@ -13,7 +13,7 @@ export function workListAgents(
 	relations: AgentRelations,
 	needsPerson: NeedsPersonMap,
 	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
-	activityTimes?: ReadonlyMap<string, number>,
+	activityTimes?: ReadonlyMap<Agent, number>,
 ) {
 	const named = new Map<string, Agent[]>();
 	for (const agent of agents) named.set(agent.id, [...(named.get(agent.id) ?? []), agent]);
@@ -30,7 +30,7 @@ export function workListAgents(
 	return agents.map((app): ListAgent & { app: Agent } => {
 		const { id } = app;
 		const state = displayStates[id];
-		const activityAt = activityTimes?.get(id);
+		const activityAt = activityTimes?.get(app);
 		const profile = agentBackendProfileId(app);
 		const manager = relations.managerOf(id);
 		const lead = leadOf(profile, manager);

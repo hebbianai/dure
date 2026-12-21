@@ -1,9 +1,10 @@
 //! The desktop app behind the task that owns its phone connection (#1246,
 //! design v2 4.1–4.4).
 //!
-//! What to do is decided in `dure_phone_hub::app_host`: where the hub lives,
-//! when it moves, when the app attaches. Here is only how this app does it:
-//! the hub it hosts itself, its backend, its data directory and its windows.
+//! What to do is decided in `dure_phone_hub::app_host`: when an earlier
+//! version's identity moves to the backend, and when the app attaches as the
+//! screen of the backend's hub. Here is only how this app does it: its backend,
+//! its data directory and its windows. The app hosts no hub of its own.
 
 use super::backend_hub::{BackendHub, BackendHubError, BackendHubStatus};
 use super::commands::HubState;
@@ -92,7 +93,6 @@ impl AppEffects for Desktop {
             stable: self.channel == crate::app_channel::STABLE_CHANNEL,
             handed_over: self.app_data.handed_over(),
             in_app_on: super::autostart::load(self.app_data.directory()).is_some(),
-            in_app_server_id: self.app_data.server_id(),
         }
     }
 
@@ -101,25 +101,6 @@ impl AppEffects for Desktop {
             return app_host::BackendHub::NoAnswer;
         }
         heard(super::team_switch::status(&self.app, &self.hub).await)
-    }
-
-    async fn start_in_app(&self) {
-        let started = self.blocking(super::commands::resume_in_app).await;
-        if let Err(error) = started {
-            eprintln!("[hub] Could not resume the phone hub: {error}");
-        }
-    }
-
-    async fn stop_in_app(&self) {
-        let stopped = self
-            .blocking(|app| {
-                super::commands::stop_in_app(app);
-                Ok(())
-            })
-            .await;
-        if let Err(error) = stopped {
-            eprintln!("[hub] Could not stop the phone hub: {error}");
-        }
     }
 
     async fn hand_over(&self) -> Result<(), HandOverError> {
@@ -339,8 +320,7 @@ mod tests {
     }
 
     /// A backend that has the hub and cannot say is asked again. One nobody
-    /// reaches says nothing, and an app whose phones are still its own goes on
-    /// serving them.
+    /// reaches says nothing, and is asked again too.
     #[test]
     fn a_status_that_failed_says_whether_a_backend_answered() {
         let relay = json!({ "running": false, "registered": false });

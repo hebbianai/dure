@@ -8,8 +8,8 @@ import { parse } from "yaml";
 
 const directory = new URL("../.github/workflows/", import.meta.url);
 const condition = "vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))";
-const route = "${{ " + condition + " && 'dure-queue' || 'ubuntu-24.04' }}";
-const matrixRoute = "${{ matrix.os == 'ubuntu-24.04' && " + condition + " && 'dure-queue' || matrix.os }}";
+const route = "${{ " + condition + " && 'dure-queue-v2' || 'ubuntu-24.04' }}";
+const matrixRoute = "${{ matrix.os == 'ubuntu-24.04' && " + condition + " && 'dure-queue-v2' || matrix.os }}";
 const hosted = (value) => typeof value === "string" && /^(ubuntu|macos|windows)-[\d.]+(?:-arm)?$/.test(value);
 const workflows = Object.fromEntries(readdirSync(directory).filter((name) => /\.ya?ml$/.test(name)).map((name) =>
   [name, parse(readFileSync(new URL(name, directory), "utf8"))]));
@@ -94,7 +94,7 @@ describe("queue runner admission in every workflow", () => {
                 }) : value;
                 const eligible = !hosted(value) && os === "ubuntu-24.04" && toggle === "self"
                   && (event === "merge_group" || (event === "push" && ref === "refs/heads/main"));
-                expect(result, `${job.name} ${event} ${ref} ${toggle} ${os}`).toBe(eligible ? "dure-queue" : hosted(value) ? value : os);
+                expect(result, `${job.name} ${event} ${ref} ${toggle} ${os}`).toBe(eligible ? "dure-queue-v2" : hosted(value) ? value : os);
               }
             }
           }

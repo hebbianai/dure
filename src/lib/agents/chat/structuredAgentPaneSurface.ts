@@ -37,13 +37,8 @@ interface StructuredAgentPaneRecoveryV1 {
 	readonly switchAccountTarget: string | null;
 	/** A local provider sign-in in the pane's dock (not for remote panes). */
 	readonly signIn: boolean;
-	/** The failure was already answered by an account handoff. */
-	readonly handedOff: {
-		readonly fromName?: string;
-		readonly toName: string;
-		/** The failed message can be sent again with one click. */
-		readonly resend: boolean;
-	} | null;
+	/** The failure was already answered by a move to another account. */
+	readonly answered: boolean;
 	/** The backend continues the failed turn at this Unix millisecond, once
 	 * the provider's limit has reset. */
 	readonly continuesAtMs: number | null;
@@ -146,7 +141,6 @@ export type StructuredAgentPaneCommand =
 	| { readonly kind: "new_conversation" }
 	| { readonly kind: "dismiss_conversation_failure" }
 	| { readonly kind: "recovery_switch_account" }
-	| { readonly kind: "resend_last_message" }
 	| { readonly kind: "sign_in" }
 	| { readonly kind: "resume_runtime_repair" };
 
@@ -214,13 +208,14 @@ function parseRecovery(
 		!hasOnlyKeys(candidate, [
 			"switchAccountTarget",
 			"signIn",
-			"handedOff",
+			"answered",
 			"continuesAtMs",
 			"held",
 			"moves",
 		]) ||
 		!nullableText(candidate.switchAccountTarget, ID_LIMIT) ||
 		typeof candidate.signIn !== "boolean" ||
+		typeof candidate.answered !== "boolean" ||
 		!(
 			candidate.continuesAtMs === null ||
 			nonNegativeInteger(candidate.continuesAtMs)
@@ -230,30 +225,10 @@ function parseRecovery(
 	const held = parseHeld(candidate.held);
 	const moves = parseMoves(candidate.moves);
 	if (held === undefined || !moves) return undefined;
-	let handedOff: StructuredAgentPaneRecoveryV1["handedOff"] = null;
-	if (candidate.handedOff !== null) {
-		const handoff = record(candidate.handedOff);
-		if (
-			!handoff ||
-			!hasOnlyKeys(handoff, ["fromName", "toName", "resend"]) ||
-			(handoff.fromName !== undefined &&
-				!boundedText(handoff.fromName, ID_LIMIT)) ||
-			!boundedText(handoff.toName, ID_LIMIT) ||
-			typeof handoff.resend !== "boolean"
-		)
-			return undefined;
-		handedOff = {
-			...(handoff.fromName !== undefined
-				? { fromName: handoff.fromName as string }
-				: {}),
-			toName: handoff.toName,
-			resend: handoff.resend,
-		};
-	}
 	return {
 		switchAccountTarget: candidate.switchAccountTarget as string | null,
 		signIn: candidate.signIn,
-		handedOff,
+		answered: candidate.answered,
 		continuesAtMs: candidate.continuesAtMs as number | null,
 		held,
 		moves,
@@ -412,7 +387,6 @@ const PLAIN_COMMANDS = new Set([
 	"new_conversation",
 	"dismiss_conversation_failure",
 	"recovery_switch_account",
-	"resend_last_message",
 	"sign_in",
 	"resume_runtime_repair",
 ]);

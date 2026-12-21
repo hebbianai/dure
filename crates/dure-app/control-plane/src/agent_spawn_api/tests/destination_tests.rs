@@ -94,7 +94,7 @@ async fn a_cloud_plan_survives_reopening_and_only_its_apply_is_refused() {
         .await
         .unwrap();
     }
-    drop(store);
+    store.close().await;
     let store = SqliteDomainStore::open(&path).await.unwrap();
     let (runs, _) = run_page(&store, None, AgentSpawnListing::All)
         .await
