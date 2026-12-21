@@ -71,3 +71,110 @@ async fn the_gateway_relays_an_outbox_read_that_waits_its_whole_deadline() {
     assert_eq!(request, REQUEST);
     assert_eq!(output, RESPONSE);
 }
+
+fn pipe_pair() -> (std::fs::File, std::fs::File) {
+    use std::os::fd::FromRawFd;
+    let mut fds = [0 as libc::c_int; 2];
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    unsafe {
+        (
+            std::fs::File::from_raw_fd(fds[0]),
+            std::fs::File::from_raw_fd(fds[1]),
+        )
+    }
+}
+
+/// When a remote client disconnects (`sshd` closes the gateway's stdout pipe)
+/// while a slow backend operation like `storage.inspect` is still running,
+/// the gateway exits promptly and closes its backend socket so the scan ends.
+#[tokio::test]
+async fn the_gateway_ends_and_closes_its_backend_socket_when_its_stdout_pipe_reader_leaves() {
+    use std::os::fd::AsRawFd;
+
+    let (gateway, mut backend) = UnixStream::pair().unwrap();
+    let (client_read, gateway_write) = pipe_pair();
+    let stdout_fd = gateway_write.as_raw_fd();
+    let gateway_out = tokio::fs::File::from_std(gateway_write);
+
+    let relay = tokio::spawn(async move {
+        relay_gateway_watching(gateway, REQUEST, gateway_out, output_peer_closed(stdout_fd)).await
+    });
+
+    // Backend receives the full request and begins a slow scan without writing yet.
+    let mut received = Vec::new();
+    backend.read_to_end(&mut received).await.unwrap();
+    assert_eq!(received, REQUEST);
+
+    // Client disconnects (e.g. Ctrl-C on `dure storage --backend <ssh>`).
+    drop(client_read);
+
+    let result = tokio::time::timeout(Duration::from_secs(2), relay)
+        .await
+        .expect("gateway should exit promptly once its stdout reader is gone")
+        .unwrap();
+    assert!(matches!(
+        result,
+        Err(ControlPlaneError::Io(ref error)) if error.kind() == io::ErrorKind::BrokenPipe
+    ));
+
+    // Closing the gateway's backend socket tells the backend that the client left.
+    let mut byte = [0_u8; 1];
+    let peer_closed = tokio::time::timeout(Duration::from_secs(2), async {
+        // Writing to the closed peer socket fails with BrokenPipe / EPIPE.
+        loop {
+            match backend.write(b"x").await {
+                Err(_) => return true,
+                Ok(0) => return true,
+                Ok(_) => {
+                    if backend.read(&mut byte).await.ok() == Some(0) {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        }
+    })
+    .await
+    .expect("backend should observe the closed gateway socket");
+    assert!(peer_closed);
+}
+
+#[tokio::test]
+async fn the_gateway_ends_when_its_stdout_socket_peer_leaves_and_keeps_serving_open_pipes() {
+    use std::os::fd::AsRawFd;
+
+    // Socket-backed stdout (as some sshd setups use): peer close ends the gateway.
+    let (gateway, mut backend) = UnixStream::pair().unwrap();
+    let (client_read, gateway_out) = UnixStream::pair().unwrap();
+    let stdout_fd = gateway_out.as_raw_fd();
+    let relay = tokio::spawn(async move {
+        relay_gateway_watching(gateway, REQUEST, gateway_out, output_peer_closed(stdout_fd)).await
+    });
+    let mut received = Vec::new();
+    backend.read_to_end(&mut received).await.unwrap();
+    assert_eq!(received, REQUEST);
+    drop(client_read);
+    let result = tokio::time::timeout(Duration::from_secs(2), relay)
+        .await
+        .expect("gateway should exit promptly once its stdout socket peer is gone")
+        .unwrap();
+    assert!(matches!(
+        result,
+        Err(ControlPlaneError::Io(ref error)) if error.kind() == io::ErrorKind::BrokenPipe
+    ));
+
+    // Open stdout pipe: a response arriving after several poll intervals succeeds.
+    let (gateway, backend) = UnixStream::pair().unwrap();
+    let (client_read, gateway_write) = pipe_pair();
+    let stdout_fd = gateway_write.as_raw_fd();
+    let gateway_out = tokio::fs::File::from_std(gateway_write);
+    let (relayed, request) = tokio::join!(
+        relay_gateway_watching(gateway, REQUEST, gateway_out, output_peer_closed(stdout_fd)),
+        answer_after(backend, Duration::from_millis(250)),
+    );
+    relayed.expect("gateway must relay normally while stdout reader stays open");
+    assert_eq!(request, REQUEST);
+    let mut got = Vec::new();
+    std::io::Read::read_to_end(&mut &client_read, &mut got).unwrap();
+    assert_eq!(got, RESPONSE);
+}

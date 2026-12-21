@@ -573,6 +573,29 @@ impl AgentRuntimeState {
         self.attention_id.as_deref()
     }
 
+    /// Whether the provider itself has reported its state from this process.
+    pub(crate) fn provider_reported(&self) -> bool {
+        self.source.as_deref() == Some("provider_event")
+    }
+
+    /// Whether this Host reading shows the session resting at its prompt and
+    /// ready to accept a queued inbox wake (#2410): running, waiting, no
+    /// blocking background work, and neither awaiting a person's input nor
+    /// stopped at a usage/rate limit.
+    pub(crate) fn ready_for_wake(&self, terminal_epoch: &str) -> bool {
+        self.is_well_formed(terminal_epoch)
+            && self.lifecycle == AgentRuntimeLifecycle::Running
+            && self.activity == AgentRuntimeActivity::Waiting
+            && (!self.background_work || self.scheduled_only)
+            && match self.attention {
+                AgentRuntimeAttention::None => true,
+                AgentRuntimeAttention::Error => self.limit_failure().is_none(),
+                AgentRuntimeAttention::InputRequired | AgentRuntimeAttention::ApprovalRequired => {
+                    false
+                }
+            }
+    }
+
     /// The turn ended, nothing runs, and only prompts the provider scheduled
     /// keep the session busy: no attention is open.
     fn is_settled_with_scheduled_work(&self) -> bool {

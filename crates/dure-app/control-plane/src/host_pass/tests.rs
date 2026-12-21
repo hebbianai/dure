@@ -576,8 +576,11 @@ async fn a_widening_reader_reads_every_open_native_agent_and_recovery_still_read
         hosts.show(name, usage_limit("attention-3"));
     }
     let (wake, mut wakes) = tokio::sync::mpsc::unbounded_channel();
-    let mut recovery =
-        crate::agent_recovery::NativeFailures::new(wake, hosts.state.native_limits.clone());
+    let mut recovery = crate::agent_recovery::NativeFailures::new(
+        wake,
+        hosts.state.native_limits.clone(),
+        Arc::clone(&hosts.state.native_recovery_watches),
+    );
     let mut recorder = Recorder::widening();
     let mut pass = HostPass::default();
     pass.read(
@@ -604,8 +607,11 @@ async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_
     }
     hosts.corrupt_authority("b").await;
     let (wake, mut wakes) = tokio::sync::mpsc::unbounded_channel();
-    let mut recovery =
-        crate::agent_recovery::NativeFailures::new(wake, hosts.state.native_limits.clone());
+    let mut recovery = crate::agent_recovery::NativeFailures::new(
+        wake,
+        hosts.state.native_limits.clone(),
+        Arc::clone(&hosts.state.native_recovery_watches),
+    );
     let mut recorder = Recorder::widening();
     let mut pass = HostPass::default();
     pass.read(

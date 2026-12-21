@@ -20,12 +20,14 @@
 //! account's reading with the one it decided on.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1};
 use dure_app_sqlite::NativeTerminalAgentV1;
 use tokio::sync::mpsc;
 
 use super::limit_episodes::{Episode, LimitEpisodes};
+use super::target_wait::TargetWatches;
 use crate::ServiceState;
 use crate::hmux_session_inspection::AgentRuntimeState;
 use crate::host_pass::{HostReader, HostReading};
@@ -39,21 +41,30 @@ pub(crate) struct NativeFailures {
     failing: BTreeSet<Episode>,
     /// The Agents of this pass whose switched runtime the owner waits on.
     watched: BTreeSet<AgentIdV1>,
+    /// The watched Agents this pass read unchanged.
+    unchanged_watched: BTreeSet<AgentIdV1>,
     /// The Agents of this pass whose provider reports its quotas per group
     /// of models.
     quota_groups: BTreeSet<AgentIdV1>,
     limits: LimitEpisodes,
+    watches: Arc<TargetWatches>,
 }
 
 impl NativeFailures {
-    pub(crate) fn new(wake: mpsc::UnboundedSender<AgentIdV1>, limits: LimitEpisodes) -> Self {
+    pub(crate) fn new(
+        wake: mpsc::UnboundedSender<AgentIdV1>,
+        limits: LimitEpisodes,
+        watches: Arc<TargetWatches>,
+    ) -> Self {
         Self {
             wake,
             sent: BTreeSet::new(),
             failing: BTreeSet::new(),
             watched: BTreeSet::new(),
+            unchanged_watched: BTreeSet::new(),
             quota_groups: BTreeSet::new(),
             limits,
+            watches,
         }
     }
 }
@@ -61,7 +72,7 @@ impl NativeFailures {
 impl HostReader for NativeFailures {
     fn wants(
         &mut self,
-        state: &ServiceState,
+        _state: &ServiceState,
         agent: &NativeTerminalAgentV1,
         authority: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
@@ -75,8 +86,7 @@ impl HostReader for NativeFailures {
         // probed while the owner waits for its Host to change.
         if agent.unfinished_attempt {
             if !authority.is_some_and(|authority| {
-                state
-                    .native_recovery_watches
+                self.watches
                     .watches(&agent.agent_id, &authority.terminal_epoch)
             }) {
                 let _ = self.wake.send(agent.agent_id.clone());
@@ -87,13 +97,10 @@ impl HostReader for NativeFailures {
         true
     }
 
-    fn read(&mut self, state: &ServiceState, reading: &HostReading) {
+    fn read(&mut self, _state: &ServiceState, reading: &HostReading) {
         if self.watched.contains(&reading.agent_id) {
-            if !state
-                .native_recovery_watches
-                .saw(&reading.agent_id, reading.runtime.revision())
-            {
-                let _ = self.wake.send(reading.agent_id.clone());
+            if self.watches.read(reading) {
+                self.unchanged_watched.insert(reading.agent_id.clone());
             }
             return;
         }
@@ -125,8 +132,12 @@ impl HostReader for NativeFailures {
 
     fn finish(&mut self, complete: bool) {
         let failing = std::mem::take(&mut self.failing);
+        let unchanged = std::mem::take(&mut self.unchanged_watched);
         self.watched.clear();
         self.quota_groups.clear();
+        for agent_id in self.watches.finish(&unchanged, complete) {
+            let _ = self.wake.send(agent_id);
+        }
         // Each episode is sent at most once per process, unless a newer
         // usage reading may decide it again; one that ended is forgotten, so
         // the set only holds failures that are still open, and so do the
@@ -147,7 +158,11 @@ pub(crate) async fn scan(
 ) -> Result<(), &'static str> {
     let mut failures = NativeFailures {
         sent: std::mem::take(sent),
-        ..NativeFailures::new(wake.clone(), state.native_limits.clone())
+        ..NativeFailures::new(
+            wake.clone(),
+            state.native_limits.clone(),
+            Arc::clone(&state.native_recovery_watches),
+        )
     };
     let outcome = crate::host_pass::HostPass::default()
         .read(state, &mut [&mut failures as &mut dyn HostReader])
@@ -440,6 +455,12 @@ mod tests {
         assert_eq!(hosts.probes(), [["a"]]);
         hosts.show("a", resting(4));
         assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
+
+        // A watched Host that stops answering in a complete pass also wakes
+        // the owner under the shared complete-pass rule (#2172).
+        watch(&hosts, &agent_id, 4);
+        hosts.print(None);
+        assert_eq!(scan_wakes(&hosts, &mut sent).await, ["a"]);
     }
 
     /// Recovery still owns an unfinished attempt of an Agent the Host pass
@@ -476,7 +497,11 @@ mod tests {
         let attempt_id = unfinished_attempt(&hosts, &agent_id).await;
         watch(&hosts, &agent_id, 3);
         let (wake, mut woken) = mpsc::unbounded_channel();
-        let mut failures = NativeFailures::new(wake, hosts.state.native_limits.clone());
+        let mut failures = NativeFailures::new(
+            wake,
+            hosts.state.native_limits.clone(),
+            Arc::clone(&hosts.state.native_recovery_watches),
+        );
         assert_eq!(read_with(&hosts, &mut failures, &mut woken).await, NOBODY);
 
         hosts
