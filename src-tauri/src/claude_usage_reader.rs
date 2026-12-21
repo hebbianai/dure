@@ -452,8 +452,6 @@ fn selects_login(environment: &[std::ffi::OsString], selected: Option<&Path>, ho
     same(&reads, &login) || roots.iter().any(|(_, root)| same(root, &login))
 }
 
-/// The stored login's OAuth access token while it is still valid.
-
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

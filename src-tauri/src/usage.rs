@@ -9,8 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub use dure_provider_profile::usage_check::{
-    AccountUsageSnapshot, ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow,
-    ClaudeUsageWindowKind, LoginRenewal, LoginRenewalOutcome,
+    AccountUsageSnapshot, ClaudeUsageReading, LoginRenewal, LoginRenewalOutcome,
 };
 
 use crate::session_credentials::{AttributionConfidence, ConversationCredential};
