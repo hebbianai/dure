@@ -26,8 +26,8 @@
 
 use super::*;
 use crate::{
-    AgentStateReport, AgentStateReportCausality, AgentStateReportOutcome, DISCOVERY_ROOT_ENV,
-    LocalSessionCatalog, ManagedAgentStateReporter, ManagedAttachRequest,
+    AgentRuntimeActivity, AgentStateReport, AgentStateReportCausality, AgentStateReportOutcome,
+    DISCOVERY_ROOT_ENV, LocalSessionCatalog, ManagedAgentStateReporter, ManagedAttachRequest,
     PROVIDER_CONVERSATION_CONTINUATION_CAPABILITY, ProviderConversationIdentity, SessionDescriptor,
     SessionLifecycle, SessionSelector,
 };
@@ -196,6 +196,11 @@ impl Computer {
                 ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
                 AgentStateReport {
                     identity_only: false,
+                    // A Host takes one idle sequenced report before any work
+                    // is known; later idle ones are dropped unread, the
+                    // conversation with them. A provider that starts another
+                    // conversation is working.
+                    activity: AgentRuntimeActivity::Working,
                     causality: Some(AgentStateReportCausality {
                         sequence,
                         work_id: None,
