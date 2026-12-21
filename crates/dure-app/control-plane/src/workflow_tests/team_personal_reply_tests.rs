@@ -779,6 +779,13 @@ async fn a_partial_answer_and_restart_never_nudge_the_same_stretch_twice() {
     let waiting = Turns::new(counted(0, false));
     mentioned.pass(&mut Route::default(), &waiting).await;
     assert!(
+        !nudge(&mentioned, i64::MAX).await,
+        "a delivered but unread message cannot consume its nudge"
+    );
+    let mut ignored = completed(&mentioned, &conversation, vec![first, second], "no-answer").await;
+    ignored.response = None;
+    assert!(!reply(&mentioned, &ignored).await);
+    assert!(
         !nudge(&mentioned, 0).await,
         "a new message gets time for its answer"
     );
@@ -816,7 +823,7 @@ async fn a_partial_answer_and_restart_never_nudge_the_same_stretch_twice() {
     )
     .await;
     assert!(!nudge(&mentioned, i64::MAX).await);
-    post(
+    let next = post(
         &mentioned,
         &conversation,
         None,
@@ -825,6 +832,9 @@ async fn a_partial_answer_and_restart_never_nudge_the_same_stretch_twice() {
     )
     .await;
     mentioned.pass(&mut Route::default(), &waiting).await;
+    let mut ignored = completed(&mentioned, &conversation, vec![next], "no-next-answer").await;
+    ignored.response = None;
+    assert!(!reply(&mentioned, &ignored).await);
     assert!(
         nudge(&mentioned, i64::MAX).await,
         "a fully answered stretch permits a later stretch"

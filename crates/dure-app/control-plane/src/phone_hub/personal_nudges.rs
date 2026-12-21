@@ -103,6 +103,14 @@ pub(crate) async fn give_at(
         return Ok(false);
     }
     let conversation = first.conversation.clone();
+    let Some(status) = opened.reply_status(conversation.clone()).await? else {
+        return Ok(false);
+    };
+    if first.seq > status.read {
+        // Delivery alone is not proof that a turn read the words. The
+        // completed-turn owner keeps that proof in the agent's read mark.
+        return Ok(false);
+    }
     let key = key(agent.as_str(), &conversation, stretch.first);
     if state
         .store
