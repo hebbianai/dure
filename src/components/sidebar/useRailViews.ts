@@ -29,7 +29,7 @@ async function hasSchedule(): Promise<boolean> {
 
 /** Asks, while `asking`, whether a view whose items live on the backend has
  * one: once now, and again each time the window comes back, since items come
- * while the app runs (a Slack mention, a schedule an agent made). A failed
+ * while the app runs (such as a schedule an agent made). A failed
  * read finds nothing: the view stays in "More". */
 function useFound(asking: boolean, find: () => Promise<boolean>): boolean {
 	const [found, setFound] = useState(false);

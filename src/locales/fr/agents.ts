@@ -594,7 +594,6 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.autoEffort": "Auto",
 	"agents.quickDispatch.autoModel": "Auto",
 	"agents.quickDispatch.dismissFailure": "Ignorer",
-	"agents.quickDispatch.invalidSelection": "Saisissez un identifiant de modèle ou un effort de raisonnement valide.",
 	"agents.quickDispatch.defaultAccount": "Compte par défaut",
 	"agents.quickDispatch.progress.spawning": "Préparation du worktree et démarrage de l'agent…",
 	"agents.quickDispatch.progress.spawningOn": "Préparation du worktree et démarrage de l'agent sur {host}…",

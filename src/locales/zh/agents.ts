@@ -595,7 +595,6 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.autoEffort": "自动",
 	"agents.quickDispatch.autoModel": "自动",
 	"agents.quickDispatch.dismissFailure": "关闭",
-	"agents.quickDispatch.invalidSelection": "请输入有效的模型 ID 或推理强度。",
 	"agents.quickDispatch.defaultAccount": "默认账户",
 	"agents.quickDispatch.progress.spawning": "正在准备工作树并启动代理…",
 	"agents.quickDispatch.progress.spawningOn": "正在 {host} 上准备工作树并启动代理…",

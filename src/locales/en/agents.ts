@@ -594,7 +594,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.quickDispatch.autoEffort": "Auto",
 	"agents.quickDispatch.autoModel": "Auto",
 	"agents.quickDispatch.dismissFailure": "Dismiss",
-	"agents.quickDispatch.invalidSelection": "Enter a valid model ID or reasoning effort.",
 	"agents.quickDispatch.defaultAccount": "Default account",
 	"agents.quickDispatch.progress.spawning": "Preparing the worktree and starting the agent…",
 	"agents.quickDispatch.progress.spawningOn": "Preparing the worktree and starting the agent on {host}…",
