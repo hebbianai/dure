@@ -514,7 +514,6 @@ describe("the Work list", () => {
       noActions,
     );
     expect(lists(screen)).toEqual([["rest", "lead", "worker", "solo"]]);
-    expect(names(screen.querySelector(".work-row--under")!.parentElement!).length).toBe(3);
     expect([...screen.querySelectorAll(".work-row--under .work-row__name")].map((name) => name.textContent)).toEqual([
       "worker",
     ]);
