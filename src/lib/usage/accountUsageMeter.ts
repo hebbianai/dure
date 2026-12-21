@@ -90,7 +90,9 @@ export function claudeAccountUsage(
 	credentialId: string | undefined | null,
 	dir: string | undefined | null,
 	nowSec: number,
-): { usage: ProviderUsage; snapshot: ClaudeUsageSnapshot | undefined } | undefined {
+):
+	| { usage: ProviderUsage; snapshot: ClaudeUsageSnapshot | undefined }
+	| undefined {
 	const entry = claudeAccountRateLimit(accounts, dir);
 	const snapshot = accountSnapshotForCredential(snapshots, credentialId);
 	if (!entry && !snapshot) return undefined;
@@ -148,7 +150,10 @@ export function codexAccountMeter(
 	const snapshot = accountSnapshotForCredential(snapshots, credentialId);
 	if (!logged && !snapshot) return null;
 	const usage = applyCodexSnapshot(logged ?? EMPTY_USAGE, snapshot);
-	return accountMeter(codexMeter(usage, nowSec), codexModelMeters(usage, nowSec));
+	return accountMeter(
+		codexMeter(usage, nowSec),
+		codexModelMeters(usage, nowSec),
+	);
 }
 
 /** One Dure Antigravity account's quotas (#1925). agy limits each group of
@@ -165,7 +170,9 @@ function antigravityAccountMeter(
 ): AccountUsageMeter | null {
 	const snapshot = accountSnapshotForCredential(snapshots, credentialId);
 	if (!snapshot) return null;
-	const groups = [...new Set((snapshot.buckets ?? []).map(({ group }) => group))];
+	const groups = [
+		...new Set((snapshot.buckets ?? []).map(({ group }) => group)),
+	];
 	const separate = (snapshot.buckets ?? [])
 		.filter(
 			(bucket) =>
@@ -275,7 +282,8 @@ export function registeredLoginMeter(
 	const quotas = usage.groupWindows
 		.filter(
 			(window) =>
-				current(window) && (window.window === "5h" || window.window === "weekly"),
+				current(window) &&
+				(window.window === "5h" || window.window === "weekly"),
 		)
 		.map((window) =>
 			limit(
@@ -347,11 +355,27 @@ export function providerAccountMeter(
 	nowSec: number,
 ): AccountUsageMeter | null {
 	return (
-		ACCOUNT_METER_RESOLVERS[provider]?.(
-			report,
-			credentialId,
-			dir,
-			nowSec,
-		) ?? null
+		ACCOUNT_METER_RESOLVERS[provider]?.(report, credentialId, dir, nowSec) ??
+		null
 	);
+}
+
+const WEEKLY_USAGE_READERS: Partial<Record<Provider, (
+  report: UsageRecentReport, credentialId: string | undefined, dir: string | undefined, nowSec: number,
+) => ProviderUsage | undefined>> = {
+  claude: (report, credentialId, dir, nowSec) => claudeAccountUsage(report.claudeAccounts, report.claudeAccountSnapshots, credentialId, dir, nowSec)?.usage,
+  codex: (report, credentialId) => applyCodexSnapshot(codexAccountUsage(report.codexAccounts, credentialId)?.usage ?? EMPTY_USAGE, accountSnapshotForCredential(report.codexAccountSnapshots, credentialId)),
+};
+
+/** The selected account's current week, using the existing profile readers. */
+export function providerAccountWeeklyUse(
+  provider: Provider,
+  report: UsageRecentReport,
+  credentialId: string | undefined,
+  dir: string | undefined,
+  nowSec: number,
+): number | null {
+  const usage = WEEKLY_USAGE_READERS[provider]?.(report, credentialId, dir, nowSec);
+  return usage && (usage.weeklyResetsAt == null || usage.weeklyResetsAt > nowSec)
+    ? usage.usedPercentWeekly : null;
 }

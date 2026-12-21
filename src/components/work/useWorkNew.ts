@@ -1,5 +1,9 @@
+import { resolveQuickDispatchProject } from "@/lib/agents/quickDispatch/quickDispatchDefaults";
 import { useAccountUsageReport } from "@/components/usage/useAccountUsageReport";
-import { providerAccountMeter } from "@/lib/usage/accountUsageMeter";
+import {
+	providerAccountMeter,
+	providerAccountWeeklyUse,
+} from "@/lib/usage/accountUsageMeter";
 import { useClockValue } from "@/components/spaces/useNowTick";
 import { useProjectRepository } from "@/components/agents/useProjectRepository";
 import { useStore } from "@/store";
@@ -28,6 +32,8 @@ import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import type { QuickDispatchPrefill } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 
 export function useWorkNew(observe = true) {
+	const focusCtx = useStore((state) => state.focusCtx);
+	const agents = useStore((state) => state.agents);
 	const activeSpaceId = useStore((state) => state.activeSpaceId);
 	const projects = useStore((state) => state.projects);
 	const accounts = useStore((state) => state.accounts);
@@ -38,9 +44,16 @@ export function useWorkNew(observe = true) {
 	const providers = useVisibleProviders();
 	const conversations = useWorkConversations();
 	const provider = resolveDefaultProvider(preferred, available);
-	const initialProject = projects.find(
-		(project) => project.id === conversations.selected?.agent?.app.projectId,
-	);
+	const initialProject =
+		projects.find(
+			(project) => project.id === conversations.selected?.agent?.app.projectId,
+		) ??
+		resolveQuickDispatchProject({
+			focusCtx,
+			agents,
+			projects,
+			allowFallback: false,
+		});
 	const initial: NewAgentChoices = {
 		projectId: initialProject?.id ?? null,
 		hostId: initialProject?.sshHostId ?? null,
@@ -114,6 +127,22 @@ export function useWorkNew(observe = true) {
 		choices.provider,
 		state.open && observe && !choices.hostId,
 	);
+	const weeklyPercent = useClockValue((now) => {
+		if (
+			usage?.weekly &&
+			(usage.weekly.resetsAtMs === null || usage.weekly.resetsAtMs > now)
+		)
+			return usage.weekly.usedPercent;
+		return usageReport
+			? (providerAccountWeeklyUse(
+					choices.provider,
+					usageReport,
+					choices.accountId ?? undefined,
+					account?.dir,
+					now / 1000,
+				) ?? -1)
+			: -1;
+	}, state.open && observe);
 	const limited = useClockValue(
 		(now) =>
 			accountAtLimit([usage?.fiveHour, usage?.weekly], now) ||
@@ -136,6 +165,7 @@ export function useWorkNew(observe = true) {
 		backend.runs &&
 		!backend.profileId;
 	return {
+		weeklyPercent: weeklyPercent < 0 ? null : weeklyPercent,
 		limited,
 		offline,
 		...state,

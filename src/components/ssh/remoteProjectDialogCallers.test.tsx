@@ -55,7 +55,7 @@ it("the New box keeps its note when its remote folder browser closes", async () 
     useWorkNewStore.setState({ open: true, attempt: null, choices: { projectId: null, hostId: "h", provider: "codex", accountId: null, model: null, effort: null, permission: "inherit", name: null, reportsTo: null } });
     useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ body: "Keep this note" }));
     render(<WorkNewComposer />);
-    fireEvent.click(screen.getByRole("button", { name: "Choose folder…", exact: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Choose folder…" }));
     await screen.findByText("folder browser");
     expect(mocks.dialog.mock.lastCall?.[0]).not.toHaveProperty("onLeave");
     act(() => mocks.dialog.mock.lastCall?.[0].onClose());

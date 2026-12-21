@@ -9,6 +9,7 @@ import {
 	claudeAccountMeter,
 	codexAccountMeter,
 	providerAccountMeter,
+	providerAccountWeeklyUse,
 	supportsProviderAccountMeter,
 } from "@/lib/usage/accountUsageMeter";
 import type {
@@ -42,6 +43,37 @@ const codexBucket = (
 });
 
 describe("account usage meters", () => {
+	it("shows only the chosen account's unreset week, including the default account", () => {
+		const report = {
+			claudeAccounts: [],
+			claude: usage(0),
+			codex: usage(0),
+			codexAccounts: [
+				codexBucket(null, {
+					...usage(0),
+					usedPercentWeekly: 12,
+					weeklyResetsAt: 2000,
+				}),
+				codexBucket("work", {
+					...usage(0),
+					usedPercentWeekly: 42,
+					weeklyResetsAt: 2000,
+				}),
+			],
+		};
+		expect(
+			providerAccountWeeklyUse("codex", report, undefined, undefined, 1000),
+		).toBe(12);
+		expect(
+			providerAccountWeeklyUse("codex", report, "work", undefined, 1000),
+		).toBe(42);
+		expect(
+			providerAccountWeeklyUse("codex", report, "missing", undefined, 1000),
+		).toBeNull();
+		expect(
+			providerAccountWeeklyUse("codex", report, "work", undefined, 2000),
+		).toBeNull();
+	});
 	const nowSec = 1_000;
 
 	it("selects the observed Claude window and reset for the exact profile", () => {

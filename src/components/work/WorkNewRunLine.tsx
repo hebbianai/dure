@@ -56,7 +56,7 @@ export function WorkNewRunLine({
 	const host =
 		hosts.find((host) => host.id === choices.hostId)?.name ??
 		t("common.backend.thisComputer");
-	const weekly = account?.reading?.usage?.weekly;
+	const weekly = state.weeklyPercent;
 	const accountName = account
 		? accountChoiceLabel(account)
 		: t("agents.quickDispatch.defaultAccount");
@@ -70,7 +70,7 @@ export function WorkNewRunLine({
 		t("agents.quickDispatch.autoEffort");
 	const parts = [
 		host,
-		`${accountName} · ${PROVIDERS[choices.provider].label}${weekly ? ` · ${t("work.new.weekUse", { percent: weekly.usedPercent })}` : ` · ${t("usage.account.notCheckedYet")}`}`,
+		`${accountName} · ${PROVIDERS[choices.provider].label}${weekly != null ? ` · ${t("work.new.weekUse", { percent: weekly })}` : ` · ${t("usage.account.notCheckedYet")}`}`,
 		model,
 		effort,
 		choices.permission === "inherit"

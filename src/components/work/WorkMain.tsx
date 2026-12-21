@@ -1,9 +1,21 @@
 import { WorkNewComposer } from "./WorkNewComposer";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import {
+	type RefObject,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+} from "react";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
-import { WorkDetailColumn, WorkDetailEmpty } from "@/components/work/WorkDetail";
-import { WorkConversationSource, WorkDirectConversation } from "@/components/work/WorkDirectConversation";
+import {
+	WorkDetailColumn,
+	WorkDetailEmpty,
+} from "@/components/work/WorkDetail";
+import {
+	WorkConversationSource,
+	WorkDirectConversation,
+} from "@/components/work/WorkDirectConversation";
 import { WorkList } from "@/components/work/WorkList";
 import { useSelectedColumnInView } from "@/components/work/useSelectedColumnInView";
 import { useWorkConversations } from "@/components/work/useWorkConversations";
@@ -22,7 +34,11 @@ import { useWorkViewStore } from "@/lib/work/workViewStore";
  * mounted behind it). */
 export function WorkMain() {
 	const newOpen = useWorkNewStore((state) => state.open);
-	return useWorkPreview() || newOpen ? <WorkConversationsMain /> : <WorkColumnsMain />;
+	return useWorkPreview() || newOpen ? (
+		<WorkConversationsMain />
+	) : (
+		<WorkColumnsMain />
+	);
 }
 
 /** The new Work screen's main area (#2651), while it is turned on (#2863):
@@ -43,12 +59,20 @@ function WorkConversationsMain() {
 			data-slot="work-main"
 			className="pane-card-surface absolute inset-0 flex overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane"
 		>
-			{newOpen || !selected ? <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <header className="flex h-10 shrink-0 items-center border-b border-glass-hairline px-4"><h1 className="m-0 text-xs font-medium">{t("work.new.title")}</h1></header>
-                <WorkNewComposer onCancel={() => useWorkNewStore.getState().close()} />
-            </section> : <WorkConversationSource key={profile ?? ""} profile={profile}>
-				<WorkDirectConversation key={selected?.key} row={selected} />
-			</WorkConversationSource>}
+			{newOpen || !selected ? (
+				<section className="flex min-h-0 min-w-0 flex-1 flex-col">
+					<header className="flex h-10 shrink-0 items-center border-b border-glass-hairline px-4">
+						<h1 className="m-0 text-xs font-medium">{t("work.new.title")}</h1>
+					</header>
+					<WorkNewComposer
+						onCancel={() => useWorkNewStore.getState().close()}
+					/>
+				</section>
+			) : (
+				<WorkConversationSource key={profile ?? ""} profile={profile}>
+					<WorkDirectConversation key={selected?.key} row={selected} />
+				</WorkConversationSource>
+			)}
 			<WindowContentPainted />
 		</div>
 	);
@@ -102,7 +126,9 @@ function useColumnTakesFocusFromList(
 		const focusLeft = !page?.activeElement || page.activeElement === page.body;
 		if (!handedOver || selected === null || !focusLeft) return;
 		main.current
-			?.querySelector<HTMLElement>(`[data-work-column="${CSS.escape(selected)}"]`)
+			?.querySelector<HTMLElement>(
+				`[data-work-column="${CSS.escape(selected)}"]`,
+			)
 			?.focus();
 	}, [main, listHere, selected]);
 }

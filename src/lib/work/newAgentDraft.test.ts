@@ -1,11 +1,37 @@
 import { describe, expect, it } from "vitest";
 import {
 	accountAtLimit,
+	changeNewAgentChoices,
 	appendNewAgentDraft,
 	onlyCurrentLead,
 } from "./newAgentDraft";
 
 describe("New agent draft", () => {
+	it("clears credentials and parent when the chosen project moves to another computer", () => {
+		const next = changeNewAgentChoices(
+			{
+				projectId: "local",
+				hostId: null,
+				provider: "codex",
+				accountId: "local-login",
+				model: "model",
+				effort: "high",
+				permission: "inherit",
+				name: "kept",
+				reportsTo: "local-lead",
+			},
+			{ hostId: "remote", projectId: "remote-project" },
+		);
+		expect(next).toMatchObject({
+			hostId: "remote",
+			projectId: "remote-project",
+			accountId: null,
+			model: null,
+			effort: null,
+			reportsTo: null,
+			name: "kept",
+		});
+	});
 	it("blocks only known exhausted windows that have not reset", () => {
 		expect(accountAtLimit([undefined, null], 100)).toBe(false);
 		expect(accountAtLimit([{ usedPercent: 100, resetsAtMs: 101 }], 100)).toBe(

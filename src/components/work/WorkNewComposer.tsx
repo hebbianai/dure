@@ -100,11 +100,9 @@ function NewComposer({
 	const attachments = usePromptAttachments<TeamDraftFile>({
 		attachments: [...draft.files],
 		setAttachments: (next) =>
-			useComposerDrafts
-				.getState()
-				.change(NEW_AGENT_DRAFT, ({ files }) => ({
-					files: typeof next === "function" ? next([...files]) : next,
-				})),
+			useComposerDrafts.getState().change(NEW_AGENT_DRAFT, ({ files }) => ({
+				files: typeof next === "function" ? next([...files]) : next,
+			})),
 		scope: NEW_AGENT_DRAFT,
 		onError: setError,
 		onReadyToSubmit: () => void submit(),
@@ -115,6 +113,7 @@ function NewComposer({
 		}),
 	});
 	useAreaFileDrops((files) => {
+		if (draft.sending || state.attempt) return;
 		input.current?.focus();
 		attachments.take(files);
 	});
@@ -142,7 +141,7 @@ function NewComposer({
 		try {
 			const result = await launch(attempt);
 			state.setStarted(result);
-            markOnboardingDismissed();
+			markOnboardingDismissed();
 			changeDraft({ body: "", files: [], sending: false });
 			state.setAttempt(null);
 			state.close();
@@ -198,6 +197,7 @@ function NewComposer({
 								{(state.project || state.choices.folderPath) && (
 									<button
 										type="button"
+										disabled={draft.sending || Boolean(state.attempt)}
 										onClick={() =>
 											changeDraft({
 												body: [draft.body, t("work.new.explain")]
@@ -340,7 +340,9 @@ function NewComposer({
 						</div>
 						<ChatComposerAttachments
 							attachments={draft.files}
-							onRemove={draft.sending ? undefined : attachments.remove}
+							onRemove={
+								draft.sending || state.attempt ? undefined : attachments.remove
+							}
 						/>
 					</>
 				}
@@ -351,7 +353,7 @@ function NewComposer({
 					readOnly: draft.sending || Boolean(state.attempt),
 					placeholder: t("work.new.placeholder"),
 					onValueChange: (body) => changeDraft({ body }),
-					...attachments.inputProps,
+					...(!draft.sending && !state.attempt ? attachments.inputProps : {}),
 					onKeyDown: (event) => {
 						if (event.key === "Escape") {
 							event.preventDefault();
@@ -374,6 +376,7 @@ function NewComposer({
 							type="file"
 							ref={fileInput}
 							onChange={(event) => {
+								if (draft.sending || state.attempt) return;
 								attachments.take([...(event.currentTarget.files ?? [])]);
 								event.currentTarget.value = "";
 							}}
