@@ -80,6 +80,7 @@ async fn completed(
         inputs_complete: true,
         response: Some("The final answer".into()),
         chat_turn_id: Some(dure_app::AgentTurnIdV1::new(key).unwrap()),
+        initial_prompt_digest: None,
     }
 }
 

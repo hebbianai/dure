@@ -26,6 +26,8 @@ pub struct FinalTurn {
     pub finished_at: Option<String>,
     pub inputs: Vec<InputOrigin>,
     pub inputs_complete: bool,
+    /// Exact first prompt, only when this read proves the conversation's first turn.
+    pub initial_prompt: Option<String>,
     pub response: Option<String>,
 }
 
@@ -61,12 +63,16 @@ pub(crate) struct Collector {
     last_finished: Option<FinalTurn>,
     inputs_complete: bool,
     after_completion: bool,
+    first_turn: bool,
+    initial_prompt: Option<String>,
+    saw_input: bool,
 }
 
 impl Collector {
     pub(crate) fn new(from_start: bool) -> Self {
         Self {
             inputs_complete: from_start,
+            first_turn: from_start,
             ..Self::default()
         }
     }
@@ -78,6 +84,8 @@ impl Collector {
         self.turn_key = None;
         self.inputs.clear();
         self.started_at = None;
+        self.first_turn = false;
+        self.initial_prompt = None;
     }
 
     pub(crate) fn record(
@@ -107,6 +115,10 @@ impl Collector {
             _ => None,
         };
         if started || (input.is_some() && self.after_completion) {
+            if self.turn_key.is_some() || self.after_completion || self.saw_input {
+                self.first_turn = false;
+                self.initial_prompt = None;
+            }
             self.inputs.clear();
             self.started_at = timestamp(value);
             self.turn_key = None;
@@ -133,6 +145,14 @@ impl Collector {
                 .map(str::to_owned);
         }
         if let Some(input) = input {
+            if self.first_turn
+                && !self.saw_input
+                && let Some((ConversationTurnRole::User, text)) = parsed.as_ref()
+                && text.len() <= 16 * 1024
+            {
+                self.initial_prompt = Some(text.clone());
+            }
+            self.saw_input = true;
             if self.started_at.is_none() {
                 self.started_at = timestamp(value);
             }
@@ -159,6 +179,7 @@ impl Collector {
                 finished_at: timestamp(value),
                 inputs: self.inputs.clone(),
                 inputs_complete: self.inputs_complete,
+                initial_prompt: self.initial_prompt.clone(),
                 response: provider_final_response(provider, value)
                     .filter(|text| !text.trim().is_empty())
                     .or_else(|| {
@@ -206,6 +227,20 @@ mod tests {
 
     fn done(id: &str, text: &str) -> Value {
         json!({"type":"assistant", "uuid":id, "timestamp":"2026-12-21T01:00:05Z", "message":{"content":text,"stop_reason":"end_turn"}})
+    }
+
+    #[test]
+    fn only_the_first_turn_carries_the_initial_prompt() {
+        let first = collect(vec![input("A first note"), done("first", "The answer")]).unwrap();
+        assert_eq!(first.initial_prompt.as_deref(), Some("A first note"));
+        let repeated = collect(vec![
+            input("A first note"),
+            done("first", "The answer"),
+            input("A first note"),
+            done("later", "Another answer"),
+        ])
+        .unwrap();
+        assert_eq!(repeated.initial_prompt, None);
     }
 
     #[test]
