@@ -4,6 +4,7 @@ import {
 	type SetStateAction,
 	useEffect,
 	useId,
+	useRef,
 	useState,
 } from "react";
 import { useAgentRegistryHydrated } from "@/components/agents/useAgentIndex";
@@ -104,6 +105,7 @@ function FirstStartSession({
 	});
 	const title = useId();
 	const body = useId();
+	const card = useRef<HTMLElement>(null);
 	useEffect(() => {
 		const focus = () => setFocused(document.hasFocus());
 		window.addEventListener("focus", focus);
@@ -158,7 +160,9 @@ function FirstStartSession({
 			if (
 				event.key === "Escape" &&
 				!event.defaultPrevented &&
-				!event.isComposing
+				!event.isComposing &&
+				(document.activeElement === document.body ||
+					card.current?.contains(document.activeElement))
 			)
 				setActive(undefined);
 		};
@@ -187,6 +191,7 @@ function FirstStartSession({
 	};
 	return (
 		<section
+			ref={card}
 			data-slot="first-start-hint"
 			data-step={active.id}
 			aria-labelledby={title}

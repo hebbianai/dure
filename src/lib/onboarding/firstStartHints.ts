@@ -13,14 +13,15 @@ export function firstConversationFacts(
 	row: DirectConversation,
 	page: TeamMessagePage,
 	person: string,
+	previous?: FirstConversationFacts,
 ): FirstConversationFacts {
 	const agents = new Set(
 		row.with
 			.filter((party) => party.kind === "agent")
 			.map((party) => party.principal),
 	);
-	let answered = false;
-	let replied = false;
+	let answered = previous?.answered ?? false;
+	let replied = previous?.replied ?? false;
 	for (const message of page.messages) {
 		if (message.deletedAtMs !== undefined || message.notDelivered?.length)
 			continue;
@@ -35,7 +36,7 @@ export function firstConversationFacts(
 	const complete =
 		!page.more &&
 		page.missing === undefined &&
-		(page.messages[0]?.seq ?? 1) === 1;
+		(previous ? previous.replied === false : (page.messages[0]?.seq ?? 1) === 1);
 	return { answered, ...(replied || complete ? { replied } : {}) };
 }
 
@@ -45,6 +46,8 @@ export interface FirstStartFacts {
 	/** Any known agent or kept conversation suppresses a second New invitation. */
 	hasAgents: boolean;
 	started: boolean;
+	/** A reply already observed in this session, even if its row leaves the page. */
+	replied?: boolean;
 	rows: readonly { row: DirectConversation; facts?: FirstConversationFacts }[];
 	/** Undefined while a connection cannot be ruled in or out. */
 	phone?: boolean;
@@ -54,7 +57,7 @@ export function completedFirstStartHints(
 	facts: FirstStartFacts,
 ): FirstStartHint[] {
 	const answered = facts.rows.some((each) => each.facts?.answered);
-	const replied = facts.rows.some((each) => each.facts?.replied);
+	const replied = facts.replied || facts.rows.some((each) => each.facts?.replied);
 	return [
 		...(facts.started || answered || replied ? ["new" as const] : []),
 		...(replied ? ["reply" as const] : []),

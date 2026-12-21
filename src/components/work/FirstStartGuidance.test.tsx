@@ -246,6 +246,25 @@ describe("one nonblocking first-start card", () => {
 			}),
 		).toBeNull();
 	});
+	it("leaves the card when Escape belongs to the Work composer, but dismisses from a card button", async () => {
+		state.facts = {
+			read: true,
+			started: true,
+			hasAgents: true,
+			rows: [{ row, facts: { answered: true, replied: false } }],
+		};
+		state.selected = { direct: { key: "another-conversation" } };
+		useWindowSidebarStore.getState().setTab("work");
+		render(<><Fixture /><textarea aria-label="Work reply" /></>);
+		const action = await screen.findByRole("button", { name: t("onboarding.firstSteps.reply.action") });
+		const composer = screen.getByRole("textbox", { name: "Work reply" });
+		composer.focus();
+		fireEvent.keyDown(composer, { key: "Escape" });
+		expect(action.isConnected).toBe(true);
+		action.focus();
+		fireEvent.keyDown(action, { key: "Escape" });
+		expect(action.isConnected).toBe(false);
+	});
 	it("opens the exact unread conversation and requests its composer, never the already open one", async () => {
 		state.facts = {
 			read: true,
