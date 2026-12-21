@@ -401,8 +401,9 @@ fn said<'a, T: Deserialize<'a>>(answer: &'a Value) -> Result<T, TeamError> {
 
 /// A page, as [`said`] reads it. One that cannot be read whole is read
 /// without each message, event or row this build cannot read, as a server
-/// of a newer release may write: the window is shown the rest. With it comes the
-/// newest number of the messages left out, for the window to mark there.
+/// of a newer release may write: the window is shown the rest. With it
+/// comes the newest number of the messages left out, for the window to mark
+/// there.
 fn page_said(answer: &Value) -> Result<(Answered, Option<u64>), TeamError> {
     if let Ok(whole) = said(answer) {
         return Ok((whole, None));
@@ -420,37 +421,65 @@ fn page_said(answer: &Value) -> Result<(Answered, Option<u64>), TeamError> {
 /// gives the newest number of those left out that still say theirs. A page
 /// longer than a page may be is left as it is, to be refused.
 fn leave_out_unread(answer: &mut Value) -> Option<u64> {
-    let items = match answer.pointer("/answer/answer").and_then(Value::as_str) {
-        Some("messages") => "messages",
-        Some("watched") => "events",
-        Some("recent") => "items",
-        _ => return None,
-    };
+    let listing = Listing::of(answer)?;
     let with = answer
         .pointer_mut("/answer/with")
         .and_then(Value::as_object_mut)?;
     let list = with
-        .get_mut(items)
+        .get_mut(listing.key())
         .and_then(Value::as_array_mut)
         .filter(|list| list.len() <= MAX_PAGE_ITEMS)?;
     let total = list.len();
     let mut newest = None;
-    list.retain(|item| match items {
-        "events" => Event::deserialize(item).is_ok(),
-        "items" => Recent::deserialize(item).is_ok(),
-        _ => {
-            let read = Message::deserialize(item).is_ok();
-            if !read {
-                let seq = Numbered::deserialize(item).ok().map(|said| said.seq);
-                newest = newest.max(seq);
-            }
-            read
+    list.retain(|item| {
+        let read = listing.reads(item);
+        if !read && listing == Listing::Messages {
+            let seq = Numbered::deserialize(item).ok().map(|said| said.seq);
+            newest = newest.max(seq);
         }
+        read
     });
-    if items == "events" && list.len() < total {
+    if listing == Listing::Events && list.len() < total {
         with.insert("gap".to_owned(), Value::Bool(true));
     }
     newest
+}
+
+/// What a page lists, by the name of its answer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    Messages,
+    Events,
+    Rows,
+}
+
+impl Listing {
+    fn of(answer: &Value) -> Option<Self> {
+        match answer.pointer("/answer/answer").and_then(Value::as_str)? {
+            "messages" => Some(Self::Messages),
+            "watched" => Some(Self::Events),
+            "recent" => Some(Self::Rows),
+            _ => None,
+        }
+    }
+
+    /// Where in the page its items are.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Messages => "messages",
+            Self::Events => "events",
+            Self::Rows => "items",
+        }
+    }
+
+    /// Whether this build reads `item` as one of them.
+    fn reads(self, item: &Value) -> bool {
+        match self {
+            Self::Messages => Message::deserialize(item).is_ok(),
+            Self::Events => Event::deserialize(item).is_ok(),
+            Self::Rows => Recent::deserialize(item).is_ok(),
+        }
+    }
 }
 
 /// The number a message this build cannot read may still say.
@@ -1191,15 +1220,21 @@ mod tests {
     #[test]
     fn a_row_of_the_list_this_build_cannot_read_is_left_out() {
         let mut answer = list(2);
-        answer["answer"]["with"]["items"][0]["unread"] = json!("many");
+        let unread = &mut answer["answer"]["with"]["items"][1];
+        unread["conversation"] = json!("cnv-2");
+        unread["unread"] = json!("many");
+        answer["answer"]["with"]["next"]["conversation"] = json!("cnv-2");
         let shown = hear(PersonalOperation::Query, answer).expect("it reads");
         let page = &shown["answer"]["with"];
         let rows = page["items"].as_array().expect("rows");
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["unread"], 1);
+        assert_eq!(rows[0]["conversation"], "cnv-1");
         assert_eq!(rows[0]["with"][0]["name"], "Builder", "made fit to show");
         assert_eq!(page.get("missing"), None);
-        assert_eq!(page["next"]["conversation"], "cnv-1");
+        assert_eq!(
+            page["next"]["conversation"], "cnv-2",
+            "the next page starts after the row left out"
+        );
     }
 
     /// Only those with an agent were asked for.
