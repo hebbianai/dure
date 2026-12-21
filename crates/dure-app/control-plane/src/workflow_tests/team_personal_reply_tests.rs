@@ -614,6 +614,72 @@ async fn recovery_discovery_stops_after_four_pages_of_fifty_conversations() {
 }
 
 #[tokio::test]
+async fn an_agents_message_page_reads_only_its_own_direct_conversation() {
+    let mentioned = Mentioned::start().await;
+    let own = direct(&mentioned).await;
+    post(&mentioned, &own, None, "own-question", "Your question").await;
+    let other = mentioned.seat("other-reader").await;
+    let opened = command(
+        &mentioned.state,
+        None,
+        &Command::OpenDm {
+            with: other,
+            via: None,
+        },
+    )
+    .await
+    .unwrap();
+    let other: ResourceId = serde_json::from_value(opened["reply"]["id"].clone()).unwrap();
+    post(
+        &mentioned,
+        &other,
+        None,
+        "private-question",
+        "Another agent's question",
+    )
+    .await;
+    let read = |conversation| Query::Messages {
+        conversation,
+        range: Range::Latest,
+        limit: 50,
+    };
+    let own_page =
+        super::super::team_personal_tests::query(&mentioned.state, Some(AGENT), &read(own.clone()))
+            .await
+            .unwrap();
+    assert_eq!(
+        own_page["answer"]["with"]["messages"][0]["body"],
+        "Your question"
+    );
+    let denied = super::super::team_personal_tests::query(
+        &mentioned.state,
+        Some(AGENT),
+        &read(other.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(denied.get("refused").is_some(), "{denied}");
+    let listed = super::super::team_personal_tests::query(
+        &mentioned.state,
+        Some(AGENT),
+        &Query::Conversations {
+            after: None,
+            limit: 50,
+        },
+    )
+    .await
+    .unwrap();
+    let ids: Vec<_> = listed["answer"]["with"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["conversation"]["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&own.as_str()));
+    assert!(!ids.contains(&other.as_str()));
+}
+
+#[tokio::test]
 async fn chat_reads_inputs_past_a_repeated_start_and_keeps_the_completed_turn() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (mut chat, _) = chat_coordinator(&state).await;
