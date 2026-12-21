@@ -875,6 +875,52 @@ describe("Dure backend profile transport", () => {
       message: shown ? message : "the backend rejected the request", remoteCode: code, disposition: "terminal" });
   });
 
+  const PROVIDER_SENTENCE = "thread/resume: thread/resume.excludeTurns requires experimentalApi capability";
+  it.each([
+    ["a backend on this computer", localProfile, "managed_provider_launch_failed",
+      `provider command managed_provider_launch_failed: ${PROVIDER_SENTENCE}`,
+      `managed_provider_launch_failed: ${PROVIDER_SENTENCE}`],
+    // Over SSH the provider's sentence can name that host's paths.
+    ["a backend over SSH", remoteProfile, "managed_provider_launch_failed",
+      "provider command managed_provider_launch_failed: spawn /home/name/.local/bin/codex: denied",
+      "managed_provider_launch_failed"],
+    ["a sentence with a control character", localProfile, "managed_provider_launch_failed",
+      "provider command managed_provider_launch_failed: Codex said \u009b31m no", "managed_provider_launch_failed"],
+    ["a message in another shape", localProfile, "managed_provider_launch_failed",
+      "private backend diagnostic", "managed_provider_launch_failed"],
+  ])("says why a Chat's provider failed, from %s", async (_name, makeProfile, providerCode, message, shown) => {
+    const profile = makeProfile();
+    const response = responseFor(profile, "request-provider", { kind: "dure.backend.error",
+      error: { code: "agent_conversation_provider_failed", message,
+        details: { disposition: "terminal", providerCode } } });
+    delete response.result;
+    const error = await expectErrorCode(() => Promise.resolve(
+      parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+        nowMs: 1_000, profile, requestId: "request-provider",
+      }),
+    ), "backend_transport_remote_error");
+    expect(backendTransportErrorReport(error, profile).error).toEqual({ code: "backend_transport_remote_error",
+      message: shown, remoteCode: "agent_conversation_provider_failed", providerCode, disposition: "terminal" });
+  });
+
+  it.each([
+    ["another refusal", "agent_conversation_conflict", "managed_provider_launch_failed"],
+    ["a provider code that is no token", "agent_conversation_provider_failed", `${"x".repeat(256)}…`],
+  ])("keeps the backend's words of %s to itself", async (_name, code, providerCode) => {
+    const profile = localProfile();
+    const response = responseFor(profile, "request-provider", { kind: "dure.backend.error",
+      error: { code, message: `provider command ${providerCode}: private backend diagnostic`,
+        details: { disposition: "terminal", providerCode } } });
+    delete response.result;
+    const error = await expectErrorCode(() => Promise.resolve(
+      parseBackendTransportResponse(Buffer.from(JSON.stringify(response)), {
+        nowMs: 1_000, profile, requestId: "request-provider",
+      }),
+    ), "backend_transport_remote_error");
+    expect(backendTransportErrorReport(error, profile).error).toEqual({ code: "backend_transport_remote_error",
+      message: "the backend rejected the request", remoteCode: code, disposition: "terminal" });
+  });
+
   it.each(["dispatch_completed", "private /Users/name/path", "secret\nvalue", "x".repeat(129)])(
     "only exposes bounded semantic backend reason codes: %s",
     async (reasonCode) => {
