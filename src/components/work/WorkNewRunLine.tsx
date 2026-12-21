@@ -168,7 +168,7 @@ export function WorkNewRunLine({
 						}
 						loadFailure={
 							state.logins.failed
-								? { message: t("common.error"), retry: state.logins.retry }
+								? { message: t("agents.account.hostLoginsFailed", { host }), retry: state.logins.retry }
 								: undefined
 						}
 						provider={choices.provider}

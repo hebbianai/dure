@@ -62,7 +62,7 @@ export function WorkNewRecovery({
 					<div key={intent.intentId} className="flex items-center gap-2">
 						<span className="min-w-0 flex-1">
 							<QuickDispatchFailureText
-								text={intent.failure?.message ?? t("common.error")}
+								text={intent.failure?.message ?? t("common.failed")}
 							/>
 						</span>
 						{canRetryQuickDispatchFailure(intent.failure) && (
