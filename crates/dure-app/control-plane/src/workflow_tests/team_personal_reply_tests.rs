@@ -111,6 +111,31 @@ async fn messages(mentioned: &Mentioned, conversation: &ResourceId) -> Value {
         .clone()
 }
 
+async fn read_marks(mentioned: &Mentioned, conversation: &ResourceId) -> (u64, u64) {
+    let mut marks = Vec::new();
+    for agent in [Some(AGENT), None] {
+        let read = super::super::team_personal_tests::query(
+            &mentioned.state,
+            agent,
+            &Query::Recent {
+                kinds: vec![dure_team::conversation::ConversationKind::Dm],
+                after: None,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap();
+        let item = read["answer"]["with"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["conversation"] == conversation.as_str())
+            .unwrap();
+        marks.push(item["lastReadSeq"].as_u64().unwrap());
+    }
+    (marks[0], marks[1])
+}
+
 #[tokio::test]
 async fn a_restarted_turn_answers_its_received_stretch_once_and_leaves_a_late_message() {
     let mentioned = Mentioned::start().await;
@@ -257,21 +282,7 @@ async fn a_completed_turn_marks_only_its_received_cutoff_as_the_agent_once() {
     let mut turn = completed(&mentioned, &conversation, vec![first, second], "read-turn").await;
     turn.response = None;
     let late = post(&mentioned, &conversation, None, "read-late", "Still queued").await;
-    let marks = || async {
-        let opened = mentioned.opened().await;
-        let person = opened.person.clone();
-        let agent = mentioned.agent.clone();
-        let place = conversation.clone();
-        opened
-            .look(move |facts| {
-                (
-                    facts.last_read(&agent, &place),
-                    facts.last_read(&person, &place),
-                )
-            })
-            .await
-            .unwrap()
-    };
+    let marks = || read_marks(&mentioned, &conversation);
     let before = marks().await;
     assert_eq!(before.0, 0);
     turn.inputs_complete = false;
@@ -311,6 +322,7 @@ async fn recovery_discovery_is_read_only_and_runs_on_start_and_wake_not_a_timed_
     let seq = post(&mentioned, &conversation, None, "waiting", "Still waiting").await;
     let opened = mentioned.opened().await;
     let before = messages(&mentioned, &conversation).await;
+    let marks_before = read_marks(&mentioned, &conversation).await;
     let mut route = Route::default();
     assert!(
         route
@@ -332,19 +344,7 @@ async fn recovery_discovery_is_read_only_and_runs_on_start_and_wake_not_a_timed_
             .unwrap()
     );
     assert_eq!(messages(&mentioned, &conversation).await, before);
-    let person = opened.person.clone();
-    let agent = mentioned.agent.clone();
-    let place = conversation.clone();
-    assert_eq!(
-        opened
-            .look(move |facts| (
-                facts.last_read(&person, &place),
-                facts.last_read(&agent, &place),
-            ))
-            .await
-            .unwrap(),
-        (0, 0)
-    );
+    assert_eq!(read_marks(&mentioned, &conversation).await, marks_before);
     let deliveries = opened
         .message_deliveries(conversation, vec![seq])
         .await
