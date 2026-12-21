@@ -35,31 +35,41 @@ const namedPaths = (text: string) =>
 			(line !== undefined || hasFileExtension(path) || /^(~|\.{1,2})[\\/]/.test(path)),
 	);
 
-function linkedWords(text: string): MarkdownNode[] {
-	const nodes: MarkdownNode[] = [];
+/** A destination `fileLocationFromHref` reads back: the path, with `%` and
+ * `#` escaped as part of its name, then its line and column. */
+const destination = ({ path, line, column }: TextPathLink) =>
+	[path.replace(/[%#]/g, encodeURIComponent), line, column].filter((part) => part !== undefined).join(":");
+
+/** `text` in pieces, in order: its words, and each path among them with the
+ * destination of its file. For a renderer that is not Markdown's. */
+export function filePathsInWords(text: string): { words: string; file?: string }[] {
+	const pieces: { words: string; file?: string }[] = [];
 	let at = 0;
 	for (const link of namedPaths(text)) {
-		const words = { type: "text", value: text.slice(link.start, link.end) };
-		nodes.push({ type: "text", value: text.slice(at, link.start) }, linkTo(link, words));
+		pieces.push(
+			{ words: text.slice(at, link.start) },
+			{ words: text.slice(link.start, link.end), file: destination(link) },
+		);
 		at = link.end;
 	}
-	nodes.push({ type: "text", value: text.slice(at) });
-	return nodes.filter((node) => node.type !== "text" || node.value);
+	pieces.push({ words: text.slice(at) });
+	return pieces.filter(({ words }) => words);
 }
 
-function linkedCode(code: MarkdownNode): MarkdownNode[] {
-	const written = code.value?.trim() ?? "";
+/** The destination of the file a code span names, when it is one path and
+ * nothing else. */
+export function filePathOfCode(code: string): string | undefined {
+	const written = code.trim();
 	const [link, ...others] = namedPaths(written);
 	const whole = link && !others.length && link.start === 0 && link.end === written.length;
-	return [whole ? linkTo(link, code) : code];
+	return whole ? destination(link) : undefined;
 }
 
-/** A link whose destination `fileLocationFromHref` reads back: the path,
- * with `%` and `#` escaped as part of its name, then its line and column. */
-const linkTo = ({ path, line, column }: TextPathLink, child: MarkdownNode): MarkdownNode => ({
-	type: "link",
-	url: [path.replace(/[%#]/g, encodeURIComponent), line, column]
-		.filter((part) => part !== undefined)
-		.join(":"),
-	children: [child],
-});
+const linkedWords = (text: string): MarkdownNode[] =>
+	filePathsInWords(text).map(({ words, file }) => linkTo(file, { type: "text", value: words }));
+
+const linkedCode = (code: MarkdownNode): MarkdownNode[] => [linkTo(filePathOfCode(code.value ?? ""), code)];
+
+/** `child` as a link to `file`; as it is without one. */
+const linkTo = (file: string | undefined, child: MarkdownNode): MarkdownNode =>
+	file === undefined ? child : { type: "link", url: file, children: [child] };

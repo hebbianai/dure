@@ -8,6 +8,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
@@ -48,7 +49,7 @@ import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { cn } from "@/lib/utils";
-import { grantedBetweenTwo, withAppAgents } from "@/lib/work/directConversationView";
+import { grantedBetweenTwo, withAnswers, withAppAgents } from "@/lib/work/directConversationView";
 import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
@@ -56,10 +57,17 @@ import type { Agent } from "@/types";
  * Until the agent wrote to the person, a local Claude, Codex or Pi terminal
  * shows its work, with its timeline and its own box; any other agent shows
  * a box whose first send opens their conversation (#3111). */
-export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
+export function WorkDirectConversation({
+	row,
+	reading = false,
+}: {
+	row: WorkRow | undefined;
+	/** The conversation asked for is still read. */
+	reading?: boolean;
+}) {
 	const dayStart = useLocalDayTick();
 	const name = useRowName(row);
-	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
+	if (!row) return <PaneEmptyState title={t(reading ? "work.conversation.reading" : "work.list.empty")} />;
 	const agent = row.agent;
 	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} profile={agent.profile} name={name} dayStart={dayStart} />;
 	return <ConversationArea row={row} name={name} dayStart={dayStart} />;
@@ -123,12 +131,15 @@ function ConversationArea({
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
 				/>
 				{row.direct ? (
-					<DirectConversationBody
-						conversation={row.direct.conversation}
-						name={name}
-						// Its work beside shows what it asks: the conversation keeps the line.
-						asking={workShown ? undefined : agent}
-					/>
+					// What the agent wrote opens the files it names, as its Chat does.
+					<ChatFileLinks agent={agent}>
+						<DirectConversationBody
+							conversation={row.direct.conversation}
+							name={name}
+							// Its work beside shows what it asks: the conversation keeps the line.
+							asking={workShown ? undefined : agent}
+						/>
+					</ChatFileLinks>
 				) : (
 					children
 				)}
@@ -207,6 +218,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 			organization={there.organization}
 			profile={profile}
 			files={there.files}
+			answers={there.answers === true}
 		>
 			{children}
 		</ClientSource>
@@ -220,6 +232,7 @@ function ClientSource({
 	organization,
 	profile,
 	files,
+	answers,
 	children,
 }: {
 	client: TeamClient;
@@ -227,6 +240,8 @@ function ClientSource({
 	profile: string;
 	/** Absent while that backend keeps no files. */
 	files?: WorkspaceFiles;
+	/** That backend keeps which message a message answers. */
+	answers: boolean;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -254,8 +269,8 @@ function ClientSource({
 		[store, client, files],
 	);
 	const snapshot = useMemo(
-		() => withAppAgents(channelsSnapshot(state, organization, files !== undefined), agents),
-		[state, organization, agents, files],
+		() => withAnswers(withAppAgents(channelsSnapshot(state, organization, files !== undefined), agents), answers),
+		[state, organization, agents, files, answers],
 	);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	return <TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>;
@@ -322,7 +337,7 @@ function DirectTimeline({
 	);
 	const granted = useMemo(() => grantedBetweenTwo(listed.granted), [listed.granted]);
 	const steps = useWorkAgentStepsRow(listed);
-	// Threads come with replies to one message (#2651), not before.
+	// No thread between two: one message is replied to in the box (#2651).
 	const noThread = useCallback(() => {}, []);
 	// A file dropped anywhere on the conversation goes to its box.
 	return (

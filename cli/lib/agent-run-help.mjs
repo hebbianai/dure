@@ -6,7 +6,7 @@ import { RUN_LAUNCH_SELECTION_HELP } from "./run-launch-selection.mjs";
 export const RUN_HELP = `dure run — backend-owned Run + optional connected-client pane
 
 Usage:
-  dure run [--project ID | --path PATH] [--provider ID] [--name NAME]
+  dure run [--project PROJECT | --path PATH] [--provider ID] [--name NAME]
            [--worktree NAME [--base-commit SHA] [--branch REF]]
            [--setup-command COMMAND] [--account ACCOUNT_ID|default] [--no-recovery]
            [--model MODEL] [--effort EFFORT]
@@ -18,13 +18,14 @@ Usage:
            [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent]
            [--notify all|attention|none] <prompt>
   dure spawn [run options] [prompt]
-  dure spawn --reuse --project ID|NAME --name AGENT
+  dure spawn --reuse --project PROJECT --name AGENT
              [--agent PROVIDER | --provider PROVIDER]
              [--prompt TEXT] [--window-label LABEL]
              [--idempotency-key KEY] [--json]
 
---project selects a registered backend project by ID. --path selects the registered
-project containing the directory; it does not register a project or change its root.
+--project selects a registered backend project by name or ID, or by 6+ characters of an ID
+dure projects list shows short. --path selects the registered project containing the
+directory; it does not register a project or change its root.
 Without either selector, the current directory selects the containing registered project.
 Outside registered projects, it registers and runs in that exact directory after acceptance.
 From home, a filesystem root or ~/Dure/Agents/, it starts a No-project agent in

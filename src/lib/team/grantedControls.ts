@@ -20,6 +20,8 @@ const ACTION = {
 
 export interface MessageControls {
 	react: boolean;
+	/** Reply to this one message, in the conversation's box. */
+	answer: boolean;
 	reply: boolean;
 	/** Copy its words: whoever reads a message may, whatever the host grants. */
 	copy: boolean;
@@ -32,6 +34,7 @@ export interface MessageControls {
 /** For a message nothing is done to, such as one that was removed. */
 export const NO_MESSAGE_CONTROLS: MessageControls = {
 	react: false,
+	answer: false,
 	reply: false,
 	copy: false,
 	edit: false,
@@ -50,6 +53,9 @@ export interface MessagePlace {
 	/** The reader's edit of the message is kept, not sent yet: it goes before
 	 * any other change to the message. */
 	keptEdit?: boolean;
+	/** A direct conversation whose host keeps which message a message
+	 * answers. */
+	answers?: boolean;
 }
 
 export function messageControls(
@@ -68,6 +74,13 @@ export function messageControls(
 	const own = live && message.author === viewer && granted.includes(ACTION.post);
 	return {
 		react: live && granted.includes(ACTION.react),
+		answer:
+			live &&
+			!inThread &&
+			message.threadRoot === undefined &&
+			place.answers === true &&
+			!place.closed &&
+			granted.includes(ACTION.post),
 		reply:
 			live &&
 			!inThread &&

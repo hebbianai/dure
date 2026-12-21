@@ -28,7 +28,6 @@ export const work: Record<string, string> = {
 	"work.detail.moveRight": "右へ移動",
 	"work.detail.removed": "このエージェントは削除されました。",
 	"work.conversation.label": "会話",
-	"work.conversation.none": "ここに表示できる会話の記録はありません。",
 	"work.backgroundWork.failed": "{n} 件失敗",
 	"work.backgroundWork.stopped": "{n} 件停止",
 	"work.backgroundWork.done": "{n} 件完了",

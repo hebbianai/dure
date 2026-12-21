@@ -25,14 +25,17 @@ export function WorkMain() {
 /** The new Work screen's main area (#2651), while it is turned on (#2863):
  * the conversation of the row the list shows. */
 function WorkConversationsMain() {
-	const { selected } = useWorkConversations();
+	const { selected, waiting } = useWorkConversations();
 	const chosen = useWorkConversationStore((state) => state.selected);
+	const opening = useWorkConversationStore((state) => state.opening);
 	const select = useWorkConversationStore((state) => state.select);
 	// What shows stays until the person picks another: read, it drops in the
-	// list and takes nothing else with it.
+	// list and takes nothing else with it. A conversation an alert asked for
+	// becomes the one chosen once it shows, or once the list was read
+	// without it.
 	useEffect(() => {
-		if (selected && selected.key !== chosen) select(selected.key);
-	}, [selected, chosen, select]);
+		if (selected && (selected.key !== chosen || opening)) select(selected.key);
+	}, [selected, chosen, opening, select]);
 	const profile = selected?.direct?.source.profile;
 	return (
 		<div
@@ -40,7 +43,7 @@ function WorkConversationsMain() {
 			className="pane-card-surface absolute inset-0 flex overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane"
 		>
 			<WorkConversationSource key={profile ?? ""} profile={profile}>
-				<WorkDirectConversation key={selected?.key} row={selected} />
+				<WorkDirectConversation key={selected?.key} row={selected} reading={waiting} />
 			</WorkConversationSource>
 			<WindowContentPainted />
 		</div>

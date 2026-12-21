@@ -92,7 +92,7 @@ build output before anyone deletes anything:
 
 ```sh
 dure storage                       # free space, then build output per worktree, largest first
-dure storage --project ID --all    # every worktree of one registered project
+dure storage --project app --all   # every worktree of one project, by its name or ID
 dure storage reclaim               # list finished worktrees Dure created; removes nothing
 dure storage reclaim --yes         # remove them; branches and commits are kept
 ```
@@ -109,7 +109,8 @@ removed. `--json` returns the backend's full answer.
 Measuring reads every build-output folder, so on a large host give the command
 up to 3 minutes. When the time runs out it shows what it measured and prints the
 command that measures each remaining project alone; `--json` lists what is left
-under `unmeasured`. `dure projects list` shows the IDs `--project` takes.
+under `unmeasured`. `--project` takes a project's name or ID, or the first 6 or
+more characters of an ID that `dure projects list` shows short.
 
 When a volume holding registered projects runs low, or its free space falls
 fast, the backend sends one Message per episode to the lead of each live Run
@@ -350,7 +351,9 @@ that capability reports nothing to a chat parent; use `dure wait --children`
 there.
 
 `--project` and `--path` are mutually exclusive. Both select an existing backend
-registration. `--path` selects the deepest registered project containing that
+registration. `--project` takes the project's name when exactly one project has
+it, its ID, or the first 6 or more characters of an ID that `dure projects list`
+shows short; a name or beginning that fits several projects is refused with each one. `--path` selects the deepest registered project containing that
 directory; it does not register a project or change the Run's working directory
 to a child folder. With no selector, the current directory selects the project.
 An unregistered path fails before a Run is created. Check `dure projects list`,
@@ -725,7 +728,7 @@ places its pane.
 
 Resume, Refresh and runtime/account switching keep the Agent's original project
 and working folder. Recovery still rejects `--project`, `--path` and `--cwd`.
-Use `dure runs move AGENT --project REGISTERED_ID --json` to preview moving an
+Use `dure runs move AGENT --project PROJECT --json` to preview moving an
 idle or stopped Claude or Codex conversation on its owning backend. Review the
 exact source, destination, conversation and credential reference, then use the returned Apply
 command with its `--move-plan` and `--confirm-restart`. Retain the exact plan and
@@ -1647,9 +1650,10 @@ host's Dure backend, which keeps an agent's message for the person as a direct
 message in their personal workspace, where they can read and answer it. Their
 answer reaches you as a message after your turn; answer it with `dure notify`
 again. The Dure app also shows it as a desktop notification titled with your
-name and project (clicking it opens your pane, on macOS), and the person's
-paired phone gets it too when its notifications are set to All. Run outside an
-agent's pane, it is titled "Message from a command" and is shown but not kept.
+name and project (clicking it opens your conversation with them in Work, on
+macOS), and the person's paired phone gets it too when its notifications are
+set to All. Run outside an agent's pane, it is titled "Message from a command"
+and is shown but not kept.
 
 ```sh
 dure notify "Release v1.4 is published"
