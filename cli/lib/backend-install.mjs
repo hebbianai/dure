@@ -48,6 +48,7 @@ import {
   downloadVerifiedReleaseAsset,
   readReleaseAssetRange,
 } from "./release-download.mjs";
+import { shortId } from "./short-id.mjs";
 
 // `dure backend install`: set up the Dure backend of this CLI's release on a
 // registered Linux SSH host, then pin its profile like `dure profiles add`.
@@ -694,7 +695,7 @@ export function formatBackendInstallReport(report) {
     `  package: ${report.release.package} sha256:${report.release.sha256}`,
     `${report.replaced ? "Refreshed" : "Added"} backend profile ${id}`,
     ...hostLinkLines(report),
-    `  backend: ${expected.backendId}@${expected.generation}`,
+    `  backend: ${expected.backendId}@${shortId(expected.generation)}`,
     ...(report.cleanup === null ? [] : releaseCleanupLines(report.cleanup, { there: true })),
     ...readinessLines(report.readiness, host, update ? "update" : "install"),
     `Use it with --backend ${id}, for example: dure runs list --backend ${id}`,

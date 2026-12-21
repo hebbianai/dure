@@ -62,8 +62,9 @@ function groups(
 	edges: readonly Edge[],
 	said: readonly DirectConversation[],
 	choose: (rows: ReturnType<typeof workConversationList>["rows"]) => WorkListChoices = () => noChoices,
+	startedKey?: string,
 ) {
-	const list = workConversationList(agentsOf(agents, edges), said);
+	const list = workConversationList(agentsOf(agents, edges), said, startedKey);
 	return organizeWorkRows(list, choose(list.rows), (row) => repositoryProject(projects, row.agent?.app.projectId)).groups.map((group) => [
 		group.key,
 		...group.rows.map((row) => `${group.under.has(row.key) ? ">" : ""}${row.key.replace("\n", "/")}`),
@@ -127,6 +128,19 @@ describe("the Work list's groups from the app's agents (#2651)", () => {
 		).toEqual([["section:Release", "local/lead", ">server/far"]]);
 		expect(groups([far, lead], edges, said, (rows) => changeRow(noChoices, row(rows, "server\nfar"), section))).toEqual([
 			["section:Release", "server/far"],
+			["project:p-web", "local/lead"],
+		]);
+	});
+
+	it("keeps the conversation the person just started first in its own group, not out of it", () => {
+		const agents = [lead, on("local", "talker", "p-other"), on("local", "fresh", "p-other")];
+		const said = [spoke("local", "talker")];
+		expect(groups(agents, [], said)).toEqual([
+			["project:p-other", "local/talker", "local/fresh"],
+			["project:p-web", "local/lead"],
+		]);
+		expect(groups(agents, [], said, undefined, "local\nfresh")).toEqual([
+			["project:p-other", "local/fresh", "local/talker"],
 			["project:p-web", "local/lead"],
 		]);
 	});
