@@ -1,6 +1,7 @@
 import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import type { WorkRow } from "@/components/work/useWorkConversations";
+import { useWorkGroupDrop } from "@/components/work/useWorkGroupDrop";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { RESTING_SHOWN } from "@/lib/work/conversationList";
@@ -10,7 +11,8 @@ import { type WorkGroup, withGroupFolded } from "@/lib/work/workSections";
 /** One group of the new Work screen's list (#2651): a section the person
  * made, or the agents of one project, under a heading that folds it. Folded,
  * the heading says how many it holds. A long group shows its first rows and
- * "Show all". */
+ * "Show all". A row of the list dragged over it marks the heading where a
+ * drop changes its group (`dropOf`). */
 export function WorkListGroup({
 	group,
 	headed,
@@ -18,6 +20,7 @@ export function WorkListGroup({
 	all,
 	showAll,
 	renderRow,
+	dropOf,
 }: {
 	group: WorkGroup<WorkRow>;
 	/** A list of one group has no heading. */
@@ -26,18 +29,24 @@ export function WorkListGroup({
 	all: boolean;
 	showAll(): void;
 	renderRow(row: WorkRow, under: boolean): ReactNode;
+	/** What dropping the row `key` on this group does; nothing where it changes nothing. */
+	dropOf(key: string): (() => void) | undefined;
 }) {
+	const { over, ...drop } = useWorkGroupDrop(dropOf);
 	const shown = all ? group.rows : group.rows.slice(0, RESTING_SHOWN);
-	const name = group.name ?? t("work.row.other");
+	const name = group.pinned ? t("spaces.pane.pinned") : (group.name ?? t("work.row.other"));
 	return (
-		<section data-slot="work-group" className="mx-1.5">
+		<section data-slot="work-group" data-drop={over || undefined} className="mx-1.5" {...drop}>
 			{headed && (
 				<h3 className="pt-2">
 					<button
 						type="button"
 						aria-expanded={!folded}
 						title={name}
-						className="flex w-full min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-left text-meta font-medium text-muted-foreground hover:text-foreground"
+						className={cn(
+							"flex w-full min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-left text-meta font-medium text-muted-foreground hover:text-foreground",
+							over && "bg-glass-tint-hover text-foreground",
+						)}
 						onClick={() => useWorkListChoices.setState((choices) => withGroupFolded(choices, group.key, !folded))}
 					>
 						<ChevronRight aria-hidden className={cn("size-3 shrink-0", !folded && "rotate-90")} />
