@@ -41,6 +41,11 @@ pub enum RetryDirective {
 /// both key off it, so the wire code and its retry posture cannot drift apart.
 pub(crate) const TRANSPORT_CLOSED_CODE: &str = "hmux_transport_closed";
 
+/// Reason carried by [`ClientError::StreamDesynchronized`] when a frame read or
+/// write exceeded its completion deadline part-way through, rather than the
+/// peer closing the transport.
+pub(crate) const FRAME_COMPLETION_TIMEOUT_REASON: &str = "frame stalled part-way through";
+
 #[derive(Debug)]
 pub enum ClientError {
     Discovery(DiscoveryError),
@@ -386,6 +391,17 @@ impl ClientError {
         )
     }
 
+    /// True when the stream lost frame alignment because a read or write
+    /// deadline expired mid-frame, not because the peer closed the transport.
+    pub(crate) fn is_completion_timeout(&self) -> bool {
+        matches!(
+            self,
+            Self::StreamDesynchronized {
+                reason: FRAME_COMPLETION_TIMEOUT_REASON,
+            }
+        )
+    }
+
     /// True when a manifest lifecycle transition was refused (for example
     /// retiring a session that is no longer exited).
     #[must_use]
@@ -571,7 +587,7 @@ impl From<hmux_session_protocol::transport::TransportError> for ClientError {
                 Self::write_not_started("the Hmux frame write was refused before admission")
             }
             Transport::CompletionTimeout => Self::StreamDesynchronized {
-                reason: "frame stalled part-way through",
+                reason: FRAME_COMPLETION_TIMEOUT_REASON,
             },
             Transport::Truncated => Self::StreamDesynchronized {
                 reason: "peer closed part-way through a frame",
