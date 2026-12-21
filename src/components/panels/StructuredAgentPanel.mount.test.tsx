@@ -37,6 +37,7 @@ import { workspacePerformance } from "@/lib/workspace/performance/workspacePerfo
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { withCodexLogins } from "@/test/loginUsageFixture";
 import type { Project } from "@/types";
 
 const mocks = vi.hoisted(() => ({
@@ -1670,7 +1671,7 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 			{ id: "acc-a", provider: "codex", name: "personal", dir: "/accounts/codex-personal" },
 			{ id: "acc-b", provider: "codex", name: "work", dir: "/accounts/codex-work" },
 		];
-		mocks.usageRecent.mockReset().mockResolvedValue({
+		mocks.usageRecent.mockReset().mockResolvedValue(withCodexLogins({
 			claude: {},
 			codex: {},
 			codexAccounts: [],
@@ -1683,7 +1684,7 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 					rateLimits: [{ limitId: "codex", limitName: null, usedPercent: 20, usedPercentWeekly: 10, resetsAt: NOW_SEC + 3600, weeklyResetsAt: null }],
 				},
 			],
-		});
+		}));
 		mocks.chatHook.mockReturnValue({
 			phase: "ready",
 			reconnecting: false,

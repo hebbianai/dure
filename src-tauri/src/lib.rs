@@ -7,6 +7,7 @@ mod agent_notice;
 mod agent_registry;
 mod app_channel;
 mod app_instance;
+mod app_update;
 mod app_run_record;
 mod worktree_release;
 mod app_home;
@@ -2369,6 +2370,7 @@ pub fn run() {
             hmux_managed_create_chain_stop_v2,
             hmux_convert_session,
             app_caps,
+            app_update::app_update_check,
             webview_storage::webview_storage_options,
             durable_writes::durable_write_take,
             durable_writes::durable_write_newest,

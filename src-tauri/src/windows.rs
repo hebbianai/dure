@@ -336,6 +336,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             app_caps,
+            crate::app_update::app_update_check,
             home_dir,
             crate::durable_writes::durable_write_take,
             crate::durable_writes::durable_write_newest,

@@ -20,9 +20,19 @@ use sqlx::{Row, SqliteConnection};
 
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
+pub(crate) fn unconfirmed_fallback_sql() -> String {
+    let confirmed = crate::agent_queue::not_unconfirmed_fallback_sql(3);
+    format!(
+        "SELECT EXISTS(SELECT 1 FROM agent_queued_turns AS queued \
+        WHERE queued.interaction_session_id = ?1 AND queued.client_message_id = ?2 \
+          AND NOT ({confirmed}))"
+    )
+}
+
 pub(crate) const REFUSED_WITH_FALLBACK: &str = "SELECT \
     EXISTS(SELECT 1 FROM agent_turn_effects \
-      WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'failed') \
+      WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'failed' \
+        AND COALESCE(json_extract(provider_receipt_json, '$.errorCode'), '') <> ?3) \
     AND EXISTS(SELECT 1 FROM agent_queued_turns \
       WHERE interaction_session_id = ?1 AND client_message_id = ?2 || '-queued')";
 
@@ -35,12 +45,34 @@ pub(crate) async fn project_replaced_steers(
     mut rows: Vec<AgentTimelineRowV1>,
 ) -> Result<Vec<AgentTimelineRowV1>, DomainStoreErrorV1> {
     for row in &mut rows {
+        // Released clients also deduplicate notices against queue state rows.
+        // Preserve the cursor, but do not let an old erroneous copy hide the
+        // original unconfirmed notice or appear as input still waiting to send.
+        if matches!(&row.item.body, AgentTimelineItemBodyV1::QueuedInput { .. })
+            && let Some(id) = &row.item.client_message_id
+            && id.as_str().ends_with("-queued")
+            && sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(unconfirmed_fallback_sql()))
+                .bind(session.as_str())
+                .bind(id.as_str())
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|error| map_sqlx("read_unconfirmed_fallback", error))?
+        {
+            row.item.body = AgentTimelineItemBodyV1::ProviderEvidence {
+                namespace: "dure.delivery".into(),
+                kind: "unconfirmed".into(),
+                value: serde_json::json!({"queuedClientMessageId": id.as_str()}),
+            };
+            continue;
+        }
         if matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
             if matches!(notice.kind, AgentNoticeKindV1::RemoteMessage | AgentNoticeKindV1::ChildResults | AgentNoticeKindV1::AccountMove))
             && let Some(id) = &row.item.client_message_id
             && sqlx::query_scalar::<_, bool>(REFUSED_WITH_FALLBACK)
                 .bind(session.as_str())
                 .bind(id.as_str())
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
                 .fetch_one(&mut *connection)
                 .await
                 .map_err(|error| map_sqlx("read_remote_message_fallback", error))?

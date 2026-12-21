@@ -8,9 +8,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub use dure_provider_profile::usage_check::{
-    AccountUsageSnapshot, ClaudeUsageReading, LoginRenewal, LoginRenewalOutcome,
-};
+pub use dure_provider_profile::usage_check::collector::AccountLoginUsage;
+pub use dure_provider_profile::usage_check::{AccountUsageSnapshot, ClaudeUsageReading};
 
 use crate::session_credentials::{AttributionConfidence, ConversationCredential};
 use crate::usage_cache::{self, ClaudeRecord, FileStamp, ResumePlan, UsageScanCache};
@@ -124,21 +123,6 @@ pub struct AccountUsage {
     pub usage: ProviderUsage,
 }
 
-/// One account of the app's catalog with what this host recorded about its
-/// limits, read by the reader the backend observes logins with
-/// (`dure_provider_profile::login_usage`), so the app shows the numbers
-/// recovery and `dure recovery get` act on. Only limits: Claude's accounts
-/// share one transcript store (~/.claude/projects, linked into each account
-/// overlay), so tokens cannot be told apart by account.
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountLoginUsage {
-    /// The registered account; `None` is the provider's default login.
-    pub credential_id: Option<String>,
-    /// `None` when nothing describes the account's use.
-    pub usage: Option<dure_provider_profile::login_usage::LoginUsageV1>,
-}
-
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageReport {
@@ -147,6 +131,10 @@ pub struct UsageReport {
     /// Each Claude account's limits: its account usage check, with the
     /// statusLine reading's 5-hour and weekly windows when that one is newer.
     pub claude_logins: Vec<AccountLoginUsage>,
+    /// Each Codex account's limits from its account usage check.
+    pub codex_logins: Vec<AccountLoginUsage>,
+    /// Each Dure Antigravity account's quotas from its account usage check.
+    pub antigravity_logins: Vec<AccountLoginUsage>,
     /// 계정별 Codex 사용량 + 미분류 묶음.
     pub codex_accounts: Vec<AccountUsage>,
     /// 등록 credential별 Codex App Server 실측 snapshot. 세션 로그 창과
@@ -155,8 +143,9 @@ pub struct UsageReport {
     /// Each registered Claude account's latest account usage check, which
     /// says how its last attempt went; `claude_logins` has the limits.
     pub claude_account_snapshots: Vec<ClaudeUsageSnapshot>,
-    /// Each Dure Antigravity account's latest account usage check. The
-    /// person's own agy login is never read, so it has none.
+    /// Each Dure Antigravity account's latest account usage check, which
+    /// says how its last attempt went; `antigravity_logins` has the quotas.
+    /// The person's own agy login is never read, so it has none.
     pub antigravity_account_snapshots: Vec<AntigravityUsageSnapshot>,
 }
 

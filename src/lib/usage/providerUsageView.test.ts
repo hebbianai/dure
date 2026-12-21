@@ -1,14 +1,14 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { currentLang, setLang, t } from "@/lib/i18n";
 import type {
-	AntigravityUsageSnapshot,
+	AccountUsageCheck,
 	ClaudeCollectorState,
 	ClaudeUsageSnapshot,
 	CodexUsageSnapshot,
 	UsageRecentReport,
 } from "@/lib/ipc";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
-import { claudeLogin } from "@/test/claudeLoginUsageFixture";
+import { servedLogin, withCodexLogins } from "@/test/loginUsageFixture";
 import { usageSurface } from "./providerUsageView";
 import type { CodexAccountUsage } from "./usageAccounts";
 import type { ProviderUsage } from "./usageMeter";
@@ -39,12 +39,12 @@ function usage(over: Partial<ProviderUsage> = {}): ProviderUsage {
 }
 
 function report(over: Partial<UsageRecentReport> = {}): UsageRecentReport {
-	return {
+	return withCodexLogins({
 		claude: usage(),
 		codex: usage(),
 		codexAccounts: [],
 		...over,
-	};
+	});
 }
 
 function claude(
@@ -96,7 +96,7 @@ function checked(
 	return {
 		claudeAccountSnapshots: [check],
 		claudeLogins: [
-			claudeLogin(null, {
+			servedLogin(null, {
 				capturedAt: check.capturedAt,
 				fiveHour: { usedPercent: 12, resetsAt: NOW + 3600 },
 				lastCheck: { checkedAt: check.attemptedAt ?? 0, error: check.error },
@@ -149,7 +149,7 @@ describe("the Claude usage view: notices", () => {
 					claudeCheck({ capturedAt: null, error: "claude_usage_login_expired" }),
 				],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: null,
 						lastCheck: { checkedAt: NOW - 60, error: "claude_usage_login_expired" },
 					}),
@@ -165,7 +165,7 @@ describe("the Claude usage view: notices", () => {
 					claudeCheck({ error: "claude_usage_login_expired" }),
 				],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: NOW - 10,
 						fiveHour: { usedPercent: 30, resetsAt: null },
 						lastCheck: { checkedAt: NOW - 60, error: "claude_usage_login_expired" },
@@ -204,7 +204,7 @@ describe("the Claude usage view: notices", () => {
 					claudeCheck({ capturedAt: null, error: "claude_usage_unavailable" }),
 				],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: null,
 						lastCheck: { checkedAt: NOW - 60, error: "claude_usage_unavailable" },
 					}),
@@ -224,7 +224,7 @@ describe("the Claude usage view: notices", () => {
 			report({
 				claude: usage({ usedPercent: 40, usedPercentCapturedAt: NOW - 60 }),
 				claudeLogins: [
-					claudeLogin("acc-other", {
+					servedLogin("acc-other", {
 						capturedAt: NOW - 60,
 						fiveHour: { usedPercent: 40, resetsAt: null },
 					}),
@@ -291,7 +291,7 @@ describe("the Claude usage view: limits and metrics", () => {
 			report({
 				claudeAccountSnapshots: [claudeCheck()],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: NOW - 120,
 						modelWeekly: [
 							{ model: "Fable 5.1", usedPercent: 97, resetsAt: NOW + 86400 + 7200 },
@@ -325,7 +325,7 @@ describe("the Claude usage view: limits and metrics", () => {
 			report({
 				claudeAccountSnapshots: [expired],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: NOW - 4 * 86400,
 						resetWindows: [
 							{ kind: "fiveHour", resetAt: NOW - 4 * 86400 + 3600 },
@@ -364,7 +364,7 @@ describe("the Claude usage view: limits and metrics", () => {
 			report({
 				claudeAccountSnapshots: [expired],
 				claudeLogins: [
-					claudeLogin(null, {
+					servedLogin(null, {
 						capturedAt: NOW - 60,
 						weekly: { usedPercent: 12, resetsAt: NOW + 86400 },
 						lastCheck,
@@ -647,28 +647,34 @@ describe("the Antigravity usage view", () => {
 		window: string,
 		usedPercent: number,
 		resetsAt: number | null,
-	) => ({ id: window, name: "Quota", group, window, usedPercent, resetsAt });
-	const check = (
-		over: Partial<AntigravityUsageSnapshot> = {},
-	): AntigravityUsageSnapshot => ({
+	) => ({ group, window, usedPercent, resetsAt });
+	const check = (over: Partial<AccountUsageCheck> = {}): AccountUsageCheck => ({
 		credentialId: "acc-g",
 		capturedAt: NOW - 120,
 		attemptedAt: NOW - 120,
 		error: null,
-		buckets: [
+		...over,
+	});
+	// The quotas, as the backend's reader serves the check's.
+	const quotas = servedLogin("acc-g", {
+		capturedAt: NOW - 120,
+		groupWindows: [
 			quota("Gemini Models", "weekly", 72, NOW + 2 * 86_400),
 			quota("Gemini Models", "5h", 20, NOW + 3_600),
 			quota("Claude and GPT models", "5h", 0, null),
 			quota("Claude and GPT models", "weekly", 100, NOW + 86_400),
 		],
-		...over,
 	});
 	const antigravity = (
-		snapshots: AntigravityUsageSnapshot[],
+		snapshots: AccountUsageCheck[],
 		account: { id: string } | null = { id: "acc-g" },
+		logins = [quotas],
 	) =>
 		usageSurface("antigravity").view({
-			u5: report({ antigravityAccountSnapshots: snapshots }),
+			u5: report({
+				antigravityAccountSnapshots: snapshots,
+				antigravityLogins: logins,
+			}),
 			u24: null,
 			working: 1,
 			nowSec: NOW,
@@ -707,24 +713,27 @@ describe("the Antigravity usage view", () => {
 	});
 
 	it.each([
-		["a reading", check(), t("usage.source.checkedAgo", { ago: "2 min" })],
+		["a reading", check(), [quotas], t("usage.source.checkedAgo", { ago: "2 min" })],
 		[
 			"a check that failed since",
 			check({ attemptedAt: NOW, error: "antigravity_usage_timeout" }),
+			[quotas],
 			t("usage.source.accountCheckFailedKeepLast", { ago: "2 min" }),
 		],
 		[
 			"a check that never succeeded",
-			check({ capturedAt: null, error: "antigravity_usage_timeout", buckets: [] }),
+			check({ capturedAt: null, error: "antigravity_usage_timeout" }),
+			[],
 			t("usage.status.checkFailed"),
 		],
 		[
 			"no check yet",
 			check({ credentialId: "acc-other" }),
+			[],
 			t("usage.status.noneObserved"),
 		],
-	])("says where the numbers came from after %s", (_, snapshot, notice) => {
-		expect(antigravity([snapshot]).notices).toEqual([notice]);
+	])("says where the numbers came from after %s", (_, snapshot, logins, notice) => {
+		expect(antigravity([snapshot], { id: "acc-g" }, logins).notices).toEqual([notice]);
 	});
 
 	it("says that the person's own login is not read instead of borrowing an account's quotas", () => {

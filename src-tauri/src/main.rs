@@ -6,6 +6,8 @@ mod agent_registry;
 #[cfg(windows)]
 mod app_channel;
 #[cfg(windows)]
+mod app_update;
+#[cfg(windows)]
 mod worktree_release;
 #[cfg(windows)]
 mod app_home;

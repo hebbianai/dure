@@ -188,12 +188,6 @@ export const en: Record<string, string> = {
   "agentSetting.refused.applyFailed": "The computer could not change the setting. Try again.",
   "agentSetting.refused.screenSilent": "The computer did not answer in time. Try again.",
   "agentSetting.refused.unknown": "The computer did not change the setting.",
-  "spaces.group.updatedLastSevenDays": "Last 7 days",
-  "spaces.group.updatedOlder": "Older",
-  "spaces.group.updatedToday": "Today",
-  "spaces.group.updatedYesterday": "Yesterday",
-  "spaces.pane.environmentLocal": "Local",
-  "spaces.pane.environmentSsh": "SSH",
   "terminal.input": "Terminal input",
   "terminal.chrome.scrollToBottom": "Scroll to bottom",
   "terminal.chrome.contentReduced": "This screen has too much detail to show in full, so some colors and links are missing. The terminal is still running.",
@@ -285,14 +279,6 @@ export const en: Record<string, string> = {
   "{computer}의 세션이 이 폰의 목록에서 사라집니다. 이 컴퓨터가 넣어 준 SSH 호스트와 노트북의 기기 목록은 그대로입니다.":
     "{computer}'s sessions leave this phone's list. The SSH hosts it installed and the laptop's device list are untouched.",
 
-  // 세션 목록
-  "조회 중…": "Listing…",
-  "서버의 `hmux mobile-gateway`에 세션 목록을 요청해 찾습니다.":
-    "Asks the server's `hmux mobile-gateway` for its session catalog.",
-  "이 서버에 세션이 없습니다": "This server is running no sessions",
-  "읽기 전용으로 연결": "Attach read-only",
-  "연결할 수 없음": "Not attachable",
-
   // 터미널
   "읽기 전용({role}) — 입력은 전달되지 않습니다":
     "Read-only ({role}) — keystrokes are not sent",
@@ -372,13 +358,6 @@ export const en: Record<string, string> = {
   "링크를 열지 못했습니다: {message}": "Could not open the link: {message}",
   "세션 없음": "No sessions",
   "뒤로": "Back",
-  "다시 조회": "Look again",
-  "아직 조회하지 않았습니다": "Not looked up yet",
-  "전체": "All",
-  "활성": "Live",
-  "종료": "Ended",
-  "{filter}에 해당하는 세션이 없습니다": "No sessions match {filter}",
-  "전체 {total}개 중 0개": "0 of {total}",
 
   // 컴퓨터(허브)
   컴퓨터: "Computers",
@@ -480,7 +459,6 @@ export const en: Record<string, string> = {
   // 세션 화면과 키 트레이 (Figma dure-UI 2829:75893 / 2863:75522)
   보내기: "Send",
   "최근 명령": "Recent commands",
-  "다른 세션": "Other sessions",
   최근: "Recent",
   "이 폰에서 보낸 명령이 아직 없습니다": "Nothing has been sent from this phone yet",
   "최근 명령 지우기": "Clear recent commands",
@@ -489,7 +467,6 @@ export const en: Record<string, string> = {
     "{count} command(s) sent from this phone will be deleted. Sessions are not affected.",
   지우기: "Clear",
   "명령 {count}개": "{count} commands",
-  "열 수 있는 다른 세션이 없습니다": "There is no other session to open",
 
   // 키 스트립 화면 (Figma dure-UI 3272:85021)
   "키 스트립": "Key strip",
@@ -710,6 +687,7 @@ export const en: Record<string, string> = {
   "work.foot.computers.other": "{n} computers connected",
   "work.peek": "Back to {name}",
   "work.back.waiting": "Back, {n} waiting",
+  "work.incoming.dismiss": "Dismiss",
   "home.needsYou.approval": "Waiting for your approval",
   "home.needsYou.input": "Waiting for your answer",
   "notification.signedOut.body": "{session} is signed out",
@@ -740,6 +718,7 @@ export const en: Record<string, string> = {
   "talk.file.update": "Update Dure on {computer} to open files here.",
   "talk.file.gone": "This file is no longer there.",
   "talk.file.noApp": "No app on this phone opens this file.",
+  "talk.file.server": "Files from {computer} don't open on this phone yet.",
   "talk.file.notOpened": "Couldn't open this file. Tap to try again.",
   "talk.file.showMore": "Show more",
   "talk.gone": "{agent} was removed and takes no messages.",
@@ -757,9 +736,6 @@ export const en: Record<string, string> = {
   "talk.refused.arrived": "Your earlier message arrived after all. Check it before you send this one.",
   "talk.refused.tooLong": "Your message is too long.",
   "talk.refused.other": "{computer} didn't take your message.",
-  "home.row.manages": "Manages {n}",
-  "home.row.managedNeedYou": "{n} need you",
-  "home.row.managedWorking": "{n} working",
   "home.row.continuesAt": "Continues at {time}",
   "home.row.heldOtherOrganization": "Waiting until {time} on {account} (no other account in its organization)",
   "home.row.heldPinned": "Waiting until {time} on {account}",

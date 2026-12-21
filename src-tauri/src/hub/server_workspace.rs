@@ -48,9 +48,35 @@ pub struct Backend {
 }
 
 impl Backend {
+    /// The server's that `profile` reaches, where the person is `person` once
+    /// its status said so.
+    pub(super) fn server(profile: &str, person: Option<PrincipalId>) -> Self {
+        Self {
+            profile: profile.to_owned(),
+            person,
+        }
+    }
+
     /// Whether it is this computer's, by the one name that one has.
     pub(super) fn is_this_computer(&self) -> bool {
         self.profile == LOCAL_PROFILE
+    }
+
+    /// Refuses what a window may not ask of this server, as asking it would
+    /// before anything is sent.
+    pub(super) fn check(
+        &self,
+        operation: PersonalOperation,
+        body: &Value,
+    ) -> Result<(), TeamError> {
+        self.profile(knows_profile)?;
+        sent(operation, body).map(drop)
+    }
+
+    /// What a window asks of this backend, as one key: windows that ask the
+    /// same backend, as the same person, for the same are given one answer.
+    pub(super) fn asking(&self, body: &Value) -> String {
+        json!([self.profile, self.person, body]).to_string()
     }
 
     /// Sends `body` to the `operation` of a server's backend, over the
@@ -82,7 +108,7 @@ impl Backend {
     /// refused before anything is sent. `now_ms` is read once the answer is
     /// there: a watch is held for seconds, and what came meanwhile is not
     /// from the future.
-    async fn ask(
+    pub(super) async fn ask(
         &self,
         requests: &impl PhoneHubRequests,
         operation: PersonalOperation,
@@ -792,6 +818,35 @@ mod tests {
         }
     }
 
+    /// Windows that ask one backend, as one person, for one watch ask the
+    /// same; another backend, person or watch is another.
+    #[test]
+    fn what_a_window_asks_is_told_apart_by_backend_person_and_body() {
+        let asking = |backend: Value, body: Value| {
+            serde_json::from_value::<Backend>(backend)
+                .unwrap()
+                .asking(&body)
+        };
+        let me = json!({ "profile": "ssh-build", "person": "prn-me" });
+        let watch = json!({ "cursor": "c-1", "limit": 100 });
+        let mine = asking(me.clone(), watch.clone());
+        assert_eq!(mine, asking(me.clone(), watch.clone()));
+        for other in [
+            asking(
+                json!({ "profile": "ssh-other", "person": "prn-me" }),
+                watch.clone(),
+            ),
+            asking(
+                json!({ "profile": "ssh-build", "person": "prn-you" }),
+                watch.clone(),
+            ),
+            asking(json!({ "profile": "ssh-build" }), watch),
+            asking(me, json!({ "cursor": "c-2", "limit": 100 })),
+        ] {
+            assert_ne!(mine, other);
+        }
+    }
+
     /// Before its first message a backend has no workspace, and nothing is
     /// wrong there. One it could not open says why in its own words, which
     /// no window is given.
@@ -834,10 +889,7 @@ mod tests {
         }
 
         fn ask(&self, operation: PersonalOperation, body: &Value) -> Result<Value, TeamError> {
-            let server = Backend {
-                profile: "ssh-build".to_owned(),
-                person: None,
-            };
+            let server = Backend::server("ssh-build", None);
             let now_ms = || Ok(self.clock.load(Ordering::SeqCst));
             tauri::async_runtime::block_on(server.ask(self, operation, body, now_ms))
         }
