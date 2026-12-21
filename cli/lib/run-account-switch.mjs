@@ -11,8 +11,8 @@ import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccoun
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
 import { runRecoverySteps } from "./run-recovery.mjs";
 import { serversStaying, serversStayingLine } from "./servers-staying.mjs";
-import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSourceUnavailableReason,
-  sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
+import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSelectionChange,
+  agentRuntimeSourceUnavailableReason, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked, sharingUnsupported,
   staysBehindLines } from "./account-conversation-sharing.mjs";
 import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
@@ -223,12 +223,8 @@ export async function collectRunAccountSwitch({
     // switch and an older one after: the Agent's runtime tells (#2662, #2877).
     const targetProfile = agentExecutionProfile(account, credentialGeneration);
     const { outcome, observed } = await readAgentRuntimeChangeOutcome(report.error, {
-      agentId: run.agentId, sourceRevision, backend, requestBackend,
-      ours: (transition) => transition.targetInteractionProfile === mode &&
-        sameAgentExecutionProfile(transition.targetExecutionProfile, targetProfile),
-      done: ({ receipt }) => receipt.selectionRevision === sourceRevision + 1 &&
-        receipt.authority?.interactionProfile === mode &&
-        sameAgentExecutionProfile(receipt.executionProfile, targetProfile),
+      agentId: run.agentId, backend, requestBackend,
+      ...agentRuntimeSelectionChange({ sourceRevision, interactionProfile: mode, executionProfile: targetProfile }),
     });
     const failure = ownLoginFailure(report.error.remoteCode);
     const login = TARGET_LOGIN[failure] && `The login of ${accountLabel ?? account} ${TARGET_LOGIN[failure]}`;

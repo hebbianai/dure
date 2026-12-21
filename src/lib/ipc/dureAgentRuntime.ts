@@ -123,6 +123,17 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 	}
 }
 
+/** The backend refused a change, and a read of the runtime after it found
+ * the revision the change was asked from: nothing stopped or changed, and the
+ * same change can be asked again (#2662, #2877). The code, message and
+ * details are the backend's. */
+export class DureAgentRuntimeChangeRefusal extends DureBackendRequestError {
+	constructor(refusal: DureBackendRequestError) {
+		super(refusal.code, refusal.message, refusal.failure, refusal.details);
+		this.name = "DureAgentRuntimeChangeRefusal";
+	}
+}
+
 /** A kept source names its own failed login, the one cause a person can see
  * and fix there (#2662); any other kept source can't say more. */
 function sourceActiveMessage(requestError: DureBackendRequestError): string {

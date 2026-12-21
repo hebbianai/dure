@@ -11,6 +11,7 @@ import {
 import { listOf, t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
+	DureAgentRuntimeChangeRefusal,
 	type DureAgentRuntimeSourceActiveError,
 } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
@@ -19,6 +20,7 @@ import { formatBytes } from "@/lib/usage/systemResources";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 import { accountFolderEntries } from "../../../cli/lib/contracts/account-preparation-check.mjs";
+import { ownLoginFailure } from "../../../cli/lib/contracts/agent-login-failures.mjs";
 import {
 	isSharingRefusal,
 	SHARING_NOT_AGREED,
@@ -205,6 +207,19 @@ export async function accountSwitchFailure(
 	error: unknown,
 	client: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
 ): Promise<unknown> {
+	// The login the switch would start on, refused while nothing changed, as
+	// the read after the refusal found (#2662). A refusal that names a check
+	// keeps it, for its own words or the dialog that makes a new account.
+	if (
+		error instanceof DureAgentRuntimeChangeRefusal &&
+		ownLoginFailure(error.code) &&
+		error.message === error.code
+	) {
+		return new AccountSwitchFailure(
+			"account_switch_target_login_failed",
+			unchanged(t("agents.chat.runtimeRepair.signInCause")),
+		);
+	}
 	if (
 		!(error instanceof DureBackendRequestError) ||
 		!(error.code === PARKED || isSharingRefusal(error.code))

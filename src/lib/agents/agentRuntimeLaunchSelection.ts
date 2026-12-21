@@ -1,5 +1,6 @@
 import { t } from "@/lib/i18n";
 import {
+	DureAgentRuntimeChangeRefusal,
 	type DureAgentRuntimeLaunchSelectionTargetV1,
 	type DureAgentRuntimeLaunchSelectionV1,
 	DureAgentRuntimeSourceActiveError,
@@ -100,16 +101,20 @@ export function agentRuntimeLaunchApplied(
 export function agentRuntimeLaunchRejected(
 	error: unknown,
 ): PaneActionExecution {
-	const retained = error instanceof DureAgentRuntimeSourceActiveError;
+	// A kept source, or a refusal after which nothing changed (#2662).
+	const refused =
+		error instanceof DureAgentRuntimeSourceActiveError
+			? error.requestError.code
+			: error instanceof DureAgentRuntimeChangeRefusal
+				? error.code
+				: undefined;
 	return {
-		outcome: retained ? "refused" : "failed",
+		outcome: refused ? "refused" : "failed",
 		error: {
-			code: retained
-				? error.requestError.code
-				: "agent_runtime_switch_unconfirmed",
+			code: refused ?? "agent_runtime_switch_unconfirmed",
 			message: error instanceof Error ? error.message : String(error),
-			retryable: retained,
-			nextAction: retained
+			retryable: refused !== undefined,
+			nextAction: refused
 				? "Inspect the current pane before requesting another change."
 				: "Inspect the current runtime before retrying; the outcome is not confirmed.",
 		},

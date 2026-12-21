@@ -408,6 +408,24 @@ export const agentExecutionProfile = (account, credentialGeneration) => account 
 export const sameAgentExecutionProfile = (left, right) =>
   ["kind", "reference_id", "credential_generation"].every((field) => left?.[field] === right?.[field]);
 
+/** A change of an agent's mode, login or launch settings, asked from
+ * `sourceRevision`, as agentRuntimeChangeOutcome reads it, for `dure runs
+ * switch-account` and the app alike (#2662). Unnamed targets are kept. A
+ * stable runtime is its result once a later revision runs the targets. */
+export const agentRuntimeSelectionChange = ({ sourceRevision, interactionProfile, executionProfile, launchSelection }) => {
+  const runs = (mode, profile) => mode === interactionProfile &&
+    (!executionProfile || sameAgentExecutionProfile(profile, executionProfile));
+  return {
+    sourceRevision,
+    ours: (transition) => runs(transition.targetInteractionProfile, transition.targetExecutionProfile),
+    done: ({ receipt }) => receipt.selectionRevision > sourceRevision &&
+      runs(receipt.authority?.interactionProfile, receipt.executionProfile) &&
+      (!launchSelection || ((receipt.model ?? null) === launchSelection.model &&
+        (receipt.effort ?? null) === launchSelection.effort &&
+        (launchSelection.permissionMode === undefined || receipt.permissionMode === launchSelection.permissionMode))),
+  };
+};
+
 /** Serialize an intent, not an observation-derived recovery plan. Omitted
  * targets inherit backend selection; explicit null model/effort reset it. */
 export function agentRuntimeTransitionBody({
