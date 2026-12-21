@@ -4,6 +4,59 @@ use crate::agent_final_response::turn::Completed;
 use crate::phone_hub::personal_replies::answer;
 
 #[tokio::test]
+async fn taking_the_first_note_wakes_reply_discovery_after_launch() {
+    use dure_team::id::{AgentRef, ClientId, HomeId};
+    use futures_util::FutureExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let lock = crate::phone_hub::test_support::host_lock(root.path());
+    let workspace = crate::team::PersonalWorkspace::open(
+        crate::team::TeamHome::personal_in(root.path()),
+        &lock,
+        crate::team::system_clock(),
+        false,
+    );
+    let opened = workspace.opened().await.unwrap();
+    let home = HomeId::new("initial-note-home").unwrap();
+    let agent = AgentRef::new("initial-note-agent").unwrap();
+    let client = ClientId::new("start-initial-note").unwrap();
+    let kept = opened
+        .keep_start_note(
+            &home,
+            agent.clone(),
+            "First note".into(),
+            "Prepare the release".into(),
+            Vec::new(),
+            client.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(kept, crate::team::Decided::Done(_)));
+    let wake = workspace.route_wake();
+    assert!(wake.notified().now_or_never().is_some());
+    assert!(wake.notified().now_or_never().is_none());
+
+    // Discovery may already have run while no runtime existed. Taking the
+    // held input must wake discovery again, without another delivery.
+    let before = opened.start_note(client.clone()).await.unwrap();
+    opened
+        .finish_start_note(&home, client.clone())
+        .await
+        .unwrap();
+    assert!(wake.notified().now_or_never().is_some());
+    assert_eq!(opened.start_note(client).await.unwrap(), before);
+    assert!(opened.pending(&home, None, 20).await.unwrap().is_empty());
+    assert_eq!(
+        crate::phone_hub::personal_replies::discover(&opened, &home)
+            .await
+            .unwrap(),
+        std::collections::BTreeSet::from([agent])
+    );
+    assert!(wake.notified().now_or_never().is_none());
+    workspace.close().await;
+}
+
+#[tokio::test]
 async fn the_first_run_answer_returns_to_its_kept_note_without_redelivering_it() {
     let (_root, state, launcher, deliverer) = backend().await;
     let sent = start(&state, note("initial-reply", json!({"kind":"no_project"})))

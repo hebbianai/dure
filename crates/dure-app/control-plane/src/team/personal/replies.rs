@@ -111,12 +111,12 @@ impl Opened {
         &self,
         home: &HomeId,
         agent: AgentRef,
-        conversation: ResourceId,
-        received_seq: u64,
+        received: (ResourceId, u64),
         started_at_ms: i64,
         text: String,
         client_id: ClientId,
     ) -> Result<Decided<Option<u64>>, PersonalError> {
+        let (conversation, received_seq) = received;
         let post = Command::Post {
             conversation: conversation.clone(),
             thread: None,

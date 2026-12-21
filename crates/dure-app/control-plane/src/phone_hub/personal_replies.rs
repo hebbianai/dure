@@ -282,8 +282,7 @@ pub(crate) async fn conclude(
         .answer_turn(
             home,
             agent_ref,
-            conversation.clone(),
-            received,
+            (conversation.clone(), received),
             started_at_ms,
             text.to_owned(),
             client_id,
@@ -300,7 +299,7 @@ pub(crate) async fn conclude(
         super::notices::alert_kept(
             state,
             &sender,
-            &text,
+            text,
             KeptAt {
                 organization: opened.organization.clone(),
                 conversation,
