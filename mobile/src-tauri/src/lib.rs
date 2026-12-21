@@ -3693,7 +3693,11 @@ mod tests {
             let probe = describe("hub-1", "Laptop", false, ack, &catalog);
             let value = serde_json::to_value(&probe).unwrap();
             assert_eq!(value.get("personal").cloned(), told, "{personal:?}");
-            assert_eq!(value.get("personal_answers").cloned(), answers, "{personal:?}");
+            assert_eq!(
+                value.get("personal_answers").cloned(),
+                answers,
+                "{personal:?}"
+            );
         }
     }
 
