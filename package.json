@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.3.3",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -106,7 +106,7 @@
     "hmux:clippy": "cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings && cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings && node scripts/run-hmux-tests.mjs -- cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --all-targets -- -D warnings",
     "mutants": "cargo mutants --manifest-path hmux/Cargo.toml -f crates/hmux-host/src/provider_epoch.rs -f crates/hmux-host/src/local_protocol/validation.rs -f crates/hmux-client/src/controller.rs",
     "hmux:mobile": "cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-client --no-default-features --target aarch64-apple-ios --all-targets -- -D warnings",
-    "hmux:windows": "cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --target x86_64-pc-windows-msvc -- -D warnings",
+    "hmux:windows": "env -u HMUX_GHOSTTY_VT_PROOF_PREFIX cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --target x86_64-pc-windows-msvc -- -D warnings",
     "app:windows:check": "cargo check --locked --manifest-path src-tauri/Cargo.toml -p dure --bins",
     "desktop:windows": "cargo clippy --locked --manifest-path src-tauri/Cargo.toml -p dure-private-files --target x86_64-pc-windows-msvc -- -D warnings",
     "hmux:verify": "pnpm hmux:fmt && pnpm hmux:test && pnpm hmux:clippy && pnpm hmux:mobile && pnpm hmux:windows",
@@ -180,6 +180,7 @@
     "test:hmux-schedule": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs schedule_run_uses_real_hmux",
     "test:hmux-runtime-transition": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs runtime_transition_uses_real_hmux",
     "test:hmux-shared-conversations": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_shared_conversation_tests::",
+    "test:hmux-phone-hub-native": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs phone_hub_native_tests::",
     "test:hmux-native-close": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_close_",
     "test:hmux-unanswering-source": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_unanswering_source_tests::",
     "test:hmux-pi": "node scripts/run-hmux-tests.mjs -- node scripts/qa/pi-provider-conformance.mjs",

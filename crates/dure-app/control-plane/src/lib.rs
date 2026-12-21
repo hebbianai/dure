@@ -42,6 +42,7 @@ mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
+mod agent_start;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 mod agent_goal;
@@ -51,6 +52,7 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod attach_progress;
 pub mod backend_log;
 mod backend_runtime_root;
 mod backend_scope;
@@ -827,6 +829,8 @@ struct ServiceState {
     agent_conversation_runtimes: Arc<agent_conversation_api::AgentConversationRuntimeRegistry>,
     agent_conversations: Arc<agent_conversation_api::AgentConversationApi<SqliteDomainStore>>,
     agent_operations: agent_operation_lock::AgentOperationLocks,
+    agent_start_names: tokio::sync::Mutex<()>,
+    agent_directory_root: PathBuf,
     /// Each parent-linked Run, shared by child results and the disk warning.
     run_links: run_links::RunLinks,
     /// What the Host pass read of the terminal children whose inspections
@@ -2401,6 +2405,10 @@ async fn show_agent_spawn(
     body: agent_spawn_api::AgentSpawnStatusBody,
 ) -> Result<Value, String> {
     let observe_conversation = body.observe_conversation;
+    let include_start = body.include_start;
+    if observe_conversation && include_start {
+        return Err("agent_spawn_status_request_invalid".into());
+    }
     let receipt = agent_spawn_api::status(&state.store, body).await?;
     let mut shown = json!({ "schemaVersion": 1, "receipt": receipt });
     // Only a client that asks gets the field, so older clients read the
@@ -2408,6 +2416,9 @@ async fn show_agent_spawn(
     if observe_conversation && let Some(receipt) = &receipt {
         shown["conversation"] =
             json!(agent_conversation_outcome::observe_agent(state, &receipt.plan.agent_id).await);
+    }
+    if include_start && let Some(receipt) = &receipt {
+        agent_start::add_status(state, receipt, &mut shown).await?;
     }
     Ok(shown)
 }
@@ -2431,6 +2442,12 @@ async fn apply_agent_spawn(
     }
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
+    if agent_start::is_start(&receipt) && !agent_start::note_exists(state, &receipt).await? {
+        return Err(
+            BackendDispatchError::terminal("agent_spawn_request_invalid")
+                .with_message("Complete this New request through agent_spawn.start."),
+        );
+    }
     let requires_external_context = agent_spawn_apply::requires_external_context(&receipt);
     let structured_launcher = state
         .structured_runtimes
@@ -2452,9 +2469,7 @@ async fn apply_agent_spawn(
         } else {
             projects_catalog(state).await?
         };
-        let project = catalog
-            .project(receipt.plan.authority.project_id.as_str())
-            .ok_or_else(|| "agent_spawn_project_not_found".to_string())?;
+        let project = agent_start::execution_project(state, &catalog, &receipt)?;
         project_catalog::validate_project_root(&project).map_err(str::to_string)?;
         agent_spawn_apply::validate_project_authority(&receipt, &project)?;
         let launch = match &receipt.plan.launch {
@@ -2555,6 +2570,10 @@ async fn apply_agent_spawn(
     }
     let applied = agent_spawn_apply::apply(&state.store, receipt, &body, execution).await?;
     if applied.state == dure_app::AgentSpawnJournalStateV1::Succeeded {
+        // Only New's deterministic identities have a first-note claim.
+        if agent_start::is_start(&applied) {
+            agent_start::finish_note(state, &applied).await?;
+        }
         state.pull_requests.run_changed();
     }
     Ok(json!({ "schemaVersion": 1, "receipt": applied }))
@@ -4335,6 +4354,24 @@ async fn dispatch_authorized(
                 Err("backend_release_invalid".into())
             }
         }
+        agent_start::OPERATION | agent_start::SUGGEST_NAME => {
+            if !request
+                .expected
+                .required_capabilities
+                .iter()
+                .any(|capability| capability == agent_start::CAPABILITY)
+            {
+                return Err(
+                    BackendDispatchError::terminal("backend_capability_required")
+                        .with_message("Update the backend to start a new agent from this note."),
+                );
+            }
+            if request.operation == agent_start::SUGGEST_NAME {
+                boxed_operation(|| agent_start::suggest_name(state, &request.body)).await
+            } else {
+                boxed_operation(|| agent_start::start(state, &authority, &request.body)).await
+            }
+        }
         "agent_spawn.preview" => {
             boxed_operation(|| preview_agent_spawn(state, &authority, &request.body))
                 .await
@@ -4632,8 +4669,11 @@ fn agent_conversation_api_error(
         | AgentConversationApiErrorV1::SteerUnsupported
         | AgentConversationApiErrorV1::ProviderFailed(_)
         | AgentConversationApiErrorV1::HistoryUnavailable => BackendFailureDispositionV1::Terminal,
-        AgentConversationApiErrorV1::Conflict => BackendFailureDispositionV1::StaleGeneration,
+        AgentConversationApiErrorV1::Conflict | AgentConversationApiErrorV1::LoginStale(_) => {
+            BackendFailureDispositionV1::StaleGeneration
+        }
         AgentConversationApiErrorV1::RuntimeUnavailable
+        | AgentConversationApiErrorV1::LoginUnavailable(_)
         | AgentConversationApiErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
     };
     BackendDispatchError {
@@ -4645,6 +4685,10 @@ fn agent_conversation_api_error(
         details: match error {
             AgentConversationApiErrorV1::ProviderFailed(provider) => {
                 Some(json!({ "providerCode": provider.code }))
+            }
+            AgentConversationApiErrorV1::LoginStale(reason)
+            | AgentConversationApiErrorV1::LoginUnavailable(reason) => {
+                Some(json!({ "reasonCode": reason }))
             }
             _ => None,
         },

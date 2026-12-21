@@ -128,6 +128,8 @@ esac
         .arg("zig-fixture"));
     let uucode_archive = root.join("uucode.tar.gz");
     fs::write(&uucode_archive, b"fixture package").unwrap();
+    let highway_archive = root.join("highway.tar.gz");
+    fs::write(&highway_archive, b"fixture package").unwrap();
     StagedArtifacts {
         include_dir: source,
         library: toolchain.join("fixture.a"),
@@ -137,7 +139,7 @@ esac
         source_archive,
         zig_archive,
         uucode_archive,
-        highway_archive: None,
+        highway_archive,
         watched_paths: Vec::new(),
     }
 }

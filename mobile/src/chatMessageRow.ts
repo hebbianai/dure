@@ -55,8 +55,9 @@ export function markdownBlocks(text: string, copyText: CopyText): HTMLElement[] 
  * One message as a bubble. The chat of a chat-owned agent draws the same rows.
  * The agent's answer is read as markdown, and each of its code blocks copies
  * through `copyText`; the person's own words are drawn as written. `images`
- * (`chatImagesView`) sit above the person's words; a message of only images
- * shows them without the bubble's fill.
+ * (`chatImagesView`) and `files` sit above the person's words; a message of
+ * only images shows them without the bubble's fill. An agent's sit under its
+ * words, which say what they are.
  */
 export function messageRow(
   role: "user" | "agent",
@@ -76,11 +77,13 @@ export function messageRow(
     if (lang) node.lang = lang;
     return node;
   };
-  if (images) bubble.append(images);
-  if (files.length > 0) bubble.append(attachedFiles(files));
-  if (role === "agent") bubble.append(...markdownBlocks(text, copyText));
-  else if (text.trim() !== "") bubble.append(words(element("p", "chat__p", text)));
-  else if (images) bubble.classList.add("chat__bubble--pictures");
+  const attached = [...(images ? [images] : []), ...(files.length > 0 ? [attachedFiles(files)] : [])];
+  if (role === "agent") bubble.append(...markdownBlocks(text, copyText), ...attached);
+  else {
+    bubble.append(...attached);
+    if (text.trim() !== "") bubble.append(words(element("p", "chat__p", text)));
+    else if (images) bubble.classList.add("chat__bubble--pictures");
+  }
   if (truncated) bubble.append(element("p", "chat__truncated", t("chat.truncated")));
   row.append(bubble);
   return row;
@@ -103,13 +106,17 @@ export function queuedLook(row: HTMLElement, ...meta: (Node | string)[]): HTMLEl
   return withMeta(row, ...meta);
 }
 
-/** A file a message's bubble names: its own name, and what the screen calls it. */
-type AttachedFile = Pick<ChatFile, "name" | "label">;
+/** A file a message's bubble names, by its own name and what the screen calls
+ * it, or its chip as drawn (`talkFiles.ts`). */
+type AttachedFile = Pick<ChatFile, "name" | "label"> | HTMLElement;
 
-/** The files a person attached, each by its label under the pictures, as
- * quiet chips marked image or file as the computer's are (`isShownImageFile`). */
+/** A message's files under its pictures, each by its label as a quiet chip
+ * marked image or file as the computer's are (`isShownImageFile`). */
 function attachedFiles(files: readonly AttachedFile[]): HTMLElement {
   const list = element("ul", "chat__files");
-  list.append(...files.map((file) => fileChip("li", file.label, isShownImageFile(file.name))));
+  for (const file of files) {
+    if (file instanceof HTMLElement) list.appendChild(element("li", "chat__file-item")).append(file);
+    else list.append(fileChip("li", file.label, isShownImageFile(file.name)));
+  }
   return list;
 }
