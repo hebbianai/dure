@@ -536,7 +536,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.add.submit": "Add agent",
 	"agents.add.title": "Add Agent",
 	"agents.attention.approvalNeeded": "Approval is required before the agent can continue.",
-	"agents.attention.turnFinished": "Finished responding or waiting for your input",
 	"agents.notifications.mute": "Mute notifications",
 	"agents.notifications.unmute": "Unmute notifications",
 	"agents.notifications.muted": "Notifications muted",

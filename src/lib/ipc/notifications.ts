@@ -18,14 +18,12 @@ export interface AlertingHost {
 
 export const pushAgentNotification = (
 	event: {
-		kind: "approval" | "done" | "input";
+		kind: "approval" | "input";
 		eventId: string;
 		/** The phone's key for the agent, so a tap on the alert opens it. */
 		sessionId?: string;
 		/** The pending approval the alert's Allow once and Deny answer. */
 		approval?: { attentionId: string; terminalEpoch: string };
-		/** The idle process a text reply on a finished turn's alert reaches. */
-		reply?: { terminalEpoch: string };
 	},
 	/** Not sent on: the desktop offers a reply only where it serves prompts. */
 	provider?: string,
