@@ -42,6 +42,8 @@ async fn post(
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: client(id),
+            ask: None,
+            answers: None,
             signed: None,
         },
     )
@@ -412,6 +414,8 @@ async fn recovery_discovery_stops_after_four_pages_of_fifty_conversations() {
                     mentions: Vec::new(),
                     attachments: Vec::new(),
                     client_id: client(&format!("recovery-{number}")),
+                    ask: None,
+                    answers: None,
                     signed: None,
                 },
             )
