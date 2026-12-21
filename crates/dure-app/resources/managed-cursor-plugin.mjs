@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -24,7 +25,20 @@ export function prepareCursorPlugin(directory) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
-  try { process.stdout.write(prepareCursorPlugin(path.dirname(fileURLToPath(import.meta.url)))); }
+  try {
+    let help;
+    try {
+      help = execFileSync(process.argv[2], ["--help"], {
+        encoding: "utf8", timeout: 3000, maxBuffer: 128 * 1024, stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch {
+      throw new Error("CLI plugin support could not be checked");
+    }
+    if (!/^\s+--plugin-dir(?:\s|=|$)/mu.test(help)) {
+      throw new Error("CLI does not advertise --plugin-dir");
+    }
+    process.stdout.write(prepareCursorPlugin(path.dirname(fileURLToPath(import.meta.url))));
+  }
   catch (error) {
     process.stderr.write(`Dure Cursor lifecycle unavailable: ${error.message}\n`);
     process.exitCode = 1;

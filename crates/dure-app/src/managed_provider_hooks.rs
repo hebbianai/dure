@@ -333,7 +333,7 @@ pub fn managed_hook_integration_v1(
             // Cursor loads this plugin only for this launch. A failed plugin
             // preparation leaves the native CLI available without reporting.
             let script = format!(
-                "#!/bin/sh\nset -u\nunset DURE_CURSOR_HOOK_PATH\nif plugin=$(node {installer}); then\n  export DURE_CURSOR_HOOK_PATH={}\n  provider=$1\n  shift\n  set -- \"$provider\" --plugin-dir \"$plugin\" \"$@\"\nfi\nexec \"$@\"\n",
+                "#!/bin/sh\nset -u\nunset DURE_CURSOR_HOOK_PATH\nif plugin=$(node {installer} \"$1\"); then\n  export DURE_CURSOR_HOOK_PATH={}\n  provider=$1\n  shift\n  set -- \"$provider\" --plugin-dir \"$plugin\" \"$@\"\nfi\nexec \"$@\"\n",
                 quote(&reporter),
             );
             let files = vec![
@@ -763,11 +763,11 @@ mod tests {
         let node = directory.path().join("node");
         std::fs::write(
             &node,
-            "#!/bin/sh\nprintf '%s' '/fixture/plugin with spaces'\n",
+            "#!/bin/sh\n[ \"$#\" -eq 2 ] && [ -x \"$2\" ] || exit 2\nprintf '%s' '/fixture/plugin with spaces'\n",
         )
         .unwrap();
         std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let provider = directory.path().join("provider");
+        let provider = directory.path().join("provider with spaces");
         std::fs::write(
             &provider,
             "#!/bin/sh\nprintf '%s\\n' \"$DURE_CURSOR_HOOK_PATH\" \"$@\"\n",
