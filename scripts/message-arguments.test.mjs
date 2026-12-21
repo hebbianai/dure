@@ -9,6 +9,16 @@ const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe("message options at the CLI boundary", () => {
+  it("keeps parsed options after text and refuses them only in literal or closed message grammars", () => {
+    const options = { "--project": 1, "--json": 0 };
+    const args = ["hello", "--project", "fixture", "--json"];
+    expect(classifyMessageArgs(args, { options })).toEqual({ outcome: "ok" });
+    expect(classifyMessageArgs(args, { options, literal: true }))
+      .toEqual({ outcome: "error", token: "--project" });
+    expect(classifyMessageArgs(args, { options, closed: true }))
+      .toEqual({ outcome: "error", token: "--project" });
+  });
+
   it.each([
     ["notify"], ["send", "worker"], ["send", "--to-client", "worker"],
     ["send", "--to-client", "--parent"], ["send", "--to-client", "--via", "remote", "worker"],
@@ -18,8 +28,8 @@ describe("message options at the CLI boundary", () => {
     const root = mkdtempSync(join(tmpdir(), "dure-message-options-"));
     roots.push(root);
     const hmux = installHmuxStub(root, []);
-    for (const separator of [[], ["--"]]) {
-      const result = runSessionCli(root, hmux, [...command, ...separator, "수정 완료", "--json"]);
+    for (const message of [["--", "수정 완료"], ["수정 완료", "--"]]) {
+      const result = runSessionCli(root, hmux, [...command, ...message, "--json"]);
       expect(result.status, result.stderr).toBe(2);
       expect(result.stderr).toContain("--json came after the message; put options before the message or before --");
     }
@@ -36,7 +46,7 @@ describe("message options at the CLI boundary", () => {
     expect(classifyMessageArgs(["--file=path", "--json", "hello"], { options, inlineValues: true }))
       .toEqual({ outcome: "ok" });
     expect(classifyMessageArgs(["--file=path", "--json"], { options }))
-      .toEqual({ outcome: "error", token: "--json" });
+      .toEqual({ outcome: "ok" });
     expect(classifyMessageArgs(["hello", "--", "--file"], { options }))
       .toEqual({ outcome: "error", token: "--file" });
   });
