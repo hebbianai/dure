@@ -113,19 +113,16 @@ it("uses the hub presentation when the preferred attach route is direct SSH", ()
 	expect(row?.detail).toBe("Detail three");
 });
 
-/** #3089: the Work list lists every row, whatever Space a computer's sidebar
- * seats it in; the Spaces home hid one it seated nowhere. */
-it("keeps a row no Space seats when every row is asked for", () => {
+/** #3089: every row stands, whatever Space a computer's sidebar seats it in;
+ * the Spaces home hid one it seated nowhere. Seated rows come first. */
+it("keeps a row no Space seats, after the seated ones", () => {
 	model = {
 		...model,
 		hubs: [{ ...model.hubs[0], sessions: [...model.hubs[0].sessions, session("four", now - 1_000, "claude")] }],
 	};
-	const seated = homeRows(model);
-	expect(seated.rows.map((view) => view.row.sessionId)).not.toContain("four");
-	const every = homeRows(model, true);
-	expect(every.rows.map((view) => view.row.sessionId).sort()).toEqual(["four", "one", "three", "two"]);
-	// With no Space laid out, every row is listed either way.
+	const ids = homeRows(model).rows.map((view) => view.row.sessionId);
+	expect(ids[ids.length - 1]).toBe("four");
+	expect([...ids].sort()).toEqual(["four", "one", "three", "two"]);
 	const unplaced = { ...model, layout: { placements: {}, desktop_order: [] } };
 	expect(homeRows(unplaced).rows).toHaveLength(4);
-	expect(homeRows(unplaced, true).rows).toHaveLength(4);
 });

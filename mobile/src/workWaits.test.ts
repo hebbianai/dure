@@ -905,6 +905,32 @@ describe("answering from home", () => {
 		expect(card()).toBeNull();
 	});
 
+	/** #3089: the Work list stands every agent, whatever Space the computer's sidebar seats it in, so an alert answers one it seats nowhere too. */
+	it("answers an alert's Allow once for an agent no Space on the computer seats", async () => {
+		native.hubOpen.mockResolvedValue({
+			...probe([waiting, session("seated", "working")]),
+			layout: { desktop_order: ["QA"], placements: { seated: { desktop: "QA", project: "Dure", order: 0 } } },
+		});
+		dispose = startApp(root);
+		await settle();
+		expect(card()).not.toBeNull();
+		activate?.({
+			hub: "qa-hub",
+			sessionId: "approve-me",
+			answer: { choice: "approve", attentionId: "attention-7", terminalEpoch: "epoch-approve-me", shown: "Bash: cargo test -p dure" },
+		});
+		await settle();
+		expect(root.textContent).not.toContain(t("notifications.push.answer.gone"));
+		expect(native.hubAgentApprovalAnswer).toHaveBeenCalledWith(
+			"qa-hub",
+			{ boxId: "this-laptop", workspaceId: "qa", sessionId: "approve-me" },
+			"epoch-approve-me",
+			"attention-7",
+			"approve",
+			{ scope: "once" },
+		);
+	});
+
 	it("opens the agent instead when the alert's Allow once did not say the whole request", async () => {
 		// The agent is being opened; how that ends is not this test's.
 		native.attachHubSession.mockReturnValueOnce(new Promise(() => {}));

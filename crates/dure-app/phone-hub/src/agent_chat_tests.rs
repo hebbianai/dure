@@ -692,6 +692,18 @@ fn a_steered_notice_projects_like_a_queued_notice_and_its_refusal_shows_once() {
             project(&chat_binding, *page, &BTreeSet::new())
         };
         let steered = shown(json!([notice]), json!([]));
+        let mut unconfirmed = row(
+            5,
+            json!({
+                "type": "provider_evidence", "namespace": "dure.delivery", "kind": "unconfirmed",
+                "value": {"queuedClientMessageId": "remote-1-queued"}
+            }),
+        );
+        unconfirmed["item"]["clientMessageId"] = json!("remote-1-queued");
+        let restored = shown(json!([notice, unconfirmed]), json!([]));
+        assert_eq!(restored.items, steered.items);
+        assert!(restored.queued.is_empty());
+        assert!(shown(json!([unconfirmed]), json!([])).items.is_empty());
         let mut queued_notice = notice.clone();
         queued_notice["item"]["turnId"] = json!("next-turn");
         assert_eq!(

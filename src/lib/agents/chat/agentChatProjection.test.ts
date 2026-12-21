@@ -1177,6 +1177,14 @@ describe("waiting inputs", () => {
 			markdown: "The build is green.",
 		};
 		expect(projectAgentChatTranscript([notice])).toHaveLength(1);
+		const unconfirmed = row(2);
+		unconfirmed.item.clientMessageId = "remote-1-queued";
+		unconfirmed.item.body = {
+			type: "provider_evidence", namespace: "dure.delivery", kind: "unconfirmed",
+			value: { queuedClientMessageId: "remote-1-queued" },
+		};
+		expect(projectAgentChatTranscript([notice, unconfirmed])).toEqual(projectAgentChatTranscript([notice]));
+		expect(projectAgentChatTranscript([unconfirmed])).toEqual([]);
 		expect(
 			projectAgentChatTranscript(
 				[notice],

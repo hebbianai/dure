@@ -133,6 +133,8 @@ pub struct UsageReport {
     pub claude_logins: Vec<AccountLoginUsage>,
     /// Each Codex account's limits from its account usage check.
     pub codex_logins: Vec<AccountLoginUsage>,
+    /// Each Dure Antigravity account's quotas from its account usage check.
+    pub antigravity_logins: Vec<AccountLoginUsage>,
     /// 계정별 Codex 사용량 + 미분류 묶음.
     pub codex_accounts: Vec<AccountUsage>,
     /// 등록 credential별 Codex App Server 실측 snapshot. 세션 로그 창과
@@ -141,8 +143,9 @@ pub struct UsageReport {
     /// Each registered Claude account's latest account usage check, which
     /// says how its last attempt went; `claude_logins` has the limits.
     pub claude_account_snapshots: Vec<ClaudeUsageSnapshot>,
-    /// Each Dure Antigravity account's latest account usage check. The
-    /// person's own agy login is never read, so it has none.
+    /// Each Dure Antigravity account's latest account usage check, which
+    /// says how its last attempt went; `antigravity_logins` has the quotas.
+    /// The person's own agy login is never read, so it has none.
     pub antigravity_account_snapshots: Vec<AntigravityUsageSnapshot>,
 }
 
