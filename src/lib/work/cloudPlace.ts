@@ -8,16 +8,44 @@ import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-wo
 interface CloudProvider {
 	name: string;
 	reviewIn: string;
-	setup: string;
-	settings: string;
+	review(): string;
+	checkoutRequired?(): string;
+	environments?: { setup: string; settings: string };
 	validId(id: string): boolean;
 	failure(code: string): string | undefined;
 }
 
 const adapters: Partial<Record<Provider, CloudProvider>> = {
+	claude: {
+		name: "Claude Cloud",
+		review: () => t("work.cloud.claudeReview"),
+		checkoutRequired: () => t("work.cloud.claudeCheckout"),
+		reviewIn: "Claude",
+		validId: () => false,
+		failure(code) {
+			switch (code) {
+				case "cloud_claude_missing":
+				case "cloud_claude_old":
+					return t("work.cloud.claudeInstall");
+				case "cloud_claude_checkout":
+					return t("work.cloud.claudeCheckout");
+				case "cloud_claude_github":
+					return t("work.cloud.claudeGitHub");
+				case "cloud_claude_trust":
+					return t("work.cloud.claudeTrust");
+				case "cloud_claude_login":
+					return t("work.cloud.claudeLogin");
+				case "agent_conversation_turn_unconfirmed":
+					return t("work.cloud.claudeUnconfirmed");
+			}
+		},
+	},
 	codex: {
 		name: "Codex Cloud",
 		reviewIn: "Codex",
+		review() {
+			return t("work.cloud.review", { name: this.name, provider: this.reviewIn });
+		},
 		failure(code) {
 			const vars = {
 				name: this.name,
@@ -37,8 +65,10 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 					return t("work.cloud.notResumable", vars);
 			}
 		},
-		setup: "https://chatgpt.com/cloud-environments/new",
-		settings: "codex://settings",
+		environments: {
+			setup: "https://chatgpt.com/cloud-environments/new",
+			settings: "codex://settings",
+		},
 		validId: (id) => validCloudEnvironment("codex", id),
 	},
 };
@@ -56,6 +86,7 @@ export function cloudProblem(
 	provider: Provider,
 	place: CloudPlace | undefined,
 	fileCount: number,
+	hasFolder: boolean,
 ) {
 	if (!place) return;
 	const cloud = cloudProvider(provider);
@@ -65,6 +96,7 @@ export function cloudProblem(
 	)
 		return t("work.cloud.invalidId");
 	if (fileCount) return t("work.cloud.textOnly");
+	if (!hasFolder) return cloud.checkoutRequired?.();
 }
 
 export function sameCloudPlace(value: unknown, place?: CloudPlace) {
