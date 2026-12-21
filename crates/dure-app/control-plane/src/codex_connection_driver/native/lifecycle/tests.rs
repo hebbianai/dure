@@ -784,7 +784,7 @@ fn failed_and_interrupted_turns_settle_an_active_goal_without_completing_it() {
             .unwrap();
         assert_eq!(working.activity, AgentRuntimeActivity::Working);
         let mut ended = event("turn/completed", "turn-one", status);
-        ended["params"]["turn"]["error"] = json!({"codexErrorInfo": "usageLimitExceeded"});
+        ended["params"]["turn"]["error"] = json!({"codexErrorInfo": "serverOverloaded"});
         let idle = projection.provider(1, &ended, &fence()).unwrap().unwrap();
         assert_eq!(idle.activity, AgentRuntimeActivity::Waiting);
         assert_eq!(idle.attention, AgentRuntimeAttention::None);
@@ -793,21 +793,45 @@ fn failed_and_interrupted_turns_settle_an_active_goal_without_completing_it() {
     }
 }
 
-/// A turn the app-server refused as unauthorized (codex app-server protocol
-/// v2 `codexErrorInfo`, the same classification the Chat bridge reads) left
-/// the account signed out mid-conversation: the Host is told the sign-in
-/// gate, and the next turn after sign-in moves it off. Any other failure stays
-/// a plain ended turn.
+/// A failed turn tells the Host what about the account ended it, from the
+/// app-server's `codexErrorInfo` (codex app-server protocol v2, the same
+/// classification the Chat bridge reads): refused as unauthorized, the account
+/// is signed out mid-conversation and the Host holds prompts at the sign-in
+/// gate; stopped at the account's limit, the Host keeps the typed limit, so a
+/// move to another account goes at once (#3246). A status read after the turn
+/// says the same, and the next turn moves both off. Any other failure stays a
+/// plain ended turn.
 #[test]
-fn a_turn_refused_as_unauthorized_stops_at_the_sign_in_gate() {
-    for (info, gate) in [
-        (json!("unauthorized"), Some(AgentStartupGate::Login)),
+fn a_failed_turn_tells_the_host_a_sign_out_or_the_accounts_limit() {
+    use AgentRuntimeAttention::{Error, InputRequired, None as Resting};
+    let login = Some(AgentStartupGate::Login);
+    let usage = Some(AgentTurnFailure::UsageLimit);
+    let rate = Some(AgentTurnFailure::RateLimit);
+    for (info, attention, gate, failure) in [
+        (json!("unauthorized"), InputRequired, login, None),
         (
             json!({"responseStreamConnectionFailed": {"httpStatusCode": 401}}),
-            Some(AgentStartupGate::Login),
+            InputRequired,
+            login,
+            None,
         ),
-        (json!("usageLimitExceeded"), None),
-        (json!("internalServerError"), None),
+        (json!("usageLimitExceeded"), Error, None, usage),
+        (json!("organizationSpendLimitExceeded"), Error, None, usage),
+        (
+            json!({"httpConnectionFailed": {"httpStatusCode": 402}}),
+            Error,
+            None,
+            usage,
+        ),
+        (json!("rateLimitExceeded"), Error, None, rate),
+        (
+            json!({"responseTooManyFailedAttempts": {"httpStatusCode": 429}}),
+            Error,
+            None,
+            rate,
+        ),
+        (json!("sessionBudgetExceeded"), Resting, None, None),
+        (json!("internalServerError"), Resting, None, None),
     ] {
         let mut projection = selected();
         projection
@@ -819,32 +843,68 @@ fn a_turn_refused_as_unauthorized_stops_at_the_sign_in_gate() {
             .unwrap();
         let mut failed = event("turn/completed", "turn-one", "failed");
         failed["params"]["turn"]["error"] = json!({"message": "m", "codexErrorInfo": info});
-        let report = projection.provider(1, &failed, &fence()).unwrap().unwrap();
-        assert_eq!(report.activity, AgentRuntimeActivity::Waiting, "{info}");
-        assert_eq!(report.startup_gate, gate, "{info}");
-        assert_eq!(
-            report.attention,
-            if gate.is_some() {
-                AgentRuntimeAttention::InputRequired
-            } else {
-                AgentRuntimeAttention::None
-            },
-            "{info}"
-        );
-        assert!(!report.turn_completed);
-        if gate.is_some() {
-            let next = projection
-                .provider(
-                    1,
-                    &event("turn/started", "turn-two", "inProgress"),
-                    &fence(),
-                )
-                .unwrap()
-                .unwrap();
-            assert_eq!(next.activity, AgentRuntimeActivity::Working);
-            assert_eq!(next.startup_gate, None);
+        let ended = projection.provider(1, &failed, &fence()).unwrap().unwrap();
+        let read_after = |projection: &mut Lifecycle, status: &str| {
+            let reply = reconciliation(projection, status);
+            projection.provider(1, &reply, &fence()).unwrap().unwrap()
+        };
+        let idle = read_after(&mut projection, "idle");
+        let system_error = read_after(&mut projection, "systemError");
+        for report in [ended, idle, system_error] {
+            // The shape the Host accepts a typed failure in.
+            assert_eq!(report.activity, AgentRuntimeActivity::Waiting, "{info}");
+            assert!(!report.turn_completed, "{info}");
+            assert!(!report.identity_only, "{info}");
+            assert!(!report.background_work, "{info}");
+            assert_eq!(report.attention, attention, "{info}");
+            assert_eq!(report.startup_gate, gate, "{info}");
+            assert_eq!(report.turn_failure, failure, "{info}");
         }
+        let next = projection
+            .provider(
+                1,
+                &event("turn/started", "turn-two", "inProgress"),
+                &fence(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.activity, AgentRuntimeActivity::Working, "{info}");
+        assert_eq!(next.attention, Resting, "{info}");
+        assert_eq!(next.startup_gate, None, "{info}");
+        assert_eq!(next.turn_failure, None, "{info}");
     }
+}
+
+/// A resumed thread whose last turn stopped at a limit, maybe on the account
+/// the limit moved it off, does not stop at that limit again.
+#[test]
+fn a_resumed_threads_old_limit_is_not_this_sessions() {
+    let mut projection = Lifecycle::default();
+    projection
+        .client(
+            1,
+            &json!({"id": 1, "method": "thread/resume", "params": {"threadId": "thread-main"}}),
+        )
+        .unwrap();
+    let resumed = projection
+        .provider(
+            1,
+            &json!({"id": 1, "result": {"thread": {
+                "id": "thread-main",
+                "status": {"type": "idle"},
+                "turns": [{"id": "turn-old", "status": "failed",
+                    "error": {"message": "m", "codexErrorInfo": "usageLimitExceeded"}}]
+            }}}),
+            &fence(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(resumed.attention, AgentRuntimeAttention::None);
+    assert_eq!(resumed.turn_failure, None);
+    let reply = reconciliation(&mut projection, "idle");
+    let read = projection.provider(1, &reply, &fence()).unwrap().unwrap();
+    assert_eq!(read.attention, AgentRuntimeAttention::None);
+    assert_eq!(read.turn_failure, None);
 }
 
 #[test]

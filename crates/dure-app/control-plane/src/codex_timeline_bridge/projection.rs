@@ -598,10 +598,22 @@ pub(super) fn terminal_turn_state(turn: &Value) -> Option<AgentTimelineLifecycle
 /// turn-failure vocabulary. The enum is the provider's own contract (codex
 /// app-server protocol v2), so no text matching is involved. `None` means the
 /// error carried no classification at all.
+///
+/// Every limit of the signed-in account is a usage limit, so a move to
+/// another account goes at once (#3246): the plan's usage or quota
+/// (`usageLimitExceeded`, which Codex also sends for a plan without the
+/// model's usage) and the spend limit set on the account's API key, project,
+/// organization or gateway. A session budget is Codex's own limit on the
+/// conversation, checked before anything is sent, so another account would
+/// stop at it too: it stays a provider error.
 pub(super) fn codex_error_reason(error: &Value) -> Option<AgentTurnFailureReasonV1> {
     match error.get("codexErrorInfo")? {
         Value::String(info) => Some(match info.as_str() {
-            "usageLimitExceeded" => AgentTurnFailureReasonV1::UsageLimit,
+            "usageLimitExceeded"
+            | "apiKeySpendLimitExceeded"
+            | "projectSpendLimitExceeded"
+            | "organizationSpendLimitExceeded"
+            | "gatewaySpendLimitExceeded" => AgentTurnFailureReasonV1::UsageLimit,
             "rateLimitExceeded" => AgentTurnFailureReasonV1::RateLimit,
             "unauthorized" => AgentTurnFailureReasonV1::AuthenticationFailed,
             "contextWindowExceeded" => AgentTurnFailureReasonV1::ContextWindowExceeded,
@@ -894,11 +906,36 @@ mod turn_failure_reason_tests {
         json!({ "id": "turn-1", "status": "failed", "items": [], "error": error })
     }
 
+    /// Each `CodexErrorInfo` variant of codex app-server protocol v2
+    /// (`app-server-protocol/src/protocol/v2/shared.rs`) that a limit of the
+    /// account sends, and the ones that look like a limit but are not the
+    /// account's.
     #[test]
     fn maps_the_app_server_error_enum_onto_the_shared_vocabulary() {
         for (info, expected) in [
             ("usageLimitExceeded", AgentTurnFailureReasonV1::UsageLimit),
+            (
+                "apiKeySpendLimitExceeded",
+                AgentTurnFailureReasonV1::UsageLimit,
+            ),
+            (
+                "projectSpendLimitExceeded",
+                AgentTurnFailureReasonV1::UsageLimit,
+            ),
+            (
+                "organizationSpendLimitExceeded",
+                AgentTurnFailureReasonV1::UsageLimit,
+            ),
+            (
+                "gatewaySpendLimitExceeded",
+                AgentTurnFailureReasonV1::UsageLimit,
+            ),
             ("rateLimitExceeded", AgentTurnFailureReasonV1::RateLimit),
+            (
+                "sessionBudgetExceeded",
+                AgentTurnFailureReasonV1::ProviderError,
+            ),
+            ("serverOverloaded", AgentTurnFailureReasonV1::ProviderError),
             (
                 "unauthorized",
                 AgentTurnFailureReasonV1::AuthenticationFailed,
@@ -944,6 +981,14 @@ mod turn_failure_reason_tests {
         assert_eq!(
             turn_failure_reason(&throttled),
             Some(AgentTurnFailureReasonV1::RateLimit)
+        );
+        let out_of_credits = failed(json!({
+            "message": "m",
+            "codexErrorInfo": { "responseTooManyFailedAttempts": { "httpStatusCode": 402 } }
+        }));
+        assert_eq!(
+            turn_failure_reason(&out_of_credits),
+            Some(AgentTurnFailureReasonV1::UsageLimit)
         );
         let dropped = failed(json!({
             "message": "m",
