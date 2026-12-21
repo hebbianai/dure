@@ -275,6 +275,21 @@ describe("personalInbox", () => {
 		expect(shown).toEqual([["build-01", "Ready on the server."]]);
 	});
 
+	it("tells whether each place it asks answers, also one never read, but not one set aside", async () => {
+		const other = { id: placeId("hub-1", "old"), hubId: "hub-1", label: "old-01" };
+		query.mockImplementation(async (place: string) =>
+			place === SERVER.id ? Promise.reject(new Error("no app")) : place === other.id ? { failed: "remote_unsupported" } : said("Tests pass."),
+		);
+		inbox.observe([LAPTOP, SERVER, other], { [LAPTOP.id]: hub() }, {});
+		await taken();
+		await drain();
+		expect(inbox.sources().map((source) => source.id)).toEqual([LAPTOP.id]);
+		expect(inbox.reach()).toEqual([
+			{ id: LAPTOP.id, label: "Laptop", reachable: true, readAtMs: 5_000 },
+			{ id: SERVER.id, label: "build-01", reachable: false },
+		]);
+	});
+
 	/** Lists the places every two seconds, as the census does while home shows, for `ms`. */
 	async function listFor(places: readonly { readonly id: string; readonly hubId: string; readonly label: string }[], ms: number) {
 		for (let waited = 0; waited < ms; waited += 2_000) {
@@ -414,6 +429,52 @@ describe("personalInbox", () => {
 		now += 120_000;
 		await observe();
 		expect(reads()).toEqual([2, 2, 1, 2, 2]);
+	});
+
+	it("reads a server it doesn't watch as soon as its computer answers again", async () => {
+		let now = 5_000;
+		const held = new Map<string, (notice: WatchNotice) => void>();
+		const told = new Set<string>();
+		const watching = vi.fn(async (place: string, onNotice: (notice: WatchNotice) => void) => {
+			held.set(place, onNotice);
+			return () => {
+				held.delete(place);
+				told.delete(place);
+			};
+		});
+		inbox.dispose();
+		inbox = createPersonalInbox({ query, watch: watching, storage: localStorage, changed, now: () => now });
+		const servers = [0, 1, 2, 3].map((n) => ({ id: placeId("hub-1", `s-${n}`), hubId: "hub-1", label: `s-${n}` }));
+		// The first said something first, so it is the one not watched.
+		query.mockImplementation(async (place: string) => {
+			const answer = said(`From ${place}.`);
+			answer.result.answer.with.items[0].newest.atMs = 1_000 + servers.findIndex((server) => server.id === place);
+			return answer;
+		});
+		const observe = async (reachable: boolean) => {
+			inbox.observe([LAPTOP, ...servers], { [LAPTOP.id]: hub({ reachable }) }, {});
+			await settle();
+			for (const [place, onNotice] of held)
+				if (!told.has(place)) {
+					told.add(place);
+					onNotice("changed");
+				}
+			await drain();
+		};
+		const first = servers[0].id;
+		const reads = () => query.mock.calls.filter(([asked]) => asked === first).length;
+		const answers = () => inbox.reach().find((place) => place.id === first)?.reachable;
+		await observe(true);
+		await observe(true);
+		expect(held.has(first)).toBe(false);
+		const before = reads();
+		now += 10_000;
+		await observe(false);
+		expect(answers()).toBe(false);
+		now += 10_000;
+		await observe(true);
+		expect(reads()).toBe(before + 1);
+		expect(answers()).toBe(true);
 	});
 
 	it("reads one server of a computer at a time, the one waiting longest first, and watches three of each", async () => {

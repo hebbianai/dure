@@ -992,6 +992,8 @@ describe("the foot", () => {
       on: screen.querySelector(".work-foot__dot")?.classList.contains("work-foot__dot--on"),
     };
   };
+  const dot = (overrides: Partial<CensusModel>) =>
+    [...(renderHomeScreen(model(overrides), noActions).querySelector(".work-foot__dot")?.classList ?? [])];
 
   it("says how many of the paired computers are connected", () => {
     expect(foot({})).toEqual({ words: t("work.foot.noComputer"), on: false });
@@ -1005,6 +1007,20 @@ describe("the foot", () => {
       words: t("work.foot.computers.other", { n: 3 }),
       on: true,
     });
+  });
+
+  it("is amber while some can't be reached, and names the only one", () => {
+    const screen = renderHomeScreen(model({ computers: { paired: 3, connected: 2, away: "gpu-01" } }), noActions);
+    expect(screen.querySelector(".work-foot__count")?.textContent).toBe(t("work.foot.cantReach", { name: "gpu-01" }));
+    // The name and the words around it are runs of their own: the line breaks only between them.
+    const whole = screen.querySelector(".work-foot__count .text-whole")?.textContent ?? "";
+    expect(whole).toContain("gpu-01");
+    const words = [...screen.querySelectorAll(".work-foot__count .work-foot__words")].map((each) => each.textContent);
+    expect(words).toEqual([screen.querySelector(".work-foot__count")?.textContent?.replace(whole, "").trim()]);
+    expect(dot({ computers: { paired: 3, connected: 2, away: "gpu-01" } })).toEqual(["work-foot__dot", "work-foot__dot--away"]);
+    expect(dot({ computers: { paired: 3, connected: 1 } })).toEqual(["work-foot__dot", "work-foot__dot--away"]);
+    expect(dot({ computers: { paired: 3, connected: 0 } })).toEqual(["work-foot__dot"]);
+    expect(dot({ computers: { paired: 3, connected: 3 } })).toEqual(["work-foot__dot", "work-foot__dot--on"]);
   });
 
   it("counts the computers that listed their sessions when it is told none", () => {
