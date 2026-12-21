@@ -254,8 +254,9 @@ impl Watched {
     }
 }
 
-/// A permission request, a question, a finished turn and a failed turn each
-/// reach the phone once, and two requests of one turn are two.
+/// A permission request, a question and a failed turn each reach the phone
+/// once, and two requests of one turn are two. A finished turn alerts
+/// nothing by itself (#3124): it is heard.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_episode_of_a_chat_agent_is_told_once() {
     let mut watched = Watched::with_chats().await;
@@ -280,8 +281,8 @@ async fn each_episode_of_a_chat_agent_is_told_once() {
     );
     let next = [Did::Answered("question-3"), Did::Finished("f-1")];
     chat.does(&watched, &next).await;
-    let turn = chat.turn(&watched).await;
-    assert_eq!(watched.told().await, [chat.alert("done", &turn)]);
+    watched.heard_turn(&chat).await;
+    assert_eq!(watched.pushes.take(), []);
     chat.does(&watched, &[Did::Started("s-2"), Did::Failed("f-2")])
         .await;
     assert_eq!(
@@ -300,8 +301,13 @@ async fn each_episode_of_a_chat_agent_is_told_once() {
 async fn the_first_start_that_reads_chats_tells_nothing_old() {
     let mut watched = Watched::with_chats().await;
     watched.hosts.add("a", OTHER).await;
-    watched.hosts.show("a", state("e1", 1, None));
-    assert_eq!(watched.pass().await, [alert("done", "a", "e1:turn:1")]);
+    watched
+        .hosts
+        .show("a", state("e1", 1, Some(("input_required", "attention-1"))));
+    assert_eq!(
+        watched.pass().await,
+        [alert("input", "a", "e1:attention:attention-1")]
+    );
     watched.hosts.state.phone_hub.shutdown().await;
     let mut chat = Chat::join(&watched, "c").await;
     chat.does(&watched, &[Did::Finished("f-1"), Did::Asks("permission-1")])
@@ -321,8 +327,13 @@ async fn the_first_start_that_reads_chats_tells_nothing_old() {
         .await
         .unwrap();
 
-    watched.hosts.show("a", state("e1", 2, None));
-    assert_eq!(watched.pass().await, [alert("done", "a", "e1:turn:2")]);
+    watched
+        .hosts
+        .show("a", state("e1", 2, Some(("input_required", "attention-2"))));
+    assert_eq!(
+        watched.pass().await,
+        [alert("input", "a", "e1:attention:attention-2")]
+    );
     watched.went_through_the_chats().await;
     watched.heard_wait(&chat, "permission-1").await;
     assert_eq!(watched.pushes.take(), []);
@@ -335,7 +346,8 @@ async fn the_first_start_that_reads_chats_tells_nothing_old() {
 }
 
 /// A backend replaced by another tells what happened between the two once,
-/// and nothing told before.
+/// and nothing told before. A turn that finished between is heard, not told
+/// (#3124).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replacement_tells_what_chats_did_between_once() {
     let mut watched = Watched::with_chats().await;
@@ -361,13 +373,10 @@ async fn a_replacement_tells_what_chats_did_between_once() {
         .unwrap();
     watched.read().await;
     watched.went_through_the_chats().await;
-    let turn = works.turn(&watched).await;
+    watched.heard_turn(&works).await;
     assert_eq!(
         watched.pushes.take(),
-        [
-            waits.alert("approval", "attention:permission-2"),
-            works.alert("done", &turn),
-        ]
+        [waits.alert("approval", "attention:permission-2")]
     );
 }
 
@@ -381,7 +390,8 @@ async fn after_a_crash_a_standing_chat_wait_is_told_and_old_turns_are_not() {
     waits.does(&watched, &[Did::Asks("permission-1")]).await;
     assert_eq!(watched.told().await.len(), 1);
     works.does(&watched, &[Did::Finished("f-1")]).await;
-    assert_eq!(watched.told().await.len(), 1);
+    watched.heard_turn(&works).await;
+    assert_eq!(watched.pushes.take(), []);
     assert_eq!(watched.pass().await, []);
     let written = std::fs::read(watched.record()).unwrap();
     watched.hosts.state.phone_hub.shutdown().await;
@@ -420,9 +430,11 @@ async fn history_a_conversation_gains_is_not_announced() {
         .await;
     watched.heard_turn(&chat).await;
     assert_eq!(watched.pushes.take(), []);
+    // Nor is a turn that finished now: a finished turn alerts nothing by
+    // itself (#3124).
     chat.does(&watched, &[Did::Finished("f-1")]).await;
-    let turn = chat.turn(&watched).await;
-    assert_eq!(watched.told().await, [chat.alert("done", &turn)]);
+    watched.heard_turn(&chat).await;
+    assert_eq!(watched.pushes.take(), []);
 
     // One whose last turn failed long ago shows that failure still.
     let mut failed = Chat::join(&watched, "failed").await;
@@ -528,19 +540,8 @@ async fn the_screen_and_the_watch_tell_a_chat_episode_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_persons_rules_hold_for_chat_agents() {
     let mut watched = Watched::with_chats().await;
-    let store = Arc::clone(&watched.hosts.state.store);
-    watched.hosts.add("lead", OTHER).await;
     let mut muted = Chat::join(&watched, "muted").await;
-    let mut managed = Chat::join(&watched, "managed").await;
-    store
-        .put_agent_manager_choices(&[AgentManagerChoiceRecordV1 {
-            schema_version: 1,
-            agent_id: managed.agent().clone(),
-            manager_choice: AgentManagerChoiceV1::Agent(AgentIdV1::new("lead").unwrap()),
-            updated_at_ms: 4,
-        }])
-        .await
-        .unwrap();
+    let mut plain = Chat::join(&watched, "plain").await;
     let sidebar = |silent: bool| SidebarLayout {
         placements: [(
             "muted".to_owned(),
@@ -567,15 +568,15 @@ async fn the_persons_rules_hold_for_chat_agents() {
 
     muted.does(&watched, &[Did::Asks("permission-1")]).await;
     watched.heard_wait(&muted, "permission-1").await;
-    managed.does(&watched, &[Did::Finished("f-1")]).await;
-    watched.heard_turn(&managed).await;
+    plain.does(&watched, &[Did::Finished("f-1")]).await;
+    watched.heard_turn(&plain).await;
     assert_eq!(watched.pushes.take(), []);
     kept.publish(sidebar(false));
     assert_eq!(watched.pass().await, []);
-    managed.does(&watched, &[Did::Wonders("question-2")]).await;
+    plain.does(&watched, &[Did::Wonders("question-2")]).await;
     assert_eq!(
         watched.told().await,
-        [managed.alert("input", "attention:question-2")]
+        [plain.alert("input", "attention:question-2")]
     );
 }
 
@@ -876,8 +877,7 @@ async fn a_chat_agents_row_shows_what_the_watchs_feed_tells() {
     );
     chat.did_at(&watched, &[Did::Finished("f-1")], 1_000_200)
         .await;
-    let turn = chat.turn(&watched).await;
-    assert_eq!(watched.told().await, [chat.alert("done", &turn)]);
+    watched.heard_turn(&chat).await;
     watched.later(MINUTE);
     assert_eq!(
         watched.chat_row_reads("c", "waiting").await,

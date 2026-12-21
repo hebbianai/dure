@@ -103,16 +103,17 @@ describe("removing a Run the app has not opened", () => {
       return new Response(JSON.stringify({ ok: true, agent: { id: JSON.parse(init.body).name },
         dispatchStop: { status: "workspace_preserved" } }), { status: 200 });
     };
-    const runs = [recorded("12345678"), recorded("970661a0"), recorded("970661ff")];
+    const namesake = { ...recorded("aaaaaaaa"), name: "970661a0" };
+    const runs = [recorded("12345678"), recorded("970661a0"), recorded("970661ff"), namesake];
     // The backend lists Runs by name or ID, or in operation order after a cursor.
     const requestBackend = vi.fn(async (_profile, { operation, body }) => {
       expect(operation).toBe("agent_spawn.list");
       return { result: { schemaVersion: 1, nextCursor: null, runs: runs.filter((entry) => (body.selector
         ? [entry.name, entry.agentId, entry.operationId].includes(body.selector) : entry.operationId > body.after)) } };
     });
-    const remove = (selector, registry = { state: "available", agents: [] }) => collectAgentRemoval({ selector,
-      appServer: { port: 4321, token: "app-token" }, registry, resolveBackend: async () => backend, requestApp,
-      requestBackend });
+    const remove = (selector, registry = { state: "available", agents: [] }, backendId) => collectAgentRemoval({
+      selector, appServer: { port: 4321, token: "app-token" }, registry, resolveBackend: async () => backend, requestApp,
+      requestBackend, backendId });
     expect(await remove("123456")).toMatchObject({ ok: true, agent: { id: `agent-${part("12345678")}` } });
     const refused = await remove("970661");
     expect(refused).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous" } });
@@ -122,14 +123,38 @@ describe("removing a Run the app has not opened", () => {
       "  worker-970661a0\tdure\tsucceeded", "    dure remove 970661a0 --yes",
       "  worker-970661ff\tdure\tsucceeded", "    dure remove 970661ff --yes",
     ]);
-    // A name in the app's list that looks like a beginning goes to the app as it is.
-    expect(await remove("970661", { state: "available", agents: [{ id: "agent-named", name: "970661" }] }))
-      .toMatchObject({ ok: true });
+    // A name that is also the beginning of other Agents' IDs selects none of
+    // them: a removal is permanent, and text shows Agents by beginnings. The
+    // refusal names each by its 8 characters, which select only it.
+    const named = (name) => ({ state: "available", agents: [{ id: `agent-${part("4cce086b")}`, name }] });
+    const both = await remove("970661", named("970661"));
+    expect(both).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous" } });
+    expect(formatAgentRemovalReport(both, "970661").split("\n")).toEqual([
+      "run_selector_ambiguous: 3 Agents match 970661: by name and by the beginning of an ID. Retry with one of them:",
+      "  970661\t-\t-", "    dure remove 4cce086b --yes",
+      "  worker-970661a0\tdure\tsucceeded", "    dure remove 970661a0 --yes",
+      "  worker-970661ff\tdure\tsucceeded", "    dure remove 970661ff --yes",
+    ]);
+    // So is a Run's name, as the records have it; the retry by beginning is
+    // never the word that was refused.
+    const runName = await remove("970661a0");
+    expect(runName).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous",
+      candidates: [{ agentId: namesake.agentId }, { agentId: `agent-${part("970661a0")}` }] } });
+    expect(formatAgentRemovalReport(runName, "970661a0").split("\n").slice(1)).toEqual([
+      "  970661a0\tdure\tsucceeded", "    dure remove aaaaaaaa --yes",
+      "  worker-970661a0\tdure\tsucceeded", "    dure remove 970661a00 --yes",
+    ]);
+    // A retry asks the backend that was asked, as dure storage's hint names it.
+    expect((await remove("970661a0", undefined, "local")).error.candidates.map(({ retry }) => retry)).toEqual([
+      ["remove", namesake.agentId, "--backend", "local", "--yes"],
+      ["remove", `agent-${part("970661a0")}`, "--backend", "local", "--yes"]]);
+    // A name that looks like a beginning but begins no other ID goes to the app as it is.
+    expect(await remove("fedcba", named("fedcba"))).toMatchObject({ ok: true });
     // An Agent of the app's list on another backend: the app removes it there.
     const remote = { id: `agent-${part("abcdef12")}`, name: "remote", sessionId: `session-${part("abcdef12")}`,
       runtimeBinding: { source: "ssh", hostId: "host-1", backendProfileId: "devbox" } };
     expect(await remove("abcdef", { state: "available", agents: [remote] })).toMatchObject({ ok: true });
-    expect(names).toEqual([`agent-${part("12345678")}`, "970661", remote.id]);
+    expect(names).toEqual([`agent-${part("12345678")}`, "fedcba", remote.id]);
   });
 
   it("asks the app with the beginning as typed when the backend can't be reached, and reports what it says", async () => {

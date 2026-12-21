@@ -7,6 +7,7 @@ import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkNewRow } from "@/components/work/WorkNewRow";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
+import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
 import { useWorkFound } from "@/components/work/useWorkFound";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -137,6 +138,7 @@ function WorkConversationRow({
 	onSelect(): void;
 }) {
 	const name = useRowName(row);
+	const opens = useOpenBesideRow(row, onSelect);
 	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
 	const words = rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
@@ -152,7 +154,7 @@ function WorkConversationRow({
 				under ? "pl-6" : "pl-2",
 				selected ? "bg-glass-tint-selected" : "hover:bg-glass-tint-hover",
 			)}
-			onClick={onSelect}
+			{...opens}
 		>
 			{/* An agent this app doesn't list has no provider to show, and
 			    the same dot while it waits. */}

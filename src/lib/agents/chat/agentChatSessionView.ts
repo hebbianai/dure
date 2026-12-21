@@ -18,6 +18,9 @@ type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 export interface AgentChatRefusal {
 	readonly code: string;
 	readonly message: string;
+	/** The session's own login failure a Resume was refused for, one of
+	 * `AGENT_LOGIN_FAILURES` (#2662). */
+	readonly loginFailure?: string;
 }
 
 /** The person's Resume of the provider behind an exited conversation, for

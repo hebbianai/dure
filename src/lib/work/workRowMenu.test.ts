@@ -1,25 +1,31 @@
 import { describe, expect, it } from "vitest";
+import { t } from "@/lib/i18n";
 import { workRowMenuEntries } from "@/lib/work/workRowMenu";
 
 const actions = (context: Partial<Parameters<typeof workRowMenuEntries>[0]>) =>
-	workRowMenuEntries({ appAgent: false, hasWindow: false, hidden: false, canHide: true, ...context })
+	workRowMenuEntries({ appAgent: false, hasWindow: false, hidden: false, canHide: true, roomBeside: true, ...context })
 		.map((entry) => entry.action);
 
 describe("a Work row's menu (#2965)", () => {
 	it("mutes alerts for an agent of this app", () => {
-		expect(actions({ appAgent: true, notificationsMuted: false })).toEqual(["mute", "hide", "delete"]);
-		expect(actions({ appAgent: true, notificationsMuted: true })).toEqual(["unmute", "hide", "delete"]);
+		expect(actions({ appAgent: true, notificationsMuted: false })).toEqual(["openBeside", "mute", "hide", "delete"]);
+		expect(actions({ appAgent: true, notificationsMuted: true })).toEqual(["openBeside", "unmute", "hide", "delete"]);
 	});
 
 	it("offers nothing that needs the agent's record for an agent this app doesn't list", () => {
-		expect(actions({ appAgent: false, unread: true })).toEqual(["read", "copy", "hide"]);
+		expect(actions({ appAgent: false, unread: true })).toEqual(["read", "openBeside", "copy", "hide"]);
 		// A mute known by chance still has no agent here to set it on.
 		expect(actions({ appAgent: false, notificationsMuted: true, unread: false, hidden: true }))
-			.toEqual(["unread", "copy", "restore"]);
+			.toEqual(["unread", "openBeside", "copy", "restore"]);
+	});
+
+	it("says there is no room beside instead of offering it", () => {
+		const [entry] = workRowMenuEntries({ appAgent: false, hasWindow: false, hidden: false, canHide: false, roomBeside: false });
+		expect(entry).toEqual({ action: "openBeside", label: t("work.conversations.noRoomBeside"), disabled: true });
 	});
 
 	it("keeps a waiting request visible and opens only a bound window", () => {
 		expect(actions({ appAgent: true, hasWindow: true, canHide: false, unread: true }))
-			.toEqual(["read", "openWindow", "copy", "delete"]);
+			.toEqual(["read", "openBeside", "openWindow", "copy", "delete"]);
 	});
 });

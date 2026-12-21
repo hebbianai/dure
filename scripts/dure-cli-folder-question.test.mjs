@@ -71,8 +71,9 @@ describe("dure ls says that an Agent stands at its folder question", () => {
     expect(report.sessions[0].folderQuestion).toEqual({ agentId: "agent-1", name: "worker-1", backendProfileId: "local" });
     expect(activities(report)).toEqual(["folder_question"]);
     expect(formatSessionQuery(report).split("\n").slice(2)).toEqual([
-      "worker-1 is waiting at the folder question. A person answers it in the agent's pane " +
-        "(dure runs open agent-1 --space SPACE --backend local).",
+      "worker-1 is waiting at the folder question, which only a person answers. Show it to them with " +
+        `dure attach ${LAUNCHED.sessionId} --workspace ${LAUNCHED.workspaceId} --backend local in a terminal, or ` +
+        "dure runs open agent-1 --space SPACE --backend local in the app.",
     ]);
   });
 

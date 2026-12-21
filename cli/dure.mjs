@@ -3875,7 +3875,7 @@ async function main() {
   }
   if (cmd === "computer" || (cmd === "help" && rest[0] === "computer")) {
     const { runComputerCommand } = await import("./lib/computer-command.mjs");
-    runComputerCommand(cmd === "help" ? ["--help"] : rest, { controlDirectory: APP_CONTROL_DIR, fail });
+    await runComputerCommand(cmd === "help" ? ["--help"] : rest, { controlDirectory: APP_CONTROL_DIR, loadRegistry: loadRegistryOptional, fail });
     return;
   }
   if (cmd === "jev" || (cmd === "help" && rest[0] === "jev")) {

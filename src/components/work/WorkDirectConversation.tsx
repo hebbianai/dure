@@ -1,5 +1,5 @@
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { LayoutGrid, PanelRight } from "lucide-react";
+import { LayoutGrid, PanelRight, X } from "lucide-react";
 import {
 	type ReactNode,
 	type RefObject,
@@ -27,6 +27,7 @@ import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
+import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
@@ -35,6 +36,7 @@ import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
 	useAgentProjectName,
 	useBackendAgents,
@@ -123,24 +125,25 @@ function ConversationArea({
 	name: string;
 	children?: ReactNode;
 }) {
-	const sideOpen = useWorkSideStore((state) => state.open);
+	const side = useWorkSideStore((state) => state.byRow.get(row.key));
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const headRef = useRef<HTMLElement>(null);
 	const closeSideAndFocusTrigger = useCallback(() => {
-		flushSync(() => closeSide());
+		flushSync(() => closeSide(row.key));
 		headRef.current?.querySelector<HTMLButtonElement>('[data-slot="work-show-work"]')?.focus();
-	}, [closeSide]);
+	}, [closeSide, row.key]);
 	const agent = row.agent?.app;
+	const showWork = agent ? () => openSideTab(row.key, "work") : undefined;
 	return (
-		<WorkConversationArea openWork={agent ? () => openSideTab("work") : undefined}>
+		<WorkConversationArea openWork={showWork}>
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
 				<WorkConversationHead
 					row={row}
 					name={name}
 					headRef={headRef}
-					onOpenAbout={agent ? () => openSideTab("about") : undefined}
-					onShowWork={agent && !sideOpen ? () => openSideTab("work") : undefined}
+					onOpenAbout={agent ? () => openSideTab(row.key, "about") : undefined}
+					onShowWork={side?.open ? undefined : showWork}
 				/>
 				{row.direct ? (
 					// What the agent wrote opens the files it names, as its Chat does.
@@ -157,8 +160,14 @@ function ConversationArea({
 					children
 				)}
 			</section>
-			{agent && sideOpen && (
-				<WorkSide agent={agent} onClose={closeSideAndFocusTrigger} />
+			{agent && side?.open && (
+				<WorkSide
+					key={row.key}
+					agent={agent}
+					tab={side.tab}
+					onSelectTab={(tab) => openSideTab(row.key, tab)}
+					onClose={closeSideAndFocusTrigger}
+				/>
 			)}
 		</WorkConversationArea>
 	);
@@ -171,7 +180,8 @@ function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number })
 	);
 }
 
-/** One line: who, in which project, and the way to its work. */
+/** One line: who, in which project, and the way to its work. With others
+ * open beside it, the way to its work is its icon alone, and it closes. */
 function WorkConversationHead({
 	row,
 	name,
@@ -187,6 +197,7 @@ function WorkConversationHead({
 }) {
 	const agent = row.agent?.app;
 	const project = useAgentProjectName(agent);
+	const close = useWorkColumnClose();
 	return (
 		<header
 			ref={headRef}
@@ -226,6 +237,15 @@ function WorkConversationHead({
 					className="text-meta"
 					onClick={onShowWork}
 				/>
+			)}
+			{close && (
+				<IconButton
+					title={t("common.close")}
+					className={agent || onShowWork ? "-ml-1.5 shrink-0" : "ml-auto shrink-0"}
+					onClick={close}
+				>
+					<X />
+				</IconButton>
 			)}
 		</header>
 	);
