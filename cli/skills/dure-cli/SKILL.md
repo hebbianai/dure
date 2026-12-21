@@ -90,10 +90,16 @@ backend's sessions are unobserved, not gone. Page one backend with
 ## Where `dure run` puts the files
 
 ```sh
+dure run --cloud --project my-project --account work "Fix #890, test and open a PR"
 dure run --path /repo --provider codex --worktree fix-890 "…"
 ```
 
-**Without `--worktree NAME` the Run lands in the project root** — a checkout
+`--cloud` starts Codex Cloud from what's pushed to GitHub. Choose the account
+that owns the environment and pass its complete published ID with `--env ID`,
+or omit it for Default. Use `dure send`, `dure read` and `dure runs` as usual.
+Review changes in Codex.
+
+**Local Runs without `--worktree NAME` land in the project root**, a checkout
 someone else may be editing. Name one whenever the agent will touch files; its
 branch defaults to `agent/<name>`, and `--base-commit`, `--branch` and
 `--setup-command` are rejected without it.

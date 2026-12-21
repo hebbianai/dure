@@ -1,5 +1,5 @@
 /** Shared CLI options preserve all positional arguments after --. */
-export function parseOpts(args) {
+export function parseOpts(args, { run = false } = {}) {
   const opts = {
     follow: false,
     lines: 0,
@@ -27,6 +27,8 @@ export function parseOpts(args) {
       opts.lines = parseInt(args[++i], 10) || 0;
     }
     else if (a === "--no-enter") opts.enter = false;
+    else if (run && a === "--cloud") opts.cloud = true;
+    else if (run && a === "--env") opts.environmentId = args[++i] ?? "";
     else if (a === "--no-worktree") {
       opts.worktreeSpecified = true;
       opts.worktree = false;

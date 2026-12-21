@@ -129,7 +129,7 @@ export function succeededStructuredReceipt(spawnIntent = request()) {
   delete plan.sessionId;
   delete plan.runtime;
   plan.launch = { interactionProfile: "structured_protocol" };
-  plan.request.executionProfile = { kind: "provider_default" };
+  plan.request.executionProfile ??= { kind: "provider_default" };
   const runtime = {
     runtimeGeneration: "runtime-generation-1",
     providerEpoch: "provider-epoch-1",
@@ -149,9 +149,9 @@ export function succeededStructuredReceipt(spawnIntent = request()) {
       repository_id: plan.authority.repositoryId,
       policy: plan.request.worktree,
     },
-    evidence: {
-      ...dedicatedWorkspaceEvidence(plan),
-    },
+    evidence: plan.request.worktree.kind === "cloud"
+      ? { stage: "worktree", workspace_id: plan.workspaceId, disposition: "adopted_existing" }
+      : dedicatedWorkspaceEvidence(plan),
   };
   const binding = {
     schemaVersion: 1,

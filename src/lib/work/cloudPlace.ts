@@ -2,6 +2,7 @@ import { resolveProjectBackend } from "@/lib/agents/projectBackend";
 import { createRunRequester } from "@/lib/ipc/dureAgentRun";
 import type { Provider } from "@/types";
 import { t } from "@/lib/i18n";
+import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 
 // The saved ID is opaque. Its scope, when present, belongs to the ID.
 interface CloudProvider {
@@ -38,13 +39,7 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 		},
 		setup: "https://chatgpt.com/cloud-environments/new",
 		settings: "codex://settings",
-		validId: (id: string) =>
-			typeof id === "string" &&
-			id.length <= 256 &&
-			/^(?:[a-zA-Z0-9][a-zA-Z0-9_-]*~)?asenvcfg_[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(
-				id,
-			) &&
-			!/(?:^|~)asenvcfg_base$/.test(id),
+		validId: (id) => validCloudEnvironment("codex", id),
 	},
 };
 
