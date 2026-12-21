@@ -7,7 +7,7 @@ import { t } from "@/lib/i18n";
 import type { QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
 import { composingKey } from "@/lib/ui/imeComposition";
-import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
+import { FLOATING_DARK_EDGE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
 
@@ -82,7 +82,11 @@ export function QuickMessagePicker({
 	return (
 		<div
 			data-slot="quick-message-picker"
-			className={cn("flex flex-col gap-1 rounded-xl border border-glass-hairline p-1 shadow-menu", OPAQUE_SURFACE_CLASS)}
+			className={cn(
+				"flex flex-col gap-1 rounded-xl border border-glass-hairline p-1 shadow-menu",
+				FLOATING_DARK_EDGE_CLASS,
+				OPAQUE_SURFACE_CLASS,
+			)}
 		>
 			<SearchField
 				ref={field}

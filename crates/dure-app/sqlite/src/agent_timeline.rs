@@ -344,30 +344,34 @@ pub(crate) async fn tail_marks(
         .collect()
 }
 
-/// Reads backwards from the newest row of the current timeline, so it costs
-/// the rows since the last finished turn.
+// Point-seeks the newest finished turn via agent_timeline_rows_lifecycle
+// without walking or parsing intervening timeline rows (#2083).
+pub(crate) const LATEST_TURN_COMPLETED_SQL: &str = r#"
+SELECT rows.timeline_epoch, rows.sequence
+FROM agent_timeline_rows AS rows
+WHERE rows.interaction_session_id = ?1
+  AND rows.timeline_epoch = (
+      SELECT sessions.timeline_epoch
+      FROM agent_interaction_sessions AS sessions
+      WHERE sessions.interaction_session_id = ?1
+  )
+  AND rows.body_type = 'lifecycle'
+  AND rows.lifecycle_state = 'turn_completed'
+ORDER BY rows.sequence DESC
+LIMIT 1
+"#;
+
+/// Point-seeks the newest `turn_completed` lifecycle row of the current
+/// timeline via `agent_timeline_rows_lifecycle`, without walking newer rows.
 pub(crate) async fn latest_turn_completed(
     pool: &SqlitePool,
     interaction_session_id: &AgentInteractionSessionIdV1,
 ) -> Result<Option<AgentTimelineCursorV1>, DomainStoreErrorV1> {
-    let row = sqlx::query(
-        r#"
-        SELECT rows.timeline_epoch, rows.sequence
-        FROM agent_timeline_rows AS rows
-        JOIN agent_interaction_sessions AS sessions
-          ON sessions.interaction_session_id = rows.interaction_session_id
-         AND sessions.timeline_epoch = rows.timeline_epoch
-        WHERE rows.interaction_session_id = ?1
-          AND json_extract(rows.body_json, '$.type') = 'lifecycle'
-          AND json_extract(rows.body_json, '$.state') = 'turn_completed'
-        ORDER BY rows.sequence DESC
-        LIMIT 1
-        "#,
-    )
-    .bind(interaction_session_id.as_str())
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| map_sqlx("read_agent_latest_turn_completed", error))?;
+    let row = sqlx::query(LATEST_TURN_COMPLETED_SQL)
+        .bind(interaction_session_id.as_str())
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| map_sqlx("read_agent_latest_turn_completed", error))?;
     row.map(|row| {
         Ok(AgentTimelineCursorV1 {
             epoch: parse_id(
@@ -1394,9 +1398,16 @@ async fn reconcile_history_on(
         ));
     }
 
+    let notices = crate::child_result_notices::resolve_history_notices_on(
+        connection,
+        &current,
+        &snapshot.items,
+    )
+    .await?;
     let mut timeline_changed = false;
     for item in &snapshot.items {
-        timeline_changed |= append_item_on(connection, &current, item).await?;
+        let item = crate::child_result_notices::apply_recorded_notice(item, &notices);
+        timeline_changed |= append_item_on(connection, &current, &item).await?;
     }
     if snapshot.omits_older_history() {
         // The newest window is shown behind its boundary; the history stays
@@ -1508,9 +1519,14 @@ async fn continue_history_on(
             )
             .await?;
         }
+        let notices = crate::child_result_notices::resolve_history_notices_on(
+            connection, &current, continued,
+        )
+        .await?;
         for item in continued {
             if !has_timeline_item(connection, &current, &item.item_id).await? {
-                timeline_changed |= append_item_on(connection, &current, item).await?;
+                let item = crate::child_result_notices::apply_recorded_notice(item, &notices);
+                timeline_changed |= append_item_on(connection, &current, &item).await?;
             }
         }
         // A window leaves out history the provider resumes from; the summary
@@ -3264,7 +3280,7 @@ async fn complete_turn_effect_on(
         crate::agent_queued_steer::requeue_refused_on(
             connection,
             &binding,
-            &receipt.intent,
+            &receipt,
             completion.updated_at_ms,
         )
         .await?;

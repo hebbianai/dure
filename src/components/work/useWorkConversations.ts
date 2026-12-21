@@ -88,11 +88,15 @@ export function useRowName(row: WorkRow | undefined): string {
 	return workRowName(row, useAgentTitle(row?.agent?.app));
 }
 
-/** The name of the project an agent works in. */
-export function useAgentProjectName(agent: Agent | undefined): string | undefined {
+/** The agent's own checkout, including its host when it runs on a server. */
+export function useWorkAgentProject(agent: Agent | undefined) {
 	return useStore((state) =>
-		agent ? state.projects.find((each) => each.id === agent.projectId)?.name : undefined,
+		agent ? state.projects.find((each) => each.id === agent.projectId) : undefined,
 	);
+}
+
+export function useAgentProjectName(agent: Agent | undefined): string | undefined {
+	return useWorkAgentProject(agent)?.name;
 }
 
 /** The app's title and provider of each of its agents on the backend

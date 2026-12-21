@@ -120,7 +120,7 @@ dure claims
 dure claim --release
 ```
 
-Inside a Dure terminal pane the claim belongs to that session and records its branch and worktree. Outside a pane, name the holder: `dure claim engine-2 --issue 2 --paths 'Sources/Engine/**'`. `dure claim` lists other claims in the same repository that share the issue, branch or worktree, or whose paths can name the same file, and exits with 3 when it finds any. `--check` reports overlaps without recording a claim, so a bot can test before it starts. Claims are advisory: nothing is locked, and a claim stays until it's released. Quote path patterns so your shell doesn't expand them.
+Inside a Dure terminal pane the claim belongs to that session and records its branch and worktree. Outside a pane, name the holder: `dure claim engine-2 --issue 2 --paths 'Sources/Engine/**'`. `dure claim` lists other claims in the same repository that share the issue, branch or worktree, or whose paths can name the same file, and exits with 3 when it finds any. `--check` reports overlaps without recording a claim, so a bot can test before it starts. Claims are advisory: nothing is locked, and a claim stays until it's released. `dure claim --release` releases the session's claim or, when it holds none, the one claim recorded for the current worktree, such as one the agent made in an earlier session; when there are several, it lists them with the command that releases each. Quote path patterns so your shell doesn't expand them.
 
 ## Check disk space on a shared host
 

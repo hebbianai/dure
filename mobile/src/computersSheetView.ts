@@ -4,8 +4,11 @@
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconScan from "./assets/icon-scan.svg";
 import iconServer from "./assets/icon-server.svg";
+import type { ServerReport } from "./census";
 import { element, glyph, sheetShell } from "./dom";
+import { hubListLabel, sortHubs } from "./hubs";
 import { t } from "./i18n";
+import type { HubRow, ServerRow } from "./ipc";
 
 /** A computer this phone paired with, or one of its SSH hosts. */
 export interface SheetComputer {
@@ -13,6 +16,31 @@ export interface SheetComputer {
   readonly label: string;
   /** It answers now. */
   readonly connected: boolean;
+}
+
+/** What the sheet reads of the app's state. */
+export interface ComputersState {
+  readonly hubs: readonly HubRow[];
+  readonly hubSessions: Readonly<Record<string, { readonly reachable: boolean } | undefined>>;
+  readonly servers: readonly ServerRow[];
+  readonly hostChecks: Readonly<Record<string, { readonly reachable: boolean } | undefined>>;
+  readonly reports?: readonly ServerReport[];
+}
+
+/** The paired computers and this phone's SSH hosts, and whether each answers now. */
+export function sheetComputers(state: ComputersState): SheetComputer[] {
+  return [
+    ...sortHubs(state.hubs).map((hub) => ({ id: hub.id, label: hubListLabel(hub), connected: !!state.hubSessions[hub.id]?.reachable })),
+    ...state.servers.map((server) => ({ id: server.id, label: server.label, connected: !hostDown(state, server.id) })),
+  ];
+}
+
+/** An SSH host is down when its own check failed, or the census asked it and it listed nothing. The census
+ * never asks one a paired computer lists: that one answers through the computer. */
+export function hostDown(state: Pick<ComputersState, "hostChecks" | "reports">, id: string): boolean {
+  const check = state.hostChecks[id];
+  const report = state.reports?.find((candidate) => candidate.server_id === id);
+  return check ? !check.reachable : report !== undefined && report.outcome.state !== "listed";
 }
 
 export interface ComputersSheetActions {

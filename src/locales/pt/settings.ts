@@ -602,6 +602,8 @@ export const settings: Record<string, string> = {
 	"settings.notifications.event.teamMessages.desc": "Um colega envia uma mensagem direta para você ou menciona você em um canal.",
 	"notifications.agentMessage.personTitle": "Mensagem de um comando",
 	"notifications.agentMessage.serverCommandTitle": "Mensagem de um comando em {server}",
+	"notifications.agentMessage.summaryOne": "1 nova mensagem em Trabalho",
+	"notifications.agentMessage.summaryMany": "{count} novas mensagens em Trabalho",
 	"settings.notifications.enable.desc": "Notificações básicas do sistema para eventos em segundo plano.",
 	"settings.nav.keyword.version": "Versão",
 	"settings.appearance.scheme.bundledCredit": "{n} esquemas incluídos são fornecidos pelo iTerm2-Color-Schemes (licença MIT)",

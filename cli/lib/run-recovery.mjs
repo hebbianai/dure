@@ -3,12 +3,27 @@ import { BACKEND_RECOVERY, formatRecoveryOutcome, recoveryGuidance, restartNowLi
 import { runCommandLine, withAgentId } from "./run-reference.mjs";
 import { resumeLoginSteps } from "./runtime-source-busy.mjs";
 
+/** How to continue a conversation in the Agent that has it now (`heldBy` of
+ * a refused Resume): open it while its session runs, resume it once that
+ * ended, and look first when Hmux didn't say. */
+export const conversationHolderSteps = (heldBy, backendId) => {
+  if (!heldBy) return [];
+  const holder = { selector: heldBy.agentId, backendId };
+  const open = `Open: ${runCommandLine(holder, "open")} --space <space-id>`;
+  if (heldBy.state === "running") return [open];
+  if (heldBy.state === "ended") return [`Resume: ${runCommandLine(holder, "resume", "--confirm-restart")}`];
+  return [`Status: ${runCommandLine(holder, "show")}`, open];
+};
+
 /** What to run next about one recovery. A preview is applied by name, and so
  * is a recovery that is safe to repeat. Once any other operation may have been
  * admitted, only its exact command continues it without starting another. */
 export function runRecoverySteps(recovery, reference) {
   const { continuation, state } = recovery;
   if (!continuation || (recovery.ok && state !== "preview")) return [];
+  // The conversation went on in another session: only its Agent continues it,
+  // and nothing of this Agent's restart is left to finish or retry.
+  if (state === "refused" && recovery.writer) return conversationHolderSteps(recovery.heldBy, reference.backendId);
   const guidance = recoveryGuidance(continuation);
   if (continuation.finish) return [
     guidance && continuation.retained ? guidance

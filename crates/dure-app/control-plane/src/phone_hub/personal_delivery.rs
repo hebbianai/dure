@@ -149,6 +149,16 @@ impl Recipient {
         match self {
             Self::Chat(page) => {
                 let progress = read_chat_input(state, &page.binding, &ids.input_id).await?;
+                // A recorded input is not provider acceptance. Keep the
+                // delivery notice after a crash leaves its effect uncertain.
+                if progress.effect.as_ref().is_some_and(|effect| {
+                    matches!(
+                        effect.state,
+                        AgentTurnEffectStateV1::Prepared | AgentTurnEffectStateV1::Uncertain
+                    )
+                }) {
+                    return Ok(Some("delivery.unconfirmed"));
+                }
                 let waiting = match &progress.input {
                     Some(AgentInputReceiptV1::Queued { receipt }) => {
                         receipt.state == AgentQueuedTurnStateV1::Queued

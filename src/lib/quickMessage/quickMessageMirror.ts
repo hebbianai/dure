@@ -95,6 +95,13 @@ export function mirrorAwaitsSend(mirror: QuickMirror): boolean {
 	return mirror.awaits?.for === "send";
 }
 
+/** Whether the words shown are on their way: a Send the main window has not
+ * applied yet, or the main window sending the draft the box shows. */
+export function mirrorSending(mirror: QuickMirror, state: QuickMessageState | undefined): boolean {
+	if (mirrorAwaitsSend(mirror)) return true;
+	return mirror.to !== null && state?.chosen === mirror.to && state.draft?.sending === true;
+}
+
 /** The mirror after the person typed `body`: the edit's number to send. */
 export function mirrorWrite(mirror: QuickMirror, body: string): QuickMirror {
 	return { ...mirror, seq: mirror.seq + 1, body };

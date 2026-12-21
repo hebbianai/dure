@@ -604,6 +604,8 @@ export const settingsEnglishTranslations = {
 	"settings.notifications.event.teamMessages.desc": "A teammate sends you a direct message or mentions you in a channel.",
 	"notifications.agentMessage.personTitle": "Message from a command",
 	"notifications.agentMessage.serverCommandTitle": "Message from a command on {server}",
+	"notifications.agentMessage.summaryOne": "1 new message in Work",
+	"notifications.agentMessage.summaryMany": "{count} new messages in Work",
 	"settings.notifications.enable.desc": "Basic system notifications for background events.",
 	"settings.nav.keyword.version": "Version",
 	"settings.appearance.scheme.bundledCredit": "{n} bundled schemes are provided by iTerm2-Color-Schemes (MIT license)",

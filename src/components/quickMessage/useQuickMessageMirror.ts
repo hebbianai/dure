@@ -4,6 +4,7 @@ import {
 	mirrorChoose,
 	mirrorDetach,
 	mirrorSend,
+	mirrorSending,
 	mirrorState,
 	mirrorWrite,
 	type QuickMirror,
@@ -27,6 +28,8 @@ export interface QuickMessageSession {
 	latest(): QuickMirror;
 	/** Takes a state the main window sent, unless it is older than one taken. */
 	receive(state: QuickMessageState): void;
+	/** Whether the words shown are on their way, between renders. */
+	sending(): boolean;
 	write(body: string): void;
 	/** Sends what was typed and not sent yet. */
 	flush(): void;
@@ -51,6 +54,7 @@ export function useQuickMessageMirror({
 	const [mirror, setMirror] = useState(() => quickMirror(me));
 	const [state, setState] = useState<QuickMessageState>();
 	const latest = useRef(mirror);
+	const taken = useRef<QuickMessageState>(undefined);
 	const port = useRef({ tell, hide });
 	port.current = { tell, hide };
 	const update = useCallback((next: QuickMirror) => {
@@ -77,6 +81,7 @@ export function useQuickMessageMirror({
 			const verdict = mirrorState(latest.current, next);
 			if (!verdict) return;
 			update(verdict.mirror);
+			taken.current = next;
 			setState(next);
 			// What it tells again carries the words: none wait to go after it.
 			if (verdict.asks.length > 0) settle();
@@ -91,6 +96,7 @@ export function useQuickMessageMirror({
 		state,
 		latest: () => latest.current,
 		receive,
+		sending: () => mirrorSending(latest.current, taken.current),
 		write: (body) => {
 			update(mirrorWrite(latest.current, body));
 			clearTimeout(pending.current);

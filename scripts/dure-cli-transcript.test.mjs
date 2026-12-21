@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { remoteCloudSession } from "../cli/lib/contracts/remote-cloud.mjs";
 import { claudeCloudSession } from "../cli/lib/contracts/claude-cloud.mjs";
 import { handleMcpRequest } from "../cli/lib/orchestration-mcp-server.mjs";
 import { installRemoteBackendFixture } from "./lib/dure-cli-ssh-fixture.mjs";
@@ -534,6 +535,39 @@ process.stdout.write(JSON.stringify({
 }
 
 describe("dure transcript on a backend", () => {
+  it("uses only remote evidence from this turn and never calls a stop request a cancellation", () => {
+    const place = { kind: "cloud" };
+    const row = (body) => ({ item: { turnId: "current", body } });
+    const evidence = { type: "provider_evidence", namespace: "antigravity", kind: "cloud_delivery",
+      value: { delivery: "stop_requested", projectName: "Fixture" } };
+    const page = {
+      binding: { providerId: "antigravity", providerConversationRef: "fixture" },
+      activeTurn: { turnId: "current" }, rows: [
+        row(evidence), row({ type: "message", role: "user", markdown: "Canceled" }),
+      ],
+    };
+    expect(remoteCloudSession(undefined, page)).toBeUndefined();
+    expect(remoteCloudSession(place, page)).toMatchObject({ status: "stop_requested", projectName: "Fixture" });
+    page.activeTurn.turnId = "next";
+    expect(remoteCloudSession(place, page).status).toBe("unconfirmed");
+    page.activeTurn = null;
+    page.rows.push(row({ type: "lifecycle", state: "turn_canceled" }));
+    expect(remoteCloudSession(place, page).status).toBe("canceled");
+    page.rows.pop();
+    page.rows.push(row({ type: "lifecycle", state: "turn_completed" }));
+    expect(remoteCloudSession(place, page).status).toBe("unconfirmed");
+    page.rows.splice(1, 0, row({ type: "message", role: "assistant", markdown: "Verified" }));
+    expect(remoteCloudSession(place, page).status).toBe("result");
+    page.binding.providerId = "codex";
+    expect(remoteCloudSession(place, page)).toBeUndefined();
+  });
+
+  it("reports an unconfirmed remote state from the CLI when the backend has no evidence", async () => {
+    const backend = remoteWorkerBackend({ cloud: true, providerId: "antigravity" });
+    const read = await runCli(["read", "work-3", "--json"], backend.environment);
+    expect(read.code, read.stderr + read.stdout).toBe(0);
+    expect(JSON.parse(read.stdout).cloud).toMatchObject({ provider: "antigravity", status: "unconfirmed" });
+  });
   it("uses only authenticated cloud links, never a local session or a link in user text", () => {
     const page = { binding: { providerId: "claude", providerConversationRef: "cse_fixture" }, rows: [
       { item: { body: { type: "message", role: "assistant", markdown: "<https://github.com/sample/repo/pull/6>" } } },

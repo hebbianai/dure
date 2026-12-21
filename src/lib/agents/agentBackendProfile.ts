@@ -36,3 +36,58 @@ export function noticeProfiles(state: { readonly agents: readonly Agent[] }): Se
 	for (const agent of state.agents) profiles.add(agentBackendProfileId(agent));
 	return profiles;
 }
+
+export type BackendAgentTargetResolution =
+	| { readonly kind: "match"; readonly agent: Agent }
+	| { readonly kind: "missing" }
+	| { readonly kind: "ambiguous"; readonly candidates: readonly Agent[] };
+
+/** Thrown when more than one Agent record matches the requested target, so
+ * callers decline without touching either agent and reuse the existing
+ * runtime transition conflict reason (#2877). */
+export class AmbiguousAgentRuntimeTargetError extends Error {
+	constructor() {
+		super("client_agent_runtime_transition_conflict");
+		this.name = "AmbiguousAgentRuntimeTargetError";
+	}
+}
+
+/** The backend profile that owns `agent`, or `undefined` when an SSH agent
+ * has no recorded backend profile (never guessed as `local`). */
+export function agentTargetBackendProfileId(
+	agent: Agent,
+	projects: readonly { readonly id: string; readonly kind: string }[],
+): string | undefined {
+	const managed = agentManagerBackendProfileId(agent);
+	if (managed !== undefined) return managed;
+	const project = projects.find((candidate) => candidate.id === agent.projectId);
+	if (project?.kind === "ssh" || agent.runtimeBinding?.source === "ssh") {
+		return undefined;
+	}
+	return "local";
+}
+
+/** Resolves one Agent by `(agentId, backendProfileId?)`. Matches both backend
+ * and agent ID when `backendProfileId` is given, and reports `"ambiguous"`
+ * whenever more than one candidate matches so mutations never silently act on
+ * another host's agent with the same ID. */
+export function resolveBackendAgentTarget(
+	agents: readonly Agent[],
+	projects: readonly { readonly id: string; readonly kind: string }[],
+	agentId: string,
+	backendProfileId?: string,
+): BackendAgentTargetResolution {
+	const byId = agents.filter((candidate) => candidate.id === agentId);
+	if (byId.length === 0) return { kind: "missing" };
+	const matches =
+		backendProfileId === undefined
+			? byId
+			: byId.filter(
+					(candidate) =>
+						agentTargetBackendProfileId(candidate, projects) ===
+						backendProfileId,
+				);
+	if (matches.length === 0) return { kind: "missing" };
+	if (matches.length > 1) return { kind: "ambiguous", candidates: matches };
+	return { kind: "match", agent: matches[0] };
+}

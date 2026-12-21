@@ -829,6 +829,11 @@ impl ColdHistoryProjectionSource {
         &self.visible
     }
 
+    pub(super) fn has_rows_before(&self, limit_logical_line_id: u64) -> bool {
+        self.visible.logical_line_count > 0
+            && self.bounds.first_logical_line_id < limit_logical_line_id
+    }
+
     pub(super) fn tail_anchor(&self) -> ColdHistoryAnchor {
         ColdHistoryAnchor {
             source: self.clone(),
@@ -1671,6 +1676,32 @@ impl ColdHistoryAnchor {
         })?;
         add_projection_work(&mut projected.work, std::mem::take(&mut *pending));
         Ok(projected)
+    }
+
+    pub(super) fn project_native_rows(
+        &self,
+        geometry: &ViewportProjectionGeometry,
+    ) -> Result<NativeHistoryProjection, ViewportAnchorError> {
+        let state = self.source.store.state.lock().map_err(|_| {
+            ViewportAnchorError::unavailable(TerminalReplayError::ColdHistoryJournalUnavailable)
+        })?;
+        if state.poisoned {
+            return Err(ViewportAnchorError::unavailable(
+                TerminalReplayError::ColdHistoryRecoveryRequired,
+            ));
+        }
+        validate_projection_generation(&state, &self.source)?;
+        validate_projection_geometry(&state, geometry)?;
+        let ColdAnchorPosition::At(anchor) = self.position else {
+            return Err(ViewportAnchorError::Pruned);
+        };
+        project_native(
+            &state,
+            self.source.bounds,
+            anchor,
+            geometry.columns,
+            usize::from(geometry.viewport_rows),
+        )
     }
 }
 
