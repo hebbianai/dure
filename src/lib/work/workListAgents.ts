@@ -1,14 +1,9 @@
-import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
-import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { ListAgent } from "@/lib/work/conversationList";
 import type { Agent } from "@/types";
-
-export function backendProfileOf(agent: Agent): string {
-	return agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
-}
 
 /** The menu and CLI use the same backend identity and list membership.
  * Activity times only order rows in the visible list. */
@@ -24,7 +19,7 @@ export function workListAgents(
 		const state = displayStates[id];
 		const activityAt = activityTimes?.get(id);
 		return {
-			id, app, profile: backendProfileOf(app),
+			id, app, profile: agentBackendProfileId(app),
 			managed: relations.managerOf(id) !== undefined,
 			leads: relations.managedBy(id).length > 0,
 			needsPerson: needsPerson.has(id),

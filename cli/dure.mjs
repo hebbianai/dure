@@ -4129,8 +4129,12 @@ async function main() {
   }
   if ((cmd === "schedule" || cmd === "schedules") && ["create", "put"].includes(parseOpts(rest).rest[0])) {
     const { SCHEDULE_MESSAGE_OPTIONS } = await import("./lib/schedule-cli.mjs");
-    const classified = classifyMessageArgs(rest, { options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1 });
-    if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
+    for (const [args, literal] of [[rest, false], [parseOpts(rest).rest, true]]) {
+      const classified = classifyMessageArgs(args, {
+        options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1, literal,
+      });
+      if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
+    }
   }
   if (
     (cmd === "checkpoint" || cmd === "comment") &&
