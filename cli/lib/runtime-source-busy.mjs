@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
 import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
-import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { ownLoginFailure, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
@@ -23,6 +23,8 @@ const REASONS = {
   agent_state_unavailable: "The session has not reported that it is idle.",
   controller_input_pending: "The session has typed input that was not submitted.",
   agent_observation_changed: "The session changed after it was observed idle.",
+  // A backend before #2662's limit rule waits out the limit for a restart;
+  // a newer one restarts at once and tells the session what was dropped.
   agent_provider_limit: "The session stopped at its account's usage limit. A restart could lose a wakeup it " +
     "scheduled, which can't be seen while it is at the limit, so it restarts only after its next turn.",
 };
@@ -142,6 +144,14 @@ export function withSourceBusyGuidance(error, providerId, interactionProfile, ne
  * that login can't be used; undefined for any other error (#2662). */
 export function ownLoginReason(error) {
   const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
+  return failure && LOGIN_FAILURES[failure];
+}
+
+/** Why a Resume was refused, when the backend names the session's own login
+ * as its reason; undefined for any other reason, which reads as before
+ * (#2662). */
+export function resumeLoginReason(error) {
+  const failure = resumeLoginFailure(error?.reasonCode);
   return failure && LOGIN_FAILURES[failure];
 }
 

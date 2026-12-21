@@ -21,8 +21,8 @@ Ejecuta tantos como quieras. Ellos acuden a ti, en tu Mac y en tu iPhone.
 
 <a href="https://docs.dureai.dev/en/introduction">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../public/images/work-dark.png" />
-    <img src="../public/images/work-light.png" alt="La pantalla Trabajo de Dure: agentes de cinco tipos en una sola lista, una conversación con uno de ellos y la lista de cuentas de Claude con el uso de cada límite" width="960" />
+    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
+    <img src="media/work-light.png" alt="La pantalla Trabajo de Dure: agentes de cinco tipos en una sola lista, una conversación con uno de ellos y la lista de cuentas de Claude con el uso de cada límite" width="960" />
   </picture>
 </a>
 
@@ -108,7 +108,7 @@ Claude Code, Codex, OpenCode y Pi tienen integraciones de chat estructurado cuan
 | macOS · Apple Silicon | [Descarga oficial](https://www.dureai.dev/download/mac/) |
 | Windows | Código disponible; validación nativa de escritorio e instalador público pendientes. |
 | Linux · x86_64, arm64 | Beta pública: [descarga](https://www.dureai.dev/download/#linux) el paquete AppImage o Debian, que se actualiza desde la aplicación. [Instalar en Linux](https://docs.dureai.dev/en/install#install-on-linux) · [límites](https://docs.dureai.dev/en/install#linux-beta-limits) |
-| iOS | Código disponible; validación en dispositivos y distribución oficial pendientes. |
+| iOS | [App Store](https://apps.apple.com/app/id6813029287) (iPhone; se empareja con la app de macOS). |
 | Android · ARM64 | [Descargar APK preliminar](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 o posterior. Probado en emulador; validación en dispositivos físicos pendiente. |
 
 Para compilar desde el código y consultar la cobertura de verificación, ve a la [guía de desarrollo por plataforma](../../CONTRIBUTING.md#platforms).
