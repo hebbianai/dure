@@ -252,10 +252,15 @@ impl PhoneHubService {
 
 /// What this backend offers of the workspace, to the desktop and to its
 /// phones: all of the core's features there, and [`KEPT_NOTICES`]. A
-/// phone is offered the person's messages only when both are here.
+/// phone is offered the person's messages only when both are here. While
+/// it serves [`super::personal_secret`], it names that too: the desktop
+/// draws the card's Give for it.
 pub(super) fn features() -> Vec<&'static str> {
     let mut features = PERSONAL_FEATURES.to_vec();
     features.push(KEPT_NOTICES);
+    if super::personal_secret::served() {
+        features.push(super::personal_secret::CAPABILITY);
+    }
     features
 }
 

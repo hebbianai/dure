@@ -9,9 +9,11 @@ import type {
 	TeamAskField,
 	TeamAskOption,
 	TeamAskResponse,
+	TeamHeldSecret,
 } from "@/lib/team/teamModel";
 
 const ASK_STATES: ReadonlySet<string> = new Set(["open", "answered", "withdrawn", "passed"]);
+const HELD_STATES: ReadonlySet<string> = new Set(["held", "used", "taken_back", "time_up"]);
 /** The most fields one question asks (`dure_team::ask`). */
 const MOST_FIELDS = 4;
 
@@ -53,6 +55,13 @@ function readResponse(value: unknown): TeamAskResponse {
 		const fields = all(doc.fields, readField);
 		if (fields?.length && fields.length <= MOST_FIELDS) return { kind: "fields", fields };
 	}
+	// A card that leaves out its command or folder would ask for a value
+	// without saying what gets it.
+	if (doc?.kind === "secret") {
+		const { label, name, command, folder } = doc;
+		if (nonEmpty(label) && nonEmpty(name) && nonEmpty(command) && nonEmpty(folder))
+			return { kind: "secret", label, name, command, folder };
+	}
 	return { kind: "unknown" };
 }
 
@@ -86,6 +95,7 @@ function readValue(value: unknown): TeamAnswerValue {
 		});
 		if (values) return { kind: "fields", values };
 	}
+	if (doc?.kind === "secret" && typeof doc.given === "boolean") return { kind: "secret", given: doc.given };
 	return { kind: "unknown" };
 }
 
@@ -93,4 +103,23 @@ export function readAnswers(value: unknown): TeamAnswers | undefined {
 	const doc = record(value);
 	if (!doc || !count(doc.seq)) return undefined;
 	return { seq: doc.seq, ...(doc.value === undefined ? {} : { value: readValue(doc.value) }) };
+}
+
+function readHeldSecret(value: unknown): TeamHeldSecret | undefined {
+	const doc = record(value);
+	if (!doc || !count(doc.seq) || !moment(doc.givenAtMs) || !moment(doc.untilMs)) return undefined;
+	return {
+		seq: doc.seq,
+		givenAtMs: doc.givenAtMs,
+		untilMs: doc.untilMs,
+		state: text(doc.state) && HELD_STATES.has(doc.state) ? (doc.state as TeamHeldSecret["state"]) : "unknown",
+		...(moment(doc.endedAtMs) ? { endedAtMs: doc.endedAtMs } : {}),
+	};
+}
+
+/** The cards in `team.personal_secret`'s `held` answer (#2843), each that
+ * reads; undefined for an answer that doesn't. */
+export function readHeldSecrets(value: unknown): readonly TeamHeldSecret[] | undefined {
+	const cards = record(value)?.cards;
+	return Array.isArray(cards) ? each(cards, readHeldSecret) : undefined;
 }

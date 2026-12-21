@@ -35,6 +35,9 @@ pub enum PersonalOperation {
     Upload,
     /// A part of a file that a message there carries.
     File,
+    /// A password, key or code the person gives one command of an agent's
+    /// (#2843): this computer's backend only.
+    Secret,
 }
 
 impl PersonalOperation {
@@ -49,6 +52,7 @@ impl PersonalOperation {
             Self::Open => "team.personal_open",
             Self::Upload => "team.personal_upload",
             Self::File => "team.personal_file",
+            Self::Secret => "team.personal_secret",
         }
     }
 }
@@ -175,6 +179,12 @@ mod tests {
                 "{name}"
             );
         }
+        // A backend from before it lacks its capability, so the transport
+        // refuses it before anything is sent.
+        assert_eq!(
+            crate::dure_backend_transport::operation_capability(PersonalOperation::Secret.name()),
+            Some("team.personal_secret.v1"),
+        );
         let read: PersonalOperation = serde_json::from_value(serde_json::json!("watch")).unwrap();
         assert_eq!(read, PersonalOperation::Watch);
     }
