@@ -19,7 +19,7 @@ const LAUNCH_VARIABLES = Object.freeze({
   // Re-check before landing: a release cut without this launcher must not
   // admit a Run whose selected inbox could never receive its messages.
   cursor: Object.freeze({ variable: "DURE_CURSOR_ORCHESTRATION", olderLaunch: "DURE_CURSOR_HOOK_PATH",
-    firstBackendRelease: "0.3.5" }),
+    firstBackendRelease: "0.3.6" }),
 });
 export const LAUNCH_ORCHESTRATION_PROVIDERS = Object.freeze(Object.keys(LAUNCH_VARIABLES));
 export const launchOrchestrationFirstRelease = (provider) => LAUNCH_VARIABLES[provider]?.firstBackendRelease;

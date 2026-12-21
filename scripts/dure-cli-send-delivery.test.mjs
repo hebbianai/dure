@@ -416,12 +416,12 @@ describe("which Runs may take dure send only through their inbox", () => {
 
   it("requires Cursor's own inbox release, not merely a backend with Antigravity's inbox", async () => {
     const backend = { profile: profile(unix) };
-    for (const version of ["0.2.139", "0.3.1", "0.3.2", "0.3.3", "0.3.4"]) {
+    for (const version of ["0.2.139", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5"]) {
       const refusal = await check("cursor", backend, reported(version));
       expect(refusal?.code).toBe("run_send_delivery_unsupported");
-      expect(refusal.message).toContain("which a backend on Dure 0.3.5 or later has.");
+      expect(refusal.message).toContain("which a backend on Dure 0.3.6 or later has.");
     }
-    for (const version of ["0.3.5", "1.0.0"]) {
+    for (const version of ["0.3.6", "1.0.0"]) {
       expect(await check("cursor", backend, reported(version))).toBeNull();
     }
     expect((await check("cursor", { profile: profile(pipe, "local") }, reported("1.0.0")))?.message)
