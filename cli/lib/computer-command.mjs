@@ -10,7 +10,7 @@ import {
 import { loadAppControlDescriptor } from "./app-control-location.mjs";
 import { COMPUTER_HELP, parseComputerArgs } from "./computer-options.mjs";
 import { clickMacMenu, runMacComputerInput } from "./macos-computer-input.mjs";
-import { captureOptions, desktopState } from "./macos-desktop.mjs";
+import { captureOptions, describeTree, desktopState } from "./macos-desktop.mjs";
 import { spawnSync } from "./program-launch.mjs";
 
 // macOS checks a session's privacy access against the Dure copy that started
@@ -58,6 +58,7 @@ function runSubcommand(options, controlDirectory) {
         .split(", ").join("\n");
     case "state":
       return desktopState(options, osa);
+    case "tree":
     case "activate":
     case "type":
     case "key": {
@@ -67,6 +68,7 @@ function runSubcommand(options, controlDirectory) {
       } catch (error) {
         throw /permission/i.test(error.message) ? denied(error.message) : error;
       }
+      if (sub === "tree") return describeTree(receipt.tree, app ?? `PID ${receipt.pid}`);
       const action = sub === "activate" ? "Activated" : `Dispatched ${receipt.focusMode} input to`;
       return `${action} ${app ?? "app"} (PID ${receipt.pid})`;
     }

@@ -17,6 +17,7 @@ export function performComputerInput(request, desktop) {
   // As isDureAppBundle. Checked on every observation, so a process that
   // becomes another program on the way is judged again.
   function requireNotDure(app) {
+    if (request.sub === "tree" && !request.full) return;
     // Only a read answer counts: a process whose responsible app can't be
     // read gets nothing.
     if (typeof app.bundle !== "string" || typeof app.ownerBundle !== "string") {
@@ -61,6 +62,14 @@ export function performComputerInput(request, desktop) {
     if (!target.generation) refuse("computer_identity_unavailable", "The app's process identity could not be verified.");
     requireNotDure(target);
     requireTarget(target, desktop.observe(target.pid));
+    if (request.sub === "tree") {
+      var tree = desktop.tree(request, target, function () {
+        requireInputTarget(target);
+        inputAttempted = true;
+      });
+      requireInputTarget(target);
+      return { ok: true, pid: target.pid, action: request.sub, focusMode: "background", tree: tree };
+    }
     if (foreground) {
       var deadline = desktop.now() + 5000;
       if (!desktop.activate(target)) {
@@ -96,7 +105,9 @@ export function performComputerInput(request, desktop) {
       ok: false,
       error: {
         code: code,
-        message: inputAttempted
+        message: inputAttempted && request.sub === "tree"
+          ? "Full accessibility for " + (request.app || "PID " + request.pid) + " may stay on until the app quits. " + String(error.message || error)
+          : inputAttempted
           ? "Input may already have been sent. Re-observe the app before retrying. " + String(error.message || error)
           : String(error.message || error),
         inputMayHaveBeenSent: inputAttempted,

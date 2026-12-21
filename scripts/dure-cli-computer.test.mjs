@@ -70,7 +70,32 @@ cp.spawnSync = (command, args) => {
       keystroke: () => { throw new Error("Global input is forbidden"); },
       keyCode: () => { throw new Error("Global input is forbidden"); },
     };
-    const native = Object.assign((text) => ({ dataUsingEncoding: () => ({ bytes: text }) }), {
+    const array = (values) => ({ count: values.length, objectAtIndex: (i) => values[i] });
+    const app = { AXWindows: fixture.windows ?? [], AXManualAccessibility: false };
+    const native = Object.assign((text) => fixture.windows ? text : ({ dataUsingEncoding: () => ({ bytes: text }) }), {
+      AXIsProcessTrusted: () => fixture.trusted !== false,
+      AXUIElementCreateApplication: (pid) => { record("ax", { pid }); return app; },
+      AXUIElementCopyAttributeValue: (element, name, result) => {
+        if (name === "AXValue" && element.AXSubrole === "AXSecureTextField") throw Error("Read a secret");
+        result[0] = element[name];
+        return result[0] === undefined ? -25205 : 0;
+      },
+      AXUIElementCopyMultipleAttributeValues: (element, names, options, result) => {
+        result[0] = array(names.map((name) => element[name]));
+        return 0;
+      },
+      AXUIElementCopyAttributeValues: (element, name, start, count, result) => {
+        result[0] = array((element[name] ?? []).slice(start, start + count));
+        return 0;
+      },
+      AXUIElementSetAttributeValue: (element, name, value) => {
+        record("set", { name, value, target: element === app ? "app" : element.hash });
+        if (fixture.setError) return fixture.setError;
+        if (!fixture.ignore) element[name] = value;
+        if (element === app && fixture.fullWindows) app.AXWindows = fixture.fullWindows;
+        return 0;
+      },
+      CFHash: (element) => element.hash,
       NSRunningApplication: { runningApplicationWithProcessIdentifier: (pid) => ({
         // As JXA answers: a nil app, and no bundle identifier.
         isNil: () => (fixture.noApp ?? []).includes(pid), terminated: false,
@@ -675,6 +700,61 @@ describe("dure computer window", () => {
   });
 });
 
+const axWindow = (...children) => ({ AXRole: "AXWindow", hash: 1, AXChildren: children });
+const toggle = { AXRole: "AXCheckBox", AXTitle: "Show", AXEnabled: true, AXValue: 0, hash: 2 };
+const field = { AXRole: "AXTextField", AXDescription: "Name", AXEnabled: true, AXValue: "before", hash: 3 };
+const controls = { windows: [axWindow(toggle, field)] };
+
+describe("dure computer tree", () => {
+  it("reads just the first window without writing, escaping data and skipping protected values", () => {
+    const secret = { ...field, AXSubrole: "AXSecureTextField", AXValue: "secret", hash: 4 };
+    const result = run(["computer", "tree", "--app", "Notes"], {
+      windows: [axWindow(toggle, { ...field, AXValue: "one\ntwo" }, secret), axWindow({ ...field, AXValue: "other" })],
+    });
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(result.stdout.trim().split("\n").map(JSON.parse)).toMatchObject([
+      { id: "@0-1", role: "AXWindow" },
+      { id: "@0.0-2", role: "AXCheckBox", title: "Show", value: 0, enabled: true },
+      { id: "@0.1-3", label: "Name", value: "one\ntwo" },
+      { id: "@0.2-4", value: null },
+    ]);
+    expect(result.inputs.filter(({ kind }) => !["resolve", "ax", "wait"].includes(kind))).toEqual([]);
+  });
+
+  it("bounds a wide tree, including its strings", () => {
+    const long = { ...field, AXValue: "x".repeat(300) };
+    const result = run(["computer", "tree", "--pid", "42"], { windows: [axWindow(...Array(280).fill(long))] });
+    expect(result.stdout.trim().split("\n")).toHaveLength(257);
+    expect(result.stdout).toContain("Tree truncated");
+    expect(result.stdout).not.toContain("x".repeat(160));
+  });
+
+  it("enables only manual accessibility on the selected app when explicitly asked", () => {
+    const result = run(["computer", "tree", "--app", "Notes", "--full"], {
+      windows: [axWindow()], fullWindows: controls.windows,
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Turned on full accessibility for Notes. It stays on until the app quits.");
+    expect(result.stdout).toContain("AXCheckBox");
+    expect(result.inputs.filter(({ kind }) => ["ax", "set", "activate"].includes(kind))).toEqual([
+      { kind: "ax", pid: 42 }, { kind: "set", name: "AXManualAccessibility", value: true, target: "app" },
+    ]);
+  });
+
+  it.each([
+    [[], { windows: [] }, "no accessible window"],
+    [[], { ...controls, trusted: false }, "Accessibility permission"],
+    [["--full"], { ...controls, setError: -25205 }, "without --full"],
+    [["--full"], { ...controls, bundles: { 42: "io.hebbian.ade" } }, "computer_target_refused"],
+  ])("reports unavailable controls or settings without activating", (options, fixture, error) => {
+    const result = run(["computer", "tree", "--pid", "42", ...options], fixture);
+    expect(result).toMatchObject({ status: 1, stdout: "" });
+    expect(result.stderr).toContain(error);
+    expect(result.inputs.filter(({ kind }) => kind === "set")).toHaveLength(fixture.setError ? 1 : 0);
+    expect(result.inputs.some(({ kind }) => kind === "activate")).toBe(false);
+  });
+});
+
 describe("dure computer validation before OS effects", () => {
   it.each([
     ["computer"],
@@ -741,6 +821,11 @@ describe("dure computer validation before OS effects", () => {
     ["window", "Notes"],
     ["window", "--app", "Notes", "--display", "1"],
     ["window", "--app", "Notes", "one", "two"],
+    ["tree"],
+    ["tree", "Notes", "--full"],
+    ["tree", "--app", "Notes", "--full", "--full"],
+    ["tree", "--pid", "42", "--foreground"],
+    ["window", "--app", "Notes", "--full"],
     ["state", "--display", "1"],
     ["type", "--pid", "0", "hello"],
     ["type", "--pid", "1", "hello"],

@@ -13,6 +13,8 @@ export const COMPUTER_HELP = `dure computer <sub> — macOS desktop control (osa
   key --app A --foreground cmd+s      Activate the app, then send a key
   menu --app A <menu> <item>          Click a menu item
   window --app A [path]              Capture only A's front window, even if covered
+  tree --app A                       List up to 256 controls in the first AX window
+  tree --app A --full                Enable full accessibility until A quits, then list
   screenshot [path]                  Capture the main display and return its path
   screenshot --display 2 [path]      Capture that display, as state numbers them
   screenshot --app A [path]          Capture the display with A's front window
@@ -21,7 +23,7 @@ An app may also be the first positional argument:
   type <app> <text...>
   key <app> <key>
   menu <app> <menu> <item>
-activate, type and key require an already running app. A name must match
+window, tree, activate, type and key require an already running app. A name must match
 exactly one process; use --pid PID instead of --app to choose an exact process:
   type --pid 12345 "hello world"
 type and key use background input by default: they do not activate the app,
@@ -73,6 +75,7 @@ const COMMANDS = new Map([
   ["key", { allowed: ["--app", "--pid", "--key", "--foreground"], app: "required" }],
   ["menu", { allowed: ["--app"], app: "required" }],
   ["window", { allowed: ["--app", "--pid"], app: "target" }],
+  ["tree", { allowed: ["--app", "--pid", "--full"], app: "target" }],
   ["screenshot", { allowed: ["--app", "--display"], app: "named" }],
 ]);
 const MODIFIERS = new Map([
@@ -147,7 +150,7 @@ export function parseComputerArgs(args) {
       throw new Error(`Unknown option for computer ${sub}: ${argument}. Use -- before literal arguments beginning with -.`);
     }
     if (options.has(argument)) throw new Error(`Duplicate option: ${argument}.`);
-    if (argument === "--foreground") {
+    if (argument === "--foreground" || argument === "--full") {
       options.set(argument, true);
       continue;
     }
@@ -181,6 +184,7 @@ export function parseComputerArgs(args) {
       : "An app name is required (--app <name> or the first positional argument).");
   }
   const result = { sub, app, ...(pid === undefined ? {} : { pid }) };
+  if (sub === "tree") result.full = options.has("--full");
   if (sub === "type" || sub === "key") {
     result.foreground = options.has("--foreground");
     const flag = sub === "type" ? "--text" : "--key";

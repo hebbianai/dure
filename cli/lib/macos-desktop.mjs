@@ -148,3 +148,88 @@ export function captureOptions(request, osa) {
   // Exclude attached windows (-a) and the shadow (-o).
   return ["-a", "-o", "-l", String(front.id)];
 }
+
+// Runs inside the same osascript process as the target identity checks. Keep
+// native references local. Only the bounded descriptions cross back to Node.
+export function macAccessibility(pid) {
+  ObjC.import("ApplicationServices");
+  if (!$.AXIsProcessTrusted()) throw new Error("Accessibility permission is required to inspect controls.");
+  // Bind CF types as objects so JXA can read the arrays and preserve AX handles.
+  ObjC.bindFunction("AXUIElementCreateApplication", ["id", ["int"]]);
+  ObjC.bindFunction("AXUIElementCopyAttributeValue", ["int", ["id", "id", "id *"]]);
+  ObjC.bindFunction("AXUIElementCopyAttributeValues", ["int", ["id", "id", "long", "long", "id *"]]);
+  ObjC.bindFunction("AXUIElementCopyMultipleAttributeValues", ["int", ["id", "id", "unsigned int", "id *"]]);
+  ObjC.bindFunction("CFHash", ["unsigned long", ["id"]]);
+  var app = $.AXUIElementCreateApplication(pid);
+  var limit = 256;
+  var attributes = $(["AXRole", "AXTitle", "AXDescription", "AXEnabled", "AXSubrole", "AXProtectedContent", "AXPlaceholderValue"]);
+  function scalar(value) {
+    var raw = ObjC.unwrap(value);
+    return ["string", "boolean", "number"].indexOf(typeof raw) >= 0 ? raw : null;
+  }
+  function get(element, name) {
+    var result = Ref();
+    return $.AXUIElementCopyAttributeValue(element, $(name), result) === 0 ? scalar(result[0]) : null;
+  }
+  function list(element, name, count) {
+    var result = Ref();
+    var error = $.AXUIElementCopyAttributeValues(element, $(name), 0, count, result);
+    // An empty collection can return illegalArgument for start index zero.
+    if (error === -25201 || error === -25205 || error === -25212) return [];
+    if (error !== 0) return null;
+    var items = [];
+    for (var i = 0; i < Math.min(count, Number(result[0].count)); i++) items.push(result[0].objectAtIndex(i));
+    return items;
+  }
+  function describe(element, path) {
+    var result = Ref();
+    if ($.AXUIElementCopyMultipleAttributeValues(element, attributes, 0, result) !== 0) return null;
+    function field(index) { return scalar(result[0].objectAtIndex(index)); }
+    var role = field(0);
+    if (!role) return null;
+    var secure = role === "AXSecureTextField" || field(4) === "AXSecureTextField" || field(5);
+    var title = field(1);
+    var label = field(2) || field(6);
+    function clip(value) {
+      return typeof value === "string" && value.length > 160 ? value.slice(0, 159) + "…" : value;
+    }
+    // A path alone can silently select a replacement control after a redraw.
+    var id = path + "-" + Number($.CFHash(element)).toString(16);
+    var info = { id: id, role: clip(role), title: clip(title), label: clip(label),
+      value: secure ? null : clip(get(element, "AXValue")), enabled: field(3) };
+    if (title !== info.title || label !== info.label) info.clipped = true;
+    return info;
+  }
+  function walk() {
+    var start = Date.now();
+    var windows = list(app, "AXWindows", 1);
+    if (!windows || !windows.length) return null;
+    var queue = [{ element: windows[0], path: "@0", depth: 0 }];
+    var rows = [];
+    var truncated = false;
+    for (var i = 0; i < queue.length; i++) {
+      if (Date.now() - start >= 3000) { truncated = true; break; }
+      var entry = queue[i];
+      var info = describe(entry.element, entry.path);
+      if (!info) { truncated = true; continue; }
+      rows.push({ element: entry.element, info: info });
+      // Read at most one child past the remaining budget to detect truncation.
+      var room = entry.depth < 24 ? limit - queue.length : 0;
+      var children = list(entry.element, "AXChildren", room + 1);
+      if (!children || children.length > room) truncated = true;
+      for (var j = 0; children && j < Math.min(children.length, room); j++) {
+        queue.push({ element: children[j], path: entry.path + "." + j, depth: entry.depth + 1 });
+      }
+    }
+    return rows.length ? { rows: rows, truncated: truncated } : null;
+  }
+  return { app: app, get: get, walk: walk };
+}
+
+export function describeTree({ elements, truncated, full }, target) {
+  return [
+    ...(full ? [`Turned on full accessibility for ${target}. It stays on until the app quits.`] : []),
+    ...elements.map((element) => JSON.stringify(element)),
+    ...(truncated ? ["Tree truncated. Some controls may be missing."] : []),
+  ].join("\n");
+}

@@ -1,5 +1,6 @@
 import { spawnSync } from "./program-launch.mjs";
 import { isDureAppBundle, performComputerInput } from "./computer-input.mjs";
+import { macAccessibility } from "./macos-desktop.mjs";
 
 /** `dure computer menu`: as activate, type and key, one process, picked by
  * its unix ID, is judged and then clicked by that ID, and never a Dure app.
@@ -192,6 +193,23 @@ export function createMacComputerDesktop() {
     },
     now: function () { return Number($.NSProcessInfo.processInfo.systemUptime) * 1000; },
     wait: wait,
+    tree: function (request, target, beforeWrite) {
+      var ax = macAccessibility(target.pid);
+      if (request.full && !ax.get(ax.app, "AXManualAccessibility")) {
+        ObjC.bindFunction("AXUIElementSetAttributeValue", ["int", ["id", "id", "id"]]);
+        beforeWrite();
+        var status = $.AXUIElementSetAttributeValue(ax.app, $("AXManualAccessibility"), $(true));
+        // Electron creates renderer accessibility objects asynchronously.
+        wait(2200);
+        if (status !== 0 && !ax.get(ax.app, "AXManualAccessibility")) {
+          throw new Error("The app did not confirm full accessibility. Run tree without --full.");
+        }
+      }
+      var tree = ax.walk();
+      if (!tree) { wait(100); tree = ax.walk(); }
+      if (!tree) throw new Error("The app exposed no accessible window. Check dure computer state.");
+      return { elements: tree.rows.map(function (row) { return row.info; }), truncated: tree.truncated, full: request.full };
+    },
     send: function (request, target, checkTarget) {
       if (!$.CGPreflightPostEventAccess()) throw new Error("Accessibility permission is required to send input.");
       var layoutKey = createLayoutKeys();
@@ -212,6 +230,7 @@ export function createMacComputerDesktop() {
 
 function computerInputScript(request) {
   return `var request = ${JSON.stringify(request)};\n` +
+    (request.sub === "tree" ? macAccessibility.toString() + "\n" : "") +
     `${performComputerInput.toString()}\n${createMacComputerDesktop.toString()}\n` +
     `JSON.stringify(performComputerInput(request, createMacComputerDesktop()));`;
 }
