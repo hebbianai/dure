@@ -41,18 +41,16 @@ fn validate_for(
         return Err("cloud_runtime_unsupported".into());
     }
     let supports = |writer: &str| capabilities.iter().any(|cap| cap == writer);
-    let valid = match provider {
-        "antigravity" if supports("agent_spawn.cloud_antigravity.v1") => {
-            environment_id.is_some_and(agy_cloud::valid_project)
+    match provider {
+        "antigravity" if !supports("agent_spawn.cloud_antigravity.v1") => {
+            Err("cloud_runtime_unsupported".into())
         }
-        "codex" => environment_id.is_none_or(codex_cloud::valid_environment),
-        "claude" if supports("agent_spawn.cloud_claude.v1") && environment_id.is_none() => true,
-        _ => return Err("cloud_runtime_unsupported".into()),
-    };
-    if valid {
-        Ok(())
-    } else {
-        Err("cloud_environment_invalid".into())
+        "antigravity" if environment_id.is_some_and(agy_cloud::valid_project) => Ok(()),
+        "codex" if environment_id.is_none_or(codex_cloud::valid_environment) => Ok(()),
+        // Refusal harm (access): an unresolved remote project fell back to a machine default.
+        "codex" | "antigravity" => Err("cloud_environment_invalid".into()),
+        "claude" if supports("agent_spawn.cloud_claude.v1") && environment_id.is_none() => Ok(()),
+        _ => Err("cloud_runtime_unsupported".into()),
     }
 }
 

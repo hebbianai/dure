@@ -60,14 +60,19 @@ export function CloudEnvironmentPicker({
 		};
 	}, [provider, accountId, generation, cloud]);
 	if (!adapter || (!cloud && !adapter.requiresProject)) return null;
-	const label = adapter.requiresProject ? t("work.cloud.remoteProject") : t("work.cloud.environment");
-	const paste = adapter.requiresProject ? t("work.cloud.remoteId") : t("work.cloud.paste");
+	const label = adapter.requiresProject
+		? t("work.cloud.remoteProject")
+		: t("work.cloud.environment");
+	const paste = adapter.requiresProject
+		? t("work.cloud.remoteId")
+		: t("work.cloud.paste");
 	const saved = recent.find((item) => item.id === place.environmentId);
-	const selected =
-		adapter.requiresProject ? (place.environmentId ?? t("work.cloud.paste")) : saved?.project ??
-		(place.environmentId
-			? (project ?? t("work.cloud.custom"))
-			: t("common.default"));
+	const selected = adapter.requiresProject
+		? (place.environmentId ?? t("work.cloud.paste"))
+		: (saved?.project ??
+			(place.environmentId
+				? (project ?? t("work.cloud.custom"))
+				: t("common.default")));
 	const valid = draft !== undefined && adapter.validId(draft);
 	const choose = (id: string) => {
 		onChange(id ? { kind: "cloud", environmentId: id } : { kind: "cloud" });
@@ -82,22 +87,24 @@ export function CloudEnvironmentPicker({
 				</span>
 			</DropdownMenuSubTrigger>
 			<DropdownMenuSubContent className="min-w-52 max-w-72">
-				{cloud && <DropdownMenuRadioGroup
-					value={place.environmentId ?? ""}
-					onValueChange={choose}
-				>
-					<DropdownMenuRadioItem value="">
-						{t("common.default")}
-					</DropdownMenuRadioItem>
-					{recent.map(({ id, project, at }) => (
-						<DropdownMenuRadioItem key={id} value={id}>
-							<span className="truncate">{project}</span>
-							<span className="ml-auto text-muted-foreground">
-								{formatMoment("date", { month: "short", day: "numeric" }, at)}
-							</span>
+				{cloud && (
+					<DropdownMenuRadioGroup
+						value={place.environmentId ?? ""}
+						onValueChange={choose}
+					>
+						<DropdownMenuRadioItem value="">
+							{t("common.default")}
 						</DropdownMenuRadioItem>
-					))}
-				</DropdownMenuRadioGroup>}
+						{recent.map(({ id, project, at }) => (
+							<DropdownMenuRadioItem key={id} value={id}>
+								<span className="truncate">{project}</span>
+								<span className="ml-auto text-muted-foreground">
+									{formatMoment("date", { month: "short", day: "numeric" }, at)}
+								</span>
+							</DropdownMenuRadioItem>
+						))}
+					</DropdownMenuRadioGroup>
+				)}
 				{draft === undefined ? (
 					<DropdownMenuItem
 						onSelect={(event) => {
@@ -120,7 +127,13 @@ export function CloudEnvironmentPicker({
 								value={draft}
 								autoComplete="off"
 								spellCheck={false}
-								onChange={(event) => setDraft(adapter.requiresProject ? event.target.value : event.target.value.trim())}
+								onChange={(event) =>
+									setDraft(
+										adapter.requiresProject
+											? event.target.value
+											: event.target.value.trim(),
+									)
+								}
 								onKeyDown={(event) => {
 									if (event.key === "Escape") return;
 									event.stopPropagation();
@@ -146,20 +159,22 @@ export function CloudEnvironmentPicker({
 						)}
 					</div>
 				)}
-				{cloud && <>
-				<DropdownMenuSeparator />
-				<DropdownMenuItem
-					onSelect={() => {
-						void openUrl(cloud.setup).catch((error) => {
-							if (!isUserCancelledExternalOpen(error))
-								void openExternalUrl(cloud.settings);
-						});
-					}}
-				>
-					{t("work.cloud.setup")}{" "}
-					<ExternalLink className="size-3" aria-hidden="true" />
-				</DropdownMenuItem>
-				</>}
+				{cloud && (
+					<>
+						<DropdownMenuSeparator />
+						<DropdownMenuItem
+							onSelect={() => {
+								void openUrl(cloud.setup).catch((error) => {
+									if (!isUserCancelledExternalOpen(error))
+										void openExternalUrl(cloud.settings);
+								});
+							}}
+						>
+							{t("work.cloud.setup")}{" "}
+							<ExternalLink className="size-3" aria-hidden="true" />
+						</DropdownMenuItem>
+					</>
+				)}
 			</DropdownMenuSubContent>
 		</DropdownMenuSub>
 	);

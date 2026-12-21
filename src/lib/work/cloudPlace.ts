@@ -111,7 +111,10 @@ export function cloudWriter(
 	capabilities: readonly string[] = backendIdentity.identity.capabilities,
 ) {
 	const adapter = cloudProvider(provider);
-	if (adapter?.writerCapability && !capabilities.includes(adapter.writerCapability))
+	if (
+		adapter?.writerCapability &&
+		!capabilities.includes(adapter.writerCapability)
+	)
 		return;
 	return adapter;
 }
