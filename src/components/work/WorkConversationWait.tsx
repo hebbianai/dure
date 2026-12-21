@@ -1,8 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
+import { usePreviousBackendStore } from "@/lib/platform/previousBackend";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { type ConversationWait, conversationWait, READ_DEADLINE_MS } from "@/lib/work/conversationWait";
 
@@ -51,6 +52,28 @@ function useConversationWait(profile: string | undefined, onAgain?: () => void) 
  * way to try again. "Reading…" never stays. */
 export function WorkConversationWait({ profile, onAgain }: { profile?: string; onAgain?: () => void }) {
 	const { wait, again } = useConversationWait(profile, onAgain);
+	const isLocal = profile === undefined || profile === "local";
+	const updatingData = usePreviousBackendStore(
+		({ shown }) => isLocal && shown.updatingData,
+	);
+	const againRef = useRef(again);
+	againRef.current = again;
+	const wasUpdatingData = useRef(updatingData);
+	useEffect(() => {
+		const finishedUpgrade = wasUpdatingData.current && !updatingData;
+		wasUpdatingData.current = updatingData;
+		if (finishedUpgrade && wait.is !== "reading") {
+			againRef.current();
+		}
+	}, [updatingData, wait.is]);
+	if (
+		updatingData &&
+		(wait.is === "reading" ||
+			wait.is === "late" ||
+			(wait.is === "unreachable" && wait.server === undefined))
+	) {
+		return <PaneEmptyState role="status" title={t("common.backend.updatingData")} />;
+	}
 	if (wait.is === "reading") return <PaneEmptyState role="status" title={t("work.conversation.reading")} />;
 	return (
 		<PaneEmptyState

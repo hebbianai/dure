@@ -1,7 +1,6 @@
-import { resolveProjectBackend } from "@/lib/agents/projectBackend";
-import { createRunRequester } from "@/lib/ipc/dureAgentRun";
-import type { Provider } from "@/types";
 import { t } from "@/lib/i18n";
+import { createDureBackendRequester } from "@/lib/ipc/dureBackend";
+import type { Provider } from "@/types";
 import { validCloudEnvironment } from "../../../cli/lib/contracts/agent-spawn-worktree.mjs";
 
 // The saved ID is opaque. Its scope, when present, belongs to the ID.
@@ -44,7 +43,10 @@ const adapters: Partial<Record<Provider, CloudProvider>> = {
 		name: "Codex Cloud",
 		reviewIn: "Codex",
 		review() {
-			return t("work.cloud.review", { name: this.name, provider: this.reviewIn });
+			return t("work.cloud.review", {
+				name: this.name,
+				provider: this.reviewIn,
+			});
 		},
 		failure(code) {
 			const vars = {
@@ -120,18 +122,21 @@ export async function recentCloudEnvironments(
 	credentialGeneration: string,
 ): Promise<RecentEnvironment[]> {
 	try {
-		const route = await resolveProjectBackend({ kind: "local" });
-		if (!route) return [];
-		const response = await createRunRequester()(
-			"agent_spawn.cloud_environments",
-			{
-				schemaVersion: 1,
-				providerId: provider,
-				referenceId,
-				credentialGeneration,
-			},
-			{ kind: "exact", authority: route },
-		);
+		const request = createDureBackendRequester({
+			profileId: "local",
+			invalidResponseCode: "agent_run_response_invalid",
+			invalidResponseMessage: "ipc.dureRun.invalidResponse",
+			backendChangedCode: "agent_run_backend_changed",
+			backendChangedMessage: "ipc.dureBackend.generationChanged",
+			requestFailedCode: "agent_run_transport_failed",
+			requestFailedMessage: "ipc.dureRun.requestFailed",
+		});
+		const response = await request("agent_spawn.cloud_environments", {
+			schemaVersion: 1,
+			providerId: provider,
+			referenceId,
+			credentialGeneration,
+		});
 		const entries = response.result.environments;
 		if (!Array.isArray(entries)) return [];
 		return entries
