@@ -329,9 +329,14 @@ export function AgentChatVirtualTimeline({
 			END_THRESHOLD_PX;
 		// Setting the value it has would still render the list once more.
 		if (showsEnd !== atEnd) setAtEnd(showsEnd);
-		// A hidden pane reports no height and no offset: it is nowhere.
+		// Kept only for who asked: a list nobody adds rows before renders no
+		// more for it. A hidden pane reports no height and no offset: it is
+		// nowhere.
 		const showsStart =
-			scroller.clientHeight > 0 && !endFollow.following && deviation.offset() <= START_THRESHOLD_PX;
+			onStartShown !== undefined &&
+			scroller.clientHeight > 0 &&
+			!endFollow.following &&
+			deviation.offset() <= START_THRESHOLD_PX;
 		const first = showsStart ? items[0]?.key : undefined;
 		if (first !== startShown) setStartShown(first);
 	});
