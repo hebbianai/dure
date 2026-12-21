@@ -926,7 +926,7 @@ fn reads_quota_groups(provider_id: &ProviderIdV1) -> bool {
 
 /// Whether one of the Agent's attempts still owns work, read without a
 /// write: unstopped, before its turn is admitted or its prompt delivered.
-async fn owns_unfinished_attempt(
+pub(crate) async fn owns_unfinished_attempt(
     state: &ServiceState,
     agent_id: &AgentIdV1,
 ) -> Result<bool, &'static str> {

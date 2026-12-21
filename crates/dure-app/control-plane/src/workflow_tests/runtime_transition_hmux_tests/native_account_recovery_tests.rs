@@ -1440,6 +1440,12 @@ async fn a_writer_conflict_stops_recovery_without_setting_accounts_aside() {
         Err("agent_recovery_failed")
     );
     assert_eq!(hmux.requests().len(), launched);
+    assert!(
+        !agent_recovery::owns_unfinished_attempt(&state, &agent_id)
+            .await
+            .unwrap(),
+        "stopped recovery owns no unfinished work"
+    );
     assert!(prompts.requests().is_empty());
     assert_eq!(
         native_attempt(&state, &attempt.attempt_id).await.stopped,
