@@ -766,3 +766,86 @@ async fn streamed_text_is_taken_as_it_comes() {
     assert!(!reads.is_finished());
     reads.abort();
 }
+
+/// A Chat agent whose runtime change parked in `repair_required` is stopped,
+/// not still connecting: the activity tier reports `exited` and `observe_agent`
+/// reports `stopped`, while `chat_runtime` keeps it distinct from a stopped
+/// agent so the phone still lists it (#2439).
+#[tokio::test]
+async fn a_parked_repair_required_chat_agent_reads_as_exited_not_connecting() {
+    let (_root, mut state, _, _) = fixture(Vec::new()).await;
+    make_fixture_mutation_authority(&mut state);
+    let (agent_id, _, operation_id) = admit_structured_credential_transition(&state).await;
+    let admitted = state
+        .store
+        .agent_runtime_transition(&operation_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // While the transition is still moving, it reads as Starting ("Connecting").
+    let active = crate::agent_conversation_activity::observe(&state.store, &agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.lifecycle, ActivityLifecycle::Starting);
+    assert!(matches!(
+        crate::agent_conversation_outcome::chat_runtime(&state.store, &agent_id)
+            .await
+            .unwrap(),
+        Some(crate::agent_conversation_outcome::ChatRuntime::Changing(_))
+    ));
+    assert_eq!(
+        crate::agent_conversation_outcome::observe_agent(&state, &agent_id).await,
+        None
+    );
+
+    let stopped = state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id: operation_id.clone(),
+            expected_journal_revision: admitted.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::SourceStopped,
+            advanced_at_ms: 30,
+        })
+        .await
+        .unwrap();
+    state
+        .store
+        .advance_agent_runtime_transition(&AgentRuntimeTransitionAdvanceRequestV1 {
+            schema_version: 1,
+            operation_id,
+            expected_journal_revision: stopped.journal_revision,
+            advance: AgentRuntimeTransitionAdvanceV1::RepairRequired {
+                replacement_workspace: None,
+                failure: AgentRuntimeTargetFailureV1::new(
+                    AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
+                    "codex_app_server_credential_unavailable",
+                )
+                .unwrap(),
+                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
+            },
+            advanced_at_ms: 40,
+        })
+        .await
+        .unwrap();
+
+    // Once parked for repair, nothing is connecting: lifecycle is Exited,
+    // observe_agent reports stopped, and chat_runtime reports RepairRequired.
+    let parked = crate::agent_conversation_activity::observe(&state.store, &agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(parked.lifecycle, ActivityLifecycle::Exited);
+    assert!(matches!(
+        crate::agent_conversation_outcome::chat_runtime(&state.store, &agent_id)
+            .await
+            .unwrap(),
+        Some(crate::agent_conversation_outcome::ChatRuntime::RepairRequired(_))
+    ));
+    assert_eq!(
+        crate::agent_conversation_outcome::observe_agent(&state, &agent_id).await,
+        Some(json!({ "state": "stopped" }))
+    );
+}

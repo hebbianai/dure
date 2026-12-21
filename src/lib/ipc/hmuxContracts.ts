@@ -663,11 +663,14 @@ export interface ProviderPreflight {
 	command: string;
 	ready: boolean;
 	status: ProviderPreflightStatus;
-	/** The native side's English diagnostic, its credentials redacted where
-	 *  it is serialized. Settings › Agent CLI leads with `status` in the app's
-	 *  language and shows this beneath it (preflightDisplay); a launch refusal
-	 *  (ProviderPreflightError) still carries it as its error text. */
+	/** The native side's English diagnostic, its credentials redacted and its
+	 *  length bounded where it is serialized. Settings › Agent CLI and desktop
+	 *  launch refusals lead with `status` in the app's language and show this
+	 *  beneath it (preflightDisplay). */
 	message: string;
+	/** Set on Unix when the command was not runnable on the login PATH and the
+	 *  interactive shell probe timed out or failed, so absence is unverified. */
+	interactiveEnvironment?: "timeout" | "failed";
 	shell: string;
 	cwd: string;
 	/** When the login PATH could not run the command, what was appended after

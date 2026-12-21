@@ -355,6 +355,7 @@ export type AgentInputObservationV1 =
 	  };
 
 export interface AgentTimelinePageV1 {
+	place?: { kind: "cloud" };
 	binding: AgentInteractionBindingV1;
 	rows: AgentTimelineRowV1[];
 	liveText: AgentTimelineLiveTextV1[];

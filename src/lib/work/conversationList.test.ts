@@ -5,7 +5,9 @@ import {
 	findWorkConversations,
 	rowMarkState,
 	shownWorkRow,
+	type NamedWorkRow,
 	workConversationList,
+	workRowDetails,
 } from "@/lib/work/conversationList";
 
 const agent = (id: string, more: Partial<ListAgent> = {}): ListAgent => ({
@@ -65,17 +67,21 @@ describe("workConversationList", () => {
 		expect(list.rows.map((row) => row.waits)).toEqual([true, true, false, false, false, false]);
 	});
 
-	it("keeps pins above waiting rows, an ended one among them", () => {
+	it("keeps a pinned agent whose session ended, and moves no row for its pin", () => {
 		const list = workConversationList(
 			[
-				agent("waiting", { needsPerson: true }),
-				agent("ended", { pinned: true, session: "ended" }),
-				agent("both", { pinned: true, needsPerson: true }),
 				agent("resting"),
+				agent("ended", { pinned: 0, session: "ended" }),
+				agent("gone", { session: "ended" }),
+				agent("waiting", { needsPerson: true }),
+				agent("both", { pinned: 1, needsPerson: true }),
 			],
 			[],
 		);
-		expect(keys(list)).toEqual(["local\nboth", "local\nended", "local\nwaiting", "local\nresting"]);
+		// What waits first, as without pins: the pinned ones get their own
+		// group where the list is organized.
+		expect(keys(list)).toEqual(["local\nwaiting", "local\nboth", "local\nresting", "local\nended"]);
+		expect(list.every.map((row) => row.key)).toContain("local\ngone");
 	});
 
 	it("counts an unread word as waiting", () => {
@@ -347,5 +353,61 @@ describe("shownWorkRow", () => {
 			key: "local\nlead",
 			waiting: false,
 		});
+	});
+});
+
+describe("workRowDetails", () => {
+	const place = (key: string, name: string, computer: string, agent?: NamedWorkRow["agent"]): NamedWorkRow => ({
+		key,
+		name,
+		computer,
+		...(agent ? { agent } : {}),
+	});
+	const checkout = (branch: string) => ({ name: branch, branch, worktreePath: `/work/${branch}` });
+
+	it("adds nothing to names no other row has", () => {
+		expect(workRowDetails([place("a", "lead", "This computer"), place("b", "docs", "Build server")])).toEqual(new Map());
+	});
+
+	it("adds the computer to each row of a name that runs on more than one", () => {
+		const details = workRowDetails([
+			place("a", "dure lead", "This computer"),
+			place("b", "dure lead", "Build server"),
+			place("c", "docs", "Build server"),
+		]);
+		expect(details).toEqual(
+			new Map([
+				["a", ["This computer"]],
+				["b", ["Build server"]],
+			]),
+		);
+	});
+
+	it("tells two of one name on one computer apart by where they work", () => {
+		const details = workRowDetails([
+			place("a", "dure", "This computer", checkout("agent/menu-bar")),
+			place("b", "dure", "This computer", checkout("agent/tray")),
+		]);
+		expect(details).toEqual(
+			new Map([
+				["a", ["agent/menu-bar"]],
+				["b", ["agent/tray"]],
+			]),
+		);
+	});
+
+	it("uses both where the computer alone leaves two alike", () => {
+		const details = workRowDetails([
+			place("a", "dure", "This computer", checkout("main")),
+			place("b", "dure", "Build server", checkout("agent/one")),
+			place("c", "dure", "Build server", checkout("agent/two")),
+		]);
+		expect(details).toEqual(
+			new Map([
+				["a", ["This computer"]],
+				["b", ["Build server", "agent/one"]],
+				["c", ["Build server", "agent/two"]],
+			]),
+		);
 	});
 });

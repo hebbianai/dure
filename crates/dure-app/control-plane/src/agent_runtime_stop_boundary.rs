@@ -28,6 +28,21 @@ pub(crate) fn source_retained(reason: Option<String>) -> BackendDispatchError {
     }
 }
 
+/// The reason a stop kept its process, when the refusal names one. Recovery
+/// records this reason as its failure; the outer code describes only the
+/// stop's outcome. Details on other failures do not have this meaning.
+pub(crate) fn retained_reason(error: &BackendDispatchError) -> Option<&str> {
+    if error.code != SOURCE_RETAINED_CODE {
+        return None;
+    }
+    error
+        .details
+        .as_ref()?
+        .get("reasonCode")?
+        .as_str()
+        .filter(|reason| !reason.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,7 +62,28 @@ mod tests {
             named.details,
             Some(serde_json::json!({ "reasonCode": "agent_runtime_workspace_unavailable" }))
         );
+        assert_eq!(
+            retained_reason(&named),
+            Some("agent_runtime_workspace_unavailable")
+        );
         assert_eq!(source_retained(None).details, None);
+        assert_eq!(retained_reason(&source_retained(None)), None);
+    }
+
+    #[test]
+    fn only_a_retained_source_has_a_retained_reason() {
+        let other = BackendDispatchError::terminal("another_failure")
+            .with_details(serde_json::json!({ "reasonCode": "another_reason" }));
+        assert_eq!(retained_reason(&other), None);
+        for reason in [
+            serde_json::Value::Null,
+            serde_json::json!(7),
+            serde_json::json!(""),
+        ] {
+            let retained =
+                source_retained(None).with_details(serde_json::json!({ "reasonCode": reason }));
+            assert_eq!(retained_reason(&retained), None);
+        }
     }
 
     #[test]

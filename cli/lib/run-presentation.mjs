@@ -9,7 +9,10 @@ import { AGENT_SPAWN_SEND_DELIVERIES, agentSpawnLaunchProjection } from "./agent
 import { startupGateGuidance, stoppedAtStartupGate } from "./run-startup-gate.mjs";
 import { runLoginGuidance } from "./spawn-credential-refusal.mjs";
 import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-parent.mjs";
-export { resolveClientSpaceTarget as resolveRunPresentationTarget } from "./space-selection.mjs";
+export {
+  resolveClientSpaceTarget as resolveRunPresentationTarget,
+  resolveRunSpaceTarget,
+} from "./space-selection.mjs";
 import { parseAgentRuntimeInspectionEnvelope, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { validProjectPath } from "./project-contract.mjs";
 import { GENERATION_FIELDS } from "./session-runtime-projection.mjs";
@@ -314,6 +317,12 @@ export function runReceiptSummary(report, presentation = null) {
     parent: validSpawnParent(plan?.request?.parent) ? plan.request.parent : null,
     parentAgent: validSpawnParentAgent(plan?.request?.parentAgent) ? plan.request.parentAgent : null,
     sendDelivery: AGENT_SPAWN_SEND_DELIVERIES.includes(plan?.request?.sendDelivery) ? plan.request.sendDelivery : null,
+    ...(plan?.request?.worktree?.kind === "cloud" && plan.request.providerId === "claude" && receipt?.state === "succeeded"
+      ? { cloud: { provider: "claude", delivery: "sent", stop: "Open Claude to stop this cloud session.", read: `dure read ${plan.agentId} --json` } }
+      : {}),
+    ...(plan?.request?.worktree?.kind === "cloud" && plan.request.providerId === "antigravity" && receipt?.state === "succeeded"
+      ? { cloud: { provider: "antigravity", delivery: "sent", read: `dure read ${plan.agentId} --json` } }
+      : {}),
     startupGate: stoppedAtStartupGate(receipt),
     error: runReceiptError(report, token, presentation),
   };

@@ -5,6 +5,8 @@ import {
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { agentDisplayName, agentPlacement, matchingAgents } from "./client-registry.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
+import { remoteCloudSession } from "./contracts/remote-cloud.mjs";
+import { claudeCloudSession } from "./contracts/claude-cloud.mjs";
 import { record } from "./contracts/wire-validation.mjs";
 import { resolveRunAgent } from "./run-agent-selection.mjs";
 import { formatRunCandidates } from "./run-candidates.mjs";
@@ -188,7 +190,8 @@ export async function collectBackendAgentTranscript({
     expectedInteractionSessionId,
   );
 
-  return collectAgentTranscript({
+  let cloud;
+  const transcript = await collectAgentTranscript({
     agentId: binding.agentId,
     providerId: binding.providerId,
     interactionSessionId: binding.interactionSessionId,
@@ -206,11 +209,21 @@ export async function collectBackendAgentTranscript({
       if (!record(response.result) || !("read" in response.result)) {
         invalid("The Agent transcript read response is invalid.");
       }
+      if (request.direction === "tail" && response.result.read?.type === "page") {
+        cloud = claudeCloudSession(response.result.place, response.result.read.page) ??
+          remoteCloudSession(response.result.place, response.result.read.page);
+      }
       return response.result.read;
     },
   });
+  return cloud ? { ...transcript, cloud } : transcript;
 }
 
 export function formatBackendAgentTranscript(transcript, { json = false } = {}) {
-  return formatAgentTranscript(transcript, { json });
+  const { cloud } = transcript;
+  const text = formatAgentTranscript(transcript, { json });
+  if (json || !cloud) return text;
+  if (cloud.provider === "antigravity") return `${cloud.message}\n\n${text}`;
+  const status = cloud.status === "working" ? "Working in Claude’s cloud" : cloud.result ?? "Sent";
+  return `${status} · [Open in Claude](${cloud.url})\n${cloud.stop}\n\n${text}`;
 }

@@ -1,12 +1,14 @@
-import { type Lang, t } from "@/lib/i18n";
+import { currentLang, type Lang, t } from "@/lib/i18n";
 import type { CodexUsageSnapshot } from "@/lib/ipc";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
+import { rawDurationIn } from "@/lib/ui/compactDuration";
 import type { AccountUsageMeter } from "@/lib/usage/accountUsageMeter";
 import {
 	accountSnapshotFreshness,
 	type ResetWindow,
 	type UncheckedUsage,
 } from "@/lib/usage/accountUsageSnapshots";
+import type { LoginCredits } from "@/lib/usage/registeredLoginUsage";
 import {
 	type NamedLimitMeter,
 	separateLimitReading,
@@ -28,19 +30,17 @@ export function codexResetCreditsLabel(
 		: label;
 }
 
-/** The account's workspace credit balance. `limitReached` says its plan
- * limit is used up: with a balance left, Codex keeps running on the credits,
- * so the label says so instead of leaving a bare 100% that reads as blocked. */
+/** The account's workspace credit balance, as its account usage check last
+ * read it (`credits`). `limitReached` says its plan limit is used up: with
+ * a balance left, Codex keeps running on the credits, so the label says so
+ * instead of leaving a bare 100% that reads as blocked. */
 export function codexCreditsLabel(
 	snapshot: CodexUsageSnapshot | undefined,
+	credits: LoginCredits | null,
 	nowSec: number,
 	limitReached = false,
 ): string {
-	const credits = snapshot?.capturedAt
-		? snapshot.rateLimits.find((limit) => limit.limitId === "codex")?.credits
-		: null;
-	const raw = credits?.balance?.trim();
-	const balance = raw ? Number(raw) : Number.NaN;
+	const balance = credits?.balance ?? Number.NaN;
 	const shown = Number.isFinite(balance)
 		? balance.toLocaleString(undefined, { maximumFractionDigits: 20 })
 		: "";
@@ -64,19 +64,20 @@ export function codexCreditsLabel(
 		: label;
 }
 
+/** A raw duration (`1d 2h`) in the reader's language. */
 export function usageDurationLabel(value: string | null): string | null {
-	return (
-		value
-			?.replace(/(\d+)d/g, (_, n: string) => t("usage.duration.days", { n }))
-			.replace(/(\d+)h/g, (_, n: string) => t("usage.duration.hours", { n }))
-			.replace(/(\d+)m/g, (_, n: string) =>
-				t("usage.duration.minutes", { n }),
-			) ?? null
-	);
+	return value ? rawDurationIn(currentLang(), value) : null;
 }
 
 export function usageResetLabel(value: string | null): string | null {
 	return value ? t("usage.reset.standalone", { reset: value }) : null;
+}
+
+/** `line`, then when the limit resets: `reset` is the raw duration (`1d 2h`),
+ * said here in the reader's language. */
+export function withInlineReset(line: string, reset: string | null): string {
+	const said = usageDurationLabel(reset);
+	return said ? `${line} ${t("usage.reset.inlineDotted", { reset: said })}` : line;
 }
 
 /** How a list shows a separate limit (a model's own budget): its weekly
@@ -267,8 +268,6 @@ export function separateLimitTipLines(
 	meters: readonly NamedLimitMeter[],
 	fallbackName: string,
 ): string[] {
-	const withReset = (line: string, reset: string | null) =>
-		reset ? `${line} ${t("usage.reset.inlineDotted", { reset })}` : line;
 	return meters.flatMap((meter) => {
 		const model = meter.limitName ?? fallbackName;
 		const pct = Math.round(meter.pct ?? 0);
@@ -278,10 +277,10 @@ export function separateLimitTipLines(
 				: meter.window === "5h"
 					? t("usage.limit.tipModelFiveHourPct", { model, pct })
 					: t("usage.limit.tipNamedPct", { model, pct });
-		const lines = [withReset(primary, meter.resetLabel)];
+		const lines = [withInlineReset(primary, meter.resetLabel)];
 		if (meter.window === "5h" && meter.weeklyPct != null) {
 			lines.push(
-				withReset(
+				withInlineReset(
 					t("usage.limit.tipModelWeeklyPct", {
 						model,
 						pct: Math.round(meter.weeklyPct),

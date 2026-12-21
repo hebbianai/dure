@@ -1,22 +1,15 @@
 import { t } from "@/lib/i18n";
+import { compactDuration } from "@/lib/ui/moment";
 
 export function observedIdleDuration(ms: number | null): string {
 	if (ms === null) return t("common.unknown");
 	const days = Math.floor(ms / 86_400_000);
 	const hours = Math.floor(ms / 3_600_000) % 24;
 	const minutes = Math.floor(ms / 60_000) % 60;
-	if (days)
-		return [
-			t("usage.duration.days", { n: days }),
-			t("usage.duration.hours", { n: hours }),
-		].join(" ");
-	if (hours)
-		return [
-			t("usage.duration.hours", { n: hours }),
-			t("usage.duration.minutes", { n: minutes }),
-		].join(" ");
-	if (minutes) return t("usage.duration.minutes", { n: minutes });
-	return t("usage.cleanup.seconds", { n: Math.floor(ms / 1000) });
+	if (days) return compactDuration([[days, "day"], [hours, "hour"]]);
+	if (hours) return compactDuration([[hours, "hour"], [minutes, "minute"]]);
+	if (minutes) return compactDuration([[minutes, "minute"]]);
+	return compactDuration([[Math.floor(ms / 1000), "second"]]);
 }
 
 export function idleObservationState(state: string): string {

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 const directory = new URL("../.github/workflows/", import.meta.url);
-const condition = "vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))";
+const condition = "vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group'";
 const route = "${{ " + condition + " && 'dure-queue-v3' || 'ubuntu-24.04' }}";
 const appRoute = "${{ " + condition + " && (matrix.part == 'control-plane' && 'dure-queue-large' || 'dure-queue-v3') || 'ubuntu-24.04' }}";
 const matrixRoute = "${{ matrix.os == 'ubuntu-24.04' && " + condition + " && 'dure-queue-v3' || matrix.os }}";
@@ -98,7 +98,7 @@ describe("queue runner admission in every workflow", () => {
                   vars: { QUEUE_RUNNERS: toggle }, matrix: { os, part },
                 }) : value;
                 const eligible = !hosted(value) && os === "ubuntu-24.04" && toggle === "self"
-                  && (event === "merge_group" || (event === "push" && ref === "refs/heads/main"));
+                  && event === "merge_group";
                 expect(result, `${job.name} ${part ?? os} ${event} ${ref} ${toggle}`).toBe(eligible ? queue : hosted(value) ? value : os);
               }
             }

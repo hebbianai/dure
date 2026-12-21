@@ -9,11 +9,11 @@ access, and a maintainer decides.
 
 `QUEUE_RUNNERS=self` routes the public checks' Linux jobs, including their
 reusable workflows, to a maintainer-owned Linux machine. The `runs-on`
-expression permits only `merge_group` and `push` to `refs/heads/main` in
-`hebbianai/dure`. Every other value, including an absent variable, uses
-GitHub-hosted Ubuntu 24.04. Pull requests, manual dispatches, scheduled runs
-and workflow-run continuations always use hosted machines. macOS and Windows
-keep their existing runners.
+expression permits only `merge_group` in `hebbianai/dure`, reserving the pool
+for merge-queue entries. Every other value, including an absent variable, uses
+GitHub-hosted Ubuntu 24.04. Pushes to `main`, pull requests, manual dispatches,
+scheduled runs and workflow-run continuations always use hosted machines.
+macOS and Windows keep their existing runners.
 
 ```sh
 # Enable only after the runners and the lead's watchdog are healthy.

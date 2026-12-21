@@ -54,7 +54,7 @@ import {
   currentControlPlaneBundleIdentity,
 } from "./control-plane-contract.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
-import { localBackendServiceEnvironment } from "./local-backend-environment.mjs";
+import { localBackendServiceEnvironment, localBackendServiceWorkingDirectory } from "./local-backend-environment.mjs";
 import { LocalBackendError, bundleRuntimeError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import {
@@ -62,7 +62,7 @@ import {
   LOCAL_PROFILE_ID,
   profileForDescriptor,
   readPastSwitch,
-  recordsProfile,
+  recordCanonicalLocalProfile,
   servedProfile,
 } from "./local-backend-profile.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
@@ -364,26 +364,6 @@ function writeMissingCatalog(root, profile) {
       if (error?.code !== "ENOENT") throw error;
     }
   }
-}
-
-function replaceCanonicalLocalProfile(root, catalog, profile, environment) {
-  const path = join(root, BACKEND_PROFILES_FILE);
-  const source = readOwnerFile(path, MAX_BACKEND_PROFILES_READ_BYTES);
-  if (source === null) fail("local_backend_catalog_changed");
-  const observed = parseBackendProfiles(source);
-  const selected = observed.profiles.find((candidate) => candidate.id === LOCAL_PROFILE_ID);
-  if (
-    !selected ||
-    !isCanonicalManagedLocalProfile(selected, environment) ||
-    JSON.stringify(observed) !== JSON.stringify(catalog)
-  ) {
-    fail("local_backend_catalog_changed");
-  }
-  const document = JSON.parse(source);
-  document.profiles = document.profiles.map((candidate) =>
-    candidate.id === LOCAL_PROFILE_ID ? profile : candidate,
-  );
-  replaceOwnerStateFile(path, `${JSON.stringify(document, null, 2)}\n`, source);
 }
 
 /** Atomically replace one owner-only Dure state file, refusing if it changed
@@ -772,10 +752,8 @@ function startService({
   // and removes it from its own environment. An older hub ignores it.
   serviceEnvironment[HUB_LAUNCH_REASON_ENVIRONMENT] = launchReason ?? "unspecified";
   const child = spawn(executable, argv, {
-    detached: true,
-    env: serviceEnvironment,
-    stdio: "ignore",
-    windowsHide: true,
+    cwd: localBackendServiceWorkingDirectory(environment), detached: true,
+    env: serviceEnvironment, stdio: "ignore", windowsHide: true,
   });
   child.unref();
   return startedProcess(child);
@@ -1248,19 +1226,20 @@ async function readBackendProfilesWithDefault({
       isCanonicalManagedLocalProfile(profile, environment),
     );
     if (!managedLocal) return catalog;
+    const catalogPath = join(appHome(environment), BACKEND_PROFILES_FILE);
     let recorded = catalog;
     // Also while the new service still waits for the one it replaced: what only
     // reads, as `dure backend status` does, then asks the one that says so.
     const record = (currentProfile) => {
-      const previous = recorded.profiles.find((profile) => isCanonicalManagedLocalProfile(profile, environment));
-      if (recordsProfile(previous, currentProfile)) return;
-      replaceCanonicalLocalProfile(
-        appHome(environment),
-        recorded,
-        { ...currentProfile, default: previous.default },
-        environment,
-      );
-      recorded = loadBackendProfiles({ environment });
+      recorded = recordCanonicalLocalProfile({
+        expectedPrevious: managedLocal,
+        currentProfile,
+        isCanonical: (profile) => isCanonicalManagedLocalProfile(profile, environment),
+        parseCatalog: parseBackendProfiles,
+        readCatalogSource: () => readOwnerFile(catalogPath, MAX_BACKEND_PROFILES_READ_BYTES),
+        replaceCatalogSource: (next, source) => replaceOwnerStateFile(catalogPath, next, source),
+        fail,
+      });
     };
     record(await ensureService({ cliScriptPath, environment, activation, onSwitch: record }));
     return recorded;
