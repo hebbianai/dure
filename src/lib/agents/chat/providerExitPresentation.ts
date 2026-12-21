@@ -3,6 +3,7 @@ import {
 	presentBackendRefusal,
 } from "@/lib/agents/chat/actionErrorPresentation";
 import type { AgentChatProviderResume } from "@/lib/agents/chat/agentChatSessionView";
+import { sessionExitDetail } from "@/lib/agents/chat/lifecycleRowPresentation";
 import type { ObservedProviderExit } from "@/lib/agents/chat/observedRuntimeFacts";
 import { t } from "@/lib/i18n";
 
@@ -54,7 +55,7 @@ export function presentProviderExit(
 	return {
 		ended: {
 			message: t("agents.chat.providerExited"),
-			...(exit.reason && { detail: exit.reason }),
+			...(exit.reason && { detail: sessionExitDetail(exit.reason) }),
 		},
 		action: t(presentation.action),
 		pending: presentation.pending,

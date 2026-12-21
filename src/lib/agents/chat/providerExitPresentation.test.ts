@@ -104,4 +104,16 @@ describe("presentProviderExit", () => {
 				.ended,
 		).toEqual({ message: t("agents.chat.providerExited") });
 	});
+
+	it("says in words that new runtimes kept failing to start", () => {
+		expect(
+			presentProviderExit(
+				{ itemId: "lifecycle-2", reason: "runtime_start_failed" },
+				undefined,
+			).ended,
+		).toEqual({
+			message: t("agents.chat.providerExited"),
+			detail: t("agents.chat.sessionStartsFailed"),
+		});
+	});
 });

@@ -1,3 +1,4 @@
+import { t } from "@/lib/i18n";
 import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
 /** Presentation policy for standalone lifecycle rows. The quiet-normal rule:
@@ -19,6 +20,20 @@ const HIDDEN_STATES = new Set([
 	"turn_canceled",
 ]);
 
+/** The reasons a session ended that the backend gives words for. */
+const SESSION_EXIT_COPY = new Map<string, string>([
+	// Three new runtimes in a row failed to start (#3099).
+	["runtime_start_failed", "agents.chat.sessionStartsFailed"],
+]);
+
+/** How a session ended, as the transcript and the composer's exit strip
+ * both say it: a reason the backend gives words for reads as them, and any
+ * other stays verbatim so an operator never loses the one fact they need. */
+export function sessionExitDetail(reason: string): string {
+	const copy = SESSION_EXIT_COPY.get(reason);
+	return copy ? t(copy) : reason;
+}
+
 export function presentLifecycleRow(
 	state: string,
 	detail: string | null,
@@ -29,7 +44,11 @@ export function presentLifecycleRow(
 		// only an abnormal status keeps the row.
 		const humanized = sessionExitReason(detail);
 		if (humanized === null) return { kind: "hidden" };
-		return { kind: "notice", detail: humanized, failed: false };
+		return {
+			kind: "notice",
+			detail: sessionExitDetail(humanized),
+			failed: false,
+		};
 	}
 	if (state === "session_failed" || state === "turn_failed") {
 		return { kind: "notice", detail, failed: true };

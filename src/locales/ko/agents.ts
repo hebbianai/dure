@@ -402,6 +402,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.requestDetails": "요청 세부 정보",
 	"agents.chat.editUncertainSend": "원래 메시지 편집",
 	"agents.chat.providerExited": "이 세션은 종료되었습니다. 다시 시작할 때까지 작성한 내용은 초안으로 여기에 남습니다.",
+	"agents.chat.sessionStartsFailed": "이 세션이 세 번 연속 시작되지 않아 Dure가 30분 동안 시도를 멈췄습니다.",
 	"agents.chat.runtimeRepair.account": "계정 전환으로 이 세션이 시작되지 않아 지금은 아무것도 실행되지 않습니다.",
 	"agents.chat.runtimeRepair.view": "보기 전환으로 이 세션이 시작되지 않아 지금은 아무것도 실행되지 않습니다.",
 	"agents.chat.runtimeRepair.settings": "모델 또는 추론 강도 변경으로 이 세션이 시작되지 않아 지금은 아무것도 실행되지 않습니다.",
