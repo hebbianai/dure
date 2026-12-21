@@ -9,10 +9,7 @@ import { useAgentServerName } from "@/components/agents/useAgentRowFacts";
 import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
 import { useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import {
-	agentTargetBackendProfileId,
-	resolveBackendAgentTarget,
-} from "@/lib/agents/agentBackendProfile";
+import { agentTargetBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
@@ -27,9 +24,11 @@ import {
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import {
+	type AboutComputerChoice,
 	type AboutLaunchFacts,
 	type InspectedAgentLaunchSelection,
 	inspectAgentLaunchSelection,
+	resolveAboutActionTarget,
 	resolveAboutLaunchFacts,
 	resolveAboutSummary,
 	stopAndKeepAgent,
@@ -125,28 +124,80 @@ export function useWorkSideAboutSummary(agent: Agent): string | undefined {
 	}, [claim, localRepoPath, issueNumber, githubVersion]);
 }
 
+export type AboutLaunchSelectResult =
+	| { readonly kind: "done" }
+	| {
+			readonly kind: "choose_computer";
+			readonly choices: readonly AboutComputerChoice[];
+	  };
+
 /** Model and Effort rows for About, driven directly by the owning backend's
  * runtime selection change (`transitionAgentRuntime`) and provider catalog —
  * works whether or not the agent has an open pane in Spaces. */
-export function useWorkSideAboutLaunch(agent: Agent): {
+export function useWorkSideAboutLaunch(
+	agent: Agent,
+	selectedBackendProfileId?: string,
+): {
 	readonly facts: AboutLaunchFacts;
+	readonly computerChoices?: readonly AboutComputerChoice[];
+	readonly duplicateTarget: boolean;
 	readonly error?: string;
 	readonly errorTitle?: string;
 	readonly onOpenCatalog: () => void;
 	readonly onSelectField: (
 		field: "model" | "effort",
 		value: string | null,
-	) => Promise<void>;
+		overrideBackendProfileId?: string,
+	) => Promise<AboutLaunchSelectResult>;
 	readonly onCheckUpdates: () => void;
 } {
+	const agents = useStore((state) => state.agents);
 	const projects = useStore((state) => state.projects);
+	const sshHosts = useStore((state) => state.sshHosts);
 	const project = useMemo(
 		() => projects.find((each) => each.id === agent.projectId),
 		[projects, agent.projectId],
 	);
 	const accounts = useStore((state) => state.accounts);
-	const profileId = agentRuntimeTransitionBackendProfileId(agent, project);
-	const expectedProfileId = profileId ?? agentTargetBackendProfileId(agent, projects);
+	const profileId =
+		selectedBackendProfileId ??
+		agentRuntimeTransitionBackendProfileId(agent, project);
+	const launchTarget = useMemo(
+		() =>
+			resolveAboutActionTarget({
+				agent,
+				agents,
+				projects,
+				sshHosts,
+				overrideBackendProfileId: selectedBackendProfileId,
+				requireTransitionRoute: true,
+			}),
+		[agent, agents, projects, sshHosts, selectedBackendProfileId],
+	);
+	const resolvedProfileId =
+		launchTarget.kind === "resolved" ? launchTarget.backendProfileId : undefined;
+	const resolvedAgent = useMemo(() => {
+		if (!resolvedProfileId) return agent;
+		if (agentRuntimeTransitionBackendProfileId(agent, project) === resolvedProfileId) {
+			return agent;
+		}
+		return (
+			agents.find(
+				(candidate) =>
+					candidate.id === agent.id &&
+					agentTargetBackendProfileId(candidate, projects) === resolvedProfileId,
+			) ?? agent
+		);
+	}, [agent, agents, project, projects, resolvedProfileId]);
+	const resolvedProject = useMemo(
+		() => projects.find((each) => each.id === resolvedAgent.projectId),
+		[projects, resolvedAgent.projectId],
+	);
+	const expectedProfileId =
+		resolvedProfileId ??
+		(launchTarget.kind === "duplicate_target"
+			? undefined
+			: agentTargetBackendProfileId(agent, projects));
 	const storedSelection = useStore((state) => {
 		const presentation = state.agentRuntimeLaunchPresentation[agent.id];
 		if (!presentation || expectedProfileId === undefined) return undefined;
@@ -155,7 +206,8 @@ export function useWorkSideAboutLaunch(agent: Agent): {
 		}
 		return presentation.launchSelection;
 	});
-	const editable = profileId !== undefined;
+	const editable =
+		profileId !== undefined || launchTarget.kind === "choose_computer";
 
 	const [inspected, setInspected] = useState<
 		InspectedAgentLaunchSelection | undefined
@@ -169,9 +221,9 @@ export function useWorkSideAboutLaunch(agent: Agent): {
 	useEffect(() => {
 		setInspected(undefined);
 		setFailure({});
-		if (!profileId) return;
+		if (!resolvedProfileId) return;
 		let cancelled = false;
-		void inspectAgentLaunchSelection(agent.id, profileId)
+		void inspectAgentLaunchSelection(agent.id, resolvedProfileId)
 			.then((result) => {
 				if (!cancelled && result) setInspected(result);
 			})
@@ -181,12 +233,14 @@ export function useWorkSideAboutLaunch(agent: Agent): {
 		return () => {
 			cancelled = true;
 		};
-	}, [agent.id, agent.sessionId, profileId]);
+	}, [agent.id, agent.sessionId, resolvedProfileId]);
 
 	const catalogSource = useMemo(
 		() =>
-			editable ? agentProviderCatalogSource(agent, project, accounts) : undefined,
-		[editable, agent, project, accounts],
+			resolvedProfileId !== undefined
+				? agentProviderCatalogSource(resolvedAgent, resolvedProject, accounts)
+				: undefined,
+		[resolvedProfileId, resolvedAgent, resolvedProject, accounts],
 	);
 	const catalog = useProviderCatalog(catalogSource);
 
@@ -214,30 +268,67 @@ export function useWorkSideAboutLaunch(agent: Agent): {
 	);
 
 	const onOpenCatalog = () => {
+		if (!resolvedProfileId) return;
 		void catalog.refresh();
 	};
 
 	const onSelectField = useCallback(
-		async (field: "model" | "effort", value: string | null) => {
-			if (!editable || !profileId || switching) return;
+		async (
+			field: "model" | "effort",
+			value: string | null,
+			overrideBackendProfileId?: string,
+		): Promise<AboutLaunchSelectResult> => {
+			if (!editable || switching) return { kind: "done" };
+			const state = useStore.getState();
+			const target = resolveAboutActionTarget({
+				agent,
+				agents: state.agents,
+				projects: state.projects,
+				sshHosts: state.sshHosts,
+				overrideBackendProfileId:
+					overrideBackendProfileId ?? selectedBackendProfileId,
+				requireTransitionRoute: true,
+			});
+			if (target.kind === "choose_computer") {
+				setFailure({});
+				return { kind: "choose_computer", choices: target.choices };
+			}
+			if (target.kind === "duplicate_target") {
+				setFailure({
+					error: t("work.side.about.duplicateTarget"),
+					errorTitle: "client_agent_runtime_transition_ambiguous",
+				});
+				return { kind: "done" };
+			}
 			setSwitching(true);
 			setFailure({});
+			const expectedRouteAuthority =
+				inspected?.routeAuthority.profileId === target.backendProfileId
+					? inspected.routeAuthority
+					: undefined;
 			const outcome = await updateAgentLaunchSelection(agent.id, field, value, {
-				backendProfileId: profileId,
-				expectedRouteAuthority: inspected?.routeAuthority,
+				backendProfileId: target.backendProfileId,
+				...(expectedRouteAuthority ? { expectedRouteAuthority } : {}),
 			});
 			setSwitching(false);
 			if (outcome.error) {
 				setFailure(outcome);
 			} else {
-				void inspectAgentLaunchSelection(agent.id, profileId)
+				void inspectAgentLaunchSelection(agent.id, target.backendProfileId)
 					.then((next) => {
 						if (next) setInspected(next);
 					})
 					.catch(() => {});
 			}
+			return { kind: "done" };
 		},
-		[agent.id, editable, profileId, switching, inspected?.routeAuthority],
+		[
+			agent,
+			editable,
+			switching,
+			selectedBackendProfileId,
+			inspected?.routeAuthority,
+		],
 	);
 
 	const onCheckUpdates = useCallback(() => {
@@ -246,6 +337,12 @@ export function useWorkSideAboutLaunch(agent: Agent): {
 
 	return {
 		facts,
+		computerChoices:
+			launchTarget.kind === "choose_computer"
+				? launchTarget.choices
+				: undefined,
+		duplicateTarget:
+			profileId !== undefined && launchTarget.kind === "duplicate_target",
 		error: failure.error,
 		errorTitle: failure.errorTitle,
 		onOpenCatalog,
@@ -268,28 +365,43 @@ export function useWorkSideAgentRunState(agent: Agent): WorkSideAgentRunState {
 	return "resting";
 }
 
-/** Stops an agent on its exact owning backend, declining if the target is
- * still ambiguous across multiple matching store entries. */
+export type AboutStopOutcome =
+	| { readonly kind: "stopped"; readonly alreadyStopped: boolean }
+	| {
+			readonly kind: "choose_computer";
+			readonly choices: readonly AboutComputerChoice[];
+	  };
+
+/** Stops an agent on its exact owning backend, returning `"choose_computer"`
+ * when the agent is missing a backend profile and distinct candidate computers
+ * exist, or throwing on a true same-computer duplicate without touching either
+ * agent. */
 export function useWorkSideStop(
 	agent: Agent,
-): () => Promise<{ readonly alreadyStopped: boolean }> {
-	return useCallback(async () => {
-		const state = useStore.getState();
-		const profileId = agentTargetBackendProfileId(agent, state.projects);
-		if (!profileId) {
-			throw new Error("client_agent_runtime_transition_ambiguous");
-		}
-		const resolved = resolveBackendAgentTarget(
-			state.agents,
-			state.projects,
-			agent.id,
-			profileId,
-		);
-		if (resolved.kind === "ambiguous") {
-			throw new Error("client_agent_runtime_transition_ambiguous");
-		}
-		return stopAndKeepAgent(agent, undefined, { backendProfileId: profileId });
-	}, [agent]);
+): (overrideBackendProfileId?: string) => Promise<AboutStopOutcome> {
+	return useCallback(
+		async (overrideBackendProfileId?: string): Promise<AboutStopOutcome> => {
+			const state = useStore.getState();
+			const target = resolveAboutActionTarget({
+				agent,
+				agents: state.agents,
+				projects: state.projects,
+				sshHosts: state.sshHosts,
+				overrideBackendProfileId,
+			});
+			if (target.kind === "choose_computer") {
+				return { kind: "choose_computer", choices: target.choices };
+			}
+			if (target.kind === "duplicate_target") {
+				throw new Error("client_agent_runtime_transition_ambiguous");
+			}
+			const result = await stopAndKeepAgent(agent, undefined, {
+				backendProfileId: target.backendProfileId,
+			});
+			return { kind: "stopped", alreadyStopped: result.alreadyStopped };
+		},
+		[agent],
+	);
 }
 
 /** Existing resume action for an ended/stopped agent, working with or without

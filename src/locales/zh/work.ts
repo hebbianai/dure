@@ -115,5 +115,6 @@ export const work: Record<string, string> = {
 	"work.side.about.stopWorkingQuestion": "要停止 {name} 吗？当前轮次将结束。对话和文件夹会保留，点击恢复即可重新启动。",
 	"work.side.about.stopFailed": "无法停止此智能体。",
 	"work.side.about.resumeFailed": "无法恢复此智能体。",
-	"work.side.about.ambiguousTarget": "有多个智能体与此 ID 匹配。请打开目标智能体的窗格以确认要更改哪一个。",
+	"work.side.about.chooseComputerQuestion": "多台电脑上都有 {name}。要应用到哪一台电脑？",
+	"work.side.about.duplicateTarget": "同一台电脑上有多个条目与此智能体匹配。请先在 Work 中刷新或重新选择后再更改。",
 };

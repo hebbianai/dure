@@ -4,6 +4,7 @@ import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStorePro
 import { t } from "@/lib/i18n";
 import {
 	inspectAgentLaunchSelection,
+	resolveAboutActionTarget,
 	resolveAboutLaunchFacts,
 	resolveAboutSummary,
 	stopAndKeepAgent,
@@ -237,7 +238,7 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 			transition as never,
 		);
 		expect(outcome).toEqual({
-			error: t("work.side.about.ambiguousTarget"),
+			error: t("work.side.about.duplicateTarget"),
 			errorTitle: "client_agent_runtime_transition_ambiguous",
 		});
 	});
@@ -310,6 +311,84 @@ describe("same agent ID across local and remote hosts", () => {
 				"shared-id",
 			),
 		).toEqual({ kind: "ambiguous", candidates: [localAgent, remoteAgent] });
+	});
+
+	it("asks for the computer when profile is missing and distinct candidate computers exist, and declines true duplicates", () => {
+		const sshHosts = [{ id: "ssh-dev", name: "Dev Box", host: "dev.example" }];
+		const missingProfileAgent: Agent = {
+			...remoteAgent,
+			runtimeBinding: {
+				schemaVersion: 1,
+				runtime: "hmux_managed_v1",
+				source: "ssh",
+				hostId: "ssh-dev",
+				sessionId: "sess-missing",
+				workspaceId: "ws-remote",
+			},
+		};
+
+		// Missing profile + distinct candidate computers -> ask the person which computer in Work.
+		expect(
+			resolveAboutActionTarget({
+				agent: missingProfileAgent,
+				agents: [localAgent, remoteAgent, missingProfileAgent],
+				projects: [localProject, remoteProject],
+				sshHosts,
+				requireTransitionRoute: true,
+			}),
+		).toEqual({
+			kind: "choose_computer",
+			choices: [
+				{
+					backendProfileId: "local",
+					label: t("common.backend.thisComputer"),
+				},
+				{ backendProfileId: "ssh-dev", label: "Dev Box" },
+			],
+		});
+
+		// Choosing one of those computers resolves uniquely to that computer.
+		expect(
+			resolveAboutActionTarget({
+				agent: missingProfileAgent,
+				agents: [localAgent, remoteAgent, missingProfileAgent],
+				projects: [localProject, remoteProject],
+				sshHosts,
+				overrideBackendProfileId: "ssh-dev",
+				requireTransitionRoute: true,
+			}),
+		).toEqual({ kind: "resolved", backendProfileId: "ssh-dev" });
+
+		// True duplicate of the same (backendProfileId, agentId) pair -> decline without first match.
+		expect(
+			resolveAboutActionTarget({
+				agent: remoteAgent,
+				agents: [
+					localAgent,
+					remoteAgent,
+					{ ...remoteAgent, sessionId: "sess-remote-2" },
+				],
+				projects: [localProject, remoteProject],
+				sshHosts,
+				requireTransitionRoute: true,
+			}),
+		).toEqual({ kind: "duplicate_target" });
+
+		// Missing profile when candidates include a same-computer duplicate -> still decline.
+		expect(
+			resolveAboutActionTarget({
+				agent: missingProfileAgent,
+				agents: [
+					localAgent,
+					remoteAgent,
+					{ ...remoteAgent, sessionId: "sess-remote-2" },
+					missingProfileAgent,
+				],
+				projects: [localProject, remoteProject],
+				sshHosts,
+				requireTransitionRoute: true,
+			}),
+		).toEqual({ kind: "duplicate_target" });
 	});
 
 	it("projects a remote transition without overwriting the local agent sharing the same ID", () => {

@@ -642,7 +642,135 @@ describe("WorkSide right panel", () => {
 			);
 		});
 
-		// If two entries still match both backend and agent ID, Stop declines cleanly and tells the person.
+		// If the agent is missing a backend profile while distinct candidate computers exist,
+		// Work asks which computer to apply the change to rather than picking first match.
+		mocks.inspectLaunch.mockClear();
+		mocks.updateLaunch.mockClear();
+		mocks.stopAndKeepAgent.mockClear();
+		const missingProfileRemote: Agent = {
+			...remoteShared,
+			runtimeBinding: {
+				schemaVersion: 1,
+				runtime: "hmux_managed_v1",
+				source: "ssh",
+				hostId: "ssh-dev",
+				sessionId: "sess-missing",
+				workspaceId: "ws-remote",
+			},
+		};
+		useStore.setState({
+			projects: [project, remoteProject],
+			sshHosts: [
+				{
+					id: "ssh-dev",
+					name: "Dev Box",
+					host: "dev.example",
+					port: 22,
+					user: "dev",
+					auth: "auto",
+				},
+			],
+			agents: [localShared, remoteShared, missingProfileRemote],
+			agentRuntimeLaunchPresentation: {},
+		});
+		const missingRow: WorkRow = {
+			...remoteRow,
+			key: "missing\nshared-id",
+			agent: {
+				id: missingProfileRemote.id,
+				profile: "ssh-dev",
+				managed: false,
+				leads: false,
+				needsPerson: false,
+				session: "live",
+				app: missingProfileRemote,
+			},
+		};
+		cleanup();
+		useWorkSideStore.getState().openTab(missingRow.key, "about");
+		renderConversation(missingRow);
+		const asideMissing = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		expect(mocks.inspectLaunch).not.toHaveBeenCalled();
+
+		// Opening Model asks for the computer in Work before probing or mutating either host.
+		openSelect(
+			within(asideMissing).getByRole("combobox", {
+				name: t("agents.quickDispatch.modelLabel"),
+			}),
+		);
+		expect(mocks.inspectLaunch).not.toHaveBeenCalled();
+		expect(mocks.updateLaunch).not.toHaveBeenCalled();
+		const chooser = await within(asideMissing).findByRole("alertdialog");
+		expect(chooser.textContent).toContain(
+			t("work.side.about.chooseComputerQuestion", {
+				name: missingProfileRemote.name,
+			}),
+		);
+		expect(
+			within(chooser).getByRole("button", {
+				name: t("common.backend.thisComputer"),
+			}),
+		).toBeTruthy();
+		fireEvent.click(within(chooser).getByRole("button", { name: "Dev Box" }));
+		await waitFor(() => {
+			expect(mocks.inspectLaunch).toHaveBeenCalledWith("shared-id", "ssh-dev");
+		});
+		expect(await within(asideMissing).findByText("Sonnet 4.6")).toBeTruthy();
+		openSelect(
+			within(asideMissing).getByRole("combobox", {
+				name: t("agents.quickDispatch.modelLabel"),
+			}),
+		);
+		fireEvent.click(
+			await screen.findByRole("option", {
+				name: t("agents.quickDispatch.autoModel"),
+			}),
+		);
+		await waitFor(() => {
+			expect(mocks.updateLaunch).toHaveBeenCalledWith(
+				"shared-id",
+				"model",
+				null,
+				{
+					backendProfileId: "ssh-dev",
+					expectedRouteAuthority: remoteAuthority,
+				},
+			);
+		});
+
+		// Clicking Stop on a fresh missing-profile entry asks for the computer too.
+		cleanup();
+		useWorkSideStore.getState().openTab(missingRow.key, "about");
+		renderConversation(missingRow);
+		const asideMissingStop = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		fireEvent.click(
+			within(asideMissingStop).getByRole("button", {
+				name: t("work.side.about.stop"),
+			}),
+		);
+		expect(mocks.stopAndKeepAgent).not.toHaveBeenCalled();
+		const stopChooser = await within(asideMissingStop).findByRole(
+			"alertdialog",
+		);
+		fireEvent.click(
+			within(stopChooser).getByRole("button", { name: "Dev Box" }),
+		);
+		await waitFor(() => {
+			expect(mocks.stopAndKeepAgent).toHaveBeenCalledWith(
+				missingProfileRemote,
+				undefined,
+				{ backendProfileId: "ssh-dev" },
+			);
+		});
+
+		// For a true duplicate of the same (backendProfileId, agentId) pair, keep both
+		// untouched and ask the person to refresh or reselect in Work.
+		mocks.inspectLaunch.mockClear();
+		mocks.updateLaunch.mockClear();
 		mocks.stopAndKeepAgent.mockClear();
 		useStore.setState({
 			agents: [
@@ -657,6 +785,17 @@ describe("WorkSide right panel", () => {
 		const asideAmbiguous = screen.getByRole("complementary", {
 			name: t("work.side.label"),
 		});
+		expect(mocks.inspectLaunch).not.toHaveBeenCalled();
+		openSelect(
+			within(asideAmbiguous).getByRole("combobox", {
+				name: t("agents.quickDispatch.modelLabel"),
+			}),
+		);
+		expect(
+			await within(asideAmbiguous).findByText(
+				t("work.side.about.duplicateTarget"),
+			),
+		).toBeTruthy();
 		fireEvent.click(
 			within(asideAmbiguous).getByRole("button", {
 				name: t("work.side.about.stop"),
@@ -664,9 +803,11 @@ describe("WorkSide right panel", () => {
 		);
 		expect(
 			await within(asideAmbiguous).findByText(
-				t("work.side.about.ambiguousTarget"),
+				t("work.side.about.duplicateTarget"),
 			),
 		).toBeTruthy();
 		expect(mocks.stopAndKeepAgent).not.toHaveBeenCalled();
+		expect(mocks.updateLaunch).not.toHaveBeenCalled();
+		expect(mocks.inspectLaunch).not.toHaveBeenCalled();
 	});
 });

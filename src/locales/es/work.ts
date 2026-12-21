@@ -115,5 +115,6 @@ export const work: Record<string, string> = {
 	"work.side.about.stopWorkingQuestion": "¿Detener a {name}? Su turno actual terminará. La conversación y la carpeta se conservan, y Reanudar lo inicia de nuevo.",
 	"work.side.about.stopFailed": "No se pudo detener este agente.",
 	"work.side.about.resumeFailed": "No se pudo reanudar este agente.",
-	"work.side.about.ambiguousTarget": "Más de un agente coincide con este ID. Abre el panel del agente para confirmar cuál cambiar.",
+	"work.side.about.chooseComputerQuestion": "Más de un equipo tiene a {name}. ¿En qué equipo quieres aplicarlo?",
+	"work.side.about.duplicateTarget": "Más de una entrada coincide con este agente en el mismo equipo. Actualiza o vuelve a seleccionarlo en Trabajo antes de cambiarlo.",
 };

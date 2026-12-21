@@ -115,5 +115,6 @@ export const work: Record<string, string> = {
 	"work.side.about.stopWorkingQuestion": "{name}을(를) 중지할까요? 진행 중인 턴이 끝납니다. 대화와 폴더는 그대로 남으며, 재개로 다시 시작할 수 있습니다.",
 	"work.side.about.stopFailed": "이 에이전트를 중지하지 못했습니다.",
 	"work.side.about.resumeFailed": "이 에이전트를 재개하지 못했습니다.",
-	"work.side.about.ambiguousTarget": "이 ID와 일치하는 에이전트가 둘 이상입니다. 변경할 에이전트의 창을 열어 확인해 주세요.",
+	"work.side.about.chooseComputerQuestion": "둘 이상의 컴퓨터에 {name} 에이전트가 있습니다. 어느 컴퓨터에 적용할까요?",
+	"work.side.about.duplicateTarget": "같은 컴퓨터에 이 에이전트와 일치하는 항목이 둘 이상 있습니다. 변경하기 전에 Work에서 새로고침하거나 다시 선택해 주세요.",
 };
