@@ -33,7 +33,7 @@ import "./workList.css";
 export type WorkListing = Parameters<typeof projectWork>[0];
 
 /** The Work list as it is drawn now. */
-export const workNow = (listing: WorkListing): WorkList => projectWork(listing, Date.now()).list;
+export const workNow = (listing: WorkListing): WorkList => projectWork(listing).list;
 
 /** What of the app a conversation's card reads and acts through: the Work
  * list's own answers, so its row and the card answer as one. */

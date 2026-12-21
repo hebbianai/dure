@@ -159,6 +159,7 @@ async fn refused_remote_steer_keeps_both_rows_but_only_its_fallback_is_visible()
     )))
     .bind(steer.interaction_session_id.as_str())
     .bind(steer.client_message_id.as_str())
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
     .fetch_all(&store.pool)
     .await
     .unwrap();

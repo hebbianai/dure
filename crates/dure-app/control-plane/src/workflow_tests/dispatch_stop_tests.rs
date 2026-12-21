@@ -61,7 +61,7 @@ struct DispatchStopSeed {
     current_session: Option<WorkflowSessionGenerationV1>,
 }
 
-fn run_git(repository: &Path, arguments: &[&str]) -> String {
+pub(super) fn run_git(repository: &Path, arguments: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
         .arg(repository)

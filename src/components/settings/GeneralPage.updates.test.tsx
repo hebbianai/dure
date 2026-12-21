@@ -17,6 +17,7 @@ import {
 	resetUpdateNotices,
 	upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
+import { useStore } from "@/store";
 
 const mocks = vi.hoisted(() => ({
 	check: vi.fn(),
@@ -24,7 +25,11 @@ const mocks = vi.hoisted(() => ({
 	relaunch: vi.fn(),
 	backendCapabilities: vi.fn(),
 }));
-vi.mock("@tauri-apps/plugin-updater", () => ({ check: mocks.check }));
+// The app reads its feed through the Tauri adapter (#2865).
+vi.mock("@/lib/ipc/appUpdateFeed", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/appUpdateFeed")>()),
+	checkAppUpdateFeed: mocks.check,
+}));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
 vi.mock("@/lib/ipc/core", async (original) => ({
 	...(await original<typeof import("@/lib/ipc/core")>()),
@@ -51,6 +56,7 @@ describe("General app updates", () => {
 	});
 	afterEach(() => {
 		cleanup();
+		useStore.getState().setUiPrefs({ appUpdateBeta: undefined });
 		resetUpdateNotices();
 		vi.useRealTimers();
 		vi.unstubAllEnvs();
@@ -219,5 +225,35 @@ describe("General app updates", () => {
 		} finally {
 			stop();
 		}
+	});
+
+	// Last: the check status it leaves behind is module state.
+	it("turns Beta versions off and on and checks the chosen feed each time (#2865)", async () => {
+		await act(async () => {
+			render(<AppUpdatesSection />);
+		});
+		const beta = screen.getByRole("switch", { name: "Get Beta versions" });
+		expect(beta.getAttribute("aria-checked")).toBe("true");
+		// The version stands alone: the build can't know which feed it came from.
+		expect(screen.getByText("91.2.3")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"New versions as soon as they're built. Off: only versions proven on Beta; Dure keeps this version until Stable has a newer one.",
+			),
+		).toBeTruthy();
+
+		await act(async () => {
+			fireEvent.click(beta);
+		});
+		expect(useStore.getState().uiPrefs.appUpdateBeta).toBe(false);
+		expect(beta.getAttribute("aria-checked")).toBe("false");
+		expect(screen.getByText("91.2.3")).toBeTruthy();
+		expect(mocks.check).toHaveBeenLastCalledWith(false);
+
+		await act(async () => {
+			fireEvent.click(beta);
+		});
+		expect(useStore.getState().uiPrefs.appUpdateBeta).toBe(true);
+		expect(mocks.check).toHaveBeenLastCalledWith(true);
 	});
 });

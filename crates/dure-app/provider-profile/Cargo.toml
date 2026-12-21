@@ -14,11 +14,13 @@ dure-git-checkout = { path = "../git-checkout" }
 dure-provider-adapter = { path = "../provider-adapter" }
 dure-provider-transcript = { path = "../provider-transcript" }
 fs2 = "0.4"
+hebbian-bounded-process = { path = "../../hebbian-bounded-process" }
 hmux-runtime-contract = { path = "../../../hmux/crates/hmux-runtime-contract" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tokio = { version = "1", features = ["sync", "time", "macros"] }
 toml = "1.2"
 
 [features]
@@ -28,3 +30,4 @@ hub = ["dure-provider-transcript/hub"]
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }

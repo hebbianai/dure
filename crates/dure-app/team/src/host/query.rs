@@ -17,6 +17,7 @@ use super::search::{Hits, SearchCursor, Wanted, search};
 use super::watch::{Watched, watch};
 use super::{Among, Caller, Host, Refusal};
 use crate::conversation::{ConversationKind, Message, Range};
+use crate::decision::{Decision, MAX_DECISIONS, check_project};
 use crate::file::Attachment;
 use crate::frame::Cursor;
 use crate::id::{Action, AttachmentId, PrincipalId, ResourceId};
@@ -132,6 +133,9 @@ pub enum Query {
     /// The audit log after entry `after`, oldest first: at most `limit`
     /// entries at a time.
     Audit { after: u64, limit: usize },
+    /// What the person decided for `project`, oldest first (#2846): read by
+    /// the person and by their agents, before an agent asks.
+    Decisions { project: String },
     /// A query this build does not know.
     #[serde(other)]
     Unsupported,
@@ -168,6 +172,7 @@ pub enum Answer {
     /// The file, as the message carries it. The store hands its bytes to
     /// whoever was answered this.
     Attachment(Attachment),
+    Decisions(Vec<Decision>),
     /// An answer a newer host gave that this build does not know.
     #[serde(other)]
     Unknown,
@@ -419,6 +424,18 @@ pub(super) fn answer_framed(
         Query::Audit { after, limit } => host
             .audit_page(&actor, &caller.context, *after, *limit)
             .map(Answer::Audit),
+        // Offered only in a person's own workspace, and read by the person:
+        // an agent learns what was decided for its own project when its
+        // question waits, from the backend that names that project, and
+        // never what was decided for another.
+        Query::Decisions { project } => {
+            if caller.acting.is_some() {
+                return Err(Refusal::PersonOnly);
+            }
+            check_project(project).map_err(|why| Refusal::InvalidDecision(why.into()))?;
+            let decisions = host.facts.decisions(project, MAX_DECISIONS);
+            Ok(Answer::Decisions(decisions))
+        }
         Query::Unsupported => Err(Refusal::Unsupported),
     }
 }

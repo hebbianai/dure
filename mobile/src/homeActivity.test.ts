@@ -6,8 +6,6 @@ import {
 } from "./censusView";
 import type { HubProbeSession } from "./ipc";
 import { t } from "./i18n";
-import { projectHome } from "./homeProjection";
-import { renderSessionSwitcher, SWITCHER_VIEW_OPTIONS } from "./sessionSwitcher";
 
 const actions: CensusActions = {
 	open: () => {},
@@ -127,7 +125,7 @@ describe("Home live activity", () => {
 		expect(working.querySelector(".session-row__provider")).not.toBeNull();
 		expect(badge(draw("waiting"))).toBeNull();
 	});
-	it.each(["input", "blocked", "error"] as const)(
+	it.each(["input", "blocked"] as const)(
 		"marks a row whose %s state waits for the person as waiting, not by the badge",
 		(state) => {
 			const lead = draw(state);
@@ -135,6 +133,11 @@ describe("Home live activity", () => {
 			expect(lead.closest("li")?.querySelector(".work-row__unread, .work-approval__tag")).not.toBeNull();
 		},
 	);
+	it("marks a row that reported an error by its red badge, waiting on no one: an error asks nothing", () => {
+		const lead = draw("error");
+		expect(badge(lead)?.dataset.agentTone).toBe("danger");
+		expect(lead.closest("li")?.querySelector(".work-row__unread, .work-approval__tag")).toBeNull();
+	});
 	it.each([
 		["connecting", "neutral", "common.connecting"],
 		["exited", "neutral", "common.exited"],
@@ -259,12 +262,5 @@ describe("A computer that sends no agent's state (#1750)", () => {
 		expect(notices(screen)).toEqual([silentNotice]);
 		const bySsh = screen.querySelector('[data-session-id="two"]')!;
 		expect(badge(bySsh)?.getAttribute("aria-label")).toBe(t("agents.status.unknown"));
-	});
-	it("is said above the same rows in the session switcher", () => {
-		const projected = projectHome(listing([["one", undefined], ["two", undefined]]), SWITCHER_VIEW_OPTIONS, Date.now());
-		const panel = renderSessionSwitcher(projected.groups, SWITCHER_VIEW_OPTIONS, "one", undefined, Date.now(), () => {});
-		const list = panel.querySelector(".session-switcher__list")!;
-		expect(list.firstElementChild?.matches("li.silent-computer")).toBe(true);
-		expect(notices(panel)).toEqual([silentNotice]);
 	});
 });

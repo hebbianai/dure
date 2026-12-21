@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UsageRecentReport } from "@/lib/ipc";
-import { servedLogin, withCodexLogins } from "@/test/loginUsageFixture";
+import { codexLogin, servedLogin } from "@/test/loginUsageFixture";
 
 const {
 	addPanel,
@@ -151,7 +151,6 @@ const emptyUsage = () => ({
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 });
 
@@ -267,11 +266,11 @@ describe("AccountsPage", () => {
 			activeAccounts: { codex: "acc-hebbian98" },
 		});
 		useRecentUsageMock.mockReturnValue({
-			u5: withCodexLogins({
+			u5: {
 				claude: emptyUsage(),
 				codex: emptyUsage(),
 				codexAccounts: [],
-				codexAccountSnapshots: [
+				codexLogins: [
 					{
 						credentialId: null,
 						capturedAt: nowSec,
@@ -304,8 +303,8 @@ describe("AccountsPage", () => {
 							},
 						],
 					},
-				],
-			}),
+				].map(codexLogin),
+			},
 			u24: null,
 			collector: null,
 			setCollector: vi.fn(),
@@ -321,9 +320,7 @@ describe("AccountsPage", () => {
 
 	it("shows each Antigravity account's groups of models, and no usage line for the person's own login", () => {
 		const nowSec = Math.floor(Date.now() / 1000);
-		const bucket = (group: string, window: string, usedPercent: number) => ({
-			id: `${group}-${window}`,
-			name: "Quota",
+		const quota = (group: string, window: string, usedPercent: number) => ({
 			group,
 			window,
 			usedPercent,
@@ -344,17 +341,14 @@ describe("AccountsPage", () => {
 				claude: emptyUsage(),
 				codex: emptyUsage(),
 				codexAccounts: [],
-				antigravityAccountSnapshots: [
-					{
-						credentialId: "acc-agy",
+				antigravityLogins: [
+					servedLogin("acc-agy", {
 						capturedAt: nowSec,
-						attemptedAt: nowSec,
-						error: null,
-						buckets: [
-							bucket("Gemini Models", "5h", 23),
-							bucket("Claude and GPT models", "5h", 0),
+						groupWindows: [
+							quota("Gemini Models", "5h", 23),
+							quota("Claude and GPT models", "5h", 0),
 						],
-					},
+					}),
 				],
 			},
 			u24: null,
@@ -419,21 +413,10 @@ describe("AccountsPage", () => {
 				claude: emptyUsage(),
 				codex: emptyUsage(),
 				codexAccounts: [],
-				claudeAccountSnapshots: [
-					{
-						credentialId: "acc-work",
-						capturedAt: nowSec - 60,
-						attemptedAt: nowSec - 60,
-						error: null,
-						windows: [
-							{ id: "seven_day", kind: "weekly", model: null, usedPercent: 31, resetsAt: nowSec + 3 * 86_400 },
-							{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 100, resetsAt: nowSec + 2 * 86_400 },
-						],
-					},
-				],
 				claudeLogins: [
 					servedLogin("acc-work", {
 						capturedAt: nowSec - 60,
+						source: "check",
 						weekly: { usedPercent: 31, resetsAt: nowSec + 3 * 86_400 },
 						modelWeekly: [
 							{ model: "Fable 5.1", usedPercent: 100, resetsAt: nowSec + 2 * 86_400 },
@@ -477,21 +460,10 @@ describe("AccountsPage", () => {
 				claude: emptyUsage(),
 				codex: emptyUsage(),
 				codexAccounts: [],
-				claudeAccountSnapshots: [
-					{
-						credentialId: "acc-idle",
-						capturedAt,
-						attemptedAt: nowSec - 60,
-						error: "claude_usage_login_expired",
-						windows: [
-							{ id: "seven_day", kind: "weekly", model: null, usedPercent: 64, resetsAt: resetAt },
-							{ id: "seven_day_fable_5_1", kind: "modelWeekly", model: "Fable 5.1", usedPercent: 100, resetsAt: resetAt },
-						],
-					},
-				],
 				claudeLogins: [
 					servedLogin("acc-idle", {
 						capturedAt,
+						source: "check",
 						resetWindows: [
 							{ kind: "weekly", resetAt },
 							{ kind: "modelWeekly", name: "Fable 5.1", resetAt },

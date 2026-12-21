@@ -245,6 +245,46 @@ describe("client project backend guidance", () => {
       expect(formatClientProjectBackendGuidance(result)).toContain("requested but not performed (backend_transport_capability_missing)");
     });
 
+    it("names the backend's remote refusal code and gives project-root advice when registration is refused for folder permissions (#481)", async () => {
+      const { BackendTransportError } = await import("../cli/lib/backend-transport-error.mjs");
+      for (const [remoteCode, expectedAdvice] of [
+        ["backend_project_root_writable_by_others", "chmod go-w"],
+        ["backend_project_root_unsafe", "directory you own"],
+      ]) {
+        const requestBackend = async (_profile, request) => {
+          if (request.operation === "projects.register") {
+            throw new BackendTransportError("backend_transport_remote_error", { details: { code: remoteCode } });
+          }
+          return unregistered;
+        };
+        const result = await guidance(registration, { loadProfiles, requestBackend, registerBackend: true });
+        expect(result).toMatchObject({
+          state: "unregistered",
+          registration: "failed",
+          reason: remoteCode,
+        });
+        expect(result.message).toContain(expectedAdvice);
+        const formatted = formatClientProjectBackendGuidance(result);
+        expect(formatted).toContain(`requested but not performed (${remoteCode})`);
+        expect(formatted).toContain(expectedAdvice);
+      }
+
+      // Non-root remote refusals also surface their typed remote code without fabricating root advice.
+      const conflictBackend = async (_profile, request) => {
+        if (request.operation === "projects.register") {
+          throw new BackendTransportError("backend_transport_remote_error", { details: { code: "backend_project_id_conflict" } });
+        }
+        return unregistered;
+      };
+      const conflict = await guidance(registration, { loadProfiles, requestBackend: conflictBackend, registerBackend: true });
+      expect(conflict).toMatchObject({
+        state: "unregistered",
+        registration: "failed",
+        reason: "backend_project_id_conflict",
+      });
+      expect(conflict.message).toBeUndefined();
+    });
+
     it("still falls back to the sent values when the confirming re-read fails after a successful registration", async () => {
       let registered = false;
       const requestBackend = async (_profile, request) => {

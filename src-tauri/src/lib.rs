@@ -7,6 +7,7 @@ mod agent_notice;
 mod agent_registry;
 mod app_channel;
 mod app_instance;
+mod app_update;
 mod app_run_record;
 mod worktree_release;
 mod app_home;
@@ -113,6 +114,7 @@ mod plugin_permissions;
 mod process_liveness;
 #[cfg(debug_assertions)]
 mod qa;
+mod quick_message;
 mod remote_accounts;
 mod remote_git_checkout_helper;
 mod remote_login;
@@ -1365,7 +1367,7 @@ async fn usage_recent_snapshot(
     .await
     .map_err(|error| format!("usage snapshot task failed: {error}"))?;
     collector
-        .attach_snapshots(&mut [&mut snapshot.five_hours, &mut snapshot.twenty_four_hours])
+        .attach_logins(&mut [&mut snapshot.five_hours, &mut snapshot.twenty_four_hours])
         .await;
     Ok(snapshot)
 }
@@ -1388,7 +1390,7 @@ async fn usage_recent(
             .await
             .map_err(|error| format!("usage scan task failed: {error}"))?
     };
-    collector.attach_snapshots(&mut [&mut report]).await;
+    collector.attach_logins(&mut [&mut report]).await;
     Ok(report)
 }
 
@@ -2233,6 +2235,7 @@ pub fn run() {
     let builder = builder.plugin(team::commands::plugin());
     let builder = presented_media::configure(builder);
     let builder = full_window::configure(builder);
+    let builder = quick_message::configure(builder);
     let builder = server::launch_queries::configure(builder);
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
@@ -2311,6 +2314,11 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             durable_window_exit::set_app_quit_confirmation_copy,
             menu_bar::menu_bar_show,
+            quick_message::quick_message_shortcut_set,
+            quick_message::quick_message_shortcut_state,
+            quick_message::quick_message_show,
+            quick_message::quick_message_hide,
+            quick_message::quick_message_resize,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,
@@ -2362,6 +2370,7 @@ pub fn run() {
             hmux_managed_create_chain_stop_v2,
             hmux_convert_session,
             app_caps,
+            app_update::app_update_check,
             webview_storage::webview_storage_options,
             durable_writes::durable_write_take,
             durable_writes::durable_write_newest,

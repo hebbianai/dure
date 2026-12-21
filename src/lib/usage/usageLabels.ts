@@ -1,10 +1,10 @@
 import { currentLang, type Lang, t } from "@/lib/i18n";
-import type { CodexUsageSnapshot } from "@/lib/ipc";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { rawDurationIn } from "@/lib/ui/compactDuration";
 import type { AccountUsageMeter } from "@/lib/usage/accountUsageMeter";
 import {
-	accountSnapshotFreshness,
+	type AccountUsageCheck,
+	accountCheckFreshness,
 	type ResetWindow,
 	type UncheckedUsage,
 } from "@/lib/usage/accountUsageSnapshots";
@@ -14,18 +14,18 @@ import {
 	separateLimitReading,
 } from "@/lib/usage/usageMeter";
 
+/** The usage resets the account's check last read (`available`). */
 export function codexResetCreditsLabel(
-	snapshot: CodexUsageSnapshot | undefined,
+	check: AccountUsageCheck | undefined,
+	available: number | null,
 	nowSec: number,
 ): string {
-	const count = snapshot?.capturedAt ? snapshot.rateLimitResetsAvailable : null;
-	if (count == null || !Number.isSafeInteger(count) || count < 0) {
-		return t("usage.resetCredits.unavailable");
-	}
+	const count = check?.capturedAt ? available : null;
+	if (count == null) return t("usage.resetCredits.unavailable");
 	const label = t("usage.resetCredits.available", {
 		count: count.toLocaleString(),
 	});
-	return accountSnapshotFreshness(snapshot, nowSec) === "stale"
+	return accountCheckFreshness(check, nowSec) === "stale"
 		? t("usage.credits.lastKnown", { credits: label })
 		: label;
 }
@@ -35,7 +35,7 @@ export function codexResetCreditsLabel(
  * a balance left, Codex keeps running on the credits, so the label says so
  * instead of leaving a bare 100% that reads as blocked. */
 export function codexCreditsLabel(
-	snapshot: CodexUsageSnapshot | undefined,
+	check: AccountUsageCheck | undefined,
 	credits: LoginCredits | null,
 	nowSec: number,
 	limitReached = false,
@@ -59,7 +59,7 @@ export function codexCreditsLabel(
 				)
 			: null;
 	if (!label) return t("usage.credits.unavailable");
-	return accountSnapshotFreshness(snapshot, nowSec) === "stale"
+	return accountCheckFreshness(check, nowSec) === "stale"
 		? t("usage.credits.lastKnown", { credits: label })
 		: label;
 }

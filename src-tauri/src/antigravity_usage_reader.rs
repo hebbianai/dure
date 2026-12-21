@@ -5,19 +5,19 @@
 //! every other agy process Dure starts on an account is. Only Dure accounts
 //! are read. The person's own agy login is in their keychain, which Dure
 //! never has agy use, so unlike Claude's and Codex's it gets no usage line.
-//! The schedule, the account catalog and the owner-only cache are
-//! `account_usage_collector`'s.
+//! The schedule, the account catalog and the owner-only cache are the
+//! shared check's (`dure_provider_profile::usage_check::collector`).
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dure_app::{provider_credential_environment_policy_v1, ANTIGRAVITY_ACCOUNT_INVOCATION_V1};
+use dure_provider_profile::usage_check::collector::{AccountUsageReader, UsageAccount};
 use hebbian_bounded_process::{CommandFailure, CommandSpec, OutputLimitAction};
 use hmux_client::TerminalEnvironment;
 use serde_json::Value;
 
-use crate::account_usage_collector::{AccountUsageReader, UsageAccount};
 use crate::provider_preflight::ResolvedLoginCommandEnvironment;
 use crate::usage::{AntigravityUsageBucket, AntigravityUsageReading};
 

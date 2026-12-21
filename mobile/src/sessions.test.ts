@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type RemoteSession, currentSession, sessionTitle, sortSessions } from "./sessions";
+import { type RemoteSession, currentSession, sessionTitle } from "./sessions";
 
 function session(overrides: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -35,37 +35,6 @@ describe("sessionTitle", () => {
 
   it("공백뿐인 이름은 없는 것으로 본다", () => {
     expect(sessionTitle(session({ session_name: "   ", session_id: "sess-9" }))).toBe("sess-9");
-  });
-});
-
-describe("sortSessions", () => {
-  it("붙을 수 있는 세션을 위로 올린다", () => {
-    const sorted = sortSessions([
-      session({ session_id: "a", session_name: "가", ready: false }),
-      session({ session_id: "b", session_name: "나", ready: true }),
-    ]);
-
-    expect(sorted.map((entry) => entry.session_id)).toEqual(["b", "a"]);
-  });
-
-  it("입력 배열을 바꾸지 않는다", () => {
-    const sessions = [
-      session({ session_id: "a", ready: false }),
-      session({ session_id: "b", ready: true }),
-    ];
-
-    sortSessions(sessions);
-
-    expect(sessions.map((entry) => entry.session_id)).toEqual(["a", "b"]);
-  });
-
-  it("이름이 같으면 세션 id로 갈린다", () => {
-    const sorted = sortSessions([
-      session({ session_id: "b", session_name: "같음" }),
-      session({ session_id: "a", session_name: "같음" }),
-    ]);
-
-    expect(sorted.map((entry) => entry.session_id)).toEqual(["a", "b"]);
   });
 });
 

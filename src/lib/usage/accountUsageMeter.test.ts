@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type {
-	AccountLoginUsage,
-	AntigravityUsageSnapshot,
-	ClaudeUsageSnapshot,
-	CodexUsageSnapshot,
-	UsageRecentReport,
-} from "@/lib/ipc";
+import type { AccountLoginUsage, UsageRecentReport } from "@/lib/ipc";
 import {
 	claudeAccountMeter,
 	codexAccountMeter,
@@ -17,7 +11,11 @@ import {
 import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
 import type { CodexAccountUsage } from "@/lib/usage/usageAccounts";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
-import { servedLogin, withCodexLogins } from "@/test/loginUsageFixture";
+import {
+	type CodexCheck,
+	codexLogin,
+	servedLogin,
+} from "@/test/loginUsageFixture";
 
 const usage = (input: number): ProviderUsage => ({
 	input,
@@ -29,7 +27,6 @@ const usage = (input: number): ProviderUsage => ({
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 });
 
@@ -78,24 +75,21 @@ describe("account usage meters", () => {
 
 	const claudeReport = (
 		claudeLogins: AccountLoginUsage[],
-		claudeAccountSnapshots: ClaudeUsageSnapshot[] = [],
 	): UsageRecentReport => ({
 		claude: usage(0),
 		codex: usage(0),
 		codexAccounts: [],
 		claudeLogins,
-		claudeAccountSnapshots,
 	});
 	const codexReport = (
 		codexAccounts: CodexAccountUsage[],
-		codexAccountSnapshots: CodexUsageSnapshot[],
-	): UsageRecentReport =>
-		withCodexLogins({
-			claude: usage(0),
-			codex: usage(0),
-			codexAccounts,
-			codexAccountSnapshots,
-		});
+		checks: CodexCheck[],
+	): UsageRecentReport => ({
+		claude: usage(0),
+		codex: usage(0),
+		codexAccounts,
+		codexLogins: checks.map(codexLogin),
+	});
 	const fable = {
 		limitId: "model:Fable 5.1",
 		limitName: "Fable 5.1",
@@ -180,13 +174,6 @@ describe("account usage meters", () => {
 	});
 
 	it("says when each window reset, never a share, once an expired login's reading has passed its resets", () => {
-		const expired = (capturedAt: number | null): ClaudeUsageSnapshot => ({
-			credentialId: "acc-a",
-			capturedAt,
-			attemptedAt: nowSec - 30,
-			error: "claude_usage_login_expired",
-			windows: [],
-		});
 		const lastCheck = { checkedAt: nowSec - 30, error: "claude_usage_login_expired" };
 		const fableReset = {
 			kind: "modelWeekly" as const,
@@ -198,6 +185,7 @@ describe("account usage meters", () => {
 				[
 					servedLogin("acc-a", {
 						capturedAt: nowSec - 6 * 86_400,
+						source: "check",
 						resetWindows: [
 							{ kind: "fiveHour", resetAt: nowSec - 5 * 86_400 },
 							{ kind: "weekly", resetAt: nowSec - 3_600 },
@@ -206,7 +194,6 @@ describe("account usage meters", () => {
 						lastCheck,
 					}),
 				],
-				[expired(nowSec - 6 * 86_400)],
 			),
 			"acc-a",
 			nowSec,
@@ -227,10 +214,7 @@ describe("account usage meters", () => {
 		// A login that expired before the check ever read it.
 		expect(
 			claudeAccountMeter(
-				claudeReport(
-					[servedLogin("acc-a", { capturedAt: null, lastCheck })],
-					[expired(null)],
-				),
+				claudeReport([servedLogin("acc-a", { capturedAt: null, lastCheck })]),
 				"acc-a",
 				nowSec,
 			),
@@ -249,12 +233,12 @@ describe("account usage meters", () => {
 				[
 					servedLogin("acc-a", {
 						capturedAt: nowSec - 60,
+						source: "statusLine",
 						fiveHour: { usedPercent: 55, resetsAt: nowSec + 1_800 },
 						resetWindows: [fableReset],
 						lastCheck,
 					}),
 				],
-				[expired(nowSec - 6 * 86_400)],
 			),
 			"acc-a",
 			nowSec,
@@ -267,7 +251,7 @@ describe("account usage meters", () => {
 	});
 
 	it("prefers the exact Codex App Server snapshot over logged limits", () => {
-		const snapshots: CodexUsageSnapshot[] = [
+		const checks: CodexCheck[] = [
 			{
 				credentialId: "acct-a",
 				capturedAt: nowSec,
@@ -287,7 +271,7 @@ describe("account usage meters", () => {
 		];
 		const report = codexReport(
 			[codexBucket("acct-a", { ...usage(10), usedPercent: 77 })],
-			snapshots,
+			checks,
 		);
 		const meter = codexAccountMeter(report, "acct-a", nowSec);
 		expect(meter).toEqual({
@@ -355,7 +339,6 @@ describe("account usage meters", () => {
 			usedPercentWeekly: 55,
 			resetsAt: 300,
 			weeklyResetsAt: 400,
-			usedPercentCapturedAt: 100,
 		});
 		// Without a check, or once every window it read has reset, the
 		// session logs' reading is the account's.
@@ -401,7 +384,7 @@ describe("account usage meters", () => {
 					claude: usage(0),
 					codex: usage(0),
 					codexAccounts: [],
-					codexAccountSnapshots: [],
+					codexLogins: [],
 				},
 				undefined,
 				undefined,
@@ -411,33 +394,30 @@ describe("account usage meters", () => {
 	});
 
 	describe("Antigravity", () => {
-		const bucket = (
+		const quota = (
 			group: string,
 			window: string,
 			usedPercent: number,
 			resetsAt: number | null,
-		) => ({ id: `${group}-${window}`, name: "Quota", group, window, usedPercent, resetsAt });
-		const report = (snapshots: AntigravityUsageSnapshot[]) => ({
+		) => ({ group, window, usedPercent, resetsAt });
+		const report = (logins: AccountLoginUsage[]) => ({
 			claude: usage(0),
 			codex: usage(0),
 			codexAccounts: [],
-			antigravityAccountSnapshots: snapshots,
+			antigravityLogins: logins,
 		});
-		const snapshot: AntigravityUsageSnapshot = {
-			credentialId: "acc-g",
+		const snapshot = servedLogin("acc-g", {
 			capturedAt: nowSec - 60,
-			attemptedAt: nowSec - 60,
-			error: null,
-			buckets: [
-				bucket("Gemini Models", "weekly", 40, nowSec + 3 * 86_400),
-				bucket("Gemini Models", "5h", 20, nowSec + 3_600),
-				bucket("Claude and GPT models", "weekly", 0, null),
-				bucket("Claude and GPT models", "5h", 0, null),
+			groupWindows: [
+				quota("Gemini Models", "weekly", 40, nowSec + 3 * 86_400),
+				quota("Gemini Models", "5h", 20, nowSec + 3_600),
+				quota("Claude and GPT models", "weekly", 0, null),
+				quota("Claude and GPT models", "5h", 0, null),
 				// Reset since the reading, and a window Dure does not know.
-				bucket("Old Models", "5h", 90, nowSec - 1),
-				bucket("Other Models", "monthly", 50, nowSec + 3_600),
+				quota("Old Models", "5h", 90, nowSec - 1),
+				quota("Other Models", "monthly", 50, nowSec + 3_600),
 			],
-		};
+		});
 
 		it("shows each quota of each group of models as its own limit, at 0% too", () => {
 			expect(supportsProviderAccountMeter("antigravity")).toBe(true);

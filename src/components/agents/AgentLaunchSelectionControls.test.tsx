@@ -17,6 +17,7 @@ import { useStore } from "@/store";
 import { invokePaneAction, paneActionSnapshot, registerPaneActions } from "@/lib/workspace/pane/paneActionRegistry";
 import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
 import { agentLaunchSelectionFixture as launchView } from "@/test/agentLaunchSelectionFixture";
+import { servedLogin } from "@/test/loginUsageFixture";
 
 vi.mock("@/lib/platform/updater", async (orig) => ({
 	...(await orig<object>()),
@@ -38,14 +39,14 @@ describe("AgentLaunchSelectionControls", () => {
 	it("marks the model whose quota is used up on the Agent's Antigravity account, and says until when", async () => {
 		const now = Math.floor(Date.now() / 1000);
 		const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, usedPercent: null,
-			usedPercentWeekly: null, resetsAt: null, weeklyResetsAt: null, usedPercentCapturedAt: null, rateLimits: [] };
+			usedPercentWeekly: null, resetsAt: null, weeklyResetsAt: null, rateLimits: [] };
 		usageRecentMock.mockResolvedValue({
 			claude: usage, codex: usage, codexAccounts: [],
-			antigravityAccountSnapshots: [{
-				credentialId: "acc-work", capturedAt: now, attemptedAt: now, error: null,
-				buckets: [{ id: "gemini-5h", name: "Quota", group: "Gemini Models", window: "5h",
+			antigravityLogins: [servedLogin("acc-work", {
+				capturedAt: now,
+				groupWindows: [{ group: "Gemini Models", window: "5h",
 					usedPercent: 100, resetsAt: now + 2 * 3600 + 600 }],
-			}],
+			})],
 		});
 		const account = { id: "acc-work", name: "work", provider: "antigravity" as const, dir: "/fixture/antigravity-work" };
 		render(

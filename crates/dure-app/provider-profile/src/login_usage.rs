@@ -124,6 +124,16 @@ pub struct UsageCreditsV1 {
     pub balance: Option<f64>,
 }
 
+/// Which reading the 5-hour and weekly windows come from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UsageSourceV1 {
+    /// The app's account usage check.
+    Check,
+    /// An active Claude session's statusLine, read after the check.
+    StatusLine,
+}
+
 /// The app's latest usage check, which may have failed since the reading.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -153,6 +163,9 @@ pub struct LoginRenewalV1 {
 pub struct LoginUsageV1 {
     /// When the reading behind the 5-hour and weekly windows was captured.
     pub captured_at_ms: Option<i64>,
+    /// Which reading that is; left out when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<UsageSourceV1>,
     /// The fullest 5-hour and weekly windows over every model.
     pub five_hour: Option<UsageWindowV1>,
     pub weekly: Option<UsageWindowV1>,
@@ -164,8 +177,9 @@ pub struct LoginUsageV1 {
     pub group_windows: Vec<GroupUsageWindowV1>,
     /// Every group of models the reading names, in name order, also those
     /// whose windows reset since: which group limits a model is decided over
-    /// all of them, as the app does.
-    #[serde(skip)]
+    /// all of them, here and in the app, so the names fit to show are served.
+    /// Left out when empty, as for every provider but Antigravity.
+    #[serde(serialize_with = "shown_names", skip_serializing_if = "Vec::is_empty")]
     pub quota_groups: Vec<String>,
     /// Left out when empty, as for every provider but Codex.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -298,9 +312,16 @@ pub fn read_login_usage(
         "codex" => cache(CODEX_USAGE_CHECK)
             .map(|cache| codex_check(&cache, location, observed_at_ms))
             .unwrap_or_default(),
-        "antigravity" if location.profile_directory.is_some() => cache(ANTIGRAVITY_USAGE_CHECK)
-            .map(|cache| antigravity_check(&cache, location, observed_at_ms))
-            .unwrap_or_default(),
+        // The person's own agy login, with no account IDs and no folder, is
+        // never read. A registered login whose folder is not known is read
+        // by its IDs, as its check records a failed attempt for it.
+        "antigravity"
+            if location.profile_directory.is_some() || !location.reference_ids.is_empty() =>
+        {
+            cache(ANTIGRAVITY_USAGE_CHECK)
+                .map(|cache| antigravity_check(&cache, location, observed_at_ms))
+                .unwrap_or_default()
+        }
         _ => LoginUsageReading::default(),
     }
 }
@@ -407,6 +428,10 @@ fn shown_group_windows<S: Serializer>(
     serializer.collect_seq(windows.iter().filter(|window| window.is_shown()))
 }
 
+fn shown_names<S: Serializer>(names: &[String], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(names.iter().filter(|name| shown_model_name(name)))
+}
+
 fn shown_reset_windows<S: Serializer>(
     windows: &[ResetUsageWindowV1],
     serializer: S,
@@ -469,6 +494,7 @@ fn claude_status_line(cache: &Value, observed_at_ms: i64) -> Option<LoginUsageV1
     };
     Some(LoginUsageV1 {
         captured_at_ms: Some(captured_at_ms),
+        source: Some(UsageSourceV1::StatusLine),
         five_hour: window("five_hour"),
         weekly: window("seven_day"),
         reset_windows: [
@@ -492,6 +518,7 @@ fn with_newer_status_line(check: LoginUsageV1, line: Option<LoginUsageV1>) -> Lo
     match line {
         Some(line) if line.captured_at_ms > check.captured_at_ms => LoginUsageV1 {
             captured_at_ms: line.captured_at_ms,
+            source: line.source,
             reset_windows: line
                 .reset_windows
                 .into_iter()
@@ -718,6 +745,7 @@ fn claude_check(
     };
     LoginUsageV1 {
         captured_at_ms: Some(captured_at_ms),
+        source: Some(UsageSourceV1::Check),
         five_hour: fuller(of_kind("fiveHour").map(|(_, current)| current)),
         weekly: fuller(of_kind("weekly").map(|(_, current)| current)),
         model_weekly: of_kind("modelWeekly")
@@ -827,6 +855,7 @@ fn codex_check(
     LoginUsageReading {
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
+            source: snapshot.map(|_| UsageSourceV1::Check),
             five_hour,
             weekly,
             separate_limits,
@@ -893,6 +922,7 @@ fn antigravity_check(
     LoginUsageReading {
         usage: LoginUsageV1 {
             captured_at_ms: snapshot.map(|(captured_at_ms, _)| captured_at_ms),
+            source: snapshot.map(|_| UsageSourceV1::Check),
             group_windows,
             quota_groups,
             last_check: usage_check(attempt),

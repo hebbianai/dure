@@ -3,6 +3,7 @@
   "signedIn": false,
   "usage": {
     "capturedAtMs": 1999999940000,
+    "source": "check",
     "fiveHour": null,
     "weekly": { "usedPercent": 40.0, "resetsAtMs": null, "capturedAtMs": 1999999940000 },
     "modelWeekly": [

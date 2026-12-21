@@ -893,6 +893,34 @@ describe("always allow", () => {
 		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "allow_always" });
 	});
 
+	it("holds the card again when why it asks comes, as that moves the answers", () => {
+		const onAnswer = vi.fn();
+		const card = (decisionReason?: string) => (
+			<AgentPendingRequestCard
+				pending={pending("permission", {
+					presentation: {
+						title: "Allow Bash?",
+						description: "npm run build",
+						...(decisionReason ? { decisionReason } : {}),
+					},
+					toolName: "Bash",
+				})}
+				busy={false}
+				onAnswer={onAnswer}
+				permissionDecisions={["allow", "deny"]}
+			/>
+		);
+		const view = render(card());
+		letItStand();
+		view.rerender(card("Rule Bash from user settings says to ask."));
+		const allow = screen.getByRole("button", { name: t("agents.chat.allow") });
+		fireEvent.click(allow);
+		expect(onAnswer).not.toHaveBeenCalled();
+		letItStand();
+		fireEvent.click(allow);
+		expect(onAnswer).toHaveBeenLastCalledWith({ decision: "allow" });
+	});
+
 	it("is not offered without the rule, nor while the request is answered elsewhere", () => {
 		for (const props of [
 			{ alwaysRule: undefined },

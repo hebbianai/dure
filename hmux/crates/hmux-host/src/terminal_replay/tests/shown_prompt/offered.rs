@@ -225,3 +225,77 @@ fn an_answer_waits_again_once_its_dialog_takes_answers_again() {
         .unwrap();
     assert!(back + APPROVAL_ANSWER_DELAY <= ready_at);
 }
+
+/// Command 2's dialog, reported, saying `why` under the request.
+fn noting(why: &str) -> Vec<u8> {
+    let (top, request) = ("─".repeat(80), "╌".repeat(80));
+    let rows = [
+        &*top,
+        " Bash command",
+        "",
+        &*request,
+        " command 2",
+        &*request,
+        &*format!(" {why}"),
+        "",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. No",
+        "",
+        " esc to cancel",
+    ];
+    let drawn = format!("\x1b[2J\x1b[H{}\x1b[10;2H", rows.join("\r\n"));
+    [drawn.into_bytes(), dialog(NAME)].concat()
+}
+
+/// Why the program asks, which only its dialog says, goes with the answers
+/// offered over it, follows what the dialog says once a frame is drawn, and
+/// goes with them (#2704).
+#[test]
+fn the_reason_a_dialog_gives_goes_with_its_answers() {
+    let reason = |replay: &TerminalReplay| {
+        replay
+            .agent_runtime_state()?
+            .approval_request
+            .as_ref()?
+            .reason
+            .clone()
+    };
+    let mut replay = in_a_turn();
+    replay.ingest_output(&noting("Rule says to ask.")).unwrap();
+    ask(&mut replay, 2);
+    assert_eq!(named(&replay).as_deref(), Some(NAME));
+    assert_eq!(reason(&replay).as_deref(), Some("Rule says to ask."));
+
+    replay
+        .ingest_output(&noting("A variable can't be checked"))
+        .unwrap();
+    assert_eq!(named(&replay).as_deref(), Some(NAME));
+    assert_eq!(
+        reason(&replay).as_deref(),
+        Some("A variable can't be checked")
+    );
+    replay.ingest_output(&dialog_of(2)).unwrap();
+    tick(&mut replay);
+    assert_eq!(named(&replay).as_deref(), Some(NAME));
+    assert_eq!(reason(&replay), None, "it says none now");
+
+    // In the middle of an update, it stays as it was published.
+    replay.ingest_output(&noting("Rule says to ask.")).unwrap();
+    replay.ingest_output(b"\x1b[?2026h\x1b[2J").unwrap();
+    tick(&mut replay);
+    assert_eq!(reason(&replay).as_deref(), Some("Rule says to ask."));
+    let redrawn = [&noting("A variable can't be checked")[..], b"\x1b[?2026l"].concat();
+    replay.ingest_output(&redrawn).unwrap();
+    tick(&mut replay);
+    assert_eq!(
+        reason(&replay).as_deref(),
+        Some("A variable can't be checked")
+    );
+
+    replay.ingest_output(&noting("Rule says to ask.")).unwrap();
+    replay.record_controller_key_input();
+    tick(&mut replay);
+    assert!(still_asks(&replay));
+    assert_eq!((named(&replay), reason(&replay)), (None, None));
+}

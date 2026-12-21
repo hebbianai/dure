@@ -18,6 +18,7 @@ import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
+import { isServer } from "./personalPlaces";
 import { type RemoteSession, sessionTitle } from "./sessions";
 import { type TalkAskApp, talkAskCard } from "./talkAsk";
 import { seenPictures } from "./talkFiles";
@@ -56,6 +57,7 @@ function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
   return createTalkView({
     row,
     computer: source.label,
+    files: !isServer(source.id),
     query: (query) => personalCommands.hubPersonalQuery(source.id, query),
     command: (command) => personalCommands.hubPersonalCommand(source.id, command),
     kept: keptTalk(localStorage, source.id, row.conversation),
