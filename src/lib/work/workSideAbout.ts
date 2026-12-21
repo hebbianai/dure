@@ -2,8 +2,13 @@
 // Model/Effort edits go straight through the backend runtime selection change
 // (`transitionAgentRuntime` + `agentProviderCatalogSource`) so About never
 // depends on an open pane in Spaces.
+import {
+	agentTargetBackendProfileId,
+	resolveBackendAgentTarget,
+} from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
 import { transitionAgentRuntime } from "@/lib/agents/agentRuntimeTransitionAction";
 import {
 	catalogEffortOptions,
@@ -16,6 +21,7 @@ import {
 	createDureAgentRuntimeClient,
 	type DureAgentRuntimeLaunchSelectionV1,
 } from "@/lib/ipc/dureAgentRuntime";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { WorkClaimV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
@@ -161,33 +167,184 @@ export function resolveAboutLaunchFacts({
 	};
 }
 
-/** Reads an agent's committed launch selection directly from its owning
- * backend without requiring an open pane. */
+export interface InspectedAgentLaunchSelection {
+	readonly launchSelection: DureAgentRuntimeLaunchSelectionV1;
+	readonly routeAuthority: DureBackendRouteAuthorityV1;
+}
+
+export interface AboutComputerChoice {
+	readonly backendProfileId: string;
+	readonly label: string;
+}
+
+export type AboutActionTarget =
+	| { readonly kind: "resolved"; readonly backendProfileId: string }
+	| {
+			readonly kind: "choose_computer";
+			readonly choices: readonly AboutComputerChoice[];
+	  }
+	| { readonly kind: "duplicate_target" }
+	| { readonly kind: "unavailable" };
+
+function computerLabelOf(
+	agent: Agent,
+	backendProfileId: string,
+	projects: readonly {
+		readonly id: string;
+		readonly kind: string;
+		readonly sshHostId?: string;
+	}[],
+	sshHosts: readonly {
+		readonly id: string;
+		readonly name?: string;
+		readonly host?: string;
+	}[],
+): string {
+	if (backendProfileId === LOCAL_BACKEND_PROFILE) {
+		return t("common.backend.thisComputer");
+	}
+	const project = projects.find((each) => each.id === agent.projectId);
+	const hostId =
+		project?.sshHostId ??
+		(agent.runtimeBinding?.source === "ssh"
+			? agent.runtimeBinding.hostId
+			: undefined);
+	const host = hostId
+		? sshHosts.find((each) => each.id === hostId)
+		: undefined;
+	return host?.name?.trim() || host?.host?.trim() || hostId || backendProfileId;
+}
+
+/** Resolves which backend an About action (Model/Effort or Stop) may target:
+ * - Matches both backend profile and agent ID when `agent` (or an explicit
+ *   choice) identifies a backend, returning `"duplicate_target"` if more than
+ *   one store entry matches that same `(backendProfileId, agentId)` pair.
+ * - When `agent` is missing a recorded backend profile, checks entries sharing
+ *   `agent.id`: if there are at least two distinct candidate computers with no
+ *   duplicate on the same computer, returns `"choose_computer"` so Work asks
+ *   the person which computer; if any two entries share a computer, returns
+ *   `"duplicate_target"`; otherwise returns `"unavailable"`.
+ * Never falls back to a first match. */
+export function resolveAboutActionTarget({
+	agent,
+	agents,
+	projects,
+	sshHosts,
+	overrideBackendProfileId,
+	requireTransitionRoute = false,
+}: {
+	agent: Agent;
+	agents: readonly Agent[];
+	projects: readonly {
+		readonly id: string;
+		readonly kind: string;
+		readonly sshHostId?: string;
+	}[];
+	sshHosts: readonly {
+		readonly id: string;
+		readonly name?: string;
+		readonly host?: string;
+	}[];
+	overrideBackendProfileId?: string;
+	requireTransitionRoute?: boolean;
+}): AboutActionTarget {
+	const profileOf = (candidate: Agent) => {
+		if (requireTransitionRoute) {
+			const project = projects.find((each) => each.id === candidate.projectId);
+			return agentRuntimeTransitionBackendProfileId(candidate, project);
+		}
+		return agentTargetBackendProfileId(candidate, projects);
+	};
+
+	const requestedProfile = overrideBackendProfileId ?? profileOf(agent);
+	if (requestedProfile !== undefined) {
+		const resolved = resolveBackendAgentTarget(
+			agents,
+			projects,
+			agent.id,
+			requestedProfile,
+		);
+		if (resolved.kind === "ambiguous") {
+			return { kind: "duplicate_target" };
+		}
+		return { kind: "resolved", backendProfileId: requestedProfile };
+	}
+
+	const sameId = agents.filter((candidate) => candidate.id === agent.id);
+	const choices: AboutComputerChoice[] = [];
+	const seenProfiles = new Set<string>();
+	for (const candidate of sameId) {
+		const candidateProfile = profileOf(candidate);
+		if (candidateProfile === undefined) continue;
+		if (seenProfiles.has(candidateProfile)) {
+			return { kind: "duplicate_target" };
+		}
+		seenProfiles.add(candidateProfile);
+		choices.push({
+			backendProfileId: candidateProfile,
+			label: computerLabelOf(candidate, candidateProfile, projects, sshHosts),
+		});
+	}
+	if (choices.length >= 2) {
+		return { kind: "choose_computer", choices };
+	}
+	return sameId.length > 1
+		? { kind: "duplicate_target" }
+		: { kind: "unavailable" };
+}
+
+/** Reads an agent's committed launch selection and backend route authority
+ * directly from its owning backend without requiring an open pane. */
 export async function inspectAgentLaunchSelection(
 	agentId: string,
 	profileId: string,
 	createClient: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
-): Promise<DureAgentRuntimeLaunchSelectionV1 | undefined> {
+): Promise<InspectedAgentLaunchSelection | undefined> {
 	const inspected = await createClient({ profileId }).inspect(agentId);
-	if (inspected.state === "stable") return inspected.launchSelection;
-	if (inspected.state === "closed") return inspected.source?.launchSelection;
-	if (inspected.state === "repair_required") {
-		return inspected.sourceLaunchSelection;
+	if (inspected.state === "stable") {
+		return {
+			launchSelection: inspected.launchSelection,
+			routeAuthority: inspected.routeAuthority,
+		};
+	}
+	if (inspected.state === "closed" && inspected.source) {
+		return {
+			launchSelection: inspected.source.launchSelection,
+			routeAuthority: inspected.routeAuthority,
+		};
+	}
+	if (inspected.state === "repair_required" && inspected.sourceLaunchSelection) {
+		return {
+			launchSelection: inspected.sourceLaunchSelection,
+			routeAuthority: inspected.routeAuthority,
+		};
 	}
 	return undefined;
 }
 
 /** Updates an agent's model or effort through the shared backend runtime
- * selection change (`transitionAgentRuntime`), independent of any open pane. */
+ * selection change (`transitionAgentRuntime`), targeting both backend profile
+ * and agent ID so two hosts sharing an ID never write to the wrong agent. */
 export async function updateAgentLaunchSelection(
 	agentId: string,
 	field: "model" | "effort",
 	value: string | null,
+	options?: {
+		readonly backendProfileId?: string;
+		readonly expectedRouteAuthority?: DureBackendRouteAuthorityV1;
+	},
 	transition: typeof transitionAgentRuntime = transitionAgentRuntime,
 ): Promise<{ readonly error?: string; readonly errorTitle?: string }> {
 	try {
 		await transition({
 			agentId,
+			...(options?.backendProfileId !== undefined
+				? { backendProfileId: options.backendProfileId }
+				: {}),
+			...(options?.expectedRouteAuthority
+				? { expectedRouteAuthority: options.expectedRouteAuthority }
+				: {}),
+			targetInteractionProfile: "preserve",
 			targetLaunchSelectionUpdate: (source) => ({
 				...source,
 				[field]: value,
@@ -195,18 +352,37 @@ export async function updateAgentLaunchSelection(
 		});
 		return {};
 	} catch (error) {
+		if (
+			error instanceof Error &&
+			error.message === "client_agent_runtime_transition_ambiguous"
+		) {
+			return {
+				error: t("work.side.about.duplicateTarget"),
+				errorTitle: error.message,
+			};
+		}
 		const failure = agentRuntimeLaunchFailure(error);
 		return { error: failure.message, errorTitle: failure.detail };
 	}
 }
 
 /** Stops an agent's session while keeping the agent, its conversation, and its
- * folder — the exact `agent_runtime.stop` operation `dure stop --keep` uses. */
+ * folder — the exact `agent_runtime.stop` operation `dure stop --keep` uses.
+ * Never guesses `local` for an SSH agent whose backend profile is unknown. */
 export async function stopAndKeepAgent(
 	agent: Agent,
 	createClient: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
+	options?: { readonly backendProfileId?: string },
 ): Promise<{ readonly alreadyStopped: boolean }> {
-	const profileId = agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
+	const profileId =
+		options?.backendProfileId ??
+		agentManagerBackendProfileId(agent) ??
+		(agent.runtimeBinding?.source === "ssh"
+			? undefined
+			: LOCAL_BACKEND_PROFILE);
+	if (!profileId) {
+		throw new Error("client_agent_runtime_transition_ambiguous");
+	}
 	const client = createClient({ profileId });
 	const inspected = await client.inspect(agent.id);
 	if (inspected.state === "closed") {

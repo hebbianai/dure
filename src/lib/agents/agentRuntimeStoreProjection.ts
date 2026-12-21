@@ -55,7 +55,7 @@ export function agentRuntimeTransitionStatePatch(
 			? { ...projected, pendingCredentialSwitch: pending }
 			: projected;
 	const agents = state.agents.map((agent) =>
-		agent.id === selected.id ? selected : agent,
+		agent === current ? selected : agent,
 	);
 	// A transition to another backend takes the agent's pin along: the pin is
 	// kept under the backend that runs the agent (agentPin).

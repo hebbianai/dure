@@ -24,18 +24,35 @@ import {
 	useWorkSideAgentRunState,
 	useWorkSideResume,
 	useWorkSideRunsOn,
+	useWorkSideStop,
 } from "@/components/work/useWorkSideAbout";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
-import {
-	type AboutLaunchField,
-	stopAndKeepAgent,
+import type {
+	AboutComputerChoice,
+	AboutLaunchField,
 } from "@/lib/work/workSideAbout";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { type Agent, PROVIDERS } from "@/types";
+
+type PendingComputerChoice =
+	| {
+			readonly kind: "launch";
+			readonly choices: readonly AboutComputerChoice[];
+	  }
+	| {
+			readonly kind: "field";
+			readonly field: "model" | "effort";
+			readonly value: string | null;
+			readonly choices: readonly AboutComputerChoice[];
+	  }
+	| {
+			readonly kind: "stop";
+			readonly choices: readonly AboutComputerChoice[];
+	  };
 
 /** The About tab of a conversation's right side (#2651): one-line task summary
  * when known, what Dure knows of the agent (Model, Effort, Account editable
@@ -45,6 +62,11 @@ import { type Agent, PROVIDERS } from "@/types";
 export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const [renaming, setRenaming] = useState(false);
 	const [confirmingStop, setConfirmingStop] = useState(false);
+	const [selectedBackendProfileId, setSelectedBackendProfileId] = useState<
+		string | undefined
+	>(undefined);
+	const [pendingChoice, setPendingChoice] =
+		useState<PendingComputerChoice | null>(null);
 	const [stopping, setStopping] = useState(false);
 	const [resuming, setResuming] = useState(false);
 	const [stoppedLocally, setStoppedLocally] = useState(false);
@@ -52,25 +74,30 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 
 	const agentTitle = useAgentTitle(agent);
 	const summary = useWorkSideAboutSummary(agent);
-	const launch = useWorkSideAboutLaunch(agent);
+	const launch = useWorkSideAboutLaunch(agent, selectedBackendProfileId);
 	const runsOn = useWorkSideRunsOn(agent);
 	const worksFor = useWorksFor(agent.id);
 	const runState = useWorkSideAgentRunState(agent);
+	const stopAgent = useWorkSideStop(agent);
 	const resumeAgent = useWorkSideResume(agent);
 	// "Update agents" runs in the main window, and opens its list there.
 	const older = useOlderAgents();
 	const updatable =
 		isMainWindow() && older.some((entry) => entry.agentId === agent.id);
 
-	// Reset transient action state when switching to another agent.
+	// Reset transient action state when switching to another agent (including
+	// two hosts whose agents share the same ID).
 	useEffect(() => {
 		void agent.id;
+		void agent.sessionId;
 		setConfirmingStop(false);
+		setSelectedBackendProfileId(undefined);
+		setPendingChoice(null);
 		setStopping(false);
 		setResuming(false);
 		setStoppedLocally(false);
 		setActionError(null);
-	}, [agent.id]);
+	}, [agent.id, agent.sessionId]);
 
 	// Once the runtime becomes ended in store, drop the local optimistic flag.
 	useEffect(() => {
@@ -79,24 +106,88 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 
 	const isStopped = runState === "ended" || stoppedLocally;
 
-	const executeStop = async () => {
+	const handleOpenLaunchField = () => {
+		if (launch.computerChoices) {
+			setConfirmingStop(false);
+			setActionError(null);
+			setPendingChoice({ kind: "launch", choices: launch.computerChoices });
+			return;
+		}
+		if (launch.duplicateTarget) {
+			setConfirmingStop(false);
+			setPendingChoice(null);
+			setActionError(t("work.side.about.duplicateTarget"));
+			return;
+		}
+		launch.onOpenCatalog();
+	};
+
+	const selectLaunchField = async (
+		field: "model" | "effort",
+		value: string | null,
+		overrideBackendProfileId?: string,
+	) => {
+		setActionError(null);
+		const outcome = await launch.onSelectField(
+			field,
+			value,
+			overrideBackendProfileId,
+		);
+		if (outcome.kind === "choose_computer") {
+			setConfirmingStop(false);
+			setPendingChoice({
+				kind: "field",
+				field,
+				value,
+				choices: outcome.choices,
+			});
+			return;
+		}
+		setPendingChoice(null);
+	};
+
+	const executeStop = async (overrideBackendProfileId?: string) => {
 		if (stopping) return;
 		setStopping(true);
 		setActionError(null);
 		try {
-			await stopAndKeepAgent(agent);
+			const outcome = await stopAgent(
+				overrideBackendProfileId ?? selectedBackendProfileId,
+			);
 			setConfirmingStop(false);
+			if (outcome.kind === "choose_computer") {
+				setPendingChoice({ kind: "stop", choices: outcome.choices });
+				return;
+			}
+			setPendingChoice(null);
 			setStoppedLocally(true);
 		} catch (error) {
 			setConfirmingStop(false);
+			setPendingChoice(null);
 			setActionError(
-				error instanceof Error && error.message.trim()
-					? error.message
-					: t("work.side.about.stopFailed"),
+				error instanceof Error &&
+					error.message === "client_agent_runtime_transition_ambiguous"
+					? t("work.side.about.duplicateTarget")
+					: error instanceof Error && error.message.trim()
+						? error.message
+						: t("work.side.about.stopFailed"),
 			);
 		} finally {
 			setStopping(false);
 		}
+	};
+
+	const onChooseComputer = (backendProfileId: string) => {
+		const choice = pendingChoice;
+		if (!choice) return;
+		setPendingChoice(null);
+		setSelectedBackendProfileId(backendProfileId);
+		if (choice.kind === "launch") return;
+		if (choice.kind === "field") {
+			void selectLaunchField(choice.field, choice.value, backendProfileId);
+			return;
+		}
+		void executeStop(backendProfileId);
 	};
 
 	const onStopClick = () => {
@@ -144,13 +235,16 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							<LaunchFactValue
 								label={t("agents.quickDispatch.modelLabel")}
 								field={launch.facts.model}
-								onOpenCatalog={launch.onOpenCatalog}
+								promptInsteadOfMenu={
+									Boolean(launch.computerChoices) || launch.duplicateTarget
+								}
+								onOpenCatalog={handleOpenLaunchField}
 								onSelect={(value) => {
 									if (value === CHECK_FOR_UPDATES_VALUE) {
 										launch.onCheckUpdates();
 										return;
 									}
-									void launch.onSelectField("model", value);
+									void selectLaunchField("model", value);
 								}}
 							/>
 						</Fact>
@@ -160,9 +254,12 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 							<LaunchFactValue
 								label={t("agents.quickDispatch.effortLabel")}
 								field={launch.facts.effort}
-								onOpenCatalog={launch.onOpenCatalog}
+								promptInsteadOfMenu={
+									Boolean(launch.computerChoices) || launch.duplicateTarget
+								}
+								onOpenCatalog={handleOpenLaunchField}
 								onSelect={(value) => {
-									void launch.onSelectField("effort", value);
+									void selectLaunchField("effort", value);
 								}}
 							/>
 						</Fact>
@@ -180,7 +277,50 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					)}
 				</dl>
 				<div className="flex flex-col gap-2">
-					{confirmingStop ? (
+					{pendingChoice ? (
+						<div
+							role="alertdialog"
+							aria-label={t("work.side.about.chooseComputerQuestion", {
+								name: agentTitle,
+							})}
+							className="flex flex-col gap-2 rounded-md border border-glass-hairline bg-glass-tint px-3 py-2.5 text-xs"
+							onKeyDown={(event) => {
+								if (event.key === "Escape") {
+									event.stopPropagation();
+									setPendingChoice(null);
+								}
+							}}
+						>
+							<p className="m-0 leading-5 text-foreground">
+								{t("work.side.about.chooseComputerQuestion", {
+									name: agentTitle,
+								})}
+							</p>
+							<div className="flex flex-wrap gap-1.5">
+								{pendingChoice.choices.map((choice) => (
+									<Button
+										key={choice.backendProfileId}
+										type="button"
+										variant="outline"
+										size="sm"
+										disabled={stopping}
+										onClick={() => onChooseComputer(choice.backendProfileId)}
+									>
+										{choice.label}
+									</Button>
+								))}
+								<Button
+									type="button"
+									variant="ghost"
+									size="sm"
+									disabled={stopping}
+									onClick={() => setPendingChoice(null)}
+								>
+									{t("common.cancel")}
+								</Button>
+							</div>
+						</div>
+					) : confirmingStop ? (
 						<InlineConfirmRow
 							wholeQuestion
 							question={t("work.side.about.stopWorkingQuestion", {
@@ -264,11 +404,13 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 function LaunchFactValue({
 	label,
 	field,
+	promptInsteadOfMenu = false,
 	onOpenCatalog,
 	onSelect,
 }: {
 	label: string;
 	field: AboutLaunchField;
+	promptInsteadOfMenu?: boolean;
 	onOpenCatalog: () => void;
 	onSelect: (value: string | null) => void;
 }) {
@@ -283,6 +425,7 @@ function LaunchFactValue({
 			value={field.checkedValue ?? ""}
 			display={field.display}
 			disabled={field.busy}
+			{...(promptInsteadOfMenu ? { open: false } : {})}
 			onOpenChange={(open) => {
 				if (open) onOpenCatalog();
 			}}
