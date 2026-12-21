@@ -45,7 +45,7 @@ export function WorkConversationColumns() {
 	}, [rows, open, chosen, selected, waiting]);
 	const scroller = useRef<HTMLDivElement>(null);
 	const shown = useMemo(() => columns.map((row) => row.key), [columns]);
-	const drop = useOpenBesideDrop(scroller, shown, (key) => rows.has(key));
+	const drop = useOpenBesideDrop(scroller, shown, (key) => rows.get(key));
 	useSelectedColumnInView(scroller, selected?.key ?? null, columns);
 	// Focus doesn't drop out of the window with a closed one's button: the
 	// one selected in its place takes it.

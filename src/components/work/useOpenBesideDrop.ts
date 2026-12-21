@@ -1,5 +1,7 @@
 import { type DragEvent, type RefObject, useEffect, useState } from "react";
+import type { WorkConversationRow } from "@/lib/work/conversationList";
 import { opensElsewhere } from "@/lib/work/openConversations";
+import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
 import {
 	droppedWorkConversation,
 	isWorkConversationDrag,
@@ -12,11 +14,11 @@ import { useWorkConversationStore } from "@/lib/work/workConversationStore";
  * marked there, and what the area takes the drag and its drop with. No
  * place while nothing hovers, and none where the drop would change nothing:
  * an open conversation beside itself. A row this window doesn't list
- * (`listed`) opens nothing. */
+ * (`rowOf` finds none) opens nothing. */
 export function useOpenBesideDrop(
 	scroller: RefObject<HTMLElement | null>,
 	shown: readonly string[],
-	listed: (key: string) => boolean,
+	rowOf: (key: string) => WorkConversationRow | undefined,
 ) {
 	const [place, setPlace] = useState<number | null>(null);
 	const dragged = useWorkConversationStore((state) => state.dragged);
@@ -67,13 +69,13 @@ export function useOpenBesideDrop(
 			if (key === undefined) return;
 			event.preventDefault();
 			const at = placeAt(event.clientX);
-			if (!listed(key) || !opens(key, at)) return;
+			const row = rowOf(key);
+			if (!row || !opens(key, at)) return;
 			// Before the conversation that stands there, wherever the window
 			// keeps it among the open ones.
 			const before = shown[at];
-			const { columns, openBeside } = useWorkConversationStore.getState();
-			const beforeAt = before === undefined ? -1 : columns.indexOf(before);
-			openBeside(key, beforeAt === -1 ? undefined : beforeAt);
+			const beforeAt = before === undefined ? -1 : useWorkConversationStore.getState().columns.indexOf(before);
+			openWorkRowBeside(row, beforeAt === -1 ? undefined : beforeAt);
 		},
 	};
 }
