@@ -124,6 +124,8 @@ impl Opened {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: client_id.clone(),
+            ask: None,
+            answers: None,
             signed: None,
         };
         let post = match outgoing(&post) {
