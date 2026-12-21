@@ -256,12 +256,21 @@
 
 /* Mono 11, tabular figures (TYPE.md), at the row's end. */
 .work-row__time {
+  display: inline-flex;
   flex: none;
   margin-inline-start: auto;
   color: var(--muted-foreground);
   font: 400 calc(11 * var(--type-chrome))/1.35 var(--font-mono);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  /* Keeps the space before " · ", which starts a part of its own here. */
+  white-space: pre;
+}
+
+/* A server's name, cut before it crowds out the agent's. */
+.work-row__where {
+  max-width: 10em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .work-row__sub {

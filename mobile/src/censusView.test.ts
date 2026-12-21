@@ -18,6 +18,7 @@ import type { RemoteSession } from "./sessions";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "./censusView";
 import { readAppStore } from "./appStore";
 import { t } from "./i18n";
+import { placeId } from "./personalPlaces";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
 
 const NOW = 1_700_000_000_000;
@@ -135,6 +136,11 @@ function said(
 
 function inbox(rows: TeamRecentConversation[]): RecentSource[] {
   return [{ id: "h1", label: "맥북", reachable: true, readAtMs: NOW, rows }];
+}
+
+/** What agents on the server "build-01" said, as the computer "맥북" reaches it. */
+function onServer(rows: TeamRecentConversation[]): RecentSource {
+  return { id: placeId("h1", "build-1"), label: "build-01", reachable: true, readAtMs: NOW, rows };
 }
 
 const ONE_DESKTOP = {
@@ -462,6 +468,35 @@ describe("the Work list", () => {
     expect(row.querySelector(".work-row__name")?.textContent).toBe("a");
     expect(row.querySelector(".work-row__time")?.textContent).toBe(t("work.time.minutes", { n: 20 }));
     expect(row.querySelector(".work-row__words")?.textContent).toBe("Two ways to fix it.");
+  });
+
+  it("names the server on a server's rows, and only when on this computer's", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("a", "waiting", 90)]),
+        said: [...inbox([said("a", "Here.", 3)]), onServer([said("far", "There.", 2)])],
+      }),
+      noActions,
+    );
+    const times = [...screen.querySelectorAll(".work-row__time")].map((time) => time.textContent);
+    expect(times).toEqual([`build-01 · ${t("work.time.minutes", { n: 2 })}`, t("work.time.minutes", { n: 3 })]);
+    const where = [...screen.querySelectorAll(".work-row__where")].map((name) => name.textContent);
+    expect(where).toEqual(["build-01"]);
+  });
+
+  it("says once that a row of a name another computer shares is a server's", () => {
+    const far = said("a", "There.", 2, {
+      conversation: "cnv-far",
+      with: [{ principal: "prn-far", kind: "agent", agentId: "agent-far", name: "a" }],
+    });
+    const screen = renderHomeScreen(
+      model({ ...onLaptop([agent("a", "waiting", 90)]), said: [...inbox([said("a", "Here.", 3)]), onServer([far])] }),
+      noActions,
+    );
+    const rows = [...screen.querySelectorAll(".work-row")];
+    const runsOn = (row: Element) => row.querySelector(".session-row__field")?.textContent;
+    expect(rows.map((row) => row.querySelector(".work-row__where")?.textContent)).toEqual(["build-01", undefined]);
+    expect(rows.map(runsOn)).toEqual([undefined, t("agents.row.runsOn", { location: "맥북" })]);
   });
 
   it("says what a row without words does, or what it waits for, or nothing", () => {
