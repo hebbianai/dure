@@ -121,6 +121,26 @@ describe("talkView", () => {
 		expect(query).toHaveBeenCalledTimes(2);
 	});
 
+	it("rereads the loaded page whose wait moved outside the latest page", async () => {
+		vi.useFakeTimers();
+		query.mockResolvedValueOnce(page([mine(1, "While you work", {
+			notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+		}), message(2, "Still working")], true));
+		open();
+		await settle();
+		query.mockResolvedValueOnce(page([message(2, "Still working"), message(3, "More work")], true));
+		view?.told();
+		await settle();
+		expect(host.textContent).toContain("reads this when its current step ends");
+		query.mockResolvedValueOnce(page([mine(1, "While you work"), message(2, "Still working")], true));
+		await vi.advanceTimersByTimeAsync(6_000);
+		expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ range: { after: 0 } }));
+		expect(host.textContent).not.toContain("reads this when its current step ends");
+		expect(words()).toEqual(["While you work", "Still working", "More work"]);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(query).toHaveBeenCalledTimes(3);
+	});
+
 	it("shows a message's picture in place, and any other file as the chip that opens it", async () => {
 		const shot = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
 		const plan = Uint8Array.from([0x25, 0x50, 0x44, 0x46, 3]);

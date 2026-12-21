@@ -186,7 +186,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			stopDeliveryWait?.();
 			stopDeliveryWait = undefined;
 		} else {
-			stopDeliveryWait ??= followDeliveryWait(refresh, () => document.visibilityState !== "hidden");
+			stopDeliveryWait ??= followDeliveryWait(() => refresh(true), () => document.visibilityState !== "hidden");
 		}
 	}
 
@@ -394,31 +394,37 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	}
 
 	/** One read at a time; those asked meanwhile are one more after it. */
-	function refresh(): Promise<void> {
+	function refresh(deliveryWait = false): Promise<void> {
 		if (!reading) {
-			reading = readNewest().finally(() => {
+			reading = readNewest(deliveryWait).finally(() => {
 				reading = undefined;
 			});
 			return reading;
 		}
 		next ??= reading.then(() => {
 			next = undefined;
-			return refresh();
+			return refresh(deliveryWait);
 		});
 		return next;
 	}
 
-	async function readNewest(): Promise<void> {
+	async function readNewest(deliveryWait: boolean): Promise<void> {
 		if (disposed) return;
 		const taken = posted;
-		const read = await ask("latest");
+		// An older loaded page can still show a wait after newer messages arrive.
+		// Follow that page, one bounded read at a time.
+		const waiting = deliveryWait && pages?.messages.find((message) => hasDeliveryWait([message]));
+		const range = waiting ? { after: waiting.seq - 1 } : "latest";
+		const read = await ask(range);
 		if (disposed) return;
 		stale = read === undefined;
 		if (read) {
-			pages = withNewest(pages, read.page);
-			posted = posted.filter((one) => !taken.includes(one));
-			readAtMs = now();
-			options.keep({ readAtMs, answer: read.answer });
+			pages = range === "latest" ? withNewest(pages, read.page) : withPage(pages, range, read.page);
+			if (range === "latest") {
+				posted = posted.filter((one) => !taken.includes(one));
+				readAtMs = now();
+				options.keep({ readAtMs, answer: read.answer });
+			}
 			if (!sending && arrived(answer)) settle();
 		}
 		paint();
