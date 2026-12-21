@@ -3932,8 +3932,6 @@ html[data-keyboard="on"] .tray__toggle--keyboard::before {
   padding-bottom: calc(16px + 96px + env(safe-area-inset-bottom));
 }
 
-}
-
 /* Other-folder flow. Figma 3369:35182, 3372:85638, 3372:85748. */
 .folder-browser {
   display: flex;
