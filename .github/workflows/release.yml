@@ -365,9 +365,9 @@ jobs:
       # compiles with its reviewed Rust baseline.
       - name: Install the Ghostty VT proof toolchain
         run: rustup toolchain install 1.85.0 --profile minimal
-      # The third-party crates the last release of main compiled, for the app
-      # and every helper it carries (#2866): Cargo compiles this release's own
-      # crates and the dependencies that changed. Only an artifact that a
+      # The crates the last release of main compiled, for the app and every
+      # helper it carries, and the commit they were built from (#2866): Cargo
+      # compiles what changed since. Only an artifact that a
       # release of main itself kept is used (scripts/release-dependencies.mjs),
       # never a cache entry, which any job on main can write. Without one, or
       # when any of this fails, Cargo compiles every crate, as before.

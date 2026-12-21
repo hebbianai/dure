@@ -12,6 +12,7 @@ import {
   executeAgentRemoval,
 } from "@/lib/agents/resourceLifecycle";
 import { agentRemovalRegistrationIdentity } from "@/lib/agents/agentRemovalRegistration";
+import { withAgentPinsOnPanes } from "@/lib/agents/agentPin";
 import { isAgentPaneMounted } from "@/lib/workspace/layout/agentPaneLocations";
 import { dockviewRegistry } from "@/lib/workspace/dock/dockRegistry";
 import { RotateCcw, Trash2 } from "lucide-react";
@@ -255,7 +256,11 @@ export function SpacesPane() {
     desktops,
     projects,
     pinnedProjectIds,
-    pinnedPanes,
+    // A pane that shows a pinned agent stands with the pinned ones (agentPin).
+    pinnedPanes: useMemo(
+      () => withAgentPinsOnPanes(pinnedPanes, spaces, agents),
+      [pinnedPanes, spaces, agents],
+    ),
     groupBy: spacesViewOptions.groupBy,
     orderBy: spacesViewOptions.orderBy,
     filters: spacesViewOptions.filters,

@@ -69,6 +69,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 980, height: 700 },
     about: "Agent CLI update results",
   },
+  "provider-colors": {
+    page: "scripts/qa/provider-colors.fixture.html",
+    viewport: { width: 1440, height: 1500 },
+    about: "Every provider in the Work list, New run control and Chat header, with Claude status separation",
+  },
   "schedule-workspace": {
     page: "scripts/qa/schedule-workspace.fixture.html",
     viewport: { width: 1000, height: 900 },

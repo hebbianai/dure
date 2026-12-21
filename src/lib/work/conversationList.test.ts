@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
-import { type ListAgent, RESTING_SHOWN, rowMarkState, workConversationList } from "@/lib/work/conversationList";
+import {
+	type ListAgent,
+	RESTING_SHOWN,
+	findWorkConversations,
+	rowMarkState,
+	shownWorkRow,
+	workConversationList,
+} from "@/lib/work/conversationList";
 
 const agent = (id: string, more: Partial<ListAgent> = {}): ListAgent => ({
 	id,
@@ -35,18 +42,33 @@ const direct = (
 	};
 };
 
-const keys = (list: ReturnType<typeof workConversationList>) => list.rows.map((row) => row.key);
+const keys = (list: ReturnType<typeof workConversationList>) =>
+	list.rows.map((row) => row.key);
 
 describe("workConversationList", () => {
-    it("opens the just-started conversation first without mixing identical ids on another backend", () => {
-        const list = workConversationList([agent("waiting", { needsPerson: true })],
-            [direct("new", 10), direct("new", 20, { profile: "server" })], "local\nnew");
-        expect(keys(list)).toEqual(["local\nnew", "local\nwaiting", "server\nnew"]);
-    });
+	it("opens the just-started conversation first without mixing identical ids on another backend", () => {
+		const list = workConversationList(
+			[agent("waiting", { needsPerson: true })],
+			[direct("new", 10), direct("new", 20, { profile: "server" })],
+			"local\nnew",
+		);
+		expect(keys(list)).toEqual(["local\nnew", "local\nwaiting", "server\nnew"]);
+	});
 	it("puts what waits for the person first, then the newest words, then agents that said nothing yet", () => {
 		const list = workConversationList(
-			[agent("quiet-1"), agent("old"), agent("asks"), agent("new"), agent("quiet-2"), agent("blocked", { needsPerson: true })],
-			[direct("old", 100), direct("asks", 50, { asking: 1, lastReadSeq: 1 }), direct("new", 300)],
+			[
+				agent("quiet-1"),
+				agent("old"),
+				agent("asks"),
+				agent("new"),
+				agent("quiet-2"),
+				agent("blocked", { needsPerson: true }),
+			],
+			[
+				direct("old", 100),
+				direct("asks", 50, { asking: 1, lastReadSeq: 1 }),
+				direct("new", 300),
+			],
 		);
 		expect(keys(list)).toEqual([
 			"local\nasks",
@@ -56,11 +78,21 @@ describe("workConversationList", () => {
 			"local\nquiet-1",
 			"local\nquiet-2",
 		]);
-		expect(list.rows.map((row) => row.waits)).toEqual([true, true, false, false, false, false]);
+		expect(list.rows.map((row) => row.waits)).toEqual([
+			true,
+			true,
+			false,
+			false,
+			false,
+			false,
+		]);
 	});
 
 	it("counts an unread word as waiting", () => {
-		const list = workConversationList([agent("a"), agent("b")], [direct("a", 300), direct("b", 100, { unread: 2 })]);
+		const list = workConversationList(
+			[agent("a"), agent("b")],
+			[direct("a", 300), direct("b", 100, { unread: 2 })],
+		);
 		expect(keys(list)).toEqual(["local\nb", "local\na"]);
 	});
 
@@ -100,7 +132,11 @@ describe("workConversationList", () => {
 	it("puts sessions it can't reach below the others that said nothing yet, and keeps them listed", () => {
 		const list = workConversationList(
 			[
-				agent("unreached-lead", { leads: true, session: "unreached", activityAt: 500 }),
+				agent("unreached-lead", {
+					leads: true,
+					session: "unreached",
+					activityAt: 500,
+				}),
 				agent("unreached", { session: "unreached", activityAt: 400 }),
 				agent("live", { activityAt: 1 }),
 				agent("live-lead", { leads: true }),
@@ -122,7 +158,11 @@ describe("workConversationList", () => {
 				agent("old", { activityAt: 10 }),
 				agent("old-lead", { leads: true, activityAt: 50 }),
 				agent("recent", { activityAt: 300 }),
-				agent("lead-under-another", { managed: true, leads: true, activityAt: 200 }),
+				agent("lead-under-another", {
+					managed: true,
+					leads: true,
+					activityAt: 200,
+				}),
 				agent("middle", { activityAt: 100 }),
 				agent("spoke", { activityAt: 1 }),
 				agent("asks", { needsPerson: true, activityAt: 2 }),
@@ -142,11 +182,19 @@ describe("workConversationList", () => {
 	});
 
 	it("shows the leads before Show all when many old agents started before them", () => {
-		const old = Array.from({ length: RESTING_SHOWN * 3 }, (_, index) => agent(`old-${index}`, { activityAt: index }));
-		const leads = ["lead-a", "lead-b", "lead-c"].map((id) => agent(id, { leads: true }));
+		const old = Array.from({ length: RESTING_SHOWN * 3 }, (_, index) =>
+			agent(`old-${index}`, { activityAt: index }),
+		);
+		const leads = ["lead-a", "lead-b", "lead-c"].map((id) =>
+			agent(id, { leads: true }),
+		);
 		const list = workConversationList([...old, ...leads], []);
 		const shown = keys(list).slice(0, list.shown);
-		expect(shown.slice(0, 3)).toEqual(["local\nlead-a", "local\nlead-b", "local\nlead-c"]);
+		expect(shown.slice(0, 3)).toEqual([
+			"local\nlead-a",
+			"local\nlead-b",
+			"local\nlead-c",
+		]);
 		expect(shown[3]).toBe(`local\nold-${RESTING_SHOWN * 3 - 1}`);
 	});
 
@@ -155,7 +203,9 @@ describe("workConversationList", () => {
 			[agent("same"), agent("same", { profile: "server" })],
 			[direct("same", 100, { profile: "server" }), direct("same", 50)],
 		);
-		expect(list.rows.map((row) => [row.key, row.direct?.source.profile])).toEqual([
+		expect(
+			list.rows.map((row) => [row.key, row.direct?.source.profile]),
+		).toEqual([
 			["server\nsame", "server"],
 			["local\nsame", "local"],
 		]);
@@ -163,15 +213,26 @@ describe("workConversationList", () => {
 
 	it("keeps a conversation whose agent this app doesn't list", () => {
 		const list = workConversationList([agent("here")], [direct("gone", 100)]);
-		expect(list.rows.map((row) => [row.key, row.agent?.id, row.direct?.conversation])).toEqual([
+		expect(
+			list.rows.map((row) => [
+				row.key,
+				row.agent?.id,
+				row.direct?.conversation,
+			]),
+		).toEqual([
 			["local\ngone", undefined, "dm-gone"],
 			["local\nhere", "here", undefined],
 		]);
 	});
 
 	it("shows everything that waits, and a few more before Show all", () => {
-		const agents = Array.from({ length: RESTING_SHOWN + 5 }, (_, index) => agent(`a${index}`));
-		const waiting = [agent("w1", { needsPerson: true }), agent("w2", { needsPerson: true })];
+		const agents = Array.from({ length: RESTING_SHOWN + 5 }, (_, index) =>
+			agent(`a${index}`),
+		);
+		const waiting = [
+			agent("w1", { needsPerson: true }),
+			agent("w2", { needsPerson: true }),
+		];
 		const list = workConversationList([...agents, ...waiting], []);
 		expect(list.rows).toHaveLength(RESTING_SHOWN + 7);
 		expect(list.shown).toBe(RESTING_SHOWN + 2);
@@ -181,13 +242,26 @@ describe("workConversationList", () => {
 
 describe("rowMarkState", () => {
 	it("is the session's own state while nothing waits for the person", () => {
-		for (const state of ["working", "waiting", "exited", "unknown", undefined] as const) {
+		for (const state of [
+			"working",
+			"waiting",
+			"exited",
+			"unknown",
+			undefined,
+		] as const) {
 			expect(rowMarkState(false, state)).toBe(state);
 		}
 	});
 
 	it("asks for the person while the row waits, whatever its session does", () => {
-		for (const state of ["working", "waiting", "connecting", "exited", "unknown", undefined] as const) {
+		for (const state of [
+			"working",
+			"waiting",
+			"connecting",
+			"exited",
+			"unknown",
+			undefined,
+		] as const) {
 			expect(rowMarkState(true, state)).toBe("input");
 		}
 	});
@@ -196,5 +270,185 @@ describe("rowMarkState", () => {
 		for (const state of ["input", "blocked", "signedOut", "error"] as const) {
 			expect(rowMarkState(true, state)).toBe(state);
 		}
+	});
+});
+
+describe("search over the Work list", () => {
+	const agents = [
+		agent("lead", { leads: true }),
+		agent("worker", { managed: true }),
+		agent("gone", { session: "ended" }),
+		agent("spoke"),
+	];
+	const directs = [
+		direct("spoke", 300, {
+			newest: {
+				seq: 1,
+				atMs: 300,
+				author: "p-spoke",
+				text: "The migration passed.",
+				files: 0,
+			},
+		}),
+	];
+	const list = workConversationList(agents, directs);
+	const names: Record<string, { name: string; project: string }> = {
+		lead: { name: "Release lead", project: "dure" },
+		worker: { name: "QA runner", project: "dure" },
+		gone: { name: "Old bench", project: "bench" },
+		spoke: { name: "Token migration", project: "auth" },
+	};
+	const found = (query: string) =>
+		findWorkConversations(
+			list.every,
+			query,
+			(row) => names[row.agent?.id ?? ""] ?? {},
+		).map((row) => row.agent?.id);
+
+	it("keeps managed and ended agents out of the list and within reach of search", () => {
+		expect(keys(list)).toEqual(["local\nspoke", "local\nlead"]);
+		expect(list.every.map((row) => row.key)).toEqual([
+			"local\nspoke",
+			"local\nlead",
+			"local\nworker",
+			"local\ngone",
+		]);
+		expect(found("qa run")).toEqual(["worker"]);
+		expect(found("old")).toEqual(["gone"]);
+	});
+
+	it("finds by name, by project and by the newest words, whatever the case", () => {
+		expect(found("RELEASE")).toEqual(["lead"]);
+		expect(found("dure")).toEqual(["lead", "worker"]);
+		expect(found("migration passed")).toEqual(["spoke"]);
+		expect(found("nothing like it")).toEqual([]);
+	});
+
+	it("finds every row while there is nothing to search for", () => {
+		expect(found("  ")).toHaveLength(4);
+	});
+
+	it("finds a conversation whose agent the app doesn't list by the name it has there", () => {
+		const elsewhere = workConversationList(
+			[],
+			[
+				direct("far", 10, {
+					with: [
+						{
+							principal: "p-far",
+							kind: "agent",
+							agentId: "far",
+							name: "Staging deploy",
+						},
+					],
+				}),
+			],
+		);
+		expect(
+			findWorkConversations(elsewhere.every, "staging", () => ({})),
+		).toHaveLength(1);
+	});
+
+	it("is the list itself when it leaves nobody out", () => {
+		const whole = workConversationList([agent("a")], []);
+		expect(whole.every).toBe(whole.rows);
+	});
+
+	it("keeps showing a chosen row the list leaves out, and shows the list's first with none chosen", () => {
+		const shown = (of: typeof list, chosen: string | null) =>
+			shownWorkRow(of, {
+				chosen,
+				opening: null,
+				organizationOf: () => undefined,
+				reading: false,
+			}).row?.key;
+		expect(shown(list, "local\nworker")).toBe("local\nworker");
+		expect(shown(list, null)).toBe("local\nspoke");
+		// Agents the list leaves out show nothing by themselves.
+		const managedOnly = workConversationList(
+			[agent("worker", { managed: true })],
+			[],
+		);
+		expect(managedOnly.rows).toEqual([]);
+		expect(shown(managedOnly, null)).toBeUndefined();
+	});
+});
+
+describe("shownWorkRow", () => {
+	const organizationOf = (profile: string) =>
+		({ local: "org-local", "server-a": "org-server" })[profile];
+	const list = workConversationList(
+		[agent("lead"), agent("worker", { managed: true })],
+		[direct("lead", 300), direct("worker", 100, { profile: "server-a" })],
+	);
+	const shown = (
+		chosen: string | null,
+		place: { organization: string; conversation: string } | null,
+		{ reading = false, fresh = false } = {},
+	) => {
+		const opening = place && { ...place, fresh };
+		const { row, waiting } = shownWorkRow(list, {
+			chosen,
+			opening,
+			organizationOf,
+			reading,
+		});
+		return { key: row?.key, waiting };
+	};
+
+	it("shows the row chosen, or the first", () => {
+		expect(shown(null, null)).toEqual({ key: "local\nlead", waiting: false });
+		expect(shown("server-a\nworker", null)).toEqual({
+			key: "server-a\nworker",
+			waiting: false,
+		});
+		expect(shown("gone", null)).toEqual({ key: "local\nlead", waiting: false });
+	});
+
+	it("shows the conversation an alert asks for, by its backend's workspace and its id there", () => {
+		expect(
+			shown("local\nlead", {
+				organization: "org-server",
+				conversation: "dm-worker",
+			}),
+		).toEqual({
+			key: "server-a\nworker",
+			waiting: false,
+		});
+		// The same id in another workspace is another conversation.
+		expect(
+			shown("local\nlead", {
+				organization: "org-local",
+				conversation: "dm-worker",
+			}).key,
+		).toBe("local\nlead");
+	});
+
+	it("chooses nothing in its place while it may still come, and gives up once it can't", () => {
+		const elsewhere = { organization: "org-server", conversation: "dm-new" };
+		// A backend is still read, or a list read before reads again.
+		expect(shown("local\nlead", elsewhere, { reading: true })).toEqual({
+			key: undefined,
+			waiting: true,
+		});
+		expect(shown("local\nlead", elsewhere, { fresh: true })).toEqual({
+			key: undefined,
+			waiting: true,
+		});
+		expect(shown("local\nlead", elsewhere)).toEqual({
+			key: "local\nlead",
+			waiting: false,
+		});
+		// Found, it shows while the others are still read.
+		expect(
+			shown(
+				null,
+				{ organization: "org-local", conversation: "dm-lead" },
+				{ reading: true, fresh: true },
+			),
+		).toEqual({
+			key: "local\nlead",
+			waiting: false,
+		});
 	});
 });

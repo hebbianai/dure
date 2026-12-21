@@ -41,21 +41,22 @@ async function openAgentFile(
 export type AgentFileOpener = (file: string | FileLocation) => (() => void) | null;
 
 /** Opens the files an Agent's messages link, read where the Agent runs and
- * relative to its folder, as paths in its terminal are. Undefined outside a
- * Space for an Agent on another computer, whose files the file window can't
- * read, and while nothing says which computer the Agent runs on. */
+ * relative to its folder, as paths in its terminal are. Undefined without
+ * an Agent, outside a Space for one on another computer, whose files the
+ * file window can't read, and while nothing says which computer it runs on. */
 export function useAgentFileLinkOpener(
-	agent: Pick<Agent, "runtimeBinding" | "projectId" | "worktreePath" | "sessionId">,
+	agent: Pick<Agent, "runtimeBinding" | "projectId" | "worktreePath" | "sessionId"> | undefined,
 ): AgentFileOpener | undefined {
 	const desktopId = useWorkspaceRuntimeDesktopId();
 	// A string, so the opener stays the same while the place does: the Host's
 	// ID, or "" for this computer.
 	const hostId = useStore((state) => {
-		const location = agentLocation(agent, state.projects);
+		const location = agent && agentLocation(agent, state.projects);
 		return location && (location.hostId ?? "");
 	});
-	const workingDirectory = agent.worktreePath;
-	const { sessionId } = agent;
+	const workingDirectory = agent?.worktreePath;
+	// Read only with an agent: without one no place is known, just below.
+	const sessionId = agent?.sessionId ?? "";
 	return useMemo(() => {
 		if (hostId === undefined || (desktopId === undefined && hostId)) return undefined;
 		const context: FileLocationContext = {
