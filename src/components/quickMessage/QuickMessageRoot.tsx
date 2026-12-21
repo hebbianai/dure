@@ -15,9 +15,9 @@ import {
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { nativeWindowTitle } from "@/lib/platform/windowAppearance";
 import type { QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
+import { readSavedSettings } from "@/lib/quickMessage/quickMessageSettings";
 import { useRootDarkClass } from "@/lib/theme/themePreference";
 import { startWebviewKeyboardFocus } from "@/lib/workspace/window/windows";
-import { rehydrateAppStoreFromDurableStorage } from "@/store";
 
 /** How long the box waits for the main window before it says it is opening
  * Dure, and asks again. */
@@ -78,8 +78,7 @@ export function QuickMessageRoot() {
 		const open = () => {
 			heard.current = false;
 			setShown((count) => count + 1);
-			// What the person changed in the app's settings since.
-			void rehydrateAppStoreFromDurableStorage().catch(() => {});
+			void readSavedSettings().catch(() => {});
 			port.tell({ kind: "opened" });
 		};
 		const stop = disposableListener(onQuickMessageShown(open));
