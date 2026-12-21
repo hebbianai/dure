@@ -1333,6 +1333,8 @@ mod tests {
                 "Prompt 5",
             ]
         );
+        // A page asks for its turns without items (#3099); this server
+        // answers whole turns anyway, so none is asked for apart.
         assert_eq!(
             requests.recv().await.unwrap()["params"],
             json!({
@@ -1340,7 +1342,7 @@ mod tests {
                 "cursor": null,
                 "limit": 8,
                 "sortDirection": "desc",
-                "itemsView": "full",
+                "itemsView": "notLoaded",
             })
         );
         assert_eq!(
@@ -1476,6 +1478,199 @@ mod tests {
         drop(bridge);
         drop(incoming);
         server.abort();
+    }
+
+    /// An app-server that answers `thread/turns/list` from `pages` as Codex
+    /// 0.178 does: a page asked without items leaves each turn's items out.
+    /// When it `lists_items`, `thread/items/list` gives them one per reply,
+    /// oldest first, each beside its turn; otherwise it refuses the method.
+    /// Reports each request it answered.
+    fn item_listing_thread_server(
+        socket_path: &std::path::Path,
+        pages: &'static [ThreadPage],
+        lists_items: bool,
+    ) -> (
+        tokio::task::JoinHandle<()>,
+        tokio::sync::mpsc::UnboundedReceiver<Value>,
+    ) {
+        let listener = UnixListener::bind(socket_path).unwrap();
+        let (sent, received) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(source))) = socket.next().await {
+                let request: Value = serde_json::from_str(&source).unwrap();
+                let params = &request["params"];
+                let result = match request["method"].as_str() {
+                    Some("thread/turns/list") => {
+                        let cursor = params["cursor"].as_str();
+                        let (_, turns, next) = pages
+                            .iter()
+                            .find(|(at, _, _)| *at == cursor)
+                            .expect("a page for the requested cursor");
+                        let whole = params["itemsView"] != "notLoaded";
+                        let turns = turns.iter().map(|index| {
+                            let mut turn = history_turn(*index);
+                            if whole {
+                                turn["itemsView"] = json!("full");
+                            } else {
+                                turn["items"] = json!([]);
+                                turn["itemsView"] = json!("notLoaded");
+                            }
+                            turn
+                        });
+                        Ok(json!({
+                            "data": turns.collect::<Vec<_>>(),
+                            "nextCursor": next,
+                            "backwardsCursor": null,
+                        }))
+                    }
+                    Some("thread/items/list") if lists_items => {
+                        let index = params["turnId"]
+                            .as_str()
+                            .and_then(|id| id.strip_prefix("provider-turn-"))
+                            .and_then(|index| index.parse().ok())
+                            .expect("a turn of the thread");
+                        let items = history_turn(index)["items"].as_array().unwrap().clone();
+                        let at = params["cursor"]
+                            .as_str()
+                            .map_or(0, |cursor| cursor.parse::<usize>().unwrap());
+                        Ok(json!({
+                            "data": [{ "turnId": params["turnId"], "item": items[at] }],
+                            "nextCursor": (at + 1 < items.len()).then(|| (at + 1).to_string()),
+                            "backwardsCursor": null,
+                        }))
+                    }
+                    _ => Err(json!({
+                        "code": -32600,
+                        "message": "Invalid request: unknown variant `thread/items/list`",
+                    })),
+                };
+                let response = match result {
+                    Ok(result) => json!({ "id": request["id"], "result": result }),
+                    Err(error) => json!({ "id": request["id"], "error": error }),
+                };
+                sent.send(request).unwrap();
+                socket
+                    .send(Message::Text(response.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        });
+        (server, received)
+    }
+
+    /// The timeline's item bodies, oldest first, when a thread that pages its
+    /// turns is read from `server`, and the requests it answered.
+    async fn seeded_bodies(
+        server: impl FnOnce(
+            &std::path::Path,
+        ) -> (
+            tokio::task::JoinHandle<()>,
+            tokio::sync::mpsc::UnboundedReceiver<Value>,
+        ),
+    ) -> (Vec<Value>, Vec<(String, Value)>) {
+        let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+        let socket_path = temporary.path().join("app.sock");
+        let (server, mut requests) = server(&socket_path);
+        let (bridge, incoming) = paged_bridge(&socket_path, &binding, &service, None).await;
+        bridge.reconcile_history(paged_resume(), 0).await.unwrap();
+        let bodies = timeline_rows(&service, &binding)
+            .await
+            .iter()
+            .map(|row| serde_json::to_value(&row.item.body).unwrap())
+            .collect();
+        drop(bridge);
+        drop(incoming);
+        server.abort();
+        let mut asked = Vec::new();
+        while let Ok(request) = requests.try_recv() {
+            asked.push((
+                request["method"].as_str().unwrap().to_owned(),
+                request["params"].clone(),
+            ));
+        }
+        (bodies, asked)
+    }
+
+    /// A long thread's page of whole turns came to 165 MB, past what a
+    /// connection reads, and ended the connection driver with the turn in it
+    /// (#3099). A page now leaves the turns' items out and reads them in
+    /// pieces, which seeds the same history as whole turns.
+    #[tokio::test]
+    async fn a_thread_whose_turns_come_without_items_seeds_the_history_of_whole_turns() {
+        let (whole, _) = seeded_bodies(|path| paged_thread_server(path, THREAD_PAGES)).await;
+        let (pieces, asked) =
+            seeded_bodies(|path| item_listing_thread_server(path, THREAD_PAGES, true)).await;
+
+        assert_eq!(pieces, whole);
+        assert!(whole.len() >= 10, "{whole:?}");
+        let pages = asked
+            .iter()
+            .filter(|(method, _)| method == "thread/turns/list")
+            .map(|(_, params)| (params["cursor"].clone(), params["itemsView"].clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pages,
+            [
+                (Value::Null, json!("notLoaded")),
+                (json!("older-1"), json!("notLoaded")),
+                (json!("older-2"), json!("notLoaded")),
+            ]
+        );
+        // Every turn's items, newest turn first, a piece at a time.
+        let pieces = asked
+            .iter()
+            .filter(|(method, _)| method == "thread/items/list")
+            .map(|(_, params)| {
+                assert_eq!(params["limit"], 64);
+                assert_eq!(params["sortDirection"], "asc");
+                (
+                    params["turnId"].as_str().unwrap().to_owned(),
+                    params["cursor"].clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let expected = [5, 4, 3, 2, 1]
+            .into_iter()
+            .flat_map(|index| {
+                [
+                    (format!("provider-turn-{index}"), Value::Null),
+                    (format!("provider-turn-{index}"), json!("1")),
+                ]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(pieces, expected);
+    }
+
+    /// A server that pages turns without their items but can't list them is
+    /// asked for each page with its items, as before.
+    #[tokio::test]
+    async fn a_server_that_lists_no_items_is_asked_for_whole_turns() {
+        let (whole, _) = seeded_bodies(|path| paged_thread_server(path, THREAD_PAGES)).await;
+        let (read, asked) =
+            seeded_bodies(|path| item_listing_thread_server(path, THREAD_PAGES, false)).await;
+
+        assert_eq!(read, whole);
+        let asked = asked
+            .iter()
+            .map(|(method, params)| {
+                (
+                    method.as_str(),
+                    params["cursor"].clone(),
+                    params["itemsView"].clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut expected = Vec::new();
+        for cursor in [Value::Null, json!("older-1"), json!("older-2")] {
+            expected.extend([
+                ("thread/turns/list", cursor.clone(), json!("notLoaded")),
+                ("thread/items/list", Value::Null, Value::Null),
+                ("thread/turns/list", cursor, json!("full")),
+            ]);
+        }
+        assert_eq!(asked, expected);
     }
 
     #[tokio::test]

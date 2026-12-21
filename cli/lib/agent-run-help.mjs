@@ -3,6 +3,16 @@ import { RUN_HEADLESS_HELP } from "./run-headless-help.mjs";
 import { RUN_PROMPT_HELP } from "./run-prompt.mjs";
 import { RUN_LAUNCH_SELECTION_HELP } from "./run-launch-selection.mjs";
 
+export const RUN_MESSAGE_OPTIONS = {
+  "--project": 1, "-p": 1, "--path": 1, "--provider": 1, "--name": 1, "--worktree": 1,
+  "--base-commit": 1, "--branch": 1, "--setup-command": 1, "--account": 1, "--no-recovery": 0,
+  "--model": 1, "--effort": 1, "--runtime": 1, "--send-delivery": 1,
+  "--permission-override": 1, "--skip-permissions": 0, "--space": 1, "--idempotency-key": 1,
+  "--backend": 1, "--json": 0, "--verbose": 0, "--lead": 0, "--merge-policy": 1,
+  "--parent": 1, "--parent-workspace": 1, "--no-parent": 0, "--notify": 1, "--deadline-ms": 1,
+  "--credential-reference": 1, "--credential-generation": 1, "--no-worktree": 0, "--help": 0, "-h": 0,
+};
+
 export const RUN_HELP = `dure run — backend-owned Run + optional connected-client pane
 
 Usage:
@@ -22,6 +32,9 @@ Usage:
              [--agent PROVIDER | --provider PROVIDER]
              [--prompt TEXT] [--window-label LABEL]
              [--idempotency-key KEY] [--json]
+
+Put options before the prompt or before --. A separate own option after the
+prompt is refused even after --; quote it inside the prompt to send it as text.
 
 --project selects a registered backend project by name or ID, or by 6+ characters of an ID
 dure projects list shows short. --path selects the registered project containing the
@@ -57,7 +70,8 @@ With --json the receipt starts with summary: agentId, sessionId, workspaceId, pa
 spaceId, state (the Run receipt state), presentation (the pane outcome),
 interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, workspace_trust, code_mode or hook_review: stopped at
 sign-in, its folder-trust prompt, its one-time Code Mode question or its question about new hooks) and error (stage, code and detail of the
-failure when the Run stopped short, and in message what to do, if known); a value the receipt cannot vouch for is null. The full receipt,
+failure when the Run stopped short, and in message what to do, if known: at a gate, the dure attach and dure runs open commands that
+show a person the waiting terminal, and what becomes of the task once they answer); a value the receipt cannot vouch for is null. The full receipt,
 presentation and registration follow unchanged. source.backend carries the backend
 identity, protocol and capabilityCount; --verbose adds its full capabilities list.
 Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or request failed

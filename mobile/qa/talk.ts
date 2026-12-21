@@ -14,6 +14,7 @@
  * - `attach`: files wait in the field with an answer; `attach-many`: as many as
  *   go; `sending`: they are on their way; `attach-refused`: the computer is too
  *   old to take them; `attach-lost`: the app ended before they were sent;
+ * - `delivery`: messages waiting for a step, approval, question or unknown reason;
  * - `empty`: nothing was read yet and the computer can't be reached.
  * - `receipts`: answered, read and sent messages beside a delivery wait.
  */
@@ -36,7 +37,7 @@ document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
 const scene = query.get("case") ?? "question";
-const computer = scene === "receipts" ? "Work computer" : "MacBook Pro";
+const computer = scene === "receipts" ? "Work computer" : scene === "delivery" ? "Laptop" : "MacBook Pro";
 const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
 const now = Date.now();
 let seq = 0;
@@ -74,6 +75,14 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 		agent(5, "Both sizes fit. The change is ready."),
 		me(3, "Please check the dark theme."),
 		{ ...me(0, "And include the Korean screen."), notDelivered: [{ agent: "agent", limit: "agent.step" }] },
+	],
+	delivery: () => [
+		agent(4, "I am running the checks."),
+		...["step", "approval", "question", "future"].map((reason, index) =>
+			said("me", 3 - index, ["Check the phone layout too.", "Keep the current settings.", "Use the smaller option.", "Send the result here."][index], {
+				notDelivered: [{ agent: "agent", limit: `agent.${reason}` }],
+			}),
+		),
 	],
 	answered: () => [
 		...question,
@@ -247,7 +256,7 @@ if (scene === "unreachable") {
 const soon = () => new Promise((passed) => setTimeout(passed, 10));
 if (scene === "sending" || scene === "attach-refused") {
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
-	const refused = t("talk.refused.update", { computer: "MacBook Pro" });
+	const refused = t("talk.refused.update", { computer });
 	while (!halted && !document.body.textContent?.includes(refused)) await soon();
 	document.documentElement.dataset.tapped = "all";
 }

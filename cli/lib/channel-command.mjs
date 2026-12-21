@@ -1,3 +1,4 @@
+import { classifyMessageArgs, misplacedMessageOption } from "./message-arguments.mjs";
 import { randomUUID } from "node:crypto";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
@@ -12,7 +13,7 @@ import { messagesWithReceipts, unansweredByAgent, unansweredText } from "./perso
 // backend that runs their agents (#2651). A command from an agent's own shell
 // or terminal speaks as that agent; any other speaks as the person.
 
-const TEAM_CAPABILITY = "team.v1";
+export const TEAM_CAPABILITY = "team.v1";
 /** The most channels one page lists: the backend's own page bound. */
 const PAGE = 50;
 /** The most pages a name is looked for in. */
@@ -23,8 +24,8 @@ const CHANNEL_HELP = `dure channel — talk with your agents in your personal wo
 
   dure channel list [--backend ID] [--json]
   dure channel unanswered [--backend ID] [--json]
-  dure channel post CHANNEL TEXT... [--reply-to N] [--mention AGENT]...
-                    [--request-id KEY] [--backend ID] [--json]
+  dure channel post CHANNEL [--reply-to N] [--mention AGENT]...
+                    [--request-id KEY] [--backend ID] [--json] [--] TEXT...
   dure channel read CHANNEL N [--backend ID] [--json]
   dure channel read CHANNEL --last N [--backend ID] [--json]
 
@@ -37,7 +38,9 @@ must have been added; anywhere else it speaks as you. list shows the channels
 the speaker reads, including an agent's own direct conversation with the person.
 CHANNEL is a channel's name, with or without #, or its id. Use the listed id
 for the direct conversation.
-After a lone --, the rest is TEXT, even what looks like an option. --reply-to N
+Put options before the message or before --. A separate own option after the
+message is refused even after --; quote it inside the message to send it as text.
+Other dashes after -- stay text. --reply-to N
 posts in the thread of message N. --mention AGENT names an agent, found as every
 dure command finds it (its name, project/name or ID); it gets the message, also
 while it works. A post sent again with the same --request-id is posted once by
@@ -75,6 +78,12 @@ export function parseChannelCommand(args) {
   }
   if (!Object.hasOwn(VALUE_FLAGS, action)) {
     throw usage(`Unknown dure channel command: ${action}.`);
+  }
+  if (action === "post") {
+    const options = Object.fromEntries([...VALUE_FLAGS.post].map((flag) => [flag, 1]));
+    const classified = classifyMessageArgs(rest, { leadingPositionals: 1,
+      options: { ...options, "--json": 0, "--help": 0, "-h": 0 } });
+    if (classified.outcome === "error") throw new Error(misplacedMessageOption(classified.token));
   }
   const options = {};
   const positional = [];
@@ -393,7 +402,7 @@ async function findChannel(ask, named, ownDirect) {
 }
 
 /** What the backend's answer came to: what was done, or a refusal. */
-function decided(result) {
+export function decided(result) {
   if (result?.refused) {
     return { refused: { code: result.refused.refused, why: result.refused.why } };
   }

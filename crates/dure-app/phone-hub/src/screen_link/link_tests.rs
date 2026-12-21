@@ -138,7 +138,7 @@ impl Published for Recorded {
     }
 
     fn alert_rules(&self, rules: AlertRules) {
-        self.add(format!("rules {}", rules.managed_agent_done));
+        self.add(format!("rules {}", rules.agent_messages));
     }
 
     fn ssh_key_asks(&self, asks: Vec<HubSshKeyAsk>) {
@@ -646,8 +646,7 @@ fn each_attachment_that_takes_the_alert_rules_is_told_them() {
         hub.recorded.take();
     };
     let on = AlertRules {
-        managed_agent_done: true,
-        ..AlertRules::default()
+        agent_messages: true,
     };
 
     let first = attach(true);
