@@ -1,5 +1,5 @@
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
-import { isAgentPinned } from "@/lib/agents/agentPin";
+import { pinnedAgents } from "@/lib/agents/agentPin";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
@@ -30,6 +30,9 @@ export function workListAgents(
 		const here = those.find((agent) => agentBackendProfileId(agent) === LOCAL_BACKEND_PROFILE);
 		return profile === LOCAL_BACKEND_PROFILE || !(own && here) ? (own ?? here) : undefined;
 	};
+	// A pinned agent's place among the pinned ones: the order they were
+	// pinned in.
+	const pinnedAt = new Map(pinnedAgents(pins).map(({ profile, agentId }, at) => [agentKey(profile, agentId), at]));
 	return agents.map((app): ListAgent & { app: Agent } => {
 		const { id } = app;
 		const state = displayStates[id];
@@ -37,9 +40,10 @@ export function workListAgents(
 		const profile = agentBackendProfileId(app);
 		const manager = relations.managerOf(id);
 		const lead = leadOf(profile, manager);
+		const pinned = pinnedAt.get(agentKey(profile, id));
 		return {
 			id, app, profile,
-			pinned: isAgentPinned(pins, profile, id),
+			...(pinned === undefined ? {} : { pinned }),
 			managed: manager !== undefined,
 			...(lead === undefined ? {} : { lead: agentKey(agentBackendProfileId(lead), lead.id) }),
 			leads: relations.managedBy(id).length > 0,
