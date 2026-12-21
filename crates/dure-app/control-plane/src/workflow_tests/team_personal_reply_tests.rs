@@ -292,6 +292,16 @@ async fn a_personal_receipt_is_read_only_after_the_agent_observes_its_message() 
         .unwrap();
     let ids = mention_ids(&opened.organization, &deliveries[0].id);
     parent_message(&mentioned.state, &mentioned.context, &ids.interaction_id).await;
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    super::super::inbox_digest_tests::worker_read(
+        &mentioned.state,
+        &mentioned.context,
+        "read-personal-input",
+        &json!(0),
+        128,
+        None,
+    )
+    .await;
     assert_eq!(receipts().await, json!([{ "seq": seq, "status": "read" }]));
 }
 
@@ -570,7 +580,7 @@ async fn recovery_discovery_stops_after_four_pages_of_fifty_conversations() {
             .run(
                 &home,
                 crate::team::Who::Person {
-                    present: std::collections::BTreeSet::from([agent]),
+                    present: std::collections::BTreeSet::from([agent.clone()]),
                 },
                 Command::Post {
                     conversation,
@@ -587,6 +597,15 @@ async fn recovery_discovery_stops_after_four_pages_of_fifty_conversations() {
             .await
             .unwrap();
         assert!(matches!(posted, crate::team::Decided::Done(_)));
+        assert_eq!(
+            opened
+                .reply_candidates(home.clone(), agent)
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "conversation {number} has one unanswered input"
+        );
     }
     let discovered = crate::phone_hub::personal_replies::discover(&opened, &home)
         .await

@@ -462,11 +462,10 @@ pub(crate) async fn pass(
                     }
                 }
                 Err(_) => {
-                    // A temporarily unavailable history or store leaves
-                    // this agent for the next pass; other deliveries move.
+                    // Retry the reply without holding new input behind
+                    // a temporarily unavailable completed-turn history.
                     passed.waiting = true;
-                    route.live.insert(agent.clone());
-                    continue;
+                    route.replying.insert(agent.clone());
                 }
             }
         }

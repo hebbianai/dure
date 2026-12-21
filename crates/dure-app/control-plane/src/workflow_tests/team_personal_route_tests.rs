@@ -1085,7 +1085,7 @@ async fn a_reply_tells_its_agent_which_message_it_answers() {
     let line = "In reply to your \"The release can go out **tomorrow at 9:00 AM** or wait until \
                 Monday.\":\n> Yes.\n";
     assert!(read.contains(line), "{read}");
-    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(read.contains(" It approves nothing."), "{read}");
     assert!(!read.contains("answers no question"), "{read}");
 
     // One that names no message says nothing of one.
@@ -1124,7 +1124,7 @@ async fn a_reply_tells_its_agent_which_message_it_answers() {
     assert!(!read.contains("In reply to"), "{read}");
     assert!(read.contains("> Go on.\n"), "{read}");
     // It still answers one: nothing says that it answers none.
-    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(read.contains(" It approves nothing."), "{read}");
     assert!(!read.contains("answers no question"), "{read}");
 
     // Words that name nothing settle the agent's one open question, and
