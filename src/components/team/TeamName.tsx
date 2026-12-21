@@ -13,7 +13,7 @@ const UNNAMED: Record<UnnamedSender, string> = {
 };
 
 /** The words for a sender nobody names. */
-export const unnamedSenderName = (unnamed: UnnamedSender): string => t(UNNAMED[unnamed]);
+const unnamedSenderName = (unnamed: UnnamedSender): string => t(UNNAMED[unnamed]);
 
 /** Whether a name that is not held will not come: the people were read and
  * don't say it, or a moment passed without them. What holds a name's place
