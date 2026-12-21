@@ -1,13 +1,20 @@
-import { useCallback, useMemo, useState } from "react";
-import { AttachmentChip } from "@/components/agents/chat/ChatAttachments";
+import { useMemo, useState } from "react";
 import {
 	ChatMessageImages,
 	type ShownMessageImage,
+	viewedPicture,
 } from "@/components/agents/chat/ChatMessageImages";
+import { MessageFileChip } from "@/components/agents/chat/ChatAttachments";
+import type { ViewedPicture } from "@/components/agents/chat/MessagePictures";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { t } from "@/lib/i18n";
 import { fileKindLabel, inlineImage, showsInline } from "@/lib/team/attachmentKind";
-import type { ConversationKey, TeamAttachment, TeamMessage } from "@/lib/team/teamModel";
+import type {
+	ConversationKey,
+	TeamAttachment,
+	TeamChannelsActions,
+	TeamMessage,
+} from "@/lib/team/teamModel";
 import { formatBytes } from "@/lib/usage/systemResources";
 
 const NONE: readonly TeamAttachment[] = [];
@@ -16,34 +23,49 @@ interface ShownAttachment extends ShownMessageImage {
 	attachment: TeamAttachment;
 }
 
+/** The files of `message` that show as pictures. */
+function shownAttachments(message: TeamMessage): ShownAttachment[] {
+	return (message.attachments ?? NONE).filter(showsInline).map((attachment) => ({
+		key: attachment.id,
+		fileName: attachment.name,
+		attachment,
+	}));
+}
+
+/** Reads a picture of message `seq`, once its bytes prove it is one. */
+function pictureReader(actions: TeamChannelsActions, conversation: ConversationKey, seq: number) {
+	return async ({ attachment }: ShownAttachment) => {
+		const { dataB64 } = await actions.readAttachment(conversation, attachment, seq);
+		const image = inlineImage(attachment, dataB64);
+		if (!image) throw new Error("team_attachment_not_an_image");
+		return image;
+	};
+}
+
+/** Every picture `messages` show, in their order, as the viewer steps
+ * through them (#3114). */
+export function teamPictures(
+	actions: TeamChannelsActions,
+	conversation: ConversationKey,
+	messages: readonly TeamMessage[],
+): ViewedPicture[] {
+	return messages.flatMap((message) => {
+		if (message.deletedAtMs !== undefined) return [];
+		const read = pictureReader(actions, conversation, message.seq);
+		return shownAttachments(message).map((image) => viewedPicture(image, read));
+	});
+}
+
 /** A message's files: PNG, JPEG, GIF and WebP as thumbnails that open in the
  * image viewer, once their bytes prove what they are; every other file as a
- * chip with its kind and size, which the source opens. */
+ * chip with its kind and size, which the source opens, and Save and a "…"
+ * menu (#3114). */
 export function TeamAttachments({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
 	const { actions } = useTeamChannels();
 	const attachments = message.attachments ?? NONE;
-	const images = useMemo<ShownAttachment[]>(
-		() =>
-			attachments
-				.filter(showsInline)
-				.map((attachment) => ({
-					key: attachment.id,
-					fileName: attachment.name,
-					attachment,
-				})),
-		[attachments],
-	);
-	const read = useCallback(
-		async ({ attachment }: ShownAttachment) => {
-			const { dataB64 } = await actions.readAttachment(
-				conversation,
-				attachment,
-				message.seq,
-			);
-			const image = inlineImage(attachment, dataB64);
-			if (!image) throw new Error("team_attachment_not_an_image");
-			return image;
-		},
+	const images = useMemo(() => shownAttachments(message), [message]);
+	const read = useMemo(
+		() => pictureReader(actions, conversation, message.seq),
 		[actions, conversation, message.seq],
 	);
 	const [opening, setOpening] = useState<ReadonlySet<string>>(new Set());
@@ -82,11 +104,17 @@ export function TeamAttachments({ conversation, message }: { conversation: Conve
 			{files.length > 0 && (
 				<div className="flex flex-wrap gap-1">
 					{files.map((attachment) => (
-						<AttachmentChip
+						<MessageFileChip
 							key={attachment.id}
-							fileName={attachment.name}
-							detail={detailOf(attachment)}
-							onOpen={() => void open(attachment)}
+							file={{
+								fileName: attachment.name,
+								detail: detailOf(attachment),
+								read: () =>
+									actions
+										.readAttachment(conversation, attachment, message.seq)
+										.then(({ dataB64 }) => dataB64),
+								onOpen: () => void open(attachment),
+							}}
 						/>
 					))}
 				</div>

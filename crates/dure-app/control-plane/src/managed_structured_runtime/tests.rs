@@ -62,6 +62,8 @@ mod goal_conversation_smoke;
 #[path = "left_login_tests.rs"]
 mod left_login_tests;
 
+#[path = "refused_attach_tests.rs"]
+mod refused_attach_tests;
 #[path = "unanswered_attach_tests.rs"]
 mod unanswered_attach_tests;
 
@@ -446,6 +448,27 @@ async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
         .unwrap_err();
 
     assert_eq!(error.kind, ErrorKind::LaunchFailed, "{error:?}");
+    // The backend's log says the runtime was replaced because its provider
+    // was gone, and names the runtime; the fixture's agent ID has no shape
+    // of Dure's own, so it is left out (#3099).
+    let replaced = crate::backend_log::event::chat_runtime_replaced(
+        None,
+        crate::backend_log::event::RuntimeRef::of(&binding.runtime.runtime_generation),
+        Some(crate::backend_log::event::ChatProvider::Codex),
+        crate::backend_log::event::ReplaceCause::DriverGone,
+    );
+    let recorded = crate::backend_log::take_recorded();
+    assert_eq!(
+        recorded
+            .iter()
+            .filter(|line| line.repeats(&replaced))
+            .count(),
+        1,
+        "{recorded:?}"
+    );
+    assert!(
+        crate::backend_log::event::RuntimeRef::of(&binding.runtime.runtime_generation).is_some()
+    );
     let replacement = conversation_service
         .binding(&binding.interaction_session_id)
         .await
@@ -839,9 +862,12 @@ async fn a_backend_that_goes_lets_go_of_its_provider_without_stopping_it() {
 }
 
 /// A connection that breaks while the backend runs on is handled as
-/// before: the provider is stopped and its runtime released.
+/// before: the provider is stopped and its runtime released. The backend's
+/// log names the lost connection and what the stop found, so a provider
+/// stopped in its turn shows (#3099); this fixture's stop fails.
 #[tokio::test]
 async fn a_connection_that_breaks_while_the_backend_runs_stops_its_provider() {
+    let _ = crate::backend_log::take_recorded();
     let fixture = detach_fixture(&[Peer::Breaks]).await;
     let (slot, bridge, _) = &fixture.runtimes[0];
 
@@ -851,6 +877,25 @@ async fn a_connection_that_breaks_while_the_backend_runs_stops_its_provider() {
         fs::read_to_string(fixture.executable.with_extension("calls"))
             .is_ok_and(|calls| !calls.is_empty()),
         "a broken connection's provider is stopped"
+    );
+    let binding = fixture
+        .manager
+        .store
+        .agent_interaction_for_agent(&AgentIdV1::new("agent-codex-scale-0").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let lost = crate::backend_log::event::chat_connection_lost(
+        None,
+        crate::backend_log::event::RuntimeRef::of(&binding.runtime.runtime_generation),
+        Some(crate::backend_log::event::ChatProvider::Codex),
+        crate::backend_log::event::LostProvider::StopFailed,
+    );
+    let recorded = crate::backend_log::take_recorded();
+    assert_eq!(
+        recorded.iter().filter(|line| line.repeats(&lost)).count(),
+        1,
+        "{recorded:?}"
     );
 }
 

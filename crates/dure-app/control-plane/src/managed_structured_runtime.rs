@@ -20,6 +20,14 @@ use tokio::sync::Mutex;
 
 use crate::agent_conversation::AgentConversationService;
 use crate::agent_conversation_api::AgentConversationRuntimeRegistry;
+use crate::attach_progress;
+use crate::backend_log::{
+    self,
+    event::{
+        self, AgentRef, AttachStep, AttachTarget, ChatProvider, LostProvider, ReplaceCause,
+        RuntimeRef,
+    },
+};
 use crate::hmux_session_inspection::AgentActivityEvidence;
 use crate::provider_credential_profile::{
     ProviderCredentialProfileErrorV1, ProviderCredentialProfileRegistry,
@@ -34,7 +42,7 @@ use crate::structured_provider_runtime::{
 };
 
 use crate::managed_provider_connection::{
-    AttachLogin, AttachedProviderConnection, ManagedProviderConnection,
+    AttachLogin, AttachedProviderConnection, ManagedProviderConnection, running_provider_answered,
 };
 
 mod configuration;
@@ -44,6 +52,7 @@ pub(crate) use configuration::ManagedStructuredRuntimeConfiguration;
 pub(crate) use provider::{ManagedProviderExecutable, ManagedProviderKind};
 
 mod binding;
+mod launch_failures;
 mod managed_connection_driver;
 #[cfg(test)]
 mod managed_connection_driver_tests;
@@ -83,7 +92,8 @@ const LET_GO_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 enum ManagedLaunchOutcome {
     Ready(Box<AgentInteractionBindingV1>),
-    RetiredExact,
+    /// The runtime was retired, and why: the launch goes on with a new one.
+    RetiredExact(ReplaceCause),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,6 +148,7 @@ where
     conversation_service: Arc<AgentConversationService<S>>,
     runtime_registry: Arc<AgentConversationRuntimeRegistry>,
     store: Arc<S>,
+    launch_failures: Arc<launch_failures::LaunchFailures>,
 }
 
 impl<S> ManagedStructuredRuntimeManager<S>
@@ -163,7 +174,22 @@ where
             conversation_service,
             runtime_registry,
             store,
+            launch_failures: Arc::default(),
         }
+    }
+
+    /// Counts a new runtime of `binding`'s conversation that failed to start,
+    /// and ends its session in the conversation once that holds it. True
+    /// then.
+    async fn start_failed(&self, binding: &AgentInteractionBindingV1) -> bool {
+        if !self
+            .launch_failures
+            .start_failed(&binding.interaction_session_id)
+        {
+            return false;
+        }
+        launch_failures::record_session_ended(&self.conversation_service, binding).await;
+        true
     }
 
     async fn open_runtime(
@@ -469,6 +495,11 @@ where
         {
             return Err(recovery_required());
         }
+        if mode == ManagedLaunchMode::RecoverExisting
+            && self.launch_failures.held(&binding.interaction_session_id)
+        {
+            return Err(starts_failed());
+        }
         loop {
             match self
                 .launch_once(
@@ -482,14 +513,16 @@ where
                 .await?
             {
                 ManagedLaunchOutcome::Ready(binding) => return Ok(*binding),
-                ManagedLaunchOutcome::RetiredExact => {
+                ManagedLaunchOutcome::RetiredExact(cause) => {
                     if mode == ManagedLaunchMode::TransitionEnsure {
                         return Err(recovery_required());
                     }
                     if self.is_active_transition_source(&binding).await? {
                         return Err(conflict());
                     }
+                    let retired = binding.clone();
                     binding = self.rotate_failed_binding(&binding).await?;
+                    record_replaced(&retired, cause);
                     mode = ManagedLaunchMode::Ensure;
                 }
             }
@@ -596,13 +629,15 @@ where
                 }
                 let descriptor = current.descriptor.clone();
                 let files = current.files.clone();
-                stop_exact(&self.configuration, &descriptor).await?;
+                stop_lost_provider(&self.configuration, &binding, &descriptor).await?;
                 cleanup_runtime_files(&files);
                 self.runtime_registry
                     .retire(&binding.interaction_session_id, &binding.runtime)
                     .map_err(|_| unavailable())?;
                 active.take();
-                return Ok(ManagedLaunchOutcome::RetiredExact);
+                return Ok(ManagedLaunchOutcome::RetiredExact(
+                    ReplaceCause::ConnectionLost,
+                ));
             }
             return Err(conflict());
         }
@@ -696,7 +731,7 @@ where
                         self.runtime_registry
                             .retire(&binding.interaction_session_id, &binding.runtime)
                             .map_err(|_| unavailable())?;
-                        return Ok(ManagedLaunchOutcome::RetiredExact);
+                        return Ok(ManagedLaunchOutcome::RetiredExact(ReplaceCause::DriverGone));
                     }
                     ManagedConnectionDriverExistingOutcome::RetrySame => {
                         return Err(recovery_pending());
@@ -708,8 +743,12 @@ where
         let descriptor = match created {
             ManagedConnectionDriverCreateOutcome::Live(descriptor) => *descriptor,
         };
-        let attached: Result<AttachedProviderConnection, Error> = async {
+        // A tokio instant, as the running provider's patience is
+        // (`running_provider_answered`).
+        let attach_began = tokio::time::Instant::now();
+        let (attached, attach_step) = attach_progress::tracked(AttachStep::Socket, async {
             wait_for_socket(&files.endpoint).await?;
+            attach_progress::reached(AttachStep::Attach);
             let attached = self
                 .configuration
                 .provider
@@ -726,6 +765,7 @@ where
                     Arc::clone(&self.conversation_service),
                 )
                 .await?;
+            attach_progress::reached(AttachStep::Register);
             if self
                 .runtime_registry
                 .register(attached.binding.clone(), Arc::clone(&attached.commands))
@@ -734,8 +774,8 @@ where
                 attached.handler.abort();
                 return Err(conflict());
             }
-            Ok(attached)
-        }
+            Ok::<_, Error>(attached)
+        })
         .await;
         let AttachedProviderConnection {
             binding,
@@ -745,15 +785,49 @@ where
         } = match attached {
             Ok(attached) => attached,
             Err(error) => {
+                backend_log::record(event::chat_attach_failed(
+                    AgentRef::of(binding.agent_id.as_str()),
+                    RuntimeRef::of(&binding.runtime.runtime_generation),
+                    ChatProvider::of(binding.provider_id.as_str()),
+                    if started {
+                        AttachTarget::New
+                    } else {
+                        AttachTarget::Running
+                    },
+                    attach_step,
+                    error.kind.into(),
+                    attach_began.elapsed(),
+                ));
                 if mode == ManagedLaunchMode::RecoverExisting
                     && error.kind == ErrorKind::LaunchFailed
                 {
+                    // A provider that was running when this backend came, and
+                    // answered, keeps running: stopping it for an attach it
+                    // refused cut its turn (#3099) and ended the commands it
+                    // started, which Dure can't read, so a quiet one may have
+                    // them too (#3100). Recovery attaches again, for a while; a
+                    // provider that ended since is replaced then, and one that
+                    // never answered (#2512) now.
+                    if !started
+                        && running_provider_answered(attach_began)
+                        && self.launch_failures.keeps_running(
+                            &binding.interaction_session_id,
+                            &binding.runtime.runtime_generation,
+                        )
+                    {
+                        return Err(attach_pending());
+                    }
                     stop_exact(&self.configuration, &descriptor).await?;
                     cleanup_runtime_files(&files);
                     self.runtime_registry
                         .retire(&binding.interaction_session_id, &binding.runtime)
                         .map_err(|_| unavailable())?;
-                    return Ok(ManagedLaunchOutcome::RetiredExact);
+                    if started && self.start_failed(&binding).await {
+                        return Err(starts_failed());
+                    }
+                    return Ok(ManagedLaunchOutcome::RetiredExact(
+                        ReplaceCause::AttachFailed,
+                    ));
                 }
                 if matches!(
                     mode,
@@ -762,7 +836,11 @@ where
                     stop_exact(&self.configuration, &descriptor).await?;
                     cleanup_runtime_files(&files);
                     if mode == ManagedLaunchMode::Ensure {
+                        if self.start_failed(&binding).await {
+                            return Err(starts_failed());
+                        }
                         self.rotate_failed_binding(&binding).await?;
+                        record_replaced(&binding, ReplaceCause::NewRuntimeFailed);
                     }
                 }
                 return Err(
@@ -791,6 +869,7 @@ where
         if started {
             Arc::clone(&bridge).provider_started();
         }
+        self.launch_failures.ready(&binding.interaction_session_id);
         self.watch_connection(Arc::clone(&slot), binding.clone(), bridge, handler);
         Ok(ManagedLaunchOutcome::Ready(Box::new(binding)))
     }
@@ -828,7 +907,7 @@ where
             // the middle of its turn (#2467).
             let detached = bridge.detached() || ending.load(std::sync::atomic::Ordering::SeqCst);
             let stopped = !detached
-                && stop_exact(&configuration, &runtime.descriptor)
+                && stop_lost_provider(&configuration, &binding, &runtime.descriptor)
                     .await
                     .is_ok();
             let _ = runtime_registry.retire(&binding.interaction_session_id, &binding.runtime);
@@ -1182,7 +1261,7 @@ where
             let probe = probe.map_err(Error::retaining_source)?;
             let launched = match probe {
                 ManagedLaunchOutcome::Ready(launched) => *launched,
-                ManagedLaunchOutcome::RetiredExact => {
+                ManagedLaunchOutcome::RetiredExact(_) => {
                     let files = runtime_files(&self.configuration, binding)?;
                     let _ = self
                         .runtime_registry
@@ -1734,6 +1813,24 @@ fn recovery_pending() -> Error {
     )
 }
 
+/// An attach to a provider that runs a turn failed: the provider keeps
+/// running, and recovery attaches again.
+fn attach_pending() -> Error {
+    error(
+        ErrorKind::RuntimeUnavailable,
+        "managed_provider_attach_pending",
+    )
+}
+
+/// The conversation's new runtimes stopped starting
+/// ([`launch_failures::LaunchFailures`]): none starts for a while.
+fn starts_failed() -> Error {
+    error(
+        ErrorKind::ExplicitRecoveryRequired,
+        "managed_provider_starts_failed",
+    )
+}
+
 fn recovery_required() -> Error {
     error(
         ErrorKind::ExplicitRecoveryRequired,
@@ -1743,6 +1840,40 @@ fn recovery_required() -> Error {
 
 fn stop_failed() -> Error {
     error(ErrorKind::StopFailed, "managed_provider_stop_failed")
+}
+
+/// Notes in the backend's log that `retired`'s runtime was replaced, and why.
+/// Stops `binding`'s provider, whose connection ended while this backend
+/// ran and wasn't handed on, and logs whether it still ran (#3099): a lost
+/// connection to a running provider ends its turn and its commands. No log
+/// or rig has shown one yet; reattaching to it would need recovery to be
+/// asked from here.
+async fn stop_lost_provider(
+    configuration: &ManagedStructuredRuntimeConfiguration,
+    binding: &AgentInteractionBindingV1,
+    descriptor: &SessionDescriptor,
+) -> Result<(), Error> {
+    let found = stop_exact_found(configuration, descriptor).await;
+    backend_log::record(event::chat_connection_lost(
+        AgentRef::of(binding.agent_id.as_str()),
+        RuntimeRef::of(&binding.runtime.runtime_generation),
+        ChatProvider::of(binding.provider_id.as_str()),
+        match &found {
+            Ok(ManagedStopOutcome::Stopped) => LostProvider::Stopped,
+            Ok(ManagedStopOutcome::AlreadyExited) => LostProvider::Ended,
+            Err(_) => LostProvider::StopFailed,
+        },
+    ));
+    found.map(|_| ())
+}
+
+fn record_replaced(retired: &AgentInteractionBindingV1, cause: ReplaceCause) {
+    backend_log::record(event::chat_runtime_replaced(
+        AgentRef::of(retired.agent_id.as_str()),
+        RuntimeRef::of(&retired.runtime.runtime_generation),
+        ChatProvider::of(retired.provider_id.as_str()),
+        cause,
+    ));
 }
 
 #[cfg(test)]

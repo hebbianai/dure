@@ -10,6 +10,7 @@ import {
 	claudeAccountMeter,
 	codexAccountMeter,
 	providerAccountMeter,
+	providerAccountWeeklyUse,
 	supportsProviderAccountMeter,
 	withCodexCheck,
 } from "@/lib/usage/accountUsageMeter";
@@ -43,6 +44,36 @@ const codexBucket = (
 });
 
 describe("account usage meters", () => {
+	it("shows only the chosen account's unreset week, including the default account", () => {
+		const report = {
+			claude: usage(0),
+			codex: usage(0),
+			codexAccounts: [
+				codexBucket(null, {
+					...usage(0),
+					usedPercentWeekly: 12,
+					weeklyResetsAt: 2000,
+				}),
+				codexBucket("work", {
+					...usage(0),
+					usedPercentWeekly: 42,
+					weeklyResetsAt: 2000,
+				}),
+			],
+		};
+		expect(
+			providerAccountWeeklyUse("codex", report, undefined, 1000),
+		).toBe(12);
+		expect(
+			providerAccountWeeklyUse("codex", report, "work", 1000),
+		).toBe(42);
+		expect(
+			providerAccountWeeklyUse("codex", report, "missing", 1000),
+		).toBeNull();
+		expect(
+			providerAccountWeeklyUse("codex", report, "work", 2000),
+		).toBeNull();
+	});
 	const nowSec = 1_000;
 
 	const claudeReport = (
@@ -85,6 +116,16 @@ describe("account usage meters", () => {
 		weeklyResetLabel: null,
 	};
 
+	it("reads the selected weekly limit from the backend login observation", () => {
+        const report = claudeReport([
+            servedLogin(null, { capturedAt: nowSec, weekly: { usedPercent: 12, resetsAt: nowSec + 100 } }),
+            servedLogin("work", { capturedAt: nowSec, weekly: { usedPercent: 42, resetsAt: nowSec + 100 } }),
+        ]);
+        expect(providerAccountWeeklyUse("claude", report, undefined, nowSec)).toBe(12);
+        expect(providerAccountWeeklyUse("claude", report, "work", nowSec)).toBe(42);
+        expect(providerAccountWeeklyUse("claude", report, "missing", nowSec)).toBeNull();
+        expect(providerAccountWeeklyUse("claude", report, "work", nowSec + 100)).toBeNull();
+    });
 	it("draws a Claude account's limits as the report serves them, by its ID alone", () => {
 		const report = claudeReport([
 			servedLogin("acc-b", {

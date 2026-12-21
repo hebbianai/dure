@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
 	transition: vi.fn(),
 	repair: vi.fn(),
 	project: vi.fn(),
+	prepare: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => {
@@ -30,6 +31,11 @@ vi.mock("@/lib/sessions/managed/managedAgentRehostConvergence", () => ({
 vi.mock("@/lib/agents/agentRuntimeStoreProjector", () => ({
 	projectAgentRuntimeTransition: mocks.project,
 }));
+vi.mock("@/lib/agents/agentRuntimeCredentialSwitch", async (original) => ({
+	...(await original<object>()),
+	resolveAgentRuntimeCredentialPreparation: () =>
+		Object.assign(mocks.prepare, { targetCredentialId: "work" }),
+}));
 
 import { DureAgentRuntimeChangeRefusal } from "@/lib/ipc/dureAgentRuntime";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
@@ -40,6 +46,7 @@ import { prepareAgentProjectMove } from "./agentProjectMove";
 import {
 	refreshAgentRuntimeRepair,
 	resumeAgentRuntimeRepair,
+	switchAgentRuntimeCredential,
 	transitionAgentRuntime,
 } from "./agentRuntimeTransitionAction";
 
@@ -81,6 +88,19 @@ const result = {
 	backendProfileId: admitted.backendProfileId,
 	routeAuthority,
 };
+// The runtime at the revision the change was asked from (the intent's).
+const asItWas = {
+	...result,
+	state: "stable",
+	selectionRevision: intent.sourceSelectionRevision,
+	interactionProfile: "native_cli",
+	launchSelection: intent.sourceLaunchSelection,
+};
+const refused = (code: string) =>
+	new DureBackendRequestError(code, code, {
+		kind: "operation",
+		disposition: "retry_same",
+	});
 
 beforeEach(() => {
 	vi.resetAllMocks();
@@ -156,18 +176,6 @@ describe("admitted runtime actions", () => {
 });
 
 describe("a change the backend refused, read once after it (#2662)", () => {
-	// The runtime at the revision the change was asked from (the intent's).
-	const asItWas = {
-		...result,
-		state: "stable",
-		selectionRevision: intent.sourceSelectionRevision,
-		interactionProfile: "native_cli",
-	};
-	const refused = (code: string) =>
-		new DureBackendRequestError(code, code, {
-			kind: "operation",
-			disposition: "retry_same",
-		});
 	/** Asks the change, which the backend answers with `answer`; the runtime
 	 * then reads as `after` (an Error for a read that fails). */
 	const toChat = (answer: Error, after: object) => {
@@ -206,11 +214,106 @@ describe("a change the backend refused, read once after it (#2662)", () => {
 			),
 			asItWas,
 		],
-		["still under way", refused("provider_credential_profile_unavailable"), admitted],
-		["read in vain", refused("provider_credential_profile_unavailable"), new Error("backend unavailable")],
+		[
+			"still under way",
+			refused("provider_credential_profile_unavailable"),
+			admitted,
+		],
+		[
+			"read in vain",
+			refused("provider_credential_profile_unavailable"),
+			new Error("backend unavailable"),
+		],
 	])("keeps a refusal %s as it is", async (_, answer, after) => {
 		await expect(toChat(answer, after)).resolves.toBe(answer);
 		expect(mocks.transition).toHaveBeenCalledOnce();
+	});
+
+	// Sent again, it would name the same login and be refused the same way.
+	it("sends a change that names no login once, refused for the agent's own login added again", async () => {
+		const answer = refused("provider_credential_profile_stale_generation");
+		await expect(toChat(answer, asItWas)).resolves.toBeInstanceOf(
+			DureAgentRuntimeChangeRefusal,
+		);
+		expect(mocks.transition).toHaveBeenCalledOnce();
+	});
+});
+
+describe("a switch whose new login was added again since it read it (#2662, #2877)", () => {
+	const STALE = "provider_credential_profile_stale_generation";
+	const login = (generation: number) => ({
+		kind: "credential_reference",
+		reference_id: "work",
+		credential_generation: generation,
+	});
+	// This switch, admitted: it may still finish.
+	const switching = {
+		...admitted,
+		targetInteractionProfile: "native_cli",
+		targetExecutionProfile: login(1),
+	};
+	/** From the runtime as it was, the backend answers the first send with
+	 * `first`, after which the runtime reads as `after`, and a second send
+	 * with `second`. */
+	const switchToWork = (
+		first: Error,
+		after: object,
+		second: () => Promise<unknown>,
+	) => {
+		let generation = 0;
+		mocks.prepare.mockImplementation(async () => login(++generation));
+		mocks.inspect.mockResolvedValue(asItWas);
+		mocks.project.mockReturnValue({
+			selectionRevision: asItWas.selectionRevision,
+		});
+		mocks.transition
+			.mockImplementationOnce(async () => {
+				mocks.inspect.mockResolvedValue(after);
+				throw first;
+			})
+			.mockImplementationOnce(second);
+		return switchAgentRuntimeCredential("agent-1", "work").catch(
+			(error: unknown) => error,
+		);
+	};
+	const sentLogins = () =>
+		mocks.transition.mock.calls.map(
+			([request]) => request.targetExecutionProfile,
+		);
+
+	it("reads the login anew and sends the switch once more", async () => {
+		await expect(
+			switchToWork(refused(STALE), asItWas, async () => result),
+		).resolves.toEqual(result);
+		expect(sentLogins()).toEqual([login(1), login(2)]);
+	});
+
+	it("keeps the second refusal, after which nothing changed either", async () => {
+		const again = refused(STALE);
+		const error = await switchToWork(refused(STALE), asItWas, async () => {
+			throw again;
+		});
+		expect(error).toBeInstanceOf(DureAgentRuntimeChangeRefusal);
+		expect(error).toMatchObject({ code: STALE });
+		expect(sentLogins()).toEqual([login(1), login(2)]);
+	});
+
+	it.each([
+		[
+			"a login that can't be used",
+			refused("provider_credential_profile_unavailable"),
+			asItWas,
+		],
+		// It may still finish: a second send could apply it twice.
+		["a switch still under way", refused(STALE), switching],
+		[
+			"an answer the backend did not give",
+			new Error("transport response lost"),
+			asItWas,
+		],
+	])("sends nothing more for %s", async (_, answer, after) => {
+		await switchToWork(answer, after, async () => result);
+		expect(sentLogins()).toEqual([login(1)]);
 	});
 });
 
@@ -466,15 +569,15 @@ describe("reading a parked change afresh", () => {
 			}),
 		).rejects.toThrow();
 		await vi.waitFor(() =>
-			expect(
-				useStore.getState().agentRuntimeRepair["agent-1"]?.change,
-			).toBe("unknown"),
+			expect(useStore.getState().agentRuntimeRepair["agent-1"]?.change).toBe(
+				"unknown",
+			),
 		);
 		// The older read answers that the runtime was stable.
 		answer({ ...result, state: "stable" });
 		await older;
-		expect(
-			useStore.getState().agentRuntimeRepair["agent-1"]?.change,
-		).toBe("unknown");
+		expect(useStore.getState().agentRuntimeRepair["agent-1"]?.change).toBe(
+			"unknown",
+		);
 	});
 });

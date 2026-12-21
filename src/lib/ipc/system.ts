@@ -332,6 +332,11 @@ export interface DroppedFilePayload {
 export const saveTempFiles = (files: DroppedFilePayload[]) =>
 	invoke<string[]>("save_temp_files", { files });
 
+/** Saves a conversation's file at the path the save dialog gave, over a file
+ *  the dialog already agreed to replace (#3114). */
+export const saveFileAs = (path: string, dataB64: string) =>
+	invoke<void>("save_file_as", { path, dataB64 });
+
 /** Where a file from a conversation was put (#2651): `binary`, a kind the
  * file window doesn't show, is in Downloads; any other kind alone in a new
  * private folder of the system's temporary folder. */

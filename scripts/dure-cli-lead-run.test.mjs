@@ -253,10 +253,10 @@ describe("dure run --lead", () => {
   });
 
   it.each([
-    [["run", "--merge-policy", "review", "close the open issues", "--json"]],
-    [["run", "--lead", "--merge-policy", "manual", "close the open issues", "--json"]],
-    [["run", "--lead", "--merge-policy", "", "close the open issues", "--json"]],
-    [["run", "--lead", "close the open issues", "--json", "--merge-policy"]],
+    [["run", "--merge-policy", "review", "--json", "close the open issues"]],
+    [["run", "--lead", "--merge-policy", "manual", "--json", "close the open issues"]],
+    [["run", "--lead", "--merge-policy", "", "--json", "close the open issues"]],
+    [["run", "--lead", "--json", "--merge-policy"]],
     [["spawn", "--lead", "--merge-policy", "review", "close the open issues"]],
     [["spawn", "--reuse", "--project", "p", "--name", "a", "--merge-policy", "review"]],
   ])("refuses a misplaced or unknown --merge-policy before selecting a backend: %j", (args) => {

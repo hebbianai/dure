@@ -12,6 +12,7 @@ import { OUTCOME_UNKNOWN, SendFailure, sendTargetUnavailable } from "./send-fail
 import { sessionExitedError } from "./send-target-session.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
 import { sameGeneration } from "./session-runtime-projection.mjs";
+import { shortId } from "./short-id.mjs";
 
 /** Without `deadlineMs`, a request has the backend profile's deadline. A
  * message open needs it: the backend answers only after it has stored the
@@ -141,7 +142,7 @@ export async function sendTrackedMessage(target, text, { backend, hmuxCommand, t
     const detail = orchestrationFailureDetail(error);
     const guided = detail.message !== backendTransportErrorReport(error).error.message;
     const next = guided ? `. ${detail.message}` : "; check the target with dure ls --alive.";
-    throw new SendFailure(CONTEXT_UNAVAILABLE, `The message context of Session ${session.sessionId} is unavailable (${refusalReason(error)}). Nothing was sent${next}`, { cause: error });
+    throw new SendFailure(CONTEXT_UNAVAILABLE, `The message context of Session ${shortId(session.sessionId)} is unavailable (${refusalReason(error)}). Nothing was sent${next}`, { cause: error });
   }
   const interactionId = `message.${randomUUID()}`;
   const query = { schemaVersion: 1, authority: context.target.authority, interactionId,

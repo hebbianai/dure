@@ -37,6 +37,7 @@
  */
 
 import { agentNameGiven } from "@/lib/agents/agentNameGiven";
+import { pinKeyOfPane } from "@/lib/agents/agentPin";
 import { useContinuedConversations } from "@/lib/sessions/recovery/continuedConversations";
 import { pendingApproval } from "@/lib/agents/approvalRequest";
 import { hostWaitOf } from "@/lib/agents/inputReason";
@@ -82,7 +83,7 @@ import {
 } from "@/lib/spaces/unopenedAgentPresentation";
 import { useBackendCompatibilityStore } from "@/lib/platform/backendCompatibilityStore";
 import { isMainWindow } from "@/lib/workspace/window/windows";
-import { isPanePinned, panePinKey } from "@/lib/workspace/pane/panePin";
+import { isPanePinned } from "@/lib/workspace/pane/panePin";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -275,7 +276,7 @@ export function useHubSidebarLayout(send: LayoutSink): void {
 				branch: branchOf(space.agentId, space.cwd),
 				presentation: sessionPresentation({
 					...listed,
-					pinned: isPanePinned(pinnedPanes, panePinKey(space.desktopId, space.key)),
+					pinned: isPanePinned(pinnedPanes, pinKeyOfPane(space.desktopId, space.key, agent)),
 					approval: agent && pendingApproval(runtimeStates[agent.sessionId]),
 					titleGiven: agent && agentNameGiven(agent, agents, continued),
 					...(agent && recoveryOf(agent)),

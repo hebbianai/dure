@@ -722,6 +722,8 @@ fn sending_a_message_twice_posts_it_once() {
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: ClientId::new(client).expect("valid"),
+        ask: None,
+        answers: None,
         signed: None,
     };
 

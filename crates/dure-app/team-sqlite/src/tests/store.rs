@@ -118,6 +118,8 @@ async fn a_change_that_does_not_fit_takes_the_whole_request_with_it() {
             not_delivered: Vec::new(),
             reactions: Vec::new(),
             attachments: Vec::new(),
+            ask: None,
+            answers: None,
             device: None,
             sent_at_ms: None,
             signed: None,

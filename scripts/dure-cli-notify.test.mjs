@@ -88,7 +88,7 @@ describe("dure notify", () => {
       desktop: { status: "not_sent", reason: "rate_limited" }, phone: { status: "not_sent", reason: "rate_limited" } };
     const answers = [disabled, limited];
     const { run } = await fixture({ answer: () => [200, answers.shift()] });
-    const off = await run(["Hi", "--json"]);
+    const off = await run(["--json", "Hi"]);
     expect(off.code).toBe(1);
     expect(JSON.parse(off.stdout)).toEqual(disabled);
     const rateLimited = await run(["Hi"]);
@@ -107,7 +107,7 @@ describe("dure notify", () => {
     [["--unknown", "Hi"], null],
   ])("refuses %j as a usage error without contacting the app", async (args, code) => {
     const { run, requests } = await fixture();
-    const result = await run([...args, ...(code ? ["--json"] : [])]);
+    const result = await run([...(code ? ["--json"] : []), ...args]);
     expect(result.code).toBe(2);
     if (code) expect(JSON.parse(result.stderr).error.code).toBe(code);
     expect(requests).toEqual([]);
@@ -145,7 +145,7 @@ describe("dure notify", () => {
     expect(differing).toEqual([]);
 
     const { run, requests } = await fixture();
-    const result = await run([`a${String.fromCodePoint(ranges[0][0])}b`, "--json"]);
+    const result = await run(["--json", `a${String.fromCodePoint(ranges[0][0])}b`]);
     expect(result.code).toBe(2);
     expect(JSON.parse(result.stderr).error.reason).toBe("format_character");
     expect(requests).toEqual([]);
@@ -174,8 +174,8 @@ describe("dure notify", () => {
     unlinkSync(join(root, ".dure/server.json"));
     const help = await run(["--help"]);
     expect(help.code).toBe(0);
-    expect(help.stdout).toContain("dure notify <message...>");
-    const result = await run(["Hi", "--json"]);
+    expect(help.stdout).toContain("dure notify [--file PATH]... [--json] [--] <message...>");
+    const result = await run(["--json", "Hi"]);
     expect(result.code).toBe(1);
     expect(JSON.parse(result.stderr).error).toMatchObject({ code: "client_unavailable" });
     expect(JSON.parse(result.stderr).error.message).toContain("No running Dure app");
@@ -207,6 +207,7 @@ function withBackend({ answer, app, capabilities = ["phone_hub.v1"], loadBackend
   const backendRequests = [];
   const backendOptions = [];
   const appRequests = [];
+  const pauses = [];
   const output = { stdout: "", stderr: "" };
   const run = (args, environment = {}) => runNotifyCommand(args, {
     loadDescriptor: () => app?.descriptor ?? null,
@@ -223,9 +224,17 @@ function withBackend({ answer, app, capabilities = ["phone_hub.v1"], loadBackend
       backendOptions.push(options);
       return answer(request);
     },
+    pause: async (ms) => { pauses.push(ms); },
   });
-  return { run, output, backendRequests, backendOptions, appRequests };
+  return { run, output, backendRequests, backendOptions, appRequests, pauses };
 }
+
+/** An answer that refuses the first `times` requests with `code`, then is
+ *  `then`'s. */
+const refusedFirst = (times, code, then) => {
+  let refusals = times;
+  return (request) => (refusals-- > 0 ? refusedBy(code)() : then(request));
+};
 
 const refusedBy = (code) => () => {
   throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
@@ -259,7 +268,7 @@ describe("dure notify through this host's backend", () => {
   it("says why this host's backend did not take the message when no app can show it either", async () => {
     for (const [answer, says] of [
       [refusedBy("backend_operation_unsupported"), "this host's Dure backend does not take messages"],
-      [refusedBy("recovering"), "this host's Dure backend is busy (recovering)"],
+      [refusedBy("recovering"), "this host's Dure backend stayed busy (recovering)"],
       [() => { throw new BackendTransportError("backend_transport_unavailable"); },
         "this host's Dure backend did not answer (backend_transport_unavailable)"],
     ]) {
@@ -297,16 +306,17 @@ describe("dure notify through this host's backend", () => {
     expect(command.backendRequests[0].body).toEqual({ schemaVersion: 1, text: "hi" });
   });
 
-  it("takes the app's path when the backend does not take notices, is busy or out of reach", async () => {
-    for (const answer of [
-      refusedBy("backend_operation_unsupported"),
-      refusedBy("recovering"),
-      refusedBy("backend_busy"),
-      () => { throw new BackendTransportError("backend_transport_unavailable"); },
+  it("takes the app's path when the backend does not take notices, stays busy or is out of reach", async () => {
+    // A refusal at admission ran nothing, so the backend is asked again first.
+    for (const [answer, asked] of [
+      [refusedBy("backend_operation_unsupported"), 1],
+      [refusedBy("recovering"), 4],
+      [refusedBy("backend_busy"), 4],
+      [() => { throw new BackendTransportError("backend_transport_unavailable"); }, 1],
     ]) {
       const { run, backendRequests, appRequests } = withBackend({ answer, app: APP });
       expect(await run(["hi"])).toBe(0);
-      expect(backendRequests).toHaveLength(1);
+      expect(backendRequests).toHaveLength(asked);
       expect(appRequests.map((request) => request.body)).toEqual([{ message: "hi" }]);
     }
     const older = withBackend({ answer: () => { throw new Error("not asked"); }, app: APP, capabilities: [] });
@@ -317,7 +327,7 @@ describe("dure notify through this host's backend", () => {
   it("asks no app when the backend may have shown it already", async () => {
     for (const code of ["backend_transport_timeout", "backend_transport_malformed_response"]) {
       const late = withBackend({ answer: () => { throw new BackendTransportError(code); }, app: APP });
-      expect(await late.run(["hi", "--json"])).toBe(1);
+      expect(await late.run(["--json", "hi"])).toBe(1);
       expect(JSON.parse(late.output.stderr).error.code).toBe(code);
       expect(late.appRequests).toEqual([]);
     }
@@ -325,12 +335,12 @@ describe("dure notify through this host's backend", () => {
 
   it("reports what the backend refused, and asks no app", async () => {
     const invalid = withBackend({ answer: refusedBy("phone_hub_notice_invalid"), app: APP });
-    expect(await invalid.run(["hi", "--json"])).toBe(2);
+    expect(await invalid.run(["--json", "hi"])).toBe(2);
     expect(JSON.parse(invalid.output.stderr).error.code).toBe("phone_hub_notice_invalid");
     expect(invalid.appRequests).toEqual([]);
     // An agent's long message to a backend from before Dure kept them.
     const before = withBackend({ answer: refusedBy("phone_hub_notice_invalid"), app: APP });
-    expect(await before.run(["x".repeat(281), "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(2);
+    expect(await before.run(["--json", "x".repeat(281)], { DURE_AGENT_ID: "agent-1" })).toBe(2);
     expect(JSON.parse(before.output.stderr).error.message).toContain("takes at most 280 characters");
     const unavailable = withBackend({ answer: refusedBy("phone_hub_notice_unavailable"), app: APP });
     expect(await unavailable.run(["hi"])).toBe(1);
@@ -349,7 +359,7 @@ describe("dure notify through this host's backend", () => {
     const notSent = { status: "not_sent", reason: "no_push_service" };
 
     const shown = withBackend({ answer: noApp(notSent), app: APP });
-    expect(await shown.run(["hi", "--json"])).toBe(0);
+    expect(await shown.run(["--json", "hi"])).toBe(0);
     expect(shown.appRequests).toHaveLength(1);
     expect(JSON.parse(shown.output.stdout)).toMatchObject({
       status: "delivered", notice: "n.2", desktop: { status: "shown" }, phone: notSent,
@@ -360,7 +370,7 @@ describe("dure notify through this host's backend", () => {
     expect(phoneOnly.output.stdout).toBe("Delivered from a command: desktop not sent (no_app), phone queued.\n");
 
     const nobody = withBackend({ answer: noApp(notSent) });
-    expect(await nobody.run(["hi", "--json"])).toBe(1);
+    expect(await nobody.run(["--json", "hi"])).toBe(1);
     const refused = JSON.parse(nobody.output.stderr);
     expect(refused.error.code).toBe("client_unavailable");
     expect(refused.error.receipt.notice).toBe("n.2");
@@ -370,7 +380,7 @@ describe("dure notify through this host's backend", () => {
     const answered = { schemaVersion: 1, status: "not_delivered", notice: "n.3", agent: null,
       desktop: { status: "unconfirmed", reason: "no_answer" }, phone: { status: "not_sent", reason: "off" } };
     const silent = withBackend({ answer: () => ({ result: answered }), app: APP });
-    expect(await silent.run(["hi", "--json"])).toBe(1);
+    expect(await silent.run(["--json", "hi"])).toBe(1);
     expect(JSON.parse(silent.output.stdout)).toEqual({ ok: true, ...answered });
     // Told, but no app answered in time: it is not asked again.
     expect(silent.appRequests).toEqual([]);
@@ -395,25 +405,25 @@ describe("dure notify through this host's backend", () => {
     const failing = { ...APP, receipt: () => { throw Object.assign(new Error("connection refused"), { code: "client_request_failed" }); } };
 
     const queuedAppFails = withBackend({ answer: noApp({ status: "queued" }), app: failing });
-    expect(await queuedAppFails.run(["hi", "--json"])).toBe(0);
+    expect(await queuedAppFails.run(["--json", "hi"])).toBe(0);
     expect(JSON.parse(queuedAppFails.output.stdout)).toMatchObject({ ok: true, notice: "n.4", phone: { status: "queued" } });
 
     const nothingQueued = withBackend({ answer: noApp({ status: "not_sent", reason: "no_phone" }), app: failing });
-    expect(await nothingQueued.run(["hi", "--json"])).toBe(1);
+    expect(await nothingQueued.run(["--json", "hi"])).toBe(1);
     expect(JSON.parse(nothingQueued.output.stderr).error).toMatchObject({
       code: "client_request_failed", receipt: { notice: "n.4" },
     });
 
     const outdated = { descriptor: { port: 1, token: "t", capabilities: [] }, receipt: DELIVERED };
     const old = withBackend({ answer: noApp({ status: "not_sent", reason: "no_phone" }), app: outdated });
-    expect(await old.run(["hi", "--json"])).toBe(1);
+    expect(await old.run(["--json", "hi"])).toBe(1);
     expect(JSON.parse(old.output.stderr).error).toMatchObject({ code: "client_outdated", receipt: { notice: "n.4" } });
     expect(old.appRequests).toEqual([]);
 
     const limitedApp = { ...APP, receipt: { ...DELIVERED, status: "rate_limited", retryAfterMs: 9_000,
       desktop: { status: "not_sent", reason: "rate_limited" } } };
     const phoneTookIt = withBackend({ answer: noApp({ status: "queued" }), app: limitedApp });
-    expect(await phoneTookIt.run(["hi", "--json"])).toBe(0);
+    expect(await phoneTookIt.run(["--json", "hi"])).toBe(0);
     const merged = JSON.parse(phoneTookIt.output.stdout);
     expect(merged.status).toBe("delivered");
     expect(merged).not.toHaveProperty("retryAfterMs");
@@ -437,9 +447,28 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
       "Kept for the person from Builder, with no notification: desktop not sent (computer_limit), "
       + "phone not sent (computer_limit).\n");
 
+    // A backend that names the limit says which, shared by every agent on
+    // this computer, and when notifications go again (#3151).
+    const said = [
+      [{ limit: "day", most: 100, againInMs: 32_400_000 },
+        "this computer's 100 notifications for today (UTC), shared by every agent on it, are spent; "
+        + "notifications go again in 9h 0m"],
+      [{ limit: "pace", most: 6, againInMs: 40_500 },
+        "this computer's 6 notifications at once, shared by every agent on it, are spent; "
+        + "notifications go again in 40s"],
+    ];
+    for (const [computerLimit, words] of said) {
+      const named = withBackend({ answer: () => ({ result: { ...held, computerLimit } }) });
+      expect(await named.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+      expect(named.output.stdout).toBe(`Kept for the person from Builder, with no notification: ${words}.\n`);
+    }
+    const unknown = withBackend({ answer: () => ({ result: { ...held, computerLimit: { limit: "week", most: 1 } } }) });
+    await unknown.run(["hi"], { DURE_AGENT_ID: "agent-1" });
+    expect(unknown.output.stdout).toBe(quiet.output.stdout);
+
     const shown = { ...held, status: "delivered", alerted: true, desktop: { status: "shown" }, phone: { status: "queued" } };
     const loud = withBackend({ answer: () => ({ result: shown }) });
-    expect(await loud.run(["Which one?", "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(await loud.run(["--json", "Which one?"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
     expect(JSON.parse(loud.output.stdout)).toEqual({ ok: true, ...shown });
     const words = withBackend({ answer: () => ({ result: shown }) });
     await words.run(["Which one?"], { DURE_AGENT_ID: "agent-1" });
@@ -475,7 +504,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     const most = withBackend({ answer: () => ({ result: answered }) });
     expect(await most.run(["x".repeat(16 * 1024)], { DURE_AGENT_ID: "agent-1" })).toBe(0);
     const over = withBackend({ answer: () => ({ result: answered }) });
-    expect(await over.run(["x".repeat(16 * 1024 + 1), "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(2);
+    expect(await over.run(["--json", "x".repeat(16 * 1024 + 1)], { DURE_AGENT_ID: "agent-1" })).toBe(2);
     expect(JSON.parse(over.output.stderr).error.reason).toBe("too_long");
     expect(over.backendRequests).toEqual([]);
     const command = withBackend({ answer: () => ({ result: answered }) });
@@ -483,11 +512,40 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(command.backendRequests).toEqual([]);
 
     const appOnly = withBackend({ answer: refusedBy("backend_operation_unsupported"), app: APP });
-    expect(await appOnly.run(["x".repeat(281), "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(2);
+    expect(await appOnly.run(["--json", "x".repeat(281)], { DURE_AGENT_ID: "agent-1" })).toBe(2);
     const refused = JSON.parse(appOnly.output.stderr).error;
     expect(refused).toMatchObject({ code: "notify_message_invalid", reason: "too_long" });
     expect(refused.message).toContain("this host's Dure backend does not take messages");
     expect(appOnly.appRequests).toEqual([]);
+  });
+
+  it("asks a busy backend again, so it still keeps an agent's long message (#3152)", async () => {
+    const long = "word ".repeat(100).trim();
+    const answered = { status: "kept", kept, agent: builder, desktop: notSent("no_app"), phone: notSent("no_phone") };
+    const busy = withBackend({ answer: refusedFirst(2, "backend_busy", () => ({ result: answered })) });
+    expect(await busy.run([long], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(busy.backendRequests.map((request) => request.body.text)).toEqual([long, long, long]);
+    expect(busy.pauses).toEqual([250, 1_000]);
+    expect(busy.output.stdout).toBe("Kept for the person from Builder, with no notification: "
+      + "desktop not sent (no_app), phone not sent (no_phone).\n");
+
+    // Still busy: the message is fine and was not kept, so the same command
+    // is the next step, not a shorter message.
+    const stays = withBackend({ answer: refusedBy("backend_busy"), app: APP });
+    expect(await stays.run(["--json", long], { DURE_AGENT_ID: "agent-1" })).toBe(1);
+    const refused = JSON.parse(stays.output.stderr).error;
+    expect(refused.code).toBe("backend_busy");
+    expect(refused).not.toHaveProperty("reason");
+    expect(refused.message).toBe("The message is longer than 280 characters. Only this host's Dure backend keeps "
+      + "a longer one, and this host's Dure backend stayed busy (backend_busy). Nothing was shown. "
+      + "Run the same command again shortly.");
+    expect(stays.backendRequests).toHaveLength(4);
+    expect(stays.pauses).toEqual([250, 1_000, 3_000]);
+    expect(stays.appRequests).toEqual([]);
+
+    const noApp = withBackend({ answer: refusedBy("backend_busy") });
+    expect(await noApp.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(1);
+    expect(noApp.output.stderr).toContain("stayed busy (backend_busy), so nothing was shown. Run the same command again shortly.");
   });
 
   it("reads an agent's files itself and sends each in parts before the message that names them", async () => {
@@ -501,7 +559,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     const answered = { status: "kept", kept, agent: builder, desktop: notSent("no_app"), phone: notSent("no_phone") };
     const sent = withBackend({ answer: uploads({ notify: () => ({ result: answered }) }),
       capabilities: ["phone_hub.v1", "team.v1"] });
-    expect(await sent.run(["The plan", "--file", plan, "--file", big], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(await sent.run(["--file", plan, "--file", big, "The plan"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
     const [begin, ...rest] = sent.backendRequests;
     expect(begin.operation).toBe("team.personal_upload");
     expect(begin.requiredCapabilities).toEqual(["team.v1"]);
@@ -533,7 +591,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
       [Array.from({ length: 11 }, () => plan), "at most 10 files"],
     ]) {
       const refused = withBackend({ answer: uploads({}), capabilities: ["phone_hub.v1", "team.v1"] });
-      const args = ["The plan", "--json", ...files.flatMap((file) => ["--file", file])];
+      const args = ["--json", ...files.flatMap((file) => ["--file", file]), "The plan"];
       expect(await refused.run(args, { DURE_AGENT_ID: "agent-1" })).toBe(2);
       const error = JSON.parse(refused.output.stderr).error;
       expect(error.code).toBe("notify_message_invalid");
@@ -542,7 +600,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     }
     // Only an agent's message is kept, and so carries files.
     const command = withBackend({ answer: uploads({}), capabilities: ["phone_hub.v1", "team.v1"] });
-    expect(await command.run(["The plan", "--file", plan])).toBe(2);
+    expect(await command.run(["--file", plan, "The plan"])).toBe(2);
     expect(command.output.stderr).toContain("Only an agent's message carries files");
     expect(command.backendRequests).toEqual([]);
   });
@@ -557,7 +615,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
 
     const secret = withBackend({ capabilities: both, app: APP,
       answer: uploads({ end: () => ({ refused: { refused: "invalid_file", why: "secret" } }) }) });
-    expect(await secret.run(["The plan", "--file", plan, "--json"], agent)).toBe(1);
+    expect(await secret.run(["--file", plan, "--json", "The plan"], agent)).toBe(1);
     const refused = JSON.parse(secret.output.stderr).error;
     expect(refused.code).toBe("notify_files_unsent");
     expect(refused.message).toContain("invalid_file: secret");
@@ -566,44 +624,56 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
 
     const older = withBackend({ capabilities: both, app: APP,
       answer: uploads({ begin: refusedBy("backend_operation_unsupported") }) });
-    expect(await older.run(["The plan", "--file", plan], agent)).toBe(1);
+    expect(await older.run(["--file", plan, "The plan"], agent)).toBe(1);
     expect(older.output.stderr).toContain("does not take files yet");
     expect(older.appRequests).toEqual([]);
 
     const nobody = withBackend({ capabilities: both, answer: uploads({ begin: refusedBy("team_agent_unknown") }) });
-    expect(await nobody.run(["The plan", "--file", plan], agent)).toBe(1);
+    expect(await nobody.run(["--file", plan, "The plan"], agent)).toBe(1);
     expect(nobody.output.stderr).toContain("runs no agent here");
     const waits = withBackend({ capabilities: both, answer: uploads({ begin: refusedBy("team_upload_rate_limited") }) });
-    expect(await waits.run(["The plan", "--file", plan], agent)).toBe(1);
+    expect(await waits.run(["--file", plan, "The plan"], agent)).toBe(1);
     expect(waits.output.stderr).toContain("Rate limited");
+
+    // A busy backend is asked again for each step, as for the message.
+    const answered = { status: "kept", kept, agent: builder, desktop: notSent("no_app"), phone: notSent("no_phone") };
+    const busy = withBackend({ capabilities: both, answer: refusedFirst(1, "backend_busy", uploads({
+      part: refusedFirst(1, "recovering", (request) => ({ received: request.body.offset })),
+      notify: refusedFirst(1, "backend_busy", () => ({ result: answered })),
+    })) });
+    expect(await busy.run(["--file", plan, "The plan"], agent)).toBe(0);
+    expect(busy.backendRequests.map((request) => request.body.do ?? request.operation))
+      .toEqual(["begin", "begin", "part", "part", "end", "phone_hub.notify", "phone_hub.notify"]);
+    expect(busy.pauses).toEqual([250, 250, 250]);
+    expect(busy.backendRequests.at(-1).body.attachments).toEqual(["file-1"]);
 
     // An upload that fails partway is let go of, not left to take room.
     const broken = withBackend({ capabilities: both, answer: uploads({ part: refusedBy("team_request_invalid") }) });
-    expect(await broken.run(["The plan", "--file", plan, "--json"], agent)).toBe(1);
+    expect(await broken.run(["--file", plan, "--json", "The plan"], agent)).toBe(1);
     expect(JSON.parse(broken.output.stderr).error.code).toBe("team_request_invalid");
     expect(broken.backendRequests.map((request) => request.body.do ?? request.operation))
       .toEqual(["begin", "part", "cancel"]);
     expect(broken.backendRequests.at(-1).body.upload).toBe("upload-1");
     const unteamed = withBackend({ capabilities: ["phone_hub.v1"], answer: uploads({}), app: APP });
-    expect(await unteamed.run(["The plan", "--file", plan], agent)).toBe(1);
+    expect(await unteamed.run(["--file", plan, "The plan"], agent)).toBe(1);
     expect(unteamed.output.stderr).toContain("does not take files yet");
     expect(unteamed.backendRequests).toEqual([]);
 
     // The app shows words only: with no backend to keep them, nothing goes.
     const appOnly = withBackend({ answer: uploads({}), app: APP });
-    expect(await appOnly.run(["The plan", "--file", plan, "--json"], agent)).toBe(1);
+    expect(await appOnly.run(["--file", plan, "--json", "The plan"], agent)).toBe(1);
     const unsent = JSON.parse(appOnly.output.stderr).error;
     expect(unsent.code).toBe("notify_files_unsent");
     expect(appOnly.backendRequests).toEqual([]);
     expect(appOnly.appRequests).toEqual([]);
     const notices = withBackend({ capabilities: both, app: APP,
       answer: uploads({ notify: refusedBy("backend_operation_unsupported") }) });
-    expect(await notices.run(["The plan", "--file", plan, "--json"], agent)).toBe(1);
+    expect(await notices.run(["--file", plan, "--json", "The plan"], agent)).toBe(1);
     expect(JSON.parse(notices.output.stderr).error.code).toBe("notify_files_unsent");
     expect(notices.appRequests).toEqual([]);
     const before = withBackend({ capabilities: both, app: APP,
       answer: uploads({ notify: refusedBy("phone_hub_notice_invalid") }) });
-    expect(await before.run(["The plan", "--file", plan], agent)).toBe(2);
+    expect(await before.run(["--file", plan, "The plan"], agent)).toBe(2);
     expect(before.output.stderr).toContain("a backend from before Dure kept files takes none");
   });
 
@@ -612,7 +682,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     const told = { status: "kept", notice: "cnv-1:9", kept, alerted: false, agent: builder,
       desktop: notSent("no_app"), phone: notSent("no_phone") };
     const older = withBackend({ answer: () => ({ result: told }), app: APP });
-    expect(await older.run([long, "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(await older.run(["--json", long], { DURE_AGENT_ID: "agent-1" })).toBe(0);
     const shown = older.appRequests[0].body.message;
     expect([...shown].length).toBeLessThanOrEqual(280);
     expect(shown.endsWith("word…")).toBe(true);
@@ -631,5 +701,27 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     const keptAnyway = withBackend({ answer: () => ({ result: told }), app: failing });
     expect(await keptAnyway.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
     expect(keptAnyway.output.stdout).toContain("Kept for the person from Builder");
+  });
+});
+
+
+describe("notify message option placement", () => {
+  it.each(["--json", "--file", "--help", "-h"])("refuses trailing %s before sending anything", async (flag) => {
+    const { run, requests } = await fixture();
+    for (const separator of [[], ["--"]]) {
+      const result = await run([...separator, "수정 완료", flag]);
+      expect(result.code).toBe(2);
+      expect(result.stderr).toBe(`${flag} came after the message; put options before the message or before --\n`);
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it.each([
+    [["--json", "use --json here"], "use --json here"],
+    [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
+  ])("keeps message text with leading options: %j", async (args, message) => {
+    const { run, requests } = await fixture();
+    expect((await run(args)).code).toBe(0);
+    expect(requests[0].body.message).toBe(message);
   });
 });
