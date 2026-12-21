@@ -708,7 +708,7 @@ async fn queued_input_survives_cancel_interruption_or_runtime_replacement() {
                         vec![dure_app::AgentTimelineMutationV1::CancelPending {
                             request_id: dure_app::AgentInteractionRequestIdV1::new("request-1")
                                 .unwrap(),
-                            reason: "The question was withdrawn".into(),
+                            reason: "provider_cleared".into(),
                             canceled_at_ms: now_ms().unwrap(),
                         }],
                     )
