@@ -315,7 +315,10 @@ pub fn run() {
         eprintln!("[app-startup] app_channel_ownership_unavailable: {error}");
         return;
     }
-    let app = tauri::Builder::default()
+    // As on the other desktops: main is a full window, and the quick message
+    // box is the app's own.
+    let builder = crate::full_window::configure(tauri::Builder::default());
+    let app = crate::quick_message::configure(builder)
         .manage(std::sync::Arc::new(
             crate::windows_hmux::WindowsHmuxState::default(),
         ))
@@ -326,6 +329,11 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            // Tauri has built the configured windows by now.
+            crate::full_window::main_opened(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             app_caps,
             crate::app_update::app_update_check,
@@ -424,6 +432,11 @@ pub fn run() {
             crate::shell_corner::native_window_corner_radius,
             crate::traffic_lights::set_traffic_light_drop,
             crate::menu_bar::menu_bar_show,
+            crate::quick_message::quick_message_shortcut_set,
+            crate::quick_message::quick_message_shortcut_state,
+            crate::quick_message::quick_message_show,
+            crate::quick_message::quick_message_hide,
+            crate::quick_message::quick_message_resize,
             crate::dropped_files::save_temp_file,
             crate::dropped_files::save_temp_files,
             crate::dropped_files::save_received_file,

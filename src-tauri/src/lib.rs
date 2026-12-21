@@ -114,6 +114,7 @@ mod plugin_permissions;
 mod process_liveness;
 #[cfg(debug_assertions)]
 mod qa;
+mod quick_message;
 mod remote_accounts;
 mod remote_git_checkout_helper;
 mod remote_login;
@@ -2234,6 +2235,7 @@ pub fn run() {
     let builder = builder.plugin(team::commands::plugin());
     let builder = presented_media::configure(builder);
     let builder = full_window::configure(builder);
+    let builder = quick_message::configure(builder);
     let builder = server::launch_queries::configure(builder);
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
@@ -2312,6 +2314,11 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             durable_window_exit::set_app_quit_confirmation_copy,
             menu_bar::menu_bar_show,
+            quick_message::quick_message_shortcut_set,
+            quick_message::quick_message_shortcut_state,
+            quick_message::quick_message_show,
+            quick_message::quick_message_hide,
+            quick_message::quick_message_resize,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,
