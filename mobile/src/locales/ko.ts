@@ -339,6 +339,8 @@ export const ko: Record<string, string> = {
   "work.foot.someComputers": "컴퓨터 {of}대 중 {n}대 연결됨",
   "work.foot.computers.one": "컴퓨터 1대 연결됨",
   "work.foot.computers.other": "컴퓨터 {n}대 연결됨",
+  "work.foot.cantReach": "{name}에 연결할 수 없습니다",
+  "computers.asOf": "{time}까지의 메시지",
   "work.peek": "대화로 돌아가기: {name}",
   "work.back.waiting": "뒤로, 확인 필요 {n}개",
   "work.incoming.dismiss": "닫기",

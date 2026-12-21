@@ -536,6 +536,20 @@
   background: var(--status-run);
 }
 
+/* Some don't answer: amber until all do, grey only while none does. */
+.work-foot__dot--away {
+  background: var(--status-warn);
+}
+
+/* The name of the one that can't be reached: cut at the line's end, so the
+   chip keeps to two lines and the words around the name stay whole. */
+.work-foot__count .text-whole {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
 .work-foot__count {
   font: 500 calc(13 * var(--type-chrome))/1.25 var(--font-ui);
   text-align: start;

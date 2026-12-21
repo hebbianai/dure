@@ -33,6 +33,7 @@ import {
   renderSearchResults,
   renderWorkFoot,
   renderWorkList,
+  type WorkFootModel,
   type WorkRowsModel,
 } from "./workListView";
 import { placeWaits, renderKeyAsks, shownKeys } from "./workWaits";
@@ -81,9 +82,10 @@ export interface CensusModel {
   readonly firstTalk?: string;
   /** Search, while it is open: the words typed and the quick scope. */
   readonly search?: WorkSearch;
-  /** The computers this phone paired with, and how many of them answer now.
-   * Without it, those that listed their sessions. */
-  readonly computers?: { readonly paired: number; readonly connected: number };
+  /** The computers this phone paired with, how many of them answer now, and
+   * the one that doesn't (`footComputers`). Without it, those that listed
+   * their sessions. */
+  readonly computers?: WorkFootModel["computers"];
 }
 
 export interface CensusActions extends PhoneUpdateActions {

@@ -27,7 +27,7 @@ import { isServer } from "./personalPlaces";
 import { compactTime } from "./relativeTime";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
 import { holdsConversation, type LastConversation } from "./lastConversation";
-import { drawParts } from "./textParts";
+import { drawParts, partsAround } from "./textParts";
 import {
 	searchWork,
 	type WorkItem,
@@ -411,8 +411,9 @@ export function renderSearchResults(
 }
 
 export interface WorkFootModel {
-	/** The paired computers, and how many of them answer now. */
-	readonly computers: { readonly paired: number; readonly connected: number };
+	/** The computers sheet's rows, how many of them answer now, and the name
+	 *  of the one that doesn't when it is the only one (`footComputers`). */
+	readonly computers: { readonly paired: number; readonly connected: number; readonly away?: string };
 }
 
 export interface WorkFootActions {
@@ -424,10 +425,18 @@ export interface WorkFootActions {
 }
 
 /** What the foot says of the computers: how many answer of those paired. */
-function computersText({ paired, connected }: WorkFootModel["computers"]): string {
-	if (connected === 0) return t("work.foot.noComputer");
-	if (connected < paired) return t("work.foot.someComputers", { n: connected, of: paired });
-	return connected === 1 ? t("work.foot.computers.one") : t("work.foot.computers.other", { n: connected });
+function computersText({ paired, connected, away }: WorkFootModel["computers"]): (Node | string)[] {
+	if (connected === 0) return [t("work.foot.noComputer")];
+	// The name gives way; the words around it stay whole.
+	if (away !== undefined) return drawParts(partsAround("work.foot.cantReach", "name", away));
+	if (connected < paired) return [t("work.foot.someComputers", { n: connected, of: paired })];
+	return [connected === 1 ? t("work.foot.computers.one") : t("work.foot.computers.other", { n: connected })];
+}
+
+/** Green while all answer, amber while some don't, grey while none does. */
+function computersDot({ paired, connected }: WorkFootModel["computers"]): string {
+	if (connected === 0) return "work-foot__dot";
+	return connected < paired ? "work-foot__dot work-foot__dot--away" : "work-foot__dot work-foot__dot--on";
 }
 
 /** The foot under the thumb: Settings, the connected computers, and +. Each
@@ -441,11 +450,9 @@ export function renderWorkFoot(model: WorkFootModel, actions: WorkFootActions): 
 	settings.addEventListener("click", actions.settings);
 	const computers = element("button", "work-foot__computers");
 	computers.type = "button";
-	const all = model.computers.connected > 0 && model.computers.connected === model.computers.paired;
-	computers.append(
-		element("span", all ? "work-foot__dot work-foot__dot--on" : "work-foot__dot"),
-		element("span", "work-foot__count", computersText(model.computers)),
-	);
+	const count = element("span", "work-foot__count");
+	count.append(...computersText(model.computers));
+	computers.append(element("span", computersDot(model.computers)), count);
 	computers.addEventListener("click", actions.computers);
 	const add = element("button", "work-foot__add");
 	add.type = "button";

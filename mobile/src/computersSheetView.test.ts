@@ -1,0 +1,103 @@
+import type { RecentSource } from "@/lib/team/recentConversations";
+import { momentLabelIn } from "@/lib/ui/clockMoment";
+import { describe, expect, it } from "vitest";
+import { type ComputersState, footComputers, renderComputersSheet, sheetComputers } from "./computersSheetView";
+import { currentLanguage, t } from "./i18n";
+import type { HubRow, ServerRow } from "./ipc";
+import { placeId } from "./personalPlaces";
+
+const NOW = Date.UTC(2026, 11, 22, 9, 0);
+const READ = NOW - 20 * 60_000;
+
+const hub = (id: string, label: string): HubRow => ({ id, box_label: label, endpoint: "192.168.0.12:47821", relay_offered: true });
+
+const host = (id: string, label: string): ServerRow => ({
+	id,
+	label,
+	host: `${id}.example`,
+	port: 22,
+	username: "dev",
+	host_key_fingerprint: "SHA256:x",
+	paired: false,
+	attach_key_confinement: "",
+	has_attach_key: true,
+	has_list_key: true,
+});
+
+const source = (id: string, label: string, reachable: boolean): RecentSource => ({ id, label, reachable, readAtMs: READ, rows: [] });
+
+const state = (overrides: Partial<ComputersState>): ComputersState => ({
+	hubs: [hub("h1", "MacBook")],
+	hubSessions: { h1: { reachable: true } },
+	servers: [],
+	hostChecks: {},
+	...overrides,
+});
+
+const rows = (computers: ReturnType<typeof sheetComputers>) =>
+	computers.map(({ label, connected, server, asOfMs }) => [label, connected, server ?? false, asOfMs]);
+
+describe("the computers sheet", () => {
+	it("lists the servers whose agents a computer brings under it, each answering while its computer does", () => {
+		const said = [
+			source(placeId("h1", "gpu"), "gpu-01", false),
+			source("h1", "MacBook", true),
+			source(placeId("h1", "build"), "build-01", true),
+			source(placeId("h2", "eval"), "eval-01", true),
+		];
+		const hubs = [hub("h1", "MacBook"), hub("h2", "Studio")];
+		expect(
+			rows(sheetComputers(state({ hubs, hubSessions: { h1: { reachable: true }, h2: { reachable: false } }, servers: [host("lab", "Lab")], said }))),
+		).toEqual([
+			["MacBook", true, false, undefined],
+			["build-01", true, true, undefined],
+			["gpu-01", false, true, READ],
+			["Studio", false, false, undefined],
+			["eval-01", false, true, READ],
+			["Lab", true, false, undefined],
+		]);
+	});
+
+	it("gives how old a computer's messages are once it can't be reached", () => {
+		const computers = sheetComputers(state({ hubSessions: { h1: { reachable: false } }, said: [source("h1", "MacBook", false)] }));
+		expect(rows(computers)).toEqual([["MacBook", false, false, READ]]);
+		const sheet = renderComputersSheet(computers, { dismiss: () => {}, pair: () => {}, addHost: () => {} }, NOW);
+		expect(sheet.querySelector(".computers-sheet__state")?.textContent).toBe(
+			t("computers.asOf", { time: momentLabelIn(currentLanguage(), READ, NOW) }),
+		);
+	});
+
+	it("says a server stands under its computer, and one never read only that it isn't connected", () => {
+		const said = [source(placeId("h1", "gpu"), "gpu-01", false)];
+		const sheet = renderComputersSheet(
+			[...sheetComputers(state({ said })), { id: "lab", label: "Lab", connected: false }],
+			{ dismiss: () => {}, pair: () => {}, addHost: () => {} },
+			NOW,
+		);
+		const items = [...sheet.querySelectorAll(".computers-sheet__computer")];
+		expect(items.map((item) => item.classList.contains("computers-sheet__computer--server"))).toEqual([false, true, false]);
+		expect(items.map((item) => item.querySelector(".computers-sheet__state")?.textContent)).toEqual([
+			t("연결됨"),
+			t("computers.asOf", { time: momentLabelIn(currentLanguage(), READ, NOW) }),
+			t("연결 안 됨"),
+		]);
+	});
+});
+
+describe("the foot's count of the sheet", () => {
+	const computer = (label: string, connected: boolean) => ({ id: label, label, connected });
+
+	it("names the only one that can't be reached while another answers", () => {
+		expect(footComputers([computer("MacBook", true), computer("gpu-01", false)])).toEqual({ paired: 2, connected: 1, away: "gpu-01" });
+	});
+
+	it("counts when several can't be reached, none answers, or all do", () => {
+		expect(footComputers([computer("MacBook", true), computer("gpu-01", false), computer("Lab", false)])).toEqual({
+			paired: 3,
+			connected: 1,
+		});
+		expect(footComputers([computer("MacBook", false)])).toEqual({ paired: 1, connected: 0 });
+		expect(footComputers([computer("MacBook", true), computer("gpu-01", true)])).toEqual({ paired: 2, connected: 2 });
+		expect(footComputers([])).toEqual({ paired: 0, connected: 0 });
+	});
+});

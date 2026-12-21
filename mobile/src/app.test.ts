@@ -6141,7 +6141,7 @@ describe("the foot's + and computers entry", () => {
     censusReports = [{ server_id: "lab", server_label: "Loopback lab", outcome: { state: "unreachable", code: "x", detail: "y" } }];
     const root = await launch();
     await vi.waitFor(() =>
-      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.someComputers", { n: 1, of: 2 })));
+      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.cantReach", { name: "Loopback lab" })));
     pick(root, ".work-foot__computers").click();
     await settle();
 

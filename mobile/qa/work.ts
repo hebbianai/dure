@@ -8,8 +8,9 @@
  *   `&scope=waiting|working|pinned` taken;
  * - `servers`: the list at what agents on two servers the laptop reaches
  *   said (#2824), one of them with a long name;
- * - `computers`: the computers sheet over the list, one SSH host not answering;
- * - `some`: the list with that host not answering, as the foot says it;
+ * - `computers`: the computers sheet over the list, a server the laptop
+ *   brings not answering since an hour ago (#2824), `&away=<name>` its name;
+ * - `some`: the list with that server not answering, as the foot says it;
  * - `open`: login-fix's conversation itself, its back counting what waits on the list.
  * The page lays the list out as `app.ts` does, in the same workspace.
  */
@@ -18,7 +19,7 @@ import "./device.css";
 import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
 import { renderAgentChatScreen } from "../src/agentChatView";
 import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/censusView";
-import { renderComputersSheet } from "../src/computersSheetView";
+import { footComputers, renderComputersSheet, sheetComputers } from "../src/computersSheetView";
 import { element } from "../src/dom";
 import { t } from "../src/i18n";
 import { incomingWaits, renderIncoming } from "../src/incomingBanner";
@@ -58,6 +59,21 @@ const servers = [
 	onServer("build", "build-01", "eval-run", 2, ko ? "평가가 끝났어요. 보류 세트에서 92.4%예요." : "The eval finished: 92.4% on the held-out set."),
 	onServer("gpu", "gpu-runner-eu-west-1.corp.example", "index-rebuild", 5, ko ? "검색 인덱스를 다시 만들었어요." : "Rebuilt the search index."),
 ];
+/** The computers sheet's rows: the laptop with its two servers, one of which
+ * stopped answering an hour ago, and the studio. */
+const sheet = sheetComputers({
+	hubs: [
+		{ id: "laptop", box_label: "MacBook Pro", endpoint: "", relay_offered: false },
+		{ id: "studio", box_label: "Studio", endpoint: "", relay_offered: false },
+	],
+	hubSessions: { laptop: { reachable: true }, studio: { reachable: true } },
+	servers: [],
+	hostChecks: {},
+	said: [
+		servers[0],
+		{ ...onServer("gpu", query.get("away") ?? "gpu-01", "train", 70, ""), reachable: false, readAtMs: now - 64 * MINUTE },
+	],
+});
 /** The conversation the list stands over. */
 const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
 let model: CensusModel = {
@@ -72,7 +88,7 @@ let model: CensusModel = {
 				},
 			}
 		: {}),
-	...(scene === "computers" || scene === "some" ? { computers: { paired: 3, connected: 2 } } : {}),
+	...(scene === "computers" || scene === "some" ? { computers: footComputers(sheet) } : {}),
 };
 
 /** login-fix's conversation, which the list stands over. */
@@ -184,14 +200,7 @@ function draw(): void {
 		workspace.append(parts.peek);
 	}
 	view.append(workspace);
-	if (scene === "computers") {
-		const computers = [
-			{ id: "laptop", label: "MacBook Pro", connected: true },
-			{ id: "studio", label: "Studio", connected: true },
-			{ id: "build", label: "build-server", connected: false },
-		];
-		view.append(renderComputersSheet(computers, { dismiss: () => {}, pair: () => {}, addHost: () => {} }));
-	}
+	if (scene === "computers") view.append(renderComputersSheet(sheet, { dismiss: () => {}, pair: () => {}, addHost: () => {} }, now));
 	root.replaceChildren(view);
 }
 draw();

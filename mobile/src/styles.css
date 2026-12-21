@@ -819,6 +819,11 @@ body {
   background: var(--status-run);
 }
 
+/* A server under the computer that brings it: its dot under the computer's name. */
+.computers-sheet__computer--server {
+  padding-inline-start: 17px;
+}
+
 .computers-sheet__label {
   flex: 1;
   min-width: 0;

@@ -36,6 +36,7 @@ const WORK = [
 	["servers", "work.html?scene=servers"],
 	["computers", "work.html?scene=computers"],
 	["some", "work.html?scene=some"],
+	["some-long", "work.html?scene=some&away=gpu-runner-eu-west-1.corp.example"],
 	["open", "work.html?scene=open"],
 	["incoming", "work.html?scene=incoming"],
 	["incoming-plain", "work.html?scene=incoming-plain"],
