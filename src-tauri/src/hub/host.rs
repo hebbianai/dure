@@ -327,6 +327,7 @@ mod tests {
     use dure_hub_protocol::{frame, HubGitStatusResult};
     use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
     use dure_phone_hub::roundtrip::RoundTrip as _;
+    use dure_phone_hub::screen_link::server_messages::ServerMessages;
     use dure_phone_hub::screen_link::wire::{
         self, RemoteAttachAnswer, RemoteAttachRequest, RoundTripRequest,
     };
@@ -421,6 +422,23 @@ mod tests {
         }
     }
 
+    impl ServerMessages for NoBackend {
+        fn request(
+            &self,
+            _: &str,
+            _: &str,
+            _: serde_json::Value,
+            _: Duration,
+            _: dure_phone_hub::permission::Asks<'_>,
+        ) -> Result<serde_json::Value, BackendFailure> {
+            Err(BackendFailure::deadline_exceeded())
+        }
+
+        fn changes(&self, _: &str, _: Duration) -> Result<ChatChanges, BackendFailure> {
+            Err(BackendFailure::deadline_exceeded())
+        }
+    }
+
     /// The hub asks for what `serves` names, and each question is answered by the
     /// half of the app that knows: its main window, or what it reaches over SSH.
     #[test]
@@ -431,10 +449,7 @@ mod tests {
             reached: ScreenAnswers {
                 layout: Arc::default(),
                 chats: Arc::new(NoBackend),
-                servers: Box::new(AppServers {
-                    app: app.handle().clone(),
-                    layout: Arc::default(),
-                }),
+                servers: Box::new(NoBackend),
                 widths: Box::new(|_| {}),
                 key_answers: Box::new(DeclinesEveryKey),
             },

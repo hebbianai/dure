@@ -107,11 +107,11 @@ fn a_server_that_keeps_none_is_asked_nothing_more() {
 /// can't be reached says so.
 #[test]
 fn a_phone_sends_a_server_no_more_than_a_window_does() {
-    let server = server(|_, _| Ok(keeping()));
+    let keeps = server(|_, _| Ok(keeping()));
     let delete = json!({ "command": { "do": "delete", "conversation": "cnv-1", "seq": 1 } });
-    let answer = tauri::async_runtime::block_on(server.ask(PersonalOperation::Command, delete));
+    let answer = tauri::async_runtime::block_on(keeps.ask(PersonalOperation::Command, delete));
     assert_eq!(answer.unwrap_err().code, "team_request_invalid");
-    assert_eq!(sent_to(&server).len(), 1, "only its status");
+    assert_eq!(sent_to(&keeps).len(), 1, "only its status");
     assert!(super::asked("team.personal_upload").is_err());
 
     let away = server(|_, _| Err(BackendHubError::failed("backend_transport_unreachable", "")));
