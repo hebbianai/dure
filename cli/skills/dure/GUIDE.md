@@ -1705,11 +1705,26 @@ When the person has to choose, ask with the choices on a card: give
 question. Their answer comes to you as their message, in the words of what
 they chose; they may answer in their own words instead. The receipt names the
 question's message: once it needs no answer any more, withdraw it with
-`dure notify --withdraw SEQ`. Never ask for a password, a key or a token.
+`dure notify --withdraw SEQ`. Never ask for a password, a key or a token in a
+message or a field: a command that needs one gets it with `dure secret run`.
 
 ```sh
 dure notify --option "Add the column now" --option "Wait for the backfill" "Which migration should I run?"
 dure notify --field "Day=Monday" --field "Time" "When should the release go out?"
+```
+
+When a command needs a password, a key or a code, run it from your own shell
+with `dure secret run NAME=LABEL -- <command...>`. The first run asks the person
+and ends at once with exit 75: run the same command in the same folder again
+when their answer comes. The command then gets the value in `NAME`, and what it
+prints comes back with `[NAME]` in its place. Write `"$NAME"` where the value
+goes, or use a variable the program reads itself, and never put the value in a
+command's arguments. It is used once: it goes when the command succeeds, and an
+hour after the person gave it. It works in a terminal pane on this computer.
+
+```sh
+dure secret run NPM_TOKEN="npm token" -- npm publish
+dure secret run PGPASSWORD="staging database password" -- psql -h db.internal -U app -c "select 1"
 ```
 
 Notify when the person has to act or would want to know now: a decision only

@@ -1838,7 +1838,6 @@ function writeAgentSpawnReport(report, opts, formatters) {
   process.exitCode = formatters.agentSpawnQueryExitCode(report);
 }
 
-
 /** Whether any of the parent flags a new Run takes is given. */
 function hasRunParentOptions(opts) {
   return opts.parent !== undefined || opts.parentWorkspace !== undefined || opts.noParent === true;
@@ -3388,7 +3387,6 @@ function cmdSkills(opts) {
 
 // ---------- 진입점 ----------
 
-
 async function cmdInstall(opts) {
   if (!opts.global || opts.rest.length !== 0) {
     fail("Usage: dure install --global [--json]");
@@ -3494,6 +3492,8 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Uncertain app-independent delivery is checked in Chat, never sent twice
   dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--json] <message...>
                                       Send the person a message, and an agent's files or question; --withdraw SEQ takes one back
+  dure secret run NAME=LABEL [--] <command> [arguments...]
+                                      Run a command with a password, key or code the person gives; the agent never reads it
   dure enter <name> [--draft-wait SECONDS] [--ignore-draft]
                                       Send Enter to submit the current prompt; waits like dure send
                                       while the user has a draft or the agent shows a question or dialog
@@ -4061,9 +4061,9 @@ async function main() {
     }
     return;
   }
-  if (cmd === "notify" || (cmd === "help" && rest[0] === "notify")) {
-    const { runNotifyCommand } = await import("./lib/notify-command.mjs");
-    process.exitCode = await runNotifyCommand(cmd === "help" ? ["--help"] : rest, { loadDescriptor: loadServer });
+  if (["notify", "secret"].includes(cmd === "help" ? rest[0] : cmd)) {
+    const [name, args] = cmd === "help" ? [rest[0], ["--help"]] : [cmd, rest];
+    process.exitCode = name === "secret" ? await (await import("./lib/secret-run-command.mjs")).runSecretCommand(args) : await (await import("./lib/notify-command.mjs")).runNotifyCommand(args, { loadDescriptor: loadServer });
     return;
   }
   if (cmd === "send" || (cmd === "help" && rest[0] === "send")) {

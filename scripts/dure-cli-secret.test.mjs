@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { BackendTransportError } from "../cli/lib/backend-transport-error.mjs";
 import { secretFilter } from "../cli/lib/secret-filter.mjs";
+import { ASKED_EXIT, commandLine, runSecretCommand } from "../cli/lib/secret-run-command.mjs";
 
 const VALUE = Buffer.from("tok-3141-marker");
 const SHOWN = Buffer.from("[NPM_TOKEN]");
@@ -56,5 +58,165 @@ describe("dure secret run takes the value out of what the command prints (#2843)
     const chunk = Buffer.from(`say ${VALUE}`);
     expect(secretFilter(VALUE, SHOWN).write(chunk).toString()).toBe("say [NPM_TOKEN]");
     expect(chunk.every((byte) => byte === 0)).toBe(true);
+  });
+});
+
+/** `dure secret run` with this host's backend: `answer` is the backend's
+ * to each request, and `run` stands in for the command unless it is given
+ * as null, when the command really runs. */
+function secretRun({ answer, capabilities = ["team.personal_secret.v1"], run } = {}) {
+  const requests = [];
+  const runs = [];
+  const output = { stdout: "", stderr: "" };
+  const call = (args, environment = { DURE_AGENT_ID: "agent-1" }) => runSecretCommand(args, {
+    environment,
+    cwd: "/work/site",
+    loadBackend: async () => ({ profile: { id: "local", expected: { capabilities } }, transportOptions: {} }),
+    requestBackend: async (_profile, request) => {
+      requests.push(request);
+      return answer(request);
+    },
+    ...(run === null ? {} : {
+      run: async (command, options) => {
+        runs.push({ command, name: options.name, value: options.value.toString(), cwd: options.cwd });
+        return run ? run(options) : 0;
+      },
+    }),
+    stdout: (text) => { output.stdout += text; },
+    stderr: (text) => { output.stderr += text; },
+    pause: async () => {},
+  });
+  return { call, requests, runs, output };
+}
+
+const refusal = (code, reasonCode) => () => {
+  throw new BackendTransportError("backend_transport_remote_error", { details: { code, ...(reasonCode ? { reasonCode } : {}) } });
+};
+
+const CARD = { conversation: "dm-1", seq: 7 };
+
+describe("dure secret run (#2843)", () => {
+  it("asks for the value and ends at once, naming the command as a shell reads it", async () => {
+    const { call, requests, output } = secretRun({ answer: () => ({ result: { asked: CARD } }) });
+    const exit = await call(["run", "PGPASSWORD=staging password", "--", "psql", "-c", "select 'a'"]);
+    expect(exit).toBe(ASKED_EXIT);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].operation).toBe("team.personal_secret");
+    expect(requests[0].requiredCapabilities).toEqual(["team.personal_secret.v1"]);
+    expect(requests[0].body).toEqual({ schemaVersion: 1, run: {
+      agent: { agentId: "agent-1" }, name: "PGPASSWORD", label: "staging password",
+      command: "psql -c 'select '\\''a'\\'''", folder: "/work/site",
+    } });
+    expect(output.stderr).toContain("Run the same command in this folder again");
+  });
+
+  it("runs the command with the value once it is given, and says it was used when it succeeds", async () => {
+    const answers = [{ result: { value: "tok-3141-marker", card: CARD } }, { result: { used: true } }];
+    const { call, requests, runs, output } = secretRun({ answer: () => answers.shift() });
+    expect(await call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(0);
+    expect(runs).toEqual([{ command: ["npm", "publish"], name: "NPM_TOKEN", value: "tok-3141-marker", cwd: "/work/site" }]);
+    expect(requests[1].body).toEqual({ schemaVersion: 1, used: { agent: { agentId: "agent-1" }, ...CARD } });
+    expect(output.stderr).not.toContain("tok-3141-marker");
+  });
+
+  it("keeps the value for another try when the command fails", async () => {
+    const { call, requests } = secretRun({
+      answer: () => ({ result: { value: "tok-3141-marker", card: CARD } }),
+      run: () => 3,
+    });
+    expect(await call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(3);
+    expect(requests).toHaveLength(1);
+  });
+
+  it("the command's words stay its own, options included", async () => {
+    const { call, runs } = secretRun({ answer: () => ({ result: { value: "tok-3141-marker", card: CARD } }), run: () => 1 });
+    await call(["run", "KEY=deploy key", "./deploy.sh", "--help", "--", "-x"]);
+    expect(runs[0].command).toEqual(["./deploy.sh", "--help", "--", "-x"]);
+  });
+
+  it("says a question for the same name waits, and for another command how to withdraw it", async () => {
+    const same = secretRun({ answer: () => ({ result: { waiting: { ...CARD, same: true } } }) });
+    expect(await same.call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(ASKED_EXIT);
+    expect(same.output.stderr).toContain("Message 7 waits for the person's answer");
+    const other = secretRun({ answer: () => ({ result: { waiting: { ...CARD, same: false } } }) });
+    expect(await other.call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
+    expect(other.output.stderr).toContain("dure notify --withdraw 7");
+  });
+
+  it("names why the person was not asked", async () => {
+    const refused = { notKept: "refused", refusal: { refused: "invalid_ask", why: "key_in_command" } };
+    const key = secretRun({ answer: () => ({ result: { notAsked: refused } }) });
+    expect(await key.call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(1);
+    expect(key.output.stderr).toContain('Write "$NAME" in its place');
+    const long = secretRun({ answer: () => ({ result: { notAsked: { ...refused, refusal: { refused: "invalid_ask", why: "command_too_long" } } } }) });
+    await long.call(["run", "KEY=deploy key", "./deploy.sh"]);
+    expect(long.output.stderr).toContain("put it in a script");
+    const limited = secretRun({ answer: () => ({ result: { notAsked: { notKept: "rate_limited" } } }) });
+    expect(await limited.call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(ASKED_EXIT);
+    expect(limited.output.stderr).toContain("run the command again in a few seconds");
+  });
+
+  it("a process outside the agent's session is told so", async () => {
+    const { call, output, runs } = secretRun({ answer: refusal("team_secret_refused", "not_the_agent") });
+    expect(await call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
+    expect(output.stderr).toContain("Only the agent's own shell");
+    expect(runs).toEqual([]);
+  });
+
+  it("an older backend reads as not available here, asked once", async () => {
+    const before = secretRun({ capabilities: ["team.v1"], answer: () => { throw new Error("never asked"); } });
+    expect(await before.call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
+    expect(before.requests).toEqual([]);
+    expect(before.output.stderr).toContain("update Dure on this host");
+    const unknown = secretRun({ answer: refusal("backend_operation_unsupported") });
+    expect(await unknown.call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
+    expect(unknown.requests).toHaveLength(1);
+    expect(unknown.output.stderr).toContain("update Dure on this host");
+  });
+
+  it("refuses what it can't ask for before asking", async () => {
+    const { call, requests, output } = secretRun({ answer: () => { throw new Error("never asked"); } });
+    expect(await call(["run", "npm", "publish"])).toBe(2);
+    expect(await call(["run", "1KEY=key", "x"])).toBe(2);
+    expect(await call(["run", "KEY=", "x"])).toBe(2);
+    expect(await call(["run", "KEY=key"])).toBe(2);
+    expect(await call(["run", "KEY=key", "x"], {})).toBe(1);
+    expect(output.stderr).toContain("run it from an agent's pane");
+    expect(requests).toEqual([]);
+  });
+
+  it("the command gets the value, and what it prints comes back without it", async () => {
+    const { call, output } = secretRun({
+      answer: (request) => ({ result: request.body.run ? { value: "tok-3141-marker", card: CARD } : { used: true } }),
+      run: null,
+    });
+    const script = "process.stdout.write(`out ${process.env.NPM_TOKEN} done`);"
+      + "process.stderr.write(`err ${process.env.NPM_TOKEN}`);";
+    const exit = await call(["run", "NPM_TOKEN=npm token", process.execPath, "-e", script], { DURE_AGENT_ID: "agent-1" });
+    expect(exit).toBe(0);
+    expect(output.stdout).toBe("out [NPM_TOKEN] done");
+    expect(output.stderr).toContain("err [NPM_TOKEN]");
+    expect(`${output.stdout}${output.stderr}`).not.toContain("tok-3141-marker");
+  });
+
+  it("ends soon after the command, whatever it left running", async () => {
+    const { call } = secretRun({ answer: () => ({ result: { value: "tok-3141-marker", card: CARD } }), run: null });
+    const left = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'],"
+      + " { stdio: 'inherit', detached: true }).unref(); process.exit(4);";
+    const started = Date.now();
+    expect(await call(["run", "NPM_TOKEN=npm token", process.execPath, "-e", left])).toBe(4);
+    expect(Date.now() - started).toBeLessThan(2500);
+  });
+});
+
+describe("the command's text, as a shell reads it back", () => {
+  it.each([
+    [["npm", "publish"], "npm publish"],
+    [["psql", "-c", "select 1"], "psql -c 'select 1'"],
+    [["echo", "it's"], "echo 'it'\\''s'"],
+    [["./deploy.sh", "--key", "$KEY"], "./deploy.sh --key '$KEY'"],
+    [["printf", ""], "printf ''"],
+  ])("%j", (words, line) => {
+    expect(commandLine(words)).toBe(line);
   });
 });

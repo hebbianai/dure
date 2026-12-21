@@ -744,7 +744,7 @@ describe("dure notify asks the person (#2843)", () => {
       desktop: notSent("not_kept"), phone: notSent("not_kept") } });
     for (const [why, says] of [
       ["not_2_to_6_options", "A question has 2 to 6 choices: give --option 2 to 6 times."],
-      ["asks_for_secret", "A field is not for a password, a key or a token: leave secrets out of messages."],
+      ["asks_for_secret", "A field is not for a password, a key or a token: a command that needs one gets it with dure secret run."],
       ["too_many_open", "20 of your questions wait for the person. "
         + "Withdraw one that needs no answer any more first: dure notify --withdraw SEQ."],
       ["a_newer_reason", "Dure did not take the question (a_newer_reason)."],

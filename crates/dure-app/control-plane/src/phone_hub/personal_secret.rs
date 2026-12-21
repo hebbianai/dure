@@ -232,15 +232,15 @@ impl Secrets {
     /// its card.
     fn value_for(&self, run: &Run, agent: &AgentRef) -> Option<(Value, Value)> {
         let (kept, _) = self.kept();
-        let given = kept.iter().find(|it| {
-            &it.agent == agent
+        kept.iter().find_map(|it| {
+            let same = &it.agent == agent
                 && it.name == run.name
                 && it.command == run.command
-                && it.folder == run.folder
-        })?;
-        let value = given.value.as_ref()?;
-        let card = json!({ "conversation": given.conversation, "seq": given.seq });
-        Some((json!(value.text()), card))
+                && it.folder == run.folder;
+            let value = it.value.as_ref().filter(|_| same)?;
+            let card = json!({ "conversation": it.conversation, "seq": it.seq });
+            Some((json!(value.text()), card))
+        })
     }
 
     fn end(
@@ -496,11 +496,13 @@ fn secrets(state: &ServiceState) -> &Secrets {
 }
 
 fn invalid(reason: &str) -> BackendDispatchError {
-    BackendDispatchError::terminal("team_secret_invalid").with_details(json!({ "reason": reason }))
+    BackendDispatchError::terminal("team_secret_invalid")
+        .with_details(json!({ "reasonCode": reason }))
 }
 
 fn refused(reason: &str) -> BackendDispatchError {
-    BackendDispatchError::terminal("team_secret_refused").with_details(json!({ "reason": reason }))
+    BackendDispatchError::terminal("team_secret_refused")
+        .with_details(json!({ "reasonCode": reason }))
 }
 
 fn agent_ref(agent: &Sender) -> Result<AgentRef, BackendDispatchError> {
