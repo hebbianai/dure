@@ -348,13 +348,18 @@ log_codes! {
         Register => "register",
     }
 
-    /// The kind of a failure, as the backend sorts it.
+    /// The kind of a failure, as the backend sorts it. These name a failure
+    /// in the log; none refuses anything.
     FailureKind {
         RequestInvalid => "request_invalid",
+        // Not a refusal: runtime_unavailable
         RuntimeUnavailable => "runtime_unavailable",
+        // Not a refusal: credential_unavailable
         CredentialUnavailable => "credential_unavailable",
+        // Not a refusal: credential_stale
         CredentialStale => "credential_stale",
         SourceBusy => "source_busy",
+        // Not a refusal: runtime_conflict
         RuntimeConflict => "runtime_conflict",
         LaunchFailed => "launch_failed",
         ExplicitRecoveryRequired => "explicit_recovery_required",
