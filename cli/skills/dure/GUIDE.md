@@ -530,7 +530,10 @@ Automatic account recovery moves an agent only within its account's organization
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
 instead. An agent on a registered account that is not on the recovery list also
-stays there. `dure runs recovery NAME on|off` changes either later.
+stays there. `dure runs recovery NAME on|off` changes either later. While
+recovery switches accounts, `dure recovery get` marks each account the list
+leaves out `not on the recovery list`, and `dure runs switch-account` says so
+when it moves an agent to one.
 
 ## Switch an existing Agent's account
 

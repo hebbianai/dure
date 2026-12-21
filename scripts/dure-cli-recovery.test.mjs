@@ -296,7 +296,7 @@ test("get lists each login once with its local profile name, usage windows and r
   assert.deepEqual({ ...report, registeredAccounts: undefined }, { ...result, registeredAccounts: undefined });
   assert.deepEqual(report.registeredAccounts, [
     { referenceId: "acc-personal", aliasReferenceIds: [], credentialGeneration: "credential-v2-personal",
-      name: null, profileName: "claude-personal", signedIn: true, usage: null, organization: null, agentRan: null },
+      name: null, profileName: "claude-personal", signedIn: true, usage: null, organization: null, agentRan: null, recoveryListed: null },
     { referenceId: "acc-work-a", aliasReferenceIds: ["acc-work-b"], credentialGeneration: "credential-v2-work",
       name: null, profileName: "claude-work", signedIn: true, usage: {
         fiveHour: { usedPercent: 42, resetsAtMs: NOW + 2 * HOUR + 10 * MINUTE,
@@ -308,9 +308,9 @@ test("get lists each login once with its local profile name, usage windows and r
         modelWeekly: [], otherWindows: [], groupWindows: [], resetWindows: [],
         observedAtMs: NOW - 12 * MINUTE, credits: null, usageResetsAvailable: null, lastCheck: null,
         lastRenewal: null },
-      organization: null, agentRan: null },
+      organization: null, agentRan: null, recoveryListed: null },
     { referenceId: "acc-unmatched", aliasReferenceIds: [], credentialGeneration: "credential-v2-elsewhere",
-      name: null, profileName: null, signedIn: null, usage: null, organization: null, agentRan: null },
+      name: null, profileName: null, signedIn: null, usage: null, organization: null, agentRan: null, recoveryListed: null },
   ]);
 });
 
@@ -525,6 +525,51 @@ test("a policy name labels its login and its ID is offered first", async () => {
   ]);
 });
 
+test("get marks each account the recovery list leaves out while recovery switches accounts (#3155)", async () => {
+  const { home, environment } = localAccountsFixture({ profiles: { "claude-work": "credential-v2-work",
+    "claude-spare": "credential-v2-spare", "claude-team": "credential-v2-team" } });
+  const result = { schemaVersion: 1, logins: [], profiles: [
+    claudeProfile("acc-work-a", "credential-v2-work"), claudeProfile("acc-work-b", "credential-v2-work"),
+    claudeProfile("acc-spare", "credential-v2-spare"), claudeProfile("acc-team", "credential-v2-team"),
+  ], policy: { schemaVersion: 1, providerId: "claude", revision: 4, enabled: true, accounts: [
+    // The list names one login by an alias's credential, and one by its ID
+    // under a credential since replaced, as the backend matches either.
+    { profile: claudeProfile("acc-work-b", "credential-v2-work"), name: "Work" },
+    { profile: claudeProfile("acc-team", "credential-v2-team-old"), name: "Team" },
+  ], activatedAtMs: 1, updatedAtMs: 2 } };
+  const human = accountsCommand({ result, home, environment });
+  assert.equal(await human.run(), true);
+  const lines = human.output.join("\n").split("\n");
+  assert.deepEqual(lines.slice(0, 5), [
+    "claude accounts on backend local (automatic recovery: on, revision 4)",
+    "  acc-work-b  Work (claude-work)  usage unknown",
+    "              same login, also registered as acc-work-a",
+    "  acc-spare   claude-spare        not on the recovery list · usage unknown",
+    "  acc-team    Team (claude-team)  usage unknown",
+  ]);
+  assert.equal(lines[5], "An account not on the recovery list is one automatic recovery never moves an agent to, " +
+    "and an agent on it stays there at its limit unless dure runs recovery NAME on turned recovery on for that " +
+    "agent. dure recovery put changes the list; copy its accounts from get --json.");
+  const json = accountsCommand({ result, home, environment, args: ["--json"] });
+  assert.equal(await json.run(), true);
+  assert.deepEqual(JSON.parse(json.output[0]).registeredAccounts.map(({ referenceId, recoveryListed }) =>
+    ({ referenceId, recoveryListed })), [
+    { referenceId: "acc-work-b", recoveryListed: true },
+    { referenceId: "acc-spare", recoveryListed: false },
+    { referenceId: "acc-team", recoveryListed: true },
+  ]);
+
+  // With switching off, or no policy, the list decides nothing.
+  for (const policy of [{ ...result.policy, enabled: false, continueAfterReset: true }, null]) {
+    const off = accountsCommand({ result: { ...result, policy }, home, environment });
+    assert.equal(await off.run(), true);
+    assert.ok(!off.output.join("\n").includes("not on the recovery list"));
+    const offJson = accountsCommand({ result: { ...result, policy }, home, environment, args: ["--json"] });
+    assert.equal(await offJson.run(), true);
+    assert.ok(JSON.parse(offJson.output[0]).registeredAccounts.every(({ recoveryListed }) => recoveryListed === null));
+  }
+});
+
 test("a remote backend's usage and sign-in come from its host without this computer's profile names", async () => {
   const { home, environment } = localAccountsFixture({ profiles: { "claude-work": "credential-v2-work" } });
   const result = { schemaVersion: 1, policy: null, profiles: [claudeProfile("acc-work-a", "credential-v2-work")],
@@ -539,7 +584,7 @@ test("a remote backend's usage and sign-in come from its host without this compu
         modelWeekly: [],
         otherWindows: [], groupWindows: [], resetWindows: [], observedAtMs: NOW, credits: null, usageResetsAvailable: null, lastCheck: null,
         lastRenewal: null },
-      organization: null, agentRan: null },
+      organization: null, agentRan: null, recoveryListed: null },
   ]);
   const human = accountsCommand({ result, kind: "ssh", home, environment });
   assert.equal(await human.run(), true);
