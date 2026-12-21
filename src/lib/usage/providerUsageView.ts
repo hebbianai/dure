@@ -3,13 +3,7 @@
 // Claude collector install. The badge popover and Settings → Stats & Usage
 // both render this one view, so the two screens cannot drift apart again.
 import { type Lang, t } from "@/lib/i18n";
-import type {
-	AccountUsageCheck,
-	ClaudeCollectorState,
-	ClaudeUsageSnapshot,
-	CodexUsageSnapshot,
-	UsageRecentReport,
-} from "@/lib/ipc";
+import type { ClaudeCollectorState, UsageRecentReport } from "@/lib/ipc";
 import {
 	loginGeneralLimits,
 	loginResetWindows,
@@ -19,8 +13,9 @@ import {
 } from "@/lib/usage/accountUsageMeter";
 import { usageProviderName } from "@/lib/usage/accountUsageProfiles";
 import {
+	type AccountUsageCheck,
 	accountLoginUsage,
-	accountSnapshotForCredential,
+	accountUsageCheck,
 	type ResetWindow,
 	shownResetWindows,
 	type UncheckedUsage,
@@ -190,7 +185,7 @@ interface ClaudeFacts {
 	/** Some account's limits were read, so a missing reading is this
 	 * account's own. A check's attempt alone reads none. */
 	scoped: boolean;
-	snapshot: ClaudeUsageSnapshot | undefined;
+	check: AccountUsageCheck | undefined;
 	/** When the account's limits were read, in epoch seconds. */
 	capturedAt: number | null;
 	/** The limits came from the account usage check, not the statusLine. */
@@ -219,10 +214,7 @@ function claudeFacts(
 		u5.claudeLogins?.some(
 			(entry) => parseLoginUsage(entry.usage)?.capturedAtMs != null,
 		) ?? false;
-	const snapshot = accountSnapshotForCredential(
-		u5.claudeAccountSnapshots,
-		account?.id,
-	);
+	const check = accountUsageCheck(login);
 	const usage: ProviderUsage = {
 		...u5.claude,
 		...NO_RATE_LIMIT,
@@ -233,14 +225,10 @@ function claudeFacts(
 	const meter = claudeMeter(usage, nowSec);
 	return {
 		scoped,
-		snapshot,
+		check,
 		capturedAt,
-		// The newer reading wins and a tie goes to the check, so a reading
-		// captured when the check's last success was is the check's.
-		fromCheck:
-			snapshot?.capturedAt != null &&
-			login?.capturedAtMs === snapshot.capturedAt * 1000,
-		unchecked: uncheckedUsage(snapshot, capturedAt),
+		fromCheck: login?.source === "check",
+		unchecked: uncheckedUsage(check, capturedAt),
 		usage,
 		usedTokens: claudeUsedTokens(usage),
 		meter,
@@ -401,7 +389,7 @@ function claudeSourceSentence(
 ): string {
 	const { meter } = facts;
 	const checked = facts.fromCheck
-		? accountCheckSource(facts.snapshot, nowSec)
+		? accountCheckSource(facts.check, nowSec)
 		: null;
 	if (checked) return checked;
 	if (meter.pct != null) {
@@ -439,7 +427,7 @@ function claudeUsageView({
 		notices: presentNotices([
 			...claudeSource(facts, collector, nowSec, language),
 			// The check failed and the limits shown are not its own.
-			facts.snapshot?.error && !facts.fromCheck && !facts.unchecked
+			facts.check?.error && !facts.fromCheck && !facts.unchecked
 				? t("usage.status.checkFailed")
 				: null,
 			limitsShown
@@ -459,7 +447,7 @@ interface CodexFacts {
 	scoped: boolean;
 	/** This account is known only from reattach observations. */
 	observedOnly: boolean;
-	snapshot: CodexUsageSnapshot | undefined;
+	check: AccountUsageCheck | undefined;
 	usage: ProviderUsage;
 	dailyTotal: number;
 	unattributedTotal: number;
@@ -479,19 +467,12 @@ function codexFacts(
 		u5.codexAccounts,
 		credentialId,
 	);
-	const snapshot = accountSnapshotForCredential(
-		u5.codexAccountSnapshots,
-		credentialId,
-	);
-	const usage = withCodexCheck(
-		resolved.usage,
-		accountLoginUsage(u5.codexLogins, credentialId),
-		nowSec,
-	);
+	const login = accountLoginUsage(u5.codexLogins, credentialId);
+	const usage = withCodexCheck(resolved.usage, login, nowSec);
 	return {
 		scoped: resolved.scoped,
 		observedOnly: Boolean(resolved.observedOnly),
-		snapshot,
+		check: accountUsageCheck(login),
 		usage,
 		dailyTotal: u24
 			? codexUsageForAccount(u24.codex, u24.codexAccounts, credentialId).usage
@@ -536,13 +517,13 @@ function codexTip(facts: CodexFacts, working: number): string {
 }
 
 function codexNotices(facts: CodexFacts, nowSec: number): string[] {
-	const { snapshot } = facts;
-	const ago = usageDurationLabel(fmtAgo(snapshot?.capturedAt, nowSec)) ?? "—";
-	const source = snapshot?.capturedAt
-		? snapshot.error
+	const { check } = facts;
+	const ago = usageDurationLabel(fmtAgo(check?.capturedAt, nowSec)) ?? "—";
+	const source = check?.capturedAt
+		? check.error
 			? t("usage.source.appServerFailedKeepLast", { ago })
 			: t("usage.source.appServerCaptured", { ago })
-		: snapshot?.error
+		: check?.error
 			? t("usage.status.checkFailed")
 			: facts.meter.pct == null && facts.modelMeters.length === 0
 				? t("usage.status.noneObserved")
@@ -609,9 +590,8 @@ function antigravityUsageView({
 	const quotas =
 		providerAccountMeter("antigravity", u5, account?.id, account?.dir, nowSec)
 			?.separate ?? [];
-	const check = accountSnapshotForCredential(
-		u5.antigravityAccountSnapshots,
-		account?.id,
+	const check = accountUsageCheck(
+		accountLoginUsage(u5.antigravityLogins, account?.id),
 	);
 	const source = account
 		? (accountCheckSource(check, nowSec) ??
@@ -659,14 +639,15 @@ const USAGE_SURFACES: Record<UsageRefreshProvider, UsageSurface> = {
 		view: codexUsageView,
 		separateLimitName: () => t("usage.codex.separateModel"),
 		credits: (u5, id, nowSec, reached) => {
-			const snapshot = accountSnapshotForCredential(
-				u5.codexAccountSnapshots,
-				id,
-			);
-			const credits = accountLoginUsage(u5.codexLogins, id)?.credits ?? null;
+			const login = accountLoginUsage(u5.codexLogins, id);
+			const check = accountUsageCheck(login);
 			return [
-				codexResetCreditsLabel(snapshot, nowSec),
-				codexCreditsLabel(snapshot, credits, nowSec, reached),
+				codexResetCreditsLabel(
+					check,
+					login?.usageResetsAvailable ?? null,
+					nowSec,
+				),
+				codexCreditsLabel(check, login?.credits ?? null, nowSec, reached),
 			];
 		},
 	},

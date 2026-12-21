@@ -9,9 +9,9 @@
 import type { AccountUsageObservation } from "@/lib/agents/usageLimitHandoffPolicy";
 import type { UsageRecentReport } from "@/lib/ipc";
 import {
+	accountCheckFreshness,
 	accountLoginUsage,
-	accountSnapshotForCredential,
-	accountSnapshotFreshness,
+	accountUsageCheck,
 } from "@/lib/usage/accountUsageSnapshots";
 import type {
 	RegisteredLoginReading,
@@ -79,15 +79,10 @@ const READINGS: Partial<
 	claude: (report, account) =>
 		loginReading(accountLoginUsage(report.claudeLogins, account.id)),
 	codex: (report, account, nowSec) => {
-		const reading = loginReading(
-			accountLoginUsage(report.codexLogins, account.id),
-		);
-		const snapshot = accountSnapshotForCredential(
-			report.codexAccountSnapshots,
-			account.id,
-		);
+		const login = accountLoginUsage(report.codexLogins, account.id);
+		const reading = loginReading(login);
 		// A check that failed since, or is old, observed nothing current.
-		return accountSnapshotFreshness(snapshot, nowSec) === "fresh"
+		return accountCheckFreshness(accountUsageCheck(login), nowSec) === "fresh"
 			? reading
 			: { ...reading, observedAtSec: null };
 	},

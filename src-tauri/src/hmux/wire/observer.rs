@@ -132,6 +132,10 @@ pub struct ObserverApprovalRequest {
     /// it: a card offers that choice only with it, and shows it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub always_rule: Option<String>,
+    /// Why the program asks, as its dialog says under the request, beside
+    /// `dialog_name`: a card shows it with the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl fmt::Debug for ObserverApprovalRequest {
@@ -143,7 +147,11 @@ impl fmt::Debug for ObserverApprovalRequest {
             .field("summary_len", &self.summary.len())
             .field("choices", &self.choices)
             .field("dialog_named", &self.dialog_name.is_some())
-            .field("always_rule_len", &self.always_rule.as_ref().map(String::len))
+            .field(
+                "always_rule_len",
+                &self.always_rule.as_ref().map(String::len),
+            )
+            .field("reason_len", &self.reason.as_ref().map(String::len))
             .finish()
     }
 }
@@ -321,6 +329,7 @@ pub(crate) fn project_agent_runtime_state(
                 dialog_name: request.dialog_name,
                 whole: request.whole,
                 always_rule: request.always.map(|always| always.rule),
+                reason: request.reason,
             })
         }),
         question_request: state

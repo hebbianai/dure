@@ -340,7 +340,7 @@ describe("installQuickMessageHost", () => {
 		await host.tell({ kind: "choose", seq: 1, id: pi.recipient.id });
 		expect(host.last().chosen).toBeNull();
 		await host.tell({ kind: "openInDure", id: pi.recipient.id });
-		expect(host.deps.openRow).toHaveBeenCalledWith({ key: pi.recipient.id, agentId: "agent-pi" });
+		expect(host.deps.openRow).toHaveBeenCalledWith({ key: pi.recipient.id });
 		// The box keeps the focus until Dure has it, so nothing gives the front back.
 		expect(host.deps.hide).not.toHaveBeenCalled();
 		inFront();

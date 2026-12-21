@@ -3,6 +3,10 @@ name: Public repository
 on:
   pull_request:
     branches: [main]
+    # Closing also starts a run: in the pull request's concurrency group below, it
+    # cancels the run still going, which GitHub leaves going otherwise and which
+    # would take its turn for hosted macOS runners (#2866). It skips every job.
+    types: [opened, synchronize, reopened, closed]
   # Each entry of main's merge queue, on the commit the queue then puts on main.
   # The queue waits for this workflow's required result on that commit (#1598).
   merge_group:
@@ -47,6 +51,8 @@ concurrency:
 jobs:
   plan:
     name: Select public checks
+    # A closed pull request's run checks nothing: every job below needs this one.
+    if: ${{ github.event.action != 'closed' }}
     runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     # Up to 15 minutes of giving way on a pull request, then the plan.
     timeout-minutes: ${{ github.event_name == 'pull_request' && 25 || 5 }}
@@ -1170,8 +1176,9 @@ jobs:
       - dependency-advisories
     # A cancelled pull request or merge queue run still fails this required
     # check, because GitHub counts a skipped one as passed. A cancelled push or
-    # dispatch run stays cancelled instead of reporting a failure.
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || !cancelled() }}
+    # dispatch run stays cancelled instead of reporting a failure. A closed pull
+    # request's run reports nothing: nothing waits for its result.
+    if: ${{ github.event.action != 'closed' && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || !cancelled()) }}
     runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     timeout-minutes: 2
     steps:

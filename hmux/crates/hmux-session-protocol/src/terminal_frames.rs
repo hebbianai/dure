@@ -239,6 +239,13 @@ pub struct AgentApprovalRequest {
     /// predate it never send it, and a reporter's is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub always: Option<AgentApprovalAlways>,
+    /// On a projection, why the program asks, as its dialog says under the
+    /// request, such as a safety check's finding, only beside `dialog_name`:
+    /// a surface shows it with the request. The program says it nowhere
+    /// else. Hosts that predate the field never send it, and a reporter's is
+    /// ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// What allowing a request always saves, so that its provider stops asking
@@ -430,6 +437,13 @@ fn is_dialog_text(text: &str) -> bool {
 }
 
 impl AgentApprovalRequest {
+    /// Whether `reason` can say why a program asks (`reason`): one line with
+    /// something to read, no longer than a summary.
+    #[must_use]
+    pub fn is_reason(reason: &str) -> bool {
+        is_dialog_text(reason) && reason.len() <= AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES
+    }
+
     /// The answers a surface may offer now: the provider's, while the
     /// request's dialog is on the terminal (`dialog_name`), and else none.
     #[must_use]
@@ -483,6 +497,7 @@ impl AgentApprovalRequest {
                 .always
                 .as_ref()
                 .is_none_or(AgentApprovalAlways::is_valid)
+            && self.reason.as_deref().is_none_or(Self::is_reason)
             && self.choices.len() <= 3
             && distinct
             && self.choices.contains(&AgentApprovalChoice::Approve)
@@ -508,6 +523,7 @@ impl fmt::Debug for AgentApprovalRequest {
                 "always_rule_len",
                 &self.always.as_ref().map(|always| always.rule.len()),
             )
+            .field("reason_len", &self.reason.as_ref().map(String::len))
             .finish()
     }
 }

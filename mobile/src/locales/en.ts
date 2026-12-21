@@ -687,6 +687,8 @@ export const en: Record<string, string> = {
   "work.foot.someComputers": "{n} of {of} computers connected",
   "work.foot.computers.one": "1 computer connected",
   "work.foot.computers.other": "{n} computers connected",
+  "work.foot.cantReach": "Can't reach {name}",
+  "computers.asOf": "Messages as of {time}",
   "work.peek": "Back to {name}",
   "work.back.waiting": "Back, {n} waiting",
   "work.incoming.dismiss": "Dismiss",

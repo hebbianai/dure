@@ -23,9 +23,10 @@ pub(super) struct ReportedPrompt {
 }
 
 /// What a question or approval asks, as its provider's adapter described it.
+/// An approval is boxed, as in a projection: it is the larger by far.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum PromptRequest {
-    Approval(AgentApprovalRequest),
+    Approval(Box<AgentApprovalRequest>),
     Question(AgentQuestionRequest),
 }
 
@@ -38,7 +39,9 @@ impl PromptRequest {
         question: Option<&AgentQuestionRequest>,
     ) -> Option<Self> {
         match attention {
-            AgentRuntimeAttention::ApprovalRequired => approval.cloned().map(Self::Approval),
+            AgentRuntimeAttention::ApprovalRequired => {
+                approval.map(|request| Self::Approval(Box::new(request.clone())))
+            }
             AgentRuntimeAttention::InputRequired => question.cloned().map(Self::Question),
             AgentRuntimeAttention::None | AgentRuntimeAttention::Error => None,
         }
@@ -61,7 +64,7 @@ impl PromptRequest {
         Option<Box<AgentQuestionRequest>>,
     ) {
         match request {
-            Some(Self::Approval(request)) => (Some(Box::new(request)), None),
+            Some(Self::Approval(request)) => (Some(request), None),
             Some(Self::Question(request)) => (None, Some(Box::new(request))),
             None => (None, None),
         }
@@ -86,10 +89,11 @@ impl PromptRequest {
     /// that dialog when its adapter says how it is drawn, which it keeps only
     /// while the dialog takes an answer (`TerminalReplay::answerable`).
     /// Neither carries the dialog or its drawing, and the Host reads what
-    /// "Always allow" saves from the dialog itself.
+    /// "Always allow" saves, and why the program asks, from the dialog
+    /// itself.
     fn shown(&self) -> Self {
         match self {
-            Self::Approval(request) => Self::Approval(AgentApprovalRequest {
+            Self::Approval(request) => Self::Approval(Box::new(AgentApprovalRequest {
                 dialog_name: request
                     .dialog
                     .as_ref()
@@ -97,8 +101,9 @@ impl PromptRequest {
                     .map(|dialog| dialog.name.clone()),
                 dialog: None,
                 always: None,
-                ..request.clone()
-            }),
+                reason: None,
+                ..AgentApprovalRequest::clone(request)
+            })),
             Self::Question(request) => Self::Question(AgentQuestionRequest {
                 dialog_name: request
                     .dialog
@@ -133,12 +138,13 @@ impl PromptRequest {
             return None;
         }
         Some(match self {
-            Self::Approval(request) => Self::Approval(AgentApprovalRequest {
+            Self::Approval(request) => Self::Approval(Box::new(AgentApprovalRequest {
                 dialog: None,
                 dialog_name: None,
                 always: None,
-                ..request
-            }),
+                reason: None,
+                ..*request
+            })),
             Self::Question(request) => Self::Question(AgentQuestionRequest {
                 dialog: None,
                 drawing: None,
@@ -162,7 +168,7 @@ impl AgentStateReportObservation {
     /// It, carrying `request` in place of its own.
     pub(super) fn asking(self, request: Option<PromptRequest>) -> Self {
         let (approval_request, question_request) = match request {
-            Some(PromptRequest::Approval(request)) => (Some(request), None),
+            Some(PromptRequest::Approval(request)) => (Some(*request), None),
             Some(PromptRequest::Question(request)) => (None, Some(request)),
             None => (None, None),
         };
@@ -252,7 +258,7 @@ mod tests {
     fn approval(name: Option<&str>) -> ReportedPrompt {
         ReportedPrompt {
             attention: AgentRuntimeAttention::ApprovalRequired,
-            request: Some(PromptRequest::Approval(AgentApprovalRequest {
+            request: Some(PromptRequest::Approval(Box::new(AgentApprovalRequest {
                 tool_name: "Bash".into(),
                 summary: "cargo test".into(),
                 choices: vec![AgentApprovalChoice::Approve, AgentApprovalChoice::Deny],
@@ -264,7 +270,8 @@ mod tests {
                 }),
                 dialog_name: None,
                 always: None,
-            })),
+                reason: None,
+            }))),
         }
     }
 
@@ -402,6 +409,20 @@ mod tests {
             panic!("an approval shows as an approval");
         };
         assert_eq!((shown.dialog, shown.dialog_name), (None, None));
+        // Why the program asks comes from its dialog, never from a reporter.
+        let mut said = approval(Some("approve Bash: cargo test"));
+        if let Some(PromptRequest::Approval(request)) = &mut said.request {
+            request.reason = Some("Reported".into());
+        }
+        let Some(PromptRequest::Approval(shown)) = said.shown_request() else {
+            panic!("an approval shows as an approval");
+        };
+        assert_eq!(shown.reason, None);
+        let Some(PromptRequest::Approval(unshown)) = said.request.and_then(PromptRequest::unshown)
+        else {
+            panic!("an approval shows as an approval");
+        };
+        assert_eq!(unshown.reason, None);
     }
 
     #[test]

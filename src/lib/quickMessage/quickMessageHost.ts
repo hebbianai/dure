@@ -362,7 +362,6 @@ export function installQuickMessageHost({
 						openRow({
 							key: target.recipient.id,
 							...(target.conversation ? { place: target.conversation } : {}),
-							...(target.agentId === undefined ? {} : { agentId: target.agentId }),
 						}),
 					"could not open the agent in Work",
 				);

@@ -10,29 +10,12 @@ import { useUsageLimitHandoff } from "./useUsageLimitHandoff";
 
 vi.mock("@/lib/ipc", () => ({
 	usageRecent: vi.fn(async () => ({
-		codexAccountSnapshots: [
-			{
-				credentialId: "account-next",
-				capturedAt: Date.now() / 1000,
-				attemptedAt: Date.now() / 1000,
-				error: null,
-				rateLimits: [
-					{
-						limitId: "codex",
-						limitName: null,
-						usedPercent: 10,
-						usedPercentWeekly: 20,
-						resetsAt: null,
-						weeklyResetsAt: null,
-					},
-				],
-			},
-		],
 		codexLogins: [
 			{
 				credentialId: "account-next",
 				usage: {
 					capturedAtMs: Date.now(),
+					source: "check",
 					fiveHour: { usedPercent: 10, resetsAtMs: null },
 					weekly: { usedPercent: 20, resetsAtMs: null },
 				},

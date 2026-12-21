@@ -536,14 +536,16 @@ describe("settleFileTimes", () => {
 
 describe("a release that starts from the archive, with Cargo", () => {
   // The fixture's Cargo builds in its own target, as a release does, whatever
-  // Cargo's own configuration says.
+  // Cargo's own configuration says. Its output stays plain text, so the
+  // Compiling and Fresh lines read below carry no color codes, even in a job
+  // that sets CARGO_TERM_COLOR=always for every step.
   const environment = Object.fromEntries(
     Object.entries(process.env).filter(
       ([name]) => !/^(CARGO_TARGET_DIR|CARGO_BUILD_.+|CARGO_INCREMENTAL|RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|RUSTC_WRAPPER)$/.test(name),
     ),
   );
   function cargo(root, ...args) {
-    const env = { ...environment, CARGO_TARGET_DIR: path.join(root, "ws/target") };
+    const env = { ...environment, CARGO_TARGET_DIR: path.join(root, "ws/target"), CARGO_TERM_COLOR: "never" };
     const result = spawnSync("cargo", args, { cwd: path.join(root, "ws"), encoding: "utf8", env });
     if (result.status !== 0) throw new Error(`cargo ${args.join(" ")} failed: ${result.error ?? result.stderr}`);
     return result.stderr;
