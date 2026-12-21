@@ -73,6 +73,9 @@ describe("QuickMessageShortcutSetting", () => {
 		await press("KeyK", { shiftKey: true });
 		const include = t("settings.shortcuts.quickMessage.includeModifier", { control: "Ctrl", alt: "Alt", command: "Super" });
 		expect(within(quickRow()).getByText(include)).toBeTruthy();
+		// The key that ends an input method's composition is the input method's.
+		fireEvent.keyDown(window, { code: "Enter", ctrlKey: true, keyCode: 229 });
+		expect(within(quickRow()).getByText(include)).toBeTruthy();
 		await press("CapsLock", { ctrlKey: true });
 		expect(within(quickRow()).getByText(t("settings.shortcuts.quickMessage.notHeld"))).toBeTruthy();
 		expect(isShortcutCaptureActive()).toBe(true);

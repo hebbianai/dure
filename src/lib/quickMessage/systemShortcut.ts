@@ -14,6 +14,7 @@ import {
 	resolveShortcuts,
 	type ShortcutOverrides,
 } from "@/lib/settings/shortcutBindings";
+import { composingKey } from "@/lib/ui/imeComposition";
 import type { DesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 interface SystemKey {
@@ -138,7 +139,7 @@ export function systemShortcutFrom(value: unknown): string | null {
 /** What a key pressed while recording makes: nothing yet, an end to the
  * recording, a refusal and why, or the shortcut. */
 export type SystemShortcutPress =
-	/** Modifiers alone so far, or an input method composing. */
+	/** Modifiers alone so far, or a key of an input method's composition. */
 	| { kind: "waiting" }
 	/** Escape alone: the recording ends and nothing changes. */
 	| { kind: "cancel" }
@@ -154,7 +155,10 @@ export interface SystemShortcutEvent {
 	altKey: boolean;
 	shiftKey: boolean;
 	metaKey: boolean;
-	isComposing?: boolean;
+	/** What composingKey reads: the key that ends a composition is the input
+	 * method's too. */
+	isComposing: boolean;
+	keyCode: number;
 }
 
 const MODIFIER_CODES = new Set([
@@ -176,7 +180,7 @@ const MODIFIER_CODES = new Set([
 /** Reads one key press while the person records the shortcut on this
  * desktop. */
 export function readSystemShortcut(event: SystemShortcutEvent, platform: DesktopPlatform): SystemShortcutPress {
-	if (event.isComposing || MODIFIER_CODES.has(event.code)) return { kind: "waiting" };
+	if (composingKey(event) || MODIFIER_CODES.has(event.code)) return { kind: "waiting" };
 	const modifiers = new Set<Modifier>();
 	if (event.ctrlKey) modifiers.add("Control");
 	if (event.altKey) modifiers.add("Alt");

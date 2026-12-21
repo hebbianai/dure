@@ -62,13 +62,15 @@ const LEFT_OUT = new Set([
 /** Keys a page can see that the parser does not read. */
 const OTHER_CODES = ["IntlBackslash", "IntlRo", "IntlYen", "ContextMenu", "NumpadComma", "Lang1", "F25", "Help", ""];
 
-type Mods = Partial<Pick<SystemShortcutEvent, "ctrlKey" | "altKey" | "shiftKey" | "metaKey" | "isComposing">>;
+type Mods = Partial<Omit<SystemShortcutEvent, "code">>;
 const press = (code: string, mods: Mods = {}): SystemShortcutEvent => ({
 	code,
 	ctrlKey: false,
 	altKey: false,
 	shiftKey: false,
 	metaKey: false,
+	isComposing: false,
+	keyCode: 0,
 	...mods,
 });
 const accelerator = (code: string, mods: Mods = {}, platform: "macos" | "windows" | "linux" = "windows") => {
@@ -105,11 +107,13 @@ describe("readSystemShortcut", () => {
 		expect(readSystemShortcut(optionK, "macos")).toEqual({ kind: "shortcut", accelerator: "Alt+Super+KeyK" });
 	});
 
-	it("waits while only modifiers are down, and while an input method composes", () => {
+	it("waits while only modifiers are down, and on an input method's keys", () => {
 		for (const code of ["ControlLeft", "ControlRight", "AltLeft", "AltRight", "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight", "OSLeft"]) {
 			expect(accelerator(code, { ctrlKey: true, shiftKey: true }), code).toBe("waiting");
 		}
 		expect(accelerator("KeyK", { ctrlKey: true, isComposing: true })).toBe("waiting");
+		// WebKit sends the key that ends a composition after it, as keyCode 229.
+		expect(accelerator("Enter", { ctrlKey: true, keyCode: 229 })).toBe("waiting");
 	});
 
 	it("refuses a key with Shift alone or no modifier", () => {
