@@ -4,10 +4,13 @@ import { useDocumentVisible } from "@/components/common/useDocumentVisible";
 import { useConversationContinuation } from "@/components/sessions/useConversationContinuation";
 import { usePaneVisible } from "@/components/workspace/usePaneVisible";
 import { useWorkspaceRuntimeActive } from "@/components/workspace/WorkspaceRuntimeContext";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { carryUnsentToContinuation } from "@/lib/sessions/recovery/continuedConversationDrafts";
 import { noteContinuedConversation } from "@/lib/sessions/recovery/continuedConversationNotes";
 import { isKnownContinuation } from "@/lib/sessions/recovery/continuedConversations";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { agentKey } from "@/lib/work/conversationList";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { isAgentPaneMounted } from "@/lib/workspace/layout/agentPaneLocations";
 import { followConversationInPane } from "@/lib/workspace/pane/followConversationInPane";
@@ -94,13 +97,22 @@ export function useFollowNewConversation(
 }
 
 export function useFollowConversationInWork(agent: Agent): void {
-	const followColumn = useWorkViewStore((state) => state.followColumn);
+	const select = useWorkConversationStore((state) => state.select);
+	const profile = agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
+	const currentKey = agentKey(profile, agent.id);
 	const show = useCallback(
-		(next: string) => {
-			followColumn(agent.id, next);
+		(nextId: string) => {
+			if (useWorkConversationStore.getState().selected !== currentKey) {
+				return false;
+			}
+			const next = findAgent(nextId);
+			const nextProfile = next
+				? (agentManagerBackendProfileId(next) ?? LOCAL_BACKEND_PROFILE)
+				: profile;
+			select(agentKey(nextProfile, nextId));
 			return true;
 		},
-		[agent.id, followColumn],
+		[currentKey, profile, select],
 	);
 	useFollowNewConversation(agent, show);
 }

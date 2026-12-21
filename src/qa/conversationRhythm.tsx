@@ -6,9 +6,11 @@ import type { AgentTimelineRowV1 } from "@/lib/agents/chat/agentConversationCont
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
-import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { openWorkForQa } from "@/lib/qa/openWorkForQa";
 import { qaLog } from "@/lib/qa/qaLog";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { agentKey } from "@/lib/work/conversationList";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { qaChatSessionView } from "@/qa/chatSessionViewFixture";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -334,7 +336,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 	useStore.setState((state) => ({
 		agents: [...state.agents, ...fixture.agents],
 	}));
-	openWorkColumnsForQa();
+	openWorkForQa();
 	await waitFor(
 		"The ended agents did not read Exited",
 		() =>
@@ -347,7 +349,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		last(fixture.conversation[turns - 1]![1].split("\n"))!.slice(-24);
 	const work = (key: string) =>
 		document.querySelector<HTMLElement>(
-			`[data-work-column="${CSS.escape(key)}"] [data-slot="work-conversation"]`,
+			`[data-work-agent="${CSS.escape(key)}"] [data-slot="work-conversation"]`,
 		);
 	const workPhases: [string, string, string][] = [
 		["work-few-light", fixture.few, lastAnswer(2)],
@@ -356,7 +358,9 @@ async function run(report: (phase: string, facts?: object) => void) {
 		["work-many-dark", fixture.many, lastAnswer(fixture.conversation.length)],
 	];
 	for (const [phase, key, text] of workPhases) {
-		useWorkViewStore.getState().select(key);
+		useWorkConversationStore
+			.getState()
+			.select(agentKey(LOCAL_BACKEND_PROFILE, key));
 		await holdTheme(phase);
 		await waitFor(
 			`The ${phase} conversation did not show its last answer`,

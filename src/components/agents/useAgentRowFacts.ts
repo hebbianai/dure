@@ -89,7 +89,7 @@ function useAgentRowPresentation(keys: readonly string[]) {
 
 /** The name of the project `agentId`'s agent belongs to; undefined for no
  * agent, or one with no registered project. */
-export function useAgentProjectName(
+function useAgentProjectName(
 	agentId: string | undefined,
 ): string | undefined {
 	const projectId = useIndexedAgent(agentId ?? "")?.projectId;

@@ -33,7 +33,6 @@ import {
   isAgentPaneSeen,
 } from "@/lib/workspace/layout/agentPaneLocations";
 import { agentWorkPlace, workOpensAgent } from "@/lib/work/agentInWork";
-import { workPreviewOn } from "@/lib/work/workPreview";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { isAlertingWindow } from "@/lib/workspace/window/alertingWindow";
@@ -308,7 +307,6 @@ export async function notifyAgentEvent(
       pane: agent ? agentPaneTarget(st, agent.id) : undefined,
       work: options?.kept ?? (agent && policy.answeredInWork ? requestPlace(st, agent) : undefined),
       windowLabel: getCurrentWebviewWindow().label,
-      workShown: workPreviewOn(),
     }),
   });
   return { agent: sender, desktop: desktopReceipt(receipt), phone };

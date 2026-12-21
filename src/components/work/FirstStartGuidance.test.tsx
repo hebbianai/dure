@@ -54,7 +54,6 @@ vi.mock("@/lib/work/openWorkConversation", () => ({
 vi.mock("@/lib/settings/settingsBus", () => ({
 	openSettingsPage: state.settings,
 }));
-vi.mock("@/lib/work/workPreview", () => ({ useWorkPreview: () => true }));
 
 import { FirstStartGuidance } from "./FirstStartGuidance";
 import { t } from "@/lib/i18n";
