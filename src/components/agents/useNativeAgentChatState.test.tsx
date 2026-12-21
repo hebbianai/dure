@@ -1,0 +1,88 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { useNativeAgentChatState } from "@/components/agents/useNativeAgentChatState";
+import type { NativeAgentChatPendingPrompt } from "@/lib/agents/chat/nativeAgentChat";
+import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
+
+// The agent works: nothing here releases a sent prompt by itself.
+const rest = { idle: false, turnCompletedCount: "1" };
+const prompt: NativeAgentChatPendingPrompt = {
+	text: "Ship it",
+	draft: { text: "Ship it", attachments: [] },
+	sentAtMs: 1,
+	saidBefore: null,
+	turnCompletedCountBefore: "1",
+};
+/** A surface that shows the conversation of `owner`: a pane, a Work column,
+ * the quick message box's composer. */
+const surface = (owner: string) =>
+	renderHook(({ ownerKey }) => useNativeAgentChatState(ownerKey, rest), { initialProps: { ownerKey: owner } });
+
+afterEach(() => cleanup());
+
+describe("useNativeAgentChatState", () => {
+	it("shows every surface of one conversation what one of them sent, is sending, or failed to send", () => {
+		const pane = surface("owner");
+		const work = surface("owner");
+		const other = surface("another");
+
+		act(() => pane.result.current.setSending(true));
+		expect(work.result.current.sending).toBe(true);
+		act(() => {
+			pane.result.current.setPending([prompt]);
+			pane.result.current.setSendError({ code: "hmux_agent_prompt_refused", atMs: 2 });
+			pane.result.current.setSending(undefined);
+		});
+		expect(work.result.current).toMatchObject({
+			sending: false,
+			pending: [prompt],
+			livePending: [prompt],
+			sendError: { code: "hmux_agent_prompt_refused", atMs: 2 },
+		});
+		// Another conversation's surface has none of it.
+		expect(other.result.current).toMatchObject({ sending: false, pending: [] });
+		expect(other.result.current.sendError).toBeUndefined();
+
+		// The surface that sent goes: the one that stays still waits for it.
+		pane.unmount();
+		expect(work.result.current.pending).toEqual([prompt]);
+	});
+
+	it("keeps each surface's own answer to a request", () => {
+		const pane = surface("owner");
+		const work = surface("owner");
+		const answer: NativeAgentRequestAnswer = { attentionId: "attention-1", state: "sending" };
+		act(() => pane.result.current.setRequestAnswer(answer));
+		expect(pane.result.current.requestAnswer).toBe(answer);
+		expect(work.result.current.requestAnswer).toBeUndefined();
+	});
+
+	it("starts a restarted agent's conversation empty, and drops a late write of the one before", () => {
+		// The owner key names one terminal generation.
+		const pane = surface("owner epoch-1");
+		act(() => pane.result.current.setPending([prompt]));
+		const { setSending, setPending } = pane.result.current;
+
+		pane.rerender({ ownerKey: "owner epoch-2" });
+		expect(pane.result.current).toMatchObject({ sending: false, pending: [] });
+		// A send of the generation before answers late.
+		act(() => {
+			setSending(true);
+			setPending([prompt]);
+		});
+		expect(pane.result.current).toMatchObject({ sending: false, pending: [] });
+
+		// Its key again is a new owner: it starts empty too.
+		pane.rerender({ ownerKey: "owner epoch-1" });
+		expect(pane.result.current).toMatchObject({ sending: false, pending: [] });
+	});
+
+	it("forgets what was sent once no surface shows the conversation", () => {
+		const pane = surface("owner");
+		act(() => pane.result.current.setPending([prompt]));
+		pane.unmount();
+		expect(surface("owner").result.current.pending).toEqual([]);
+	});
+});
