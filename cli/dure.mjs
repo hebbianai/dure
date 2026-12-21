@@ -1323,7 +1323,7 @@ async function cmdTranscript(query, opts) {
   const { agent, error } = listedTranscriptAgent(
     loadRegistryOptional() ?? { agents: [] },
     query,
-    { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined },
+    { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined, short: !opts.json },
   );
   if (error) fail(error);
   if (agent && agent.interactionProfile?.kind !== "structured_protocol") {
@@ -4000,7 +4000,7 @@ async function main() {
       requestId: opts.idempotencyKey,
       operationId: opts.operationId,
       conversationId: opts.conversationId, provider: opts.provider,
-      account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional,
+      account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional, loadAgentList: loadClientProjection,
       expectedOperationId: opts.expectedOperationId,
       credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),

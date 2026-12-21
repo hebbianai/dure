@@ -53,7 +53,7 @@ export function conversationReader({ query, agent, opts, backend, loadRegistry, 
   }
   let identity = agent
     ? { agentId: agent.id, expectedInteractionSessionId: profile.interactionSessionId }
-    : { selector: query, registry: loadRegistry(), workspaceId: opts.workspace };
+    : { selector: query, registry: loadRegistry(), workspaceId: opts.workspace, short: !opts.json };
   return async (signal) => {
     if (!identity) return unlistedSession(signal);
     try {

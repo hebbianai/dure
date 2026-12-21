@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  ambiguousSelectionText, formatRunCandidates, listRunRecords, listedAgentsAmbiguity, resolveRunAgent, selectRunRecord,
+  ambiguousSelectionText, listRunRecords, listedAgentsAmbiguity, resolveRunAgent, selectRunRecord,
 } from "../cli/lib/run-agent-selection.mjs";
+import { formatRunCandidates } from "../cli/lib/run-candidates.mjs";
 import { matchingAgents } from "../cli/lib/client-registry.mjs";
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 
@@ -194,6 +195,13 @@ describe("the beginning of a workspace ID", () => {
       "  builder\tqa\tsucceeded", "    dure send aaaaaaaa",
       "  builder\tqa\tsucceeded", "    dure send bbbbbbbb",
     ]);
+  });
+
+  it("counts the Runs of a page that more may follow as more than it holds", async () => {
+    const others = Array.from({ length: 63 }, (_, i) => inWorkspace((0x10 + i).toString(16), "7a7a7a01"));
+    const f = sendBackend({ runs: [inWorkspace("0a0a0a0a", "5e5e5e01"), inWorkspace("0b0b0b0b", "5e5e5e02"), ...others] });
+    expect((await resolve(f, "builder", "5e5e5e")).error.message)
+      .toBe("More than 2 Runs match builder in workspaces that begin with 5e5e5e. Retry with one of them:");
   });
 
   it("selects none of two Runs an ID beginning fits in two workspaces the workspace beginning fits", async () => {
