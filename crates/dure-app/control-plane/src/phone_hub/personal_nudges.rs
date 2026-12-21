@@ -175,7 +175,7 @@ pub(crate) async fn give_at(
     };
     let Some(inbox) = AgentInbox::of(state, &recipient)
         .await
-        .map_err(unavailable)?
+        .map_err(|error| unavailable(error.code))?
     else {
         return Ok(false);
     };
@@ -205,7 +205,7 @@ pub(crate) async fn give_at(
             },
         )
         .await
-        .map_err(unavailable)?;
+        .map_err(|error| unavailable(error.code))?;
     Ok(true)
 }
 
