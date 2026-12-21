@@ -611,13 +611,13 @@ impl ConnectionRegistration {
     }
 
     /// `end` ends what the connection has open elsewhere, once the hub ends the
-    /// connection: at once where it already does.
+    /// connection or closes all of them: at once where it already did.
     pub(super) fn ends_with(&self, end: impl Fn() + Send + Sync + 'static) {
         let end: Arc<dyn Fn() + Send + Sync> = Arc::new(end);
         let ours = Arc::clone(&end);
         self.registry
             .change(self.id, move |entry| entry.end = Some(ours));
-        if self.is_ending() {
+        if self.is_ending() || self.registry.closed.load(Ordering::Acquire) {
             end();
         }
     }
@@ -929,14 +929,21 @@ impl LiveConnections {
         // 잠금을 쥔 채로 세운다. 그래야 이 뒤에 도착한 `register` 는 잠금을
         // 기다렸다가 깃발을 보고 물러난다.
         self.closed.store(true, Ordering::Release);
-        let mut wakes = Vec::new();
+        let (mut ends, mut wakes) = (Vec::new(), Vec::new());
         for entry in entries.iter_mut() {
             let _ = entry.handle.shutdown(std::net::Shutdown::Both);
+            // What it has open elsewhere, as `close_device` ends it: a terminal on
+            // a quiet box would otherwise hold its thread, and a `join`, until the
+            // box says something.
+            ends.extend(entry.end.take());
             wakes.extend(entry.wake.take());
         }
         self.changed.notify_all();
         // As in `forget`, not under the lock.
         drop(entries);
+        for end in ends {
+            end();
+        }
         for wake in wakes {
             wake();
         }
@@ -2226,6 +2233,51 @@ mod tests {
         let (of_late, wake) = woken();
         late.wakes_with(wake);
         assert_eq!(of_late.load(Ordering::SeqCst), 1);
+    }
+
+    /// What a connection has open elsewhere, such as a terminal on a quiet box,
+    /// ends as its phone is removed and as the hub closes all connections, also
+    /// when it opens only then. Otherwise a stopped link would wait for that
+    /// terminal's thread until the box says something. Another phone's goes on.
+    #[test]
+    fn what_a_connection_has_open_elsewhere_ends_whenever_the_hub_ends_it() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let connections = Arc::new(LiveConnections::default());
+        let dial = |device: &str| {
+            let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            let minute = std::time::Duration::from_secs(60);
+            let registration = connections.register(&accepted, minute).unwrap();
+            assert!(registration.prove_phone(device));
+            (peer, registration)
+        };
+        let ended = || {
+            let times = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&times);
+            let end = move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+            };
+            (times, end)
+        };
+        let ((_one, removed), (_two, left)) = (dial("device-1"), dial("device-2"));
+        let ((of_removed, end), (of_left, end_left)) = (ended(), ended());
+        removed.ends_with(end);
+        left.ends_with(end_left);
+
+        connections.close_device("device-1");
+        assert_eq!(of_removed.load(Ordering::SeqCst), 1);
+        assert_eq!(of_left.load(Ordering::SeqCst), 0);
+
+        let (_three, late) = dial("device-3");
+        connections.close_all();
+        assert_eq!(of_left.load(Ordering::SeqCst), 1, "closing all ends it");
+        let (of_late, end) = ended();
+        late.ends_with(end);
+        assert_eq!(
+            of_late.load(Ordering::SeqCst),
+            1,
+            "opened after, it ends at once"
+        );
     }
 
     /// The connections of a team link, without the link.
