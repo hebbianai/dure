@@ -302,10 +302,18 @@ impl TeamStore {
                 "a delivery read is limited to one message page",
             ));
         }
-        self.with(move |organization| {
-            crate::agent::message_deliveries(&organization.connection, &conversation, &seqs)
-        })
-        .await
+        let (answered, answer) = oneshot::channel();
+        let read = move |organization: &mut Organization| {
+            if !answered.is_closed() {
+                let _ = answered.send(crate::agent::message_deliveries(
+                    &organization.connection,
+                    &conversation,
+                    &seqs,
+                ));
+            }
+        };
+        self.send(Work::Serve(Box::new(read))).await?;
+        self.receive(answer).await
     }
 
     /// [`Self::serve_home`] for a request that brings a file's bytes: the

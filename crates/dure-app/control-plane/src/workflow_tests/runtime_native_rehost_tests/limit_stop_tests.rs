@@ -21,8 +21,9 @@ struct SwitchedSource {
 
 async fn switch_source(case: &str, agent_runtime_state: Value) -> SwitchedSource {
     let agent_id = AgentIdV1::new(format!("limit-stop-{case}")).unwrap();
+    // A switch whose stop went through starts its target on the new account.
     let (root, mut state, _, _, _) = fixture_with_source_launch_authority(
-        Vec::new(),
+        vec![LaunchOutcome::Succeed],
         vec![DeliveryOutcome::Succeed],
         vec![ActivityOutcome::Observed("9")],
         HmuxPermissionMode::BypassApprovals,
