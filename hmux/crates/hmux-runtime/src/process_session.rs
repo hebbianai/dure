@@ -990,13 +990,18 @@ mod tests {
         /// A provider shell that runs `job` in the background, in its own
         /// process group, and the job's process id. The shell is bash, which
         /// macOS runs for /bin/sh too: Linux's dash turns `set -m` off without
-        /// a terminal, as in CI, and leaves the job in the shell's group.
+        /// a terminal, as in CI, and leaves the job in the shell's group. With
+        /// job control, bash 5's `wait` also returns once the job stops, as an
+        /// idle freeze stops it, so the shell waits again until the job ends.
         fn with_background_job(job: &str) -> (Self, libc::pid_t) {
             let mut command = std::process::Command::new("/bin/bash");
             command
                 .args([
                     "-c",
-                    &format!("set -m; {job} & child=$!; echo \"$child\"; wait \"$child\""),
+                    &format!(
+                        "set -m; {job} & child=$!; echo \"$child\"; \
+                         while kill -0 \"$child\" 2>/dev/null; do wait \"$child\"; done"
+                    ),
                 ])
                 .stdout(Stdio::piped());
             let mut child = Self::spawn_child(command);
