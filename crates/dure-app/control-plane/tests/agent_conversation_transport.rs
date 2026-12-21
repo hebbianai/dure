@@ -571,8 +571,8 @@ fn persistent_transport_fences_actions_and_streams_durable_invalidations() {
     server.join().unwrap().unwrap();
     // Each subscription under way ends with its connection, as before the
     // backend let go of its listener first. macOS refuses a read timeout with
-    // `EINVAL` once the other end has closed; with it gone no read can block,
-    // so read without one.
+    // `EINVAL` once the other end has closed; with the other end gone no read
+    // can block, so read without one.
     for mut connection in saturated_subscriptions {
         match connection
             .get_ref()
