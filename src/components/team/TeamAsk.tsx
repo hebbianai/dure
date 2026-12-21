@@ -34,6 +34,23 @@ interface Answering {
 	send: (value: TeamAnswerGiven) => void;
 }
 
+/** The button that sends a card's answer, on its own line under the card:
+ * primary once there is an answer to send. */
+function SendAnswer({ disabled, onClick }: { disabled: boolean; onClick?: () => void }) {
+	return (
+		<Button
+			type={onClick ? "button" : "submit"}
+			size="xs"
+			wrap
+			className="self-start text-[length:inherit] leading-[inherit]"
+			disabled={disabled}
+			onClick={onClick}
+		>
+			{t("team.question.send")}
+		</Button>
+	);
+}
+
 function Choices({
 	response,
 	settled,
@@ -47,51 +64,48 @@ function Choices({
 	const chosen = settled?.kind === "select" ? new Set(settled.optionIds) : picked;
 	const single = response.maxSelections === 1;
 	return (
-		<div role="group" aria-label={t("team.question.options")} className="flex flex-wrap gap-1.5">
-			{response.options.map((option) => {
-				const on = chosen.has(option.id);
-				return (
-					<Button
-						key={option.id}
-						type="button"
-						size="xs"
-						wrap
-						variant="outline"
-						aria-pressed={on}
-						disabled={!allowed || off}
-						title={option.descriptionMarkdown}
-						className={cn(
-							"text-[length:inherit] leading-[inherit] font-normal disabled:opacity-100",
-							on && "border-foreground/40 bg-glass-tint-selected text-foreground",
-							!on && (!allowed || off) && "text-muted-foreground",
-						)}
-						onClick={() => {
-							if (single) {
-								send({ kind: "select", optionIds: [option.id] });
-								return;
-							}
-							const next = new Set(picked);
-							if (on) next.delete(option.id);
-							else next.add(option.id);
-							setPicked(next);
-						}}
-					>
-						{on && settled && <Check aria-hidden="true" />}
-						{option.label}
-					</Button>
-				);
-			})}
+		<div className="flex flex-col gap-2">
+			<div role="group" aria-label={t("team.question.options")} className="flex flex-wrap gap-1.5">
+				{response.options.map((option) => {
+					const on = chosen.has(option.id);
+					return (
+						<Button
+							key={option.id}
+							type="button"
+							size="xs"
+							wrap
+							variant="outline"
+							aria-pressed={on}
+							disabled={!allowed || off}
+							title={option.descriptionMarkdown}
+							className={cn(
+								"text-[length:inherit] leading-[inherit] font-normal disabled:opacity-100",
+								on &&
+									"border-foreground/40 bg-glass-tint-selected text-foreground dark:border-foreground/40 dark:bg-glass-tint-selected",
+								!on && (!allowed || off) && "text-muted-foreground",
+							)}
+							onClick={() => {
+								if (single) {
+									send({ kind: "select", optionIds: [option.id] });
+									return;
+								}
+								const next = new Set(picked);
+								if (on) next.delete(option.id);
+								else next.add(option.id);
+								setPicked(next);
+							}}
+						>
+							{on && settled && <Check aria-hidden="true" />}
+							{option.label}
+						</Button>
+					);
+				})}
+			</div>
 			{allowed && !single && (
-				<Button
-					type="button"
-					size="xs"
-					wrap
-					className="text-[length:inherit] leading-[inherit]"
+				<SendAnswer
 					disabled={off || !answerFitsResponse({ kind: "select", optionIds: [...picked] }, response)}
 					onClick={() => send({ kind: "select", optionIds: [...picked] })}
-				>
-					{t("team.question.send")}
-				</Button>
+				/>
 			)}
 		</div>
 	);
@@ -132,17 +146,7 @@ function Fields({
 					/>
 				</div>
 			))}
-			{allowed && (
-				<Button
-					type="submit"
-					size="xs"
-					wrap
-					className="self-start text-[length:inherit] leading-[inherit]"
-					disabled={off || !answer}
-				>
-					{t("team.question.send")}
-				</Button>
-			)}
+			{allowed && <SendAnswer disabled={off || !answer} />}
 		</form>
 	);
 }

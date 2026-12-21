@@ -93,6 +93,8 @@ describe("the card under an agent's question", () => {
 			message(3, "agent", { ask: { response: { ...yesNo, minSelections: 1, maxSelections: 2 }, state: "open" } }),
 		);
 		expect(button(t("team.question.send"))).toHaveProperty("disabled", true);
+		// It sends the card, on its own line: it is not one of the choices.
+		expect(screen.getByRole("group").contains(button(t("team.question.send")))).toBe(false);
 		fireEvent.click(button("Yes"));
 		fireEvent.click(button("Not now"));
 		fireEvent.click(button(t("team.question.send")));
