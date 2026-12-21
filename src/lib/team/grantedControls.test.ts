@@ -51,6 +51,13 @@ describe("messageControls", () => {
 		).toEqual({ react: false, reply: false, edit: false, remove: false, takeDown: false });
 	});
 
+	it("keeps a question and a chosen answer as they were sent, and an answer in words editable", () => {
+		const edits = (extra: Partial<TeamMessage>) => messageControls(ALL, message(extra), "mina", false, CHANNEL).edit;
+		expect(edits({ ask: { state: "open" } })).toBe(false);
+		expect(edits({ answers: { seq: 1, value: { kind: "select", optionIds: ["o1"] } } })).toBe(false);
+		expect(edits({ answers: { seq: 1 } })).toBe(true);
+	});
+
 	it("shows nothing the host did not grant", () => {
 		expect(messageControls([], message(), "mina", false, CHANNEL)).toEqual({
 			react: false,

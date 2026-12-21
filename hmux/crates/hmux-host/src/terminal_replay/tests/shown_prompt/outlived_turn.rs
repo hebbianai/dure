@@ -493,3 +493,202 @@ fn an_end_the_turn_went_on_from() {
     assert_asks_nothing(&replay, AgentRuntimeActivity::Working, "the turn went on");
     assert!(!replay.agent_runtime_state().unwrap().background_work);
 }
+
+/// A report around the end of a main turn that leaves a background agent
+/// running.
+#[derive(Clone, Copy, Debug)]
+enum Around {
+    /// The main turn's end, which leaves the agent running.
+    End,
+    /// The provider's own turn works, as a continuation its Stop hook kept
+    /// going does.
+    OwnTurn,
+    /// The background agent's next tool call.
+    AgentsCall,
+    /// The provider's own turn completes, leaving nothing.
+    Completion,
+}
+
+/// A provider in a turn whose background agent works (event 2), once the
+/// reports `arrivals` reached the Host in that order, each as the event its
+/// number says.
+fn after(arrivals: &[(u64, Around)]) -> TerminalReplay {
+    let mut replay = in_a_turn();
+    agents_tool_call(&mut replay, 2);
+    for &(sequence, report) in arrivals {
+        let report = match report {
+            Around::End => turn_end(),
+            Around::OwnTurn => working(),
+            Around::AgentsCall => {
+                agents_tool_call(&mut replay, sequence);
+                continue;
+            }
+            Around::Completion => {
+                let mut completed = state_report(
+                    AgentRuntimeActivity::Waiting,
+                    AgentRuntimeAttention::None,
+                    true,
+                );
+                completed.turn_completion_id = Some("turn-1".into());
+                completed
+            }
+        };
+        replay
+            .apply_agent_state_report(event(sequence, report))
+            .unwrap();
+    }
+    replay
+}
+
+/// A Stop hook kept the turn going once its end (event 3) left a background
+/// agent running: the provider's own turn works again (event 4), and the
+/// agent's next tool call (event 5) may overtake that report and the end.
+/// The agent works on its own turn, so a message waits for it, in whichever
+/// order they arrive, as when all three arrive in order. The turn's next end
+/// leaves the agent resting beside its work again (#2785).
+#[test]
+fn a_turn_that_works_again_after_its_end_beside_work() {
+    use Around::{AgentsCall, End, OwnTurn};
+    for arrivals in [
+        [(3, End), (4, OwnTurn), (5, AgentsCall)],
+        [(3, End), (5, AgentsCall), (4, OwnTurn)],
+        [(5, AgentsCall), (3, End), (4, OwnTurn)],
+    ] {
+        let case = format!("{:?}", arrivals.map(|(at, _)| at));
+        let mut replay = after(&arrivals);
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(
+            (state.activity, state.background_work),
+            (AgentRuntimeActivity::Working, false),
+            "{case}"
+        );
+        assert_eq!(admission(&replay), AgentPromptAdmission::Refused, "{case}");
+
+        replay
+            .apply_agent_state_report(event(6, turn_end()))
+            .unwrap();
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(
+            (state.activity, state.background_work),
+            (AgentRuntimeActivity::Working, true),
+            "{case}"
+        );
+        assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{case}");
+    }
+}
+
+/// A background agent asks (event 5) once the turn's end (event 3) left it
+/// running, and the turn its Stop hook kept going works (event 4), its
+/// report overtaken by the agent's: the answer lets that turn go on, as
+/// when the reports arrive in order.
+#[test]
+fn an_answer_lets_the_turn_that_works_again_go_on() {
+    for overtaken in [false, true] {
+        let case = if overtaken { "overtaken" } else { "in order" };
+        let mut replay = after(&[(3, Around::End)]);
+        let works_again = |replay: &mut TerminalReplay| {
+            replay
+                .apply_agent_state_report(event(4, working()))
+                .unwrap();
+        };
+        if !overtaken {
+            works_again(&mut replay);
+        }
+        ask(&mut replay, 5);
+        replay.ingest_output(&dialog_of(5)).unwrap();
+        if overtaken {
+            works_again(&mut replay);
+        }
+        assert_asks(&replay, 5);
+        Answer::Enter.press(&mut replay);
+        replay.ingest_output(WORKING).unwrap();
+        assert_asks_nothing(&replay, AgentRuntimeActivity::Working, case);
+        assert!(
+            !replay.agent_runtime_state().unwrap().background_work,
+            "{case}"
+        );
+    }
+}
+
+/// The turn its Stop hook kept going (event 4) asks (event 6), and the person
+/// denies it with Escape before the report of its tool call (event 5)
+/// arrived: that turn is over, and the agent rests beside the work its end
+/// (event 3) left. The report, arriving last, says nothing of what followed.
+#[test]
+fn a_late_report_of_a_turn_interrupted_since() {
+    let mut replay = after(&[(3, Around::End), (4, Around::OwnTurn)]);
+    replay.ingest_output(&dialog_of(6)).unwrap();
+    ask(&mut replay, 6);
+    escape(&mut replay);
+    idles(&mut replay);
+    let rests = |replay: &TerminalReplay| {
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(
+            (state.activity, state.background_work),
+            (AgentRuntimeActivity::Working, true)
+        );
+    };
+    rests(&replay);
+    replay
+        .apply_agent_state_report(event(5, working()))
+        .unwrap();
+    rests(&replay);
+    assert_eq!(admission(&replay), AgentPromptAdmission::Eligible);
+}
+
+/// The provider's own turn worked (event 3) before its end left a background
+/// agent running (event 4): that report, overtaken by the end or the agent's
+/// next tool call (event 5), says nothing of what follows the end, and the
+/// agent rests beside its work.
+#[test]
+fn a_report_of_the_turn_before_its_end_beside_work() {
+    use Around::{AgentsCall, End, OwnTurn};
+    for arrivals in [
+        [(4, End), (3, OwnTurn), (5, AgentsCall)],
+        [(4, End), (5, AgentsCall), (3, OwnTurn)],
+        [(5, AgentsCall), (4, End), (3, OwnTurn)],
+    ] {
+        let case = format!("{:?}", arrivals.map(|(at, _)| at));
+        let replay = after(&arrivals);
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(
+            (state.activity, state.background_work),
+            (AgentRuntimeActivity::Working, true),
+            "{case}"
+        );
+        assert_eq!(admission(&replay), AgentPromptAdmission::Eligible, "{case}");
+    }
+}
+
+/// The continuation a Stop hook kept going (event 4) completed (event 6)
+/// before its report arrived: that later end counts the turn and says what is
+/// left, whatever arrives after it.
+#[test]
+fn a_later_completion_ends_the_turn_that_worked_again() {
+    use Around::{Completion, End, OwnTurn};
+    for arrivals in [
+        [(3, End), (6, Completion), (4, OwnTurn)],
+        [(6, Completion), (3, End), (4, OwnTurn)],
+    ] {
+        let case = format!("{:?}", arrivals.map(|(at, _)| at));
+        let counted = in_a_turn()
+            .agent_runtime_state()
+            .unwrap()
+            .turn_completed_count;
+        let now = Instant::now();
+        let mut replay = after(&arrivals);
+        replay
+            .expire_agent_runtime_state(now + Duration::from_secs(1))
+            .unwrap();
+        let state = replay.agent_runtime_state().unwrap();
+        assert_eq!(
+            (
+                state.activity,
+                state.background_work,
+                state.turn_completed_count
+            ),
+            (AgentRuntimeActivity::Waiting, false, counted + 1),
+            "{case}"
+        );
+    }
+}

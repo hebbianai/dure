@@ -512,6 +512,7 @@ fn transition_wire(
                 share_conversations: false,
                 target_execution_profile: None,
                 target_launch_selection: None,
+                target_provider_id: None,
             },
         )
         .unwrap(),

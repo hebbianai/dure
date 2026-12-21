@@ -276,9 +276,10 @@ async fn attached() -> (
     let header = json!({"type": "session", "id": SESSION, "cwd": temporary.path()});
     std::fs::write(&transcript, format!("{header}\n")).unwrap();
     let pi = FakePi::start(UnixListener::bind(&endpoint).unwrap(), transcript);
-    let (client, _events) = PiSessionClient::connect(&endpoint, temporary.path(), &binding)
-        .await
-        .unwrap();
+    let (client, _events) =
+        PiSessionClient::connect(&endpoint, temporary.path(), &binding, Default::default())
+            .await
+            .unwrap();
     let journal = ProviderTimelineJournal::new(Arc::clone(&service), &binding)
         .await
         .unwrap();

@@ -1,6 +1,7 @@
 import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/agents/agentRuntimeLaunchSelectionTypes";
 import { keptLoginCause, keptLoginMessage } from "@/lib/agents/ownLoginCause";
 import { isSourceBusyRefusal } from "../../../cli/lib/contracts/agent-busy-reasons.mjs";
+import { CONVERSATION_WRITER_REASONS } from "../../../cli/lib/contracts/conversation-writer-reasons.mjs";
 import {
 	type AgentProjectMovePlan,
 	isAgentProjectMovePlan,
@@ -112,6 +113,14 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 		);
 	}
 
+	/** The stop kept the session because another session claimed its
+	 * conversation and no release was seen, and only one session may write a
+	 * conversation (#2880). Neither waiting nor a stop that discards helps:
+	 * the change can go once that session has ended. */
+	get writerHeld(): boolean {
+		return keptForWriter(this.requestError);
+	}
+
 	/** The session was busy: refused before admission, or kept by a stop
 	 * that found it busy (#2662). A later idle moment can admit the same
 	 * change; a session kept for another cause can't be waited out. */
@@ -134,14 +143,21 @@ export class DureAgentRuntimeChangeRefusal extends DureBackendRequestError {
 	}
 }
 
-/** A kept source names its own failed login, the one cause a person can see
- * and fix there (#2662); any other kept source can't say more. */
+const keptForWriter = ({ code, details }: DureBackendRequestError) =>
+	code === "agent_runtime_source_retained" &&
+	typeof details?.reasonCode === "string" &&
+	CONVERSATION_WRITER_REASONS.includes(details.reasonCode);
+
+/** A kept source names its own failed login (#2662), or another session's
+ * claim on its conversation (#2880): the causes a person can see and act on
+ * there. Any other kept source can't say more. */
 function sourceActiveMessage(requestError: DureBackendRequestError): string {
 	const login = keptLoginMessage(
 		requestError.code,
 		requestError.details?.reasonCode,
 	);
 	if (login) return login;
+	if (keptForWriter(requestError)) return t("agents.runtime.sourceKeptWriter");
 	return t(
 		requestError.code === "agent_runtime_source_retained"
 			? "agents.runtime.sourceRetained"
@@ -179,15 +195,19 @@ export interface DureAgentRuntimeTransitionFailureV1 {
 	readonly code?: string;
 	readonly reason?: string;
 	/** The whole failure in words, when the answer says why and what helps:
-	 * a session kept on its own failed login (#2662). Shown instead of the
-	 * code, the reason and the advice to retry, which can't help there. */
+	 * a session kept on its own failed login (#2662), or for another session's
+	 * claim on its conversation (#2880). Shown instead of the code, the reason
+	 * and the advice to retry, which can't help there. */
 	readonly sentence?: string;
 }
 
 export function agentRuntimeTransitionFailure(
 	error: unknown,
 ): DureAgentRuntimeTransitionFailureV1 {
-	if (error instanceof DureAgentRuntimeSourceActiveError && error.loginFailure) {
+	if (
+		error instanceof DureAgentRuntimeSourceActiveError &&
+		(error.loginFailure || error.writerHeld)
+	) {
 		return { sentence: error.message };
 	}
 	const refusal =

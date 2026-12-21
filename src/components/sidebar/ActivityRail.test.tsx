@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityRail } from "@/components/sidebar/ActivityRail";
 import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import type { DurePluginPermissionSnapshot } from "@/lib/ipc/plugins";
+import { isIssueTrackerPermissionEnabled } from "@/lib/plugins/issueTrackerClaimConfiguration";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -52,7 +53,7 @@ vi.mock("@/lib/ipc/slackConnector", () => ({
 
 const permissionMocks = vi.hoisted(() => ({
 	permission: null as DurePluginPermissionSnapshot | null,
-	usePermission: vi.fn(),
+	usePluginsEnabled: vi.fn(),
 }));
 const windows = vi.hoisted(() => ({ isMainWindow: vi.fn(() => true) }));
 const teamSpace = vi.hoisted(() => ({ shown: false }));
@@ -65,8 +66,8 @@ vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
 	isMainWindow: windows.isMainWindow,
 }));
 
-vi.mock("@/components/plugins/usePluginPermissionWorkspace", () => ({
-	usePluginPermissionWorkspace: permissionMocks.usePermission,
+vi.mock("@/lib/plugins/usePluginPermissionWorkspace", () => ({
+	usePluginsEnabled: permissionMocks.usePluginsEnabled,
 }));
 
 function setPermission(enabled: boolean) {
@@ -115,11 +116,15 @@ describe("ActivityRail", () => {
 	beforeEach(() => {
 		windows.isMainWindow.mockReturnValue(true);
 		setPermission(true);
-		permissionMocks.usePermission.mockImplementation((input) => ({
-			permission: input ? permissionMocks.permission : null,
-			permissionLoaded: true,
-			permissionError: null,
-		}));
+		// The real rule over the mocked receipt: on, and the reviewed plan.
+		permissionMocks.usePluginsEnabled.mockImplementation(
+			(pluginIds: readonly string[], workspaceRoot: string | null) =>
+				new Set(
+					workspaceRoot && isIssueTrackerPermissionEnabled(permissionMocks.permission)
+						? pluginIds
+						: [],
+				),
+		);
 		// The rail's full surface set is the pro experience of an install that
 		// saved before the rail had marks, which keeps every icon (#2847); a
 		// rail nobody arranged has its own cases below, and so has basic-mode
@@ -138,7 +143,7 @@ describe("ActivityRail", () => {
 		vi.unstubAllEnvs();
 		useWindowSidebarStore.setState({ open: true, tab: "spaces" });
 		resetUpdateNotices();
-		permissionMocks.usePermission.mockReset();
+		permissionMocks.usePluginsEnabled.mockReset();
 		useStore.setState({ focusCtx: null });
 	});
 
@@ -388,19 +393,17 @@ describe("ActivityRail", () => {
 			if (state === "unconfigured") permissionMocks.permission = null;
 			if (state === "no_workspace") useStore.setState({ focusCtx: null });
 			useWindowSidebarStore.setState({ open: false, tab: "spaces" });
-			const onOpenPluginContainer = vi.fn();
 			render(
 				<ActivityRail
 					onOpenSettings={vi.fn()}
 					pluginContainers={[githubContainer, beadsContainer]}
-					onOpenPluginContainer={onOpenPluginContainer}
 				/>,
 			);
 			const button = screen.getByRole("button", { name: "GitHub" });
 			expect(button.innerHTML).toContain("M9 18c-4.51 2-5-2-7-2");
 			expect(screen.queryByRole("button", { name: "Beads" })).toBeNull();
 			act(() => button.click());
-			expect(onOpenPluginContainer).toHaveBeenCalledWith(
+			expect(useWindowSidebarStore.getState().pluginSelection?.containerKey).toBe(
 				pluginSidebarContainerKey(githubContainer),
 			);
 			expect(useWindowSidebarStore.getState().tab).toBe("plugin");
@@ -453,37 +456,37 @@ describe("ActivityRail", () => {
 
 	it("resolves permission against the focused workspace and never a remote path", () => {
 		render(<ActivityRail onOpenSettings={vi.fn()} pluginContainers={[beadsContainer]} />);
-		expect(permissionMocks.usePermission).toHaveBeenLastCalledWith({
-			pluginId: "dure.beads", workspaceRoot: "/work/repo",
-		});
+		expect(permissionMocks.usePluginsEnabled).toHaveBeenLastCalledWith(
+			["dure.beads"], "/work/repo",
+		);
 		act(() => useStore.setState({
 			focusCtx: { cwd: "/work/other", source: "local", label: "other" },
 		}));
-		expect(permissionMocks.usePermission).toHaveBeenLastCalledWith({
-			pluginId: "dure.beads", workspaceRoot: "/work/other",
-		});
+		expect(permissionMocks.usePluginsEnabled).toHaveBeenLastCalledWith(
+			["dure.beads"], "/work/other",
+		);
 		act(() => useStore.setState({
 			focusCtx: { cwd: "/work/other", source: "ssh", hostId: "remote", label: "remote" },
 		}));
-		expect(permissionMocks.usePermission).toHaveBeenLastCalledWith(null);
+		expect(permissionMocks.usePluginsEnabled).toHaveBeenLastCalledWith(
+			["dure.beads"], null,
+		);
 		expect(screen.queryByRole("button", { name: "Beads" })).toBeNull();
 		act(() => useStore.setState({ focusCtx: null }));
 		expect(screen.queryByRole("button", { name: "Beads" })).toBeNull();
 	});
 
 	it("opens the selected contributed container through the generic plugin tab", () => {
-		const onOpenPluginContainer = vi.fn();
 		useWindowSidebarStore.setState({ open: true, tab: "spaces" });
 		render(
 			<ActivityRail
 				onOpenSettings={vi.fn()}
 				pluginContainers={[beadsContainer]}
-				onOpenPluginContainer={onOpenPluginContainer}
 			/>,
 		);
 
 		screen.getByRole("button", { name: "Beads" }).click();
-		expect(onOpenPluginContainer).toHaveBeenCalledWith(
+		expect(useWindowSidebarStore.getState().pluginSelection?.containerKey).toBe(
 			pluginSidebarContainerKey(beadsContainer),
 		);
 		expect(useWindowSidebarStore.getState().tab).toBe("plugin");
@@ -498,17 +501,15 @@ describe("ActivityRail", () => {
 				title: { default: "Beads alternate" },
 			},
 		} as DurePluginViewContainer;
-		const onOpenPluginContainer = vi.fn();
 		render(
 			<ActivityRail
 				onOpenSettings={vi.fn()}
 				pluginContainers={[beadsContainer, alternate]}
-				onOpenPluginContainer={onOpenPluginContainer}
 			/>,
 		);
 
 		screen.getByRole("button", { name: "Beads alternate" }).click();
-		expect(onOpenPluginContainer).toHaveBeenCalledWith(
+		expect(useWindowSidebarStore.getState().pluginSelection?.containerKey).toBe(
 			pluginSidebarContainerKey(alternate),
 		);
 });
@@ -642,12 +643,10 @@ describe("ActivityRail", () => {
 
 		it("lists the rest in More by name, Sessions included, and keeps the one chosen", async () => {
 			useWindowSidebarStore.setState({ open: false, tab: "spaces" });
-			const onOpenPluginContainer = vi.fn();
 			render(
 				<ActivityRail
 					onOpenSettings={vi.fn()}
 					pluginContainers={[githubContainer]}
-					onOpenPluginContainer={onOpenPluginContainer}
 				/>,
 			);
 			expect(await openMore()).toEqual([
@@ -665,7 +664,7 @@ describe("ActivityRail", () => {
 
 			expect(await openMore()).toContain("GitHub");
 			fireEvent.click(screen.getByRole("menuitem", { name: "GitHub" }));
-			expect(onOpenPluginContainer).toHaveBeenCalledWith(
+			expect(useWindowSidebarStore.getState().pluginSelection?.containerKey).toBe(
 				pluginSidebarContainerKey(githubContainer),
 			);
 			expect(useWindowSidebarStore.getState().tab).toBe("plugin");

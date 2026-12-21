@@ -1,16 +1,42 @@
 //! Preserve the existing 60-second PreToolUse report coalescing. A stamp is
-//! only a transport optimization after successful delivery, never readiness.
+//! only a transport optimization after successful delivery, never readiness,
+//! and anything else the main thread reports forgets it.
 
 use std::{
-    fs::{DirBuilder, OpenOptions},
+    fs::{self, DirBuilder, OpenOptions},
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
 
-use reqwest::header::HeaderMap;
 use sha2::{Digest, Sha256};
+
+/// Where the hook keeps its stamps: `DURE_HOME`, else `~/.dure`. A home that
+/// has only the legacy `~/.hebbian` gets none, so the hook never creates
+/// `~/.dure` before the app moves the legacy home; its tool calls are then
+/// reported each time.
+pub(super) fn stamp_root() -> Option<PathBuf> {
+    if let Some(root) = std::env::var_os("DURE_HOME").filter(|root| !root.is_empty()) {
+        let root = PathBuf::from(root);
+        return root.is_absolute().then_some(root);
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    if !home.is_absolute() {
+        return None;
+    }
+    let canonical = home.join(".dure");
+    (canonical.is_dir() || !home.join(".hebbian").is_dir()).then_some(canonical)
+}
+
+fn owned_directory(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| {
+        // SAFETY: geteuid takes no arguments and returns this process's UID.
+        metadata.is_dir()
+            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.mode() & 0o077 == 0
+    })
+}
 
 pub(super) struct Stamp {
     path: PathBuf,
@@ -18,11 +44,19 @@ pub(super) struct Stamp {
 }
 
 impl Stamp {
-    pub fn new(root: &Path, conversation: &str, headers: &HeaderMap) -> Self {
+    pub fn new(root: &Path, conversation: &str, generation: &hmux_client::SessionFence) -> Self {
         let identity = Sha256::digest(conversation.as_bytes());
         let mut fence = Sha256::new();
-        for (header, _) in super::FENCE_HEADERS {
-            fence.update(headers[header].as_bytes());
+        for field in [
+            generation.session_id.as_str(),
+            generation.workspace_id.as_str(),
+            generation.runner_principal.as_str(),
+            generation.runner_instance.as_str(),
+            &generation.channel_epoch.to_string(),
+            generation.host_instance_id.as_str(),
+            generation.terminal_epoch.as_str(),
+        ] {
+            fence.update(field.as_bytes());
             fence.update([0]);
         }
         Self {
@@ -37,7 +71,7 @@ impl Stamp {
         let Some(directory) = self.path.parent() else {
             return false;
         };
-        if !super::descriptor::owned_directory(directory) {
+        if !owned_directory(directory) {
             return false;
         }
         let Ok(mut file) = OpenOptions::new()
@@ -67,12 +101,23 @@ impl Stamp {
         (&mut file).take(65).read_to_end(&mut contents).is_ok() && contents == self.fence
     }
 
+    /// Forgets the stamp: the thread's next tool call reports again.
+    pub fn forget(&self) {
+        let Some(directory) = self.path.parent() else {
+            return;
+        };
+        if owned_directory(directory) {
+            // Removes the entry itself, never what a substituted link names.
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+
     pub fn record(&self) {
         let Some(directory) = self.path.parent() else {
             return;
         };
         let _ = DirBuilder::new().mode(0o700).create(directory);
-        if !super::descriptor::owned_directory(directory) {
+        if !owned_directory(directory) {
             return;
         }
         // Replacing our own private stamp atomically avoids following a link or
@@ -97,16 +142,13 @@ mod tests {
     #[test]
     fn only_successful_same_generation_reports_coalesce() {
         let root = tempfile::tempdir().unwrap();
-        let mut headers = super::super::fence_headers(&super::super::tests::environment()).unwrap();
-        let stamp = Stamp::new(root.path(), "../conversation", &headers);
+        let mut fence = super::super::session_fence(&super::super::tests::environment()).unwrap();
+        let stamp = Stamp::new(root.path(), "../conversation", &fence);
         assert!(!stamp.recent());
         stamp.record();
         assert!(stamp.recent());
-        headers.insert(
-            "x-hebbian-hmux-terminal-epoch",
-            "next-generation".parse().unwrap(),
-        );
-        let changed = Stamp::new(root.path(), "../conversation", &headers);
+        fence.terminal_epoch = "next-generation".into();
+        let changed = Stamp::new(root.path(), "../conversation", &fence);
         assert!(!changed.recent());
         changed.record();
         assert!(changed.recent());
@@ -117,5 +159,17 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn a_forgotten_stamp_coalesces_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let fence = super::super::session_fence(&super::super::tests::environment()).unwrap();
+        let stamp = Stamp::new(root.path(), "conversation", &fence);
+        stamp.forget();
+        stamp.record();
+        assert!(stamp.recent());
+        stamp.forget();
+        assert!(!stamp.recent());
     }
 }

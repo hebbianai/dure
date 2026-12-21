@@ -95,6 +95,7 @@ async fn an_ended_conversation_goes_on_in_the_same_agent_and_a_running_one_is_le
             effort: None,
             permission_mode: None,
         }),
+        target_provider_id: None,
     };
     // Idle at its prompt, where a plain switch would stop and replace it.
     state_reporter::report(
@@ -193,6 +194,7 @@ async fn active_source_waits_for_a_quiescent_preserve_transition(
         share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: Some(target),
+        target_provider_id: None,
     };
     let report = |activity, attention, completed| {
         state_reporter::report(&hmux, &source, activity, attention, completed);
@@ -314,6 +316,7 @@ async fn no_op_replay_does_not_restart_a_closed_runtime() {
         share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: None,
+        target_provider_id: None,
     };
     let original = agent_runtime_transition_apply::apply(&state, "native-noop", body.clone())
         .await
@@ -409,6 +412,7 @@ async fn stopped_close_successor(corrected_target: bool) {
         share_conversations: false,
         target_execution_profile: None,
         target_launch_selection: None,
+        target_provider_id: None,
     };
     let mut predecessor = close.intent.operation_id.clone();
     for attempt in 0..2 {

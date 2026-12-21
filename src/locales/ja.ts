@@ -29,7 +29,6 @@ import { feedback } from "./ja/feedback";
 import { platform } from "./ja/platform";
 import { updates } from "./ja/updates";
 import { persistence } from "./ja/persistence";
-import { cli } from "./ja/cli";
 
 // ja 사전 — en/과 같은 조각 구조. 클러스터별 이관 에이전트가 자기 조각만 소유한다.
 export const ja: Record<string, string> = {
@@ -64,5 +63,4 @@ export const ja: Record<string, string> = {
 	...platform,
 	...updates,
 	...persistence,
-	...cli,
 };
