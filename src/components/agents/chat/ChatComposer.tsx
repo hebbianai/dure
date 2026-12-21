@@ -210,11 +210,12 @@ export function ChatComposer({
 			}),
 		[rows, runtime, session.providerResume],
 	);
-	// While the session ended, or a runtime change did not start it, no turn
-	// runs for a queued message to follow: it sends once the session runs
-	// again (#3099).
+	// A queued message follows the turn that runs. With none, as while the
+	// session ended, a runtime change did not start it, or the backend keeps
+	// a provider it can't attach to yet, it sends once the session runs again
+	// (#3099).
 	const queuedHint = t(
-		runtimeRepair || providerExit
+		runtimeRepair || providerExit || !session.activeTurn
 			? "agents.chat.queuedUntilRunning"
 			: "agents.chat.queuedHint",
 	);

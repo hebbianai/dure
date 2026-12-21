@@ -640,6 +640,19 @@ describe("ChatComposer queueing", () => {
 		}
 	});
 
+	it("says a queued message waits for the session when no turn runs for it to follow", () => {
+		// As while the backend keeps a provider it can't attach to yet (#3099).
+		const value = session("codex");
+		value.activeTurn = undefined;
+		value.queuedMessages = [
+			{ clientMessageId: "queue-1", sequence: 1, preview: "next" },
+		];
+		render(<ChatComposer session={value} disabled={false} />);
+
+		expect(screen.getByText(t("agents.chat.queuedUntilRunning"))).toBeTruthy();
+		expect(screen.queryByText(t("agents.chat.queuedHint"))).toBeNull();
+	});
+
 	it("sends Enter during an active turn, for the session to steer, and renders the queue", () => {
 		const value = session("claude");
 		value.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
