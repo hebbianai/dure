@@ -15,8 +15,8 @@ import { wholeProjectId } from "./project-selector.mjs";
 import { collectAgentManager, collectAgentManagerChoice, formatAgentManager, formatAgentManagerChoice }
   from "./agent-manager-choice.mjs";
 import { assertNoConversationProjectOptions } from "./conversation-project-options.mjs";
-import { formatRunCandidates, listRunRecords, resolveRunAgent, runtimeStateLabel, runtimeToActOn, withSelector }
-  from "./run-agent-selection.mjs";
+import { listRunRecords, resolveRunAgent, runtimeStateLabel, runtimeToActOn, withSelector } from "./run-agent-selection.mjs";
+import { formatRunCandidates } from "./run-candidates.mjs";
 import { collectConversationAgentResume, conversationAgentArgs, formatConversationAgentResume }
   from "./conversation-agent-resume.mjs";
 import { agentRunningConversation, conversationHolders, runningSessions } from "./conversation-holders.mjs";
