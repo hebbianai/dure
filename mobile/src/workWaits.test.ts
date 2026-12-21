@@ -380,6 +380,8 @@ describe("what waits on the Work list", () => {
 		expect(state?.firstElementChild?.textContent).toBe(
 			recoveryText({ continuesAtMs: at }, Date.now()),
 		);
+		// While recovery waits, the row wears no red error badge on its glyph.
+		expect(row("limited").querySelector(".session-row__badge")).toBeNull();
 
 		draw([session("limited", "error")]);
 		expect(waits()).toHaveLength(1);

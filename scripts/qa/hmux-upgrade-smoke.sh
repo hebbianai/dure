@@ -32,7 +32,7 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 HMUX_BUILD_ID=0.1.0+upgrade-smoke-source \
-  cargo build \
+  sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo build \
     --manifest-path hmux/Cargo.toml \
     --package hmux-cli \
     --package hmux-runtime
@@ -49,7 +49,7 @@ cp -- "$runtime" "$source_runtime"
 chmod 700 "$source_runtime"
 
 HMUX_BUILD_ID=0.1.0+upgrade-smoke-target \
-  cargo build \
+  sh scripts/build-hmux-product-runtime.sh "$target_triple" -- cargo build \
     --manifest-path hmux/Cargo.toml \
     --package hmux-runtime
 cp -- "$runtime" "$target_runtime"
