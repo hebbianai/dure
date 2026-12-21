@@ -551,6 +551,7 @@
 }
 
 .work-foot__count {
+  min-width: 0;
   font: 500 calc(13 * var(--type-chrome))/1.25 var(--font-ui);
   text-align: start;
 }
