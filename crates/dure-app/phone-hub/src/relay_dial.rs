@@ -1414,12 +1414,16 @@ mod tests {
         // own), with some 20 registrations.
         std::thread::sleep(Duration::from_secs(8));
         let settled = registrations();
+        // Six seconds by the clock, not as a count of short sleeps: a hosted
+        // Mac lets a 25 ms sleep last several times as long (#2862).
+        let sampling = Instant::now();
         let mut held = [0usize; 2];
-        let samples = 240;
-        for _ in 0..samples {
+        let mut samples = 0;
+        while sampling.elapsed() < Duration::from_secs(6) {
             for (hub, held) in hubs.iter().zip(&mut held) {
                 *held += usize::from(hub.status().registered);
             }
+            samples += 1;
             std::thread::sleep(Duration::from_millis(25));
         }
         let window = registrations() - settled;
