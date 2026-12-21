@@ -108,9 +108,9 @@ export function resolveAboutLaunchFacts({
 		selectedModelValue,
 	);
 	const catalogStatus = catalogLoading
-		? t("agents.runtime.modelsLoading")
+		? t("common.loading")
 		: catalogError
-			? t("agents.runtime.modelsLoadFailed")
+			? t("agents.catalog.loadFailed")
 			: undefined;
 
 	const selectedModelOption = modelMenu.options.find(
