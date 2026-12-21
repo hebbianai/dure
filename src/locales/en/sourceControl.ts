@@ -45,6 +45,8 @@ export const sourceControlEnglishTranslations = {
 	"scm.gitRead.readerFailed": "Git couldn't be started on this computer.",
 	"scm.gitRead.readerMissing": "Git isn't installed on this computer, or it isn't on PATH.",
 	"scm.gitRead.timedOut": "Git took too long to read these changes. Try again in a moment.",
+	"scm.gitRead.worktreeReplaced": "Another repository now sits where this review's worktree was. Close this review, or start a new one on this repository.",
+	"scm.gitRead.baseCommitMissing": "The commit this review compared against no longer exists. Close this review, or start a new one on this repository.",
 	"scm.graph.checkoutBranch": "Checkout Branch",
 	"scm.graph.checkoutFailed": "Checkout failed.",
 	"scm.graph.goToCurrentCommit": "Go to current commit",
@@ -79,4 +81,5 @@ export const sourceControlEnglishTranslations = {
 	"scm.worktree.pathAlreadyLinked": "'{path}' is already a linked worktree — select it explicitly under Existing worktree",
 	"scm.worktree.pathOccupied": "Path '{path}' is already used by another branch's worktree ({branch})",
 	"scm.worktree.startAgent": "Start Agent",
+	"scm.hostDisconnected": "The connection to “{host}” dropped.",
 } satisfies EnglishTranslationDictionary;

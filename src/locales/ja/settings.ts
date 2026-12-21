@@ -654,6 +654,8 @@ export const settings: Record<string, string> = {
 	"settings.providers.cli.notExecutable": "{path} に実行権限がありません。権限を修正するか、CLI を再インストールしてください。",
 	"settings.providers.cli.environmentTimeout": "PATH の検索に時間がかかりすぎたため、{command} コマンドを確認できませんでした。",
 	"settings.providers.cli.environmentFailed": "PATH の検索に失敗したため、{command} コマンドを確認できませんでした。",
+	"settings.providers.cli.interactiveEnvironmentTimeout": "対話型シェルでの PATH の読み込みに時間がかかりすぎたため、{command} コマンドを確認できませんでした。",
+	"settings.providers.cli.interactiveEnvironmentFailed": "対話型シェルでの PATH の読み込みに失敗したため、{command} コマンドを確認できませんでした。",
 	"settings.providers.cli.versionTimeout": "{command} --version が {seconds} 秒以内に終了しませんでした。ターミナルで実行して原因を確認してください。",
 	"settings.providers.cli.versionFailed": "{command} --version が失敗しました。ターミナルで実行してエラーを確認してください。",
 	"settings.providers.install.title": "その他のエージェント",

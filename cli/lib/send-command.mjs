@@ -14,6 +14,7 @@ import { callerAgent } from "./caller-agent.mjs";
 import { successorNote } from "./agent-current-session.mjs";
 import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
 import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesFromBackend } from "./client-introduction.mjs";
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
@@ -460,9 +461,12 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
     // --track to an inbox needs the same backend, so only a readable backend
     // leaves it open; a Chat agent's --track reads the same choice.
     if (isSendBackendUnavailable(error)) return { refusal: error };
+    // A backend that refused the read for now was asked again already (#3099).
+    const next = refusedForNow(error.cause) ? "Sending again won't deliver it twice."
+      : chat ? "Retry." : "Retry, or send with --track.";
     return { refusal: new SendFailure("dure_send_delivery_unreadable",
-      `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
-      (chat ? "Retry." : "Retry, or send with --track."), { cause: error.cause }) };
+      `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ${next}`,
+      { cause: error.cause }) };
   }
   if (delivery !== "inbox") return { inbox: false };
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;

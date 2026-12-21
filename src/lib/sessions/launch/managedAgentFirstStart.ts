@@ -1,7 +1,15 @@
+import { agentCredentialReferenceId } from "@/lib/agents/agentLaunchCredential";
+import {
+	isRemoteCredentialUnavailable,
+	prepareRemoteAccountLogin,
+} from "@/lib/agents/remoteAccountOverlay";
+import { t } from "@/lib/i18n";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import { MANAGED_BOOTSTRAP_GEOMETRY } from "@/lib/sessions/managed/managedAgentRuntime";
 import { recoverPanesInTurn } from "@/lib/sessions/managed/recoverPanesInTurn";
 import { openAgentPanel } from "@/lib/workspace/dock";
+import { getDockview } from "@/lib/workspace/dock/dockRegistry";
+import { openTerminal } from "@/lib/workspace/dock/terminalOpen";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -45,11 +53,40 @@ export async function startManagedAgentFirstSession(
 	return operation !== undefined;
 }
 
+async function openRemoteSignInForAgent(
+	desktopId: string,
+	agent: Agent,
+): Promise<void> {
+	const state = useStore.getState();
+	const project = state.projects.find((entry) => entry.id === agent.projectId);
+	const host = state.sshHosts.find((entry) => entry.id === project?.sshHostId);
+	const accountId = agentCredentialReferenceId(agent);
+	const account = accountId
+		? state.accounts.find(
+				(entry) => entry.provider === agent.provider && entry.id === accountId,
+			)
+		: undefined;
+	const dockview = getDockview(desktopId);
+	if (!host || !account || !dockview) return;
+	const commandLine = await prepareRemoteAccountLogin(
+		host,
+		agent.worktreePath,
+		account,
+	);
+	await openTerminal(dockview, {
+		kind: "ssh",
+		hostId: host.id,
+		hostName: host.name,
+		commandLine,
+		title: t("common.loginWithName", { name: account.name }),
+	});
+}
+
 /** Resume of an Agent from the Spaces list: opens its pane and, when its
  * session was never created, starts it. The pane shows it as being brought
  * back until the start ends. A failed start leaves its cause on the pane's
- * health; the pane's Reconnect starts it again, and opens the Host sign-in
- * when the Host has no credential. */
+ * health (shown in the pane body) and opens the Host sign-in when the Host has
+ * no credential; the pane's Reconnect starts it again. */
 export async function resumeAgentPanel(
 	desktopId: string,
 	agent: Agent,
@@ -64,6 +101,9 @@ export async function resumeAgentPanel(
 				return await startManagedAgentFirstSession(agent.id);
 			} catch (error) {
 				fail(error instanceof Error ? error.message : String(error));
+				if (isRemoteCredentialUnavailable(error)) {
+					await openRemoteSignInForAgent(desktopId, agent).catch(() => {});
+				}
 				return false;
 			}
 		},

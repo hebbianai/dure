@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { hostPromptTakesMessage } from "@/lib/agents/hostPromptAdmission";
+import {
+	hostProgramAtRest,
+	hostPromptTakesMessage,
+} from "@/lib/agents/hostPromptAdmission";
 
 describe("hostPromptTakesMessage", () => {
 	it("takes a message at no attention and after a failed turn, as the Host admits it", () => {
@@ -19,6 +22,17 @@ describe("hostPromptTakesMessage", () => {
 	it("refuses while the program reports its own dialog open, whatever the attention", () => {
 		for (const attention of ["none", "error"] as const) {
 			expect(hostPromptTakesMessage(attention, "blocked")).toBe(false);
+		}
+	});
+});
+
+describe("hostProgramAtRest", () => {
+	it("treats idle, done and error as at rest and working, blocked and silence as not", () => {
+		for (const state of ["idle", "done", "error"]) {
+			expect(hostProgramAtRest(state)).toBe(true);
+		}
+		for (const state of ["working", "blocked", undefined]) {
+			expect(hostProgramAtRest(state)).toBe(false);
 		}
 	});
 });

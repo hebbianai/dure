@@ -172,8 +172,7 @@ export function chip(label: string, pressed: boolean, onPress: () => void): HTML
  * The scrim and panel every bottom sheet sits in.
  *
  * Lived in `scmSheets.ts` while the source-control screen was the only place
- * that opened one. The home screen's 추가 sheet (Figma 3096:86354) is the second
- * consumer, and a second copy of the frame is exactly the drift that file's own
+ * that opened one. The Work list's computers sheet is the second consumer, and a second copy of the frame is exactly the drift that file's own
  * header comment warns about — a sheet that sits two pixels differently from
  * its sibling reads as a bug in whichever one you see second.
  *

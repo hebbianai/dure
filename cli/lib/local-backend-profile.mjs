@@ -46,7 +46,7 @@ const MAX_CATALOG_WRITE_ATTEMPTS = 5;
 
 /** Whether two canonical managed local profiles name the same backend
  * generation and socket path. */
-export function sameLocalAuthority(left, right) {
+function sameLocalAuthority(left, right) {
   return left?.expected?.backendId === right?.expected?.backendId &&
     left?.expected?.generation === right?.expected?.generation &&
     left?.transport?.endpoint?.path === right?.transport?.endpoint?.path;
@@ -54,7 +54,7 @@ export function sameLocalAuthority(left, right) {
 
 /** Whether the catalog's `recorded` profile still says what `current` does. A
  * newer client may have recorded more of what the same service serves. */
-export function recordsProfile(recorded, current) {
+function recordsProfile(recorded, current) {
   return sameLocalAuthority(recorded, current) &&
     current.expected.capabilities.every((capability) => recorded.expected.capabilities?.includes(capability));
 }

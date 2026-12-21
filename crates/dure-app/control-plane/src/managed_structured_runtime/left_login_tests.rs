@@ -48,6 +48,8 @@ pub(super) struct Fixture {
     descriptor: SessionDescriptor,
     /// The methods the fake app-server was asked, in order.
     asked: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Wakes waiters whenever `asked` records another method.
+    asked_notify: Arc<tokio::sync::Notify>,
     /// The method the fake app-server doesn't answer for as long as it is
     /// set, as one that is busy or hangs.
     pub(super) held: tokio::sync::watch::Sender<Option<&'static str>>,
@@ -64,6 +66,20 @@ impl Fixture {
             .iter()
             .filter(|asked| *asked == method)
             .count()
+    }
+
+    pub(super) fn asked_methods(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    pub(super) async fn wait_asked(&self, method: &str) {
+        loop {
+            let notified = self.asked_notify.notified();
+            if self.asked(method) > 0 {
+                return;
+            }
+            notified.await;
+        }
     }
 
     pub(super) fn hmux_calls(&self) -> String {
@@ -349,6 +365,7 @@ pub(super) async fn fixture(
     );
 
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let asked_notify = Arc::new(tokio::sync::Notify::new());
     let held = tokio::sync::watch::Sender::new(None);
     let refused = tokio::sync::watch::Sender::new(None);
     app_server(
@@ -358,6 +375,7 @@ pub(super) async fn fixture(
         failed,
         status,
         Arc::clone(&asked),
+        Arc::clone(&asked_notify),
         (held.subscribe(), refused.subscribe()),
     );
     Fixture {
@@ -369,6 +387,7 @@ pub(super) async fn fixture(
         selection,
         descriptor,
         asked,
+        asked_notify,
         held,
         refused,
     }
@@ -379,6 +398,7 @@ pub(super) async fn fixture(
 /// has `status`. It notes each method it is asked in `asked`, and answers
 /// the one in `held` only once it no longer is, and refuses the one in
 /// `refused`. It leaves the thread's turns to pages when those are held.
+#[allow(clippy::too_many_arguments)]
 fn app_server(
     socket: &Path,
     cwd: &Path,
@@ -386,6 +406,7 @@ fn app_server(
     failed: Option<FailedLogin>,
     status: &'static str,
     asked: Arc<std::sync::Mutex<Vec<String>>>,
+    asked_notify: Arc<tokio::sync::Notify>,
     (held, refused): (
         tokio::sync::watch::Receiver<Option<&'static str>>,
         tokio::sync::watch::Receiver<Option<&'static str>>,
@@ -396,10 +417,16 @@ fn app_server(
     let home = home.to_string_lossy().into_owned();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            let (cwd, home, asked) = (cwd.clone(), home.clone(), Arc::clone(&asked));
+            let (cwd, home, asked, asked_notify) = (
+                cwd.clone(),
+                home.clone(),
+                Arc::clone(&asked),
+                Arc::clone(&asked_notify),
+            );
             let (mut held, refused) = (held.clone(), refused.clone());
             tokio::spawn(async move {
                 asked.lock().unwrap().push(HANDSHAKE.into());
+                asked_notify.notify_waiters();
                 let _ = held.wait_for(|held| *held != Some(HANDSHAKE)).await;
                 let mut socket = accept_async(stream).await.unwrap();
                 while let Some(Ok(Message::Text(source))) = socket.next().await {
@@ -409,6 +436,7 @@ fn app_server(
                     };
                     let method = request["method"].as_str().unwrap_or_default().to_owned();
                     asked.lock().unwrap().push(method.clone());
+                    asked_notify.notify_waiters();
                     let paged = *held.borrow() == Some("thread/turns/list");
                     let _ = held.wait_for(|held| *held != Some(method.as_str())).await;
                     let reply = match method.as_str() {
