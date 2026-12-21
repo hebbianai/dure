@@ -1850,6 +1850,7 @@ describe("Work detail", () => {
 			...managedBindingFixture({ sessionId: "s-remote" }),
 			source: "ssh" as const,
 			hostId: "build",
+			createIdempotencyKey: "create-remote",
 			commandBridgeNonce: "bridge",
 		};
 		const remote = agent("remote", { sessionKind: "ssh", provider: "pi", runtimeBinding: binding });
@@ -2167,11 +2168,13 @@ describe("pinned columns", () => {
 		);
 		expect(useWorkViewStore.getState().pinned).toEqual(["chatty", "a"]);
 		expect(columnKeys()).toEqual(["chatty", "a", "b"]);
-		// Each column holds only its own transcript read or session lease.
+		// Each terminal has its own surface. The Chat column uses only its lease.
 		expect(
 			new Set(mocks.chatSession.mock.calls.map(([agentId]) => agentId)),
 		).toEqual(new Set(["chatty"]));
-		expect(mocks.terminal).not.toHaveBeenCalled();
+		expect(new Set(mocks.terminal.mock.calls.map(([props]) => props.surfaceId))).toEqual(
+			new Set(["work-terminal:a", "work-terminal:b"]),
+		);
 	});
 
 	it("keeps a pinned agent that was removed until the person closes it", () => {

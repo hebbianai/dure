@@ -37,6 +37,7 @@ import {
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
+import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** The agent's conversation in a Work column with the composer each agent
@@ -162,6 +163,9 @@ function WorkNativeConversation({
 	// The Host's runtime and display state, as the pane's own Conversation
 	// view reads them.
 	const { runtime, state } = useNativeAgentResponseState(agent);
+	// The display defaults to "exited" before its first observation. As in
+	// the session window, only a recorded exit can stand in for a terminal.
+	const ended = useStore((s) => s.agentActivity[agent.id] === "exited");
 	// The column keeps the conversation's runtime-owned state for as long as
 	// it shows the agent, under the pane's owner key, so a momentary drop of
 	// the runtime projection does not forget a sent prompt.
@@ -195,7 +199,7 @@ function WorkNativeConversation({
 		/>
 	) : (
 		<>
-			{state === "exited" ? (
+			{state === "exited" && ended ? (
 				<WorkEndedSession agent={agent} paneId={paneId} />
 			) : (
 				<WorkTerminal agent={agent} paneId={paneId} />
