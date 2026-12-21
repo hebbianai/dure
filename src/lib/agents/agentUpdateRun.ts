@@ -104,8 +104,9 @@ export const AGENT_UPDATE_RETRY_MS = 60_000;
 /** How long the agent the run stops at waits before it is looked at again
  * although its Host reported nothing new. */
 export const AGENT_UPDATE_CHECK_MS = 10_000;
-/** How often the restart of an agent that was asked may be refused for no
- * known reason before its row ends. */
+/** How often the restart of an agent that was asked, or that the run is to
+ * ask, may be refused for no known reason before its row ends; the count
+ * starts again with the ask. */
 const AGENT_UPDATE_REFUSALS = 3;
 /** How long an agent the run took by itself may wait for its background work
  * before it is asked to end it. */
@@ -145,10 +146,14 @@ const takenKey = ({ agentId, toVersion }: AgentUpdateCandidate) =>
 const askAt = new Map<string, { at: number; byItself: boolean }>();
 /** "Update agents after each update" is on, as the main window last said. */
 let askingByItself = false;
-const askDue = (agentId: string, now: number) => {
+/** The agent's ask, while one would go out: the run's own only while the
+ * setting is on. */
+const pendingAsk = (agentId: string) => {
 	const ask = askAt.get(agentId);
-	return !!ask && ask.at <= now && (askingByItself || !ask.byItself);
+	return ask && (askingByItself || !ask.byItself) ? ask : undefined;
 };
+const askDue = (agentId: string, now: number) =>
+	(pendingAsk(agentId)?.at ?? Number.POSITIVE_INFINITY) <= now;
 /** How often each of them was refused its restart for no known reason. */
 const refusals = new Map<string, number>();
 /** Agents the message to start again didn't reach, with their session and
@@ -194,7 +199,7 @@ function withAsk(
 	if (
 		outcome.kind === "refused" &&
 		outcome.message === "" &&
-		(asked || askAt.has(agent.agentId)) &&
+		(asked || pendingAsk(agent.agentId)) &&
 		deps.host(agent.agentId).session === agent.sessionId
 	) {
 		const refused = (refusals.get(agent.agentId) ?? 0) + 1;
@@ -231,6 +236,7 @@ async function askToFinish(
 		heldBack.delete(agentId);
 		return;
 	}
+	refusals.delete(agentId);
 	deps.setAsk(agentId, { sessionId, version: toVersion });
 	setRow(agentId, withAsk(deps, row, row.state));
 }
@@ -257,9 +263,10 @@ function nextAsk(deps: AgentUpdateDependencies): AgentUpdateRow | undefined {
 /** Tells each agent that was asked and has restarted since, or can't be, to
  * start its work again, once its Host reads it at rest; a restarted one only
  * once it reported its own start in its new session, by its hooks or its
- * status line, since it may not take keys before. A first prompt its Host would hold instead is lost unheard when
- * anything else goes in first. A message that wasn't sent is sent again when
- * the Host reports a change. Until it is told, its row says Dure tells it. */
+ * status line, since it may not take keys before. A first prompt its Host
+ * would hold instead is lost unheard when anything else goes in first. A
+ * message that wasn't sent is sent again when the Host reports a change.
+ * Until it is told, its row says Dure tells it. */
 async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {
 	const rowOf = (agentId: string) =>
 		state.rows.find((row) => row.agentId === agentId);
