@@ -587,7 +587,6 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.permission.targetMode": "Target mode",
 	"agents.quickDispatch.autoEffort": "Auto",
 	"agents.quickDispatch.autoModel": "Auto",
-	"agents.quickDispatch.command": "Quick dispatch — new agent from a request",
 	"agents.quickDispatch.dismissFailure": "Dismiss",
 	"agents.quickDispatch.invalidSelection": "Enter a valid model ID or reasoning effort.",
 	"agents.quickDispatch.defaultAccount": "Default account",

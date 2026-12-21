@@ -588,7 +588,6 @@ export const agents: Record<string, string> = {
 	"agents.permission.targetMode": "対象モード",
 	"agents.quickDispatch.autoEffort": "自動",
 	"agents.quickDispatch.autoModel": "自動",
-	"agents.quickDispatch.command": "クイックディスパッチ — リクエストから新しいエージェントを作成",
 	"agents.quickDispatch.dismissFailure": "閉じる",
 	"agents.quickDispatch.invalidSelection": "有効なモデル ID または推論の強度を入力してください。",
 	"agents.quickDispatch.defaultAccount": "デフォルトのアカウント",

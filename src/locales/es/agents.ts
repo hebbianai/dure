@@ -587,7 +587,6 @@ export const agents: Record<string, string> = {
 	"agents.permission.targetMode": "Modo de destino",
 	"agents.quickDispatch.autoEffort": "Automático",
 	"agents.quickDispatch.autoModel": "Automático",
-	"agents.quickDispatch.command": "Despacho rápido — nuevo agente a partir de una solicitud",
 	"agents.quickDispatch.dismissFailure": "Descartar",
 	"agents.quickDispatch.invalidSelection": "Introduce un ID de modelo o un nivel de razonamiento válido.",
 	"agents.quickDispatch.defaultAccount": "Cuenta predeterminada",

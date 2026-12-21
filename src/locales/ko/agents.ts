@@ -587,7 +587,6 @@ export const agents: Record<string, string> = {
 	"agents.permission.targetMode": "대상 모드",
 	"agents.quickDispatch.autoEffort": "자동",
 	"agents.quickDispatch.autoModel": "자동",
-	"agents.quickDispatch.command": "빠른 디스패치 — 요청으로 새 에이전트 만들기",
 	"agents.quickDispatch.dismissFailure": "닫기",
 	"agents.quickDispatch.invalidSelection": "올바른 모델 ID 또는 추론 강도를 입력하세요.",
 	"agents.quickDispatch.defaultAccount": "기본 계정",

@@ -588,7 +588,6 @@ export const agents: Record<string, string> = {
 	"agents.permission.targetMode": "目标模式",
 	"agents.quickDispatch.autoEffort": "自动",
 	"agents.quickDispatch.autoModel": "自动",
-	"agents.quickDispatch.command": "快速派发 — 通过请求创建新代理",
 	"agents.quickDispatch.dismissFailure": "关闭",
 	"agents.quickDispatch.invalidSelection": "请输入有效的模型 ID 或推理强度。",
 	"agents.quickDispatch.defaultAccount": "默认账户",
