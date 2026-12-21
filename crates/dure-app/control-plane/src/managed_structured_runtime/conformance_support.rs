@@ -230,6 +230,7 @@ pub(super) async fn admit(
             requested_at_ms: now_ms().unwrap(),
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap()
