@@ -188,7 +188,20 @@ fn report_headers(
 #[derive(Debug, PartialEq)]
 struct Input {
     body: Vec<u8>,
-    pre_tool_conversation: Option<String>,
+    coalescing: Option<Coalescing>,
+}
+
+/// What a report does to the tool-call coalescing of its thread, keyed by
+/// conversation, and `…/subagent` for a subagent's tool calls.
+#[derive(Debug, PartialEq)]
+enum Coalescing {
+    /// A tool call: one the hook reported moments ago for the same thread
+    /// needs no second report.
+    ToolCall(String),
+    /// Anything else the main thread reports, such as the turn's Stop: it is
+    /// newer than the tool call the stamp stands for, so the next one reports
+    /// again, and a turn its Stop hook keeps going reads as working.
+    Ends(String),
 }
 
 fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
@@ -203,26 +216,21 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
         .get("agent_id")
         .and_then(Value::as_str)
         .is_some_and(|agent| !agent.is_empty());
-    let pre_tool_conversation = (object.get("hook_event_name").and_then(Value::as_str)
-        == Some("PreToolUse"))
-    .then(|| {
-        object
-            .get("session_id")
-            .and_then(Value::as_str)
-            .filter(|value| identifier(value))
-            .map(|conversation| {
-                if subagent {
-                    format!("{conversation}/subagent")
-                } else {
-                    conversation.to_owned()
-                }
-            })
-    })
-    .flatten();
+    let tool_call = object.get("hook_event_name").and_then(Value::as_str) == Some("PreToolUse");
+    let coalescing = object
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|value| identifier(value))
+        .and_then(|conversation| match (tool_call, subagent) {
+            (true, false) => Some(Coalescing::ToolCall(conversation.to_owned())),
+            (true, true) => Some(Coalescing::ToolCall(format!("{conversation}/subagent"))),
+            (false, false) => Some(Coalescing::Ends(conversation.to_owned())),
+            (false, true) => None,
+        });
     if raw.len() <= MAX_BODY_BYTES {
         return Ok(Input {
             body: raw,
-            pre_tool_conversation,
+            coalescing,
         });
     }
     let mut minimal = serde_json::Map::new();
@@ -291,10 +299,7 @@ fn bounded_body(raw: Vec<u8>) -> Result<Input, HookFailure> {
     if body.len() > MAX_BODY_BYTES {
         return Err(HookFailure::InvalidInput);
     }
-    Ok(Input {
-        body,
-        pre_tool_conversation,
-    })
+    Ok(Input { body, coalescing })
 }
 
 /// A timeout means the request's wait ended, not that the peer is absent.
@@ -463,24 +468,46 @@ async fn deliver_to_candidates(
     remaining(deadline).and(Err(HookFailure::Unavailable))
 }
 
-/// The coalescing stamp of a PreToolUse: one the hook reported moments ago
-/// for the same conversation needs no second report.
-fn pre_tool_stamp(
+/// A tool call the hook reported moments ago for the same thread: its report
+/// is not needed (`Coalescing`).
+struct Coalesced;
+
+/// What `input` does to its thread's coalescing stamp before it is delivered:
+/// `Coalesced` for a tool call that needs no report, else the stamp to record
+/// once it is delivered. Anything else the main thread reports forgets that
+/// thread's stamp.
+fn coalesce(
     root: Option<&descriptor::AppRoot>,
     input: &Input,
     headers: &HeaderMap,
-) -> Option<coalescing::Stamp> {
-    let root = root?;
-    input
-        .pre_tool_conversation
-        .as_deref()
-        .map(|conversation| coalescing::Stamp::new(&root.path, conversation, headers))
+) -> Result<Option<coalescing::Stamp>, Coalesced> {
+    let (Some(root), Some(coalescing)) = (root, input.coalescing.as_ref()) else {
+        return Ok(None);
+    };
+    match coalescing {
+        Coalescing::ToolCall(thread) => {
+            let stamp = coalescing::Stamp::new(&root.path, thread, headers);
+            if stamp.recent() {
+                Err(Coalesced)
+            } else {
+                Ok(Some(stamp))
+            }
+        }
+        Coalescing::Ends(thread) => {
+            if root.writable {
+                coalescing::Stamp::new(&root.path, thread, headers).forget();
+            }
+            Ok(None)
+        }
+    }
 }
 
 /// Hand the event to `runtime`'s broker, which decides it with the
-/// provider-owned rules and delivers it to the exact Host generation.
+/// provider-owned rules and delivers it to the exact Host generation. `root`,
+/// the app root if there is one, keeps the coalescing stamps.
 async fn report_to_broker(
     runtime: PathBuf,
+    root: Option<descriptor::AppRoot>,
     fence: hmux_client::SessionFence,
     headers: HeaderMap,
     sequence: u64,
@@ -488,11 +515,9 @@ async fn report_to_broker(
     raw: Vec<u8>,
 ) -> Result<(), HookFailure> {
     let input = bounded_body(raw)?;
-    let root = descriptor::app_root();
-    let stamp = pre_tool_stamp(root.as_ref(), &input, &headers);
-    if stamp.as_ref().is_some_and(coalescing::Stamp::recent) {
+    let Ok(stamp) = coalesce(root.as_ref(), &input, &headers) else {
         return Ok(());
-    }
+    };
     let event: Value =
         serde_json::from_slice(&input.body).map_err(|_| HookFailure::InvalidInput)?;
     let directory = runtime
@@ -530,10 +555,9 @@ async fn deliver(
     deadline: Instant,
 ) -> Result<(), HookFailure> {
     let input = bounded_body(raw)?;
-    let stamp = pre_tool_stamp(Some(&root), &input, &headers);
-    if stamp.as_ref().is_some_and(coalescing::Stamp::recent) {
+    let Ok(stamp) = coalesce(Some(&root), &input, &headers) else {
         return Ok(());
-    }
+    };
     let client = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -640,11 +664,11 @@ pub async fn run() -> Result<(), HookFailure> {
         let _ = writeln!(stdout, "{output}").and_then(|()| stdout.flush());
     }
     let delivered = match (runtime, descriptor::app_root()) {
-        (Some(runtime), _) => {
+        (Some(runtime), root) => {
             let fence = session_fence(&environment)?;
             tokio::time::timeout_at(
                 expires,
-                report_to_broker(runtime, fence, headers, sequence, parent_process, raw),
+                report_to_broker(runtime, root, fence, headers, sequence, parent_process, raw),
             )
             .await
             .map_err(|_| HookFailure::Timeout)

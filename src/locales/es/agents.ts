@@ -804,7 +804,7 @@ export const agents: Record<string, string> = {
 	"agents.update.updateNow": "Actualizar ahora",
 	"agents.update.state.scheduledTasks": "Tiene tareas programadas, así que te espera.",
 	"agents.update.auto.title": "Actualizar los agentes tras cada actualización",
-	"agents.update.auto.desc": "Cuando Dure se actualiza, los agentes se reinician en la nueva versión en cuanto descansan. Un agente con tareas programadas, texto sin enviar o una pregunta te espera.",
+	"agents.update.auto.desc": "Cuando Dure se actualiza, los agentes se reinician en la nueva versión en cuanto descansan. Un agente con tareas programadas, texto sin enviar o una pregunta te espera. A un agente que tras 10 minutos siga con trabajo en segundo plano se le pide una vez que lo termine.",
 	"agents.update.auto.needsBackend": "Necesita un backend de Dure más reciente en este equipo.",
 	"agents.update.askOne": "Pedir a 1 que termine",
 	"agents.update.askMany": "Pedir a {count} que terminen",

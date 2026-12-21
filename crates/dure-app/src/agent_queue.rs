@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AgentClientMessageIdV1, AgentIdV1, AgentInputOriginV1, AgentInteractionSessionIdV1,
     AgentProviderRuntimeFenceV1, AgentStartTurnIntentV1, AgentTimelineCursorV1,
-    AgentTurnEffectReceiptV1, DomainStoreFuture,
+    AgentTurnEffectReceiptV1, AgentTurnIdV1, DomainStoreFuture,
 };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -93,6 +93,69 @@ pub struct AgentQueueReadRequestV1 {
 pub enum AgentInputReceiptV1 {
     Queued { receipt: AgentQueuedTurnRecordV1 },
     Turn { receipt: AgentTurnEffectReceiptV1 },
+}
+
+impl AgentInputReceiptV1 {
+    /// The input as the conversation keeps it.
+    #[must_use]
+    pub fn intent(&self) -> &AgentStartTurnIntentV1 {
+        match self {
+            Self::Queued { receipt } => &receipt.intent,
+            Self::Turn { receipt } => &receipt.intent,
+        }
+    }
+}
+
+/// One input for a conversation, whose backend decides where it goes
+/// (`agent_conversation.deliver_input`). Its message ID is the idempotency
+/// key. It names no runtime: it goes to the one the conversation has.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AgentDeliverInputV1 {
+    pub schema_version: u16,
+    pub interaction_session_id: AgentInteractionSessionIdV1,
+    /// The turn it starts, when it starts one. Sent again with its message
+    /// ID: a refused start is told from a refused steer by it.
+    pub turn_id: AgentTurnIdV1,
+    pub client_message_id: AgentClientMessageIdV1,
+    pub input: String,
+    pub requested_at_ms: i64,
+}
+
+impl AgentDeliverInputV1 {
+    #[must_use]
+    pub fn on(self, runtime: AgentProviderRuntimeFenceV1) -> AgentStartTurnIntentV1 {
+        AgentStartTurnIntentV1 {
+            schema_version: self.schema_version,
+            interaction_session_id: self.interaction_session_id,
+            runtime,
+            turn_id: self.turn_id,
+            client_message_id: self.client_message_id,
+            input: self.input,
+            requested_at_ms: self.requested_at_ms,
+        }
+    }
+}
+
+/// Where the backend delivered one input.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentInputDeliveryV1 {
+    /// It started a turn.
+    Started,
+    /// It joined the running turn.
+    Steered,
+    /// It waits in the conversation's queue, or a turn took it from there.
+    Queued,
+    /// It waits in the queue for its provider, which the backend starts again.
+    Relaunching,
+    /// The provider refused the turn it started, with the provider's receipt.
+    Refused,
+    /// It was withdrawn from the queue before a turn took it.
+    Withdrawn,
+    /// The provider was asked and has not confirmed it. Asking again under
+    /// the same ID looks it up and sends nothing.
+    Unconfirmed,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

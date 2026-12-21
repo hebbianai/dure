@@ -20,7 +20,6 @@ import { githubEnglishTranslations } from "./en/github";
 import { platformEnglishTranslations } from "./en/platform";
 import { updatesEnglishTranslations } from "./en/updates";
 import { persistenceEnglishTranslations } from "./en/persistence";
-import { cliEnglishTranslations } from "./en/cli";
 import { feedbackEnglishTranslations } from "./en/feedback";
 import { commonEnglishTranslations } from "./en/common";
 import { interactionsEnglishTranslations } from "./en/interactions";
@@ -64,6 +63,5 @@ export const en = composeEnglishTranslations([
 	{ name: "platform", translations: platformEnglishTranslations },
 	{ name: "updates", translations: updatesEnglishTranslations },
 	{ name: "persistence", translations: persistenceEnglishTranslations },
-	{ name: "cli", translations: cliEnglishTranslations },
 	{ name: "feedback", translations: feedbackEnglishTranslations },
 ]);

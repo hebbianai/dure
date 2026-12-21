@@ -7,17 +7,12 @@ import type { Agent } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	state: {} as Record<string, unknown>,
-	addAgent: vi.fn(),
 	openAgentPanel: vi.fn(() => true),
-	requireProjectProvider: vi.fn(async () => ({ ready: true })),
-	ensureManagedAgentRuntime: vi.fn(),
-	ensureRemoteManagedAgentRuntime: vi.fn(),
 	inspectRuntimeExact: vi.fn(),
 	resolveBackendRoute: vi.fn(),
 	resolveFencedManagedAgentPanel: vi.fn(),
 	resolvePaneReference: vi.fn(),
 	sendHmuxAgentCommandInput: vi.fn(),
-	sendHmuxInitialAgentPrompt: vi.fn(),
 	synchronize: vi.fn(),
 	emit: vi.fn(),
 	hmux: {
@@ -37,10 +32,6 @@ vi.mock("@/store", () => ({
 		getState: () => mocks.state,
 		setState: vi.fn(),
 	},
-}));
-
-vi.mock("@/lib/agents/agentRegistration", () => ({
-	addAgent: mocks.addAgent,
 }));
 
 vi.mock("@/lib/ipc", () => ({
@@ -98,23 +89,8 @@ vi.mock(
 	}),
 );
 
-vi.mock("@/lib/agents/providerPreflight", () => {
-	class ProviderPreflightError extends Error {}
-	return {
-		ProviderPreflightError,
-		requireProjectProvider: mocks.requireProjectProvider,
-	};
-});
-
-vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
-	ensureManagedAgentRuntime: mocks.ensureManagedAgentRuntime,
-}));
-vi.mock("@/lib/sessions/launch/remoteManagedAgentRuntime", () => ({
-	ensureRemoteManagedAgentRuntime: mocks.ensureRemoteManagedAgentRuntime,
-}));
 vi.mock("@/lib/sessions/managed/managedAgentInput", () => ({
 	sendHmuxAgentCommandInput: mocks.sendHmuxAgentCommandInput,
-	sendHmuxInitialAgentPrompt: mocks.sendHmuxInitialAgentPrompt,
 }));
 
 vi.mock("@/lib/sessions/managed/managedAgentRehostInspection", () => ({
@@ -132,7 +108,6 @@ vi.mock(
 );
 
 import { handleCliAgentReuse, reuseAgentByName } from "@/lib/cli/cliAgentReuse";
-import { spawnAgent } from "@/lib/cli/cliServer";
 import {
 	managedAgentFixture,
 	managedBindingFixture,
@@ -203,8 +178,6 @@ describe("spawn --reuse managed successor reconciliation", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mocks.resolvePaneReference.mockReset();
-		mocks.ensureManagedAgentRuntime.mockReset();
-		mocks.ensureRemoteManagedAgentRuntime.mockReset();
 		mocks.inspectRuntimeExact.mockReset();
 		mocks.resolveBackendRoute.mockResolvedValue(
 			testDureBackendRouteAuthority("backend-local", "generation-local"),
@@ -216,13 +189,6 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			livePanel: { api: { setActive: vi.fn() } },
 		}));
 		const existing = managedAgent();
-		const duplicate: Agent = {
-			...existing,
-			id: "agent-duplicate",
-			sessionId: "blank-provider",
-			runtimeBinding: undefined,
-		};
-		mocks.addAgent.mockResolvedValue(duplicate);
 		mocks.state = {
 			projects: [
 				{ id: "project-1", name: "HebbianIDE", kind: "local", path: "/repo" },
@@ -341,127 +307,13 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		});
 	});
 
-	it("starts a fresh Codex turn inside the exact managed create", async () => {
-		const predecessor = managedAgent();
-		if (predecessor.runtimeBinding?.runtime !== "hmux_managed_v1") {
-			throw new Error("expected managed predecessor");
-		}
-		const successor: Agent = {
-			...predecessor,
-			sessionId: "managed-fresh-successor",
-			runtimeBinding: {
-				...predecessor.runtimeBinding,
-				sessionId: "managed-fresh-successor",
-				createIdempotencyKey: "managed-fresh-successor",
-				stopFence: stopFenceFixture({
-					terminalEpoch: "terminal-fresh-successor",
-				}),
-			},
-		};
-		mocks.state = { ...mocks.state, agents: [] };
-		mocks.addAgent.mockResolvedValueOnce(predecessor);
-		mocks.ensureManagedAgentRuntime.mockResolvedValueOnce({
-			agent: successor,
-			session: {
-				sessionId: successor.sessionId,
-				workspaceId: "workspace-1",
-			},
-			idempotencyKey: "managed-fresh-successor",
-			cwd: successor.worktreePath,
-			initialPromptAccepted: true,
-		});
-		mocks.sendHmuxInitialAgentPrompt.mockResolvedValueOnce(undefined);
-
-		const launched = await spawnAgent({
-			project: "HebbianIDE",
-			provider: "codex",
-			name: predecessor.name,
-			prompt: "continue",
-		});
-
-		expect(launched).toBe(successor);
-		expect(mocks.ensureManagedAgentRuntime).toHaveBeenCalledWith(predecessor, {
-			columns: 120,
-			initialPrompt: "continue",
-			rows: 30,
-		});
-		expect(mocks.sendHmuxInitialAgentPrompt).not.toHaveBeenCalled();
-		expect(mocks.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
-	});
-
-	it("starts a fresh SSH Agent through the remote managed creator", async () => {
-		const remote: Agent = {
-			...managedAgent(),
-			id: "agent-remote",
-			name: "remote",
-			worktreePath: "/srv/repo",
-			branch: "",
-			sessionId: "remote-session",
-			sessionKind: "ssh",
-			conversationId: undefined,
-			runtimeBinding: {
-				schemaVersion: 1,
-				runtime: "hmux_managed_v1",
-				source: "ssh",
-				hostId: "host-1",
-				sessionId: "remote-session",
-				workspaceId: "project-1",
-				createIdempotencyKey: "remote-create",
-				commandBridgeNonce: "remote-bridge",
-			},
-		};
-		const successor = {
-			...remote,
-			started: true,
-		} satisfies Agent;
-		mocks.state = {
-			...mocks.state,
-			projects: [
-				{
-					id: "project-1",
-					name: "Remote",
-					kind: "ssh",
-					path: "/srv/repo",
-					sshHostId: "host-1",
-					isRepo: true,
-				},
-			],
-			agents: [],
-		};
-		mocks.addAgent.mockResolvedValueOnce(remote);
-		mocks.ensureRemoteManagedAgentRuntime.mockResolvedValueOnce({
-			agent: successor,
-			sessionId: "remote-session",
-			workspaceId: "project-1",
-			idempotencyKey: "remote-create",
-			initialPromptAccepted: true,
-		});
-
-		const launched = await spawnAgent({
-			project: "Remote",
-			provider: "codex",
-			name: "remote",
-			prompt: "continue",
-			useWorktree: false,
-		});
-
-		expect(launched).toBe(successor);
-		expect(mocks.ensureRemoteManagedAgentRuntime).toHaveBeenCalledWith(remote, {
-			columns: 120,
-			initialPrompt: "continue",
-			rows: 30,
-		});
-		expect(mocks.ensureManagedAgentRuntime).not.toHaveBeenCalled();
-		expect(mocks.sendHmuxInitialAgentPrompt).not.toHaveBeenCalled();
-	});
-
 	it("reuses the exact Agent from minimal pane params when its retired source has one durable successor", async () => {
-		const reused = await spawnAgent({
-			project: "HebbianIDE",
-			provider: "codex",
+		const reused = await reuseAgentByName({
+			projectId: "project-1",
+			projectName: "HebbianIDE",
 			name: "cleaner",
+			provider: "codex",
 			prompt: "continue",
-			reuse: true,
 		});
 
 		expect(reused).toMatchObject({
@@ -483,8 +335,6 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			}),
 		);
 		expect(mocks.hmux.inspectSessionsExact).not.toHaveBeenCalled();
-		expect(mocks.addAgent).not.toHaveBeenCalled();
-		expect(mocks.requireProjectProvider).not.toHaveBeenCalled();
 		expect(mocks.sendHmuxAgentCommandInput).toHaveBeenCalledWith(
 			expect.objectContaining({
 				id: "agent-cleaner",
@@ -557,7 +407,6 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			expect(mocks.sendHmuxAgentCommandInput).toHaveBeenCalledWith(
 				reused, "continue", true,
 			);
-			expect(mocks.addAgent).not.toHaveBeenCalled();
 			expect(api.panels.map((pane) => pane.id)).toEqual([
 				"agent:agent-cleaner", "pane:actual-agent",
 			]);
@@ -598,11 +447,12 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			launchReference: "account-b",
 		});
 
-		await spawnAgent({
-			project: "HebbianIDE",
-			provider: "codex",
+		await reuseAgentByName({
+			projectId: "project-1",
+			projectName: "HebbianIDE",
 			name: "cleaner",
-			reuse: true,
+			provider: "codex",
+			prompt: "",
 		});
 
 		expect(mocks.hmux.inspectExistingManagedWriter).toHaveBeenLastCalledWith(
@@ -647,11 +497,12 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		});
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
-				reuse: true,
+				provider: "codex",
+				prompt: "",
 			}),
 		).resolves.toMatchObject({
 			id: "agent-cleaner",
@@ -685,12 +536,12 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		});
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
+				provider: "codex",
 				prompt: "continue",
-				reuse: true,
 			}),
 		).resolves.toMatchObject({
 			id: "agent-cleaner",
@@ -723,12 +574,12 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		mocks.inspectRuntimeExact.mockResolvedValue({ state: "unmanaged" });
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
+				provider: "codex",
 				prompt: "continue",
-				reuse: true,
 			}),
 		).rejects.toThrow(
 			"managed rehost launch reference has no canonical target credential",
@@ -794,12 +645,12 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		});
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
+				provider: "codex",
 				prompt: "continue",
-				reuse: true,
 			}),
 		).resolves.toMatchObject({
 			id: "agent-cleaner",
@@ -873,12 +724,12 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		});
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
+				provider: "codex",
 				prompt: "continue",
-				reuse: true,
 			}),
 		).rejects.toThrow("successor projection did not commit");
 		expect(mocks.sendHmuxAgentCommandInput).not.toHaveBeenCalled();
@@ -919,12 +770,12 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		};
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
+				provider: "codex",
 				prompt: "continue",
-				reuse: true,
 			}),
 		).resolves.toMatchObject({
 			id: "agent-cleaner",
@@ -951,11 +802,12 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			permissionMode: "bypass_approvals",
 		});
 
-		await spawnAgent({
-			project: "HebbianIDE",
-			provider: "codex",
+		await reuseAgentByName({
+			projectId: "project-1",
+			projectName: "HebbianIDE",
 			name: "cleaner",
-			reuse: true,
+			provider: "codex",
+			prompt: "",
 		});
 
 		expect(mocks.synchronize).toHaveBeenCalledWith(
@@ -993,7 +845,6 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			},
 		});
 		expect(claim).toHaveBeenCalledOnce();
-		expect(mocks.addAgent).not.toHaveBeenCalled();
 	});
 
 	it("returns not found instead of creating a replacement Agent", async () => {
@@ -1024,7 +875,6 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			},
 		});
 		expect(claim).toHaveBeenCalledOnce();
-		expect(mocks.addAgent).not.toHaveBeenCalled();
 	});
 
 	it("does not create an Agent when the retired source has no successor", async () => {
@@ -1043,15 +893,15 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		]);
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
-				reuse: true,
+				provider: "codex",
+				prompt: "",
 			}),
 		).rejects.toThrow("source exited without a durable successor");
 		expect(mocks.synchronize).not.toHaveBeenCalled();
-		expect(mocks.addAgent).not.toHaveBeenCalled();
 	});
 
 	it("reuses the exact source when no durable successor exists and its generation is ready", async () => {
@@ -1063,11 +913,12 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		});
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
-				reuse: true,
+				provider: "codex",
+				prompt: "",
 			}),
 		).resolves.toMatchObject({
 			id: "agent-cleaner",
@@ -1077,7 +928,6 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			{ sessionId: "managed-source", workspaceId: "workspace-1" },
 		]);
 		expect(mocks.synchronize).not.toHaveBeenCalled();
-		expect(mocks.addAgent).not.toHaveBeenCalled();
 	});
 
 	it("does not create an Agent while the durable rehost is incomplete", async () => {
@@ -1091,17 +941,17 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		});
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
-				reuse: true,
+				provider: "codex",
+				prompt: "",
 			}),
 		).rejects.toThrow("rehost rehost-operation-1 is incomplete");
 		expect(mocks.hmux.inspectSessionsExact).not.toHaveBeenCalled();
 		expect(mocks.hmux.inspectExistingManagedWriter).not.toHaveBeenCalled();
 		expect(mocks.synchronize).not.toHaveBeenCalled();
-		expect(mocks.addAgent).not.toHaveBeenCalled();
 	});
 
 	it("does not mutate when the durable successor changes during reconciliation", async () => {
@@ -1123,17 +973,17 @@ describe("spawn --reuse managed successor reconciliation", () => {
 			});
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
-				reuse: true,
+				provider: "codex",
+				prompt: "",
 			}),
 		).rejects.toThrow(
 			"managed rehost lineage changed during successor inspection",
 		);
 		expect(mocks.synchronize).not.toHaveBeenCalled();
-		expect(mocks.addAgent).not.toHaveBeenCalled();
 	});
 
 	it("rejects a durable mapping for a different source generation", async () => {
@@ -1150,16 +1000,16 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		});
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
-				reuse: true,
+				provider: "codex",
+				prompt: "",
 			}),
 		).rejects.toThrow("managed rehost resolution changed its exact lineage");
 		expect(mocks.hmux.inspectExistingManagedWriter).not.toHaveBeenCalled();
 		expect(mocks.synchronize).not.toHaveBeenCalled();
-		expect(mocks.addAgent).not.toHaveBeenCalled();
 	});
 
 	it("rejects a successor whose inspected Host generation changed", async () => {
@@ -1176,15 +1026,15 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		});
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
-				reuse: true,
+				provider: "codex",
+				prompt: "",
 			}),
 		).rejects.toThrow("managed rehost successor changed its exact generation");
 		expect(mocks.synchronize).not.toHaveBeenCalled();
-		expect(mocks.addAgent).not.toHaveBeenCalled();
 	});
 
 	it("does not mutate when the exact existing pane is missing", async () => {
@@ -1193,16 +1043,16 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		);
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
-				reuse: true,
+				provider: "codex",
+				prompt: "",
 			}),
 		).rejects.toThrow("pane missing");
 		expect(mocks.hmux.inspectExistingManagedWriter).not.toHaveBeenCalled();
 		expect(mocks.synchronize).not.toHaveBeenCalled();
-		expect(mocks.addAgent).not.toHaveBeenCalled();
 	});
 
 	it("fails closed when the registry has two same-name Agents", async () => {
@@ -1215,14 +1065,14 @@ describe("spawn --reuse managed successor reconciliation", () => {
 		};
 
 		await expect(
-			spawnAgent({
-				project: "HebbianIDE",
-				provider: "codex",
+			reuseAgentByName({
+				projectId: "project-1",
+				projectName: "HebbianIDE",
 				name: "cleaner",
-				reuse: true,
+				provider: "codex",
+				prompt: "",
 			}),
 		).rejects.toThrow("2 agents named cleaner");
 		expect(mocks.hmux.resolveManagedRehost).not.toHaveBeenCalled();
-		expect(mocks.addAgent).not.toHaveBeenCalled();
 	});
 });
