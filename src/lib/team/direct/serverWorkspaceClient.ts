@@ -16,6 +16,8 @@ import type { OrganizationId, PrincipalId, TeamRecentConversation } from "@/lib/
 const PAGE = 50;
 
 const UNREADABLE: TeamRefused = { refused: { reason: "unreadable" } };
+/** What `hub_personal` says of a request a server is not asked. */
+const NOT_ASKED: TeamRefused = { refused: { reason: "not_allowed" } };
 
 interface ServerWorkspaceFacts {
 	/** Who the person is there. */
@@ -79,17 +81,28 @@ export function serverWorkspaceClient(
 		client: {
 			...client,
 			query: async (organization, query) => {
-				if (query.read === "conversations") return conversations(organization);
-				// What this app sends a server: the person's words and files in
-				// a conversation of theirs. Nothing of the workspace itself.
-				if (query.read === "granted")
-					return {
-						answer: "granted",
-						actions:
-							query.resource.kind === "conversation" ? ["message.post", ...(files() ? ["file.upload"] : [])] : [],
-					};
-				return client.query(organization, query);
+				switch (query.read) {
+					case "conversations":
+						return conversations(organization);
+					case "granted":
+						// What this app sends a server: the person's words and
+						// files in a conversation of theirs. Nothing of the
+						// workspace itself.
+						return {
+							answer: "granted",
+							actions:
+								query.resource.kind === "conversation" ? ["message.post", ...(files() ? ["file.upload"] : [])] : [],
+						};
+					// What a server is asked, and who is in, which is not asked of it.
+					case "recent":
+					case "timeline":
+					case "people":
+						return client.query(organization, query);
+					default:
+						return NOT_ASKED;
+				}
 			},
+			hello: async () => NOT_ASKED,
 			watch: (organization, onWatched) => {
 				watching.add(onWatched);
 				const stop = client.watch(organization, onWatched);

@@ -175,7 +175,7 @@ describe("a conversation with an agent on a server", () => {
 		expect(messages()[0]).toContain("Deployed the orders page.");
 		expect(reading()).toBeNull();
 		expect(screen.getByPlaceholderText(t("team.composer.placeholder", { name: "web-lead" }))).toBeTruthy();
-		// Only what a server is asked left the app for it.
+		// Only what a server is asked was asked of it.
 		expect(new Set(there.asked)).toEqual(new Set(["recent", "timeline"]));
 		stop();
 	});
