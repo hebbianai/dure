@@ -102,6 +102,39 @@ describe("workConversationList", () => {
 		expect(keys(list)).toEqual(["local\nlead-under-top", "local\ntop", "local\nworker"]);
 	});
 
+	it("puts an agent just made at the top until others have newer words, though it has a manager and never spoke", () => {
+		const made = agent("made", { managed: true, startedAt: 200 });
+		const before = [agent("spoke"), made, agent("unrecorded", { leads: true, activityAt: 900 })];
+		expect(keys(workConversationList(before, [direct("spoke", 100)]))).toEqual([
+			"local\nmade",
+			"local\nspoke",
+			"local\nunrecorded",
+		]);
+		// Someone else's newer words go above it; its own work since doesn't move it.
+		const working = { ...made, activityAt: 950 };
+		expect(keys(workConversationList([agent("spoke"), working, agent("later")], [direct("spoke", 100), direct("later", 300)]))).toEqual([
+			"local\nlater",
+			"local\nmade",
+			"local\nspoke",
+		]);
+	});
+
+	it("stands by its words, not by when it was made, once an agent has words for the person", () => {
+		const list = workConversationList(
+			[agent("made-late", { startedAt: 500 }), agent("spoke")],
+			[direct("made-late", 100), direct("spoke", 300)],
+		);
+		expect(keys(list)).toEqual(["local\nspoke", "local\nmade-late"]);
+	});
+
+	it("keeps an agent whose making wasn't recorded after those that have words or a time of making", () => {
+		const list = workConversationList(
+			[agent("unrecorded", { activityAt: 999 }), agent("made-long-ago", { startedAt: 1 }), agent("spoke")],
+			[direct("spoke", 100)],
+		);
+		expect(keys(list)).toEqual(["local\nspoke", "local\nmade-long-ago", "local\nunrecorded"]);
+	});
+
 	it("puts sessions it can't reach below the others that said nothing yet, and keeps them listed", () => {
 		const list = workConversationList(
 			[

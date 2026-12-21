@@ -17,10 +17,15 @@ export function agentRunPresentationRequest(
 		windowLabel: string;
 		referencePanelId?: string;
 		position?: PanelPosition;
+		/** When the Run's spawn operation started; the Agent keeps it. */
+		startedAtMs?: number;
 	},
 ): ManagedRunPanePresentationRequest {
 	return {
 		...projectionInput(run, target.projectPath, target.route),
+		...(target.startedAtMs === undefined
+			? {}
+			: { startedAtMs: target.startedAtMs }),
 		presentationWorktree: target.presentationWorktree,
 		spaceId: target.spaceId,
 		windowLabel: target.windowLabel,
