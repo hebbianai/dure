@@ -142,23 +142,22 @@ function WorkConversationRow({
 	);
 }
 
-/** What the person has not read yet, under the row's time in the accent of
- * the timeline's "New" line: a dot, with the number when there is more than
- * one (#2970). A screen reader hears the number with "unread". */
+/** How many words the person has not read yet, under the row's time in the
+ * accent of the timeline's "New" line, from two up (#2970). One unread has no
+ * second sign: the dot on the row's mark says it already. A screen reader
+ * hears the number with "unread" either way. */
 function UnreadMark({ count }: { count: number }) {
+	const said = <span className="sr-only">, {t("work.conversations.unread", { count })}</span>;
+	if (count < 2) return said;
 	return (
 		<span className="flex h-4 shrink-0 items-center">
-			{count > 1 ? (
-				<span
-					aria-hidden="true"
-					className="min-w-4 rounded-full bg-status-warn px-1 text-center text-[10px] leading-4 font-medium text-background tabular-nums"
-				>
-					{count > 99 ? "99+" : count}
-				</span>
-			) : (
-				<span aria-hidden="true" className="size-2 rounded-full bg-status-warn" />
-			)}
-			<span className="sr-only">, {t("work.conversations.unread", { count })}</span>
+			<span
+				aria-hidden="true"
+				className="min-w-4 rounded-full bg-status-warn px-1 text-center text-[10px] leading-4 font-medium text-background tabular-nums"
+			>
+				{count > 99 ? "99+" : count}
+			</span>
+			{said}
 		</span>
 	);
 }

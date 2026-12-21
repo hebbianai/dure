@@ -66,13 +66,15 @@ function row(key: string, unread: number, extra: Partial<DirectConversation> = {
 }
 
 describe("the Work list's rows (#2970)", () => {
-	it("marks what is unread under the time, with its number past one, and says it in words", () => {
+	it("shows how many words are unread under the time from two up, and says it in words", () => {
 		listed.rows = [row("one", 1), row("three", 3), row("asks", 0, { asking: 1 }, true), row("read", 0)];
 		render(<WorkConversationList />);
 		expect(named("one").textContent).toContain(t("work.conversations.unread", { count: 1 }));
 		expect(named("three").textContent).toContain(t("work.conversations.unread", { count: 3 }));
 		expect(named("three").querySelector("[aria-hidden='true'].bg-status-warn")?.textContent).toBe("3");
-		expect(named("one").querySelector("[aria-hidden='true'].bg-status-warn")?.textContent).toBe("");
+		// One unread has one orange sign, the dot on the row's mark.
+		expect(named("one").querySelector(".bg-status-warn")).toBeNull();
+		expect(dotTone("one")).toBe("attention");
 		// A row that waits for an answer has its own mark, and no unread one.
 		for (const key of ["asks", "read"]) {
 			expect(named(key).querySelector(".bg-status-warn")).toBeNull();
