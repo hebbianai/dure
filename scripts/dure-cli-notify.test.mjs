@@ -368,12 +368,25 @@ describe("dure notify through this host's backend", () => {
 
   it("prints the backend's receipt as the app's, with ok", async () => {
     const answered = { schemaVersion: 1, status: "not_delivered", notice: "n.3", agent: null,
-      desktop: { status: "not_sent", reason: "no_answer" }, phone: { status: "not_sent", reason: "off" } };
+      desktop: { status: "unconfirmed", reason: "no_answer" }, phone: { status: "not_sent", reason: "off" } };
     const silent = withBackend({ answer: () => ({ result: answered }), app: APP });
     expect(await silent.run(["hi", "--json"])).toBe(1);
     expect(JSON.parse(silent.output.stdout)).toEqual({ ok: true, ...answered });
     // Told, but no app answered in time: it is not asked again.
     expect(silent.appRequests).toEqual([]);
+  });
+
+  it("does not say a message was not sent when an app was told and has not answered", async () => {
+    const told = { schemaVersion: 1, notice: "cnv-1:9", agent: null,
+      desktop: { status: "unconfirmed", reason: "no_answer" }, phone: { status: "not_sent", reason: "off" } };
+    const command = withBackend({ answer: () => ({ result: { ...told, status: "not_delivered" } }), app: APP });
+    expect(await command.run(["hi"])).toBe(1);
+    expect(command.output.stdout).toBe("Sent from a command: desktop unconfirmed (no_answer), phone not sent (off).\n");
+    const agent = withBackend({ answer: () => ({ result: { ...told, status: "kept", alerted: false,
+      agent: { id: "agent-1", name: "Builder" }, kept: { organizationId: "org-1", conversation: "cnv-1", seq: 9 } } }), app: APP });
+    expect(await agent.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(agent.output.stdout).toBe("Kept for the person from Builder: desktop unconfirmed (no_answer), phone not sent (off).\n");
+    expect([...command.appRequests, ...agent.appRequests]).toEqual([]);
   });
 
   it("keeps the backend's phone part when the app fails or is outdated", async () => {
@@ -423,6 +436,25 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(quiet.output.stdout).toBe(
       "Kept for the person from Builder, with no notification: desktop not sent (computer_limit), "
       + "phone not sent (computer_limit).\n");
+
+    // A backend that names the limit says which, shared by every agent on
+    // this computer, and when notifications go again (#3151).
+    const said = [
+      [{ limit: "day", most: 100, againInMs: 32_400_000 },
+        "this computer's 100 notifications for today (UTC), shared by every agent on it, are spent; "
+        + "notifications go again in 9h 0m"],
+      [{ limit: "pace", most: 6, againInMs: 40_500 },
+        "this computer's 6 notifications at once, shared by every agent on it, are spent; "
+        + "notifications go again in 40s"],
+    ];
+    for (const [computerLimit, words] of said) {
+      const named = withBackend({ answer: () => ({ result: { ...held, computerLimit } }) });
+      expect(await named.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+      expect(named.output.stdout).toBe(`Kept for the person from Builder, with no notification: ${words}.\n`);
+    }
+    const unknown = withBackend({ answer: () => ({ result: { ...held, computerLimit: { limit: "week", most: 1 } } }) });
+    await unknown.run(["hi"], { DURE_AGENT_ID: "agent-1" });
+    expect(unknown.output.stdout).toBe(quiet.output.stdout);
 
     const shown = { ...held, status: "delivered", alerted: true, desktop: { status: "shown" }, phone: { status: "queued" } };
     const loud = withBackend({ answer: () => ({ result: shown }) });

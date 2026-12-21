@@ -526,6 +526,71 @@ describe("the conversations with the person's agents", () => {
 		expect(made.getState().rows).toHaveLength(1);
 	});
 
+	it("hold the same watch on a server as the conversation open beside them", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stopList = made.watch();
+		await settle();
+		expect(build.held).toBe(2);
+		const there = made.workspaceOf("build");
+		const open: unknown[] = [];
+		const stopOpen = there?.client.watch("org-build", (watched) => open.push(watched));
+		await settle();
+		// It reads what is there now, and asks the server for no watch of its own.
+		expect(open).toEqual([{ gap: true, events: [] }]);
+		expect(build.held).toBe(2);
+		await build.tell();
+		expect(open).toHaveLength(2);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(build.held).toBe(3);
+		// The list going leaves the conversation its watch.
+		stopList();
+		await build.tell();
+		expect(open).toHaveLength(3);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(build.held).toBe(4);
+		stopOpen?.();
+		await build.tell();
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(build.held).toBe(4);
+	});
+
+	it("leave a conversation open beside them no watch while nobody sees the window", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		let seen = true;
+		const told = new Set<() => void>();
+		const see = async (now: boolean) => {
+			seen = now;
+			for (const listener of told) listener();
+			await settle();
+		};
+		const visibility = {
+			visible: () => seen,
+			onChange: (listener: () => void) => {
+				told.add(listener);
+				return () => told.delete(listener);
+			},
+		};
+		const { made } = list({ build }, { visibility });
+		made.setSources(sources("build"));
+		const stopList = made.watch();
+		await settle();
+		const open: unknown[] = [];
+		const stopOpen = made.workspaceOf("build")?.client.watch("org-build", (watched) => open.push(watched));
+		await settle();
+		await see(false);
+		await build.tell();
+		const held = build.held;
+		await vi.advanceTimersByTimeAsync(60 * 60_000);
+		expect(build.held).toBe(held);
+		await see(true);
+		expect(build.held).toBe(held + 1);
+		stopOpen?.();
+		stopList();
+		expect(told.size).toBe(0);
+	});
+
 	it("ask nothing while nobody sees the window, also of a server that is away", async () => {
 		const here = backend("local", [{ conversation: "a", atMs: 10 }]);
 		const build = backend("build", [{ conversation: "c", atMs: 20 }]);

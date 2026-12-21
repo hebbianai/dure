@@ -208,6 +208,12 @@ describe("chat input through the backend's conversation", () => {
       .catch((caught) => caught);
     expect(error.code).toBe("chat_input_failed");
     expect(error.message).toBe("agent-chat did not take the message (rate_limited: try later).");
+    // The provider's words can't steer the terminal.
+    const escaped = await send(chatBackend({ "agent_conversation.start_turn": (request) => ({ receipt: {
+      intent: request.body, state: "failed",
+      providerReceipt: { errorCode: "rate_limited", errorDetail: "\u001b[2Jtry\nlater" } } }) }))
+      .catch((caught) => caught);
+    expect(escaped.message).toBe("agent-chat did not take the message (rate_limited:  [2Jtry later).");
     const refused = await send(chatBackend({ "agent_conversation.start_turn": recordedRefusal(
       "agent_conversation_provider_failed", claudeFailure("query_busy")) }))
       .catch((caught) => caught);

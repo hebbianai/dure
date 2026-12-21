@@ -1,3 +1,5 @@
+import type { AgentRuntimeChange } from "./agent-runtime.mjs";
+
 export interface AgentProjectMovePlan {
   readonly schemaVersion: 1;
   readonly operationId: string;
@@ -21,3 +23,4 @@ export interface AgentProjectMovePlan {
 export function isAgentProjectMovePlan(value: unknown, agentId: string, projectId: string): value is AgentProjectMovePlan;
 export function isAgentProjectMoveReceipt(result: unknown, plan: AgentProjectMovePlan): boolean;
 export function endsAgentProjectMovePlan(code: unknown): boolean;
+export function agentProjectMoveChange(plan: AgentProjectMovePlan): AgentRuntimeChange;

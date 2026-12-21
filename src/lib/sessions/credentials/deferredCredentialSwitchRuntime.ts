@@ -1,6 +1,7 @@
 import {
 	AccountSwitchFailure,
 	accountSwitchFailure,
+	unqueuedSwitchFailure,
 } from "@/lib/agents/accountSwitchFailure";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { freshCredentialSwitchEligibility } from "@/lib/agents/freshCredentialSwitch";
@@ -120,7 +121,11 @@ function markIntentError(
 	error: unknown,
 ): boolean {
 	if (error instanceof DureAgentRuntimeSourceActiveError) {
-		error = error.requestError;
+		// Kept for another session's claim on its conversation: the waiting
+		// switch keeps the words, as the phone and the menu read it (#2880).
+		error = error.writerHeld
+			? unqueuedSwitchFailure(error)
+			: error.requestError;
 	}
 	const worded = error instanceof AccountSwitchFailure ? error.message : undefined;
 	const candidate =

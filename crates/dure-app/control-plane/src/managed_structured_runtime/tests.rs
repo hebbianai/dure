@@ -446,6 +446,27 @@ async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
         .unwrap_err();
 
     assert_eq!(error.kind, ErrorKind::LaunchFailed, "{error:?}");
+    // The backend's log says the runtime was replaced because its provider
+    // was gone, and names the runtime; the fixture's agent ID has no shape
+    // of Dure's own, so it is left out (#3099).
+    let replaced = crate::backend_log::event::chat_runtime_replaced(
+        None,
+        crate::backend_log::event::RuntimeRef::of(&binding.runtime.runtime_generation),
+        Some(crate::backend_log::event::ChatProvider::Codex),
+        crate::backend_log::event::ReplaceCause::DriverGone,
+    );
+    let recorded = crate::backend_log::take_recorded();
+    assert_eq!(
+        recorded
+            .iter()
+            .filter(|line| line.repeats(&replaced))
+            .count(),
+        1,
+        "{recorded:?}"
+    );
+    assert!(
+        crate::backend_log::event::RuntimeRef::of(&binding.runtime.runtime_generation).is_some()
+    );
     let replacement = conversation_service
         .binding(&binding.interaction_session_id)
         .await
@@ -575,7 +596,9 @@ async fn disconnected_runtime_slot_is_released_when_exact_stop_fails() {
         let (stream, _) = listener.accept().await.unwrap();
         let _socket = accept_async(stream).await.unwrap();
     });
-    let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+    let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+        .await
+        .unwrap();
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
     let bridge = Arc::new(
         CodexTimelineBridge::new(
@@ -738,7 +761,9 @@ async fn detach_fixture(peers: &[Peer]) -> DetachFixture {
                 }
             }
         });
-        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+        let (client, incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+            .await
+            .unwrap();
         let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
         let bridge = Arc::new(
             CodexTimelineBridge::new(
@@ -1026,7 +1051,9 @@ async fn a_live_chat_runtime_hosts_only_its_exact_session_generation() {
         let _socket = accept_async(stream).await.unwrap();
         let _ = closed.await;
     });
-    let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path).await.unwrap();
+    let (client, _incoming) = JsonRpcSocketClient::connect(&socket_path, Default::default())
+        .await
+        .unwrap();
     let settings = ProviderTurnSettings::new(ProviderPermissionModeV1::Default, None, None);
     let bridge = Arc::new(
         CodexTimelineBridge::new(
@@ -1189,6 +1216,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
             requested_at_ms: 10,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1231,6 +1259,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
             target_execution_profile: first.execution_profile.clone(),
             provider_conversation_ref: first.provider_conversation_ref.clone(),
             replaced_at_ms: 13,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1248,6 +1277,7 @@ async fn failed_chat_retirement_advances_from_the_current_binding_generation() {
             target_execution_profile: second.execution_profile.clone(),
             provider_conversation_ref: second.provider_conversation_ref.clone(),
             replaced_at_ms: 14,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1406,6 +1436,7 @@ async fn a_retried_chat_replacement_keeps_its_target_after_the_history_settles()
         requested_at_ms: source.updated_at_ms + 1,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
+        target_provider_id: None,
     })
     .unwrap();
     let stopped = dure_app::advance_agent_runtime_transition_v1(
@@ -1598,6 +1629,7 @@ async fn a_chat_move_after_the_terminal_changed_conversation_opens_its_own_timel
             requested_at_ms: 10,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();

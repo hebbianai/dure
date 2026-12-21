@@ -4,6 +4,9 @@ import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
 } from "@/components/agents/chat/AgentChatVirtualTimeline";
+import { MessagePictures } from "@/components/agents/chat/MessagePictures";
+import { teamPictures } from "@/components/team/TeamAttachments";
+import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
@@ -123,7 +126,7 @@ export function TeamTimeline({
 			return {
 				key: row.key,
 				// A question keeps its unsent choice while it scrolls away.
-				keepMounted: row.message.question !== undefined && !row.message.question.answer,
+				keepMounted: row.message.ask?.response !== undefined && row.message.ask.state === "open",
 				content: (
 					<TeamMessageRow
 						conversation={conversation}
@@ -145,5 +148,19 @@ export function TeamTimeline({
 		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq);
 		return at < 0 ? items : [...items.slice(0, at), row, ...items.slice(at)];
 	}, [items, rows, extra]);
-	return <AgentChatVirtualTimeline items={shown} layout="start" rowsAtEnd={rowsAtEnd} onAtEndChange={onLatestShown} />;
+	const { actions } = useTeamChannels();
+	const pictures = useMemo(
+		() =>
+			teamPictures(
+				actions,
+				conversation,
+				rows.flatMap((row) => (row.kind === "message" ? [row.message] : [])),
+			),
+		[actions, conversation, rows],
+	);
+	return (
+		<MessagePictures pictures={pictures}>
+			<AgentChatVirtualTimeline items={shown} layout="start" rowsAtEnd={rowsAtEnd} onAtEndChange={onLatestShown} />
+		</MessagePictures>
+	);
 }

@@ -17,7 +17,7 @@ use dure_app::{
     AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
     AgentTimelineMutationV1, AgentTimelineStore, AgentTimelineStreamIdV1,
     AgentTimelineTextFragmentV1, AgentTimelineTextKindV1, AgentTimelineToolStateV1,
-    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, MAX_AGENT_HISTORY_ITEMS_V1,
+    AgentTurnFailureCauseV1, AgentTurnFailureReasonV1, AgentTurnIdV1, MAX_AGENT_HISTORY_ITEMS_V1,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -38,6 +38,32 @@ const MAX_HISTORY_BYTES: usize = 4 * 1024 * 1024;
 /// How the host answers a history page of a Query whose history an earlier
 /// attachment already reconciled and acknowledged.
 const HISTORY_RELEASED: &str = "remote_history_page_released";
+
+/// The Queries a backend is moving from an older build's host to its own,
+/// by runtime generation (#2553): a restart on the same conversation, which
+/// the conversation is not to show. Kept in memory for the move's length.
+#[derive(Default)]
+pub(crate) struct ClaudeQueryMoves(std::sync::Mutex<std::collections::BTreeSet<String>>);
+
+impl ClaudeQueryMoves {
+    pub(crate) fn begin(&self, runtime_generation: &str) {
+        if let Ok(mut moving) = self.0.lock() {
+            moving.insert(runtime_generation.to_owned());
+        }
+    }
+
+    pub(crate) fn end(&self, runtime_generation: &str) {
+        if let Ok(mut moving) = self.0.lock() {
+            moving.remove(runtime_generation);
+        }
+    }
+
+    pub(crate) fn contains(&self, runtime_generation: &str) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|moving| moving.contains(runtime_generation))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClaudeTimelineBridgeError {
@@ -87,6 +113,7 @@ impl ClaudeDch1Transport for ClaudeDch1Client {
 pub struct ClaudeTimelineBridge<S, T> {
     /// Told each Claude conversation this bridge commits for its Query.
     conversation_observer: Option<Arc<dyn ProviderConversationObserver>>,
+    moves: Option<Arc<ClaudeQueryMoves>>,
     /// Set once this bridge committed its Query's exit: the host no longer
     /// runs the Query, so no input sent through this bridge can reach Claude.
     exited: AtomicBool,
@@ -116,6 +143,7 @@ where
             .map_err(|error| ClaudeTimelineBridgeError::new(error.reason()))?;
         Ok(Self {
             conversation_observer: None,
+            moves: None,
             exited: AtomicBool::new(false),
             history_released: AtomicBool::new(false),
             identity,
@@ -131,6 +159,12 @@ where
     #[must_use]
     pub fn with_transcript_home(mut self, home: Option<PathBuf>) -> Self {
         self.transcript_home = home;
+        self
+    }
+
+    /// The Queries moving to this build's host, whose end writes no row.
+    pub(crate) fn with_moves(mut self, moves: Arc<ClaudeQueryMoves>) -> Self {
+        self.moves = Some(moves);
         self
     }
 
@@ -530,12 +564,23 @@ where
         &self,
         event: &ClaudeDch1ProviderEvent,
     ) -> Result<(), ClaudeTimelineBridgeError> {
-        let commit = map_event(
+        let mut commit = map_event(
             &self.interaction_session_id,
             &self.identity,
             event,
             now_ms()?,
         )?;
+        // A Query that moves to this build's host ends without a word: the
+        // conversation goes on there at once, so no row says its session
+        // ended, and the next launch's start adds none either (#2553).
+        if event.kind == "query_exited"
+            && self
+                .moves
+                .as_ref()
+                .is_some_and(|moves| moves.contains(&self.identity.runtime_generation))
+        {
+            commit.mutations.clear();
+        }
         self.service
             .commit_provider_event(&commit)
             .await
@@ -1165,9 +1210,33 @@ fn map_event(
                 )?,
             });
         }
-        // A turn Claude ran on its own, with no host turn open, fails as a
-        // host turn does, under the ID the driver named it by: no prompt of
-        // the host's started it (#2790).
+        // Claude began a turn by itself: a background task it started
+        // reported back, or a wakeup it scheduled fired. The turn runs under
+        // the ID the SDK Host named it by, as a prompt's turn does, unless a
+        // prompt's turn the store admitted first holds it (#2836).
+        "turn_started" => {
+            let turn = string(payload, "clientMessageId", "client_message_id_invalid")?;
+            let mut started = item(
+                identity,
+                event.sequence,
+                "turn-started",
+                AgentTimelineItemBodyV1::Lifecycle {
+                    state: AgentTimelineLifecycleStateV1::TurnStarted,
+                    detail: None,
+                },
+                Some(client_message_id(turn)?),
+                None,
+                observed_at_ms,
+            )?;
+            started.turn_id = Some(
+                AgentTurnIdV1::new(turn)
+                    .map_err(|_| ClaudeTimelineBridgeError::new("client_message_id_invalid"))?,
+            );
+            mutations.push(AgentTimelineMutationV1::StartTurn { item: started });
+        }
+        // A turn ends under its client message ID. An SDK Host an earlier
+        // build started, whose own turns had no start, ends one that fails
+        // under the ID its driver named it by (#2790); 0.3.0 drops that kind.
         "turn_completed" | "turn_failed" | "provider_turn_failed" => {
             let failed = event.kind != "turn_completed";
             let client_message_id = client_message_id(if event.kind == "provider_turn_failed" {

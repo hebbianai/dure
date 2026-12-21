@@ -12,13 +12,17 @@ import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { backendProfileQueryContext } from "./backend-query-context.mjs";
+import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
 import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesFromBackend } from "./client-introduction.mjs";
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
-import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
+import {
+  extractToClient, formatToClient, sendToClient as sendToClientOutbox, sendToLinkedComputer,
+} from "./client-outbox-send.mjs";
 import {
   ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, sendThroughBackend,
 } from "./send-unlisted-target.mjs";
+import { nameOrShortId } from "./short-id.mjs";
+import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 const SEND_HELP = `dure send — Send text to an agent
 
@@ -183,11 +187,13 @@ as with --track. From an agent of this computer to an Agent on a remote backend 
 agents may message this computer's agents, named with --backend or placed there by the
 app's list, the header names the sender as dure send --to-client reaches it there,
 '<Agent ID> on client <computer ID>', and the message ends with the line that answers it
-from there: "To answer it, run \`dure send --to-client <Agent ID> --client <computer ID>
-<text>\`." When this computer's backend says that messages from agents there are off, the
-line is left out, and the sender is told on stderr that answers can't reach it until the
-person here runs dure profiles messages <ID> on; a line that would take the message over
-64 KiB is left out too, and stderr quotes it. Once that backend took the message, this
+from there: "Answer: \`dure send <first 8 characters of the Agent ID> <text>\`" when dure
+there and this computer's backend both find an agent by that beginning, else "To answer it,
+run \`dure send --to-client <Agent ID> --client <computer ID> <text>\`." When this
+computer's backend says that messages from agents there are off, the line is left out,
+and the sender is told on stderr that answers can't reach it until the person here runs
+dure profiles messages <ID> on; a line that would take the message over 64 KiB is left
+out too, and stderr quotes it. Once that backend took the message, this
 computer records that the agent wrote there, so that while the person here consents with
 scope introduced (dure profiles messages), answers from that backend reach it. --replaces
 works only on this computer's own backend.
@@ -200,6 +206,7 @@ the agent this command runs in, so it works only inside an agent of this backend
 that an agent of a computer started here (dure run --backend there) sends to that computer,
 and --to-client --parent sends to that agent itself, by its Agent ID. Otherwise the message
 goes to the one computer that reads this backend, and with several, --client names one.
+Without --to-client, an Agent ID or its beginning that names nothing here goes the same way.
 --to-client --via PROFILE AGENT_ID leaves it for that computer to relay to the agent with
 that Agent ID on another backend it reaches by PROFILE (names there aren't looked up). When a
 computer that doesn't relay reads, this backend settles it unsupported. Nothing is written
@@ -221,7 +228,8 @@ Only a draft needs the app. Its receipt says drafted.
 If a Chat provider has exited, the conversation can queue the message and restart it.
 A message queued for a Chat agent that hibernated wakes it on a current backend.
 With --no-enter, review the structured chat draft and use Send when ready.
-Errors go to stderr with non-zero exit status; uncertain delivery is not retried. With
+Errors go to stderr with non-zero exit status; uncertain delivery is not retried, only
+checked: a Chat send asks again for the same message, which never arrives twice. With
 --json a failure is also one dure.send/v1 report on stdout, with ok false and error.code,
 error.message and error.deliveryState: not_sent when nothing reached the target, so the
 same send may be repeated once its cause is resolved, or outcome_unknown when it may have,
@@ -379,6 +387,10 @@ function warnUnguarded(command, agent, input, draftGuard) {
     "its Hmux runtime predates draft-guarded input. Restart that session");
 }
 
+/** The Agent a receipt names: as qualifiedAgentName, by its short ID when it
+ * has no name but its ID (short-id.mjs). */
+const receiptName = (agent) => nameOrShortId(qualifiedAgentName(agent), agent.id);
+
 /** The stdout report of one accepted send. A durable message whose wake the
  * Host held carries the same deferred-wake diagnostic as `dure wait --message`.
  * Terminal input carries no read signal, so its receipt names the tracked
@@ -400,13 +412,13 @@ export function formatDelivery(agent, input, opts) {
     const woke = input.receipt.woke ? " after waking it" : "";
     const track = input.receipt.receiptPath
       ? `Track: dure wait --message ${JSON.stringify(input.receipt.receiptPath)} --json\n` : "";
-    return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} chat · ${input.receipt.delivery}${woke}\n${track}`;
+    return `\x1b[32m✓\x1b[0m ${receiptName(agent)} chat · ${input.receipt.delivery}${woke}\n${track}`;
   }
   const recordId = input?.receipt?.submit?.recordId ?? input?.receipt?.text?.recordId;
   const receipt = recordId ? ` · receipt ${recordId}` : "";
   const guarded = input?.receipt?.atomic === true ? " (one draft-guarded write)" : "";
   const unread = opts.trackable ? "; use --track to learn when it is read" : "";
-  return `\x1b[32m✓\x1b[0m ${qualifiedAgentName(agent)} · written to PTY${opts.enter ? " + Enter" : ""}${guarded}${receipt} · provider acceptance unconfirmed${unread}\n`;
+  return `\x1b[32m✓\x1b[0m ${receiptName(agent)} · written to PTY${opts.enter ? " + Enter" : ""}${guarded}${receipt} · provider acceptance unconfirmed${unread}\n`;
 }
 
 function printDelivery(agent, input, opts) {
@@ -587,6 +599,7 @@ async function sendCommand(args, {
   resolveAgent = (registry, query) => sendTargetAgent(registry, query, { environment, targetBackend, requestBackend }),
   namedBackend = (id) => backendProfileQueryContext({ backendSpecified: true, backend: id }),
   identify = identifyCaller, introduce = introduceCaller, messagesFrom = messagesFromBackend, callerBackend,
+  ownBackend = appBackendContext,
 }) {
   const target = await fromInput(() => extractToClient(args));
   if (target.toClient !== undefined) return runSendToClient(target, { parseOptions, targetBackend, sendToClient });
@@ -617,6 +630,11 @@ async function sendCommand(args, {
   const backendOf = named ? async () => named : targetBackend;
   // The named backend's own records name its Agents, not the app's list.
   const registry = named ? { agents: [] } : loadRegistry();
+  // A Session and workspace as `dure ls` shows them, by their beginnings.
+  const pair = opts.workspace === undefined ? null : await wholeSessionPair({ sessionId: opts.rest[0],
+    workspaceId: opts.workspace, registry, list: (keep) => sessionCensus(keep, { backend: named ?? null }) });
+  if (pair?.error) throw invalidSendArguments(`${pair.error.message}\nNothing was sent.`);
+  if (pair) [opts.rest[0], opts.workspace] = [pair.sessionId, pair.workspaceId];
   const listed = await resolveAgent(registry, opts.rest[0]);
   let text = await inputText(source, opts.rest.slice(1));
   if (!text) throw invalidSendArguments("Input text must not be empty");
@@ -626,9 +644,15 @@ async function sendCommand(args, {
   let found = null;
   if (typeof listed === "string") {
     const backend = await backendOf(listed);
-    found = await findUnlistedTarget(listed, opts, {
-      backend, requestBackend, environment: elsewhere(backend) ? {} : environment,
-    });
+    const caller = elsewhere(backend) ? {} : environment;
+    found = await findUnlistedTarget(listed, opts, { backend, requestBackend, environment: caller });
+    // An Agent ID or its beginning that names nothing here may name the agent
+    // of the computer whose message came here, as its answer line does (#2924).
+    const plain = !tracked && !opts.workspace && sender === undefined && replaceKey === undefined && !terminalOnly.length;
+    const left = found.notAgent && plain
+      ? await sendToLinkedComputer(listed, text, { backend, environment: caller, request: requestBackend, sendToClient })
+      : undefined;
+    if (left) return void process.stdout.write(formatToClient(left.to, left.receipt, { json: opts.json }));
   }
   const selected = found ?? await listedSendTarget(listed, { enter: opts.enter,
     findListed: async (entry) => findListedChatAgent(entry, { backend: await backendOf(entry), requestBackend }) });
@@ -681,7 +705,7 @@ async function sendCommand(args, {
   // The message ends with the send that answers the sender from there, as
   // the header names it, unless no answer could reach the sender now or the
   // line doesn't fit in the message.
-  const answer = withAnswerLine(text, await answerRoute(backend, client, { messagesFrom }),
+  const answer = withAnswerLine(text, await answerRoute(backend, client, { messagesFrom, ownBackend }),
     inbox ? (body) => body : (body) => `${header} ${body}`);
   text = answer.text;
   // A tracked message also names its sender as data: the backend resolves the

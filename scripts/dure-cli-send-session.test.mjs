@@ -27,7 +27,7 @@ function fixture(session = hmuxSession(), input = {}, { delayMs = 0, exitCode = 
 import { appendFileSync, readFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
-if (args.includes('capabilities')) console.log(JSON.stringify({schemaVersion:2,capabilities:['semantic_command_input_v1','semantic_key_input_v1','draft_guarded_command_input_v1']}));
+if (args.includes('capabilities')) console.log(JSON.stringify({schemaVersion:2,capabilities:['semantic_command_input_v1','semantic_key_input_v1','draft_guarded_command_input_v1','bounded_session_catalog_query_v1']}));
 else if (args.includes('show')) {
   const shows = ${JSON.stringify(shows)};
   const seen = readFileSync(${JSON.stringify(calls)}, 'utf8').trim().split('\\n').filter(line => JSON.parse(line).includes('show')).length;
@@ -38,9 +38,10 @@ else if (args.includes('show')) {
   }
   console.log(JSON.stringify(answer));
 }
+else if (args.includes('list')) console.log(JSON.stringify({schemaVersion:1,complete:true,prioritizedItems:0,sessions:[${JSON.stringify(session)}],truncation:{items:false,omittedCount:0}}));
 else if (args.includes('command-input')) {
   if (args.includes('--key')) {
-    console.log(JSON.stringify({schemaVersion:1,ok:true,sessionId:'session-1',workspaceId:'workspace-1',receipt:{terminalEpoch:'terminal-1',keys:args.filter(a=>a==='--key').map((_,i)=>({recordId:String(i+1),state:'written_to_pty'}))}}));
+    console.log(JSON.stringify({schemaVersion:1,ok:true,sessionId:args[args.indexOf('--target')+1],workspaceId:args[args.indexOf('--workspace')+1],receipt:{terminalEpoch:'terminal-1',keys:args.filter(a=>a==='--key').map((_,i)=>({recordId:String(i+1),state:'written_to_pty'}))}}));
     process.exit(0);
   }
   if (${delayMs}) await new Promise(resolve => setTimeout(resolve, ${delayMs}));
@@ -131,6 +132,18 @@ describe("exact managed Session send without a client registry", () => {
     const writes = f.calls().filter((args) => args.includes("command-input"));
     expect(writes).toHaveLength(1);
     expect(JSON.parse(writes[0][writes[0].indexOf("--expected-fence-json") + 1])).toMatchObject({session_id:"session-1",workspace_id:"workspace-1",terminal_epoch:"terminal-1",channel_epoch:"7"});
+  });
+  // dure ls shows a Session and its workspace by their beginnings (#2924).
+  it.each([["send", "hello"], ["send-keys", "Down"]])("%s takes a Session and workspace as dure ls shows them", (command, input) => {
+    const ids = { session_id: `session-${"0123456789abcdef".repeat(2)}`, workspace_id: `workspace-${"0123456789abcdef".repeat(2)}` };
+    const f = fixture(hmuxSession(1, ids));
+    const result = runSessionCli(f.root, f.hmux, [command, "01234567", input, "--workspace", "01234567", "--json"]);
+    expect(result.status, result.stderr).toBe(0);
+    if (command === "send") expect(JSON.parse(result.stdout).target).toEqual({ sessionId: ids.session_id, workspaceId: ids.workspace_id });
+    const writes = f.calls().filter((args) => args.includes("command-input"));
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(writes[0][writes[0].indexOf("--expected-fence-json") + 1]))
+      .toMatchObject({ session_id: ids.session_id, workspace_id: ids.workspace_id });
   });
   it.each([
     { session_id: "different" }, { workspace_id: "different" },

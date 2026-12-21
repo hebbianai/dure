@@ -38,9 +38,13 @@ as_test_user() {
   sudo --user="$user" --set-home env PATH="$PATH" CI=true sh "$self" "$@"
 }
 
-# The user's own Rust homes, from its repository copy.
+# The user's own Rust homes, from its repository copy. sudo reads the runner
+# image's /etc/environment, whose XDG_CONFIG_HOME is in the runner's home, where
+# this user can't read: git only warns, Cargo stops. Without it, tools read
+# $HOME/.config, which follows a fresh home too.
 enter_test_user() {
   [ "$(id -un)" = "$user" ] || fail "$1 runs only as $user"
+  unset XDG_CONFIG_HOME
   cd "$repository"
   export CARGO_HOME="$HOME/.cargo"
   export RUSTUP_HOME="$HOME/.rustup"

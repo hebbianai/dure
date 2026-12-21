@@ -34,15 +34,31 @@ import {
 	managedBindingFixture,
 } from "@/test/agentFixtures";
 import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
+import { onOpenSettings } from "@/lib/settings/settingsBus";
+import type { Agent } from "@/types";
 
+/** What each agent's Host reads as, ready unless a test says otherwise; and
+ * what agents were asked. */
+const fake = vi.hoisted(() => ({
+	resting: {} as Record<string, object>,
+	asks: {} as Record<string, object>,
+}));
 vi.mock("@/lib/agents/agentUpdateBackend", () => ({
 	agentUpdateBackend: {
+		message: vi.fn(async () => "sent" as const),
+		asks: () => ({ ...fake.asks }),
+		setAsk: (agentId: string, ask: object | null) => {
+			if (ask) fake.asks[agentId] = ask;
+			else delete fake.asks[agentId];
+		},
 		update: vi.fn(),
 		check: vi.fn(),
 		startAgain: vi.fn(),
-		host: () => ({
+		host: (agentId: string) => ({
+			session: agentId.replace("agent", "session"),
 			revision: "1",
-			resting: { kind: "ready", scheduled: false },
+			resting: fake.resting[agentId] ?? { kind: "ready", scheduled: false },
 		}),
 		focused: () => new Set<string>(),
 		watchHosts: () => () => {},
@@ -131,6 +147,9 @@ afterEach(() => {
 	cleanup();
 	vi.mocked(agentUpdateBackend.update).mockReset();
 	vi.mocked(agentUpdateBackend.startAgain).mockReset();
+	vi.mocked(agentUpdateBackend.message).mockClear();
+	fake.resting = {};
+	fake.asks = {};
 });
 
 describe("Update agents", () => {
@@ -151,7 +170,7 @@ describe("Update agents", () => {
 			screen.getByRole("button", { name: t("agents.update.notNow") }),
 		);
 		expect(screen.queryByRole("heading")).toBeNull();
-		expect(useStore.getState().uiPrefs.agentUpdateNotNow).toBe("0.2.150");
+		expect(useStore.getState().uiPrefs.agentUpdateNotNow).toEqual({ local: "0.2.150" });
 	});
 
 	it("opens the list first, and restarts nothing until the person says so", async () => {
@@ -195,6 +214,7 @@ describe("Update agents", () => {
 					agentId: "agent-0",
 					sessionId: "session-0",
 					name: "Builder",
+					profileId: "local",
 					fromVersion: "0.2.142",
 					toVersion: "0.2.150",
 				},
@@ -226,6 +246,69 @@ describe("Update agents", () => {
 		);
 		// Builder keeps its wait; it was not asked again.
 		expect(agentUpdateBackend.update).toHaveBeenCalledTimes(2);
+	});
+
+	it("asks every agent only its background work holds to finish, once, beside Update agents", async () => {
+		seed(["Builder", "Reviewer", "Lead", "Docs"]);
+		const background = {
+			kind: "waiting",
+			reason: "agent_background_work",
+			message: "",
+		} as const;
+		const working = { activity: "working", backgroundWork: true } as const;
+		useStore.setState({
+			sessionAgentRuntimeState: {
+				"session-0": { ...working },
+				"session-1": { ...working },
+				// Holds only scheduled tasks: not asked.
+				"session-2": { ...working, scheduledOnly: true },
+			} as never,
+		});
+		fake.resting = { "agent-0": background, "agent-1": background };
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue(background);
+		renderCorner();
+		fireEvent.click(
+			await screen.findByRole("button", { name: t("agents.update.open") }),
+		);
+		expect(
+			screen.getByRole("button", {
+				name: t("agents.update.startMany", { count: 4 }),
+			}),
+		).toBeTruthy();
+		fireEvent.click(
+			screen.getByRole("button", {
+				name: t("agents.update.askMany", { count: 2 }),
+			}),
+		);
+
+		await waitFor(() =>
+			expect(screen.getAllByText(t("agents.update.state.asked"))).toHaveLength(2),
+		);
+		expect(
+			vi.mocked(agentUpdateBackend.message).mock.calls.map(([id]) => id),
+		).toEqual(["agent-0", "agent-1"]);
+		// Both were asked, and the run has them: only the others are left.
+		expect(
+			screen.queryByRole("button", { name: t("agents.update.askOne") }),
+		).toBeNull();
+		expect(
+			screen.getByRole("button", {
+				name: t("agents.update.startMany", { count: 2 }),
+			}),
+		).toBeTruthy();
+	});
+
+	it("goes on with an agent asked before the app was closed", async () => {
+		seed(["Builder"]);
+		fake.asks = { "agent-0": { sessionId: "session-0", version: "0.2.150" } };
+		vi.mocked(agentUpdateBackend.update).mockResolvedValue({ kind: "updated" });
+		render(<AgentUpdateAutomatic />);
+		await waitFor(() =>
+			expect(agentUpdateBackend.update).toHaveBeenCalledWith(
+				expect.objectContaining({ agentId: "agent-0" }),
+			),
+		);
+		expect(agentUpdateBackend.message).not.toHaveBeenCalled();
 	});
 
 	it("offers nothing until this computer's backend runs the installed release", () => {
@@ -447,9 +530,7 @@ describe("Update agents after each update", () => {
 		await act(async () => finish());
 		await waitFor(() =>
 			expect(
-				screen.getByText(
-					t("agents.update.settings.done", { version: "0.2.150" }),
-				),
+				screen.getByText(t("agents.update.settings.done")),
 			).toBeTruthy(),
 		);
 		expect(
@@ -470,9 +551,7 @@ describe("Update agents after each update", () => {
 
 		await waitFor(() =>
 			expect(
-				screen.getByText(
-					t("agents.update.settings.done", { version: "0.2.150" }),
-				),
+				screen.getByText(t("agents.update.settings.done")),
 			).toBeTruthy(),
 		);
 		expect(autoTitle()).toBeNull();
@@ -590,5 +669,294 @@ describe("Update agents after each update", () => {
 		expect(switchDisabled(supported)).toBe(false);
 		fireEvent.click(supported);
 		expect(useStore.getState().uiPrefs.agentUpdateAutomatic).toBe(true);
+	});
+});
+
+describe("Update agents for agents on servers", () => {
+	const SERVER = "build-server-in-the-basement.example.internal";
+
+	/** Builder on this computer, 0.2.142 → 0.2.153, and Indexer on a server
+	 * that installed 0.2.150, its Host on 0.2.148 (`serverAgent` names it).
+	 * `gpu` adds a server the watch can't reach, with an agent of its own. */
+	function seedServers({
+		gpu = false,
+		serverAgent = "Indexer",
+	}: { gpu?: boolean; serverAgent?: string } = {}) {
+		useBackendCompatibilityStore.setState({
+			localBackend: {
+				profileId: "local",
+				remote: null,
+				kind: "current",
+				version: "0.2.153",
+			},
+			backends: [
+				{ profileId: "build", remote: null, kind: "current", version: "0.2.150" },
+				...(gpu
+					? [{ profileId: "gpu", remote: null, kind: "unreachable" as const }]
+					: []),
+			],
+			profiles: [
+				...localBackendProfile([]),
+				testDureBackendProfile("build", "ssh"),
+				testDureBackendProfile("gpu", "ssh"),
+			],
+		});
+		const onServer = (id: string, name: string, hostId: string, profileId: string) =>
+			managedAgentFixture({
+				id,
+				name,
+				projectId: `project-${hostId}`,
+				sessionId: `session-${id}`,
+				runtimeBinding: {
+					...managedBindingFixture({
+						sessionId: `session-${id}`,
+						workspaceId: "workspace-1",
+					}),
+					source: "ssh",
+					hostId,
+					backendProfileId: profileId,
+					commandBridgeNonce: "nonce-1",
+				} as unknown as Agent["runtimeBinding"],
+			});
+		const builder = managedAgentFixture({
+			id: "agent-0",
+			name: "Builder",
+			sessionId: "session-agent-0",
+			runtimeBinding: managedBindingFixture({
+				sessionId: "session-agent-0",
+				workspaceId: "workspace-1",
+			}),
+		});
+		const indexer = onServer("agent-s", serverAgent, "host-build", "build");
+		const trainer = onServer("agent-g", "Trainer", "host-gpu", "gpu");
+		const remote = (hostId: string) => ({
+			id: `project-${hostId}`,
+			name: "repo",
+			path: "/srv/repo",
+			kind: "ssh" as const,
+			sshHostId: hostId,
+			isRepo: true,
+		});
+		useStore.setState({
+			agents: [builder, indexer, ...(gpu ? [trainer] : [])],
+			projects: [
+				{ id: "project-1", name: "repo", path: "/repo", kind: "local", isRepo: true },
+				remote("host-build"),
+				remote("host-gpu"),
+			],
+			sshHosts: [
+				{ id: "host-build", name: SERVER, host: "build.example", port: 22, user: "dev", auth: "auto" },
+				{ id: "host-gpu", name: "gpu-01", host: "gpu.example", port: 22, user: "dev", auth: "auto" },
+			],
+		});
+		seedAgentHostBuild(builder, "0.2.142");
+		seedAgentHostBuild(indexer, "0.2.148", "build");
+		return { builder, indexer };
+	}
+
+	function renderAll() {
+		return render(
+			<>
+				<AgentUpdateNotice />
+				<AgentUpdateDialog />
+				<AgentUpdateSettingRow />
+			</>,
+		);
+	}
+	/** The innermost element that reads `text`, as a sentence the server's
+	 * name is drawn in. */
+	const sentence =
+		(text: string) =>
+		(_: string, element: Element | null): boolean =>
+			element?.textContent === text &&
+			![...element.children].some((child) => child.textContent === text);
+	/** The corner card, which Settings' row of the same name isn't. */
+	const card = (count: number) =>
+		screen.findByRole("region", {
+			name:
+				count === 1
+					? t("agents.update.cardTitleOne")
+					: t("agents.update.cardTitleMany", { count }),
+		});
+
+	it("lists a server's agent with its server, each agent going to the Dure installed where it runs", async () => {
+		seedServers();
+		renderAll();
+
+		const offer = await card(2);
+		expect(within(offer).getByText(t("agents.update.cardBodyReleases"))).toBeTruthy();
+		fireEvent.click(within(offer).getByRole("button", { name: t("agents.update.open") }));
+		const list = screen.getByRole("dialog", { name: t("agents.update.title") });
+		expect(within(list).getByText(t("agents.update.lineReleases"))).toBeTruthy();
+		// This computer's row has no place; the server's names it whole.
+		expect(within(list).getByText("0.2.142 → 0.2.153")).toBeTruthy();
+		expect(within(list).getByText("0.2.148 → 0.2.150")).toBeTruthy();
+		expect(
+			within(list).getAllByText(
+				sentence(`${t("agents.update.rowServer", { server: SERVER })} ·`),
+			),
+		).toHaveLength(1);
+		// The name is drawn whole, apart from the words around it.
+		expect(within(list).getByText(SERVER).tagName).toBe("SPAN");
+	});
+
+	it("names the server when the one agent offered runs there, and Not now holds there until a newer release", async () => {
+		const { builder } = seedServers();
+		seedAgentHostBuild(builder, "0.2.153");
+		renderAll();
+
+		const offer = await card(1);
+		expect(
+			within(offer).getByText(
+				sentence(
+					t("agents.update.cardBodyOneServer", { version: "0.2.150", server: SERVER }),
+				),
+			),
+		).toBeTruthy();
+		fireEvent.click(within(offer).getByRole("button", { name: t("agents.update.notNow") }));
+		expect(useStore.getState().uiPrefs.agentUpdateNotNow).toEqual({ build: "0.2.150" });
+		cleanup();
+		resetAgentUpdateRunForTest();
+
+		// Next app session: the same release stays answered.
+		renderAll();
+		expect(screen.queryByRole("region")).toBeNull();
+		cleanup();
+
+		// The server installs a newer release: its agent is offered again.
+		useBackendCompatibilityStore.setState({
+			backends: [
+				{ profileId: "build", remote: null, kind: "current", version: "0.2.151" },
+			],
+		});
+		renderAll();
+		expect(
+			await screen.findByText(
+				sentence(
+					t("agents.update.cardBodyOneServer", { version: "0.2.151", server: SERVER }),
+				),
+			),
+		).toBeTruthy();
+	});
+
+	it("remembers Not now on each backend: a server's later release brings the card back though this computer's is newer", async () => {
+		seedServers();
+		renderAll();
+		fireEvent.click(
+			within(await card(2)).getByRole("button", { name: t("agents.update.notNow") }),
+		);
+		expect(useStore.getState().uiPrefs.agentUpdateNotNow).toEqual({
+			local: "0.2.153",
+			build: "0.2.150",
+		});
+		cleanup();
+		resetAgentUpdateRunForTest();
+
+		renderAll();
+		expect(screen.queryByRole("region")).toBeNull();
+		cleanup();
+
+		// 0.2.151 is older than this computer's 0.2.153, but new on the server.
+		useBackendCompatibilityStore.setState({
+			backends: [
+				{ profileId: "build", remote: null, kind: "current", version: "0.2.151" },
+			],
+		});
+		renderAll();
+		expect(await card(2)).toBeTruthy();
+	});
+
+	it("lists this computer's agents first, then each server's, before and after the run", async () => {
+		seedServers({ serverAgent: "Archiver" });
+		vi.mocked(agentUpdateBackend.update).mockImplementation(async ({ agentId }) => {
+			const agent = useStore.getState().agents.find((one) => one.id === agentId)!;
+			if (agentId === "agent-0") seedAgentHostBuild(agent, "0.2.153");
+			else seedAgentHostBuild(agent, "0.2.150", "build");
+			return { kind: "updated" };
+		});
+		renderAll();
+		fireEvent.click(
+			within(await card(2)).getByRole("button", { name: t("agents.update.open") }),
+		);
+		const list = screen.getByRole("dialog", { name: t("agents.update.title") });
+		const names = () =>
+			within(list)
+				.getAllByRole("listitem")
+				.map((row) => row.textContent);
+		const order = (rows: (string | null)[]) =>
+			["Builder", "Archiver"].map((name) =>
+				rows.findIndex((text) => text?.includes(name)),
+			);
+		expect(order(names())).toEqual([0, 1]);
+		fireEvent.click(
+			within(list).getByRole("button", {
+				name: t("agents.update.startMany", { count: 2 }),
+			}),
+		);
+		expect(
+			await within(list).findByText(t("agents.update.doneLineReleases")),
+		).toBeTruthy();
+		expect(order(names())).toEqual([0, 1]);
+	});
+
+	it("says they are up to date once done across two releases, and names the server that wasn't checked under that", async () => {
+		const run = async () => {
+			vi.mocked(agentUpdateBackend.update).mockImplementation(
+				async ({ agentId }) => {
+					const agent = useStore.getState().agents.find((one) => one.id === agentId)!;
+					if (agentId === "agent-0") seedAgentHostBuild(agent, "0.2.153");
+					else seedAgentHostBuild(agent, "0.2.150", "build");
+					return { kind: "updated" };
+				},
+			);
+			renderAll();
+			fireEvent.click(
+				within(await card(2)).getByRole("button", { name: t("agents.update.open") }),
+			);
+			fireEvent.click(
+				screen.getByRole("button", {
+					name: t("agents.update.startMany", { count: 2 }),
+				}),
+			);
+		};
+		seedServers();
+		await run();
+		const list = () => screen.getByRole("dialog", { name: t("agents.update.title") });
+		expect(
+			await within(list()).findByText(t("agents.update.doneLineReleases")),
+		).toBeTruthy();
+		// Settings speaks of every agent, so it names no release.
+		expect(screen.getByText(t("agents.update.settings.done"))).toBeTruthy();
+		cleanup();
+		resetAgentUpdateRunForTest();
+
+		// gpu-01 is unreachable: the list's line speaks of its own agents and
+		// stays; the server is named under it, and Settings claims only the
+		// agents elsewhere.
+		seedServers({ gpu: true });
+		const opened: (string | undefined)[] = [];
+		const stop = onOpenSettings((page) => opened.push(page));
+		await run();
+		const unchecked = t("agents.update.uncheckedOne", { server: "gpu-01" });
+		expect(
+			await within(list()).findByText(t("agents.update.doneLineReleases")),
+		).toBeTruthy();
+		expect(within(list()).getByText(sentence(unchecked))).toBeTruthy();
+		expect(screen.queryByText("Trainer")).toBeNull();
+		expect(
+			screen.getByText(
+				sentence(`${unchecked} ${t("agents.update.settings.elsewhereDone")}`),
+			),
+		).toBeTruthy();
+		expect(screen.queryByText(t("agents.update.settings.done"))).toBeNull();
+		fireEvent.click(
+			within(list()).getByRole("button", { name: t("agents.update.show") }),
+		);
+		expect(opened).toEqual(["backends"]);
+		expect(screen.queryByRole("dialog")).toBeNull();
+		// Settings' Show opens what its line names too.
+		fireEvent.click(screen.getByRole("button", { name: t("agents.update.show") }));
+		expect(opened).toEqual(["backends", "backends"]);
+		stop();
 	});
 });

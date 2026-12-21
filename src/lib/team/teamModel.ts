@@ -264,34 +264,40 @@ export interface TeamNotDelivered {
 	untilMs?: number;
 }
 
-/** What became of the person's words for one agent they were for. */
-export interface TeamDelivery {
-	agent: PrincipalId;
-	/** `waiting` for the agent's turn, `taken` by it, or `undelivered`. */
-	state: "waiting" | "taken" | "undelivered";
-	/** Why it was not delivered, by the host's word. */
-	reason?: string;
+/** One choice an agent offers: the option shape Dure's Decisions use. */
+export type TeamAskOption = Extract<DecisionResponseProjection, { kind: "select" }>["options"][number];
+
+/** One field an agent asks the person to fill in, with what it filled in
+ * already. */
+export interface TeamAskField {
+	id: string;
+	label: string;
+	value?: string;
 }
 
-/** A message of kind `question` (design 9.5): the one option shape and
- * answer shape Dure already uses for Decisions. */
-export interface TeamQuestion {
-	response: DecisionResponseProjection;
-	/** Who may answer. By default only the asking agent's owner. */
-	answerers: readonly PrincipalId[] | "members";
-	answer?: {
-		by: PrincipalId;
-		value: DecisionAnswerProjection;
-		atMs: number;
-	};
-}
+/** What an agent's message asks for (#2651): choices, in the shape Dure's
+ * Decisions use, or up to four fields. `unknown`: a form this build can't
+ * draw, which a newer Dure can answer. */
+export type TeamAskResponse =
+	| Extract<DecisionResponseProjection, { kind: "select" }>
+	| { kind: "fields"; fields: readonly TeamAskField[] }
+	| { kind: "unknown" };
+
+/** What the person chose or filled in for a question. `unknown`: a form this
+ * build can't read; it is still an answer given that way, not in words. */
+export type TeamAnswerValue =
+	| Extract<DecisionAnswerProjection, { kind: "select" }>
+	| { kind: "fields"; values: readonly { id: string; value: string }[] }
+	| { kind: "unknown" };
+
+/** What this build sends as an answer: a form it can read. */
+export type TeamAnswerGiven = Exclude<TeamAnswerValue, { kind: "unknown" }>;
 
 /** What an agent's message asks the person, and where that stands. The host
  * keeps the state, so every client shows the same one. */
 export interface TeamAsk {
-	/** The choices or fields, in the host's own form: whoever draws them
-	 * reads them, and says so for a form this build does not know. */
-	response?: unknown;
+	/** The choices or fields. Absent for a question asked in words only. */
+	response?: TeamAskResponse;
 	/** `passed`: no answer came in time. `unknown`: a state this build has no
 	 * word for. */
 	state: "open" | "answered" | "withdrawn" | "passed" | "unknown";
@@ -307,9 +313,9 @@ export interface TeamAsk {
  * the same conversation. */
 export interface TeamAnswers {
 	seq: number;
-	/** What was chosen or filled in for a question, in the host's own form;
-	 * absent for an answer in words alone. */
-	value?: unknown;
+	/** What was chosen or filled in for a question; absent for an answer in
+	 * words alone. */
+	value?: TeamAnswerValue;
 }
 
 export interface TeamMessage {
@@ -341,10 +347,6 @@ export interface TeamMessage {
 	reactions?: readonly TeamReaction[];
 	attachments?: readonly TeamAttachment[];
 	notDelivered?: readonly TeamNotDelivered[];
-	/** What became of the person's words in their personal workspace, one per
-	 * agent they were for. */
-	deliveries?: readonly TeamDelivery[];
-	question?: TeamQuestion;
 	ask?: TeamAsk;
 	answers?: TeamAnswers;
 }
@@ -465,9 +467,10 @@ export interface TeamDraftFile {
 	fileName: string;
 	mediaType: string;
 	bytes: number;
-	/** The person's file, read only as it is sent. In memory only, as the
-	 * draft is. */
-	source?: Blob;
+	/** The person's file as it was read in when picked, pasted or dropped,
+	 * base64: a copy, so it still goes once the system removed its own (a
+	 * file pasted from another device). In memory only, as the draft is. */
+	dataB64?: string;
 	/** Sent already, with a message that did not go out: it goes again as
 	 * it is. */
 	sent?: TeamAttachment;
@@ -540,11 +543,9 @@ export interface TeamChannelsActions {
 		emoji: string,
 		on: boolean,
 	): Promise<TeamOutcome>;
-	answer(
-		conversation: ConversationKey,
-		seq: number,
-		value: DecisionAnswerProjection,
-	): Promise<TeamOutcome>;
+	/** Answers the question of message `seq` with what was chosen or filled
+	 * in, as one of the person's messages. */
+	answer(conversation: ConversationKey, seq: number, value: TeamAnswerGiven): Promise<TeamOutcome>;
 	markRead(conversation: ConversationKey, seq: number): Promise<TeamOutcome>;
 	/** Takes someone else's message down, as an owner, once the person
 	 * confirmed it at the system's prompt. */

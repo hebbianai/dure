@@ -190,11 +190,13 @@ impl Incoming {
 
     /// Adds the next of its bytes. Past the largest file a store keeps they
     /// are only counted: the file is refused for its size, and nothing more
-    /// of it is written.
+    /// of it is written. Bytes whose writing failed, as on a full disk, can
+    /// be added again: they take the place of what was written of them.
     pub fn write(&mut self, data: &[u8]) -> Result<(), StoreError> {
         let room = MAX_FILE_BYTES.saturating_sub(self.bytes);
         let fits = usize::try_from(room).map_or(data.len(), |room| room.min(data.len()));
         let written = &data[..fits];
+        self.file.seek(SeekFrom::Start(self.bytes))?;
         self.file.write_all(written)?;
         self.hash.update(written);
         let head = HEAD_BYTES
@@ -380,6 +382,20 @@ mod tests {
         file.write(b"half").expect("written");
         drop(file);
         assert_eq!(fs::read_dir(&incoming).expect("listed").count(), 0);
+    }
+
+    #[test]
+    fn bytes_added_again_take_the_place_of_those_a_failed_write_left() {
+        let directory = tempfile::tempdir().expect("a directory");
+        let mut file = Incoming::begin(directory.path()).expect("begun");
+        file.write(b"one, ").expect("written");
+        // What a write that fails halfway leaves.
+        file.file.write_all(b"tw").expect("left");
+        file.write(b"two").expect("written");
+        let path = file.path.0.clone().expect("waiting");
+        let staged = file.finish().expect("finished");
+        assert_eq!(staged.received().bytes, 8);
+        assert_eq!(fs::read(&path).expect("there"), b"one, two");
     }
 
     #[test]

@@ -41,6 +41,7 @@ mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
 mod agent_spawn_preview;
 mod agent_spawn_worktree;
+mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 mod agent_goal;
 mod agent_inbox;
@@ -49,6 +50,7 @@ mod agent_spawn_apply;
 mod agent_spawn_records;
 mod agent_spawn_structured;
 mod agent_spawn_support;
+mod attach_progress;
 pub mod backend_log;
 mod backend_runtime_root;
 mod backend_scope;
@@ -4772,7 +4774,31 @@ fn backend_observation(descriptor: &ServiceDescriptor) -> Value {
     })
 }
 
+/// The longest `message` of a refusal that the app's and the CLI's readers
+/// take. They call a longer one, or one with a control character, a malformed
+/// response, and the refusal it carries is lost (#2653).
+const MAX_ERROR_MESSAGE_BYTES: usize = 512;
+
+/// `message` on one line and within [`MAX_ERROR_MESSAGE_BYTES`]: a provider's
+/// own text can be longer, or span lines.
+fn wire_error_message(message: &str, code: &str) -> String {
+    let line = message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>();
+    let line = line.trim();
+    if line.is_empty() {
+        return code.to_owned();
+    }
+    if line.len() <= MAX_ERROR_MESSAGE_BYTES {
+        return line.to_owned();
+    }
+    let (kept, _) = agent_final_response::cut(line, MAX_ERROR_MESSAGE_BYTES - '…'.len_utf8());
+    format!("{kept}…")
+}
+
 fn backend_error_body(error: BackendDispatchError) -> Value {
+    let message = wire_error_message(&error.message, &error.code);
     let mut details = match error.details {
         Some(Value::Object(details)) => details,
         Some(value) => {
@@ -4785,7 +4811,7 @@ fn backend_error_body(error: BackendDispatchError) -> Value {
     details.insert("disposition".into(), json!(error.disposition));
     json!({
         "code": error.code,
-        "message": error.message,
+        "message": message,
         "details": Value::Object(details),
     })
 }

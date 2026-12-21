@@ -97,6 +97,9 @@ vi.mock("@/lib/agents/agentUpdateBackend", () => ({
     check: vi.fn(),
     startAgain: vi.fn(),
     host: () => updateMocks.host,
+    asks: () => ({}),
+    setAsk: vi.fn(),
+    message: vi.fn(),
     focused: () => new Set(),
     watchHosts: (wake: () => void) => {
       updateMocks.wake = wake;
@@ -203,6 +206,7 @@ import {
   stopFenceFixture,
 } from "@/test/agentFixtures";
 import { seedAgentHostBuild } from "@/test/agentHostBuildFixtures";
+import { testDureBackendProfile } from "@/test/dureBackendRouteFixtures";
 import { setDesktopPlatform } from "@/test/desktopPlatform";
 import type { Agent } from "@/types";
 import { hoverHint } from "@/test/tooltip";
@@ -442,7 +446,7 @@ afterEach(() => {
   clearSpacesPaneHover();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
-  useBackendCompatibilityStore.setState({ localBackend: null });
+  useBackendCompatibilityStore.setState({ localBackend: null, backends: [], profiles: [] });
   resetAgentUpdateRunForTest();
   updateMocks.update.mockReset();
   updateMocks.update.mockResolvedValue({ kind: "updated" });
@@ -1872,6 +1876,75 @@ describe("PaneChrome", () => {
     openPaneMenu();
     await screen.findByRole("menuitem", { name: "현재 빌드로 재호스트" });
     expect(screen.queryByRole("menuitem", { name: /^새로고침/ })).toBeNull();
+  });
+
+  it("offers Update to on a server's agent whose Host runs an older Dure than its server's, and hands it to Update agents", async () => {
+    const binding = remoteHmuxManagedBinding(
+      "remote-update", "ws-remote", "host-1", "bridge-1",
+      undefined, undefined, undefined, undefined, "build",
+    );
+    const agent = remoteRehostAgent(binding);
+    useBackendCompatibilityStore.setState({
+      backends: [{ profileId: "build", remote: null, kind: "current", version: "0.2.151" }],
+      profiles: [testDureBackendProfile("build", "ssh")],
+    });
+    useStore.setState({
+      agents: [agent],
+      projects: [{
+        id: "project-remote", name: "Remote", path: "/srv/repo",
+        kind: "ssh", sshHostId: "host-1", isRepo: true,
+      }],
+    });
+    seedAgentHostBuild(agent, "0.2.142", "build");
+    updateMocks.update.mockResolvedValueOnce({ kind: "updated" });
+    renderAgentPane(agent);
+
+    fireEvent.click(await findUpdateMenuItem());
+    await waitFor(() =>
+      expect(updateMocks.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentId: agent.id,
+          profileId: "build",
+          hostId: "host-1",
+          fromVersion: "0.2.142",
+          toVersion: "0.2.151",
+        }),
+      ),
+    );
+    expect(buildRehostMocks.rehostManagedBuild).not.toHaveBeenCalled();
+  });
+
+  it("gives a server's agent the run refused its build rehost back, since it has no Refresh", async () => {
+    const binding = remoteHmuxManagedBinding(
+      "remote-refused", "ws-remote", "host-1", "bridge-1",
+      undefined, undefined, undefined, undefined, "build",
+    );
+    const agent = remoteRehostAgent(binding);
+    useBackendCompatibilityStore.setState({
+      backends: [{ profileId: "build", remote: null, kind: "current", version: "0.2.151" }],
+      profiles: [testDureBackendProfile("build", "ssh")],
+    });
+    useStore.setState({
+      agents: [agent],
+      projects: [{
+        id: "project-remote", name: "Remote", path: "/srv/repo",
+        kind: "ssh", sshHostId: "host-1", isRepo: true,
+      }],
+    });
+    seedAgentHostBuild(agent, "0.2.142", "build");
+    updateMocks.update.mockResolvedValueOnce({ kind: "refused", message: "no" });
+    renderAgentPane(agent);
+
+    fireEvent.click(await findUpdateMenuItem());
+    await waitFor(() =>
+      expect(getAgentUpdateRun().rows).toEqual([
+        expect.objectContaining({ state: expect.objectContaining({ kind: "refused" }) }),
+      ]),
+    );
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    fireEvent.click(await findRehostMenuItem());
+    await waitFor(() => expect(buildRehostMocks.rehostManagedBuild).toHaveBeenCalledOnce());
+    expect(updateMocks.update).toHaveBeenCalledOnce();
   });
 
   it.each(["local", "ssh"] as const)(

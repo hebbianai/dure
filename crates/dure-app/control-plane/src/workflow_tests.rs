@@ -1,5 +1,6 @@
 mod interaction_progress;
 mod project_move_tests;
+mod provider_move_tests;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -79,6 +80,7 @@ mod client_outbox_tests;
 mod convergence;
 mod conversation_lookup_tests;
 mod conversation_resume_tests;
+mod deliver_input_tests;
 mod desktop_operations_tests;
 mod dispatch_stop_tests;
 mod event_canary_tests;
@@ -88,6 +90,7 @@ mod graph_runtime_tests;
 mod inbox_digest_tests;
 mod kept_notice_tests;
 mod managed_create_reconcile_tests;
+mod managed_rehost_sweep_tests;
 mod message_sender_tests;
 mod native_default_profile_tests;
 mod native_group_limit_tests;
@@ -715,6 +718,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for RepairableReplac
                 target_execution_profile: request.execution_profile,
                 provider_conversation_ref: request.provider_conversation_ref,
                 replaced_at_ms: 30,
+                target_provider_id: None,
             };
             return Box::pin(async move {
                 store
@@ -836,6 +840,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
                 target_execution_profile: request.execution_profile,
                 provider_conversation_ref: request.provider_conversation_ref,
                 replaced_at_ms: 30 + attempt as i64,
+                target_provider_id: None,
             };
             let replaced = store
                 .replace_agent_interaction_runtime(&replacement)
@@ -928,6 +933,7 @@ impl structured_provider_runtime::StructuredProviderRuntime for ReplacementLinea
                 target_execution_profile,
                 provider_conversation_ref: source.provider_conversation_ref.clone(),
                 replaced_at_ms: source.updated_at_ms.saturating_add(1),
+                target_provider_id: None,
             };
             let retired = store
                 .replace_agent_interaction_runtime(&replacement)
@@ -3455,6 +3461,7 @@ async fn native_credential_replacement_persists_the_advanced_successor_and_journ
             credential_generation: Some(registered.credential_generation.clone()),
         }),
         target_launch_selection: None,
+        target_provider_id: None,
     };
 
     // Account B's folder holds a skills folder of its own, where the launch
@@ -3815,6 +3822,29 @@ async fn initialize_structured_source_on_account(
     model: Option<&str>,
     execution_profile: AgentExecutionProfileV1,
 ) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
+    initialize_structured_source_as(
+        state,
+        agent_id,
+        provider_id,
+        provider_conversation_ref,
+        model,
+        execution_profile,
+        "interaction-retained",
+    )
+    .await
+}
+
+/// A Chat source whose binding is the interaction session `interaction`, so
+/// that several agents of one fixture each have their own.
+async fn initialize_structured_source_as(
+    state: &ServiceState,
+    agent_id: AgentIdV1,
+    provider_id: ProviderIdV1,
+    provider_conversation_ref: Option<&str>,
+    model: Option<&str>,
+    execution_profile: AgentExecutionProfileV1,
+    interaction: &str,
+) -> (AgentRuntimeSelectionV1, AgentInteractionBindingV1) {
     let source = AgentRuntimeSelectionV1 {
         schema_version: 1,
         agent_id: agent_id.clone(),
@@ -3835,7 +3865,7 @@ async fn initialize_structured_source_on_account(
         .unwrap();
     let binding = AgentInteractionBindingV1 {
         schema_version: 1,
-        interaction_session_id: AgentInteractionSessionIdV1::new("interaction-retained").unwrap(),
+        interaction_session_id: AgentInteractionSessionIdV1::new(interaction).unwrap(),
         agent_id: agent_id.clone(),
         provider_id: provider_id.clone(),
         execution_profile,
@@ -3882,6 +3912,7 @@ async fn admit_structured_to_native_transition(state: &ServiceState) -> (AgentId
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -3956,6 +3987,7 @@ async fn admit_structured_credential_transition(
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4166,6 +4198,7 @@ async fn native_transition_converges_a_missing_conversation_from_exact_hmux_iden
             share_conversations: false,
             target_execution_profile: None,
             target_launch_selection: None,
+            target_provider_id: None,
         },
     )
     .await
@@ -4395,6 +4428,7 @@ async fn native_transition_refreshes_quiescence_after_an_idle_redraw_refuses_sto
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4609,6 +4643,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             requested_at_ms: 20,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4708,6 +4743,7 @@ async fn native_transition_same_quiescence_refusal_is_not_replayed() {
             requested_at_ms: 21,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -4940,6 +4976,7 @@ async fn runtime_recovery_authority_waits_for_operations_admitted_after_startup(
         requested_at_ms: 20,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
+        target_provider_id: None,
     };
     // As in production, the Agent's lock keeps recovery, which rescans on its
     // own interval, off the journal until the target is recorded.
