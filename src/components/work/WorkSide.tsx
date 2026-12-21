@@ -12,7 +12,6 @@ import {
 	WORK_SIDE_TABS,
 	type WorkSideTab,
 } from "@/lib/work/workSideState";
-import { useWorkSideStore } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
 const TAB_LABEL_KEY: Readonly<Record<WorkSideTab, string>> = {
@@ -25,13 +24,15 @@ const TAB_LABEL_KEY: Readonly<Record<WorkSideTab, string>> = {
  * and details, replacing the old WorkDetail card beside the conversation. */
 export function WorkSide({
 	agent,
+	tab: remembered,
+	onSelectTab: selectTab,
 	onClose,
 }: {
 	agent: Agent;
+	tab: WorkSideTab;
+	onSelectTab: (tab: WorkSideTab) => void;
 	onClose: () => void;
 }) {
-	const remembered = useWorkSideStore((state) => state.tab);
-	const selectTab = useWorkSideStore((state) => state.selectTab);
 	const available = WORK_SIDE_TABS;
 	const active = resolveWorkSideTab(remembered, available);
 	const baseId = useId();
