@@ -382,13 +382,11 @@ describe("what waits on the Work list", () => {
 		// While recovery waits, the row wears no red error badge on its glyph.
 		expect(row("limited").querySelector(".session-row__badge")).toBeNull();
 
-		// Without that, it says the agent reported an error, wears the red
-		// badge, and waits on no one: an error asks the person nothing.
+		// Without that, the failed turn waits for the person, as on the desktop.
 		draw([session("limited", "error")]);
-		expect(waits()).toHaveLength(0);
+		expect(waits()).toHaveLength(1);
+		expect(row("limited").classList).toContain("work-row--waits");
 		expect(words("limited")).toBe(t("home.needsYou.error"));
-		expect(row("limited").querySelector(".session-row__badge")).not.toBeNull();
-		expect(row("limited").querySelector(".work-row__unread")).toBeNull();
 	});
 
 	it("says on the agent's row when recovery is switching its account", () => {
@@ -650,7 +648,7 @@ describe("what waits on the Work list", () => {
 		// The list leaves the ended one out, as the desktop's does.
 		expect(row("gone")).toBeNull();
 		const { open, info } = draw(sessions, {}, { query: "" });
-		expect(waits()).toHaveLength(0);
+		expect(row("gone").classList).not.toContain("work-row--waits");
 		expect(words("broke")).toBe(t("home.needsYou.error"));
 		pressRow("broke");
 		expect(open.mock.calls[0][0].session.session_id).toBe("broke");

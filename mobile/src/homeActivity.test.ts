@@ -125,7 +125,7 @@ describe("Home live activity", () => {
 		expect(working.querySelector(".session-row__provider")).not.toBeNull();
 		expect(badge(draw("waiting"))).toBeNull();
 	});
-	it.each(["input", "blocked"] as const)(
+	it.each(["input", "blocked", "error"] as const)(
 		"marks a row whose %s state waits for the person as waiting, not by the badge",
 		(state) => {
 			const lead = draw(state);
@@ -133,11 +133,6 @@ describe("Home live activity", () => {
 			expect(lead.closest("li")?.querySelector(".work-row__unread, .work-approval__tag")).not.toBeNull();
 		},
 	);
-	it("marks a row that reported an error by its red badge, waiting on no one: an error asks nothing", () => {
-		const lead = draw("error");
-		expect(badge(lead)?.dataset.agentTone).toBe("danger");
-		expect(lead.closest("li")?.querySelector(".work-row__unread, .work-approval__tag")).toBeNull();
-	});
 	it.each([
 		["connecting", "neutral", "common.connecting"],
 		["exited", "neutral", "common.exited"],
