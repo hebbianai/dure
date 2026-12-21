@@ -268,6 +268,42 @@ async fn a_personal_receipt_is_read_only_after_the_agent_observes_its_message() 
 }
 
 #[tokio::test]
+async fn an_agents_conversation_read_mark_counts_as_read_but_the_persons_does_not() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(
+        &mentioned,
+        &conversation,
+        None,
+        "read-in-cli",
+        "Read this recent message",
+    )
+    .await;
+    let mark = Command::MarkRead {
+        conversation: conversation.clone(),
+        seq,
+    };
+    let receipts = || async {
+        super::super::team_personal_tests::query(
+            &mentioned.state,
+            None,
+            &Query::Messages {
+                conversation: conversation.clone(),
+                range: Range::Latest,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap()["answer"]["with"]["receipts"]
+            .clone()
+    };
+    command(&mentioned.state, None, &mark).await.unwrap();
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    command(&mentioned.state, Some(AGENT), &mark).await.unwrap();
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "read" }]));
+}
+
+#[tokio::test]
 async fn a_chat_input_the_provider_did_not_take_does_not_get_an_answer() {
     let mentioned = Mentioned::start().await;
     let conversation = direct(&mentioned).await;

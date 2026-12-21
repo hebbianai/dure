@@ -20,7 +20,7 @@ pub(super) async fn annotate(
         return Ok(());
     };
     let conversation = first.conversation.clone();
-    let Some((agent, answered)) = opened
+    let Some(reply) = opened
         .reply_status(conversation.clone())
         .await
         .map_err(personal_error)?
@@ -37,21 +37,23 @@ pub(super) async fn annotate(
         .message_deliveries(conversation, seqs.clone())
         .await
         .map_err(personal_error)?;
-    let agent_id = AgentIdV1::new(agent.as_str()).map_err(unreadable)?;
+    let agent_id = AgentIdV1::new(reply.agent.as_str()).map_err(unreadable)?;
     let binding = match child_runtime(state, &agent_id).await {
         Ok(ChildRuntime::Chat(binding)) => Some(binding),
         _ => None,
     };
     for seq in seqs {
-        let mut status = if seq <= answered {
+        let mut status = if seq <= reply.answered {
             MessageStatus::Answered
+        } else if seq <= reply.read {
+            MessageStatus::Read
         } else {
             MessageStatus::Sent
         };
-        if status != MessageStatus::Answered {
+        if status == MessageStatus::Sent {
             for delivery in deliveries
                 .iter()
-                .filter(|delivery| delivery.seq == seq && delivery.agent == agent)
+                .filter(|delivery| delivery.seq == seq && delivery.agent == reply.agent)
             {
                 let ids = mention_ids(&opened.organization, &delivery.id);
                 let progress = state

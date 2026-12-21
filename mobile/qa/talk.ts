@@ -15,6 +15,7 @@
  *   go; `sending`: they are on their way; `attach-refused`: the computer is too
  *   old to take them; `attach-lost`: the app ended before they were sent;
  * - `empty`: nothing was read yet and the computer can't be reached.
+ * - `receipts`: answered, read and sent messages beside a delivery wait.
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
@@ -35,6 +36,8 @@ document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
 const scene = query.get("case") ?? "question";
+const computer = scene === "receipts" ? "Work computer" : "MacBook Pro";
+const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
 const now = Date.now();
 let seq = 0;
 const said = (author: string, minutesAgo: number, body: string, more: object = {}) => {
@@ -65,6 +68,13 @@ const question = [
 	agent(3, "Two ways to fix it:\n\n- **A** keeps the old tokens valid for a week.\n- **B** is simpler, but signs everyone out once.\n\nWhich one?"),
 ];
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	receipts: () => [
+		me(8, "Please check the phone layout."),
+		me(7, "Use the narrow screen too."),
+		agent(5, "Both sizes fit. The change is ready."),
+		me(3, "Please check the dark theme."),
+		{ ...me(0, "And include the Korean screen."), notDelivered: [{ agent: "agent", limit: "agent.step" }] },
+	],
 	answered: () => [
 		...question,
 		me(2, "B, please."),
@@ -115,7 +125,12 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 const messages = await (SCENES[scene === "files-opening" ? "files" : scene] ?? (() => question))();
 const gone = scene.startsWith("gone");
 const away = ["unreachable", "gone-away", "empty"].includes(scene);
-const answer = { answer: "messages", with: { messages, more: scene === "long" } };
+const answer = { answer: "messages", with: { messages, more: scene === "long", ...(scene === "receipts" ? {
+	receipts: [
+		{ seq: 4, status: "answered" }, { seq: 5, status: "answered" },
+		{ seq: 7, status: "read" }, { seq: 8, status: "sent" },
+	],
+} : {}) } };
 /** What the failed answer's notice puts into the field. */
 const givenBack = scene.startsWith("given-back") ? "B, please. And add a line to the release notes." : undefined;
 const pictureItem = (index: number, name: string, width: number, height: number): ComposerItem => {
@@ -201,13 +216,13 @@ const view = createTalkView({
 	row: {
 		conversation: "cnv",
 		kind: "dm",
-		with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: "login-fix", ...(gone ? { here: false } : {}) }],
+		with: [{ principal: "agent", kind: "agent", agentId: "agent-login", name: agentName, ...(gone ? { here: false } : {}) }],
 		newest: { seq, atMs: now, author: "agent", text: "", files: 0 },
 		unread: 1,
 		asking: 0,
 		lastReadSeq: scene === "question" || scene === "unreachable" ? 2 : seq,
 	},
-	computer: "MacBook Pro",
+	computer,
 	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
 	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
@@ -218,7 +233,7 @@ const view = createTalkView({
 });
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
-		{ title: "login-fix", machine: "dure · MacBook Pro" },
+		{ title: agentName, machine: `dure · ${computer}` },
 		{ back: () => {}, chat: (container) => view.mount(container), ...(gone ? {} : { work: () => {} }) },
 	),
 );
