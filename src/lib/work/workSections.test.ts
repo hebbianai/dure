@@ -190,6 +190,39 @@ describe("the Work list's groups (#2651)", () => {
 		]);
 	});
 
+	it("puts the pinned rows first among the groups, in the order they were pinned", () => {
+		/** The row with its agent pinned at that place among the pinned ones. */
+		const pinnedAt = (each: ProjectRow, at: number): ProjectRow =>
+			each.agent ? { ...each, agent: { ...each.agent, pinned: at } } : each;
+		const rows = [agent("a", "web"), agent("b", "docs"), pinnedAt(agent("c", "web", "a"), 1), pinnedAt(agent("d", "web"), 0)];
+		const waits = { ...pinnedAt(agent("waits", "web"), 2), waits: true };
+		const ended = pinnedAt(agent("ended", "web"), 3);
+		const hidden = pinnedAt(agent("hidden", "web"), 4);
+		let choices = changeRow(noChoices, rows[3], { operation: "move", section: "Release" });
+		choices = changeRow(choices, hidden, { operation: "hide" });
+		const list = { rows: [...rows, waits, hidden], every: [...rows, waits, hidden, ended] };
+		const organized = organizeWorkRows(list, choices, projectOf);
+		expect(organized.groups.map((group) => [group.pinned ? "(pinned)" : group.name, ...group.rows.map((each) => each.agent?.id)])).toEqual([
+			// Out of its section and from under its lead, with no lead's indent; and
+			// one the list left out shows, since the person pinned it.
+			["(pinned)", "d", "c", "ended"],
+			["docs", "b"],
+			["web", "a"],
+		]);
+		expect(organized.groups[0]).toMatchObject({ key: "pinned", section: false, under: new Set() });
+		// What waits stays on top, and what is hidden stays hidden, pinned or not.
+		expect(organized.urgent.map((each) => each.agent?.id)).toEqual(["waits"]);
+		expect(organized.hidden.map((each) => each.agent?.id)).toEqual(["hidden"]);
+		expect(placedWorkRows(list, choices, projectOf).slice(0, 3).map(({ place }) => place.kind)).toEqual([
+			"waiting",
+			"pinned",
+			"pinned",
+		]);
+		// No pin, no such group.
+		const plain = [agent("a", "web"), agent("b", "docs")];
+		expect(organizeWorkRows({ rows: plain, every: plain }, noChoices, projectOf).groups.some((group) => group.pinned)).toBe(false);
+	});
+
 	it("says what a row dropped on a group changes: into a section, or out of one on its own project's group", () => {
 		const plain = agent("plain", "web");
 		const grouped = agent("grouped", "web");

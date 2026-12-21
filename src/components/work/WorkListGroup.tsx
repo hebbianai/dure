@@ -34,7 +34,7 @@ export function WorkListGroup({
 }) {
 	const { over, ...drop } = useWorkGroupDrop(dropOf);
 	const shown = all ? group.rows : group.rows.slice(0, RESTING_SHOWN);
-	const name = group.name ?? t("work.row.other");
+	const name = group.pinned ? t("spaces.pane.pinned") : (group.name ?? t("work.row.other"));
 	const fullTitle = group.hint ? `${name} · ${group.hint}` : name;
 	return (
 		<section data-slot="work-group" data-drop={over || undefined} className="mx-1.5" {...drop}>
