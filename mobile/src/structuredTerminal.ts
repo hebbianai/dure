@@ -200,10 +200,13 @@ export function mountStructuredTerminal(
   input.spellcheck = false;
   input.setAttribute("autocorrect", "off");
   input.disabled = !writable;
+  const noticeSlot = document.createElement("div");
+  noticeSlot.className = "structured-terminal__notice-slot";
   const notice = document.createElement("div");
   notice.className = "structured-terminal__notice";
   notice.hidden = true;
-  host.replaceChildren(grid, input, notice);
+  noticeSlot.append(notice);
+  host.replaceChildren(noticeSlot, grid, input);
   const scrollToBottomButton = element("button", "terminal__scroll-to-bottom");
   scrollToBottomButton.type = "button";
   scrollToBottomButton.setAttribute("aria-label", t("terminal.chrome.scrollToBottom"));

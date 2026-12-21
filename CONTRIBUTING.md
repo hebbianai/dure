@@ -628,15 +628,19 @@ of this. In your pull request, say which native checks you could not run.
 
 On Linux x86_64 with Node, `curl`, `xz`, `python3` and `shasum`, install the
 Rust version that builds the proof once, then run cargo through the wrapper that
-prepares it. This runs the terminal-state tests that CI runs with the core:
+prepares it. This runs the Host's tests, which use the terminal core. Its one
+timing test runs alone, as `pnpm hmux:test` runs it, since other tests running
+at the same time slow it down:
 
 ```sh
 rustup toolchain install 1.85.0 --profile minimal
+stall=terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest
 sh scripts/with-hmux-build-environment.sh x86_64-unknown-linux-musl -- \
   cargo test --locked --manifest-path hmux/Cargo.toml \
-  --target x86_64-unknown-linux-musl -p hmux-host --features ghostty-core --lib -- \
-  terminal_replay::view_projection terminal_replay::ghostty_state_projection \
-  terminal_replay::frame_tables terminal_replay::history_find terminal_replay::tests
+  --target x86_64-unknown-linux-musl -p hmux-host --lib -- --skip "$stall"
+sh scripts/with-hmux-build-environment.sh x86_64-unknown-linux-musl -- \
+  cargo test --locked --manifest-path hmux/Cargo.toml \
+  --target x86_64-unknown-linux-musl -p hmux-host --lib -- --exact "$stall"
 ```
 
 The first run downloads about 115 MB and builds the core; later runs take it from

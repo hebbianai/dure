@@ -30,6 +30,8 @@ import {
   type CatalogShortcut,
   dispatchCatalogShortcut,
 } from "@/lib/settings/catalogShortcuts";
+import { switchDesktopKeys } from "@/lib/settings/settingsShortcuts";
+import { formatShortcutLabels } from "@/lib/settings/shortcutBindings";
 import { Titled, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { armDesktopTearOut } from "@/lib/workspace/desktop/desktopTearOut";
 import {
@@ -382,7 +384,7 @@ export function DesktopBar() {
                 manualReorder
                   ? t("workspace.desktopBar.manualOrderHint")
                   : t("workspace.desktopBar.recentOrderHint")
-              }${i < 9 ? ` · ⌘${i + 1}` : ""}`}>
+              }${i < 9 ? ` · ${formatShortcutLabels(switchDesktopKeys(i + 1) ?? [])}` : ""}`}>
               <ContextMenuTrigger asChild>
               <div
                 id={`desktop-tab-${d.id}`}
