@@ -1,8 +1,4 @@
-// Quick-dispatch cluster's designated store-wiring point (AGENTS.md fitness
-// gate: new src/components/ files read the store only through a cluster
-// use* hook, never directly). QuickDispatchOverlay.tsx and
-// LazyQuickDispatchOverlay.tsx must not import "@/store" themselves — every
-// value they need from global state routes through here.
+// Shared store subscriptions for the existing agent-start notices in Work.
 
 import { agentSpawnRuntime } from "@/lib/agents/agentSpawnRuntime";
 import { useStore } from "@/store";
