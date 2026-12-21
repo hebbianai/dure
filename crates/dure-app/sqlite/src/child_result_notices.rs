@@ -261,24 +261,22 @@ pub(crate) async fn input_body_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
 ) -> Result<AgentTimelineItemBodyV1, DomainStoreErrorV1> {
-    let parts = held_by_on(
+    let rendered = read_notice_on(
         connection,
         &intent.interaction_session_id,
         &intent.client_message_id,
     )
     .await?;
-    Ok(
-        match child_results_notice(&parts.iter().collect::<Vec<_>>()) {
-            Some((notice, _)) => AgentTimelineItemBodyV1::Notice {
-                notice,
-                markdown: intent.input.clone(),
-            },
-            None => AgentTimelineItemBodyV1::Message {
-                role: AgentTimelineMessageRoleV1::User,
-                markdown: intent.input.clone(),
-            },
+    Ok(match rendered {
+        Some((notice, _)) => AgentTimelineItemBodyV1::Notice {
+            notice,
+            markdown: intent.input.clone(),
         },
-    )
+        None => AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            markdown: intent.input.clone(),
+        },
+    })
 }
 
 /// A queued notice is taken into a turn: what it says is rendered from the
@@ -296,6 +294,12 @@ pub(crate) async fn take_notice_on(
             part.hear_pending();
         }
         put_on(connection, &parts).await?;
+    } else {
+        return Ok(
+            crate::child_result_refused::read_on(connection, session, input)
+                .await?
+                .and_then(|read| read.notice),
+        );
     }
     Ok(rendered)
 }
@@ -310,10 +314,18 @@ pub(crate) async fn withdraw_notice_on(
     revision: Option<&str>,
 ) -> Result<(), DomainStoreErrorV1> {
     let mut parts = held_by_on(connection, session, input).await?;
-    let current =
-        child_results_notice(&parts.iter().collect::<Vec<_>>()).map(|(notice, _)| notice.revision);
+    let refused = if parts.is_empty() {
+        crate::child_result_refused::read_on(connection, session, input).await?
+    } else {
+        None
+    };
+    let pruned = refused.as_ref().is_some_and(|read| read.notice.is_none());
+    let current = child_results_notice(&parts.iter().collect::<Vec<_>>())
+        .or_else(|| refused.and_then(|read| read.notice))
+        .map(|(notice, _)| notice.revision);
     if let Some(revision) = revision
         && current.as_deref() != Some(revision)
+        && !pruned
     {
         return Err(DomainStoreErrorV1::IdentityConflict {
             entity: "agent_notice",
@@ -335,16 +347,32 @@ pub(crate) async fn as_it_reads_on(
     connection: &mut SqliteConnection,
     mut intent: AgentStartTurnIntentV1,
 ) -> Result<AgentStartTurnIntentV1, DomainStoreErrorV1> {
-    let parts = held_by_on(
+    let rendered = read_notice_on(
         connection,
         &intent.interaction_session_id,
         &intent.client_message_id,
     )
     .await?;
-    if let Some((_, text)) = child_results_notice(&parts.iter().collect::<Vec<_>>()) {
+    if let Some((_, text)) = rendered {
         intent.input = text;
     }
     Ok(intent)
+}
+
+async fn read_notice_on(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    input: &AgentClientMessageIdV1,
+) -> Result<Option<(AgentNoticeV1, String)>, DomainStoreErrorV1> {
+    let parts = held_by_on(connection, session, input).await?;
+    match child_results_notice(&parts.iter().collect::<Vec<_>>()) {
+        Some(rendered) => Ok(Some(rendered)),
+        None => Ok(
+            crate::child_result_refused::read_on(connection, session, input)
+                .await?
+                .and_then(|read| read.notice),
+        ),
+    }
 }
 
 /// The notices that wait in the conversation's queue, by input, each with

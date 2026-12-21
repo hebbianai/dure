@@ -313,13 +313,38 @@ describe("reading a target's send delivery while its backend is busy", () => {
   it("names the backend's refusal once its tries run out", async () => {
     const f = refusingBackend("recovering", Infinity);
     await expect(sendTargetDelivery({ target: agent, ...f })).rejects.toMatchObject({
-      code: "dure_send_delivery_unreadable", message: "its backend refused the read (recovering)",
+      code: "dure_send_delivery_unreadable", message: "its backend is busy or starting (recovering)",
       cause: { details: { code: "recovering", disposition: "retry_same" },
         message: "the backend rejected the request. It was still switching to a new generation after about 4 s; " +
           "run the same command again shortly" },
     });
     expect(f.requests).toHaveLength(4);
     expect(f.pauses).toEqual([250, 1_000, 3_000]);
+  });
+
+  it("asks again past a deadline its backend ran out of while it started, within the send's (#3099)", async () => {
+    const f = refusingBackend("backend_request_deadline_exceeded", 6, { runs: [run({ sendDelivery: "inbox" })] });
+    const deadlines = [];
+    const request = f.requestBackend;
+    f.requestBackend = async (profile, asked, transport) => {
+      deadlines.push(transport.deadlineMs);
+      return request(profile, asked, transport);
+    };
+    f.backend = { ...f.backend, profile: { ...f.backend.profile, deadlineMs: 185_000 } };
+    expect(await sendTargetDelivery({ target: agent, ...f })).toBe("inbox");
+    expect(f.requests).toHaveLength(7);
+    expect(f.pauses).toEqual([250, 1_000, 3_000, 3_000, 3_000, 3_000]);
+    // A later try is given what is left of the send's deadline.
+    expect(deadlines[0]).toBeUndefined();
+    expect(deadlines.slice(1).every((ms) => ms > 180_000 && ms <= 185_000)).toBe(true);
+  });
+
+  it("asks a busy backend again one request at a time once its admission tries ran out", async () => {
+    const f = refusingBackend("backend_busy", 5, { runs: [run({ sendDelivery: "inbox" })] });
+    f.backend = { ...f.backend, profile: { ...f.backend.profile, deadlineMs: 185_000 } };
+    expect(await sendTargetDelivery({ target: agent, ...f })).toBe("inbox");
+    expect(f.requests).toHaveLength(6);
+    expect(f.pauses).toEqual([250, 1_000, 3_000, 250, 1_000]);
   });
 
   it("does not ask again after a refusal that waiting does not change", async () => {

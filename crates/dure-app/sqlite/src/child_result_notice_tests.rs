@@ -6,6 +6,9 @@ use dure_app::{
 
 use super::*;
 
+#[path = "child_result_refused_tests.rs"]
+mod refused;
+
 pub(super) fn notice(run: &str, pending: Option<&str>) -> ChildResultNoticeV1 {
     ChildResultNoticeV1 {
         schema_version: 1,
@@ -216,6 +219,76 @@ async fn a_queued_notice_says_what_waits_in_it_when_a_turn_takes_it_and_hears_it
             role: AgentTimelineMessageRoleV1::User,
             markdown: started.intent.input.clone(),
         }));
+}
+
+#[tokio::test]
+async fn a_result_after_a_notice_was_drained_gets_its_own_later_input() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("notice-steer.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let first = queued_notice("child-results-1", "old queued text");
+    store.enqueue_agent_turn(&first, None).await.unwrap();
+    store
+        .put_child_result_notices(&[notice("work-5", Some("child-results-1"))])
+        .await
+        .unwrap();
+    let taken = store
+        .prepare_queued_agent_steer(&first.interaction_session_id, &first.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(taken.intent.input.contains("work-5"));
+    assert!(!taken.intent.input.contains("old queued text"));
+
+    let second = queued_notice("child-results-2", "another old text");
+    store.enqueue_agent_turn(&second, None).await.unwrap();
+    store
+        .put_child_result_notices(&[notice("work-6", Some("child-results-2"))])
+        .await
+        .unwrap();
+    let later = store
+        .prepare_queued_agent_steer(&second.interaction_session_id, &second.runtime, 201)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(later.intent.input.contains("work-6"));
+    assert!(!later.intent.input.contains("work-5"));
+    assert_eq!(taken.intent.turn_id, later.intent.turn_id);
+    let page = tail(&store).await;
+    for (input, name) in [(&taken, "work-5"), (&later, "work-6")] {
+        let row = page
+            .rows
+            .iter()
+            .find(|row| {
+                row.item.client_message_id.as_ref() == Some(&input.intent.client_message_id)
+                    && row.item.body.is_turn_input()
+            })
+            .unwrap();
+        let AgentTimelineItemBodyV1::Notice { notice, markdown } = &row.item.body else {
+            panic!("the drained input must retain its notice");
+        };
+        assert_eq!(markdown, &input.intent.input);
+        assert_eq!(notice.parts.len(), 1);
+        assert_eq!(notice.parts[0].name, name);
+    }
+    for part in store
+        .child_result_notices(&first.interaction_session_id)
+        .await
+        .unwrap()
+    {
+        assert!(part.pending.is_none());
+        assert!(part.heard_part.is_some());
+    }
+    assert!(
+        store
+            .prepare_queued_agent_steer(&first.interaction_session_id, &first.runtime, 202)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// What a queued notice says is read from its children's records, so its
