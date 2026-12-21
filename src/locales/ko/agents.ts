@@ -803,7 +803,7 @@ export const agents: Record<string, string> = {
 	"agents.update.updateNow": "지금 업데이트",
 	"agents.update.state.scheduledTasks": "예약된 작업이 있어 직접 업데이트할 때까지 기다립니다.",
 	"agents.update.auto.title": "업데이트할 때마다 에이전트도 업데이트",
-	"agents.update.auto.desc": "Dure를 업데이트하면 에이전트는 쉬는 때에 새 릴리스로 다시 시작합니다. 예약된 작업, 보내지 않은 텍스트, 질문이 있는 에이전트는 직접 처리할 때까지 기다립니다.",
+	"agents.update.auto.desc": "Dure를 업데이트하면 에이전트는 쉬는 때에 새 릴리스로 다시 시작합니다. 예약된 작업, 보내지 않은 텍스트, 질문이 있는 에이전트는 직접 처리할 때까지 기다립니다. 10분이 지나도 백그라운드 작업이 남아 있는 에이전트에게는 끝내 달라고 한 번 요청합니다.",
 	"agents.update.auto.needsBackend": "이 컴퓨터에 더 새로운 Dure 백엔드가 필요합니다.",
 	"agents.update.askOne": "1개에 마무리 요청",
 	"agents.update.askMany": "{count}개에 마무리 요청",

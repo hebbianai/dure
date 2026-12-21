@@ -140,7 +140,7 @@ pub struct ViewportIntent {
     /// consecutive deltas and acknowledges the highest applied value in a frame.
     #[prost(uint64, tag = "2")]
     pub intent_seq: u64,
-    #[prost(oneof = "viewport_intent::Intent", tags = "10, 11, 12, 13, 14, 15")]
+    #[prost(oneof = "viewport_intent::Intent", tags = "10, 11, 12, 13, 15")]
     pub intent: ::core::option::Option<viewport_intent::Intent>,
 }
 /// Nested message and enum types in `ViewportIntent`.
@@ -158,10 +158,6 @@ pub mod viewport_intent {
         /// available PTY or connection-local viewport sink from current modes.
         #[prost(message, tag = "13")]
         Wheel(super::super::super::input::v1::PointerInputIntent),
-        /// Opaque embedder defaults used only by the terminal core when a program
-        /// queries OSC 10/11. This does not create terminal-origin color overrides.
-        #[prost(message, tag = "14")]
-        TerminalDefaultColors(super::TerminalDefaultColors),
         /// Search this connection's retained history and reveal one match. An
         /// empty query ends the find. Never changes PTY state or other viewports.
         #[prost(message, tag = "15")]
@@ -215,14 +211,6 @@ pub struct FindHighlight {
     pub end_column: u32,
     #[prost(bool, tag = "4")]
     pub current: bool,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
-#[prost(skip_debug)]
-pub struct TerminalDefaultColors {
-    #[prost(uint32, tag = "1")]
-    pub foreground_rgb: u32,
-    #[prost(uint32, tag = "2")]
-    pub background_rgb: u32,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 #[prost(skip_debug)]
