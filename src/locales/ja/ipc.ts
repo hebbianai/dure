@@ -26,7 +26,7 @@ export const ipc: Record<string, string> = {
 	"ipc.agentConversation.deliveryUnconfirmed": "メッセージの送信を確認できませんでした。再送信する前に会話を確認してください。",
 	"ipc.dureBackend.generationChanged": "Dureバックエンドの世代が変更されました。同じリクエストで再試行してください。",
 	"ipc.dureBackend.operationNotListed": "このバージョンのDureではこの操作を実行できません。Dureをアップデートしてから、もう一度お試しください。",
-	"ipc.dureBackend.stoppedOnTheWay": "踏み台ホストを経由してバックエンドに接続できませんでした。理由は「設定」→「バックエンド」で確認できます。",
+	"ipc.dureBackend.stoppedOnTheWay": "踏み台ホストを経由してバックエンドに接続できませんでした。理由は「設定」→「サーバー」で確認できます。",
 	"ipc.dureCoordinator.bindingMismatch": "コーディネーターバインディングの応答が現在のペインと一致しません。",
 	"ipc.dureDelegation.invalidResponse": "Dureバックエンドが無効な委任応答を返しました。",
 	"ipc.dureDelegation.receiptMismatch": "Dureバックエンドがリクエストと一致しない委任レシートを返しました。",
