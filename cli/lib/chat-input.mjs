@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { BACKEND_ADMISSION_REFUSALS } from "./backend-admission.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { backendRefusalCode } from "./backend-transport-error.mjs";
+import { backendRefusalCode, providerFailureText } from "./backend-transport-error.mjs";
 import { agentInputOutcome, isTurnBoundaryRefusal, settleAgentInput } from "./contracts/agent-input-delivery.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { record } from "./contracts/wire-validation.mjs";
@@ -87,7 +87,7 @@ function delivery(input, ids) {
 export function providerFailure(providerReceipt) {
   const code = typeof providerReceipt?.errorCode === "string" ? providerReceipt.errorCode : null;
   const detail = typeof providerReceipt?.errorDetail === "string" ? providerReceipt.errorDetail : null;
-  return [code, detail].filter(Boolean).join(": ") || "no reason given";
+  return providerFailureText(code, detail) || "no reason given";
 }
 
 function notSent(code, reason, error) {

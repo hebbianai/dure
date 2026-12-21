@@ -880,12 +880,13 @@ describe("Dure backend profile transport", () => {
     ["a backend on this computer", localProfile, "managed_provider_launch_failed",
       `provider command managed_provider_launch_failed: ${PROVIDER_SENTENCE}`,
       `managed_provider_launch_failed: ${PROVIDER_SENTENCE}`],
-    // Over SSH the provider's sentence can name that host's paths.
+    // As `dure send` and the app's Chat say a provider's failure.
     ["a backend over SSH", remoteProfile, "managed_provider_launch_failed",
       "provider command managed_provider_launch_failed: spawn /home/name/.local/bin/codex: denied",
-      "managed_provider_launch_failed"],
+      "managed_provider_launch_failed: spawn /home/name/.local/bin/codex: denied"],
     ["a sentence with a control character", localProfile, "managed_provider_launch_failed",
-      "provider command managed_provider_launch_failed: Codex said \u009b31m no", "managed_provider_launch_failed"],
+      "provider command managed_provider_launch_failed: Codex said \u009b31m no",
+      "managed_provider_launch_failed: Codex said  31m no"],
     ["a message in another shape", localProfile, "managed_provider_launch_failed",
       "private backend diagnostic", "managed_provider_launch_failed"],
   ])("says why a Chat's provider failed, from %s", async (_name, makeProfile, providerCode, message, shown) => {

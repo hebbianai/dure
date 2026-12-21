@@ -4775,11 +4775,8 @@ fn wire_error_message(message: &str, code: &str) -> String {
     if line.len() <= MAX_ERROR_MESSAGE_BYTES {
         return line.to_owned();
     }
-    let mut end = MAX_ERROR_MESSAGE_BYTES - '…'.len_utf8();
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &line[..end])
+    let (kept, _) = agent_final_response::cut(line, MAX_ERROR_MESSAGE_BYTES - '…'.len_utf8());
+    format!("{kept}…")
 }
 
 fn backend_error_body(error: BackendDispatchError) -> Value {
