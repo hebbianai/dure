@@ -280,6 +280,27 @@ describe("talkView", () => {
 		expect(sent("mark_read")).toHaveLength(1);
 	});
 
+	it("says its agent works under the last message, and not of a computer that can't be reached", async () => {
+		open();
+		await settle();
+		const status = () => host.querySelector<HTMLElement>(".chat__status")!;
+		expect(status().hidden).toBe(true);
+
+		view?.agentWorks(true);
+		expect(status().hidden).toBe(false);
+		expect(status().textContent).toBe(t("chat.status.working"));
+		view?.agentWorks(false);
+		expect(status().hidden).toBe(true);
+
+		view?.agentWorks(true);
+		query.mockRejectedValue(new Error("no route"));
+		view?.told();
+		await settle();
+		// What it read stays; nothing is said of now.
+		expect(words()).toEqual(["Fix it.", "A or B?"]);
+		expect(status().hidden).toBe(true);
+	});
+
 	it("reads and marks nothing while it isn't shown", async () => {
 		open();
 		view?.setVisible(false);
@@ -507,6 +528,37 @@ describe("talkView", () => {
 		answer(DONE);
 		await settle();
 		expect(left).toEqual({ text: "And a test." });
+	});
+
+	it("draws what the agent asks between the messages and the box, again only where it changed (#3113)", async () => {
+		let card: HTMLElement | undefined;
+		const asks = vi.fn(() => card?.cloneNode(true) as HTMLElement | undefined);
+		const ask = (text: string) => {
+			const item = document.createElement("li");
+			item.dataset.request = text;
+			item.append(Object.assign(document.createElement("button"), { textContent: text }));
+			return item;
+		};
+		open({ asks });
+		await settle();
+		const slot = () => host.querySelector<HTMLElement>(".talk__asks")!;
+		expect(slot().hidden).toBe(true);
+		expect(slot().nextElementSibling?.classList.contains("chat__note")).toBe(true);
+
+		card = ask("Allow once");
+		view?.asked();
+		expect(slot().hidden).toBe(false);
+		const shown = slot().querySelector("button");
+		expect(shown?.textContent).toBe("Allow once");
+		view?.asked();
+		// The same card: the button under the finger stays the one drawn.
+		expect(slot().querySelector("button")).toBe(shown);
+
+		card = undefined;
+		view?.asked();
+		expect(slot().hidden).toBe(true);
+		expect(slot().children).toHaveLength(0);
+		expect(words()).toEqual(["Fix it.", "A or B?"]);
 	});
 
 	describe("with files", () => {

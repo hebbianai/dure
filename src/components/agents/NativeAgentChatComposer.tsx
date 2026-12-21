@@ -310,6 +310,7 @@ export function NativeAgentChatComposer({
 									<StartCurrentBackend
 										app={current.app}
 										starting={current.starting}
+										updatingData={current.updatingData}
 										inTheWay={current.inTheWay}
 										onStart={current.start}
 									/>

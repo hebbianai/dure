@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { withAgentPinned } from "@/lib/agents/agentPin";
 import { buildAgentRelations } from "@/lib/agents/relations/agentRelations";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { workConversationList } from "@/lib/work/conversationList";
@@ -44,7 +45,7 @@ const projects = [
 /** [manager, worker], as the relation records them: by id alone. */
 type Edge = readonly [string, string];
 
-const agentsOf = (agents: readonly Agent[], edges: readonly Edge[]) =>
+const agentsOf = (agents: readonly Agent[], edges: readonly Edge[], pins: Record<string, boolean> = {}) =>
 	workListAgents(
 		agents,
 		buildAgentRelations(
@@ -54,7 +55,7 @@ const agentsOf = (agents: readonly Agent[], edges: readonly Edge[]) =>
 		new Map(),
 		{},
 		undefined,
-		{},
+		pins,
 	);
 
 /** The list as the app makes it: its agents, the conversations, then the
@@ -85,6 +86,18 @@ describe("the agents of the Work list", () => {
 			["local/near", true, false, "local\nlead"],
 			["server/far", true, false, "local\nlead"],
 			["local/solo", false, false, undefined],
+		]);
+	});
+
+	it("gives each pinned agent its place in the order they were pinned, by its own backend", () => {
+		const agents = [on("local", "a"), on("local", "b"), on("server", "a"), on("local", "c")];
+		const pins = ["c", "a"].reduce((pinned, id) => withAgentPinned(pinned, "local", id, true), {});
+		expect(agentsOf(agents, [], pins).map((agent) => [`${agent.profile}/${agent.id}`, agent.pinned])).toEqual([
+			["local/a", 1],
+			["local/b", undefined],
+			// The server's agent of that id is another agent, with its own pin.
+			["server/a", undefined],
+			["local/c", 0],
 		]);
 	});
 
