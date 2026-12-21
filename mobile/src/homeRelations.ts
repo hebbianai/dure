@@ -36,7 +36,7 @@ import {
 	buildAgentRelations,
 	summarizeAgentRelations,
 } from "@/lib/agents/relations/agentRelations";
-import { type TreeFold, treeFoldOf } from "@/lib/agents/relations/endedFold";
+import { type TreeFold, treeFoldOf } from "./endedFold";
 import type { UnifiedRow } from "./allSessions";
 
 /** What this file reads of one home row. */

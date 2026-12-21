@@ -22,7 +22,7 @@ import {
 	type NeedsPersonFailure,
 	needsPersonOf,
 } from "@/lib/agents/needsPerson";
-import { TREE_FOLDS, type TreeFold } from "@/lib/agents/relations/endedFold";
+import { TREE_FOLDS, type TreeFold } from "./endedFold";
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type {

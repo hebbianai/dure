@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TREE_FOLDS, treeFoldOf } from "@/lib/agents/relations/endedFold";
+import { TREE_FOLDS, treeFoldOf } from "./endedFold";
 import { buildAgentRelations } from "@/lib/agents/relations/agentRelations";
 
 /** lead › worker › helper, and a lone agent. */
