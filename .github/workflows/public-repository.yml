@@ -917,6 +917,10 @@ jobs:
           package-manager-cache: false
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
+      - name: Install dependencies
+        # The app's mobile runtime is staged from a package (serve-sim), and
+        # tauri-build copies it into the app.
+        run: pnpm install --frozen-lockfile
       - name: Stand in for the Hmux programs
         # No check runs them, but tauri-build copies both into the app. Each
         # stand-in leaves a mark and fails, and a later step fails on a mark.

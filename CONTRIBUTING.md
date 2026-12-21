@@ -965,11 +965,14 @@ formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
 terminal core, and lints the core-free `hmux-host` build that the desktop app
 and the CLI link. It also lints the Windows Hmux runtime for
 `x86_64-pc-windows-msvc`, without the Ghostty core, whose C shim needs the
-Windows SDK. `app:verify` checks the generated extension contracts and formats,
+Windows SDK. CI runs its workspace tests on Linux, keeps the Ghostty core's
+tests, the tests of the code that differs on macOS and the lints on a Mac, and
+formats and lints for Windows in `Rust lints on Linux`. `app:verify` checks the generated extension contracts and formats,
 lints and tests the `crates/dure-app` workspace and its provider driver; CI runs
 the lints and the two halves of the tests side by side.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
-desktop crate in `src-tauri`. `verify:push:hmux-core` and `verify:push:desktop`
+desktop crate in `src-tauri`; CI tests it on a Mac with stand-ins for the Hmux
+programs and lints it on Linux. `verify:push:hmux-core` and `verify:push:desktop`
 build the Ghostty core, so they need a Mac with Apple silicon.
 `verify:push:rust-linux` runs the part of them that needs no Mac on Linux,
 with the same script as the job `Rust lints on Linux`: it formats and lints the

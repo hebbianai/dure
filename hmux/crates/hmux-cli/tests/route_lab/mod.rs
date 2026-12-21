@@ -10,8 +10,12 @@
 // Each test file that includes this uses a different part of it.
 #![allow(dead_code)]
 
+#[path = "../../../hmux-ssh-transport/tests/process_gone/mod.rs"]
+mod process_gone;
 #[path = "../../../hmux-ssh-transport/tests/sshd_lab/mod.rs"]
 pub mod sshd_lab;
+
+pub use process_gone::gone_by;
 
 use sshd_lab::{Lab, current_username};
 use std::net::TcpListener;
@@ -336,23 +340,4 @@ pub fn children(pid: u32) -> Vec<i32> {
         .lines()
         .filter_map(|line| line.trim().parse().ok())
         .collect()
-}
-
-/// Whether `pid` (or, negative, every process of a group) is gone by
-/// `deadline`.
-pub fn gone_by(pid: i32, deadline: Instant) -> bool {
-    loop {
-        // SAFETY: signal 0 only asks whether the process exists. macOS refuses
-        // the question (EPERM) for a group whose last processes have ended and
-        // are not reaped yet, so only "no such process" is an answer.
-        if unsafe { libc::kill(pid, 0) } != 0
-            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-        {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
 }

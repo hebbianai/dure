@@ -2240,9 +2240,8 @@ describe("Rust job inputs", () => {
   const cargoBuilds = (commands) =>
     commands.flatMap((command) => command.split(/&&|\n/)).filter((command) => CARGO_BUILD.test(command));
   // Each Rust job's plan key, the cargo commands its steps and their package
-  // scripts spell out, and the manifests those name. Not what a script file they
-  // start builds: the desktop job stages the Hmux runtime that way, from crates
-  // whose own checks are the Hmux job's.
+  // scripts spell out, and the manifests those name, not what a script file they
+  // start builds.
   const rustJobs = Object.keys(RUST_JOB_SCOPES).map((key) => {
     const output = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
     const [name, job] = Object.entries(workflow.jobs).find(([, { if: condition }]) =>
