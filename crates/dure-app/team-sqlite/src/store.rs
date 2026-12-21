@@ -323,14 +323,18 @@ impl TeamStore {
         conversation: ResourceId,
         author: dure_team::id::PrincipalId,
     ) -> Result<Option<dure_team::conversation::Message>, StoreError> {
-        self.with(move |organization| {
-            sql::LAST_MESSAGE_BY.one(
-                &organization.connection,
-                [conversation.as_str(), author.as_str()],
-                row::message,
-            )
-        })
-        .await
+        let (answered, answer) = oneshot::channel();
+        let read = move |organization: &mut Organization| {
+            if !answered.is_closed() {
+                let _ = answered.send(sql::LAST_MESSAGE_BY.one(
+                    &organization.connection,
+                    [conversation.as_str(), author.as_str()],
+                    row::message,
+                ));
+            }
+        };
+        self.send(Work::Serve(Box::new(read))).await?;
+        self.receive(answer).await
     }
 
     /// [`Self::serve_home`] for a request that brings a file's bytes: the

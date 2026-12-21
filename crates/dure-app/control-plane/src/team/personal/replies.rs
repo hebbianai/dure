@@ -25,12 +25,18 @@ pub(crate) fn answered_through(message: &Message) -> u64 {
         .min(message.seq.saturating_sub(1))
 }
 
+pub(crate) struct ReplyStatus {
+    pub agent: AgentRef,
+    pub answered: u64,
+    pub read: u64,
+}
+
 impl Opened {
     /// A personal direct conversation's agent and its latest answer cutoff.
     pub(crate) async fn reply_status(
         &self,
         conversation: ResourceId,
-    ) -> Result<Option<(AgentRef, u64)>, PersonalError> {
+    ) -> Result<Option<ReplyStatus>, PersonalError> {
         let person = self.person.clone();
         let place = conversation.clone();
         let agent = self
@@ -41,10 +47,11 @@ impl Opened {
                 }
                 let principal = parties.into_iter().find(|party| *party != person)?;
                 let (_, agent) = facts.agent_home(&principal)?;
-                Some((principal, agent))
+                let read = facts.last_read(&principal, &place);
+                Some((principal, agent, read))
             })
             .await?;
-        let Some((principal, agent)) = agent else {
+        let Some((principal, agent, read)) = agent else {
             return Ok(None);
         };
         let last = self
@@ -52,7 +59,11 @@ impl Opened {
             .last_message_by(conversation, principal)
             .await
             .map_err(PersonalError::Store)?;
-        Ok(Some((agent, last.as_ref().map_or(0, answered_through))))
+        Ok(Some(ReplyStatus {
+            agent,
+            read,
+            answered: last.as_ref().map_or(0, answered_through),
+        }))
     }
 
     /// Recent personal inputs for correlating exact provider input IDs with
@@ -77,7 +88,7 @@ impl Opened {
         let answered = self
             .reply_status(conversation.clone())
             .await?
-            .map_or(0, |(_, seq)| seq);
+            .map_or(0, |status| status.answered);
         self.look(move |facts| {
             facts
                 .messages(&conversation, Among::All, Range::Latest, 200)

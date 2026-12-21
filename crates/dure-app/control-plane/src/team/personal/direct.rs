@@ -38,8 +38,8 @@ impl Opened {
                     .filter(|message| message.author == person && message.deleted_at_ms.is_none())
             })
             .await?;
-        if let Some((_, answered)) = self.reply_status(conversation).await?
-            && seq <= answered
+        if let Some(status) = self.reply_status(conversation).await?
+            && seq <= status.answered
         {
             return Ok(None);
         }
