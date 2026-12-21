@@ -289,6 +289,25 @@ impl TeamStore {
         Incoming::begin(&self.directory)
     }
 
+    /// The delivery records of one displayed page, including deliveries
+    /// already handed to an inbox. This is a local read for the backend
+    /// hosting the organization, after it has authorized the message page.
+    pub async fn message_deliveries(
+        &self,
+        conversation: ResourceId,
+        seqs: Vec<u64>,
+    ) -> Result<Vec<dure_team::conversation::Delivery>, StoreError> {
+        if seqs.len() > 200 {
+            return Err(StoreError::Conflict(
+                "a delivery read is limited to one message page",
+            ));
+        }
+        self.with(move |organization| {
+            crate::agent::message_deliveries(&organization.connection, &conversation, &seqs)
+        })
+        .await
+    }
+
     /// [`Self::serve_home`] for a request that brings a file's bytes: the
     /// core's upload of `file`, as [`Staged::received`] tells it. When the
     /// rules keep the file, its bytes are in their place before its row is

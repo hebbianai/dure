@@ -786,6 +786,10 @@ export function createTeamClientStore(
 				if (!held?.threads.has(threadKey(conversation, root))) await readThread(organization, conversation, root);
 			}
 		},
+		/** One displayed page, without re-reading the workspace or its members. */
+		refreshMessages(organization: OrganizationId, conversation: ConversationId, root?: number) {
+			return root === undefined ? readTimeline(organization, conversation) : readThread(organization, conversation, root);
+		},
 		/** Lists a page more of a conversation's members (`memberReads`). */
 		showMoreMembers: members.showMore,
 		/** Resets this app's record of what it checked in `organization`, which

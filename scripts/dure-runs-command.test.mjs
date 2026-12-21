@@ -760,8 +760,9 @@ else { process.stderr.write("hmux: error: hmux_managed_rehost_unavailable: sourc
 
 describe("Run account switching", () => {
   /** `agentRan`: whether the backend says an agent ran on the "work" login;
-   * undefined for a backend that predates the list. */
-  function accountFixture(provider = "claude", kind = "local", mode = "native_cli", { agentRan } = {}) {
+   * undefined for a backend that predates the list. `policy`: the provider's
+   * recovery policy. */
+  function accountFixture(provider = "claude", kind = "local", mode = "native_cli", { agentRan, policy = null } = {}) {
     const f = fixture();
     f.entry.providerId = provider;
     f.runtime.receipt.providerId = provider;
@@ -774,7 +775,7 @@ describe("Run account switching", () => {
     f.requestBackend.mockImplementation(async (_backend, request) => {
       if (request.operation === "agent_spawn.list") return { result: f.page };
       if (request.operation === "agent_runtime.projection.inspect") return { result: f.runtime };
-      if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile], policy: null,
+      if (request.operation === "provider_recovery.get") return { result: { schemaVersion: 1, profiles: [profile], policy,
         ownConversations: [], ...(agentRan === undefined ? {} : { agentRan: agentRan ? [profile] : [] }) } };
       // As the backend's admission: a source already on the target login is
       // kept with its own selection; anything else selects the next revision.
@@ -810,6 +811,37 @@ describe("Run account switching", () => {
       const report = await collectRunsCommand(f);
       expect(report.accountSwitch).not.toHaveProperty("accountAgentRan");
       expect(formatRunsCommand(report)).not.toContain("one-time provider notice");
+    }
+  });
+
+  it("says that recovery keeps an agent on an account the recovery list leaves out (#3155)", async () => {
+    const policy = (accounts, enabled = true) => ({ schemaVersion: 1, providerId: "claude", revision: 2, enabled,
+      accounts, activatedAtMs: 1, updatedAtMs: 1 });
+    const other = { profile: { schemaVersion: 1, providerId: "claude", referenceId: "other",
+      credentialGeneration: "generation-9" }, name: "Other" };
+    const kept = (f) => "Account work is not on the recovery list: automatic recovery keeps an agent there at its " +
+      `limit unless recovery was turned on for it with dure runs recovery ${f.entry.name} on.`;
+    const unlisted = accountFixture("claude", "local", "native_cli", { policy: policy([other]) });
+    const preview = await collectRunsCommand(unlisted);
+    expect(preview.accountSwitch).toMatchObject({ state: "preview", recoveryListed: false });
+    expect(formatRunsCommand(preview)).toContain(kept(unlisted));
+    const applied = await collectRunsCommand({ ...unlisted, opts: { ...unlisted.opts, confirmRestart: true } });
+    expect(applied.accountSwitch).toMatchObject({ state: "completed", recoveryListed: false });
+    expect(formatRunsCommand(applied).split("\n").filter((line) => line === kept(unlisted))).toHaveLength(1);
+
+    const listed = accountFixture("claude", "local", "native_cli", { policy: policy([other, {
+      profile: { schemaVersion: 1, providerId: "claude", referenceId: "work", credentialGeneration: "generation-2" },
+      name: "Work" }]) });
+    const switched = await collectRunsCommand({ ...listed, opts: { ...listed.opts, confirmRestart: true } });
+    expect(switched.accountSwitch).toMatchObject({ state: "completed", recoveryListed: true });
+    expect(formatRunsCommand(switched)).not.toContain("not on the recovery list");
+
+    // With switching off, or no policy, the list decides nothing.
+    for (const f of [accountFixture("claude", "local", "native_cli", { policy: policy([other], false) }),
+      accountFixture()]) {
+      const report = await collectRunsCommand(f);
+      expect(report.accountSwitch).not.toHaveProperty("recoveryListed");
+      expect(formatRunsCommand(report)).not.toContain("not on the recovery list");
     }
   });
 
@@ -3575,6 +3607,54 @@ describe("Chat Agents", () => {
     expect(text).toContain(guidance);
     expect(text).toContain(`Status: dure runs show ${f.entry.name}`);
   });
+
+  const STALE = "The session's account was registered again since the session started";
+  const CHOOSE_AGAIN = "Switch it to that account again with dure runs switch-account to resume with it. " +
+    "Nothing was restarted.";
+  const MISSING = "its folder is missing from the accounts in this backend's Dure home";
+  const ONCE_USABLE = "Once that account can be used again, run Recover again. Nothing was restarted.";
+  const refusedFor = (code, reasonCode) => chatFixture(() => {
+    throw new BackendTransportError("backend_transport_remote_error", { details: { code, reasonCode } });
+  });
+
+  it.each([
+    ["agent_conversation_conflict", "managed_provider_credential_stale", STALE, CHOOSE_AGAIN],
+    ["agent_conversation_conflict", "claude_conversation_credential_stale", STALE, CHOOSE_AGAIN],
+    ["agent_conversation_conflict", "codex_app_server_credential_stale", "runs on another account folder", CHOOSE_AGAIN],
+    ["agent_conversation_runtime_unavailable", "managed_provider_credential_unavailable", MISSING, ONCE_USABLE],
+    ["agent_conversation_runtime_unavailable", "claude_conversation_credential_unavailable", MISSING, ONCE_USABLE],
+    ["agent_conversation_runtime_unavailable", "codex_app_server_credential_unavailable", "nobody is signed in", ONCE_USABLE],
+  ])("words a %s Resume refused for the session's own login (%s), once, with no retry of it (#2662)",
+    async (code, reasonCode, why, next) => {
+      const f = refusedFor(code, reasonCode);
+      const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+      expect(report).toMatchObject({ ok: false, recovery: { state: "refused", backendExecution: "refused",
+        publication: "unchanged" }, error: { remoteCode: code, reasonCode } });
+      expect(operations(f).filter((operation) => operation === "agent_conversation.recover")).toHaveLength(1);
+      expect(runsCommandExitCode(report)).toBe(2);
+      const text = formatRunsCommand(report);
+      expect(text).toContain(why);
+      expect(text).toContain(next);
+      expect(text).not.toContain(reasonCode);
+      expect(text).not.toContain("runtime changed since it was read");
+      expect(text).not.toContain("sign in again");
+      expect(text).not.toContain("Retry after checking status");
+      expect(text).not.toContain("Resume again:");
+    });
+
+  it.each(["agent_conversation_conflict", "agent_conversation_runtime_unavailable"])(
+    "reads a %s Resume refused for a reason it doesn't know as it read before", async (code) => {
+      const plain = refusedFor(code, undefined);
+      const before = await collectRunsCommand({ ...plain, opts: { ...plain.opts, confirmRestart: true } });
+      for (const reasonCode of ["agent_future_login_reason", "constructor"]) {
+        const f = refusedFor(code, reasonCode);
+        const report = await collectRunsCommand({ ...f, opts: { ...f.opts, confirmRestart: true } });
+        expect(report.error.reasonCode, reasonCode).toBe(reasonCode);
+        expect(report.recovery.state, reasonCode).toBe("unknown");
+        expect(report.error.message, reasonCode).toBe(before.error.message);
+        expect(formatRunsCommand(report), reasonCode).not.toContain(reasonCode);
+      }
+    });
 
   it.each([
     ["names another Agent", (binding) => { binding.agentId = "agent-other"; }],

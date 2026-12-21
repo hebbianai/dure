@@ -71,7 +71,9 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 			),
 		[agents, relations, needsPerson, displayStates, activityTimes, direct.rows],
 	);
-	const { row: selected, waiting } = shownWorkRow(list.rows, {
+	// One that search found stays the one that shows, though the list
+	// leaves it out.
+	const { row: selected, waiting } = shownWorkRow(list, {
 		chosen,
 		opening,
 		organizationOf: (profile) => directConversations().workspaceOf(profile)?.organization,
