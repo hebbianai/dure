@@ -35,9 +35,12 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     } });
     const { at, old, current, asked } = there;
     there.file(".dure/runtimes/mine/notes.txt", "mine");
+    there.file(".dure/cursor-plugins/dure-lifecycle-v1/.cursor-plugin/plugin.json", "{}");
+    there.file(".dure/managed-backend-hooks/cursor-plugins/dure-lifecycle-v1/.cursor-plugin/plugin.json", "{}");
+    there.file(".cursor/mcp.json", '{"mcpServers":{"mine":{}}}');
     const mine = [
       ".config/systemd/user/dure-backend.service.d/mine.conf", ".dure/backend/application-state.sqlite3", "work/shop/file.txt",
-      ".dure/runtimes/mine/notes.txt",
+      ".dure/runtimes/mine/notes.txt", ".cursor/mcp.json",
     ];
 
     const report = await there.remove({ stops: stopsDigest({ schedules: [], phones: ["iPad", "Pixel"], teams: [] }) });
@@ -47,7 +50,7 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     expect(report.releases.removed.map(({ id }) => id)).toEqual([old, current]);
     expect(report).toMatchObject({ phones: ["Pixel", "iPad"], untoldPhones: [], releases: { kept: [], changed: [], misplaced: [] } });
     expect(asked.indexOf("phone_hub.disable")).toBeLessThan(asked.indexOf("backend.shutdown"));
-    for (const gone of ["hebbian-ide-cli", ".local/bin/dure", "dure-backend.service", "claude-code", "managed-", "dure-lifecycle", "removal.json"]) {
+    for (const gone of ["hebbian-ide-cli", ".local/bin/dure", "dure-backend.service", "claude-code", "managed-", "dure-lifecycle", "cursor-plugins", "removal.json"]) {
       expect(there.left().filter((name) => name.includes(gone) && !name.includes("dure-backend.service.d"))).toEqual([]);
     }
     expect(lstatSync(at(".local/bin/hebbian-ide")).isSymbolicLink()).toBe(true);
@@ -73,6 +76,10 @@ describe.skipIf(process.platform === "win32")("the removal that runs on the serv
     ["its data leads elsewhere", {}, ({ at }) => {
       rmSync(at(".dure/runtimes/claude-code"), { recursive: true });
       symlinkSync(at("work"), at(".dure/runtimes/claude-code"));
+    }, "backend_remove_path_unsafe"],
+    ["Cursor's plugin folder is a link", {}, ({ at, file }) => {
+      file("work/cursor-plugins/plugin.json", "mine");
+      symlinkSync(at("work/cursor-plugins"), at(".dure/cursor-plugins"));
     }, "backend_remove_path_unsafe"],
     ["a folder on the way is a link", {}, ({ at }) => {
       renameSync(at(".gemini/config"), at("elsewhere"));

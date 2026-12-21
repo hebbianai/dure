@@ -182,6 +182,9 @@ A Terminal switch to an account no agent has run on through Dure yet carries
 accountAgentRan false and says that the new session may open on a one-time
 provider notice: read it with dure read before sending. A send waits while the
 notice is open, and the Agent shows input_required until someone answers it.
+A switch to a registered account the recovery list leaves out, while recovery
+switches accounts, carries recoveryListed false and says that recovery keeps
+the Agent there at its limit unless recovery was turned on for it (recovery on).
 ACCOUNT is a registered account's name or ID; dure recovery get PROVIDER on
 the same --backend lists both with usage. --account default selects provider defaults.
 An unregistered account must first be prepared on that backend through Dure's

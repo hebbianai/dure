@@ -497,7 +497,8 @@ there, and introduces that agent to that backend once it took the message. It
 ends with the send that answers it from there: `dure send SENDER_SHORT_ID TEXT`,
 the first 8 characters of the sender's Agent ID, which there goes as
 `dure send --to-client` without `--client` does (several computers that read
-that backend are named for `--client`); or, where Dure on either side is older,
+that backend are named for `--client`, which takes the first 6 or more
+characters of a computer's ID); or, where Dure on either side is older,
 `dure send --to-client SENDER_ID --client COMPUTER_ID TEXT`. The line is left
 out while messages from that backend are off on this computer or when it would
 take the message over 64 KiB, which `dure send` tells you instead. An
@@ -536,7 +537,10 @@ Automatic account recovery moves an agent only within its account's organization
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
 instead. An agent on a registered account that is not on the recovery list also
-stays there. `dure runs recovery NAME on|off` changes either later.
+stays there. `dure runs recovery NAME on|off` changes either later. While
+recovery switches accounts, `dure recovery get` marks each account the list
+leaves out `not on the recovery list`, and `dure runs switch-account` says so
+when it moves an agent to one.
 
 ## Switch an existing Agent's account
 

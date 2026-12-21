@@ -8,6 +8,7 @@ import { INVALID_STRUCTURED_PROJECTION, agentDisplayName, qualifiedAgentName } f
 import {
   agentRuntimeChatBinding, agentRuntimeSourceUnavailableReason, agentRuntimeTerminalSession, agentRuntimeWakeTarget,
 } from "./contracts/agent-runtime.mjs";
+import { personAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
@@ -289,6 +290,7 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
   }
   // The conversation the app's list names, whole or not, fences the send.
   const conversation = { agentId: agent.id, text,
+    ...(personAtTerminal(environment) ? { inputOrigin: "person" } : {}),
     expectedInteractionSessionId: agent.interactionProfile?.interactionSessionId ?? undefined, ...scope };
   try {
     if (opts.idempotencyKey !== undefined) requireChatInputKey(opts.idempotencyKey);
