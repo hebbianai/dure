@@ -164,6 +164,16 @@ describe("the quick message box's window (#3098)", () => {
 		]);
 	});
 
+	it("is shown when first drawn in a shown window, with no word from the native side", async () => {
+		// Built at the press, the window was shown before the page listened for it.
+		await show({ ...state(), chosen: null, draft: null });
+		expect(kinds()).toEqual(["opened"]);
+		const search = screen.getByRole("combobox", { name: t("app.quickMessage.findAgent") });
+		expect(document.activeElement).toBe(search);
+		fireEvent.keyDown(search, { key: "Enter" });
+		expect(document.activeElement).toBe(field());
+	});
+
 	it("says nothing once hidden but that it closed, and says it opened when shown again", async () => {
 		vi.useFakeTimers();
 		// Nobody answers: no main window holds the box.
