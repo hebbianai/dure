@@ -53,6 +53,22 @@ impl Backend {
         self.profile == LOCAL_PROFILE
     }
 
+    /// Refuses a body a window may not send this backend, as asking would
+    /// before anything is sent.
+    pub(super) fn check(
+        &self,
+        operation: PersonalOperation,
+        body: &Value,
+    ) -> Result<(), TeamError> {
+        if self.is_this_computer() {
+            return body
+                .is_object()
+                .then_some(())
+                .ok_or_else(TeamError::not_allowed);
+        }
+        sent(operation, body).map(drop)
+    }
+
     /// What a window asks of this backend, as one key: windows that ask the
     /// same backend, as the same person, for the same are given one answer.
     pub(super) fn asking(&self, body: &Value) -> String {
