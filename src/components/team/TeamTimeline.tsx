@@ -11,10 +11,13 @@ import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { t } from "@/lib/i18n";
+import { askedMessagePlace } from "@/lib/team/askedMessage";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type { ConversationKey } from "@/lib/team/teamModel";
+import { noticeKey } from "@/lib/team/teamNotices";
 import { dayLabel } from "@/lib/team/teamTime";
 import type { TimelineRow } from "@/lib/team/timelineRows";
+import { showToast } from "@/lib/toast";
 
 /** How long the message the person went to stays marked. */
 export const JUMP_MARK_MS = 1800;
@@ -80,21 +83,62 @@ export function TeamTimeline({
 }) {
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
-	// The message the person asked to see (`goToMessage`), while it is among
-	// the rows: brought on screen once, and marked for a moment.
+	const { snapshot, actions } = useTeamChannels();
+	// The message the person asked to see (`goToMessage`). The timeline that
+	// can bring it takes the request and sees it through: a thread once the
+	// message is among its rows, a conversation once it holds messages. A
+	// reply held for a thread is left to that thread.
 	const messageJump = useChannelsView((state) => state.messageJump);
 	const clearMessageJump = useChannelsView((state) => state.clearMessageJump);
+	const earlier = !inThread && snapshot.earlier?.has(conversation) === true;
+	const [going, setGoing] = useState<{ conversation: ConversationKey; seq: number; token: number } | null>(null);
+	const asked = messageJump?.conversation === conversation ? messageJump : undefined;
+	const askedPlace = asked && askedMessagePlace(rows, asked.seq, earlier);
+	const inAThread =
+		asked !== undefined &&
+		snapshot.messages.get(conversation)?.some((each) => each.seq === asked.seq && each.threadRoot !== undefined) === true;
+	const takes = inThread ? askedPlace === "here" : askedPlace !== "unread" && !inAThread;
+	useEffect(() => {
+		if (!asked || !takes) return;
+		setGoing({ conversation, seq: asked.seq, token: asked.id });
+		clearMessageJump(asked.id);
+	}, [asked, takes, conversation, clearMessageJump]);
+	// Among the rows it is brought on screen once, and marked for a moment.
+	const wanted = going?.conversation === conversation ? going : undefined;
+	const place = wanted && askedMessagePlace(rows, wanted.seq, earlier);
 	const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
-	const showRow = useMemo(() => {
-		if (!messageJump || messageJump.conversation !== conversation) return undefined;
-		const key = `message:${messageJump.seq}`;
-		return rows.some((row) => row.key === key) ? { key, token: messageJump.id } : undefined;
-	}, [messageJump, conversation, rows]);
+	const showRow = useMemo(
+		() => (wanted && place === "here" ? { key: `message:${wanted.seq}`, token: wanted.token } : undefined),
+		[wanted, place],
+	);
 	useEffect(() => {
 		if (!showRow) return;
 		setHighlightedKey(showRow.key);
-		clearMessageJump(showRow.token);
-	}, [showRow, clearMessageJump]);
+		setGoing(null);
+	}, [showRow]);
+	// A click on what names a message never does nothing. One before the
+	// first message held is read for, a page after a page, until it is among
+	// the rows. One the conversation holds no longer is said to be gone, and
+	// so is why the host gave no page.
+	const [pagesRead, setPagesRead] = useState(0);
+	useEffect(() => {
+		if (!wanted || place === "here" || place === "unread") return;
+		const end = (words: string) => {
+			showToast(words);
+			setGoing(null);
+		};
+		if (place === "gone") return end(t("team.message.notHere"));
+		let current = true;
+		void actions.showEarlier(conversation).then((outcome) => {
+			if (!current) return;
+			if (outcome.taken && outcome.came) setPagesRead((pages) => pages + 1);
+			else end(t(outcome.taken ? "team.message.notHere" : noticeKey(outcome.notice.reason)));
+		});
+		return () => {
+			current = false;
+		};
+		// `pagesRead`: the page that came is followed by the one before it.
+	}, [wanted, place, pagesRead, actions, conversation]);
 	// Its own effect: taking the request above ends that one, and would end
 	// this timer with it.
 	useEffect(() => {
@@ -190,7 +234,6 @@ export function TeamTimeline({
 		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq);
 		return at < 0 ? items : [...items.slice(0, at), row, ...items.slice(at)];
 	}, [items, rows, extra]);
-	const { actions } = useTeamChannels();
 	const pictures = useMemo(
 		() =>
 			teamPictures(
