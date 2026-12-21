@@ -1867,9 +1867,10 @@ function functionalArguments(args) {
       ...args.slice(args[0] === "spawn" && ["preview", "apply", "status"].includes(args[1]) ? 2 : 1)];
 }
 
-function runCli(root, args, environment = {}, cwd = process.cwd()) {
+function runCli(root, args, environment = {}, cwd = process.cwd(), input) {
   return spawnSync(process.execPath, [cliPath, ...functionalArguments(args)], {
     cwd,
+    input,
     encoding: "utf8",
     env: {
       ...process.env,
@@ -2060,9 +2061,11 @@ describe("dure run and spawn CLI", () => {
     });
     try {
       await listen(backend.server, socketPath);
+      const file = join(root, "cloud-brief.txt");
+      if (environmentId) writeFileSync(file, prompt);
       const result = await runCliAsync(root, [
         "run", "--cloud", "--project", "dure", "--name", "worker", "--no-parent", "--json",
-        ...(environmentId ? ["--account", "work", "--env", environmentId] : []), prompt,
+        ...(environmentId ? ["--account", "work", "--env", environmentId, "--prompt-file", file] : [prompt]),
       ], { HOME: root, HMUX_DISCOVERY_ROOT: join(root, "discovery") });
       expect(result.status, result.stdout + result.stderr).toBe(0);
       expect(JSON.parse(result.stdout).summary).toMatchObject({ state: "succeeded", interactionProfile: "structured_protocol" });
@@ -2300,9 +2303,11 @@ describe("dure run and spawn CLI", () => {
     });
   });
 
-  it("uses only the selected SSH backend and does not bootstrap app state", () => {
+  it.each(["--prompt", "--prompt-file"])("previews %s on the selected SSH backend without bootstrapping app state", (option) => {
     const root = temporaryRoot();
     const remote = installRemoteFixture(root);
+    const file = join(root, "preview.txt");
+    writeFileSync(file, prompt);
     const result = runCli(
       root,
       [
@@ -2317,8 +2322,8 @@ describe("dure run and spawn CLI", () => {
         "--idempotency-key",
         "spawn-request-1",
         "--no-worktree",
-        "--prompt",
-        prompt,
+        option,
+        option === "--prompt-file" ? file : prompt,
         "--backend",
         "remote-a",
         "--json",
@@ -3178,6 +3183,28 @@ describe("dure run and spawn CLI", () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("--project PROJECT | --path PATH");
     expect(existsSync(remote.log)).toBe(false);
+  });
+
+  it.each([
+    ["run", "goal file.md", true],
+    ["run", "-", false],
+    ["spawn", "-", false],
+  ])("reads a %s brief from --prompt-file %s without exposing it in the receipt", (command, source, lead) => {
+    const root = temporaryRoot();
+    const remote = installRunRemoteFixture(root);
+    const brief = "검토해 줘\n--help --json\n";
+    if (source !== "-") writeFileSync(join(root, source), brief);
+    const result = runCli(root, [
+      command, "--project", "dure", "--provider", "codex", "--backend", "remote-a",
+      "--idempotency-key", "file-run-1", "--json", ...(lead ? ["--lead"] : []), "--prompt-file", source,
+    ], { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` }, root, source === "-" ? brief : undefined);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const sent = lead ? leadRunPrompt(brief) : brief;
+    const calls = JSON.parse(readFileSync(remote.log, "utf8"));
+    expect(calls.at(-1).request.body[command === "run" ? "note" : "prompt"]).toBe(sent);
+    expect(JSON.parse(result.stdout).receipt.plan.request.promptDigest)
+      .toBe(`sha256:${createHash("sha256").update(sent).digest("hex")}`);
+    expect(result.stdout + result.stderr + JSON.stringify(calls.map(({ argv }) => argv))).not.toContain("검토해 줘");
   });
 
   it("sends the composed lead brief, not the bare goal, with --lead and never serializes it", async () => {

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { RUN_HELP, RUN_MESSAGE_OPTIONS } from "./lib/agent-run-help.mjs";
 import { validCloudEnvironment } from "./lib/contracts/agent-spawn-worktree.mjs";
+import { readRunPromptFile } from "./lib/run-prompt.mjs";
 // dure — Dure 에이전트를 외부(터미널/스크립트)에서 제어하는 CLI.
 // Legacy agent control commands may read the app's ~/.dure/agents.json
 // projection. Backend-native session and orchestration commands resolve their
@@ -1721,8 +1722,8 @@ async function cmdAgentSpawn(sub, opts) {
   ) {
     fail(
       "Usage: dure spawn preview (--project PROJECT | --path PATH) --provider ID --name NAME --idempotency-key KEY " +
-        "(--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--model MODEL] [--effort EFFORT] [--setup-command COMMAND] [--prompt TEXT] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]\n" +
-        "        dure spawn apply --operation-id ID --plan-token TOKEN --expected-sequence N [--prompt TEXT] [--backend ID] [--json] [--verbose]\n" +
+        "(--no-worktree | --worktree NAME [--base-commit SHA] [--branch REF] | --base-commit SHA --branch REF) [--account ACCOUNT_ID|default] [--model MODEL] [--effort EFFORT] [--setup-command COMMAND] [--prompt TEXT | --prompt-file PATH] [--permission-override require_approvals|auto_edit|bypass_approvals] [--skip-permissions] [--parent AGENT | --parent SESSION_ID --parent-workspace ID | --no-parent] [--backend ID] [--json] [--verbose]\n" +
+        "        dure spawn apply --operation-id ID --plan-token TOKEN --expected-sequence N [--prompt TEXT | --prompt-file PATH] [--backend ID] [--json] [--verbose]\n" +
         "        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]",
     );
   }
@@ -2015,7 +2016,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   ) {
     fail(RUN_HELP);
   }
-  // --lead: the positional prompt is the goal; the Run carries the bundled
+  // --lead: the prompt is the goal; the Run carries the bundled
   // lead brief in front of it. Composed here, after validation, so an empty
   // goal is refused by the usage check above like any missing prompt.
   const runPrompt =
@@ -3511,7 +3512,8 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Preview or apply a same-conversation account switch (Claude and Codex)
   dure runs parent <name-or-id>... --parent AGENT | --no-parent | --run-parent
                                       Put agents under another agent of their project, or at the top level
-  dure run [--project <project> | --path <path>] [--provider <id>] [--backend ID] <prompt>
+  dure run [--project <project> | --path <path>] [--provider <id>] [--backend ID] (<prompt> | --prompt-file PATH)
+                                      --prompt-file - reads a UTF-8 prompt from stdin
                                       Start a backend Run; path defaults to cwd, --space ID|NAME
                                       --cloud [--env ID] [--account ACCOUNT] runs on Codex Cloud
                                       --worktree NAME selects a dedicated checkout. Local runs default to the project root
@@ -4090,7 +4092,9 @@ async function main() {
     process.stdout.write(HELP + "\n");
     return;
   }
-  if (cmd === "run" || (cmd === "spawn" && !["preview", "apply", "status"].includes(parseOpts(rest).rest[0]))) {
+  const runOptions = cmd === "run" || cmd === "spawn" ? parseOpts(rest, { run: true }) : undefined;
+  const plannedSpawn = cmd === "spawn" && ["preview", "apply", "status"].includes(runOptions.rest[0]);
+  if (runOptions && !plannedSpawn) {
     const options = cmd === "run" ? RUN_MESSAGE_OPTIONS : { ...RUN_MESSAGE_OPTIONS,
       "--reuse": 0, "--reuse-session": 0, "--agent": 1, "-a": 1, "--prompt": 1, "--window-label": 1 };
     const classified = classifyMessageArgs(rest, { options, help: true });
@@ -4130,7 +4134,7 @@ async function main() {
       loadServer, loadRegistry: loadClientProjection, fail,
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
-  let opts = cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest, { run: cmd === "run" || cmd === "spawn" });
+  let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest));
   if (cmd === "spawn" && (opts.cloud || opts.environmentId !== undefined)) {
     fail("Use dure run --cloud to start a Cloud agent.", 2);
   }
@@ -4164,15 +4168,24 @@ async function main() {
   if (cmd === "provider-defaults") {
     return await cmdProviderLaunchDefaults(opts);
   }
-  if (cmd === "run") return await cmdRun(opts);
-  if (
-    cmd === "spawn" &&
-    (opts.rest[0] === "preview" ||
-      opts.rest[0] === "apply" ||
-      opts.rest[0] === "status")
-  ) {
-    return await cmdAgentSpawn(opts.rest[0], opts);
+  if (runOptions?.promptFile !== undefined) {
+    if (plannedSpawn && opts.rest[0] === "status") fail("spawn status takes no --prompt-file.", 2);
+    if (opts.promptSpecified || opts.rest.length !== (plannedSpawn ? 1 : 0)) {
+      fail("Use --prompt-file without a positional prompt or --prompt.", 2);
+    }
+    // Classify the command before reading. Prompt contents are never parsed as options or subcommands.
+    try {
+      const text = await readRunPromptFile(opts.promptFile);
+      if (plannedSpawn) opts.prompt = text;
+      else opts.rest = [text];
+    } catch (error) {
+      return writeCliActionError(
+        new Error(`--prompt-file: ${error.message}`), opts, "dure.run-prompt/v1", "dure.run.error", "run_prompt_input_failed",
+      );
+    }
   }
+  if (cmd === "run") return await cmdRun(opts);
+  if (plannedSpawn) return await cmdAgentSpawn(opts.rest[0], opts);
   if (cmd === "spawn") {
     process.stderr.write(
       "dure spawn is deprecated. Use dure run, which uses the same backend Run.\n",
