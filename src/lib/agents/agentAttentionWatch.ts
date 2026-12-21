@@ -439,9 +439,11 @@ function hostObservation(
 
 function collectSources(): AgentAttentionSource[] {
   const st = useStore.getState();
-  const { signedOutSwitches, recoveryUnknown } = useAgentAttention.getState();
+  const { signedOutSwitches, recoveryUnknown, recoveryWaits } =
+    useAgentAttention.getState();
   return st.agents.map((agent) => {
     const signedOutSwitch = signedOutSwitches[agent.id];
+    const continuesAtMs = recoveryWaits[agent.id];
     const heuristic = st.agentActivity[agent.id];
     // A chat Agent has no Host: its backend's chat runtime tier stands in for
     // one, and every later rule treats both alike.
@@ -470,6 +472,7 @@ function collectSources(): AgentAttentionSource[] {
         ),
         ...semantic,
         ...(signedOutSwitch ? { signedOutSwitch } : {}),
+        ...(continuesAtMs !== undefined ? { continuesAtMs } : {}),
       },
       ...(recoveryUnknown[agent.id] ? { recoveryUnknown: true as const } : {}),
     };
@@ -582,7 +585,8 @@ export function installAgentAttentionWatch(): () => void {
     if (
       state.armedCompletions !== previous.armedCompletions ||
       state.signedOutSwitches !== previous.signedOutSwitches ||
-      state.recoveryUnknown !== previous.recoveryUnknown
+      state.recoveryUnknown !== previous.recoveryUnknown ||
+      state.recoveryWaits !== previous.recoveryWaits
     ) {
       recompute();
     }

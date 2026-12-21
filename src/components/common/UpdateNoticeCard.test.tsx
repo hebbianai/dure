@@ -9,6 +9,7 @@ import { AppUpdateSession } from "@/lib/platform/appUpdateSession";
 import { projectAgentToolingUpdateNotice } from "@/lib/updates/agentToolingUpdateSource";
 import { projectProviderCliUpdateNotice } from "@/lib/updates/providerCliUpdateSource";
 import {
+	performUpdateNoticeAction,
 	resetUpdateNotices,
 	updateNoticeSnapshot,
 } from "@/lib/updates/updateNotice";
@@ -145,4 +146,34 @@ describe("UpdateNoticeCard", () => {
 			expect(screen.getByRole("button", { name: korean.action })).toBeTruthy();
 		},
 	);
+
+	it("re-resolves a failed app update action's error line when the window switches language", async () => {
+		setLang("en");
+		const update = {
+			currentVersion: "0.2.118",
+			version: "0.2.119",
+			download: vi.fn().mockRejectedValueOnce(new Error("network down")),
+			close: vi.fn(),
+		} as unknown as Update;
+		const session: AppUpdateSession = new AppUpdateSession(
+			"dure.app",
+			update,
+			() => session.advance(),
+		);
+		session.publish();
+
+		await performUpdateNoticeAction("dure.app");
+		const englishError = t("platform.updater.downloadFailed", {
+			error: "network down",
+		});
+
+		setLang("ko");
+		const koreanError = t("platform.updater.downloadFailed", {
+			error: "network down",
+		});
+		expect(koreanError).not.toBe(englishError);
+
+		render(<UpdateNoticeCard notice={updateNoticeSnapshot().notices[0]} />);
+		expect(screen.getByRole("alert").textContent).toBe(koreanError);
+	});
 });
