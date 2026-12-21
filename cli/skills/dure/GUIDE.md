@@ -14,8 +14,10 @@ NAME` labels the sender, not the recipient; see the send section below.
 
 For messages and prompts (`notify`, `send`, `feedback`, `channel post`, `run`,
 `spawn`, `schedule create`/`put`), put options before the text or before `--`.
-A separate argument matching that command's option after the text is refused
-with exit 2, even after `--`. Quote it inside the message to send it as words:
+Options that the command parses still work after text, before `--` (feedback
+keeps its stricter options-before-text rule). A separate own option after the
+text is refused with exit 2 if it would become message words, including after
+`--`. Quote it inside the message to send it as words:
 `dure notify --json -- "use --json here"`.
 
 ## Browser tasks
@@ -397,7 +399,9 @@ A Codex Run with a hook that is new or changed stops at Codex's question about
 it ("Hooks need review"), with `agent_spawn_prompt_behind_hook_review` and the
 gate `hook_review`: the person answers it in the session, and Codex then submits
 the prompt.
-With `--json` the receipt's `summary.startupGate` names the gate.
+With `--json` the receipt's `summary.startupGate` names the gate, and
+`summary.error.message` gives the commands that show a person the waiting
+terminal and says what becomes of the brief once they answer.
 A Codex Chat Run has no sign-in screen: when its login is missing or expired the
 receipt ends `retry_required` with `codex_app_server_credential_unavailable`, and
 the output says how to start on another account or keep the Run.

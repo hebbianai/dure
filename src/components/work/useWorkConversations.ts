@@ -6,21 +6,22 @@ import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
 	conversationPresentationRevision,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import { workRowKeyOf } from "@/lib/work/agentInWork";
 import {
-	agentKey,
 	type ListAgent,
 	shownWorkRow,
 	type WorkConversationRow,
 	workConversationList,
 } from "@/lib/work/conversationList";
 import type { AppAgent } from "@/lib/work/directConversationView";
-import { backendProfileOf, workListAgents } from "@/lib/work/workListAgents";
+import { workListAgents } from "@/lib/work/workListAgents";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { organizeWorkRows, repositoryProject } from "@/lib/work/workSections";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -77,10 +78,7 @@ export function useWorkConversations() {
 	return { ...list, choices, selected, waiting };
 }
 
-/** The key of the row of one of the app's agents. */
-export function workRowKeyOf(agent: Agent): string {
-	return agentKey(backendProfileOf(agent), agent.id);
-}
+export { workRowKeyOf };
 
 /** What a row calls its agent: the app's title for it, else the name its
  * conversation gives it. */
@@ -101,7 +99,7 @@ export function useAgentProjectName(agent: Agent | undefined): string | undefine
  * `profile`, by its id there. Re-renders when one of those titles changes. */
 export function useBackendAgents(profile: string): ReadonlyMap<string, AppAgent> {
 	const agents = useStore((state) => state.agents);
-	const there = useMemo(() => agents.filter((agent) => backendProfileOf(agent) === profile), [agents, profile]);
+	const there = useMemo(() => agents.filter((agent) => agentBackendProfileId(agent) === profile), [agents, profile]);
 	// A provider-reported title re-renders the reader, as useAgentTitle.
 	useSyncExternalStore(
 		subscribeConversationPresentation,

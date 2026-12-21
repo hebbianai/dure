@@ -67,6 +67,16 @@ function partyAgentId(direct: DirectConversation): string | undefined {
 	return direct.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
 }
 
+/** The person's conversation with the agent `agentId` of the backend
+ * `profile`: the newest, as its row shows it. */
+export function directOfAgent(
+	directs: readonly DirectConversation[],
+	profile: string,
+	agentId: string,
+): DirectConversation | undefined {
+	return directs.find((direct) => direct.source.profile === profile && partyAgentId(direct) === agentId);
+}
+
 /** Every agent whose session didn't end: the person can talk to it. Nothing
  * else decides, not who started it, its folder or whether it spoke yet. An
  * ended one stays while it has words for the person or waits for them. A

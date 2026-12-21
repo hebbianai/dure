@@ -317,7 +317,7 @@ function olderBackend(...missing) {
 }
 
 const PREDATES = "Backend vm predates dure accounts add. Update Dure on that host, then run " +
-  "`dure backend activate` there (its agents keep running; a Chat reply in progress can be lost).";
+  "`dure backend activate` there (its agents keep running, and Chats keep their turn and the commands they started).";
 
 test("a backend that predates add prints the commands that sign in on its host and register the login", async () => {
   for (const [args, expected] of [
