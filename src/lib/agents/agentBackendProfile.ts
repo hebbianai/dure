@@ -42,6 +42,16 @@ export type BackendAgentTargetResolution =
 	| { readonly kind: "missing" }
 	| { readonly kind: "ambiguous"; readonly candidates: readonly Agent[] };
 
+/** Thrown when more than one Agent record matches the requested target, so
+ * callers decline without touching either agent and reuse the existing
+ * runtime transition conflict reason (#2877). */
+export class AmbiguousAgentRuntimeTargetError extends Error {
+	constructor() {
+		super("client_agent_runtime_transition_conflict");
+		this.name = "AmbiguousAgentRuntimeTargetError";
+	}
+}
+
 /** The backend profile that owns `agent`, or `undefined` when an SSH agent
  * has no recorded backend profile (never guessed as `local`). */
 export function agentTargetBackendProfileId(

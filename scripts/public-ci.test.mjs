@@ -192,8 +192,14 @@ describe("public CI main pushes", () => {
   it("gives the planner no actor identity, ref or credentials to exempt a push with", () => {
     const plan = workflow.jobs.plan.steps.find((step) => step.id === "plan");
     expect(Object.keys(plan.env).sort()).toEqual([
-      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA", "CI_MACOS_REQUEST", "CI_PASSED_IN_PULL_REQUEST", "CI_STALE_MAIN_CACHES", "CI_TIER",
+      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA", "CI_MACOS_REQUEST", "CI_MAINTAINER_BRANCH", "CI_PASSED_IN_PULL_REQUEST",
+      "CI_STALE_MAIN_CACHES", "CI_TIER",
     ]);
+    // Only a pull request run can have it true, and a pull request's run is evidence for no
+    // commit of main: its merge queue entry and main run every check whatever it says (#2866).
+    expect(plan.env.CI_MAINTAINER_BRANCH).toBe(
+      "${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' }}",
+    );
     // Only after-merge.yml sets it. It selects what no change waited for.
     expect(plan.env.CI_TIER).toBe("${{ inputs.tier }}");
     // Only a pull request run can have it, and it only adds checks.
@@ -2197,6 +2203,109 @@ describe("public CI change planning", () => {
       for (const override of [{ base: undefined }, { base: "a".repeat(40) }]) {
         expect(plan(["src-tauri/src/lib.rs"], override)).toMatchObject({ runHmuxChecks: true, runDesktopChecks: true, runMacosTurn: true, macosInQueue: false });
       }
+    });
+  });
+
+  describe("a maintainer's pull request (#2866)", () => {
+    const plan = (paths, options = {}) => {
+      const fixture = repositoryFixture();
+      for (const path of paths) fixture.write(path);
+      const head = fixture.commit();
+      return planPublicCi({ ...fixture, head, eventName: "pull_request", maintainerBranch: true, ...options });
+    };
+    // Every job but the quick ones, which run the JavaScript suites, types and lint.
+    const leftOut = [...Object.keys(RUST_JOB_SCOPES), "runMacosTurn", "macosInQueue", "runLinuxLints"];
+    const rust = [
+      "src-tauri/src/lib.rs",
+      "src-tauri/src/windows.rs",
+      "hmux/crates/hmux-host/src/lib.rs",
+      "crates/dure-app/control-plane/src/lib.rs",
+      "crates/dure-hub-protocol/src/lib.rs",
+      "mobile/src-tauri/src/lib.rs",
+      "crates/hebbian-process-sampler/src/client.rs",
+    ];
+
+    it("runs only the quick checks, and leaves its Rust and macOS jobs to the merge queue and main", () => {
+      for (const path of rust) {
+        const quick = plan([path]);
+        expect(quick, path).toMatchObject({ runCodeChecks: true, quickChecksOnly: true });
+        for (const key of leftOut) expect(quick[key], `${path}: ${key}`).toBe(false);
+        // A fork's or Dependabot's pull request runs them: nobody else runs its code before a
+        // maintainer queues it.
+        const fork = plan([path], { maintainerBranch: false });
+        expect(fork.quickChecksOnly, path).toBeUndefined();
+        expect(Object.keys(RUST_JOB_SCOPES).some((key) => fork[key]), path).toBe(true);
+        // The queue and main run every one of them, whoever's branch it was. Each plan has a
+        // fixture of its own, whose commits differ.
+        const jobs = ({ comparisonBase, ...selection }) => selection;
+        for (const eventName of ["merge_group", "push"]) {
+          expect(jobs(plan([path], { eventName })), `${path}: ${eventName}`)
+            .toEqual(jobs(plan([path], { eventName, maintainerBranch: false })));
+        }
+      }
+    });
+
+    it("runs every check when a label asks for the macOS ones", () => {
+      const asked = plan(["hmux/crates/hmux-host/src/lib.rs"], { macosRequested: "somebody asked" });
+      expect(asked).toMatchObject({ runHmuxChecks: true, runDesktopChecks: true, runLinuxLints: true, runMacosTurn: true });
+      expect(asked.quickChecksOnly).toBeUndefined();
+    });
+
+    it("keeps to the quick checks also when the change can't be compared, and runs none for documentation", () => {
+      const uncompared = plan(["src-tauri/src/lib.rs"], { base: "a".repeat(40) });
+      expect(uncompared).toMatchObject({ runCodeChecks: true, quickChecksOnly: true, reason: "comparison-unavailable" });
+      for (const key of leftOut) expect(uncompared[key], key).toBe(false);
+      // It says it left something out only when it did.
+      const documentation = plan(["README.md"]);
+      expect(documentation).toMatchObject({ runCodeChecks: false, runMacosTurn: false });
+      expect(documentation.quickChecksOnly).toBeUndefined();
+      expect(plan(["src/app.ts"]).quickChecksOnly).toBeUndefined();
+    });
+
+    it("learns from the workflow whose branch it is, and says on the run's page where the other checks run", () => {
+      const step = workflow.jobs.plan.steps.find((candidate) => candidate.id === "plan");
+      const maintainers = (event_name, head, login = "komojini") =>
+        String(evaluateExpression(step.env.CI_MAINTAINER_BRANCH, {
+          github: {
+            event_name,
+            repository: "hebbianai/dure",
+            event: head ? { pull_request: { head: { repo: { full_name: head } }, user: { login } } } : {},
+          },
+        }));
+      expect(maintainers("pull_request", "hebbianai/dure")).toBe("true");
+      expect(maintainers("pull_request", "somebody/dure")).toBe("false");
+      expect(maintainers("pull_request", "hebbianai/dure", "dependabot[bot]")).toBe("false");
+      expect(maintainers("merge_group")).toBe("false");
+      expect(maintainers("push")).toBe("false");
+
+      const fixture = repositoryFixture();
+      fixture.write("src-tauri/src/lib.rs");
+      const head = fixture.commit();
+      const output = join(fixture.cwd, "output.txt");
+      const summary = join(fixture.cwd, "summary.md");
+      const run = (maintainerBranch) => spawnSync(process.execPath, [join(repositoryRoot, "scripts/public-ci.mjs"), "plan"], {
+        cwd: fixture.cwd,
+        env: {
+          ...withoutLocalGitOverrides(),
+          CI_EVENT_NAME: "pull_request",
+          CI_BASE_SHA: fixture.base,
+          CI_HEAD_SHA: head,
+          CI_MAINTAINER_BRANCH: maintainerBranch,
+          GITHUB_OUTPUT: output,
+          GITHUB_STEP_SUMMARY: summary,
+        },
+        encoding: "utf8",
+      });
+      const quick = run("true");
+      expect(quick.status, quick.stderr).toBe(0);
+      expect(readFileSync(output, "utf8")).toContain("run_desktop_checks=false\n");
+      const page = readFileSync(summary, "utf8");
+      expect(page).toContain("Its Rust and macOS checks run in the merge queue");
+      expect(page).toContain(`set the label \`${MACOS_LABEL}\``);
+      rmSync(summary);
+      const fork = run("false");
+      expect(fork.status, fork.stderr).toBe(0);
+      expect(existsSync(summary)).toBe(false);
     });
   });
 

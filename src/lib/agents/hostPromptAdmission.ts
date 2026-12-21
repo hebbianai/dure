@@ -36,3 +36,18 @@ export function hostPromptTakesMessage(
 ): boolean {
 	return ATTENTION_LEAVES_PROMPT[attention] && programState !== "blocked";
 }
+
+/** Whether the running program itself reports being at rest at its prompt
+ * (neither working nor blocked on a dialog): OSC 7501 `idle`, `done` or
+ * `error`. After a person interrupts a turn with Escape, Claude Code runs no
+ * hook so the Host keeps `activity` at `working`, while the program reports
+ * `idle` and the Host widens its own prompt admission. */
+export function hostProgramAtRest(
+	programState: string | undefined,
+): boolean {
+	return (
+		programState === "idle" ||
+		programState === "done" ||
+		programState === "error"
+	);
+}

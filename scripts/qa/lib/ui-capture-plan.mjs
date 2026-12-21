@@ -20,6 +20,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 900 },
     about: "The whole app, with no projects or agents yet",
   },
+  "first-start": {
+    page: "scripts/qa/first-start.fixture.html",
+    viewport: { width: 1100, height: 800 },
+    scenes: ["new", "reply", "phone", "empty", "minimum"],
+    about: "First-start guidance and the empty New greeting, over read-only conversation fixtures",
+  },
   "work-new": {
     page: "scripts/qa/work-new.fixture.html",
     viewport: { width: 1100, height: 760 },

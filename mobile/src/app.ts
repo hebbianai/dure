@@ -2,18 +2,18 @@ import { notificationPermission, sendLocalNotification } from "./notificationDel
 import { createPushSync, pushSyncNote, type PushSyncState } from "./pushNotifications";
 import { createAlertTaps } from "./alertTaps";
 import { alertActions } from "./pushActivation";
-import type { SpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
-import { withKey, withoutKey } from "@/lib/state/orderedKeys";
-import type { HomeMenuSection } from "./homeViewMenu";
-import { loadHomeViewOptions, saveHomeViewOptions } from "./homeViewPreferences";
+import { conversationOf, loadLastConversation, type LastConversation, saveLastConversation, sameConversation } from "./lastConversation";
+import type { WorkSearch } from "./workList";
 import { preserveHomeScroll } from "./homeScroll";
 import {
   type RememberedListing,
   type ServerReport,
   emptyMessage,
+  answeredCount,
   failures,
 } from "./census";
 import { createSessionCensus } from "./sessionCensus";
+import { SWITCHER_VIEW_OPTIONS } from "./sessionSwitcher";
 import { createNativeBack } from "./nativeBack";
 import {
   type HubSessions,
@@ -136,12 +136,13 @@ import * as keyTray from "./keyTray";
 import { renderKeyStripScreen } from "./keyStripView";
 import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnswer";
 import { type NeedsYouCard, projectHome } from "./homeProjection";
-import { createFinalResponseReader } from "./finalResponses";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RowFilter } from "./sessionRows";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { renderAddSheet } from "./addSheetView";
+import { renderAgentChatScreen } from "./agentChatView";
+import { behindKey, type ConversationBehind, conversationBehind, drawerParts } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
 import iconRefreshCw from "./assets/icon-refresh-cw.svg";
 import iconInfo from "./assets/icon-info.svg";
@@ -156,8 +157,7 @@ import {
 } from "./sessionInfo";
 import { renderSessionInfoSheet } from "./sessionInfoView";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
-import { element, glyph } from "./dom";
-import iconPlusLarge from "./assets/icon-plus-lg.svg";
+import { element } from "./dom";
 import { openExternal } from "./openExternal";
 import { watchAppStore } from "./appStore";
 import { savePhoneUpdateDismissal } from "./phoneUpdate";
@@ -523,9 +523,9 @@ interface State {
   /**
    * The 추가 sheet is open over the list. Figma 3096:86354.
    *
-   * Lives beside `banner` rather than inside `Screen` because the FAB that
-   * opens it is drawn over two screen kinds, and a sheet that belongs to one of
-   * them would vanish on the other while its own button stayed.
+   * Lives beside `banner` rather than inside `Screen` because the Work list's
+   * + that opens it is drawn over two screen kinds, and a sheet that belongs to
+   * one of them would vanish on the other while its own button stayed.
    */
   addSheet: boolean;
   /**
@@ -559,16 +559,10 @@ interface State {
    * making.
    */
   attachFailures: AttachFailures;
-  /**
-   * The selected desktop tab. Presentation state, so it lives here and not in
-   * the hub protocol.
-   */
-  desktop?: string;
-  homeOptions?: SpacesViewOptions;
-  homeMenu?: HomeMenuSection;
-  /** The home folds, by key (`HomeFold.key`), the person opened while the
-   * app runs. Presentation state, like the selected tab. */
-  homeFoldsOpen?: readonly string[];
+  /** Search over the Work list, while it is open. Presentation state. */
+  workSearch?: WorkSearch;
+  /** The conversation last open (`lastConversation.ts`): home stands over it, and the app opens on it. */
+  lastConversation?: LastConversation;
   /**
    * The session this phone is attaching to right now.
    *
@@ -746,6 +740,7 @@ export function startApp(root: HTMLElement): () => void {
     addSheet: false,
     attachFailures: {},
     homeApprovals: {},
+    lastConversation: loadLastConversation(),
   };
   let surface: StructuredTerminalSurface | undefined;
   const pushSync = createPushSync({
@@ -880,6 +875,8 @@ export function startApp(root: HTMLElement): () => void {
   let connectionEpoch = 0;
 
   const view = element("div", "view");
+  /** Which conversation home was last drawn over (`behindKey`). */
+  let drawnBehind: string | undefined;
   root.replaceChildren(view);
 
   function setState(next: Partial<State>): void {
@@ -912,6 +909,14 @@ export function startApp(root: HTMLElement): () => void {
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) home.landed();
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
+    if (!("screen" in next)) return;
+    // Search closes with the list, and the conversation now open is the one the app opens on next time.
+    if (state.screen.kind !== "home" && state.screen.kind !== "sessions") state = { ...state, workSearch: undefined };
+    const open = conversationOf(state.screen);
+    if (open && !sameConversation(open, state.lastConversation)) {
+      state = { ...state, lastConversation: open };
+      saveLastConversation(open);
+    }
   }
 
   const newAgent = createNewAgentView({
@@ -1066,7 +1071,7 @@ export function startApp(root: HTMLElement): () => void {
 
   const homeVisible = () => (state.screen.kind === "home" || state.screen.kind === "sessions" ||
     Boolean(view.querySelector(".workspace__list")?.getClientRects().length)) && !state.addSheet &&
-    !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.homeMenu && !state.opening &&
+    !state.rowMenu && !state.rowInfo && !state.accountSheet && !state.workSearch && !state.opening &&
     document.visibilityState !== "hidden";
   /**
    * Put what home lists into the state and redraw the list where it shows. A
@@ -1081,9 +1086,12 @@ export function startApp(root: HTMLElement): () => void {
     if (!visible) return;
     // A wide-window census updates only the list. Rebuilding the detail
     // would blur its keyboard field (including an in-progress composition).
+    // Home whose conversation behind came or went with this listing (they arrive
+    // after the launch) is drawn whole: the part behind is inert, so no field is lost.
     const sidebar = view.querySelector<HTMLElement>(".workspace__list");
-    if (sidebar) {
-      preserveHomeScroll(sidebar, () => sidebar.replaceChildren(renderCensus(), ...launchFab()));
+    const home = state.screen.kind === "home" || state.screen.kind === "sessions";
+    if (sidebar && !(home && behindKey(state.lastConversation, behind()) !== drawnBehind)) {
+      preserveHomeScroll(sidebar, () => sidebar.replaceChildren(renderCensus()));
       bindHomeRefresh();
     } else preserveHomeScroll(view, render);
   }
@@ -1098,12 +1106,6 @@ export function startApp(root: HTMLElement): () => void {
   });
   const census = sessionCensus.refresh;
   const readHubs = sessionCensus.hubs;
-  /** The last answers of home's recently finished agents, read from their computers. */
-  const finalResponses = createFinalResponseReader({
-    computer: ipc,
-    // The answers live in the reader; a landed one redraws the list in place.
-    changed: () => publishHome({}, true, homeVisible()),
-  });
 
   /** 화면을 떠날 때 반드시 붙잡고 있던 SSH 세션을 놓는다. */
   async function leaveTerminal(attachmentId?: string): Promise<void> {
@@ -1222,16 +1224,21 @@ export function startApp(root: HTMLElement): () => void {
     const hasWorkspace = (state.hubs.length > 0 || state.servers.length > 0) &&
       ["home", "sessions", "terminal", "agent-chat", "talk", "source-control", "file-diff"].includes(state.screen.kind);
     let detail = view;
+    // The conversation home stands over as a drawer (#3089), drawn but not
+    // shown: its chat neither reads nor marks anything read.
+    let chatBehind: Extract<Screen, { kind: "agent-chat" | "talk" }> | undefined;
     if (hasWorkspace) {
       const home = state.screen.kind === "home" || state.screen.kind === "sessions";
-      const workspace = element("div", home ? "workspace" : "workspace workspace--detail");
+      const under = home ? behind() : undefined;
+      drawnBehind = behindKey(state.lastConversation, under);
+      const workspace = element("div", `workspace${home ? (under ? " workspace--drawer" : "") : " workspace--detail"}`);
       const sidebar = element("aside", "workspace__list");
       sidebar.setAttribute("aria-label", t("workspace.sessions"));
       // Git sheets used to cover the whole phone. Keep that navigation guard
       // while their fields/confirmation occupy only the detail column.
       sidebar.inert = state.screen.kind === "source-control" &&
         (state.screen.sheet !== undefined || state.screen.busy === true);
-      sidebar.append(renderCensus(), ...launchFab());
+      sidebar.append(renderCensus());
       detail = element("div", "workspace__detail");
       if (home) {
         const empty = element("section", "workspace__empty");
@@ -1240,16 +1247,22 @@ export function startApp(root: HTMLElement): () => void {
         detail.append(empty);
       }
       workspace.append(sidebar, detail);
+      if (under) {
+        chatBehind = under.chat && { ...under.chat, returnTo: { kind: "home" } };
+        const page = chatBehind
+          ? chatOnly.render(chatBehind, () => {})
+          : renderAgentChatScreen({ title: under.title, machine: under.machine }, { back: () => {}, chat: () => {} });
+        const parts = drawerParts(page, under.title, under.open);
+        detail.append(parts.behind);
+        workspace.append(parts.peek);
+      }
       view.append(workspace);
     }
 
     switch (state.screen.kind) {
       case "home":
       case "sessions": {
-        if (!hasWorkspace) {
-          view.append(renderCensus());
-          view.append(...launchFab());
-        }
+        if (!hasWorkspace) view.append(renderCensus());
         break;
       }
       case "source-control": {
@@ -1492,7 +1505,8 @@ export function startApp(root: HTMLElement): () => void {
     // Asks for the conversation only while somebody can see it; a prompt it
     // holds is delivered whichever tab is up.
     chat?.setVisible(state.screen.kind === "terminal" && state.screen.view === "chat");
-    chatOnly.sync(state.screen.kind === "agent-chat" || state.screen.kind === "talk" ? state.screen : undefined);
+    const chatShown = state.screen.kind === "agent-chat" || state.screen.kind === "talk" ? state.screen : undefined;
+    chatOnly.sync(chatShown ?? chatBehind, chatBehind === undefined);
 
     if (state.screen.kind === "terminal" && state.panel !== "none") {
       nativeBack.bind(() => openTrayPanel("none"));
@@ -1512,7 +1526,8 @@ export function startApp(root: HTMLElement): () => void {
         if (sheet) view.append(sheet);
       }
     }
-    if (state.homeMenu) nativeBack.bind(() => setState({ homeMenu: state.homeMenu === "root" ? undefined : "root" }));
+    if (state.workSearch && (state.screen.kind === "home" || state.screen.kind === "sessions"))
+      nativeBack.bind(() => setState({ workSearch: undefined }));
     nativeBack.commit();
 
     // The tree is built; what is new in it animates in (`enterMotion.ts`).
@@ -2016,25 +2031,12 @@ export function startApp(root: HTMLElement): () => void {
     );
   }
 
-  /**
-   * 목록 위에 떠 있는 "더하기".
-   *
-   * 헤더의 "+" 는 컴퓨터를 연결하는 자리로 남긴다. 세션을 하나 더 만드는 일을
-   * 거기 얹으면 같은 글자가 두 가지를 뜻하게 된다.
-   *
-   * 아무것도 없는 첫 화면에서는 그리지 않는다 — 그 화면은 짝짓기 하나만
-   * 말하고, 그 위에 뜬 버튼은 다른 길이 있다고 말하게 된다.
-   */
-  function launchFab(): HTMLElement[] {
-    if (state.servers.length === 0 && state.hubs.length === 0) return [];
-    const fab = element("button", "fab");
-    fab.type = "button";
-    // 3096:86268 drops the word. `aria-label` is now this button's only name,
-    // so it carries the one the pill used to show.
-    fab.setAttribute("aria-label", t("새로 만들기"));
-    fab.append(glyph(iconPlusLarge, 24));
-    fab.addEventListener("click", () => setState({ addSheet: true, banner: undefined }));
-    return [fab];
+  /** The conversation home stands over (`workDrawer.ts`). */
+  function behind(): ConversationBehind | undefined {
+    return conversationBehind(state.lastConversation, homeListing().said, listedRows(), {
+      openTalk,
+      openSession: actionsOpenSession,
+    });
   }
 
   /**
@@ -2392,15 +2394,17 @@ export function startApp(root: HTMLElement): () => void {
         ...homeListing(),
         failures: reports ? failures(reports) : [],
         busy: state.censusBusy,
-        desktop: state.desktop,
-        viewOptions: state.homeOptions ?? loadHomeViewOptions(),
-        viewMenu: state.homeMenu,
         approvalAnswers: state.homeApprovals, keyAnswers: keyAnswering.answers(),
-        finishedAnswers: finalResponses.lines(),
-        seenResults: seenResults.current(), sentReadMarks: seenResults.readMarks(),
-        foldsOpen: state.homeFoldsOpen,
         opening: state.opening,
-        selectedSessionId: selectedTerminal(state.screen)?.session.session_id,
+        // The conversation beside the list in a wide window, or under it.
+        current: conversationOf(selectedTerminal(state.screen) ?? state.screen) ??
+          (state.screen.kind === "home" || state.screen.kind === "sessions" ? state.lastConversation : undefined),
+        search: state.workSearch,
+        // The paired computers and this phone's SSH servers, and how many of them answer.
+        computers: {
+          paired: state.hubs.length + state.servers.length,
+          connected: state.hubs.filter((hub) => state.hubSessions[hub.id]?.reachable).length + answeredCount(reports ?? []),
+        },
         unread,
         // Not having asked and having asked and found nothing are different
         // facts, and so is "no server answered". `census.ts` owns that
@@ -2416,23 +2420,20 @@ export function startApp(root: HTMLElement): () => void {
         open: actionsOpenSession,
         openTalk,
         openTerminal: (source) => actionsOpenSession(source, "terminal"),
-        selectDesktop: (label) => setState({ desktop: label }),
-        viewMenu: (homeMenu) => setState({ homeMenu }),
-        changeView: (homeOptions) => {
-          const previous = state.homeOptions ?? loadHomeViewOptions();
-          saveHomeViewOptions(homeOptions);
-          setState({ homeOptions, desktop: previous.groupBy === homeOptions.groupBy ? state.desktop : undefined });
-        },
         pair: () => leaveForHomeAction(() => void startScan()),
         settings: () => leaveForHomeAction(() => setState({ screen: { kind: "settings" } })),
+        add: () => setState({ addSheet: true, banner: undefined }),
+        search: (workSearch) => {
+          const opening = workSearch !== undefined && state.workSearch === undefined;
+          setState({ workSearch });
+          // The field takes the keyboard as Search opens, not on each scope.
+          if (opening) queueMicrotask(() => view.querySelector<HTMLInputElement>(".work-search__input")?.focus());
+        },
+        typed: (workSearch) => writeState({ workSearch }),
         refresh: () => void census(),
         hold: (row, anchor) => setState({ rowMenu: { sessionId: row.sessionId, anchor } }),
         info: (row) => setState({ rowInfo: { sessionId: row.sessionId } }),
         answerApproval: (card, choice) => void answerHomeCard(card, choice), answerKey: keyAnswering.answer,
-        readFinished: (cards) => finalResponses.observe(cards),
-        dismissFinished: (card) => { seenResults.dismiss(card); setState({}); },
-        setFoldOpen: (fold, open) =>
-          setState({ homeFoldsOpen: (open ? withKey : withoutKey)(state.homeFoldsOpen ?? [], fold) }),
         openLink: (url) => void openLink(url),
         dismissPhoneUpdate: (notice) => { savePhoneUpdateDismissal(notice); setState({}); },
       },
@@ -4119,7 +4120,7 @@ export function startApp(root: HTMLElement): () => void {
         armed: state.armed,
         history: state.commands,
         siblings: siblingSessions(session.session_id),
-        viewOptions: state.homeOptions ?? loadHomeViewOptions(),
+        viewOptions: SWITCHER_VIEW_OPTIONS,
         nowMs: Date.now(),
         opening: state.opening,
         haptics: state.settings.haptics,
@@ -4310,7 +4311,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Home as it is drawn now, for the surfaces that act on what it shows. */
   function projectedHome() {
-    return projectHome(homeListing(), state.homeOptions ?? loadHomeViewOptions(), Date.now());
+    return projectHome(homeListing(), SWITCHER_VIEW_OPTIONS, Date.now());
   }
 
   /** The approval sheet, as every surface that answers an approval asks it. */
@@ -4607,7 +4608,6 @@ export function startApp(root: HTMLElement): () => void {
     window.removeEventListener("online", reconnectLostTerminal);
     connectionEpoch += 1;
     sessionCensus.dispose();
-    finalResponses.dispose();
     home.dispose();
     seenResults.dispose();
     window.removeEventListener("resize", refit);

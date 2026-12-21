@@ -22,6 +22,7 @@ export const team: Record<string, string> = {
 	"team.timeline.new": "新着",
 	"team.agent.yours": "あなたのエージェント",
 	"team.someone": "不明なメンバー",
+	"team.agent.unnamed": "エージェント",
 	"team.agent.of": "{owner} のエージェント",
 	"team.list.separator": "、",
 	"team.message.forPeople": "{names} の依頼",
