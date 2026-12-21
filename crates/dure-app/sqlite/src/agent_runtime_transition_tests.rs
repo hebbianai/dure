@@ -8,12 +8,11 @@ use dure_app::{
     AgentRuntimeTargetFailureKindV1, AgentRuntimeTargetFailureV1,
     AgentRuntimeTransitionAdvanceRequestV1, AgentRuntimeTransitionAdvanceV1,
     AgentRuntimeTransitionEffectAuthorizationV1, AgentRuntimeTransitionIntentV1,
-    AgentRuntimeTransitionRepairRequestV1, AgentRuntimeTransitionStateV1,
-    AgentRuntimeTransitionStore, AgentRuntimeTransitionSupersedeRequestV1,
-    AgentSpawnModelSelectionV1, AgentTimelineEpochV1, AgentTimelineStore,
-    CURRENT_STORE_SCHEMA_VERSION, DomainStore, DomainStoreErrorV1, OperationIdV1, ProjectIdV1,
-    ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1, RuntimeKindIdV1,
-    SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
+    AgentRuntimeTransitionStateV1, AgentRuntimeTransitionStore,
+    AgentRuntimeTransitionSupersedeRequestV1, AgentSpawnModelSelectionV1, AgentTimelineEpochV1,
+    AgentTimelineStore, CURRENT_STORE_SCHEMA_VERSION, DomainStore, DomainStoreErrorV1,
+    OperationIdV1, ProjectIdV1, ProjectRecordV1, ProviderIdV1, ProviderPermissionModeV1,
+    RuntimeKindIdV1, SessionBindingRecordV1, WorkspaceIdV1, WorkspaceRecordV1,
 };
 use tempfile::TempDir;
 use tokio::sync::Barrier;
@@ -25,6 +24,7 @@ mod checkout_handoff;
 mod deferred;
 mod idle_candidates;
 mod in_place;
+mod older_repairs;
 mod provider_move;
 mod queued_input;
 mod recorded_session_agents;
@@ -540,86 +540,6 @@ async fn source_stop_policy_is_durable_idempotency_authority() {
             .await,
         Err(DomainStoreErrorV1::IdempotencyConflict { .. })
     ));
-}
-
-#[tokio::test]
-async fn repair_authorization_is_exact_and_replay_cannot_authorize_another_effect() {
-    let temp_dir = TempDir::new().unwrap();
-    let store = initialized_store(&database_path(&temp_dir)).await;
-    store
-        .initialize_agent_runtime_selection(&native_selection())
-        .await
-        .unwrap();
-    let plan = intent("transition-repair", "switch-repair");
-    store.admit_agent_runtime_transition(&plan).await.unwrap();
-    store
-        .advance_agent_runtime_transition(&advance(
-            &plan.operation_id,
-            1,
-            AgentRuntimeTransitionAdvanceV1::SourceStopped,
-            120,
-        ))
-        .await
-        .unwrap();
-    let failure = AgentRuntimeTargetFailureV1::new(
-        AgentRuntimeTargetFailureKindV1::CredentialUnavailable,
-        "claude_credential_unavailable",
-    )
-    .unwrap();
-    let parked = store
-        .advance_agent_runtime_transition(&advance(
-            &plan.operation_id,
-            2,
-            AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                replacement_workspace: None,
-                failure: failure.clone(),
-                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-            },
-            130,
-        ))
-        .await
-        .unwrap();
-    let request = AgentRuntimeTransitionRepairRequestV1 {
-        schema_version: 1,
-        operation_id: plan.operation_id.clone(),
-        expected_journal_revision: parked.journal_revision,
-        repair_operation_id: OperationIdV1::new("repair-operation-1").unwrap(),
-        repaired_at_ms: 140,
-    };
-    let authorization = store
-        .authorize_agent_runtime_transition_repair(&request)
-        .await
-        .unwrap();
-    let AgentRuntimeTransitionEffectAuthorizationV1::Authorized(authorized) = authorization else {
-        panic!("the first exact repair must grant one authorization")
-    };
-    assert_eq!(
-        authorized.state,
-        AgentRuntimeTransitionStateV1::SourceStopped
-    );
-    assert_eq!(authorized.target_failure, None);
-
-    let failed_again = store
-        .advance_agent_runtime_transition(&advance(
-            &plan.operation_id,
-            authorized.journal_revision,
-            AgentRuntimeTransitionAdvanceV1::RepairRequired {
-                replacement_workspace: None,
-                failure,
-                replacement_authority: AgentRuntimeReplacementAuthorityUpdateV1::PreserveExisting,
-            },
-            150,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        store
-            .authorize_agent_runtime_transition_repair(&request)
-            .await
-            .unwrap(),
-        AgentRuntimeTransitionEffectAuthorizationV1::Replayed(failed_again),
-        "transport replay observes the later journal state without reopening it"
-    );
 }
 
 #[tokio::test]
