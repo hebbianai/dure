@@ -1654,6 +1654,25 @@ dure notify "I need your decision on the schema migration; the options are in my
 dure notify "The chart you asked for" --file ./chart.png
 ```
 
+The conversation shows your message as Markdown, as Chat does: headings,
+lists, tables, **bold**, `code` and links. A command the person should paste
+into a terminal goes in a fenced code block, which gets a copy button, never
+inside a sentence. Begin with a plain sentence that says what you need: the
+notification shows the message's beginning as written. Pass several lines as
+one argument:
+
+````sh
+dure notify "$(cat <<'EOF'
+The release job needs you: the GitHub CLI on the build Mac is signed out.
+Paste this into Terminal, then answer here:
+
+```sh
+gh auth login --web
+```
+EOF
+)"
+````
+
 `--file PATH` sends a file with your message, up to 10 of them, each a file
 you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open

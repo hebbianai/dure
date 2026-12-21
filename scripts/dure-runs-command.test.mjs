@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defaultAgentRunName } from "../cli/lib/agent-run.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { remoteRefusalDetails } from "../cli/lib/backend-transport-error.mjs";
 import { sameAgentExecutionProfile } from "../cli/lib/contracts/agent-runtime.mjs";
 import { MANAGED_REHOST_RUNNING_EXIT_CODE } from "../cli/lib/managed-rehost-named.mjs";
 import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
@@ -1465,16 +1466,20 @@ describe("Run account switching", () => {
     expect(text).toContain(`Retry once the session is idle: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
   });
 
-  /** A switch the backend refused with `code`, then read once: as the
-   * runtime was before it, or as `after(f)` shows it then. */
-  async function switchRefused(code, after) {
+  /** A switch the backend refused with `code`, and `message` when given,
+   * then read once: as the runtime was before it, or as `after(f)` shows it
+   * then. */
+  async function switchRefused(code, after, message) {
     const f = accountFixture("claude");
     const request = f.requestBackend.getMockImplementation();
     const operations = [];
     f.requestBackend.mockImplementation(async (backend, r) => {
       operations.push(r.operation);
       if (r.operation === "agent_runtime.transition") {
-        throw new BackendTransportError("backend_transport_remote_error", { details: { code, disposition: "retry_same" } });
+        // As the transport keeps a backend's refusal.
+        throw new BackendTransportError("backend_transport_remote_error", { details: message
+          ? remoteRefusalDetails(undefined, { code, message, details: { disposition: "retry_same" } })
+          : { code, disposition: "retry_same" } });
       }
       if (r.operation === "agent_runtime.projection.inspect" && after && operations.includes("agent_runtime.transition")) {
         return { result: after(f) };
@@ -1509,6 +1514,24 @@ describe("Run account switching", () => {
     expect(text).toContain(`Try again: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
     expect(text).not.toContain("may have happened");
     expect(text).not.toContain("Retry once the session is idle");
+  });
+
+  it.each([
+    ["the runtime is as it was", undefined],
+    // Only a refusal before admission names them, so this switch changed
+    // nothing, whatever else changed the Agent meanwhile.
+    ["another change since", (f) => selected(f.runtime.receipt.executionProfile)(f)],
+  ])("names the entries of the new account's folder and what to do when a switch is refused for them and %s (#2733)", async (_, after) => {
+    const code = "provider_credential_profile_unavailable";
+    const { f, report, text } = await switchRefused(code, after, "credential_overlay_wrong_type: the account " +
+      "folder has its own skills where Dure links the shared ones from the provider's home; move them out of the " +
+      "folder and try again");
+    expect(report.accountSwitch).toMatchObject({ state: "refused", execution: "refused", error: { remoteCode: code } });
+    expect(text).toContain(`${code}: The login of work can't be used on this backend. The account folder has its ` +
+      "own skills where Dure links the shared ones from the provider's home; move them out of the folder and try " +
+      "again. Nothing was stopped or switched.");
+    expect(text).toContain(`Try again: dure runs switch-account ${f.entry.name} --account work --confirm-restart`);
+    expect(text).not.toContain("may have happened");
   });
 
   it("says a switch whose login was refused is under way when the runtime shows it admitted (#2662, #2877)", async () => {

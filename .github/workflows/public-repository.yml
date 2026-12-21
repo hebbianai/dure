@@ -276,13 +276,13 @@ jobs:
         run: pnpm test:frontend-contracts
 
   scripts-vitest:
-    name: Script checks (vitest ${{ matrix.shard }})
+    name: Script checks (${{ matrix.project }})
     needs: [plan]
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        project: [scripts, scripts-slow]
     runs-on: ubuntu-24.04
     # The test step keeps the 15-minute bound and measures only the tests.
     # Setup steps have their own bounds inside this one.
@@ -327,11 +327,11 @@ jobs:
       # The split script jobs run test files directly, so parse every script
       # module here, including those no test imports.
       - name: Parse every script module
-        if: matrix.shard == 1
+        if: matrix.project == 'scripts'
         run: sh scripts/ci-script-test-user.sh run node scripts/run-changed-script-tests.mjs --syntax-only
-      - name: Run vitest script tests (shard ${{ matrix.shard }}/2)
+      - name: Run vitest script tests
         timeout-minutes: 15
-        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts --shard=${{ matrix.shard }}/2
+        run: sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project ${{ matrix.project }}
 
   # The script tests that need an invocation of their own, in a few groups
   # (SCRIPT_TEST_GROUPS): each file runs by itself, one after the other, in an empty
@@ -398,11 +398,12 @@ jobs:
       - name: Verify mobile web source
         run: pnpm verify:push:mobile-web
 
-  # Pull request jobs on hosted macOS wait here while push, merge queue and
-  # dispatch runs need those runners first (#836). The matrix's other runners
-  # wait with them. A change that needs no hosted macOS job skips the turn, and
-  # other runs then know from its result that this one needs none (the name is
-  # TURN_JOB_NAME in scripts/lib/hosted-macos-line.mjs).
+  # Jobs on hosted macOS wait here: a pull request's while push, merge queue and
+  # dispatch runs need those runners first (#836), a merge queue entry's while the
+  # release asks for one first (#2866). The matrix's other runners wait with them.
+  # A change that needs no hosted macOS job skips the turn, and other runs then
+  # know from its result that this one needs none (the name is TURN_JOB_NAME in
+  # scripts/lib/hosted-macos-line.mjs).
   macos-turn:
     name: Hosted macOS turn
     needs: plan
@@ -793,13 +794,14 @@ jobs:
     name: App core checks (${{ matrix.part }})
     needs: plan
     if: ${{ needs.plan.outputs.run_app_tests == 'true' }}
-    # The tests of `pnpm app:verify`; app-lints runs the rest. Those that start and
-    # replace whole backends run one at a time and take half of the test time, so
-    # they have a part of their own: it selects the names the other tests skip.
+    # The tests of `pnpm app:verify`; app-lints runs the rest. The control plane's
+    # take most of the time, so they have parts of their own, cut by test program.
+    # One program, default_checkpoint, starts and replaces whole backends, one test at
+    # a time: it has three parts, of which one skips the names the other two select.
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, backend-tests]
+        part: [tests, control-plane, backends, backend-replacement, backend-links]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -809,14 +811,14 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        # Both parts build the same, so they share one copy.
+        # All parts but the first build the same package, so they share its copy.
         with:
           workspaces: |
             crates/dure-app
           shared-key: app-core
           # Only main's runs save it: a push refills it when main's copy no
           # longer fits (main-caches.mjs).
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 'control-plane' }}
       - name: Fetch the pinned Node
         shell: bash
         run: bash scripts/fetch-pinned-node.sh
@@ -835,11 +837,7 @@ jobs:
             sudo apt-get install -y --no-install-recommends openssh-server
           fi
       - name: Test app core
-        if: matrix.part == 'tests'
-        run: pnpm app:verify:tests
-      - name: Test app core's whole backends
-        if: matrix.part == 'backend-tests'
-        run: pnpm app:verify:backend-tests
+        run: pnpm app:verify:${{ matrix.part }}
 
   desktop:
     name: Desktop checks

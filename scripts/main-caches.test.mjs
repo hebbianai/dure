@@ -73,8 +73,8 @@ test("names the job that keeps each cache on main, and only main's runs keep the
     ["desktop", "runDesktopChecks"],
   ]);
   const main = "${{ github.ref == 'refs/heads/main' }}";
-  // Two parts of the app core job share one copy, and one of them saves it.
-  const oneOfMain = "${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}";
+  // The parts of the app core job share one copy, and one of them saves it.
+  const oneOfMain = "${{ github.ref == 'refs/heads/main' && matrix.part == 'control-plane' }}";
   for (const job of ["shared-protocol", "mobile-rust", "windows", "linux-lints", "app", "desktop"]) {
     const rust = workflow.jobs[job].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(MAIN_CACHES.some((cache) => cache.job === planKey(job) && cache.rustCache)).toBe(true);

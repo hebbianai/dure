@@ -192,6 +192,8 @@ describe("dure notify", () => {
     expect(help.stdout).toContain("On a\nserver or SSH host it reaches the person");
     expect(help.stdout).toContain("paired phones get it too when\ntheir notifications are set to All");
     expect(help.stdout).not.toContain("issues/1297");
+    // A command the person pastes goes in a code block (#3014).
+    expect(help.stdout).toContain("fenced code block (```sh on its own line, the command,\nthen ```), which gets a copy button");
     const result = await run(["Disk almost full"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("no Dure backend that takes messages");

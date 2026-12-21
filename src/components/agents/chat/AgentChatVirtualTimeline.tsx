@@ -322,8 +322,13 @@ export function AgentChatVirtualTimeline({
 					ref={contentLayerRef}
 					className={`relative ${COLUMN[layout].column} ${rowsAtEnd ? "mt-auto shrink-0" : ""}`}
 				>
+					{/* The header and every row only lay out what they hold: a
+					    selection that runs past the words paints nothing in a row's
+					    own space, such as the end inset, and cannot end in an empty
+					    row (#2858). */}
 					<div
 						ref={headerRef}
+						data-layout-only
 						className="absolute top-2.5 left-0 w-full px-2.5 @2xl/chat:px-4"
 					>
 						{header}
@@ -333,6 +338,7 @@ export function AgentChatVirtualTimeline({
 							key={item.key}
 							ref={virtualizer.measureElement}
 							data-index={item.index}
+							data-layout-only
 							className="absolute top-0 left-0 w-full px-2.5 @2xl/chat:px-4"
 							onFocusCapture={() => setFocusedKey(items[item.index]!.key)}
 							onBlurCapture={(event) => {
