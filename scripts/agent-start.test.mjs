@@ -11,11 +11,11 @@ import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/loca
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const cli = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
-function run(root, args) {
+function run(root, args, cwd = root) {
   const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !key.startsWith("DURE_") && !key.startsWith("HMUX_") && !key.startsWith("HEBBIAN_")));
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [cli, ...args], { cwd: root,
+    const child = spawn(process.execPath, [cli, ...args], { cwd,
       env: { ...environment, HOME: root, DURE_HOME: join(root, "dure"), HMUX_DISCOVERY_ROOT: join(root, "discovery") },
       stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
@@ -25,12 +25,16 @@ function run(root, args) {
   });
 }
 
-it("starts outside any registered project through the shared operation with a backend-generated name", async () => {
+it.each(["home", "folder"])("starts from an unregistered %s through the shared operation with a backend-generated name", async (selection) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "dn-"))); roots.push(root);
   const home = join(root, "dure"); mkdirSync(home, { mode: 0o700 });
   const { profile, socketPath } = managedLocalCatalog(home, ["agent_spawn.start.v1", "agent_spawn.apply", "agent_spawn.status"], { backendId: "new-agent-fixture" });
+  const cwd = selection === "home" ? root : join(root, "chosen-folder");
+  if (selection === "folder") mkdirSync(cwd);
+  const place = selection === "home" ? { kind: "no_project", path: join(root, "Dure/Agents/write-release-notes-01234567") }
+    : { kind: "project", projectId: "folder-chosen", path: cwd };
   const prompt = "Write release notes";
-  const intent = request({ idempotencyKey: "start-outside", projectId: "agent-0123456789abcdef0123456789abcdef",
+  const intent = request({ idempotencyKey: "start-outside", projectId: place.projectId ?? "agent-0123456789abcdef0123456789abcdef",
     agentName: "write-release-notes", agentNameSupplied: true, worktree: { kind: "project_root" },
     executionProfile: { kind: "provider_default" }, interactionPreference: "native_cli",
     promptDigest: `sha256:${createHash("sha256").update(prompt).digest("hex")}` });
@@ -42,25 +46,23 @@ it("starts outside any registered project through the shared operation with a ba
   succeeded.completed[0].evidence = { stage: "worktree", workspace_id: planned.plan.workspaceId, disposition: "adopted_existing" };
   succeeded.completed[2].inputs.prompt_digest = intent.promptDigest;
   const backend = localBackendServer(profile, ({ operation, body }) => {
-    if (operation === "agent_spawn.start") {
-      return { schemaVersion: 1, receipt: planned, place: { kind: "no_project", path: join(root, "Dure/Agents", planned.plan.agentId) },
-        conversation: { conversation: "conversation-new-agent", seq: 1 } };
-    }
-    expect(operation).toBe("agent_spawn.apply");
-    expect(body.prompt).toBe(prompt);
-    return { schemaVersion: 1, receipt: succeeded };
+    return { schemaVersion: 1, receipt: body.prepareOnly ? planned : succeeded, place,
+      conversation: body.prepareOnly ? null : { conversation: "conversation-new-agent", seq: 1 } };
   });
   await listen(backend.server, socketPath);
   try {
-    const result = await run(root, ["run", prompt, "--provider", "codex", "--runtime", "terminal", "--no-parent", "--idempotency-key", "start-outside", "--json"]);
+    const result = await run(root, ["run", prompt, "--provider", "codex", "--runtime", "terminal", "--no-parent", "--idempotency-key", "start-outside", "--json"], cwd);
     expect(result.status, result.stderr + result.stdout).toBe(0);
     const report = JSON.parse(result.stdout);
     expect(report.receipt.plan.request.agentName).toBe("write-release-notes");
-    expect(report.place.kind).toBe("no_project");
+    expect(report.place).toEqual(place);
+    expect(result.stderr.match(/^Folder: /gm)).toHaveLength(1);
+    expect(result.stderr).toContain(place.path);
     expect(backend.requests[0].body).toMatchObject({ schemaVersion: 1, idempotencyKey: "start-outside", note: prompt,
-      place: { kind: "current_directory", path: root }, prepareOnly: true });
+      place: { kind: "current_directory", path: cwd }, prepareOnly: true });
     expect(backend.requests[0].body.name).toBeUndefined();
-    expect(backend.requests.map(({ operation }) => operation)).toEqual(["agent_spawn.start", "agent_spawn.apply"]);
+    expect(backend.requests[1].body).toEqual({ ...backend.requests[0].body, prepareOnly: false });
+    expect(backend.requests.map(({ operation }) => operation)).toEqual(["agent_spawn.start", "agent_spawn.start"]);
   } finally { await new Promise((resolve) => backend.server.close(resolve)); }
 });
 

@@ -275,6 +275,11 @@ pub(crate) async fn opened(
     Ok((opened, home))
 }
 
+/// Reads an existing workspace without founding it for a status request.
+pub(crate) async fn existing(state: &ServiceState) -> Result<Option<Opened>, BackendDispatchError> {
+    state.phone_hub.personal().await?.0.opened_if_kept().await.map_err(personal_error)
+}
+
 /// The workspace, open: for a test to reach what a request does not.
 #[cfg(test)]
 pub(crate) async fn opened_at_home(state: &ServiceState) -> Opened {
