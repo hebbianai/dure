@@ -61,7 +61,7 @@ export function messageControls(
 			!inThread &&
 			message.threadRoot === undefined &&
 			granted.includes(ACTION.reply),
-		edit: own && !message.question && !place.closed,
+		edit: own && !message.ask && !place.closed,
 		remove: own && !(place.closed && place.keptEdit),
 		// As the host decides it (policy v1): an owner moderates through the
 		// organization's role (conversation.moderate) in a channel they are a

@@ -1,0 +1,173 @@
+import { Check } from "lucide-react";
+import { useId, useState } from "react";
+import { useTeamChannels } from "@/components/team/TeamChannelsContext";
+import { TeamInlineNotice } from "@/components/team/TeamNotice";
+import { usePlaceNotice } from "@/components/team/useChannelsSelection";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { t } from "@/lib/i18n";
+import { answerFitsResponse } from "@/lib/interactions/interactionProjection";
+import { askNoteKey, FIELD_ANSWER_BYTES, fieldsAnswer, settledAnswer } from "@/lib/team/askCard";
+import type {
+	ConversationKey,
+	TeamAnswerGiven,
+	TeamAnswerValue,
+	TeamAskField,
+	TeamAskResponse,
+	TeamMessage,
+	TeamNotice,
+} from "@/lib/team/teamModel";
+import { settle } from "@/lib/team/teamNotices";
+import { cn } from "@/lib/utils";
+
+type Select = Extract<TeamAskResponse, { kind: "select" }>;
+
+/** Whether the card takes an answer now, and how it sends one. */
+interface Answering {
+	allowed: boolean;
+	off: boolean;
+	send: (value: TeamAnswerGiven) => void;
+}
+
+function Choices({
+	response,
+	settled,
+	answering: { allowed, off, send },
+}: {
+	response: Select;
+	settled: TeamAnswerValue | undefined;
+	answering: Answering;
+}) {
+	const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+	const chosen = settled?.kind === "select" ? new Set(settled.optionIds) : picked;
+	const single = response.maxSelections === 1;
+	return (
+		<div role="group" aria-label={t("team.question.options")} className="flex flex-wrap gap-1.5">
+			{response.options.map((option) => {
+				const on = chosen.has(option.id);
+				return (
+					<Button
+						key={option.id}
+						type="button"
+						size="xs"
+						variant="outline"
+						aria-pressed={on}
+						disabled={!allowed || off}
+						title={option.descriptionMarkdown}
+						className={cn(
+							"max-w-full font-normal disabled:opacity-100",
+							on && "border-foreground/40 bg-glass-tint-selected text-foreground",
+							!on && (!allowed || off) && "text-muted-foreground",
+						)}
+						onClick={() => {
+							if (single) {
+								send({ kind: "select", optionIds: [option.id] });
+								return;
+							}
+							const next = new Set(picked);
+							if (on) next.delete(option.id);
+							else next.add(option.id);
+							setPicked(next);
+						}}
+					>
+						{on && settled && <Check aria-hidden="true" />}
+						<span className="truncate">{option.label}</span>
+					</Button>
+				);
+			})}
+			{allowed && !single && (
+				<Button
+					type="button"
+					size="xs"
+					disabled={off || !answerFitsResponse({ kind: "select", optionIds: [...picked] }, response)}
+					onClick={() => send({ kind: "select", optionIds: [...picked] })}
+				>
+					{t("team.question.send")}
+				</Button>
+			)}
+		</div>
+	);
+}
+
+function Fields({
+	fields,
+	settled,
+	answering: { allowed, off, send },
+}: {
+	fields: readonly TeamAskField[];
+	settled: TeamAnswerValue | undefined;
+	answering: Answering;
+}) {
+	const id = useId();
+	const [typed, setTyped] = useState<Readonly<Record<string, string>>>({});
+	const given = settled?.kind === "fields" ? new Map(settled.values.map((entry) => [entry.id, entry.value])) : undefined;
+	const answer = fieldsAnswer(fields, typed);
+	return (
+		<form
+			className="flex max-w-md flex-col gap-2"
+			onSubmit={(event) => {
+				event.preventDefault();
+				if (answer && allowed && !off) send(answer);
+			}}
+		>
+			{fields.map((field, index) => (
+				<div key={field.id} className="flex flex-col gap-1">
+					<Label htmlFor={`${id}-${index}`} className="leading-5 text-muted-foreground">
+						{field.label}
+					</Label>
+					<Input
+						id={`${id}-${index}`}
+						value={given?.get(field.id) ?? typed[field.id] ?? field.value ?? ""}
+						maxLength={FIELD_ANSWER_BYTES}
+						disabled={!allowed || off}
+						onChange={(event) => setTyped({ ...typed, [field.id]: event.target.value })}
+					/>
+				</div>
+			))}
+			{allowed && (
+				<Button type="submit" size="sm" className="self-start" disabled={off || !answer}>
+					{t("team.question.send")}
+				</Button>
+			)}
+		</form>
+	);
+}
+
+/** The card under an agent's question (#2651): its choices, one click for a
+ * single one, or its fields, filled in and sent at once; once settled, what
+ * was chosen or filled in. Only the person it asks answers it, and only
+ * from the card; a form this build can't draw shows its words and that a
+ * newer Dure can answer. An answer is information for the agent, never a
+ * permission. */
+export function TeamAsk({ conversation, message }: { conversation: ConversationKey; message: TeamMessage }) {
+	const { snapshot, actions } = useTeamChannels();
+	const [busy, setBusy] = useState(false);
+	const [notice, setNotice] = useState<TeamNotice>();
+	const closed = usePlaceNotice(conversation) === "closed";
+	const ask = message.ask;
+	if (!ask?.response) return null;
+	const { response } = ask;
+	const settled = settledAnswer(ask, snapshot.messages.get(conversation));
+	const note = askNoteKey(ask, settled);
+	const answering: Answering = {
+		allowed: ask.state === "open" && message.author !== snapshot.viewer,
+		off: busy || closed,
+		send: (value) => {
+			setBusy(true);
+			void settle(() => actions.answer(conversation, message.seq, value)).then((outcome) => {
+				setBusy(false);
+				setNotice(outcome.notice);
+			});
+		},
+	};
+	const value = settled === "words" ? undefined : settled;
+	return (
+		<div data-slot="team-ask" className="flex flex-col gap-1.5 pt-0.5">
+			{response.kind === "select" && <Choices response={response} settled={value} answering={answering} />}
+			{response.kind === "fields" && <Fields fields={response.fields} settled={value} answering={answering} />}
+			{note && <p className="m-0 text-meta text-muted-foreground">{t(note)}</p>}
+			{notice && <TeamInlineNotice notice={notice} />}
+		</div>
+	);
+}
