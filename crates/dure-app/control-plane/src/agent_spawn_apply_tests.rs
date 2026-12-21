@@ -48,12 +48,14 @@ impl WorkspaceAcquirer for FixtureWorkspace {
 
 fn fixture_workspace_handle(request: WorkspaceAcquireRequest) -> WorkspaceHandle {
     match request.policy {
-        AgentSpawnWorktreePolicyV1::ProjectRoot => WorkspaceHandle {
-            root: request.project_root,
-            disposition: AgentSpawnStageDispositionV1::AdoptedExisting,
-            lease: None,
-            registration: None,
-        },
+        AgentSpawnWorktreePolicyV1::Cloud { .. } | AgentSpawnWorktreePolicyV1::ProjectRoot => {
+            WorkspaceHandle {
+                root: request.project_root,
+                disposition: AgentSpawnStageDispositionV1::AdoptedExisting,
+                lease: None,
+                registration: None,
+            }
+        }
         AgentSpawnWorktreePolicyV1::Dedicated { branch, .. } => {
             let lease =
                 dure_app::AgentSpawnWorkspaceLeaseV1::for_dedicated(&request.workspace_id, &branch)

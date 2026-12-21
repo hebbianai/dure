@@ -1,5 +1,7 @@
 import { spawnSync } from "./program-launch.mjs";
 import { isDureAppBundle, performComputerInput } from "./computer-input.mjs";
+import { macAccessibility } from "./macos-desktop.mjs";
+import { showMacPointer } from "./macos-computer-pointer.mjs";
 
 /** `dure computer menu`: as activate, type and key, one process, picked by
  * its unix ID, is judged and then clicked by that ID, and never a Dure app.
@@ -139,6 +141,90 @@ export function createMacComputerDesktop() {
   function wait(milliseconds) {
     $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(milliseconds / 1000));
   }
+  function withPointer(request, target, work) {
+    var hide;
+    function mark(ax, element) {
+      if (!request.pointer) return;
+      try {
+        var point = (ax || macAccessibility(target.pid)).position(element);
+        if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) hide = showMacPointer(point, request.pointer);
+      } catch {
+        // A missing position or unavailable panel must not change input.
+      }
+    }
+    try {
+      return work(mark);
+    } finally {
+      if (hide) {
+        wait(350);
+        hide();
+      }
+    }
+  }
+  function actOnControl(request, target, checkTarget, mark) {
+    var ax = macAccessibility(target.pid);
+    var fill = request.sub === "fill";
+    var row = ax.select(request.element);
+    if (!row) { wait(80); row = ax.select(request.element); }
+    function refuse(message) {
+      var error = new Error(message);
+      error.code = "computer_target_refused";
+      throw error;
+    }
+    if (!row) refuse("No unique control matched. Run tree and choose a current ID.");
+    var element = row.element;
+    if (row.info.enabled === false) refuse("That control is disabled. Check tree for an enabled one.");
+    ObjC.bindFunction("AXUIElementGetPid", ["int", ["id", "int *"]]);
+    var owner = Ref();
+    if ($.AXUIElementGetPid(element, owner) !== 0 || Number(owner[0]) !== target.pid) {
+      refuse("That control is outside the selected app. Check tree for an app-owned control.");
+    }
+    var before;
+    if (fill) {
+      ObjC.bindFunction("AXUIElementIsAttributeSettable", ["int", ["id", "id", "bool *"]]);
+      ObjC.bindFunction("AXUIElementSetAttributeValue", ["int", ["id", "id", "id"]]);
+      var writable = Ref();
+      if (["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].indexOf(row.info.role) < 0 ||
+          ax.get(element, "AXSubrole") === "AXSecureTextField" || ax.get(element, "AXProtectedContent") ||
+          $.AXUIElementIsAttributeSettable(element, $("AXValue"), writable) !== 0 || !writable[0]) {
+        refuse("That control is not an editable text field. Choose a writable, non-secure field from tree.");
+      }
+      if (ax.get(element, "AXValue") === request.text) return;
+    } else {
+      ObjC.bindFunction("AXUIElementCopyActionNames", ["int", ["id", "id *"]]);
+      ObjC.bindFunction("AXUIElementPerformAction", ["int", ["id", "id"]]);
+      var actions = Ref();
+      if ($.AXUIElementCopyActionNames(element, actions) !== 0 || !actions[0].containsObject($("AXPress"))) {
+        refuse("That control does not support AXPress. Choose a pressable control from tree.");
+      }
+      before = ax.pressState(row);
+    }
+    // Re-resolve the selector after preparation, then act on the original
+    // handle. Never let a moved row or a newly ambiguous label redirect input.
+    var current = ax.select(request.element);
+    if (!current || current.info.id !== row.info.id || current.info.enabled === false) {
+      refuse("The control changed. Check tree before choosing it again.");
+    }
+    mark(ax, element);
+    checkTarget();
+    var status = fill
+      ? $.AXUIElementSetAttributeValue(element, $("AXValue"), $(request.text))
+      : $.AXUIElementPerformAction(element, $("AXPress"));
+    // An AX reply can be lost even after the action ran. Repeat only reads.
+    for (var attempt = 0; attempt < 3; attempt++) {
+      wait([50, 150, 300][attempt]);
+      if (fill) {
+        if (ax.get(element, "AXValue") === request.text) return;
+      } else {
+        var after = ax.walk();
+        if (!after) continue;
+        var match = after.rows.find(function (item) { return item.info.id === row.info.id; });
+        if (match ? ax.pressState(match) !== before : !after.truncated) return;
+      }
+    }
+    throw new Error(status !== 0 ? "The app did not confirm the Accessibility action."
+      : fill ? "The field did not retain the requested value." : "The control showed no change after the press.");
+  }
   function snapshot(pid) {
     var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
     if (app.isNil() || app.terminated) return null;
@@ -192,26 +278,47 @@ export function createMacComputerDesktop() {
     },
     now: function () { return Number($.NSProcessInfo.processInfo.systemUptime) * 1000; },
     wait: wait,
-    send: function (request, target, checkTarget) {
-      if (!$.CGPreflightPostEventAccess()) throw new Error("Accessibility permission is required to send input.");
-      var layoutKey = createLayoutKeys();
-      var keystrokes = request.sub === "type"
-        ? textKeystrokes(request.text, layoutKey)
-        : [chordKeystroke(request.keyAction, layoutKey)];
-      try {
-        keystrokes.forEach(function (keystroke) { postKeystroke(target, keystroke, checkTarget); });
-      } finally {
-        // The window server drops posted events that the target has not taken
-        // yet when this process exits. A WebKit target took the last one within
-        // 10 ms of posting in QA; stay alive several times that long.
-        wait(DELIVERY_SETTLE_MS);
+    tree: function (request, target, beforeWrite) {
+      var ax = macAccessibility(target.pid);
+      if (request.full && !ax.get(ax.app, "AXManualAccessibility")) {
+        ObjC.bindFunction("AXUIElementSetAttributeValue", ["int", ["id", "id", "id"]]);
+        beforeWrite();
+        var status = $.AXUIElementSetAttributeValue(ax.app, $("AXManualAccessibility"), $(true));
+        // Electron creates renderer accessibility objects asynchronously.
+        wait(2200);
+        if (status !== 0 && !ax.get(ax.app, "AXManualAccessibility")) {
+          throw new Error("The app did not confirm full accessibility. Run tree without --full.");
+        }
       }
+      var tree = ax.walk();
+      if (!tree) { wait(100); tree = ax.walk(); }
+      if (!tree) throw new Error("The app exposed no accessible window. Check dure computer state.");
+      return { elements: tree.rows.map(function (row) { return row.info; }), truncated: tree.truncated, full: request.full };
+    },
+    send: function (request, target, checkTarget) {
+      return withPointer(request, target, function (mark) {
+        if (request.sub === "press" || request.sub === "fill") return actOnControl(request, target, checkTarget, mark);
+        if (!$.CGPreflightPostEventAccess()) throw new Error("Accessibility permission is required to send input.");
+        var layoutKey = createLayoutKeys();
+        var keystrokes = request.sub === "type"
+          ? textKeystrokes(request.text, layoutKey)
+          : [chordKeystroke(request.keyAction, layoutKey)];
+        mark();
+        try {
+          keystrokes.forEach(function (keystroke) { postKeystroke(target, keystroke, checkTarget); });
+        } finally {
+          // The window server drops events the target has not taken at exit.
+          wait(DELIVERY_SETTLE_MS);
+        }
+      });
     },
   };
 }
 
 function computerInputScript(request) {
   return `var request = ${JSON.stringify(request)};\n` +
+    (request.pointer ? showMacPointer.toString() + "\n" : "") +
+    (request.pointer || ["tree", "press", "fill"].includes(request.sub) ? macAccessibility.toString() + "\n" : "") +
     `${performComputerInput.toString()}\n${createMacComputerDesktop.toString()}\n` +
     `JSON.stringify(performComputerInput(request, createMacComputerDesktop()));`;
 }
