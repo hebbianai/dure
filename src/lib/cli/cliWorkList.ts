@@ -5,17 +5,18 @@ import { agentTitle } from "@/lib/agents/agentTitle";
 import { readNeedsPerson } from "@/lib/agents/needsPersonFacts";
 import { agentRelationsOfState } from "@/lib/agents/relations/agentRelationFacts";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
-import { recentAgent } from "@/lib/team/recentConversations";
 import {
 	type ListAgent,
 	type WorkConversationList,
 	type WorkConversationRow,
 	workConversationList,
+	workRowName,
 } from "@/lib/work/conversationList";
 import { changeWorkRow } from "@/lib/work/workListActions";
 import { workListAgents } from "@/lib/work/workListAgents";
 import { selectWorkRow, workIdentity } from "@/lib/work/workIdentity";
 import { useWorkListChoices } from "@/lib/work/workListStore";
+import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
 import { placedWorkRows, repositoryProject, rowChoices, sectionName, type WorkRowPlace } from "@/lib/work/workSections";
 import { durableAppStorage, useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -38,17 +39,22 @@ function currentList() {
 		useAgentAttention.getState().displayStates,
 		agentsActivityAt(state.agents, state.sessionActivity),
 	);
-	return workConversationList(listed, directConversations().getState().rows);
+	return workConversationList(listed, directConversations().getState().rows, startedRowKey(useWorkNewStore.getState()));
 }
 
-/** What the list calls the row (`useRowName`): the app's title for its agent,
- * else the name its conversation gives it. As text for a terminal: on one
- * line, without control characters. */
+/** The longest name a row says; the list cuts a longer one where it ends. */
+const NAME_CHARACTERS = 120;
+
+/** What the list calls the row (`useRowName`), as text for one line of a
+ * terminal: a control character in it is a space. */
 function rowName(row: WorkListRow): string | undefined {
 	const app = row.agent?.app;
-	const name = app ? agentTitle(app, useStore.getState()) : row.direct && recentAgent(row.direct)?.name;
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what goes
-	return name?.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim().slice(0, 200) || undefined;
+	const name = workRowName(row, app && agentTitle(app, useStore.getState()));
+	const shown = [...name]
+		.map((character) => ((character.codePointAt(0) ?? 0) < 32 || character === "\u007f" ? " " : character))
+		.join("")
+		.trim();
+	return [...shown].slice(0, NAME_CHARACTERS).join("") || undefined;
 }
 
 /** `place` is where the row stands in the list; a list says it. */

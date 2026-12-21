@@ -8,6 +8,8 @@ import { workShortIds } from "@/lib/work/workIdentity";
 import { clearWorkReminder } from "@/lib/work/workListActions";
 import { useWorkListChoices, workListStorage } from "@/lib/work/workListStore";
 import { noChoices } from "@/lib/work/workSections";
+import { agentFixture } from "@/test/agentFixtures";
+import type { Agent } from "@/types";
 
 const backend = vi.hoisted(() => ({
 	command: vi.fn(),
@@ -29,9 +31,13 @@ const app = vi.hoisted(() => ({
 	projects: [
 		{ id: "p-web", name: "web-app", path: "/repo/web-app", repositoryKey: "example.com/team/web-app" },
 		{ id: "p-web-on-server", name: "web-app", path: "/srv/web-app", sshHostId: "server", repositoryKey: "example.com/team/web-app" },
+		// Another repository that happens to have the same name.
+		{ id: "p-web-other", name: "web-app", path: "/repo/other/web-app", repositoryKey: "example.com/other/web-app" },
 	],
 }));
-vi.mock("@/store", () => ({ useStore: { getState: () => ({ pinnedPanes: {}, projects: app.projects }) } }));
+vi.mock("@/store", () => ({
+	useStore: { getState: () => ({ pinnedPanes: {}, projects: app.projects, sessionTitle: {}, sessionCwd: {} }) },
+}));
 
 const conversation = "dm-0123456789abcdef";
 const agentId = "agent-01234567aaaaaaaa";
@@ -51,7 +57,12 @@ function direct(profile: string, seq = 1): DirectConversation {
 
 describe("Work list controls", () => {
 	let directs: DirectConversation[];
-	let agents: (ListAgent & { app: { projectId: string } })[];
+	let agents: (ListAgent & { app: Agent })[];
+	/** One of the app's agents, named `name` there. */
+	const listed = (id: string, projectId: string, profile = "local", name = id) => ({
+		id, profile, managed: false, leads: false, needsPerson: false, session: "live" as const,
+		app: agentFixture({ id, projectId, name, nameSupplied: true }),
+	});
 	const list = () => workConversationList(agents, directs);
 	const rows = () => list().rows;
 	const run = (operation: string, params = {}) =>
@@ -77,11 +88,8 @@ describe("Work list controls", () => {
 	});
 
 	it("lists the rows in the list's order, each with where it stands in it", async () => {
-		const listed = (id: string, projectId: string, profile = "local") => ({
-			id, profile, managed: false, leads: false, needsPerson: false, session: "live" as const, app: { projectId },
-		});
 		agents = [
-			listed("agent-web-aaaaaaaa", "p-web"),
+			listed("agent-web-aaaaaaaa", "p-web", "local", "Web lead"),
 			listed("agent-copy-aaaaaaaa", "p-web-on-server", "server"),
 			listed("agent-release-aaaaaaaa", "p-web"),
 			listed("agent-elsewhere-aaaaaaaa", "p-gone"),
@@ -94,19 +102,43 @@ describe("Work list controls", () => {
 		await change("hide", "agent-hidden-aaaaaaaa");
 
 		const answer = await run("list", { profile: undefined });
+		const web = { kind: "project", key: "project:p-web", name: "web-app" };
 		expect(answer.rows.map((row) => [row.agentId, row.place])).toEqual([
 			// Unread words stay on top, out of their group.
 			[agentId, { kind: "waiting" }],
-			["agent-release-aaaaaaaa", { kind: "section", name: "Release" }],
+			["agent-release-aaaaaaaa", { kind: "section", key: "section:Release", name: "Release" }],
 			// This computer's copy and the server's are one repository: one group.
-			["agent-web-aaaaaaaa", { kind: "project", name: "web-app" }],
-			["agent-copy-aaaaaaaa", { kind: "project", name: "web-app" }],
+			["agent-web-aaaaaaaa", web],
+			["agent-copy-aaaaaaaa", web],
 			["agent-elsewhere-aaaaaaaa", { kind: "other" }],
 			["agent-hidden-aaaaaaaa", { kind: "not_shown" }],
 		]);
+		// Each row with the name the list shows for it: the app's title for its
+		// agent, else the one its conversation gives it.
+		expect(answer.rows.slice(0, 3).map((row) => row.name)).toEqual([agentId, "agent-release-aaaaaaaa", "Web lead"]);
 		// One backend's rows keep their places; a row asked for by itself has none to say.
-		expect((await run("list")).rows.map((row) => row.place)).toEqual([{ kind: "project", name: "web-app" }]);
+		expect((await run("list")).rows.map((row) => row.place)).toEqual([web]);
 		expect((await change("get", "agent-web-aaaaaaaa")).rows[0]).not.toHaveProperty("place");
+	});
+
+	it("keeps two repositories of one name two groups, by their own keys", async () => {
+		agents = [listed("agent-one-aaaaaaaa", "p-web"), listed("agent-two-aaaaaaaa", "p-web-other")];
+		directs = [];
+		const answer = await run("list", { profile: undefined });
+		expect(answer.rows.map((row) => [row.agentId, row.place])).toEqual([
+			["agent-one-aaaaaaaa", { kind: "project", key: "project:p-web", name: "web-app" }],
+			["agent-two-aaaaaaaa", { kind: "project", key: "project:p-web-other", name: "web-app" }],
+		]);
+	});
+
+	it("says a name on one line of a terminal, cut where a long one would run on", async () => {
+		agents = [
+			listed("agent-odd-aaaaaaaa", "p-web", "local", "Fix\nthe build\u001b[0m"),
+			listed("agent-long-aaaaaaaa", "p-web", "local", "n".repeat(300)),
+		];
+		directs = [];
+		const answer = await run("list", { profile: undefined });
+		expect(answer.rows.map((row) => row.name)).toEqual(["Fix the build [0m", "n".repeat(120)]);
 	});
 
 	it("persists a section for a remote conversation with no app agent, then ungroups it", async () => {

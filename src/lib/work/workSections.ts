@@ -151,8 +151,7 @@ const OTHER_GROUP = "other";
  * list (hidden, or left to search). `key` is the group's own (the one its
  * fold has): two projects of one name are two groups. */
 export type WorkRowPlace =
-	| { readonly kind: "waiting" | "not_shown" }
-	| { readonly kind: "other"; readonly key: string }
+	| { readonly kind: "waiting" | "other" | "not_shown" }
 	| { readonly kind: "section" | "project"; readonly key: string; readonly name: string };
 
 /** Every row with its place, in the list's order: what waits, then group by
@@ -167,7 +166,7 @@ export function placedWorkRows<R extends WorkConversationRow>(
 		...urgent.map((row) => ({ row, place: { kind: "waiting" } as WorkRowPlace })),
 		...groups.flatMap(({ key, name, section, rows }) => {
 			const place: WorkRowPlace =
-				name === undefined ? { kind: "other", key } : { kind: section ? "section" : "project", key, name };
+				name === undefined ? { kind: "other" } : { kind: section ? "section" : "project", key, name };
 			return rows.map((row) => ({ row, place }));
 		}),
 	];

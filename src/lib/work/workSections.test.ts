@@ -163,9 +163,9 @@ describe("the Work list's groups (#2651)", () => {
 		const placed = placedWorkRows({ rows: [...rows, hidden], every: [...rows, hidden, leftOut] }, choices, projectOf);
 		expect(placed.map(({ row: each, place }) => [each.key.split("\n")[1] ?? each.key, place])).toEqual([
 			["waits", { kind: "waiting" }],
-			["grouped", { kind: "section", name: "Release" }],
-			["docs-1", { kind: "project", name: "docs" }],
-			["web-1", { kind: "project", name: "web" }],
+			["grouped", { kind: "section", key: "section:Release", name: "Release" }],
+			["docs-1", { kind: "project", key: "project:p-docs", name: "docs" }],
+			["web-1", { kind: "project", key: "project:p-web", name: "web" }],
 			["unknown", { kind: "other" }],
 			["hidden", { kind: "not_shown" }],
 			["ended", { kind: "not_shown" }],

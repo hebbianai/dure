@@ -102,8 +102,8 @@ export function formatWorkRows({ rows }) {
   let over;
   for (const row of rows) {
     const heading = row.place && placeHeading(row.place);
-    // The group's own key: two projects of one name are two groups.
-    const group = heading && (row.place.key ?? row.place.kind);
+    // By the group's own key: two projects of one name are two groups.
+    const group = heading && `${row.place.kind}\n${row.place.key ?? ""}`;
     if (group !== over) {
       over = group;
       if (heading) lines.push(heading);
