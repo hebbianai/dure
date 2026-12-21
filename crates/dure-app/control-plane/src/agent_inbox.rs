@@ -3,11 +3,12 @@
 //! same path as `dure send --track` and is woken to read it. A terminal
 //! Session that no Dispatch binds has no inbox, as an Antigravity Session
 //! whose plugin was not installed (#2222): its agent is given the Message as
-//! text typed into its terminal, the way a wake is written (#1925). A Chat
-//! Agent receives the text as input in its conversation. What Dure writes
-//! itself reaches a running turn at the provider's next step, as messages
-//! from people and other agents do. What no running turn takes waits for the
-//! next turn. A message never answers an open request or interrupts a turn.
+//! text typed into its terminal, the way a wake is written (#1925). One from
+//! another computer waits for an inbox, whose bounds count what waits there
+//! ([`crate::client_link`]). A Chat Agent receives the text as input in its
+//! conversation. What Dure writes itself reaches a running turn at the
+//! provider's next step, as messages from people and other agents do. What
+//! no running turn takes waits for the next turn. A message never answers an open request or interrupts a turn.
 //!
 //! Each Message carries IDs its sender derives from what it reports, which
 //! are also its idempotency keys: a restarted control plane that sends the
@@ -17,7 +18,7 @@
 //! hears its children in one notice ([`crate::child_result_notices`]), which
 //! is given as input the way [`input_intent`] writes it.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, PoisonError};
 
 use dure_app::{
@@ -30,8 +31,8 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::HmuxSessionInspection;
 use crate::{
-    BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, dispatch_context_target,
-    exact_orchestration_context, interaction_wake, is_session_dispatch_unassigned, now_ms,
+    BackendDispatchError, ExactSessionMessageOpenBody, ServiceState, SessionDispatch,
+    dispatch_of_session, exact_orchestration_context, interaction_wake, now_ms,
     open_session_message, query_hmux_sessions,
 };
 use agent_orchestration::domain::InteractionSender;
@@ -215,8 +216,8 @@ async fn session_inbox(
 /// A live Session's inbox, or its terminal when no Dispatch binds it. Any
 /// other answer of the lookup is the inbox's to give when the Message opens.
 async fn terminal_inbox(state: &ServiceState, session: WorkflowSessionGenerationV1) -> AgentInbox {
-    match dispatch_context_target(state, &session).await {
-        Err(error) if is_session_dispatch_unassigned(&error) => AgentInbox::Terminal(session),
+    match dispatch_of_session(state, &session).await {
+        Ok(SessionDispatch::Unassigned) => AgentInbox::Terminal(session),
         _ => AgentInbox::Session(session),
     }
 }
@@ -312,15 +313,18 @@ async fn open_message(
 /// agent's next step, and refuses while a question, an approval, a dialog or
 /// the person's unsent input is open, so the sender tries again. A Message
 /// typed, or that the Host may have typed, is never typed again while this
-/// backend runs ([`TypedMessages`]).
+/// backend runs ([`TypedMessages`]); one being typed now is a Host that has
+/// not answered yet, to its other sender.
 async fn type_message(
     state: &ServiceState,
     session: WorkflowSessionGenerationV1,
     message: InboxMessage,
 ) -> Result<(), BackendDispatchError> {
     let key = message.ids.input_id;
-    let Some(claim) = state.typed_messages.claim(&key) else {
-        return Ok(());
+    let claim = match state.typed_messages.claim(&key) {
+        Claim::Typed => return Ok(()),
+        Claim::Typing => return Err(RECIPIENT_SILENT.into()),
+        Claim::Held(claim) => claim,
     };
     let text = typed_text(&format!("{}\n\n{}", message.title, message.markdown));
     let request =
@@ -351,54 +355,71 @@ fn typed_text(text: &str) -> String {
 /// The most Message keys [`TypedMessages`] remembers.
 const TYPED_MESSAGES_KEPT: usize = 4096;
 
-/// The Messages typed into terminals that have no inbox, by key, the oldest
-/// first. A sender hands a Message on again until all of its Messages are
-/// handed on, as an inbox's idempotency keys allow; a typed one must not be
-/// typed twice. Kept while the backend runs: one typed just before a restart
-/// that its sender had not yet recorded as handed on is typed once more.
+/// The Messages typed into terminals that have no inbox, by key: those
+/// typed, the oldest first, and those being typed now. A sender hands a
+/// Message on again until all of its Messages are handed on, as an inbox's
+/// idempotency keys allow; a typed one must not be typed twice. Kept while
+/// the backend runs: one typed just before a restart that its sender had not
+/// yet recorded as handed on is typed once more.
 #[derive(Default)]
-pub(crate) struct TypedMessages(Mutex<VecDeque<String>>);
+pub(crate) struct TypedMessages(Mutex<Keys>);
+
+#[derive(Default)]
+struct Keys {
+    typed: VecDeque<String>,
+    typing: HashSet<String>,
+}
+
+/// What [`TypedMessages::claim`] found for one key.
+enum Claim<'a> {
+    /// It was typed, or may have been.
+    Typed,
+    /// Another sender types it now.
+    Typing,
+    /// This sender types it.
+    Held(TypedClaim<'a>),
+}
 
 impl TypedMessages {
-    /// Holds `key` for one typing, or `None` when it was typed or is being
-    /// typed now.
-    fn claim(&self, key: &str) -> Option<TypedClaim<'_>> {
+    fn claim(&self, key: &str) -> Claim<'_> {
         let mut keys = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if keys.iter().any(|kept| kept == key) {
-            return None;
+        if keys.typed.iter().any(|typed| typed == key) {
+            return Claim::Typed;
         }
-        if keys.len() == TYPED_MESSAGES_KEPT {
-            keys.pop_front();
+        if !keys.typing.insert(key.to_owned()) {
+            return Claim::Typing;
         }
-        keys.push_back(key.to_owned());
-        Some(TypedClaim {
+        Claim::Held(TypedClaim {
             typed: self,
-            key: Some(key.to_owned()),
+            key: key.to_owned(),
+            kept: false,
         })
     }
 }
 
-/// One typing's hold on its key, let go unless it [`Self::keep`]s it.
+/// One typing's hold on its key: it lets go unless it [`Self::keep`]s it.
 struct TypedClaim<'a> {
     typed: &'a TypedMessages,
-    key: Option<String>,
+    key: String,
+    kept: bool,
 }
 
 impl TypedClaim<'_> {
     /// The Message was typed, or may have been.
     fn keep(mut self) {
-        self.key = None;
+        self.kept = true;
     }
 }
 
 impl Drop for TypedClaim<'_> {
     fn drop(&mut self) {
-        let Some(key) = self.key.take() else {
-            return;
-        };
         let mut keys = self.typed.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(at) = keys.iter().position(|kept| *kept == key) {
-            keys.remove(at);
+        keys.typing.remove(&self.key);
+        if self.kept {
+            if keys.typed.len() == TYPED_MESSAGES_KEPT {
+                keys.typed.pop_front();
+            }
+            keys.typed.push_back(std::mem::take(&mut self.key));
         }
     }
 }
@@ -485,4 +506,28 @@ fn already_opened(error: &BackendDispatchError) -> bool {
                 .as_ref()
                 .and_then(|details| details.get("reasonCode"))
                 .is_some_and(|code| code == "interaction_id_exists"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Claim, TypedMessages};
+
+    /// A Message being typed is busy to its other sender, never done: only
+    /// one typed, or that may have been, is done. A typing that failed lets
+    /// the next try type it.
+    #[test]
+    fn a_message_is_done_only_once_it_was_typed() {
+        let typed = TypedMessages::default();
+        let Claim::Held(first) = typed.claim("m") else {
+            panic!("the first sender types it");
+        };
+        assert!(matches!(typed.claim("m"), Claim::Typing));
+        drop(first);
+        let Claim::Held(again) = typed.claim("m") else {
+            panic!("a failed typing lets the next try type it");
+        };
+        again.keep();
+        assert!(matches!(typed.claim("m"), Claim::Typed));
+        assert!(matches!(typed.claim("n"), Claim::Held(_)));
+    }
 }

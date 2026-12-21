@@ -4048,12 +4048,31 @@ async fn dispatch_context_target(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
 ) -> Result<InteractionTarget, BackendDispatchError> {
+    match dispatch_of_session(state, session).await? {
+        SessionDispatch::Bound(target) => Ok(target),
+        SessionDispatch::Unassigned => Err(session_dispatch_unassigned()),
+    }
+}
+
+/// What binds a live Session generation.
+enum SessionDispatch {
+    /// The Dispatch whose inbox it reads.
+    Bound(InteractionTarget),
+    /// No Dispatch: [`session_dispatch_unassigned`].
+    Unassigned,
+}
+
+/// The Dispatch that binds this live Session generation, if any.
+async fn dispatch_of_session(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> Result<SessionDispatch, BackendDispatchError> {
     let error = match state
         .store
         .orchestration_target_for_exact_session(session)
         .await
     {
-        Ok(target) => return Ok(target),
+        Ok(target) => return Ok(SessionDispatch::Bound(target)),
         Err(error) => error,
     };
     if !matches!(&error, DomainStoreErrorV1::IdentityConflict { .. }) {
@@ -4066,7 +4085,7 @@ async fn dispatch_context_target(
         .map_err(dispatch_context_error)?;
     if inspection.target.is_none() {
         verify_exact_orchestration_session(state, session).await?;
-        return Err(session_dispatch_unassigned());
+        return Ok(SessionDispatch::Unassigned);
     }
     Err(orchestration_store_error(error)
         .with_disposition(BackendFailureDispositionV1::StaleGeneration))
@@ -4074,17 +4093,9 @@ async fn dispatch_context_target(
 
 /// Hmux observed this Session generation as live, but no Dispatch binds it,
 /// so it has no durable inbox yet. Only the Session's own context lookup can
-/// enroll it; a message to it cannot be delivered until then. Exact-session
-/// methods report this as terminal.
-/// Whether `error` says what [`session_dispatch_unassigned`] says.
-fn is_session_dispatch_unassigned(error: &BackendDispatchError) -> bool {
-    error
-        .details
-        .as_ref()
-        .and_then(|details| details.get("reasonCode"))
-        .is_some_and(|code| code == "session_dispatch_unassigned")
-}
-
+/// enroll it; no message opens in its inbox until then, and what this backend
+/// writes to its agent is typed instead ([`agent_inbox::AgentInbox`], #1925).
+/// Exact-session methods report this as terminal.
 fn session_dispatch_unassigned() -> BackendDispatchError {
     BackendDispatchError {
         code: "orchestration_generation_conflict".into(),
