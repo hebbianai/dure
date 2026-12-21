@@ -431,7 +431,7 @@ fn refused_steer_requeue(
 pub(crate) fn refused_steer_requeue_id(
     id: &dure_app::AgentClientMessageIdV1,
 ) -> Result<dure_app::AgentClientMessageIdV1, AgentConversationApiErrorV1> {
-    dure_app::AgentClientMessageIdV1::new(format!("{}-queued", id.as_str()))
+    dure_app::AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(id.as_str()))
         .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)
 }
 
