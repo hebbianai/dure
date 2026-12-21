@@ -244,12 +244,12 @@ pub(crate) fn warning_message_with_candidates(
     }
     body.push_str(" Builds in these projects' worktrees fail with \"No space left on device\" when it runs out.\n\n");
     if !candidates.is_empty() {
-        body.push_str("Largest reclaimable build outputs in merged, unused worktrees (code and commits stay):\n");
+        body.push_str("Largest reclaimable build outputs in merged, unused worktrees. Each command removes all eligible worktrees and build outputs in that project. Omit `--yes` to preview.\n");
         for candidate in candidates.iter().take(3) {
             body.push_str(&format!(
                 "- **{}** `{}` — reclaim with `dure storage reclaim --project {} --yes`\n",
                 gib(candidate.size_bytes),
-                candidate.path,
+                candidate.path.replace(['\n', '\r', '`'], "?"),
                 candidate.project_id,
             ));
         }
@@ -257,7 +257,7 @@ pub(crate) fn warning_message_with_candidates(
     }
     body.push_str(&format!(
         "- `dure storage` shows which worktrees hold the build output; `--project ID` measures one project.\n\
-         - `dure storage reclaim` lists the finished worktrees Dure created and removes nothing; with `--yes` it removes them. Branches and commits are kept.\n\n\
+         - `dure storage reclaim` lists eligible worktrees and build outputs. Add `--yes` to remove them. Branches and commits are kept.\n\n\
          This is the only warning until free space has recovered {} above its lowest point for an hour, or for 24 hours.",
         gib(line),
     ));
@@ -522,7 +522,7 @@ mod tests {
              It is falling about 15.0 GiB an hour, which reaches the 20.0 GiB line in about 3.0 hours. \
              Builds in these projects' worktrees fail with \"No space left on device\" when it runs out.\n\n\
              - `dure storage` shows which worktrees hold the build output; `--project ID` measures one project.\n\
-             - `dure storage reclaim` lists the finished worktrees Dure created and removes nothing; with `--yes` it removes them. Branches and commits are kept.\n\n\
+             - `dure storage reclaim` lists eligible worktrees and build outputs. Add `--yes` to remove them. Branches and commits are kept.\n\n\
              This is the only warning until free space has recovered 20.0 GiB above its lowest point for an hour, or for 24 hours."
         );
         let (title, body) = warning_message(&volume(12), Some(15 * GIB), &names[..1]);

@@ -234,7 +234,7 @@ fn entry(
             }
         })
     });
-    let reclaimable_build_outputs = if main {
+    let reclaimable_build_outputs = if main || worktree.locked || usage.incomplete {
         Vec::new()
     } else {
         reclaimable_build_outputs(

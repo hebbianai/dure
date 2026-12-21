@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::authority::{ReclaimMembership, reclaim_membership};
 use super::background::in_background;
-use super::disk_usage::{Measure, measure};
+use super::disk_usage::{Measure, is_build_output_path, measure};
 use super::disposable::head_is_merged_into_default_branch;
 use super::git_process::{GIT_TIMEOUT, capture_git_output};
 use super::reclaim::{
@@ -21,8 +21,9 @@ use super::reclaim::{
     repository_worktrees,
 };
 use super::{
-    GitCheckoutInstanceError, GitCheckoutRegistrationV1, observe_repository, path_string,
-    read_working_directory_claims, reobserve_git_checkout_instance_at,
+    GitCheckoutInstanceError, GitCheckoutRegistrationV1, INSTANCE_TOKEN_FILE, observe_checkout,
+    observe_repository, path_string, read_git_checkout_claims, read_instance_token,
+    read_working_directory_claims, receipt,
 };
 
 const CACHEDIR_TAG_FILE: &str = "CACHEDIR.TAG";
@@ -52,7 +53,7 @@ fn safe_relative_path(relative: &str) -> Option<PathBuf> {
             _ => return None,
         }
     }
-    (!clean.as_os_str().is_empty()).then_some(clean)
+    is_build_output_path(&clean).then_some(clean)
 }
 
 fn is_real_directory(path: &Path) -> bool {
@@ -99,6 +100,19 @@ fn is_git_ignored(checkout: &Path, relative: &Path) -> bool {
         GIT_TIMEOUT,
     )
     .is_ok_and(|output| output.status.success())
+        && capture_git_output(
+            checkout,
+            &[
+                "--literal-pathspecs",
+                "ls-files",
+                "--cached",
+                "--",
+                relative_text,
+            ],
+            None,
+            GIT_TIMEOUT,
+        )
+        .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
 }
 
 fn checkout_is_unused(
@@ -112,47 +126,57 @@ fn checkout_is_unused(
     if !read_working_directory_claims(checkout).is_ok_and(|claims| claims.is_empty()) {
         return false;
     }
-    if let Ok(instance) = reobserve_git_checkout_instance_at(repository, checkout)
-        && let Ok(repository_path) = path_string(repository, "repository path")
-    {
-        let registration = GitCheckoutRegistrationV1 {
-            repository_path,
-            instance,
-        };
-        if reclaim_membership(&registration).ok() == Some(ReclaimMembership::Held) {
+    let Ok(repo) = observe_repository(repository) else {
+        return false;
+    };
+    let Ok(observed) = observe_checkout(&repo.git_common_dir, checkout) else {
+        return false;
+    };
+    let token = observed.git_dir.join(INSTANCE_TOKEN_FILE);
+    // Worktrees created by Git may have no Dure token. A malformed or
+    // inaccessible token must never be mistaken for an unused worktree.
+    match fs::symlink_metadata(&token) {
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
+        Ok(metadata) if !metadata.is_file() => return false,
+        Ok(_) => {}
+    }
+    let Ok(instance) = read_instance_token(&token).and_then(|token| receipt(&observed, token))
+    else {
+        return false;
+    };
+    let Ok(repository_path) = path_string(repository, "repository path") else {
+        return false;
+    };
+    let registration = GitCheckoutRegistrationV1 {
+        repository_path,
+        instance,
+    };
+    match reclaim_membership(&registration) {
+        Ok(ReclaimMembership::Idle) => true,
+        // Adopted checkouts can carry agent claims without a creation record.
+        Ok(ReclaimMembership::NotCreated) => {
+            read_git_checkout_claims(&registration).is_ok_and(|claims| claims.is_empty())
+        }
+        _ => false,
+    }
+}
+
+fn missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Never follow an alias through a parent folder or cross into another repository.
+fn valid_target_directory(checkout: &Path, relative: &Path) -> bool {
+    let mut directory = checkout.to_path_buf();
+    for component in relative {
+        directory.push(component);
+        if !is_real_directory(&directory) || !missing(&directory.join(".git")) {
             return false;
         }
     }
-    true
-}
-
-fn contains_nested_git(directory: &Path) -> bool {
-    measure(directory, Measure::Everything, || false).map_or(true, |usage| {
-        usage.holds_repository || directory.join(".git").exists()
-    })
-}
-
-fn valid_target_directory(
-    checkout: &Path,
-    directory: &Path,
-    occupants: &Occupants,
-) -> Option<PathBuf> {
-    if !is_real_directory(directory) {
-        return None;
-    }
-    let canonical = dunce::canonicalize(directory).ok()?;
-    if canonical == checkout || !canonical.starts_with(checkout) {
-        return None;
-    }
-    if occupants.hold(&canonical) || !has_valid_cachedir_tag(&canonical) {
-        return None;
-    }
-    let relative = canonical.strip_prefix(checkout).ok()?;
-    let clean = safe_relative_path(relative.to_str()?)?;
-    if !is_git_ignored(checkout, &clean) || contains_nested_git(&canonical) {
-        return None;
-    }
-    Some(clean)
+    dunce::canonicalize(&directory).is_ok_and(|actual| actual == directory)
+        && has_valid_cachedir_tag(&directory)
+        && is_git_ignored(checkout, relative)
 }
 
 /// Ignored `CACHEDIR.TAG` build output folders in a merged, unused linked
@@ -166,23 +190,29 @@ pub(super) fn reclaimable_build_outputs(
 ) -> Vec<GitCheckoutBuildOutputCandidate> {
     if build_output_sizes.is_empty()
         || reclaim.is_some_and(|candidate| candidate.hold.is_none())
+        || occupants.hold(checkout)
         || !checkout_is_unused(repository, checkout, reclaim)
         || !head_is_merged_into_default_branch(checkout).unwrap_or(false)
     {
         return Vec::new();
     }
-    let checkout_path = checkout.to_string_lossy().into_owned();
+    let Some(checkout_path) = checkout.to_str() else {
+        return Vec::new();
+    };
     let mut found = Vec::new();
     for (directory, size_bytes) in build_output_sizes {
         if *size_bytes == 0 {
             continue;
         }
-        let Some(relative) = valid_target_directory(checkout, directory, occupants) else {
+        let Some(relative) = directory.strip_prefix(checkout).ok().and_then(Path::to_str) else {
             continue;
         };
+        if !valid_target_directory(checkout, Path::new(relative)) {
+            continue;
+        }
         found.push(GitCheckoutBuildOutputCandidate {
-            checkout_path: checkout_path.clone(),
-            relative_path: relative.to_string_lossy().into_owned(),
+            checkout_path: checkout_path.to_owned(),
+            relative_path: relative.to_owned(),
             size_bytes: *size_bytes,
         });
     }
@@ -229,6 +259,16 @@ fn reclaim_one(
         })
         .ok_or_else(changed)?;
     let checkout = dunce::canonicalize(&worktree.path).map_err(|_| changed())?;
+    if worktree.locked {
+        return Ok(GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::Locked,
+        });
+    }
+    if occupants.hold(&checkout) {
+        return Ok(GitCheckoutReclaimOutcome::Kept {
+            hold: GitCheckoutReclaimHold::ContainsCheckout,
+        });
+    }
     if !checkout_is_unused(&root, &checkout, None) {
         return Ok(GitCheckoutReclaimOutcome::Kept {
             hold: GitCheckoutReclaimHold::InUse,
@@ -238,29 +278,24 @@ fn reclaim_one(
         return Err(changed());
     }
     let target = checkout.join(&relative);
-    if !is_real_directory(&target) {
+    if !valid_target_directory(&checkout, &relative) {
         return Err(changed());
     }
-    let canonical = dunce::canonicalize(&target).map_err(|_| changed())?;
-    if canonical == checkout || !canonical.starts_with(&checkout) {
-        return Err(changed());
-    }
-    if occupants.hold(&canonical) {
+    let usage =
+        in_background(|| measure(&target, Measure::Everything, || false)).map_err(|_| changed())?;
+    if usage.holds_repository || usage.incomplete {
         return Ok(GitCheckoutReclaimOutcome::Kept {
             hold: GitCheckoutReclaimHold::ContainsCheckout,
         });
     }
-    if !has_valid_cachedir_tag(&canonical) || !is_git_ignored(&checkout, &relative) {
+    // A large target can take time to walk. Recheck before removing it.
+    if !checkout_is_unused(&root, &checkout, None)
+        || !head_is_merged_into_default_branch(&checkout).unwrap_or(false)
+        || !valid_target_directory(&checkout, &relative)
+    {
         return Err(changed());
     }
-    let usage = in_background(|| measure(&canonical, Measure::Everything, || false))
-        .map_err(|_| changed())?;
-    if usage.holds_repository || canonical.join(".git").exists() {
-        return Ok(GitCheckoutReclaimOutcome::Kept {
-            hold: GitCheckoutReclaimHold::ContainsCheckout,
-        });
-    }
-    fs::remove_dir_all(&canonical).map_err(|error| {
+    fs::remove_dir_all(&target).map_err(|error| {
         GitCheckoutInstanceError::new(
             "build_output_remove_failed",
             format!("could not remove build output: {error}"),
@@ -333,6 +368,118 @@ mod tests {
             "keep my edits\n",
             "code and uncommitted files stay intact"
         );
+    }
+
+    fn offered_target() -> (Repository, GitCheckoutBuildOutputCandidate) {
+        let repo = Repository::new();
+        let checkout = repo.path("merged");
+        git(
+            &repo.root,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "merged",
+                checkout.to_str().unwrap(),
+            ],
+        );
+        fs::write(checkout.join(".gitignore"), "target/\nother/\n").unwrap();
+        write_cachedir_tag(&checkout.join("target"));
+        let storage = crate::inspect_checkout_storage(&repo.root, &[]).unwrap();
+        let candidate = storage
+            .checkouts
+            .into_iter()
+            .flat_map(|entry| entry.reclaimable_build_outputs)
+            .next()
+            .unwrap();
+        (repo, candidate)
+    }
+
+    #[test]
+    fn requests_cannot_substitute_an_ignored_folder_or_follow_a_symlink() {
+        let (repo, mut candidate) = offered_target();
+        let checkout = Path::new(&candidate.checkout_path);
+        write_cachedir_tag(&checkout.join("other"));
+        std::os::unix::fs::symlink(checkout, checkout.join("alias")).unwrap();
+        for relative in [
+            "other",
+            "alias/target",
+            "../target",
+            ".git/target",
+            "target/target",
+        ] {
+            candidate.relative_path = relative.to_owned();
+            assert!(
+                matches!(
+                    reclaim_build_output(&repo.root, &candidate, &[]),
+                    GitCheckoutReclaimOutcome::Failed { .. }
+                ),
+                "{relative}"
+            );
+        }
+        assert!(checkout.join("other/artifact.bin").exists());
+        assert!(checkout.join("target/artifact.bin").exists());
+    }
+
+    #[test]
+    fn a_staged_file_or_nested_repository_after_inspection_blocks_removal() {
+        let (repo, candidate) = offered_target();
+        let checkout = Path::new(&candidate.checkout_path);
+        let kept = || {
+            assert!(!matches!(
+                reclaim_build_output(&repo.root, &candidate, &[]),
+                GitCheckoutReclaimOutcome::Removed { .. }
+            ));
+            assert!(checkout.join("target/artifact.bin").exists());
+            assert!(
+                crate::inspect_checkout_storage(&repo.root, &[])
+                    .unwrap()
+                    .checkouts
+                    .iter()
+                    .all(|entry| entry.reclaimable_build_outputs.is_empty())
+            );
+        };
+        git(checkout, &["add", "-f", "target/artifact.bin"]);
+        kept();
+        git(checkout, &["reset", "--", "target/artifact.bin"]);
+        fs::create_dir_all(checkout.join("target/nested/.git")).unwrap();
+        kept();
+    }
+
+    #[test]
+    fn a_protected_root_lock_or_new_claim_on_an_adopted_checkout_blocks_removal() {
+        let (repo, candidate) = offered_target();
+        let checkout = Path::new(&candidate.checkout_path);
+        let kept = |protected: &[PathBuf]| {
+            assert!(matches!(
+                reclaim_build_output(&repo.root, &candidate, protected),
+                GitCheckoutReclaimOutcome::Kept { .. }
+            ));
+            assert!(checkout.join("target/artifact.bin").exists());
+        };
+        kept(&[checkout.to_path_buf()]);
+        git(&repo.root, &["worktree", "lock", &candidate.checkout_path]);
+        kept(&[]);
+        git(
+            &repo.root,
+            &["worktree", "unlock", &candidate.checkout_path],
+        );
+        let registration = crate::capture_git_checkout_registration(checkout)
+            .unwrap()
+            .unwrap();
+        crate::claim_git_checkout_registration(
+            checkout,
+            &crate::checkout_fixture::operation("agent-claim"),
+            Some(&registration),
+        )
+        .unwrap();
+        kept(&[]);
+        fs::write(
+            Path::new(&registration.instance.git_dir).join(INSTANCE_TOKEN_FILE),
+            "damaged",
+        )
+        .unwrap();
+        kept(&[]);
     }
 
     #[test]

@@ -45,7 +45,9 @@ pub(super) struct Usage {
     pub(super) build_output_bytes: u64,
     /// The build output folders, sorted.
     pub(super) build_outputs: Vec<PathBuf>,
-    /// Each build output folder and its allocated bytes, sorted by path.
+    /// An incomplete scan cannot authorize deletion.
+    pub(super) incomplete: bool,
+    /// Only folders without a nested repository, sorted by path.
     pub(super) build_output_sizes: Vec<(PathBuf, u64)>,
     /// A `.git` entry lies below the root, other than the root's own: another
     /// repository or worktree, which removing the root would delete with it.
@@ -87,6 +89,19 @@ impl Place {
     }
 }
 
+/// Apply the same depth, exclusions and directory name to a reclaim request
+/// as to the scan that offered it. Only the outermost target is ever offered.
+pub(super) fn is_build_output_path(path: &Path) -> bool {
+    let mut place = Place::Searching(MAX_BUILD_OUTPUT_DEPTH);
+    for part in path {
+        if !matches!(place, Place::Searching(_)) {
+            return false;
+        }
+        place = place.of_child(part.to_str(), 0);
+    }
+    matches!(place, Place::BuildOutput(_))
+}
+
 /// Measures `root`, or as much of it as was read once `stopped` says so, asked
 /// before each folder. Symbolic links are counted, never followed. A file with several hard links counts once, and
 /// only when every link lies in the measured part (Cargo links each built
@@ -101,7 +116,8 @@ pub(super) fn measure(
     let mut total = AllocatedBytes::default();
     let mut build_output = AllocatedBytes::default();
     let mut build_outputs = Vec::new();
-    let mut per_output: Vec<AllocatedBytes> = Vec::new();
+    let mut per_output: Vec<(AllocatedBytes, bool)> = Vec::new();
+    let mut incomplete = false;
     let mut holds_repository = false;
     let mut pending = vec![(root.to_path_buf(), Place::Searching(MAX_BUILD_OUTPUT_DEPTH))];
     while let Some((directory, place)) = pending.pop() {
@@ -111,10 +127,16 @@ pub(super) fn measure(
             });
         }
         let Ok(entries) = std::fs::read_dir(&directory) else {
+            incomplete = true;
             continue;
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                incomplete = true;
+                continue;
+            };
             let Ok(metadata) = entry.metadata() else {
+                incomplete = true;
                 continue;
             };
             holds_repository |= what == Measure::Everything
@@ -132,9 +154,11 @@ pub(super) fn measure(
                 build_output.add(&metadata);
                 if output_index == per_output.len() {
                     build_outputs.push(entry.path());
-                    per_output.push(AllocatedBytes::default());
+                    per_output.push((AllocatedBytes::default(), false));
                 }
-                per_output[output_index].add(&metadata);
+                let (bytes, nested) = &mut per_output[output_index];
+                bytes.add(&metadata);
+                *nested |= entry.file_name() == GIT_ENTRY;
             }
             if !metadata.is_dir() {
                 continue;
@@ -144,16 +168,16 @@ pub(super) fn measure(
             }
         }
     }
-    let mut build_output_sizes: Vec<(PathBuf, u64)> = build_outputs
-        .into_iter()
-        .zip(per_output.into_iter().map(AllocatedBytes::total))
+    let mut build_output_sizes: Vec<_> = build_outputs
+        .iter()
+        .zip(per_output)
+        .filter(|(_, (_, nested))| !nested)
+        .map(|(path, (bytes, _))| (path.clone(), bytes.total()))
         .collect();
     build_output_sizes.sort_by(|left, right| left.0.cmp(&right.0));
-    let build_outputs = build_output_sizes
-        .iter()
-        .map(|(path, _)| path.clone())
-        .collect();
+    build_outputs.sort();
     Ok(Usage {
+        incomplete,
         total_bytes: total.total(),
         build_output_bytes: build_output.total(),
         build_outputs,

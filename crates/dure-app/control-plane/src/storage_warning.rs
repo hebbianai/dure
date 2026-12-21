@@ -2,7 +2,7 @@
 //! holding their projects runs short of space ([`crate::storage_pressure`]).
 //!
 //! Every few minutes the loop reads the free space of each volume holding a
-//! registered project; it measures no folder. While an episode is open, the
+//! registered project. It scans folders only before sending a warning. The
 //! lead of each Run in those projects whose child Agent is still live (the
 //! Agent or Session that started it, from the backend's one map of Run links)
 //! receives one Message through the inbox child results use
@@ -245,7 +245,9 @@ const MAX_WARNING_CANDIDATES: usize = 3;
 async fn largest_reclaimable_build_outputs(
     state: &ServiceState,
     projects: &[ProjectProjection],
+    volume_id: &str,
 ) -> Vec<ReclaimableBuildOutputHint> {
+    let volume_id = volume_id.to_owned();
     let Ok(catalog) = projects_catalog(state).await else {
         return Vec::new();
     };
@@ -279,10 +281,13 @@ async fn largest_reclaimable_build_outputs(
             let measured = listing.measure(|| Instant::now() >= deadline);
             for checkout in measured.checkouts {
                 for candidate in checkout.reclaimable_build_outputs {
-                    let path = Path::new(&candidate.checkout_path)
-                        .join(&candidate.relative_path)
-                        .to_string_lossy()
-                        .into_owned();
+                    let path = Path::new(&candidate.checkout_path).join(&candidate.relative_path);
+                    if !dure_git_checkout::checkout_volume(&path)
+                        .is_some_and(|volume| volume.id == volume_id)
+                    {
+                        continue;
+                    }
+                    let path = path.to_string_lossy().into_owned();
                     found.push(ReclaimableBuildOutputHint {
                         project_id: project_id.clone(),
                         path,
@@ -321,7 +326,7 @@ async fn warn_leads(
     if !has_unsettled {
         return false;
     }
-    let candidates = largest_reclaimable_build_outputs(state, projects).await;
+    let candidates = largest_reclaimable_build_outputs(state, projects, &volume.id).await;
     let Some(warning) = warnings.volumes.get_mut(&volume.id) else {
         return false;
     };
