@@ -250,15 +250,143 @@ fn recovered_presentation_seeds_successor_without_consuming_output_sequence() {
             .output_seq,
         1
     );
-    // The shipping core keeps the recovered rows in Host-owned history from
-    // here on (view_projection's
-    // recovered_visible_rows_survive_successor_redraw_as_normal_history).
     let combined = successor.snapshot(ScreenSnapshotProfile::Full).unwrap();
     assert_eq!(combined.recovered_presentation, Some(Box::new(recovered)));
     assert_eq!(combined.sequence_through, 1);
     let mut restored = vt100_parser(combined.rows, combined.columns, DEFAULT_SCROLLBACK_ROWS);
     restored.process(&combined.repaint_bytes);
     assert!(restored.screen().contents().contains("after-reboot"));
+    restored.screen_mut().set_scrollback(usize::MAX);
+    assert!(
+        restored.screen().contents().contains("before-reboot"),
+        "plain repaint must draw recovered predecessor rows from durable history above hot history"
+    );
+
+    let viewport = successor
+        .snapshot(ScreenSnapshotProfile::ViewportOnly)
+        .unwrap();
+    assert_eq!(
+        viewport.actual_profile,
+        Some(ScreenSnapshotProfile::ViewportOnly)
+    );
+    assert!(!String::from_utf8_lossy(&viewport.repaint_bytes).contains("before-reboot"));
+}
+
+#[test]
+fn oversized_history_repaint_drops_oldest_rows_while_preserving_styles_and_screen() {
+    let limits = TerminalReplayLimits {
+        max_snapshot_bytes: 900,
+        ..TerminalReplayLimits::default()
+    };
+    let mut replay = TerminalReplay::new(fence(), 4, 24, limits.clone()).unwrap();
+    for line in 0..120 {
+        replay
+            .ingest_output(format!("\x1b[32mhist-{line:03}\x1b[0m\r\n").as_bytes())
+            .unwrap();
+    }
+    replay.ingest_output(b"\x1b[31mactive-red\x1b[0m").unwrap();
+
+    let full = replay.snapshot(ScreenSnapshotProfile::Full).unwrap();
+    assert!(full.truncated);
+    assert!(full.repaint_bytes.len() <= limits.max_snapshot_bytes);
+    assert_eq!(full.actual_profile, None);
+
+    let mut restored = vt100_parser(full.rows, full.columns, 200);
+    restored.process(&full.repaint_bytes);
+    assert!(restored.screen().contents().contains("active-red"));
+    assert_eq!(
+        restored.screen().cell(3, 0).unwrap().fgcolor(),
+        vt100::Color::Idx(1),
+        "visible active screen styles must survive history trimming"
+    );
+
+    let retained_scrollback = {
+        restored.screen_mut().set_scrollback(usize::MAX);
+        restored.screen().scrollback()
+    };
+    assert!(
+        retained_scrollback > 0 && retained_scrollback < 117,
+        "expected partial history retention after dropping oldest rows, got {retained_scrollback}"
+    );
+    let mut all_scrollback = String::new();
+    for offset in (1..=retained_scrollback).rev() {
+        restored.screen_mut().set_scrollback(offset);
+        all_scrollback.push_str(&restored.screen().rows(0, full.columns).next().unwrap());
+        all_scrollback.push('\n');
+    }
+    assert!(
+        !all_scrollback.contains("hist-000"),
+        "oldest history rows should be dropped first"
+    );
+    assert!(
+        all_scrollback.contains("hist-116"),
+        "newest history rows must be retained: {all_scrollback:?}"
+    );
+    restored.screen_mut().set_scrollback(1);
+    assert_eq!(
+        restored.screen().cell(0, 0).unwrap().fgcolor(),
+        vt100::Color::Idx(2),
+        "retained history rows must keep their styles"
+    );
+}
+
+#[test]
+fn recovered_native_checkpoint_preserves_cold_history_styles_and_soft_wraps_after_rehost() {
+    let mut predecessor =
+        TerminalReplay::new(fence(), 4, 10, TerminalReplayLimits::default()).unwrap();
+    predecessor
+        .ingest_output(
+            b"\x1b[31mRED-SOFT-WRAP\x1b[0m\r\nNORMAL-ANCHOR\r\n\x1b[?1049h\x1b[HALT-ACTIVE",
+        )
+        .unwrap();
+    let checkpoint = predecessor.checkpoint().unwrap();
+    assert!(checkpoint.alternate_screen);
+
+    let mut successor_fence = fence();
+    successor_fence.session_id = "successor-native".into();
+    successor_fence.runner_instance = "runner-2".into();
+    successor_fence.host_instance_id = "host-2".into();
+    successor_fence.terminal_epoch = "terminal-2".into();
+    let mut successor =
+        TerminalReplay::new(successor_fence, 4, 10, TerminalReplayLimits::default()).unwrap();
+    successor
+        .restore_checkpoint(
+            RecoveredPresentation {
+                source_fence: checkpoint.fence.clone(),
+                sequence_through: checkpoint.sequence_through,
+                captured_unix_ms: 20,
+                truncated: false,
+            },
+            checkpoint,
+        )
+        .unwrap();
+
+    successor
+        .ingest_output(b"\x1b[?1049l\r\nPOST-REHOST\r\n")
+        .unwrap();
+    let snapshot = successor.snapshot(ScreenSnapshotProfile::Full).unwrap();
+    assert!(!snapshot.alternate_screen);
+    assert!(!snapshot.truncated);
+
+    let mut restored = vt100_parser(snapshot.rows, snapshot.columns, 100);
+    restored.process(&snapshot.repaint_bytes);
+    assert!(restored.screen().contents().contains("POST-REHOST"));
+    restored.screen_mut().set_scrollback(usize::MAX);
+    assert!(restored.screen().scrollback() > 0);
+    assert_eq!(
+        restored.screen().cell(0, 0).unwrap().fgcolor(),
+        vt100::Color::Idx(1)
+    );
+    assert!(restored.screen().row_wrapped(0));
+    let mut combined = String::new();
+    let depth = restored.screen().scrollback();
+    for offset in (1..=depth).rev() {
+        restored.screen_mut().set_scrollback(offset);
+        combined.push_str(&restored.screen().rows(0, snapshot.columns).next().unwrap());
+        combined.push('\n');
+    }
+    assert!(combined.contains("RED-SOFT-W"));
+    assert!(combined.contains("NORMAL-ANC"));
 }
 
 #[test]

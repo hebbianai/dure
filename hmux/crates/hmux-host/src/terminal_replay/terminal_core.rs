@@ -1,4 +1,6 @@
 #[cfg(feature = "ghostty-core")]
+use super::cold_history::ColdHistoryProjectionSource;
+#[cfg(feature = "ghostty-core")]
 use super::composite_viewport_source::HotHistoryViewportSource;
 use super::line_reading::RowCell;
 #[cfg(feature = "ghostty-core")]
@@ -76,6 +78,7 @@ pub(super) trait TerminalCore: Send {
         &self,
         profile: ScreenSnapshotProfile,
         maximum: usize,
+        #[cfg(feature = "ghostty-core")] cold_history: Option<&ColdHistoryProjectionSource>,
     ) -> Result<SnapshotRepaint, TerminalReplayError>;
     fn checkpoint(&self, maximum: usize) -> Result<TerminalCoreCheckpoint, TerminalReplayError>;
     #[cfg(feature = "ghostty-core")]
