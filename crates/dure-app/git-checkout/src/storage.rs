@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use super::build_output_reclaim::{GitCheckoutBuildOutputCandidate, reclaimable_build_outputs};
 use super::disk_usage::{Measure, StoppedWalk, measure};
 use super::disposable::head_is_merged_into_default_branch;
 use super::reclaim::{
@@ -94,6 +95,10 @@ pub struct GitCheckoutStorageEntry {
     pub reclaim: Option<GitCheckoutReclaimCandidate>,
     /// Present when `reclaim` offers it for removal.
     pub reclaim_reason: Option<GitCheckoutReclaimReason>,
+    /// Ignored `CACHEDIR.TAG` build output folders in a merged, unused linked
+    /// worktree that may be removed without deleting the worktree (#2685).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reclaimable_build_outputs: Vec<GitCheckoutBuildOutputCandidate>,
 }
 
 /// Why a removable worktree can go.
@@ -155,7 +160,14 @@ impl GitCheckoutListing {
             } else {
                 classify(&self.root, worktree, &self.occupants)
             };
-            entry(worktree, main, reclaim, &stopped)
+            entry(
+                &self.root,
+                worktree,
+                main,
+                reclaim,
+                &self.occupants,
+                &stopped,
+            )
         });
         let mut storage = GitCheckoutStorage {
             repository_path: self.repository_path.clone(),
@@ -195,9 +207,11 @@ fn checkout_path(worktree: &ListedWorktree) -> PathBuf {
 /// One walk per checkout: a removable one is measured whole, with its build
 /// output counted on the way; any other only where build output can be.
 fn entry(
+    repository: &Path,
     worktree: &ListedWorktree,
     main: bool,
     mut reclaim: Option<GitCheckoutReclaimCandidate>,
+    occupants: &Occupants,
     stopped: impl Fn() -> bool,
 ) -> Result<GitCheckoutStorageEntry, StoppedWalk> {
     let path = checkout_path(worktree);
@@ -220,6 +234,17 @@ fn entry(
             }
         })
     });
+    let reclaimable_build_outputs = if main || worktree.locked || usage.incomplete {
+        Vec::new()
+    } else {
+        reclaimable_build_outputs(
+            repository,
+            &path,
+            reclaim.as_ref(),
+            occupants,
+            &usage.build_output_sizes,
+        )
+    };
     Ok(GitCheckoutStorageEntry {
         build_output_bytes: usage.build_output_bytes,
         path: path.to_string_lossy().into_owned(),
@@ -227,6 +252,7 @@ fn entry(
         main,
         reclaim,
         reclaim_reason,
+        reclaimable_build_outputs,
     })
 }
 

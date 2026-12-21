@@ -1,0 +1,97 @@
+// @vitest-environment jsdom
+import { renderHook } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { agentFixture, stopFenceFixture } from "@/test/agentFixtures";
+import type { Agent, AgentRuntimeBindingV1 } from "@/types";
+
+const mocks = vi.hoisted(() => ({
+	startManagedAgentFirstSession: vi.fn(),
+	recoverManagedConversationPane: vi.fn(),
+}));
+
+vi.mock("@/lib/sessions/launch/managedAgentFirstStart", async (importOriginal) => {
+	const actual =
+		await importOriginal<
+			typeof import("@/lib/sessions/launch/managedAgentFirstStart")
+		>();
+	return {
+		...actual,
+		startManagedAgentFirstSession: mocks.startManagedAgentFirstSession,
+	};
+});
+
+vi.mock("@/lib/sessions/managed/managedConversationRecovery", () => ({
+	recoverManagedConversationPane: mocks.recoverManagedConversationPane,
+}));
+
+import { useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
+
+const sshNeverStartedBinding: AgentRuntimeBindingV1 = {
+	schemaVersion: 1,
+	runtime: "hmux_managed_v1",
+	source: "ssh",
+	hostId: "host-1",
+	sessionId: "agent-1",
+	workspaceId: "project-1",
+	createIdempotencyKey: "create-1",
+	commandBridgeNonce: "bridge-1",
+};
+
+function agentWith(runtimeBinding: AgentRuntimeBindingV1): Agent {
+	return agentFixture({
+		id: "agent-1",
+		sessionId: "agent-1",
+		sessionKind: "ssh",
+		conversationId: "conv-1",
+		runtimeBinding,
+	});
+}
+
+describe("useEndedSessionRecovery", () => {
+	beforeEach(() => {
+		mocks.startManagedAgentFirstSession.mockReset().mockResolvedValue(true);
+		mocks.recoverManagedConversationPane.mockReset().mockResolvedValue(undefined);
+	});
+
+	it("starts a never-created SSH Agent via Resume and exposes startSession for Reconnect", async () => {
+		const neverStarted = agentWith(sshNeverStartedBinding);
+		const { result } = renderHook(() =>
+			useEndedSessionRecovery(neverStarted, {
+				showAgent: vi.fn(),
+				close: vi.fn(),
+			}),
+		);
+
+		expect(result.current.recovery.startSession).toBeTypeOf("function");
+		await result.current.recovery.resume();
+		expect(mocks.startManagedAgentFirstSession).toHaveBeenCalledExactlyOnceWith(
+			neverStarted.id,
+		);
+		expect(mocks.recoverManagedConversationPane).not.toHaveBeenCalled();
+
+		await result.current.recovery.startSession?.();
+		expect(mocks.startManagedAgentFirstSession).toHaveBeenCalledTimes(2);
+	});
+
+	it("recovers an already-created SSH Agent without exposing startSession", async () => {
+		const started = agentWith({
+			...sshNeverStartedBinding,
+			stopFence: stopFenceFixture(),
+		});
+		const { result } = renderHook(() =>
+			useEndedSessionRecovery(started, {
+				showAgent: vi.fn(),
+				close: vi.fn(),
+			}),
+		);
+
+		expect(result.current.recovery.startSession).toBeUndefined();
+		await result.current.recovery.resume();
+		expect(mocks.recoverManagedConversationPane).toHaveBeenCalledExactlyOnceWith(
+			started.id,
+			`agent:${started.id}`,
+			"conv-1",
+		);
+		expect(mocks.startManagedAgentFirstSession).not.toHaveBeenCalled();
+	});
+});

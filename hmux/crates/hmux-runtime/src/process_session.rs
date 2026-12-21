@@ -903,6 +903,11 @@ mod tests {
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Stdio};
 
+    const BACKGROUND_JOB_FIXTURE_ENV: &str = "HMUX_TEST_BACKGROUND_JOB";
+    const GROUP_CHURN_FIXTURE_ENV: &str = "HMUX_TEST_GROUP_CHURN";
+    const DESCENDANT_PID_PREFIX: &str = "HMUX_DESCENDANT_PID=";
+    const GROUP_CHURN_READY_MARKER: &str = "HMUX_GROUP_CHURN_READY";
+
     struct TestProvider {
         child: Child,
         leader: libc::pid_t,
@@ -919,43 +924,88 @@ mod tests {
             Self::with_background_job("sleep 30")
         }
 
-        /// A provider shell that runs `job` in the background, in its own
-        /// process group, and the job's process id.
+        /// A provider leader that runs `job` in the background, in its own
+        /// process group without relying on interactive shell job control, and
+        /// the job's process id.
         fn with_background_job(job: &str) -> (Self, libc::pid_t) {
-            let mut command = std::process::Command::new("/bin/sh");
+            let mut command = std::process::Command::new(
+                std::env::current_exe().expect("test executable path must be available"),
+            );
             command
                 .args([
-                    "-c",
-                    &format!("set -m; {job} & child=$!; echo \"$child\"; wait \"$child\""),
+                    "--ignored",
+                    "--exact",
+                    "process_session::tests::background_job_leader_fixture",
+                    "--nocapture",
+                    "--test-threads=1",
                 ])
-                .stdout(Stdio::piped());
+                .env(BACKGROUND_JOB_FIXTURE_ENV, job)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
             let mut child = Self::spawn_child(command);
-            let mut line = String::new();
-            BufReader::new(
+            let mut reader = BufReader::new(
                 child
                     .stdout
                     .take()
                     .expect("descendant fixture must expose stdout"),
-            )
-            .read_line(&mut line)
-            .expect("descendant fixture must report its child");
-            let descendant = line
-                .trim()
-                .parse()
-                .expect("descendant fixture must report a process id");
+            );
+            let mut line = String::new();
+            let descendant = loop {
+                line.clear();
+                let read = reader
+                    .read_line(&mut line)
+                    .expect("descendant fixture must report its child");
+                assert!(read > 0, "descendant fixture exited before reporting child");
+                if let Some((_, pid)) = line.trim().split_once(DESCENDANT_PID_PREFIX) {
+                    break pid
+                        .parse()
+                        .expect("descendant fixture must report a valid process id");
+                }
+            };
             let leader = libc::pid_t::try_from(child.id()).expect("test process id must fit");
             (Self { child, leader }, descendant)
         }
 
         fn with_group_churn() -> Self {
-            let mut command = std::process::Command::new("/bin/sh");
+            let mut command = std::process::Command::new(
+                std::env::current_exe().expect("test executable path must be available"),
+            );
             command
                 .args([
-                    "-c",
-                    "set -m; trap '' HUP TERM; while :; do (sleep 0.01) & wait $!; done",
+                    "--ignored",
+                    "--exact",
+                    "process_session::tests::group_churn_leader_fixture",
+                    "--nocapture",
+                    "--test-threads=1",
                 ])
+                .env(GROUP_CHURN_FIXTURE_ENV, "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::null());
-            Self::spawn(command)
+            let mut child = Self::spawn_child(command);
+            let mut reader = BufReader::new(
+                child
+                    .stdout
+                    .take()
+                    .expect("group churn fixture must expose stdout"),
+            );
+            let mut line = String::new();
+            loop {
+                line.clear();
+                let read = reader
+                    .read_line(&mut line)
+                    .expect("group churn fixture must report readiness");
+                assert!(
+                    read > 0,
+                    "group churn fixture exited before reporting readiness"
+                );
+                if line.contains(GROUP_CHURN_READY_MARKER) {
+                    break;
+                }
+            }
+            let leader = libc::pid_t::try_from(child.id()).expect("test process id must fit");
+            Self { child, leader }
         }
 
         fn spawn(command: std::process::Command) -> Self {
@@ -1121,16 +1171,106 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "run in its own session by TestProvider::with_background_job"]
+    fn background_job_leader_fixture() {
+        use std::io::Write as _;
+
+        let Some(job) = std::env::var_os(BACKGROUND_JOB_FIXTURE_ENV) else {
+            return;
+        };
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", &format!("exec {}", job.to_string_lossy())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // SAFETY: pre_exec performs only the async-signal-safe setpgid syscall
+        // before execing the background job.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setpgid(0, 0) < 0 {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            });
+        }
+        let mut child = command.spawn().expect("background job must spawn");
+        let child_pid = libc::pid_t::try_from(child.id()).expect("child process id must fit");
+        // SAFETY: child_pid is our direct unreaped child; setting its process
+        // group from the parent as well removes any race before reporting it.
+        unsafe {
+            let _ = libc::setpgid(child_pid, child_pid);
+        }
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "\n{DESCENDANT_PID_PREFIX}{child_pid}")
+            .expect("background job fixture must write child pid");
+        stdout.flush().expect("background job fixture must flush");
+        drop(stdout);
+        let _ = child.wait();
+        loop {
+            thread::sleep(Duration::from_secs(60));
+        }
+    }
+
+    #[test]
+    #[ignore = "run in its own session by TestProvider::with_group_churn"]
+    fn group_churn_leader_fixture() {
+        use std::io::Write as _;
+
+        if std::env::var_os(GROUP_CHURN_FIXTURE_ENV).is_none() {
+            return;
+        }
+        // SAFETY: ignoring SIGHUP and SIGTERM in this isolated child fixture
+        // mirrors a resilient provider leader during group-churn termination.
+        unsafe {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        }
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "\n{GROUP_CHURN_READY_MARKER}")
+            .expect("group churn fixture must write readiness");
+        stdout.flush().expect("group churn fixture must flush");
+        drop(stdout);
+        loop {
+            let mut command = std::process::Command::new("/bin/sleep");
+            command
+                .arg("0.01")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            // SAFETY: pre_exec performs only the async-signal-safe setpgid
+            // syscall before execing sleep.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setpgid(0, 0) < 0 {
+                        Err(io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                });
+            }
+            if let Ok(mut child) = command.spawn() {
+                let _ = child.wait();
+            }
+        }
+    }
+
+    #[test]
     fn descendant_preserves_session_and_resumes_newly_stopped_groups() {
         let (provider, descendant) = TestProvider::with_descendant();
         let session = provider.session();
         assert_eq!(
-            process_session(descendant).expect("descendant session must be inspectable"),
-            provider.leader
+            process_session(descendant)
+                .expect("fixture precondition: descendant session must be inspectable"),
+            provider.leader,
+            "fixture precondition: descendant must stay in the provider's session"
         );
         assert_eq!(
-            process_group(descendant).expect("descendant group must be inspectable"),
-            descendant
+            process_group(descendant)
+                .expect("fixture precondition: descendant group must be inspectable"),
+            descendant,
+            "fixture precondition: descendant must run in its own process group"
         );
 
         let guard = freeze_on_a_busy_host(&session, 43, &[provider.leader, descendant], || {

@@ -58,6 +58,8 @@ export interface ShownPreviousBackend {
 	/** This app's own backend is being started in place of an older one that
 	 * serves, as a person asked. */
 	readonly startingCurrent: boolean;
+	/** This computer's backend is still starting while its store schema upgrades. */
+	readonly updatingData: boolean;
 }
 
 const text = (value: unknown) =>
@@ -110,6 +112,7 @@ export function parseShownPreviousBackend(
 		end: ENDS.find((known) => known === shown.end) ?? null,
 		underWay: shown.underWay === true,
 		startingCurrent: shown.startingCurrent === true,
+		updatingData: shown.updatingData === true,
 	};
 }
 

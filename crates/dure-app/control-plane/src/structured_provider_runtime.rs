@@ -262,6 +262,15 @@ pub(crate) fn replacement_target_conversation_matches(
 /// Provider-private process ownership behind the provider-neutral spawn,
 /// inspect, and runtime-transition journals.
 pub(crate) trait StructuredProviderRuntime: Send + Sync {
+    fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
+        Box::pin(async {
+            Err(StructuredProviderRuntimeErrorV1::new(
+                StructuredProviderRuntimeErrorKindV1::RuntimeUnavailable,
+                "cloud_runtime_unsupported",
+            ))
+        })
+    }
+
     /// Marks the backend as ending: from then on a provider whose
     /// connection ends is left to the next backend rather than stopped
     /// (#2467).
@@ -750,6 +759,10 @@ pub(crate) async fn retire_transition_replacement_source(
 }
 
 impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainStore> {
+    fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
+        Box::pin(crate::claude_structured_runtime::cloud::preflight())
+    }
+
     fn runtime_version(&self) -> Option<&str> {
         self.claude_code_version()
     }
@@ -785,6 +798,7 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         environment: ProviderStateEnvironment,
     ) -> StructuredProviderRuntimeFuture<'a, StructuredProviderWorkspaceOpenReceiptV1> {
         Box::pin(async move {
+            self.require_local(&request.agent_id).await?;
             let receipt = ClaudeStructuredRuntimeManager::open_workspace_replacement(
                 self,
                 claude_request(request),
@@ -822,6 +836,9 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         request: StructuredProviderOpenRequestV1,
     ) -> StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1> {
         Box::pin(async move {
+            if let Some(run) = self.cloud_run(&request.agent_id).await? {
+                return self.open_cloud(claude_request(request), run).await;
+            }
             ClaudeStructuredRuntimeManager::open_with_detail(self, claude_request(request))
                 .await
                 .map(|receipt| receipt.binding)
@@ -836,6 +853,7 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         provider_state_environment: ProviderStateEnvironment,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
         Box::pin(async move {
+            self.require_local(&request.agent_id).await?;
             ClaudeStructuredRuntimeManager::open_replacement(
                 self,
                 claude_request(request),
@@ -858,6 +876,14 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
         Box::pin(async move {
+            if let Some(run) = self.cloud_run(&selection.agent_id).await? {
+                AgentRuntimeBindingAuthorityV1::StructuredProtocol {
+                    binding: binding.clone(),
+                }
+                .validate_for_selection(selection)
+                .map_err(|_| claude_error(ClaudeStructuredRuntimeErrorV1::RuntimeConflict))?;
+                return self.attach_cloud(binding.clone(), run).await;
+            }
             ClaudeStructuredRuntimeManager::attach_existing(self, selection, binding)
                 .await
                 .map_err(claude_error)
@@ -915,6 +941,9 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredStopFuture<'a> {
         Box::pin(async move {
+            if self.cloud_run(&binding.agent_id).await?.is_some() {
+                return self.stop_cloud(binding).await;
+            }
             ClaudeStructuredRuntimeManager::stop_terminal(self, binding)
                 .await
                 .map_err(claude_error)

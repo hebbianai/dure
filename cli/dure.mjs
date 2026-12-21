@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { RUN_HELP, RUN_MESSAGE_OPTIONS } from "./lib/agent-run-help.mjs";
+import { validCloudEnvironment } from "./lib/contracts/agent-spawn-worktree.mjs";
 import { readRunPromptFile } from "./lib/run-prompt.mjs";
 // dure — Dure 에이전트를 외부(터미널/스크립트)에서 제어하는 CLI.
 // Legacy agent control commands may read the app's ~/.dure/agents.json
@@ -93,12 +94,17 @@ import { BACKEND_COMMANDS } from "./lib/backend-commands-help.mjs";
 import { CLIENT_COMMANDS_HELP } from "./lib/client-commands-help.mjs";
 import { PROFILES_COMMANDS } from "./lib/profiles-commands-help.mjs";
 import { BACKEND_COMMANDS_HELP, PROFILES_COMMANDS_HELP, SERVER_SETUP_HELP } from "./lib/server-help-sections.mjs";
-import { commandGroupHelp, commandUsage, formatGroupRows, hasCommand, unknownCommand } from "./lib/command-help.mjs";
+import { commandGroupHelp, commandUsage, formatGroupHelp, formatGroupRows, hasCommand, unknownCommand } from "./lib/command-help.mjs";
+import { helpForCommandGroup } from "./lib/command-help-registry.mjs";
+import { INTEGRATION_COMMANDS } from "./lib/integration-commands-help.mjs";
 import { fileMailboxRefusal, ORCH_COMMANDS } from "./lib/orchestration-commands-help.mjs";
+import { PROJECTS_COMMANDS } from "./lib/projects-commands-help.mjs";
 import { PROVIDER_DEFAULTS_COMMANDS } from "./lib/provider-defaults-commands-help.mjs";
+import { SCHEDULE_COMMANDS } from "./lib/schedule-commands-help.mjs";
 import { SESSIONS_COMMANDS, sessionsCommandHelp } from "./lib/sessions-commands-help.mjs";
 import { SKILLS_COMMANDS } from "./lib/skills-commands-help.mjs";
 import { SPACES_COMMANDS } from "./lib/spaces-commands-help.mjs";
+import { WORKFLOW_COMMANDS } from "./lib/workflow-commands-help.mjs";
 import { BACKEND_MODULE_HELP } from "./lib/backend-module-commands.mjs";
 import { loopbackFetch } from "./lib/loopback-fetch.mjs";
 import { runPerformanceCommand } from "./lib/performance-report.mjs";
@@ -198,8 +204,9 @@ function fail(msg, status = 1) {
  * shape), or undefined once the help they ask for is printed. `runs` names the
  * subcommands the caller runs; any other name, listed in the table or not, is
  * refused with the group's listing, so none runs as another. */
-function groupSubcommand(group, args, runs) {
-  const help = commandGroupHelp(group, args);
+function groupSubcommand(group, args, runs, literalStart) {
+  const helpArgs = literalStart === undefined ? args : args.slice(0, literalStart);
+  const help = commandGroupHelp(group, helpArgs);
   if (help !== undefined) return void process.stdout.write(`${help}\n`);
   if (!hasCommand(group, args[0]) || !runs.includes(args[0])) fail(unknownCommand(group, args[0]));
   return args[0];
@@ -1136,56 +1143,51 @@ async function cmdRead(query, opts) {
     opts.backendSpecified || Boolean(process.env.DURE_BACKEND_PROFILE?.trim());
   let readScreen;
   let readLabel;
-  if (backendRequested) {
+  if (backendRequested && !opts.workspace && query) {
+    readScreen = await chatReader(query, undefined, opts);
+    readLabel = query;
+  } else if (backendRequested) {
     const sessionId = query;
     if (!sessionId || !opts.workspace) {
       fail(
         "Usage: dure read <session-id> --workspace <workspace-id> --backend <id> [-f | --json] [-n N]",
       );
     }
-    const { collectSessionRead, formatSessionRead, sessionReadExitCode } =
-      await import("./lib/session-read.mjs");
-    const backend = await backendProfileQueryContext(opts);
+    const { backendScreenReader } = await import("./lib/read-command.mjs");
     readLabel = sessionId;
-    readScreen = async (signal) => {
-      const report = await collectSessionRead({
-        backend,
-        deadlineMs:
-          opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
-        lines: Math.min(512, Math.max(1, opts.lines || 20)),
-        sessionId,
-        signal,
-        workspaceId: opts.workspace,
-      });
-      if (opts.json) {
-        process.exitCode = sessionReadExitCode(report);
-        return { text: JSON.stringify(report), notice: "" };
-      }
-      if (sessionReadExitCode(report) !== 0) {
-        throw new SessionCaptureError("failed", formatSessionRead(report));
-      }
-      return { text: formatSessionRead(report), notice: "" };
-    };
+    readScreen = backendScreenReader(await backendProfileQueryContext(opts), sessionId, opts);
   } else {
     const reg = loadRegistryOptional() ?? { agents: [] };
     const target = await resolveReadTarget(reg, query);
     readLabel = target;
-    const { agentScreenReader, successorNote } = await import("./lib/agent-current-session.mjs");
-    readScreen = agentScreenReader({
-      agent: target,
-      capture: (session, signal) =>
-        session === target
-          ? capture(reg, target, opts.lines, signal, opts)
-          : capture(reg, session.sessionId, opts.lines, signal, {
-              ...opts,
-              workspace: session.workspaceId,
-            }),
-      findSuccessor: findAgentSessionSuccessor,
-      onSuccessor: (session) => {
-        readLabel = session.sessionId;
-        process.stderr.write(successorNote(target, session, "Reading the current Session."));
-      },
-    });
+    if (target.interactionProfile?.kind === "structured_protocol") {
+      if (opts.workspace && opts.workspace !== target.runtimeBinding?.workspaceId) {
+        fail("--workspace does not match the selected Agent");
+      }
+      readScreen = await chatReader(query, target, opts);
+    } else {
+      const { agentScreenReader, successorNote } = await import("./lib/agent-current-session.mjs");
+      readScreen = agentScreenReader({
+        agent: target,
+        capture: (session, signal) =>
+          session === target
+            ? capture(reg, target, opts.lines, signal, opts)
+            : capture(reg, session.sessionId, opts.lines, signal, {
+                ...opts,
+                workspace: session.workspaceId,
+              }),
+        findSuccessor: findAgentSessionSuccessor,
+        onSuccessor: (session) => {
+          readLabel = session.sessionId;
+          process.stderr.write(successorNote(target, session, "Reading the current Session."));
+        },
+      });
+      // A headless Run has no app registry entry. An exact terminal pair
+      // always stays on the fast screen path.
+      if (typeof target === "string" && !opts.workspace) {
+        readScreen = await chatReader(query, undefined, opts, readScreen);
+      }
+    }
   }
   const interruption = captureInterruption();
   if (!opts.follow) {
@@ -1300,6 +1302,13 @@ async function writeNativeTranscript(agent, opts) {
   }
 }
 
+async function chatReader(query, agent, opts, unlistedSession) {
+  const { conversationReader } = await import("./lib/read-command.mjs");
+  const backend = await backendProfileQueryContext(agent
+    ? { backendSpecified: true, backend: agent.interactionProfile.backendProfileId } : opts);
+  return conversationReader({ query, agent, opts, backend, loadRegistry: loadClientProjection, unlistedSession });
+}
+
 async function cmdTranscript(query, opts) {
   if (
     !query ||
@@ -1312,11 +1321,7 @@ async function cmdTranscript(query, opts) {
       "Usage: dure transcript <agent-or-id> [-n N | --all] [--workspace ID] [--backend ID] [--json]",
     );
   }
-  const {
-    collectBackendAgentTranscript,
-    formatBackendAgentTranscript,
-    listedTranscriptAgent,
-  } = await import("./lib/agent-transcript-command.mjs");
+  const { listedTranscriptAgent } = await import("./lib/agent-transcript-command.mjs");
   // --backend says where the Agent runs, so a same-named Agent the app places
   // elsewhere is not the one it names.
   const { agent, error } = listedTranscriptAgent(
@@ -1325,36 +1330,14 @@ async function cmdTranscript(query, opts) {
     { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined, short: !opts.json },
   );
   if (error) fail(error);
-  const profile =
-    agent?.interactionProfile?.kind === "structured_protocol"
-      ? agent.interactionProfile
-      : undefined;
-  if (agent && !profile) {
+  if (agent && agent.interactionProfile?.kind !== "structured_protocol") {
     await writeNativeTranscript(agent, opts);
     return;
   }
-  const backend = await backendProfileQueryContext(
-    profile ? { backendSpecified: true, backend: profile.backendProfileId } : opts,
-  );
+  const read = await chatReader(query, agent, opts);
   const interruption = captureInterruption();
   try {
-    const transcript = await collectBackendAgentTranscript({
-      // An Agent the app's list does not hold is looked up on the backend.
-      ...(agent
-        ? {
-            agentId: agent.id,
-            expectedInteractionSessionId: profile.interactionSessionId,
-          }
-        : { selector: query, registry: loadClientProjection(), workspaceId: opts.workspace, short: !opts.json }),
-      backend,
-      deadlineMs:
-        opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
-      entryLimit: opts.all ? null : opts.lines || 20,
-      signal: interruption.signal,
-    });
-    process.stdout.write(
-      formatBackendAgentTranscript(transcript, { json: opts.json }),
-    );
+    process.stdout.write((await read(interruption.signal)).text);
   } catch (error) {
     if (interruption.interrupted()) {
       process.exitCode = 130;
@@ -1572,37 +1555,12 @@ async function cmdSessions(opts) {
   return emitSessionQuery(action, sessionId, opts);
 }
 
-const PROJECTS_HELP = `Usage: dure projects list [--backend ID] [--json] [--verbose] [--deadline-ms N]
-       dure projects show <project-id> [--backend ID] [--json] [--verbose] [--deadline-ms N]
-       dure projects register <project-id> [--path PATH] [--name NAME] [--backend ID] [--json] [--verbose] [--deadline-ms N]
-
-Register a directory explicitly in the selected backend's project catalog.
-Registration creates no Run, pane or worktree. It is separate from client project add.
-<project-id> is a stable ID: 1-64 lowercase letters, digits, dots, underscores or
-hyphens, starting and ending with a letter or digit.
-
-  --path PATH       Directory to register; defaults to the current directory.
-                    Local paths are resolved from the current directory.
-                    For SSH, use an absolute path on the selected backend.
-  --name NAME       Display name; defaults to <project-id>.
-  --backend ID      Select the backend (otherwise DURE_BACKEND_PROFILE or default).
-  --json            Print a structured result. source.backend carries the backend
-                    identity, protocol and capabilityCount.
-  --verbose         Also include the backend's full capabilities list in source.backend.
-  --deadline-ms N   Request deadline, 1-10000 ms (default 2500).
-  --help, -h        Print this help without contacting a backend.
-
-dure run --path PATH selects the registered project containing that directory.
-Without --project or --path, Run uses the current directory as its selector.
-Keep the same backend selection when registering and running a project.
-`;
-
-async function cmdProjects(sub, opts) {
-  const action = sub;
+async function cmdProjects(_sub, opts) {
+  const action = groupSubcommand(PROJECTS_COMMANDS, opts.rest, ["list", "show", "register"], opts.literalStart);
+  if (action === undefined) return;
   const projectId = opts.rest[1];
   const registering = action === "register";
   if (
-    !["list", "register", "show"].includes(action) ||
     (action === "list" && opts.rest.length !== 1) ||
     (["register", "show"].includes(action) &&
       (opts.rest.length !== 2 || !projectId)) ||
@@ -1611,7 +1569,7 @@ async function cmdProjects(sub, opts) {
         (opts.nameSpecified && !opts.name))) ||
     (!registering && (opts.pathSpecified || opts.nameSpecified))
   ) {
-    fail(PROJECTS_HELP);
+    fail(`Usage: ${commandUsage(PROJECTS_COMMANDS, action)}`);
   }
   const {
     collectProjectCommand,
@@ -1960,6 +1918,7 @@ async function cmdLegacySpawnReuse(opts, prompt, positionalPrompt, providerId) {
 }
 
 async function cmdRun(opts, { legacySpawn = false } = {}) {
+  if (opts.environmentId !== undefined && !opts.cloud) fail("--env requires --cloud.", 2);
   const positionalPrompt = opts.rest.join(" ");
   const prompt = legacySpawn ? opts.prompt || positionalPrompt : positionalPrompt;
   const legacyOptionStyle =
@@ -1975,7 +1934,19 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       requestedProviderId,
     );
   }
-  const providerId = requestedProviderId || "claude";
+  const providerId = requestedProviderId || (opts.cloud ? "codex" : "claude");
+  if (opts.cloud) {
+    if (!["codex", "claude"].includes(providerId)) fail("--cloud supports Codex and Claude. Use --provider codex or --provider claude.", 2);
+    if (providerId === "claude" && opts.environmentId !== undefined) fail("--env selects a Codex Cloud environment. Omit it for Claude.", 2);
+    if (opts.environmentId !== undefined && !validCloudEnvironment(providerId, opts.environmentId)) {
+      fail("Pass the complete published environment ID to --env or omit it for Default.", 2);
+    }
+    if (opts.worktreeSpecified || opts.setupCommand !== undefined || opts.runtime === "terminal" ||
+        opts.sendDelivery !== undefined || opts.permissionOverride !== undefined || opts.skipPermissions ||
+        opts.model !== undefined || opts.effort !== undefined) {
+      fail("Cloud agents use chat. Remove worktree, setup, permission, model, effort, terminal and inbox options.", 2);
+    }
+  }
   const leadRun =
     opts.lead === true || opts.mergePolicy !== undefined
       ? await import("./lib/lead-run-prompt.mjs")
@@ -2034,31 +2005,20 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     opts.lead === true
       ? leadRun.leadRunPrompt(prompt, { mergePolicy: opts.mergePolicy })
       : prompt || undefined;
-  const {
-    failedRunPresentation,
-    hasPresentableAgentRuntime,
-    presentAgentRunRuntime,
-    registerAgentRunInBackground,
-    resolveRunPresentationTarget,
-    runCommandExitCode,
-    runReceiptSummary,
-  } = await import("./lib/run-presentation.mjs");
+  const { failedRunPresentation, hasPresentableAgentRuntime, presentAgentRunRuntime, registerAgentRunInBackground, resolveRunSpaceTarget, runCommandExitCode, runReceiptSummary } = await import("./lib/run-presentation.mjs");
+  const { isCallerAgent } = await import("./lib/caller-agent.mjs");
   const clientRegistry = loadClientProjection();
+  const agentCaller = !opts.spaceSpecified && await isCallerAgent({ loadRegistry: () => clientRegistry });
   let presentationTarget;
   try {
-    presentationTarget = resolveRunPresentationTarget({
+    presentationTarget = resolveRunSpaceTarget({
       spaceSelector: opts.spaceSpecified ? opts.space : undefined,
+      agentCaller,
       environment: process.env,
       registry: clientRegistry,
     });
   } catch (error) {
-    writeCliActionError(
-      error,
-      opts,
-      "dure.run-presentation/v1",
-      "dure.run.error",
-      "client_presentation_failed",
-    );
+    writeCliActionError(error, opts, "dure.run-presentation/v1", "dure.run.error", "client_presentation_failed");
     return;
   }
   const idempotencyKey =
@@ -2102,7 +2062,9 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       : legacyOptionStyle && opts.worktree !== false
         ? agentName ?? defaultAgentRunName(providerId, idempotencyKey)
         : undefined;
-  const worktree = worktreeName
+  const worktree = opts.cloud
+    ? { kind: "cloud", ...(opts.environmentId === undefined ? {} : { environmentId: opts.environmentId }) }
+    : worktreeName
     ? {
         kind: "dedicated",
         ...(opts.baseCommit !== undefined
@@ -2122,7 +2084,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
     executionProfile = await resolveAgentRunAccount({ descriptor: loadServer(), providerId, backendProfileId: backend.profile?.id ?? "local", account: opts.account, backend, resolveAppBackend: appBackendContext });
     runInterface = await resolveAgentRunInterface({
       // An inbox lives in a terminal Session, so a send delivery pins one.
-      runtime: opts.sendDelivery === undefined ? opts.runtime : "terminal",
+      runtime: opts.cloud ? "chat" : opts.sendDelivery === undefined ? opts.runtime : "terminal",
       descriptor: loadServer(),
       presenting: presentationTarget.state === "requested",
       profile: backend.profile,
@@ -2229,7 +2191,7 @@ async function cmdWorkflowDelegate(opts) {
     opts.backendSpecified ||
     ["task", "dispatch", "generation", "result"].some((field) => opts[field] !== undefined)
   ) {
-    fail(WORKFLOW_HELP);
+    fail(`Usage: ${commandUsage(WORKFLOW_COMMANDS, "delegate")}`);
   }
   let profile;
   try {
@@ -2298,10 +2260,11 @@ async function cmdWorkflowDelegate(opts) {
   }
 }
 
-async function cmdWorkflow(sub, opts) {
+async function cmdWorkflow(_sub, opts) {
+  const sub = groupSubcommand(WORKFLOW_COMMANDS, opts.rest, ["delegate", "done", "show"]);
+  if (sub === undefined) return;
   if (sub === "delegate") return await cmdWorkflowDelegate(opts);
   if (
-    !["done", "show"].includes(sub) ||
     opts.stdin ||
     WORKFLOW_DELEGATE_FIELDS.some((field) => opts[field] !== undefined) ||
     opts.rest.length !== 1 ||
@@ -2311,7 +2274,7 @@ async function cmdWorkflow(sub, opts) {
     (sub === "done" && opts.backendSpecified) ||
     (sub === "show" && opts.result !== undefined)
   ) {
-    fail(WORKFLOW_HELP);
+    fail(`Usage: ${commandUsage(WORKFLOW_COMMANDS, sub)}`);
   }
   let profile;
   try {
@@ -2989,14 +2952,12 @@ async function cmdEnvironmentDoctor(opts) {
   for (const line of environmentDoctorLines(report)) process.stdout.write(`${line}\n`);
 }
 
-async function cmdIntegration(sub, opts) {
-  const action = sub || "status";
+async function cmdIntegration(_sub, opts) {
+  const action = groupSubcommand(INTEGRATION_COMMANDS, opts.rest, ["install", "status", "update", "refresh", "uninstall", "launch"], opts.literalStart);
+  if (action === undefined) return;
   if (action === "launch") return runIntegrationLaunchCommand(opts, { cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL, fail });
-  if (!new Set(["install", "update", "refresh", "uninstall", "status"]).has(action)) {
-    fail("Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]\n       dure integration launch --provider antigravity|cursor");
-  }
   if (opts.rest.length > 1) {
-    fail("Too many integration arguments.");
+    fail(`Usage: ${commandUsage(INTEGRATION_COMMANDS, action)}`);
   }
   if (opts.backendSpecified && !opts.remote) {
     fail("Integration --backend requires --remote.");
@@ -3418,6 +3379,8 @@ async function cmdInstall(opts) {
 }
 
 function parseWorkflowOpts(args) {
+  const workflowUsage = () =>
+    hasCommand(WORKFLOW_COMMANDS, args[0]) ? `Usage: ${commandUsage(WORKFLOW_COMMANDS, args[0])}` : formatGroupHelp(WORKFLOW_COMMANDS);
   const opts = { rest: [], json: false, backendSpecified: false, stdin: false };
   for (let index = 0; index < args.length; index++) {
     const argument = args[index];
@@ -3426,14 +3389,14 @@ function parseWorkflowOpts(args) {
       continue;
     }
     if (argument === "--stdin") {
-      if (opts.stdin) fail(WORKFLOW_HELP);
+      if (opts.stdin) fail(workflowUsage());
       opts.stdin = true;
       continue;
     }
     if (argument === "--backend") {
       const value = args[index + 1];
       if (opts.backendSpecified || value === undefined || value.startsWith("--")) {
-        fail(WORKFLOW_HELP);
+        fail(workflowUsage());
       }
       opts.backendSpecified = true;
       opts.backend = value;
@@ -3463,13 +3426,13 @@ function parseWorkflowOpts(args) {
     if (field) {
       const value = args[index + 1];
       if (opts[field] !== undefined || value === undefined || value.startsWith("--")) {
-        fail(WORKFLOW_HELP);
+        fail(workflowUsage());
       }
       opts[field] = value;
       index += 1;
       continue;
     }
-    if (argument.startsWith("-")) fail(WORKFLOW_HELP);
+    if (argument.startsWith("-")) fail(workflowUsage());
     opts.rest.push(argument);
   }
   return opts;
@@ -3524,18 +3487,14 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
   dure run [--project <project> | --path <path>] [--provider <id>] [--backend ID] (<prompt> | --prompt-file PATH)
                                       --prompt-file - reads a UTF-8 prompt from stdin
                                       Start a backend Run; path defaults to cwd, --space ID|NAME
-                                      --worktree NAME selects a dedicated checkout; otherwise use the project root
+                                      --cloud [--provider codex|claude] [--account ACCOUNT] runs a Cloud agent
+                                      --worktree NAME selects a dedicated checkout. Local runs default to the project root
                                       --setup-command runs in the same pane before the provider
-                                      Uses the current Space when run inside a pane; headless otherwise
+                                      Opens no pane when started by another agent; pass --space to open one
   dure spawn [run options] [prompt] Deprecated alias for the same Run path
   dure spawn --reuse --project <project> --name <name> [--agent <provider>]
                                       Reuse an existing Agent or successor without creating a provider
-  dure schedule create --cron "M H D M W" [--timezone IANA] <prompt>
-                                      Run durable schedules on the selected backend
-                                      Project path defaults to cwd; same contract for local and SSH
-  dure schedule <list|show|set|delete|runs> ...
-                                      Inspect schedules, pause, resume, edit or delete them with a
-                                      revision check, or read run history
+${formatGroupRows(SCHEDULE_COMMANDS)}
   dure environment <recipes|doctor|create|list|suspend|resume|destroy> ...
                                       Manage per-worktree VM environments (Beta)
   dure wait <name> [--timeout S] [--json]   Observe the next Host-reported response end
@@ -3549,9 +3508,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Text from arguments, else stdin, else $EDITOR when interactive
                                       Confirms interactively unless --yes or the input is non-interactive
                                       Flags must come before the text; a later --word needs a literal -- first, or use stdin
-  dure integration <install|status|update|uninstall> [--global --approve-global-config]
-                                      Install, inspect, update or remove the shared orchestration client
-                                      Identifies the current agent automatically; use --agent <name> outside a pane
+${formatGroupRows(INTEGRATION_COMMANDS)}
   dure whoami [--json]              Print this agent's latest display name/identity
 ${BACKEND_MODULE_HELP}
   dure resume --all [--dry-run] [--include-exited] [--backend ID] [--json]
@@ -3584,12 +3541,7 @@ ${BACKEND_MODULE_HELP}
   dure remove <agent-name-or-id> [--target-panel-id <pane>] --yes [--json]
                                       Stop and remove an Agent and its panes; preserve workspace and history
 ${formatGroupRows(ORCH_COMMANDS)}
-  dure workflow delegate --summary <text> (--file PATH | --stdin | --instructions <text>)
-                                      Hand a task to a new worker; wait for its result with dure wait --task
-  dure workflow done --task <id> --dispatch <id> --generation <n> [--result <text>]
-                                      Complete work as the current exact Hmux worker session
-  dure workflow show --task <id> --dispatch <id> --generation <n>
-                                      Read an existing delegated-work receipt
+${formatGroupRows(WORKFLOW_COMMANDS)}
   dure doctor migrate-home [--apply]
                                    Move ~/.hebbian to ~/.dure (preview by default).
                                    Refuses while a lock owner is active; after migration,
@@ -3603,12 +3555,7 @@ ${formatGroupRows(SKILLS_COMMANDS)}
 ${CLIENT_COMMANDS_HELP}
   dure perf report [--projection terminal-input] [--json]
   dure perf summary [--json]       One-shot input timing and page work summary
-  dure projects list [--backend ID] [--json]
-                                      List backend project identities without the app daemon
-  dure projects show <id> [--backend ID] [--json]
-                                      Read the exact project authority used by daemonless spawn
-  dure projects register <id> [--path PATH] [--name NAME] [--backend ID] [--json]
-                                      Register cwd or the specified path on the selected backend
+${formatGroupRows(PROJECTS_COMMANDS)}
   dure recovery <get|put|status|observe> [--backend ID] [--json]
                                       Discover registered accounts or configure automatic account recovery
   dure accounts <add|list|register> [provider] [--name NAME] [--dir NAME] [--backend ID] [--json]
@@ -3638,43 +3585,6 @@ ${SERVER_SETUP_HELP}
 Deprecated compatibility aliases: hebbian-ade, hebbian-ide (same executable)
 Legacy control/client display projection: ~/.dure/agents.json (written by the app)`;
 
-const READ_HELP = `dure read — observe a terminal screen
-
-Usage:
-  dure read <agent-or-session> [-n N] [--workspace ID] [--deadline-ms N] [--json]
-  dure read <session-id> --workspace ID --backend ID [-n N] [--json]
-  dure read <agent-or-session> --follow [-n N]
-
---json returns one snapshot with lines (an array of strings) and sequenceThrough.
-Local reads preserve Hmux's receipt (ok, sessionName, sequenceThrough, lines), and
-current Hmux adds the screen's rows, columns and alternateScreen.
-sessionName is null for an unnamed managed session; this does not indicate a read failure.
-A blank screen prints nothing on stdout and a note on stderr. Full-screen agents such
-as Codex can draw nothing while their pane is very short.
-Backend reads return the dure.sessions.read envelope, including exact sessionId and workspaceId.
---follow redraws text and cannot be combined with --json.
-Reads do not send input, start a session or change focus. Use --workspace to disambiguate exact session IDs. An Agent pane's ID selects that Agent, mounted or not.`;
-
-const WORKFLOW_HELP = `dure workflow — delegated workflow control
-
-Usage:
-  dure workflow delegate --summary <text> (--file PATH | --stdin | --instructions <text>)
-      [--provider ID] [--idempotency-key KEY] [--json]
-  dure workflow done --task <id> --dispatch <id> --generation <n> [--result <text>] [--json]
-  dure workflow show --task <id> --dispatch <id> --generation <n> [--backend ID] [--json]
-
-delegate starts one new worker for the Agent this command runs in, the same as the
-app's Delegate task action. Run it from a managed local Agent Session the app lists.
-The worker starts in that Agent's workspace with its permission mode, receives the
-summary and up to 16 KiB of instructions, and finishes with 'dure workflow done'.
---provider defaults to the calling Agent's provider. delegate prints the task,
-dispatch and generation for 'dure wait --task' and 'show'. After an uncertain
-outcome, rerun the same command with the printed --idempotency-key; a new key
-starts another worker.
-done resolves the exact generation of the current managed Hmux worker Session and completes it.
---result records up to 16 KiB of result text in the same canonical receipt.
-show reads existing receipts without inferring Hmux Session state.
-done and show accept no Session or provider identities as flags.`;
 
 const LOGS_HELP = `dure logs — dump an agent's terminal scrollback
 
@@ -3835,6 +3745,7 @@ async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
   const optionEnd = rest.indexOf("--");
   if ((cmd === "help" && rest[0] === "read") || (cmd === "read" && (optionEnd < 0 ? rest : rest.slice(0, optionEnd)).some((arg) => arg === "--help" || arg === "-h"))) {
+    const { READ_HELP } = await import("./lib/read-command.mjs");
     process.stdout.write(`${READ_HELP}\n`);
     return;
   }
@@ -3857,14 +3768,6 @@ async function main() {
   ) {
     const { TUI_HELP } = await import("./lib/session-tui.mjs");
     process.stdout.write(TUI_HELP);
-    return;
-  }
-  if (
-    (cmd === "help" && rest[0] === "projects") ||
-    (cmd === "projects" &&
-      (optionEnd < 0 ? rest : rest.slice(0, optionEnd)).some((arg) => arg === "--help" || arg === "-h"))
-  ) {
-    process.stdout.write(PROJECTS_HELP);
     return;
   }
   const sessionsHelp = sessionsCommandHelp(cmd, optionEnd < 0 ? rest : rest.slice(0, optionEnd));
@@ -4029,7 +3932,7 @@ async function main() {
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),
       ...(opts.deadlineMs === undefined ? {} : { deadlineMs: Number(opts.deadlineMs) }),
     });
-    process.stdout.write(`${opts.json ? JSON.stringify(report) : formatAgentRuntimeCommand(report)}\n`);
+    process.stdout.write(`${opts.json ? JSON.stringify(report) : formatAgentRuntimeCommand(report, { registry: loadClientProjection() })}\n`);
     process.exitCode = report.ok ? 0 : 2;
     return;
   }
@@ -4108,20 +4011,30 @@ async function main() {
     process.stdout.write(WHOAMI_HELP + "\n");
     return;
   }
-  if (cmd === "help" && rest[0] === "workflow") {
-    process.stdout.write(WORKFLOW_HELP + "\n");
-    return;
+  if (cmd === "help" && rest[0]) {
+    const groupHelp = helpForCommandGroup(rest);
+    if (groupHelp !== undefined) {
+      process.stdout.write(`${groupHelp}\n`);
+      return;
+    }
   }
   if (!cmd || cmd === "help" || cmd === "-h" || cmd === "--help") {
     process.stdout.write(HELP + "\n");
     return;
   }
-  const runOptions = cmd === "run" || cmd === "spawn" ? parseOpts(rest, { allowPromptFile: true }) : undefined;
+  if (cmd === "workflow") {
+    const workflowHelp = commandGroupHelp(WORKFLOW_COMMANDS, rest);
+    if (workflowHelp !== undefined) {
+      process.stdout.write(`${workflowHelp}\n`);
+      return;
+    }
+  }
+  const runOptions = cmd === "run" || cmd === "spawn" ? parseOpts(rest, { run: true }) : undefined;
   const plannedSpawn = cmd === "spawn" && ["preview", "apply", "status"].includes(runOptions.rest[0]);
   if (runOptions && !plannedSpawn) {
     const options = cmd === "run" ? RUN_MESSAGE_OPTIONS : { ...RUN_MESSAGE_OPTIONS,
       "--reuse": 0, "--reuse-session": 0, "--agent": 1, "-a": 1, "--prompt": 1, "--window-label": 1 };
-    const classified = classifyMessageArgs(rest, { options, help: true });
+    const classified = classifyMessageArgs(rest, { options, help: true, helpAfterMessage: true });
     if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
     if (classified.outcome === "help") {
       process.stdout.write(`${RUN_HELP}\n`);
@@ -4130,11 +4043,13 @@ async function main() {
   }
   if ((cmd === "schedule" || cmd === "schedules") && ["create", "put"].includes(parseOpts(rest).rest[0])) {
     const { SCHEDULE_MESSAGE_OPTIONS } = await import("./lib/schedule-cli.mjs");
-    for (const [args, literal] of [[rest, false], [parseOpts(rest).rest, true]]) {
-      const classified = classifyMessageArgs(args, {
-        options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1, literal,
+    const first = classifyMessageArgs(rest, { options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1, help: true });
+    if (first.outcome === "error") fail(misplacedMessageOption(first.token), 2);
+    if (first.outcome !== "help") {
+      const literalCheck = classifyMessageArgs(parseOpts(rest).rest, {
+        options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1, literal: true,
       });
-      if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
+      if (literalCheck.outcome === "error") fail(misplacedMessageOption(literalCheck.token), 2);
     }
   }
   if (
@@ -4159,6 +4074,9 @@ async function main() {
       resolveBackend: (backend) => backendProfileQueryContext(backend === undefined ? {} : { backendSpecified: true, backend }) });
   }
   let opts = runOptions ?? (cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest));
+  if (cmd === "spawn" && (opts.cloud || opts.environmentId !== undefined)) {
+    fail("Use dure run --cloud to start a Cloud agent.", 2);
+  }
   opts = await sessionPairOptions(cmd, opts, (load) => sessionQueryContext(opts, load), fail);
   if (
     cmd === "whoami" &&
@@ -4188,6 +4106,12 @@ async function main() {
   }
   if (cmd === "provider-defaults") {
     return await cmdProviderLaunchDefaults(opts);
+  }
+  // Resolve the shorthand once. A literal dash or a dash read from a file is text.
+  if (runOptions && !opts.promptSpecified && opts.promptFile === undefined &&
+      opts.literalStart !== 0 && opts.rest.length === 1 && opts.rest[0] === "-") {
+    opts.promptFile = "-";
+    opts.rest = [];
   }
   if (runOptions?.promptFile !== undefined) {
     if (plannedSpawn && opts.rest[0] === "status") fail("spawn status takes no --prompt-file.", 2);
