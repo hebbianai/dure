@@ -127,7 +127,7 @@ pub fn advance_agent_runtime_transition_v1(
                 replacement_authority,
                 replacement_workspace,
             },
-        ) => {
+        ) if current.intent.workspace_move.is_some() => {
             // Retain the exact uncommitted target before attempting cleanup.
             // A lost stop response must never hide its generation from repair.
             let expected = current
@@ -140,7 +140,7 @@ pub fn advance_agent_runtime_transition_v1(
             {
                 return Err(invalid(
                     "replacementAuthority",
-                    "must retain the rejected target authority",
+                    "must retain the rejected workspace target",
                 ));
             }
             next.state = AgentRuntimeTransitionStateV1::RepairRequired;

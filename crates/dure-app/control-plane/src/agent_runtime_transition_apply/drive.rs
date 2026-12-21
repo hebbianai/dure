@@ -126,8 +126,11 @@ pub(super) async fn drive_prepared(
                         super::successor_prompt::tell_committed_target(state, &committed).await;
                         committed
                     }
-                    Err(code) if is_deterministic_commit_refusal(&code) => {
-                        return reject_target_to_repair_required(state, &transition, code).await;
+                    Err(code)
+                        if transition.intent.workspace_move.is_some()
+                            && code == "agent_runtime_transition_conflict" =>
+                    {
+                        return reject_workspace_target(state, &transition, code).await;
                     }
                     Err(code) => return Err(code),
                 }
@@ -162,17 +165,7 @@ pub(super) async fn drive_prepared(
     }
 }
 
-fn is_deterministic_commit_refusal(code: &str) -> bool {
-    matches!(
-        code,
-        "agent_runtime_transition_conflict" | "agent_runtime_transition_request_invalid"
-    )
-}
-
-/// Records an uncommittable started target as `repair_required`. For workspace
-/// moves, runs rejected-target workspace cleanup; for other transitions,
-/// leaves any running target untouched so a person can decide (#3243).
-async fn reject_target_to_repair_required(
+async fn reject_workspace_target(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
     code: String,
@@ -196,18 +189,8 @@ async fn reject_target_to_repair_required(
         },
     )
     .await?;
-    if rejected.intent.workspace_move.is_some() {
-        project_move::cleanup_rejected_target(state, &rejected).await?;
-    }
+    project_move::cleanup_rejected_target(state, &rejected).await?;
     Ok(TransitionDriveOutcome::RepairRequired)
-}
-
-async fn reject_workspace_target(
-    state: &ServiceState,
-    transition: &AgentRuntimeTransitionRecordV1,
-    code: String,
-) -> Result<TransitionDriveOutcome, String> {
-    reject_target_to_repair_required(state, transition, code).await
 }
 
 fn credential_failure(error: ProviderCredentialProfileErrorV1) -> TargetStartFailure {
