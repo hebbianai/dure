@@ -18,6 +18,8 @@ export type ChannelsPanel =
 interface TeamMessageJump {
 	readonly conversation: ConversationKey;
 	readonly seq: number;
+	/** The focus stays where it is: the person is writing. */
+	readonly focusStays: boolean;
 	readonly id: number;
 }
 
@@ -66,7 +68,7 @@ interface ChannelsViewState {
 	/** Asks the timeline of `conversation` for its message `seq`. One that
 	 * no timeline holds is let go as a choice is (`CHOICE_WAITS_MS`): it
 	 * moves no one later. */
-	goToMessage(conversation: ConversationKey, seq: number): void;
+	goToMessage(conversation: ConversationKey, seq: number, how?: { focusStays?: boolean }): void;
 	/** The timeline showed the request `id`: it is done with, and not one
 	 * made since. */
 	clearMessageJump(id: number): void;
@@ -105,9 +107,9 @@ export const useChannelsView = create<ChannelsViewState>((set) => {
 			choose({ organization: conversationOf(conversation).organization, conversation }),
 		ask: () => set((state) => ({ awaited: null, choices: state.choices + 1 })),
 		openPanel: (panel) => set({ panel }),
-		goToMessage: (conversation, seq) => {
+		goToMessage: (conversation, seq, { focusStays = false } = {}) => {
 			nextJumpId += 1;
-			const jump = { conversation, seq, id: nextJumpId };
+			const jump = { conversation, seq, id: nextJumpId, focusStays };
 			set({ messageJump: jump });
 			setTimeout(() => set((state) => (state.messageJump === jump ? { messageJump: null } : state)), CHOICE_WAITS_MS);
 		},
