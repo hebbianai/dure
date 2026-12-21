@@ -327,6 +327,8 @@ export const settings: Record<string, string> = {
 	"settings.general.appUpdates.current": "Dure가 최신 버전입니다.",
 	"settings.general.appUpdates.worktreeRebuild": "이 worktree 앱을 업데이트하려면 다시 빌드하세요.",
 	"settings.general.appUpdates.failed": "업데이트를 확인하지 못했습니다. 다시 시도하세요.",
+	"settings.general.appUpdates.betaTitle": "베타 버전 받기",
+	"settings.general.appUpdates.betaDesc": "새 버전이 빌드되는 즉시 받습니다. 끄면 베타에서 검증된 버전만 받고, 안정 채널에 더 새 버전이 나올 때까지 지금 버전을 유지합니다.",
 	"settings.mobile.subtitle": "폰에 앱을 설치하고 이 컴퓨터와 페어링하는 두 단계입니다.",
 	"settings.mobile.step.counter": "{index}/{total}",
 	"settings.mobile.install.heading": "앱을 받고 페어링하세요.",

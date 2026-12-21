@@ -1,7 +1,7 @@
 // Where an official Dure release keeps what the CLI installs on other hosts.
 // The release scripts name the same assets (LINUX_BACKEND_PAYLOADS in
 // scripts/lib/public-release-contract.mjs, the Debian packages in
-// scripts/lib/beta-release-metadata.mjs); they run from a checkout of
+// scripts/lib/release-feed.mjs); they run from a checkout of
 // scripts/ alone and the CLI ships without scripts/, so neither can import the
 // other. scripts/dure-cli-backend-install.test.mjs keeps the two in step.
 

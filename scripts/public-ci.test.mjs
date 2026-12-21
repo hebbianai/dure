@@ -2541,7 +2541,7 @@ describe("public CI change planning", () => {
       "scripts/lib/pull-request-macos-checks.mjs",
       "scripts/lib/push-gate-scope.mjs",
       "scripts/lib/public-release-contract.mjs",
-      "scripts/lib/beta-release-metadata.mjs",
+      "scripts/lib/release-feed.mjs",
       "scripts/lib/release-candidate.mjs",
       "scripts/lib/release-cargo-workspaces.json",
       "scripts/lib/release-gate.mjs",

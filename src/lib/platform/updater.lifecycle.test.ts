@@ -18,7 +18,11 @@ const mocks = vi.hoisted(() => ({
 	relaunch: vi.fn(),
 	prepare: vi.fn(),
 }));
-vi.mock("@tauri-apps/plugin-updater", () => ({ check: mocks.check }));
+// The app reads its feed through the Tauri adapter (#2865).
+vi.mock("@/lib/ipc/appUpdateFeed", async (original) => ({
+	...(await original<typeof import("@/lib/ipc/appUpdateFeed")>()),
+	checkAppUpdateFeed: mocks.check,
+}));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
 vi.mock("@/lib/workspace/window/appRestart", () => ({
 	withPreparedAppRestart: mocks.prepare,

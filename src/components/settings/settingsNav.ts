@@ -97,7 +97,7 @@ export function settingsNavigationGroups(mac: boolean, team: boolean, backends: 
         storage: [...labels("storage"), t("settings.nav.keyword.paths"), t("settings.nav.keyword.settingsFileLocation"),
           "DURE_HOME", ".dure", "agents.json"],
         updates: [t("settings.general.appUpdates.section"), t("settings.general.appUpdates.check"),
-          t("settings.general.appUpdates.installedVersion"), t("agents.update.auto.title")],
+          t("settings.general.appUpdates.installedVersion"), t("settings.general.appUpdates.betaTitle"), t("agents.update.auto.title")],
       }),
       page("privacy", Lock, t("settings.nav.privacy"), {
         privacy: [t("settings.privacy.title"), ...labels("privacy")], ...(mac ? { macos: labels("macosPerms") } : {}),

@@ -498,6 +498,50 @@ protected-baseline comparison. Website routing is a separate integration:
 confirm its resolver accepts the new canonical `dure` release URLs before the
 first cutover; do not claim the website changed because the manifest changed.
 
+## Beta and Stable
+
+The app has two update feeds in `hebbianai/hebbian-releases` (#2865):
+
+- **Beta**, `beta/latest.json`, gets every published release at once, as
+  described above.
+- **Stable**, `stable/latest.json` beside it, offers the same signed files of a
+  version that has proved itself on Beta. Promoting a version moves this feed
+  and nothing else.
+
+The app reads one of the two by **Get Beta versions** under Settings ›
+Storage & updates › App updates. Both feeds serve the same signed files, so a build
+can't know which one it came from and the app shows no channel beside its
+version. macOS, the AppImage and the `.deb` all update this way
+(`src-tauri/src/app_update.rs`). Until the first Stable version exists the
+switch is on for everyone. An app with the switch off reads the Stable feed,
+takes a feed that isn't there yet as "nothing newer", and keeps its version.
+The updater only offers a version newer than the installed one, so turning the
+switch off never installs an older version.
+
+To promote a published release, from the reviewed release-tool checkout:
+
+```sh
+node scripts/release-public.mjs stable v0.3.4
+```
+
+It makes every check of `metadata-only` on the public release: provenance,
+exact CI of the source, workflow and tag commits, and anonymous downloads
+against the digests and updater signatures. It refuses, writing nothing, when
+one of these shows the version hasn't proved itself:
+
+| Refusal | What it has seen |
+| --- | --- |
+| `stable_requires_full_regression` | The release was built without the full regression: `verification=beta`, or `emergency-0.2` before that name changed. |
+| `stable_needs_a_day_on_beta` | It was published, and so reached Beta, less than 24 hours ago. |
+| `stable_not_on_beta` | The Beta feed offers an older version, as when publishing stopped before the feed moved: run `metadata-only` first. |
+| `stable_blocked_by_open_reports` | An open issue is labelled `blocks:stable`. Label a serious report so to hold every version back, and remove the label once it is fixed. |
+| `stable_metadata_downgrade_refused` | The Stable feed already offers a newer version. |
+
+Then it writes the release's own `latest.json`, with `"channel": "stable"`, as
+`stable/latest.json`, and checks the anonymous copy of it as publication checks
+the Beta feed. After an interrupted promotion, run the same command again: a
+feed that already holds the version is left as it is.
+
 ## Linux packages
 
 The Release workflow adds Linux x86_64 and arm64 AppImage and Debian packages

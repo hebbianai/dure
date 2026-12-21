@@ -19,7 +19,9 @@
       "allow": [{ "path": "$HOME/**" }]
     },
     "dialog:default",
-    "updater:default",
+    "updater:allow-download",
+    "updater:allow-install",
+    "updater:allow-download-and-install",
     "process:allow-restart",
     "clipboard-manager:allow-write-text",
     "clipboard-manager:allow-read-text",

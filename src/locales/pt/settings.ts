@@ -327,6 +327,8 @@ export const settings: Record<string, string> = {
 	"settings.general.appUpdates.current": "O Dure está atualizado.",
 	"settings.general.appUpdates.worktreeRebuild": "Compile novamente este app do worktree para atualizá-lo.",
 	"settings.general.appUpdates.failed": "Não foi possível verificar atualizações. Tente novamente.",
+	"settings.general.appUpdates.betaTitle": "Receber versões Beta",
+	"settings.general.appUpdates.betaDesc": "Novas versões assim que são compiladas. Desativado: só versões comprovadas no Beta; o Dure mantém esta versão até o Estável ter uma mais nova.",
 	"settings.mobile.subtitle": "Dois passos: instalar o app no telefone e pareá-lo com este computador.",
 	"settings.mobile.step.counter": "{index}/{total}",
 	"settings.mobile.install.heading": "Instale o app e pareie.",

@@ -327,6 +327,8 @@ export const settings: Record<string, string> = {
 	"settings.general.appUpdates.current": "Dureは最新です。",
 	"settings.general.appUpdates.worktreeRebuild": "このworktreeアプリを更新するには、再ビルドしてください。",
 	"settings.general.appUpdates.failed": "アップデートを確認できませんでした。もう一度お試しください。",
+	"settings.general.appUpdates.betaTitle": "ベータ版を受け取る",
+	"settings.general.appUpdates.betaDesc": "新しいバージョンをビルドされしだい受け取ります。オフにすると、ベータで検証されたバージョンだけを受け取り、安定版により新しいバージョンが出るまでDureはこのバージョンのままです。",
 	"settings.mobile.subtitle": "スマホにアプリを入れ、このコンピュータとペアリングする 2 ステップです。",
 	"settings.mobile.step.counter": "{index}/{total}",
 	"settings.mobile.install.heading": "アプリを入れてペアリング",

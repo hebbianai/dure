@@ -6,9 +6,9 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   LINUX_UPDATER_PACKAGES,
-  planBetaMetadataUpdate,
+  planFeedUpdate,
   withLinuxPlatforms,
-} from "./beta-release-metadata.mjs";
+} from "./release-feed.mjs";
 import {
   RELEASE_CARGO_WORKSPACES,
   releaseCandidateFiles,
@@ -374,7 +374,7 @@ export function inspectReleaseFiles(directory, tag, publicKey) {
   const bytes = fs.readFileSync(path.join(directory, "latest.json"));
   const read = (name) => fs.readFileSync(path.join(directory, name), "utf8").trim();
   const signature = read(`${MACOS_ARCHIVE}.sig`);
-  planBetaMetadataUpdate({ tag, bytes, signature, previous: null });
+  planFeedUpdate({ tag, bytes, signature, previous: null });
   const manifest = JSON.parse(bytes);
   if (
     manifest.platforms["darwin-aarch64"].url !==

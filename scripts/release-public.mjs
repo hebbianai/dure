@@ -8,10 +8,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  BETA_METADATA_PATH,
-  BETA_UPDATER_URL,
-  planBetaMetadataUpdate,
-} from "./lib/beta-release-metadata.mjs";
+  RELEASE_FEEDS, STABLE_BLOCKER_LABEL, awaitServedFeed, planFeedUpdate, stableAdmission, stableManifest,
+} from "./lib/release-feed.mjs";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
 import { draftReleaseNotes } from "./lib/release-notes.mjs";
 import { releaseSelectionReader, releaseVersionFloor } from "./lib/release-version-floor.mjs";
@@ -617,17 +615,19 @@ function anonymous(url, file) {
   );
 }
 
-function updateMetadata(tag, files) {
-  const route = `repos/${COMPATIBILITY_REPOSITORY}/contents/${BETA_METADATA_PATH}`;
-  const read = () =>
-    api(`${route}?ref=main`, { absent: true, compatibility: true });
+/** The `channel` feed as the contents API holds it, or null before it exists. */
+function readFeed(channel) {
+  const route = `repos/${COMPATIBILITY_REPOSITORY}/contents/${RELEASE_FEEDS[channel].path}`;
+  return api(`${route}?ref=main`, { absent: true, compatibility: true });
+}
+
+/** Move the `channel` feed to `bytes`, the manifest of `tag`. */
+function updateFeed(channel, tag, { bytes, signature }) {
+  const feed = RELEASE_FEEDS[channel];
+  const route = `repos/${COMPATIBILITY_REPOSITORY}/contents/${feed.path}`;
+  const read = () => readFeed(channel);
   const plan = (previous) =>
-    planBetaMetadataUpdate({
-      tag,
-      bytes: files.bytes,
-      signature: files.signature,
-      previous,
-    });
+    planFeedUpdate({ channel, tag, bytes, signature, previous });
   const update = plan(read());
   if (update) {
     try {
@@ -636,29 +636,17 @@ function updateMetadata(tag, files) {
       if (plan(read()) !== null) throw error;
     }
   }
-  if (plan(read()) !== null) throw new Error("beta_metadata_readback_mismatch");
-  // raw.githubusercontent.com caches the feed for up to five minutes. Poll the
-  // exact client URL for a bounded time; disagreement after that stays red.
+  if (plan(read()) !== null) throw new Error(`${channel}_metadata_readback_mismatch`);
   const interval = duration("DURE_RELEASE_FEED_POLL_MS", 20_000);
   const polls = Math.floor(
     duration("DURE_RELEASE_FEED_WAIT_MS", 360_000) / Math.max(interval, 1),
   );
-  for (let poll = 0; ; poll++) {
-    const served = download(
-      "anonymous compatibility feed",
-      () => anonymous(BETA_UPDATER_URL),
-      { curl: true },
-    );
-    if (served.equals(files.bytes)) return;
-    if (poll >= polls)
-      throw new Error(
-        "beta_metadata_anonymous_readback_mismatch: resume metadata-only; do not recreate assets",
-      );
-    console.warn(
-      `Anonymous compatibility feed still serves other bytes; checking again (${poll + 1} of ${polls})`,
-    );
-    sleep(interval);
-  }
+  awaitServedFeed(channel, bytes, {
+    fetchServed: () => download(`anonymous ${channel} feed`, () => anonymous(feed.url), { curl: true }),
+    interval,
+    polls,
+    sleep,
+  });
 }
 
 // A promotion's copies of the release files, by folder in its evidence
@@ -720,6 +708,15 @@ function promote() {
   if (recovering) assert.equal(current.draft, true, "release_recovery_requires_draft");
   if (command === "metadata-only")
     assert.equal(current.draft, false, "metadata_only_requires_public_release");
+  if (command === "stable") {
+    // Stable gets the versions that have proved themselves on Beta (#2865):
+    // each refusal names what it has seen.
+    assert.equal(current.draft, false, "stable_requires_public_release: a draft has not been on Beta");
+    stableAdmission(current, proof, {
+      openReports: () => api(`repos/${RELEASE_REPOSITORY}/issues?state=open&labels=${encodeURIComponent(STABLE_BLOCKER_LABEL)}&per_page=100`),
+      betaFeed: () => readFeed("beta"),
+    });
+  }
   if (command === "publish")
     assert.equal(
       current.draft,
@@ -893,7 +890,8 @@ function promote() {
     }
     const served = inspectReleaseFiles(publicDirectory, tag, publicKey);
     assert.deepEqual(served.assets, assets);
-    if (command !== "verify") updateMetadata(tag, served);
+    if (command === "stable") updateFeed("stable", tag, { ...served, bytes: stableManifest(served.bytes) });
+    else if (command !== "verify") updateFeed("beta", tag, served);
   }
   const receipt = releaseReceipt({
     command, tag, proof, release: current, assets, recovery,
@@ -921,10 +919,10 @@ try {
   if (command === "preflight") preflight();
   else if (command === "version") version();
   else if (command === "stage") stage();
-  else if (["verify", "publish", "metadata-only", "recover-draft"].includes(command)) promote();
+  else if (["verify", "publish", "metadata-only", "recover-draft", "stable"].includes(command)) promote();
   else
     throw new Error(
-      "usage: release-public.mjs preflight | version CANDIDATE_DIRECTORY | stage TAG ASSETS SOURCE VERIFICATION [LINUX_ASSETS] | verify|metadata-only|recover-draft TAG | publish TAG [VERIFY_RECEIPT]",
+      "usage: release-public.mjs preflight | version CANDIDATE_DIRECTORY | stage TAG ASSETS SOURCE VERIFICATION [LINUX_ASSETS] | verify|metadata-only|recover-draft|stable TAG | publish TAG [VERIFY_RECEIPT]",
     );
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
