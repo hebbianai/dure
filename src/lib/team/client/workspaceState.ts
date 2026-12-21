@@ -574,14 +574,34 @@ export interface FollowUps {
 	roots: readonly { conversation: ConversationId; seq: number }[];
 }
 
+/** Who an event says came in or wrote: the one who entered, the author of
+ * a post, and the two of a direct conversation. */
+function namedIn(event: TeamEvent): readonly PrincipalId[] {
+	switch (event.event) {
+		case "entered":
+			return [event.principal];
+		case "posted":
+			return [event.message.author];
+		case "conversation":
+			return event.conversation.parties ?? [];
+		default:
+			return [];
+	}
+}
+
 /** What a batch of events leaves for the store to read again, because no
  * event says it exactly: a root's reply count, after a reply; the
  * conversation list, after the person entered or left a conversation or
  * one it did not know appeared; and the people, after who is in the
- * organization changed. `state` is what was held before them. */
+ * organization changed, or once an event names someone they don't. A
+ * personal workspace's agent is let in by its first message to the
+ * person, which no event tells of (#2958). `state` is what was held
+ * before them. */
 export function followUps(state: WorkspaceState, events: readonly TeamEvent[]): FollowUps {
 	let conversations = false;
-	const people = events.some((event) => event.event === "members");
+	const people = events.some(
+		(event) => event.event === "members" || namedIn(event).some((principal) => !state.people.has(principal)),
+	);
 	const roots = new Map<string, { conversation: ConversationId; seq: number }>();
 	for (const event of events) {
 		if ((event.event === "entered" || event.event === "left") && event.principal === state.workspace.principal) {
