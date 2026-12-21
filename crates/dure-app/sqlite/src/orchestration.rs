@@ -1,5 +1,6 @@
 mod create_run;
 pub(crate) mod deadlines;
+pub(crate) mod message_progress;
 pub(crate) mod scope;
 pub(crate) mod wake_messages;
 pub(crate) mod wake_retries;

@@ -1,9 +1,57 @@
 # CI switches
 
-Four parts of the CI can be switched off at once, without a merge. Use them when
+These parts of CI can be switched off at once, without a merge. Use them when
 the part misbehaves: a revert would have to pass the same checks, and for the
 first one it would wait in the very line it is meant to repair. They need write
 access, and a maintainer decides.
+
+## Linux queue runners
+
+`QUEUE_RUNNERS=self` routes the public checks' Linux jobs, including their
+reusable workflows, to a maintainer-owned Linux machine. The `runs-on`
+expression permits only `merge_group` and `push` to `refs/heads/main` in
+`hebbianai/dure`. Every other value, including an absent variable, uses
+GitHub-hosted Ubuntu 24.04. Pull requests, manual dispatches, scheduled runs
+and workflow-run continuations always use hosted machines. macOS and Windows
+keep their existing runners.
+
+```sh
+# Enable only after the runners and the lead's watchdog are healthy.
+gh variable set QUEUE_RUNNERS --body self --repo hebbianai/dure
+# Fall back to hosted machines.
+gh variable set QUEUE_RUNNERS --body hosted --repo hebbianai/dure
+```
+
+The lead's Mac runs a launchd watchdog every minute. After five minutes without
+any registered queue runner confirmed online, it sets the variable to `hosted`
+and logs the flip. Jobs already assigned to `dure-queue` retain that selection:
+the watchdog cancels affected trusted runs and reruns them with hosted routing,
+logging each operation. It never cancels pull request runs. A cancelled queue
+entry may need to be queued again. The watchdog never enables the switch.
+
+The runner service has a root-owned pre-job hook, outside the runner's writable
+directory, that validates GitHub's event payload and runner-owned context before
+checkout. It accepts only matching main pushes and main merge-group refs. The
+installed runner's hook handler must exclude workflow-supplied environment
+variables; verify this again when upgrading it. The repository requires approval
+for all outside contributors' fork runs. An organization runner group restricted
+to the main-ref workflow files provides a stronger access boundary; configuring
+that requires an organization administrator's decision and credentials.
+
+Each of the three runner services is limited to five CPU cores and 9 GiB of
+memory, with no swap. Each runs as a separate unprivileged account, with sudo
+only to its paired unprivileged script-test account. No job needs Docker. Node
+and pnpm follow the repository pins, and Rust follows `rust-toolchain.toml`.
+The machine is provisioned with the Tauri/WebKitGTK development packages,
+build tools, zsh, Python, OpenSSH and the GitHub CLI before runners start;
+jobs do not install system packages. Cargo and package-manager downloads stay
+in each account's home; runner tool caches and Cargo build output are retained
+between trusted jobs. Existing workflow cache steps still apply.
+
+Run `pnpm exec vitest run scripts/ci-queue-runners.test.mjs` to check every
+workflow's runner selection and the hook's payload validation. Keep registration
+tokens short-lived, register from the administrator's computer, and never store
+repository-administrator or personal tokens on the runner machine.
 
 ## The line for hosted macOS runners
 

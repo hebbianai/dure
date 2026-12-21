@@ -129,6 +129,122 @@ impl Opened {
         .await
     }
 
+    /// Records the first note with its delivery held by the existing spawn
+    /// journal. Both commit together: the ordinary personal route cannot
+    /// send a second copy after a crash between this write and Run apply.
+    pub(crate) async fn keep_start_note(
+        &self,
+        home: &HomeId,
+        agent: AgentRef,
+        name: String,
+        text: String,
+        attachments: Vec<AttachmentId>,
+        client_id: ClientId,
+    ) -> Result<Decided<(ResourceId, u64)>, PersonalError> {
+        let conversation = match self.open_with(home, agent.clone(), name).await? {
+            Decided::Done((conversation, _)) => conversation,
+            Decided::Refused(why) => return Ok(Decided::Refused(why)),
+            Decided::RefusedAtHome(why) => return Ok(Decided::RefusedAtHome(why)),
+        };
+        let post = Command::Post {
+            conversation: conversation.clone(),
+            thread: None,
+            body: text,
+            mentions: Vec::new(),
+            attachments,
+            client_id: client_id.clone(),
+            signed: None,
+        };
+        let delivery_id = dure_team::id::DeliveryId::new(client_id.as_str())
+            .map_err(|_| PersonalError::Unavailable("invalid first-note identity".into()))?;
+        let who = Who::Person {
+            present: BTreeSet::from([agent]),
+        };
+        let ran = self
+            .serve_as(
+                home,
+                &who,
+                move |host, caller, ids| {
+                    let mut served = dure_team::host::serve_command(host, ids, caller, &post);
+                    for change in &mut served.changes {
+                        if let dure_team::host::Change::AddDelivery(delivery) = change {
+                            delivery.id = delivery_id.clone();
+                            delivery.state = dure_team::conversation::DeliveryState::Held;
+                        }
+                    }
+                    served
+                },
+                Vec::new(),
+            )
+            .await?;
+        Ok(match ran {
+            Decided::Done(Reply::Posted { seq, .. }) => Decided::Done((conversation, seq)),
+            Decided::Done(other) => return Err(unexpected(&other)),
+            Decided::Refused(why) => Decided::Refused(why),
+            Decided::RefusedAtHome(why) => Decided::RefusedAtHome(why),
+        })
+    }
+
+    /// Finds the note by its existing message idempotency identity, also
+    /// after the backend has reopened its stores.
+    pub(crate) async fn start_note(
+        &self,
+        client: ClientId,
+    ) -> Result<Option<(ResourceId, u64)>, PersonalError> {
+        let person = self.person.clone();
+        self.look(move |facts| {
+            facts
+                .message_by_client(&person, &client)
+                .map(|message| (message.conversation, message.seq))
+        })
+        .await
+    }
+
+    /// Only the spawn journal's successful delivery settles this held note.
+    /// An old Run has no such delivery and needs no new record.
+    pub(crate) async fn finish_start_note(
+        &self,
+        home: &HomeId,
+        client: ClientId,
+    ) -> Result<(), PersonalError> {
+        let delivery = dure_team::id::DeliveryId::new(client.as_str())
+            .map_err(|_| PersonalError::Unavailable("invalid first-note identity".into()))?;
+        let who = Who::Person {
+            present: BTreeSet::new(),
+        };
+        let done = self
+            .serve_as(
+                home,
+                &who,
+                move |host, caller, ids| {
+                    if host.facts.delivery(&delivery).is_none() {
+                        return dure_team::host::Served {
+                            answer: Ok(Reply::Done),
+                            changes: Vec::new(),
+                            effects: Vec::new(),
+                        };
+                    }
+                    dure_team::host::serve_command(
+                        host,
+                        ids,
+                        caller,
+                        &Command::Settle {
+                            delivery,
+                            settlement: dure_team::host::Settlement::Taken,
+                        },
+                    )
+                },
+                Vec::new(),
+            )
+            .await?;
+        match done {
+            Decided::Done(_) => Ok(()),
+            why => Err(PersonalError::Unavailable(format!(
+                "first note settlement refused: {why:?}"
+            ))),
+        }
+    }
+
     /// The names this backend last knew `agents` by, of those it kept one
     /// for: what a list shows for an agent that is gone.
     pub(crate) async fn last_names(

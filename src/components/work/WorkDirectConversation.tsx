@@ -8,6 +8,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
@@ -43,6 +44,7 @@ import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSou
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
+import { followDeliveryWait, hasDeliveryWait } from "@/lib/team/deliveryWait";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation } from "@/lib/team/teamModel";
@@ -130,12 +132,15 @@ function ConversationArea({
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
 				/>
 				{row.direct ? (
-					<DirectConversationBody
-						conversation={row.direct.conversation}
-						name={name}
-						// Its work beside shows what it asks: the conversation keeps the line.
-						asking={workShown ? undefined : agent}
-					/>
+					// What the agent wrote opens the files it names, as its Chat does.
+					<ChatFileLinks agent={agent}>
+						<DirectConversationBody
+							conversation={row.direct.conversation}
+							name={name}
+							// Its work beside shows what it asks: the conversation keeps the line.
+							asking={workShown ? undefined : agent}
+						/>
+					</ChatFileLinks>
 				) : (
 					children
 				)}
@@ -319,6 +324,11 @@ function DirectTimeline({
 	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
+	const waiting = hasDeliveryWait(messages ?? []);
+	useEffect(() => {
+		if (!waiting || !actions.refreshMessages) return;
+		return followDeliveryWait(() => actions.refreshMessages!(key), () => document.visibilityState !== "hidden");
+	}, [actions, key, waiting]);
 	const milestones = snapshot.milestones.get(key);
 	const missing = snapshot.missing?.get(key)?.find((each) => each.thread === undefined)?.seq;
 	const rows = useMemo(
