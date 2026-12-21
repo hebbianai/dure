@@ -6,11 +6,14 @@ use std::sync::Mutex;
 use super::super::backend_hub::BackendHubError;
 use super::*;
 
+/// How a scripted server answers an operation and its body.
+type Answers = dyn Fn(&str, &Value) -> Result<Value, BackendHubError> + Send + Sync;
+
 /// A server, as this app's connection to it answers: by `answers`, for each
 /// operation. It keeps what it was asked.
 struct Scripted {
     asked: Mutex<Vec<(&'static str, Value)>>,
-    answers: Box<dyn Fn(&str, &Value) -> Result<Value, BackendHubError> + Send + Sync>,
+    answers: Box<Answers>,
 }
 
 impl PhoneHubRequests for Scripted {
