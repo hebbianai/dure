@@ -43,6 +43,11 @@ export function beginsWith(id, beginning) {
   return beginning.kind ? id.startsWith(beginning.text) : part.startsWith(beginning.part);
 }
 
+/** Whether `typed` selects `id`: it is that ID, or a beginning (shortForm)
+ * that `id` starts with. Whether it selects only that one is the caller's to
+ * tell among the IDs it has. */
+export const idFits = (id, typed) => id === typed || (shortForm(typed) && beginsWith(id, idBeginning(typed)));
+
 const sharedLength = (left, right) => {
   let length = 0;
   while (right !== undefined && length < left.length && left[length] === right[length]) length += 1;

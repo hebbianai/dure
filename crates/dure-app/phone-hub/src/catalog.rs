@@ -437,6 +437,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
 
         let framed = encode(&catalog).expect("직렬화");
@@ -496,6 +497,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
 
         let rendered = String::from_utf8_lossy(&encode(&catalog).unwrap()).into_owned();
@@ -518,6 +520,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
 
         let framed = encode(&catalog).unwrap();

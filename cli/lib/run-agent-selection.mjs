@@ -9,7 +9,7 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { listProjects } from "./project-selector.mjs";
-import { beginsWith, idBeginning, nameOrShortId, shortForm, shortIds } from "./short-id.mjs";
+import { beginsWith, idBeginning, idFits, nameOrShortId, shortForm, shortIds } from "./short-id.mjs";
 
 const MAX_INSPECTED_CANDIDATES = 8;
 // A Run's Agent and operation IDs carry this many random characters.
@@ -303,6 +303,24 @@ export function ambiguousSelectionText({ message, candidates }, closing = "No Ag
   return [message, ...formatRunCandidates(candidates), closing].join("\n");
 }
 
+/** The Run records in the workspace `workspaceId` selects, typed whole or as
+ * a beginning (#2924); all of them without one. */
+const inWorkspace = (runs, workspaceId) =>
+  runs.filter((entry) => workspaceId === undefined || idFits(entry.workspaceId, workspaceId));
+
+/** Whether a typed `workspaceId`, a beginning, selected `runs` in more than
+ * one workspace. */
+const severalWorkspaces = (runs, workspaceId) =>
+  workspaceId !== undefined && new Set(runs.map((entry) => entry.workspaceId)).size > 1;
+
+/** The refusal of a workspace beginning that fits the workspaces of several
+ * Runs: it picks none, and each Run is retried by its own ID. */
+function workspacesRefusal({ runs, selector, workspaceId, retry }) {
+  return { error: { code: "run_selector_ambiguous", candidates: runs.map((entry) => runCandidate(entry, retry)),
+    message: `${runs.length} Runs match ${selector} in workspaces that begin with ${workspaceId}. ` +
+      "Retry with one of them:" } };
+}
+
 function outsideWorkspace(selector, backend, workspaceId) {
   return { error: { code: "run_not_found",
     message: `No Agent ${selector} on backend ${backend.profile.id} is in workspace ${workspaceId}.` } };
@@ -380,9 +398,10 @@ async function selectRunByBeginning({ selector, beginning, retry, backend, works
   const { page } = read;
   const fitting = page.runs.filter((entry) =>
     beginsWith(entry.agentId, beginning) || beginsWith(entry.operationId, beginning));
-  const runs = fitting.filter((entry) => workspaceId === undefined || entry.workspaceId === workspaceId);
+  const runs = inWorkspace(fitting, workspaceId);
   const others = listed.filter((candidate) => !fitting.some((entry) => entry.agentId === candidate.agentId));
   if (runs.length + others.length === 0 && fitting.length > 0) return outsideWorkspace(selector, backend, workspaceId);
+  if (severalWorkspaces(runs, workspaceId)) return workspacesRefusal({ runs, selector, workspaceId, retry });
   const complete = page.nextCursor === null || fitting.length < page.runs.length;
   if (runs.length + others.length > 1 || (runs.length === 1 && !complete)) {
     const count = runCount([...runs, ...others], { nextCursor: complete ? null : page.nextCursor });
@@ -405,8 +424,9 @@ async function selectRecordedRun({ selector, qualified, retry, backend, requestB
   const listed = await listRunRecords({ ...scope, selector: name });
   if (listed.error) return listed;
   const named = qualified ? listed.page.runs.filter((entry) => entry.name === name) : listed.page.runs;
-  const runs = named.filter((entry) => workspaceId === undefined || entry.workspaceId === workspaceId);
+  const runs = inWorkspace(named, workspaceId);
   if (runs.length === 0 && named.length > 0) return outsideWorkspace(selector, backend, workspaceId);
+  if (severalWorkspaces(runs, workspaceId)) return workspacesRefusal({ runs, selector, workspaceId, retry });
   const namesakes = runs.filter((entry) => entry.name === name);
   const inspect = runtimeReader(scope, namesakes);
   const placed = qualified
@@ -497,7 +517,7 @@ export async function resolveRunAgent({ selector, retry, registry, backend, requ
     if (selection.listed) projected = [selection.listed];
   }
   const resolved = await resolveAgentWithoutRun({ selector, retry, registry, projected, backend, requestBackend });
-  return workspaceId === undefined || resolved.error || resolved.agent.workspaceId === workspaceId
+  return workspaceId === undefined || resolved.error || idFits(resolved.agent.workspaceId, workspaceId)
     ? resolved : outsideWorkspace(selector, backend, workspaceId);
 }
 

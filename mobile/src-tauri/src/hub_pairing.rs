@@ -109,6 +109,7 @@ fn unlisted(offer: &HubOffer, device_label: &str, error: CommandError) -> HubPro
         ssh_key_asks: Vec::new(),
         ssh_key_answer: false,
         personal: false,
+        agent_spawn: None,
         boxes: Vec::new(),
         held_hosts: false,
     }
