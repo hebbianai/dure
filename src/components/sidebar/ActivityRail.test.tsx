@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActivityRail } from "@/components/sidebar/ActivityRail";
 import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import type { DurePluginPermissionSnapshot } from "@/lib/ipc/plugins";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
+import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useTeamUnread } from "@/lib/team/teamUnreadStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -23,6 +31,14 @@ import {
 	updateNoticeSnapshot,
 	upsertUpdateNotice,
 } from "@/lib/updates/updateNotice";
+
+const backend = vi.hoisted(() => ({
+	schedules: [] as unknown[],
+	listSchedules: vi.fn(),
+}));
+vi.mock("@/lib/ipc/dureSchedule", () => ({
+	createScheduleClient: () => ({ list: backend.listSchedules }),
+}));
 
 const permissionMocks = vi.hoisted(() => ({
 	permission: null as DurePluginPermissionSnapshot | null,
@@ -62,6 +78,21 @@ const beadsContainer = {
 	views: [{ id: "dure.beads.issues.list" }],
 } as DurePluginViewContainer;
 
+const githubContainer = {
+	...beadsContainer,
+	plugin: {
+		...beadsContainer.plugin,
+		manifest: { ...beadsContainer.plugin.manifest, id: "dure.github" },
+	},
+	contributionId: "dure.github.views",
+	container: {
+		...beadsContainer.container,
+		id: "dure.github.issues",
+		title: { default: "GitHub", translations: {} },
+		icon: "github" as const,
+	},
+} as DurePluginViewContainer;
+
 describe("ActivityRail", () => {
 	it("opens Automations from the collapsed rail in Pro", () => {
 		useWindowSidebarStore.setState({ open: false, tab: "spaces" });
@@ -79,10 +110,16 @@ describe("ActivityRail", () => {
 			permissionLoaded: true,
 			permissionError: null,
 		}));
-		// The rail's full surface set is the pro experience (migrated installs);
-		// basic-mode folding has its own cases below.
+		// The rail's full surface set is the pro experience of an install that
+		// saved before the rail had marks, which keeps every icon (#2847); a
+		// rail nobody arranged has its own cases below, and so has basic-mode
+		// folding.
 		useStore.setState((state) => ({
-			uiPrefs: { ...state.uiPrefs, interfaceMode: "pro" as const },
+			uiPrefs: {
+				...state.uiPrefs,
+				interfaceMode: "pro" as const,
+				railViews: normalizeRailViewMarks(undefined, true),
+			},
 			focusCtx: { cwd: "/work/repo", source: "local", label: "repo" },
 		}));
 	});
@@ -342,20 +379,6 @@ describe("ActivityRail", () => {
 			if (state === "no_workspace") useStore.setState({ focusCtx: null });
 			useWindowSidebarStore.setState({ open: false, tab: "spaces" });
 			const onOpenPluginContainer = vi.fn();
-			const githubContainer = {
-				...beadsContainer,
-				plugin: {
-					...beadsContainer.plugin,
-					manifest: { ...beadsContainer.plugin.manifest, id: "dure.github" },
-				},
-				contributionId: "dure.github.views",
-				container: {
-					...beadsContainer.container,
-					id: "dure.github.issues",
-					title: { default: "GitHub", translations: {} },
-					icon: "github" as const,
-				},
-			};
 			render(
 				<ActivityRail
 					onOpenSettings={vi.fn()}
@@ -562,5 +585,195 @@ describe("ActivityRail", () => {
 		expect(useWindowSidebarStore.getState().open).toBe(false);
 		expect(ssh.getAttribute("aria-pressed")).toBe("true");
 		expect(ssh.getAttribute("aria-expanded")).toBe("false");
+	});
+	describe("on a rail nobody arranged (#2847)", () => {
+		beforeEach(() => {
+			backend.schedules = [];
+			backend.listSchedules.mockReset();
+			backend.listSchedules.mockImplementation(async () => ({
+				schedules: backend.schedules,
+			}));
+			useStore.setState((state) => ({
+				uiPrefs: { ...state.uiPrefs, railViews: {} },
+				sshHosts: [],
+			}));
+			useWindowSidebarStore.setState({ open: true, tab: "spaces" });
+		});
+
+		const railNames = () =>
+			screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+		const openMore = async () => {
+			fireEvent.pointerDown(screen.getByRole("button", { name: t("sidebar.rail.more") }), {
+				button: 0,
+				ctrlKey: false,
+				pointerType: "mouse",
+			});
+			return (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+		};
+
+		it("starts with Work, Spaces, Files, Source Control, More and Settings", () => {
+			setPermission(false);
+			render(
+				<ActivityRail
+					onOpenSettings={vi.fn()}
+					pluginContainers={[githubContainer, beadsContainer]}
+				/>,
+			);
+			expect(railNames()).toEqual([
+				t("work.title"),
+				t("common.space"),
+				t("common.file"),
+				t("common.sourceControl"),
+				t("sidebar.rail.more"),
+				t("sidebar.rail.settings"),
+			]);
+		});
+
+		it("lists the rest in More by name, Sessions included, and keeps the one chosen", async () => {
+			useWindowSidebarStore.setState({ open: false, tab: "spaces" });
+			const onOpenPluginContainer = vi.fn();
+			render(
+				<ActivityRail
+					onOpenSettings={vi.fn()}
+					pluginContainers={[githubContainer]}
+					onOpenPluginContainer={onOpenPluginContainer}
+				/>,
+			);
+			expect(await openMore()).toEqual([
+				t("common.session"),
+				"SSH",
+				t("automations.title"),
+				"GitHub",
+				t("common.plugin"),
+			]);
+			fireEvent.click(screen.getByRole("menuitem", { name: t("common.session") }));
+			expect(useWindowSidebarStore.getState()).toMatchObject({ tab: "recovery", open: true });
+			expect(useStore.getState().uiPrefs.railViews.recovery).toBe("shown");
+			expect(screen.getByRole("button", { name: t("common.session") })).toBeTruthy();
+
+			expect(await openMore()).toContain("GitHub");
+			fireEvent.click(screen.getByRole("menuitem", { name: "GitHub" }));
+			expect(onOpenPluginContainer).toHaveBeenCalledWith(
+				pluginSidebarContainerKey(githubContainer),
+			);
+			expect(useWindowSidebarStore.getState().tab).toBe("plugin");
+			expect(screen.getByRole("button", { name: "GitHub" })).toBeTruthy();
+		});
+
+		it("hides an icon from its right-click menu and brings it back from More", async () => {
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			fireEvent.contextMenu(screen.getByRole("button", { name: t("common.file") }));
+			fireEvent.click(await screen.findByRole("menuitem", { name: t("sidebar.rail.hide") }));
+			await waitFor(() =>
+				expect(screen.queryByRole("button", { name: t("common.file") })).toBeNull(),
+			);
+			expect(useStore.getState().uiPrefs.railViews.files).toBe("hidden");
+			expect(await openMore()).toContain(t("common.file"));
+			fireEvent.click(screen.getByRole("menuitem", { name: t("common.file") }));
+			expect(screen.getByRole("button", { name: t("common.file") })).toBeTruthy();
+		});
+
+		it("adds SSH with the first server and keeps it once the server is gone", () => {
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(screen.queryByRole("button", { name: "SSH" })).toBeNull();
+			const host = { id: "dev", name: "dev", host: "192.0.2.10", port: 22, user: "me" };
+			act(() => useStore.setState({ sshHosts: [host as never] }));
+			expect(screen.getByRole("button", { name: "SSH" })).toBeTruthy();
+			expect(useStore.getState().uiPrefs.railViews.ssh).toBe("shown");
+			act(() => useStore.setState({ sshHosts: [] }));
+			expect(screen.getByRole("button", { name: "SSH" })).toBeTruthy();
+		});
+
+		it("adds Automations with the first schedule", async () => {
+			backend.schedules = [{ id: "nightly" }];
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			expect(
+				await screen.findByRole("button", { name: t("automations.title") }),
+			).toBeTruthy();
+			expect(useStore.getState().uiPrefs.railViews).toMatchObject({
+				automations: "shown",
+			});
+		});
+
+		it("asks again for a first schedule each time the window comes back", async () => {
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			await waitFor(() => expect(backend.listSchedules).toHaveBeenCalledTimes(1));
+			expect(screen.queryByRole("button", { name: t("automations.title") })).toBeNull();
+			backend.schedules = [{ id: "made-by-an-agent" }];
+			act(() => {
+				window.dispatchEvent(new Event("focus"));
+			});
+			expect(
+				await screen.findByRole("button", { name: t("automations.title") }),
+			).toBeTruthy();
+			// Kept now, so the rail stops asking.
+			act(() => {
+				window.dispatchEvent(new Event("focus"));
+			});
+			expect(backend.listSchedules).toHaveBeenCalledTimes(2);
+		});
+
+		it("offers Automations nowhere in Basic, the default, and asks for no schedule", async () => {
+			useStore.setState((state) => ({
+				uiPrefs: { ...state.uiPrefs, interfaceMode: "basic" as const },
+			}));
+			backend.schedules = [{ id: "nightly" }];
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const listed = await openMore();
+			expect(listed).not.toContain(t("automations.title"));
+			expect(listed).toContain(t("common.session"));
+			expect(screen.queryByRole("button", { name: t("automations.title") })).toBeNull();
+			expect(backend.listSchedules).not.toHaveBeenCalled();
+		});
+
+		it("adds Plugins with the first plugin the person added that has a view", () => {
+			const added = {
+				...beadsContainer,
+				plugin: { ...beadsContainer.plugin, distribution: "installed" },
+			} as DurePluginViewContainer;
+			const { rerender } = render(
+				<ActivityRail onOpenSettings={vi.fn()} pluginContainers={[beadsContainer]} />,
+			);
+			expect(screen.queryByRole("button", { name: t("common.plugin") })).toBeNull();
+			rerender(<ActivityRail onOpenSettings={vi.fn()} pluginContainers={[added]} />);
+			expect(screen.getByRole("button", { name: t("common.plugin") })).toBeTruthy();
+		});
+
+		it("keeps an icon with something waiting on the rail though it was hidden", async () => {
+			teamSpace.shown = true;
+			try {
+				useStore.setState((state) => ({
+					uiPrefs: { ...state.uiPrefs, railViews: { channels: "hidden" } },
+				}));
+				useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+				render(<ActivityRail onOpenSettings={vi.fn()} />);
+				expect(screen.queryByRole("button", { name: t("team.title") })).toBeNull();
+				act(() => useTeamUnread.setState({ channels: 2 }));
+				const channels = screen.getByRole("button", {
+					name: `${t("team.title")} · ${t("team.rail.unread", { count: 2 })}`,
+				});
+				fireEvent.contextMenu(channels);
+				expect(
+					await screen.findByRole("menuitem", {
+						name: t("sidebar.rail.hideWhenNothingWaits"),
+					}),
+				).toBeTruthy();
+			} finally {
+				teamSpace.shown = false;
+				useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+			}
+		});
+
+		it("puts the chip on More while the open view is off the rail", () => {
+			useWindowSidebarStore.setState({ open: true, tab: "recovery" });
+			render(<ActivityRail onOpenSettings={vi.fn()} />);
+			const more = screen.getByRole("button", { name: t("sidebar.rail.more") });
+			const spaces = screen.getByRole("button", { name: t("common.space") });
+			// The chip is the selected surface, so More now wears what Spaces,
+			// unselected, does not.
+			expect(more.className).not.toBe(spaces.className);
+			act(() => useWindowSidebarStore.getState().setTab("files"));
+			expect(more.className).toBe(spaces.className);
+		});
 	});
 });

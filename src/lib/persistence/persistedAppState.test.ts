@@ -20,6 +20,29 @@ describe("resource monitor preference", () => {
   });
 });
 
+describe("rail view marks (#2847)", () => {
+  it("start empty on a new install and stay empty once it saved", () => {
+    const fresh = normalizePersistedState(undefined);
+    expect(fresh.uiPrefs.railViews).toEqual({});
+    expect(normalizePersistedState(persistedSlice(fresh)).uiPrefs.railViews).toEqual({});
+  });
+
+  it("keep every icon of an install that saved before the rail had marks", () => {
+    const restored = normalizePersistedState({ uiPrefs: { theme: "light" } });
+    expect(restored.uiPrefs.railViews).toMatchObject({
+      recovery: "shown",
+      ssh: "shown",
+      automations: "shown",
+    });
+    // Saved once, the kept marks are the person's from then on.
+    const saved = persistedSlice({
+      ...restored,
+      uiPrefs: { ...restored.uiPrefs, railViews: { ssh: "hidden" } },
+    });
+    expect(normalizePersistedState(saved).uiPrefs.railViews).toEqual({ ssh: "hidden" });
+  });
+});
+
 describe("kept port forwards", () => {
   const host = {
     id: "dev", name: "dev", host: "192.0.2.10", port: 22, user: "me", auth: "key",

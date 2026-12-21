@@ -9,6 +9,7 @@ import {
 } from "@/lib/sessions/sessionsViewOptions";
 import type { Provider } from "@/types";
 import type { QuickCommand } from "@/lib/workspace/pane/quickCommands";
+import type { RailViewMarks } from "@/lib/sidebar/railViews";
 
 /** 외관 설정 (설정 창 '외관' 페이지) — store에서 추출(god-file 다이어트). */
 export interface UiPrefs {
@@ -24,6 +25,9 @@ export interface UiPrefs {
   /** 툴바 우클릭 "숨기기"가 쌓는 컨트롤별 오버라이드 — 모드 베이스라인 위에
    *  얹히고, 복원은 항목 삭제다. 알 수 없는 id는 무해하게 무시된다. */
   hiddenToolbarControls?: string[];
+  /** Views the person kept on the rail or hid from it, and those the rail
+   *  kept once they had something in it. Read through lib/sidebar/railViews. */
+  railViews: RailViewMarks;
   /** 앱 테마 — system은 OS 다크모드를 따른다 */
   theme: "system" | "dark" | "light";
   /** 다크/라이트 각각에 적용할 컬러 스킴 id (lib/theme/themeRegistry).
@@ -112,6 +116,9 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   // production availability is enforced by the effective-mode resolver.
   interfaceMode: "basic",
   agentFinalResponseOnly: false,
+  // Present from the first save, so a saved state without it is one from
+  // before the rail had marks (normalizeRailViewMarks).
+  railViews: {},
   // Chat by default (#552); v11 migrates the former stored Terminal default.
   defaultAgentPane: "chat",
   theme: "dark", // 기존 동작 유지 (라이트는 아직 하드코딩 다크 표면이 남음)
@@ -159,6 +166,7 @@ export const UI_PREFS_KEYS = [
   "interfaceMode",
   "agentFinalResponseOnly",
   "hiddenToolbarControls",
+  "railViews",
   "theme",
   "themeScheme",
   "terminalFontFamily",
