@@ -394,54 +394,68 @@ async fn deferred_admission_rejects_discard_and_profile_changes() {
 
 #[tokio::test]
 async fn structured_startup_selection_cannot_bypass_deferred_target() {
-    let root = TempDir::new().unwrap();
-    let store = initialized_store(&database_path(&root)).await;
-    let authority = structured_authority();
-    publish_runtime_authority(&store, &authority).await;
-    let mut plan = deferred_plan();
-    plan.source.interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
-    plan.source.updated_at_ms = 150;
-    plan.target_interaction_profile = plan.source.interaction_profile;
-    plan.source_authority = authority;
-    plan.requested_at_ms = 160;
-    store
-        .initialize_agent_runtime_selection(&plan.source)
-        .await
-        .unwrap();
-    store
-        .admit_deferred_agent_runtime_transition(&plan)
-        .await
-        .unwrap();
-    store
-        .advance_agent_runtime_transition(&advance(
-            &plan.operation_id,
-            1,
-            AgentRuntimeTransitionAdvanceV1::SourceStopped,
-            170,
-        ))
-        .await
-        .unwrap();
-    assert!(
+    for next_account in [false, true] {
+        let root = TempDir::new().unwrap();
+        let store = initialized_store(&database_path(&root)).await;
+        let authority = structured_authority();
+        publish_runtime_authority(&store, &authority).await;
+        let mut plan = deferred_plan();
+        plan.source.interaction_profile = AgentInteractionProfileV1::StructuredProtocol;
+        plan.source.updated_at_ms = 150;
+        plan.target_interaction_profile = plan.source.interaction_profile;
+        plan.source_authority = authority;
+        plan.requested_at_ms = 160;
+        if next_account {
+            plan.target_execution_profile = dure_app::AgentExecutionProfileV1::ProviderDefault;
+        }
         store
-            .agent_runtime_startup_recovery_candidates()
+            .initialize_agent_runtime_selection(&plan.source)
             .await
-            .unwrap()
-            .is_empty(),
-        "a selected structured profile must not override its deferred journal"
-    );
-    let mut request = wake(&plan);
-    request.woken_at_ms = 180;
-    store
-        .authorize_agent_runtime_transition_wake(&request)
-        .await
-        .unwrap();
-    assert_eq!(
+            .unwrap();
+        if next_account {
+            assert!(
+                store
+                    .admit_agent_runtime_transition_waking_after_stop(&plan)
+                    .await
+                    .is_err(),
+                "an account rebind must not authorize its own wake"
+            );
+        }
         store
-            .agent_runtime_startup_recovery_candidates()
+            .admit_deferred_agent_runtime_transition(&plan)
             .await
-            .unwrap(),
-        vec![plan.source.agent_id]
-    );
+            .unwrap();
+        store
+            .advance_agent_runtime_transition(&advance(
+                &plan.operation_id,
+                1,
+                AgentRuntimeTransitionAdvanceV1::SourceStopped,
+                170,
+            ))
+            .await
+            .unwrap();
+        assert!(
+            store
+                .agent_runtime_startup_recovery_candidates()
+                .await
+                .unwrap()
+                .is_empty(),
+            "a selected structured profile must not override its deferred journal"
+        );
+        let mut request = wake(&plan);
+        request.woken_at_ms = 180;
+        store
+            .authorize_agent_runtime_transition_wake(&request)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .agent_runtime_startup_recovery_candidates()
+                .await
+                .unwrap(),
+            vec![plan.source.agent_id]
+        );
+    }
 }
 
 #[tokio::test]
