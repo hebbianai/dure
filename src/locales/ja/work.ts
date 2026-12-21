@@ -8,6 +8,7 @@ export const work: Record<string, string> = {
 	"work.list.idle": "待機中",
 	"work.row.section": "セクション",
 	"work.row.ungrouped": "未分類",
+	"work.row.other": "その他",
 	"work.row.create": "セクションを作成",
 	"work.row.sectionName": "セクション名",
 	"work.row.move": "移動",
