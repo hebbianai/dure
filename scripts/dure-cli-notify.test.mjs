@@ -781,6 +781,10 @@ describe("dure notify asks the person (#2843)", () => {
     expect(await before.run(["Which?", "--option", "a", "--option", "b"], agent)).toBe(2);
     expect(before.output.stderr).toContain("it takes one only from an agent it runs, "
       + "and one from before Dure took questions takes none");
+    expect(before.output.stderr).toContain("update Dure on this host, or ask in words, without --option and --field. "
+      + "Nothing was shown.");
+    // The refused request was the only one: nothing went to the app or again to the backend.
+    expect(before.backendRequests.map((request) => request.operation)).toEqual(["phone_hub.notify"]);
     expect(before.appRequests).toEqual([]);
   });
 
