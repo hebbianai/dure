@@ -307,6 +307,107 @@ async fn an_agents_conversation_read_mark_counts_as_read_but_the_persons_does_no
 }
 
 #[tokio::test]
+async fn chat_acceptance_stays_sent_until_the_completed_turn_proves_read() {
+    let mut mentioned = Mentioned::start().await;
+    let (mut chat, provider) = super::super::child_result_delivery_tests::chat_agent(
+        &mentioned.state,
+        "receipt-agent",
+        "Receipt agent",
+        "receipt-conversation",
+        "receipt-interaction",
+    )
+    .await;
+    mentioned.agent = add(&mentioned.state, "receipt-agent", &mentioned.notes).await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(
+        &mentioned,
+        &conversation,
+        None,
+        "chat-receipt",
+        "A question",
+    )
+    .await;
+    let opened = mentioned.opened().await;
+    let deliveries = opened
+        .message_deliveries(conversation.clone(), vec![seq])
+        .await
+        .unwrap();
+    let ids = mention_ids(&opened.organization, &deliveries[0].id);
+    let intent = dure_app::AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: chat.binding.interaction_session_id.clone(),
+        runtime: chat.binding.runtime.clone(),
+        turn_id: AgentTurnIdV1::new("receipt-turn").unwrap(),
+        client_message_id: AgentClientMessageIdV1::new(ids.input_id).unwrap(),
+        input: "A question".into(),
+        requested_at_ms: chat.at_ms(),
+    };
+    let effect = mentioned
+        .state
+        .agent_conversations
+        .service()
+        .start_turn(provider.as_ref(), &intent, None)
+        .await
+        .unwrap();
+    assert_eq!(effect.state, dure_app::AgentTurnEffectStateV1::Accepted);
+    let receipts = || async {
+        super::super::team_personal_tests::query(
+            &mentioned.state,
+            None,
+            &Query::Messages {
+                conversation: conversation.clone(),
+                range: Range::Latest,
+                limit: 50,
+            },
+        )
+        .await
+        .unwrap()["answer"]["with"]["receipts"]
+            .clone()
+    };
+    assert_eq!(receipts().await, json!([{ "seq": seq, "status": "sent" }]));
+    let late = post(
+        &mentioned,
+        &conversation,
+        None,
+        "chat-receipt-late",
+        "Still queued",
+    )
+    .await;
+    let mut done = chat.lifecycle(
+        "receipt-completed",
+        AgentTimelineLifecycleStateV1::TurnCompleted,
+    );
+    if let AgentTimelineMutationV1::Append { item } = &mut done {
+        item.turn_id = Some(intent.turn_id);
+        item.client_message_id = Some(intent.client_message_id);
+    }
+    chat.commit(&mentioned.state, vec![done]).await;
+    let completed =
+        crate::agent_final_response::turn::read(&mentioned.state, &chat.binding.agent_id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(
+        !answer(
+            &mentioned.state,
+            &opened,
+            &mentioned.home(),
+            &chat.binding.agent_id,
+            &completed
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        receipts().await,
+        json!([
+            { "seq": seq, "status": "read" },
+            { "seq": late, "status": "sent" },
+        ])
+    );
+}
+
+#[tokio::test]
 async fn a_chat_input_the_provider_did_not_take_does_not_get_an_answer() {
     let mentioned = Mentioned::start().await;
     let conversation = direct(&mentioned).await;
