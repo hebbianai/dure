@@ -37,6 +37,7 @@ export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire & PersonalW
     reachable: true,
     sessions: probe.sessions,
     newerPhoneFeature: probe.newer_phone_feature,
+    ...(probe.agent_spawn ? { agentSpawn: probe.agent_spawn } : {}),
     // Only where the computer takes an answer: an ask the phone can't answer
     // is the computer's own card.
     ...(probe.ssh_key_answer && probe.ssh_key_asks?.length

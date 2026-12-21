@@ -24,9 +24,12 @@ gh variable set QUEUE_RUNNERS --body hosted --repo hebbianai/dure
 
 The lead's Mac runs a launchd watchdog every minute. After five minutes without
 any registered queue runner confirmed online, it sets the variable to `hosted`
-and logs the flip. Jobs already assigned to `dure-queue` retain that selection:
-the watchdog cancels affected trusted runs and reruns them with hosted routing,
-logging each operation. It never cancels pull request runs. A cancelled queue
+and logs the flip. Jobs already assigned to a queue label retain that selection:
+the watchdog cancels affected trusted runs and reruns them with hosted routing.
+It reruns a main push only if it is still the newest push run for that workflow;
+an older push is cancelled without a rerun because the newer run covers it.
+Each cancellation and rerun is logged and reported to the lead. It never cancels
+pull request runs. Queue waits over 15 minutes also require switching to hosted. A cancelled queue
 entry may need to be queued again. The watchdog never enables the switch.
 
 The runner service has a root-owned pre-job hook, outside the runner's writable
@@ -38,8 +41,8 @@ for all outside contributors' fork runs. An organization runner group restricted
 to the main-ref workflow files provides a stronger access boundary; configuring
 that requires an organization administrator's decision and credentials.
 
-Each of the three runner services is limited to five CPU cores and 9 GiB of
-memory, with no swap. Each runs as a separate unprivileged account, with sudo
+Each of the five runner services is limited to three CPU cores and 5 GiB of
+memory, with no swap and `CARGO_BUILD_JOBS=3`. Each runs as a separate unprivileged account, with sudo
 only to its paired unprivileged script-test account. No job needs Docker. Node
 and pnpm follow the repository pins, and Rust follows `rust-toolchain.toml`.
 The machine is provisioned with the Tauri/WebKitGTK development packages,
@@ -47,6 +50,13 @@ build tools, zsh, Python, OpenSSH and the GitHub CLI before runners start;
 jobs do not install system packages. Cargo and package-manager downloads stay
 in each account's home; runner tool caches and Cargo build output are retained
 between trusted jobs. Existing workflow cache steps still apply.
+
+The current route uses `dure-queue-v2`. The original three runners retain the
+`dure-queue` label while older jobs drain: those commits accept only paired test
+accounts 1–3. The two added runners receive only the new label. The installed
+root-owned hook is outside every checkout and is updated manually only after
+the lead approves it. Runner auto-update is disabled; the watchdog reports a
+new release to the lead for review before an administrator installs it.
 
 Run `pnpm exec vitest run scripts/ci-queue-runners.test.mjs` to check every
 workflow's runner selection and the hook's payload validation. Keep registration

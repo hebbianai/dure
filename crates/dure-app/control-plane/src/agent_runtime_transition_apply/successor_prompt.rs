@@ -10,9 +10,10 @@
 //! handover instead ([`super::provider_handover`]).
 //!
 //! A Chat takes it as Dure's own input, as it takes a child's result: queued
-//! input its conversation starts a turn with once its new runtime is idle.
-//! It is told only while it still stands where the switch found it: a
-//! message the person sent meanwhile is what runs, and continues it.
+//! input its conversation starts a turn with once its new runtime is idle,
+//! which a person sees as Dure's notice of the move, naming no account. It
+//! is told only while it still stands where the switch found it: a message
+//! the person sent meanwhile is what runs, and continues it.
 //!
 //! A terminal launch never carries it: Claude takes no prompt on its command
 //! line (#865), and a launch refused for its prompt would come after the
@@ -49,6 +50,8 @@ struct SuccessorNotice {
     /// takes the text alone.
     title: &'static str,
     text: String,
+    /// Why the turn it continues stopped, when it continues one.
+    stopped_turn: Option<AgentTurnFailureReasonV1>,
 }
 
 /// The notice of everything `intent` recorded for its target, in this
@@ -107,6 +110,7 @@ fn notice_of(
     Some(SuccessorNotice {
         title,
         text: parts.map(|(_, text)| text).collect::<Vec<_>>().join("\n\n"),
+        stopped_turn,
     })
 }
 
@@ -204,6 +208,7 @@ async fn tell_moved_target(state: &ServiceState, committed: &AgentRuntimeTransit
             intent.source.agent_id.as_str(),
             rows.as_deref(),
         ),
+        stopped_turn: None,
     };
     tell_conversation(
         state,
@@ -214,8 +219,9 @@ async fn tell_moved_target(state: &ServiceState, committed: &AgentRuntimeTransit
     .await;
 }
 
-/// Gives `notice` to the Chat as Dure's own input; the backend's log says
-/// when it could not.
+/// Gives `notice` to the Chat as Dure's own input, read as a move's notice
+/// when it continues a stopped turn; the backend's log says when it could
+/// not.
 async fn tell_conversation(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
@@ -223,8 +229,11 @@ async fn tell_conversation(
     operation_id: &OperationIdV1,
 ) {
     let title = notice.title;
+    let stopped_turn = notice.stopped_turn;
+    let mut message = inbox_message(notice, operation_id);
+    message.chat_notice = stopped_turn.map(dure_app::AgentNoticeV1::account_move);
     if let Err(error) = AgentInbox::Conversation(binding.clone())
-        .deliver(state, inbox_message(notice, operation_id))
+        .deliver(state, message)
         .await
     {
         eprintln!(
@@ -341,7 +350,7 @@ fn inbox_message(notice: SuccessorNotice, operation_id: &OperationIdV1) -> Inbox
         markdown: notice.text,
         from: None,
         hearing: Hearing::NextStep,
-        chat_notice: false,
+        chat_notice: None,
     }
 }
 

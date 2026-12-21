@@ -7,7 +7,7 @@ import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
-import { recordPaneFocus } from "@/lib/workspace/pane/paneFocusHistory";
+import { recordPaneFocus } from "@/lib/workspace/window/windowPlaceNavigation";
 import { installPaneShortcuts } from "@/lib/workspace/pane/paneShortcuts";
 import { useStore } from "@/store";
 

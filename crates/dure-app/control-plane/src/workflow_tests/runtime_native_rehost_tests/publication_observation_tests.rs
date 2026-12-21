@@ -1,6 +1,10 @@
 use super::*;
 use crate::managed_rehost_recovery::{Publication, RehostPublisher};
-use hmux_client::recovery_journal::PendingManagedRehostOperation;
+use crate::workflow_tests::native_session_lookup_tests::seed_native_agent;
+use hmux_client::recovery_journal::{
+    CompletedManagedRehostOperation, PendingManagedRehostOperation,
+};
+use hmux_runtime_contract::ProviderConversationIdentitySeed;
 
 /// Who publishes the completed rehost.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -11,6 +15,12 @@ enum Publisher {
     Operation,
     /// The stranded-rehost sweep, after it ran the operation itself (#2958).
     Sweep,
+    /// The sweep, for a rehost that completed while nobody published it.
+    Completed,
+    /// The same, while another Agent's binding of its conversation is newer.
+    CompletedWentOn,
+    /// The same, while another Agent holds the session it runs in.
+    CompletedHeld,
 }
 
 #[tokio::test]
@@ -32,6 +42,13 @@ async fn operation_publication_resolves_the_recorded_credential_without_a_client
 #[tokio::test]
 async fn the_sweep_publishes_a_rehost_it_finished_to_the_agent_bound_to_its_source() {
     publication_never_invokes_recovery(Publisher::Sweep, None).await;
+}
+
+#[tokio::test]
+async fn the_sweep_publishes_a_completed_rehost_nobody_published_unless_another_agent_went_on() {
+    publication_never_invokes_recovery(Publisher::Completed, None).await;
+    publication_never_invokes_recovery(Publisher::CompletedWentOn, None).await;
+    publication_never_invokes_recovery(Publisher::CompletedHeld, None).await;
 }
 
 async fn publication_never_invokes_recovery(publisher: Publisher, launch_reference: Option<&str>) {
@@ -248,6 +265,54 @@ async fn publication_never_invokes_recovery(publisher: Publisher, launch_referen
                 .revision,
             2
         );
+    }
+    if let Publisher::Completed | Publisher::CompletedWentOn | Publisher::CompletedHeld = publisher
+    {
+        let completed = |source_session_id: &str| CompletedManagedRehostOperation {
+            operation_id: request.operation_id().into(),
+            source_session_id: source_session_id.into(),
+            source_workspace_id: request.source().workspace_id().into(),
+            created_unix_ms: 0,
+            completed_unix_ms: Some(0),
+            conversation: Some(
+                ProviderConversationIdentitySeed::new("claude", "conversation-1").unwrap(),
+            ),
+        };
+        make_fixture_mutation_authority(&mut state);
+        let workspace = request.source().workspace_id();
+        let refusal = match publisher {
+            Publisher::CompletedWentOn => {
+                let conversation = Some("conversation-1");
+                seed_native_agent(&state, "later", "later-session", workspace, conversation).await;
+                Some("its conversation went on in another session")
+            }
+            Publisher::CompletedHeld => {
+                seed_native_agent(&state, "holder", &target.session_id, workspace, None).await;
+                Some("another Agent holds the session it runs in")
+            }
+            _ => None,
+        };
+        assert_eq!(
+            RehostPublisher::publish_successor(&state, &completed("unbound-session")).await,
+            Ok(Publication::NoAgent)
+        );
+        let bound = completed(request.source().session_id());
+        let published = RehostPublisher::publish_successor(&state, &bound).await;
+        let revision = state
+            .store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .revision;
+        assert!(!called.exists());
+        if let Some(refusal) = refusal {
+            assert_eq!(published, Ok(Publication::Declined(refusal.to_owned())));
+            assert_eq!(revision, 1);
+            return;
+        }
+        assert_eq!(published, Ok(Publication::Published));
+        assert_eq!(revision, 2);
     }
     // After the sweep, this is a replay of its publication.
     let result = dispatch(&state, &native_rehost_request(&state, body.clone())).await;
