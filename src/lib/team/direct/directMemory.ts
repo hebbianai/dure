@@ -159,6 +159,17 @@ export function keptPostsOf(profile: string): KeptPosts {
 			if (key in kept) useDirectMemory.setState({ kept: without(kept, key) });
 		},
 		onChange: onKeptPosts,
+		// Every window watches the server and hears from it at once, so each
+		// would ask for every post. One that finds another at it goes on.
+		alone: async <T>(work: () => Promise<T>): Promise<T | undefined> => {
+			const locks = globalThis.navigator?.locks;
+			if (!locks) return work();
+			return locks.request(
+				`dure:kept-posts:${profile}`,
+				{ ifAvailable: true },
+				(lock): Promise<T> | undefined => (lock ? work() : undefined),
+			);
+		},
 	};
 }
 
