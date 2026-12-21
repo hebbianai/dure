@@ -59,3 +59,11 @@ export function askNoteKey(ask: TeamAsk, settled: TeamAnswerValue | "words" | un
 	if (ask.response?.kind === "unknown" && ask.state !== "answered") return "team.question.newerDure";
 	return undefined;
 }
+
+/** The project the person may keep this question's answer for (#2846):
+ * one they chose or filled in on its card, to a question that names its
+ * project and asks no leave. Their own words may say more than it asked. */
+export function keptFor(ask: TeamAsk, settled: TeamAnswerValue | "words" | undefined): string | undefined {
+	if (ask.state !== "answered" || ask.permission || settled === undefined || settled === "words") return undefined;
+	return settled.kind === "unknown" ? undefined : ask.project;
+}

@@ -66,6 +66,8 @@ export function readAsk(value: unknown): TeamAsk | undefined {
 		...(moment(doc.settledAtMs) ? { settledAtMs: doc.settledAtMs } : {}),
 		...(text(doc.otherwise) ? { otherwise: doc.otherwise } : {}),
 		...(moment(doc.byMs) ? { byMs: doc.byMs } : {}),
+		...(doc.permission === true ? { permission: true as const } : {}),
+		...(text(doc.project) && doc.project !== "" ? { project: doc.project } : {}),
 	};
 }
 

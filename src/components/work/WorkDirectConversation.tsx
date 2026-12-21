@@ -30,6 +30,7 @@ import {
 import { TeamAgentNow } from "@/components/team/TeamAgentNow";
 import { TeamAttachmentPreviewProvider } from "@/components/team/TeamAttachments";
 import { TeamComposer } from "@/components/team/TeamComposer";
+import { TeamDecidedHead, TeamDecisionsProvider, useDecisionsOffered } from "@/components/team/TeamDecisions";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
@@ -62,6 +63,7 @@ import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
 import { followDeliveryWait, hasDeliveryWait, hasUnansweredReceipt } from "@/lib/team/deliveryWait";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { askedProject, type ProjectDecisions } from "@/lib/team/projectDecisions";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
@@ -168,6 +170,7 @@ function ConversationArea({
 				<WorkConversationHead
 					row={row}
 					name={name}
+					decided={askedProject(activeConversation && source?.snapshot.messages.get(activeConversation))}
 					headRef={headRef}
 					onOpenAbout={agent ? () => openSideTab(row.key, "about") : undefined}
 					onOpenTeam={agent ? () => openSideTab(row.key, "team") : undefined}
@@ -226,6 +229,7 @@ function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number })
 function WorkConversationHead({
 	row,
 	name,
+	decided,
 	headRef,
 	onOpenAbout,
 	onOpenTeam,
@@ -233,6 +237,9 @@ function WorkConversationHead({
 }: {
 	row: WorkRow;
 	name: string;
+	/** The project its newest question was asked for: what was decided for
+	 * it opens from the project's name. */
+	decided?: string;
 	headRef: RefObject<HTMLElement | null>;
 	onOpenAbout?: () => void;
 	onOpenTeam?: () => void;
@@ -242,13 +249,18 @@ function WorkConversationHead({
 	const project = useAgentProjectName(agent);
 	const close = useWorkColumnClose();
 	const working = useAgentManagedSummary(agent?.id ?? "")?.working ?? 0;
+	const offersDecisions = useDecisionsOffered();
 	return (
 		<header
 			ref={headRef}
 			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline px-2"
 		>
 			<WorkConversationTitle row={row} name={name} onOpenAbout={onOpenAbout} />
-			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
+			{decided && offersDecisions ? (
+				<TeamDecidedHead project={decided} label={project} />
+			) : (
+				project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>
+			)}
 			{(working > 0 || agent || onShowWork) && (
 				<div className="ml-auto flex shrink-0 items-center gap-2">
 					{working > 0 && onOpenTeam && (
@@ -322,6 +334,7 @@ export function WorkConversationSource({ profile, children }: { profile?: string
 			parties={parties}
 			files={there.files}
 			answers={there.answers === true}
+			decisions={there.decisions}
 		>
 			{children}
 		</ClientSource>
@@ -339,6 +352,7 @@ function ClientSource({
 	parties,
 	files,
 	answers,
+	decisions,
 	children,
 }: {
 	client: TeamClient;
@@ -350,6 +364,8 @@ function ClientSource({
 	files?: WorkspaceFiles;
 	/** That backend keeps which message a message answers. */
 	answers: boolean;
+	/** What the person decided there; absent while that backend keeps none. */
+	decisions?: ProjectDecisions;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -382,7 +398,11 @@ function ClientSource({
 	const named = useMemo(() => withParties(read, parties), [read, parties]);
 	const snapshot = useMemo(() => withAnswers(withAppAgents(named, agents), answers), [named, agents, answers]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
-	return <TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>;
+	return (
+		<TeamChannelsProvider source={source}>
+			<TeamDecisionsProvider decisions={decisions}>{children}</TeamDecisionsProvider>
+		</TeamChannelsProvider>
+	);
 }
 
 /** The conversation once its workspace listed it. */

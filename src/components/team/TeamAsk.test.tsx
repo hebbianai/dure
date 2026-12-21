@@ -4,7 +4,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TeamAsk } from "@/components/team/TeamAsk";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
+import { TeamDecisionsProvider } from "@/components/team/TeamDecisions";
 import { t } from "@/lib/i18n";
+import { createProjectDecisions, type ProjectDecisions, type TeamDecision } from "@/lib/team/projectDecisions";
 import { type TeamAsk as Ask, type TeamChannelsActions, type TeamMessage, conversationKey } from "@/lib/team/teamModel";
 
 const viewer = "prn-me";
@@ -39,7 +41,12 @@ type Outcome = Awaited<ReturnType<TeamChannelsActions["answer"]>>;
 
 /** The card under `asked`, in a conversation holding `messages` too, whose
  * answers end as `outcome`. */
-function shows(asked: TeamMessage, messages: TeamMessage[] = [], outcome: Outcome = { taken: true }) {
+function shows(
+	asked: TeamMessage,
+	messages: TeamMessage[] = [],
+	outcome: Outcome = { taken: true },
+	decisions?: ProjectDecisions,
+) {
 	const answer = vi.fn<TeamChannelsActions["answer"]>(async () => outcome);
 	const source = {
 		snapshot: {
@@ -53,7 +60,9 @@ function shows(asked: TeamMessage, messages: TeamMessage[] = [], outcome: Outcom
 	} as unknown as Parameters<typeof TeamChannelsProvider>[0]["source"];
 	render(
 		<TeamChannelsProvider source={source}>
-			<TeamAsk conversation={key} message={asked} />
+			<TeamDecisionsProvider decisions={decisions}>
+				<TeamAsk conversation={key} message={asked} />
+			</TeamDecisionsProvider>
 		</TeamChannelsProvider>,
 	);
 	return answer;
@@ -170,5 +179,109 @@ describe("the card under an agent's question", () => {
 	it("is answered only by the person it asks", () => {
 		shows(message(3, viewer, { ask: { response: yesNo, state: "open" } }));
 		expect(button("Yes")).toHaveProperty("disabled", true);
+	});
+});
+
+const PROJECT = "/work/dure/.git";
+
+const decided = (number: number, extra: Partial<TeamDecision> = {}): TeamDecision => ({
+	number,
+	project: PROJECT,
+	question: `Question ${number}?`,
+	answer: "Yes",
+	askedBy: "agent",
+	decidedAtMs: Date.now(),
+	conversation: "dm-1",
+	seq: 3,
+	...extra,
+});
+
+/** A backend whose list for the project starts as `list`: a keep adds the
+ * question at seq 3 under the next number, and lets `left` go. */
+function backend(list: TeamDecision[], left?: TeamDecision) {
+	const query = vi.fn(async () => ({ schemaVersion: 1, answer: { answer: "decisions", with: list } }));
+	const command = vi.fn(async (change: unknown) => {
+		const asked = change as { do: string; number?: number };
+		if (asked.do === "keep_decision") {
+			const number = Math.max(0, ...list.map((each) => each.number)) + 1;
+			list = [...list.filter((each) => each !== left), decided(number)];
+			return { schemaVersion: 1, reply: { reply: "decided", number, ...(left ? { left } : {}) } };
+		}
+		list = list.filter((each) => each.number !== asked.number);
+		return { schemaVersion: 1, reply: { reply: "done" } };
+	});
+	return { calls: { query, command }, decisions: createProjectDecisions({ query, command }) };
+}
+
+const answeredYes = (extra: Partial<Ask> = {}) =>
+	message(3, "agent", { ask: { response: yesNo, state: "answered", settledBy: 4, project: PROJECT, ...extra } });
+const yes = message(4, viewer, { answers: { seq: 3, value: { kind: "select", optionIds: ["o1"] } } });
+
+describe("keeping an answer for the project (#2846)", () => {
+	it("keeps an answer chosen on its card in one click, says where, and takes it back", async () => {
+		const { calls, decisions } = backend([]);
+		shows(answeredYes(), [yes], { taken: true }, decisions);
+		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.keep") }));
+		await screen.findByRole("button", { name: t("team.decisions.kept", { project: "dure" }) });
+		expect(calls.command).toHaveBeenCalledWith({ do: "keep_decision", conversation: "dm-1", seq: 3 });
+		fireEvent.click(button(t("team.decisions.undo")));
+		await screen.findByRole("button", { name: t("team.decisions.keep") });
+		expect(calls.command).toHaveBeenLastCalledWith({ do: "remove_decision", number: 1 });
+	});
+
+	it("shows one kept before as kept, without an Undo of its own", async () => {
+		const { decisions } = backend([decided(7)]);
+		shows(answeredYes(), [yes], { taken: true }, decisions);
+		await screen.findByRole("button", { name: t("team.decisions.kept", { project: "dure" }) });
+		expect(screen.queryByRole("button", { name: t("team.decisions.undo") })).toBeNull();
+	});
+
+	it("names the oldest decision a full list let go", async () => {
+		const oldest = decided(1, { question: "Store notes: English only?", seq: 9 });
+		const { decisions } = backend([oldest], oldest);
+		shows(answeredYes(), [yes], { taken: true }, decisions);
+		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.keep") }));
+		await screen.findByText(t("team.decisions.left", { question: "Store notes: English only?" }));
+	});
+
+	it("lists what was decided from the line, and takes one away there", async () => {
+		const { calls, decisions } = backend([decided(1, { seq: 9, question: "Which login?", answer: "Start fresh" }), decided(2)]);
+		shows(answeredYes(), [yes], { taken: true }, decisions);
+		fireEvent.click(await screen.findByRole("button", { name: t("team.decisions.kept", { project: "dure" }) }));
+		const list = await screen.findByRole("dialog", { name: t("team.decisions.title", { project: "dure" }) });
+		// The list takes the focus, never its first ×.
+		await waitFor(() => expect(document.activeElement).toBe(list));
+		const rows = await waitFor(() => {
+			const found = list.querySelectorAll('[data-slot="team-decided-row"]');
+			expect(found).toHaveLength(2);
+			return found;
+		});
+		// The newest first.
+		expect(rows[0]?.textContent).toContain("Question 2?");
+		expect(rows[1]?.textContent).toContain("Start fresh");
+		const removes = screen.getAllByRole("button", { name: t("team.decisions.remove") });
+		fireEvent.click(removes[1] as HTMLElement);
+		await waitFor(() => expect(list.querySelectorAll('[data-slot="team-decided-row"]')).toHaveLength(1));
+		expect(calls.command).toHaveBeenLastCalledWith({ do: "remove_decision", number: 1 });
+	});
+
+	it("offers nothing for leave, for an answer in words, for the person's own question, or where nothing is kept", async () => {
+		const offered = () => screen.queryByRole("button", { name: t("team.decisions.keep") });
+		const { decisions } = backend([]);
+		shows(answeredYes({ permission: true }), [yes], { taken: true }, decisions);
+		expect(offered()).toBeNull();
+		cleanup();
+		shows(answeredYes(), [message(4, viewer, { answers: { seq: 3 } })], { taken: true }, decisions);
+		expect(offered()).toBeNull();
+		cleanup();
+		shows({ ...answeredYes(), author: viewer }, [yes], { taken: true }, decisions);
+		expect(offered()).toBeNull();
+		cleanup();
+		shows(answeredYes(), [yes]);
+		expect(offered()).toBeNull();
+		cleanup();
+		// The same answer, where the backend keeps decisions, is offered.
+		shows(answeredYes(), [yes], { taken: true }, decisions);
+		expect(await screen.findByRole("button", { name: t("team.decisions.keep") })).toBeDefined();
 	});
 });
