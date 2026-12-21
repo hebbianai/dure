@@ -20,7 +20,8 @@ place, and its manager, children, unread Messages and goal don't follow its
 conversation to another Agent. To end only its session, use dure stop --keep. To
 change its account, use dure runs switch-account and don't stop it first.
 dure runs resume AGENT_ID names its conversation to continue in a new Agent.
-Use project/name for ambiguous names.
+Use project/name for ambiguous names. The first 6 or more characters of an
+Agent ID select it; a word that is also another Agent's name selects neither.
 The Dure app selected by DURE_APP_CHANNEL routes each Agent it presents to its
 owning backend. A Run the app has not opened, such as a schedule occurrence or a
 headless Run on a remote backend, or any Run on a host without the Dure app, is

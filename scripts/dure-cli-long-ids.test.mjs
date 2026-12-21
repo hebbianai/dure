@@ -12,11 +12,14 @@ import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/loca
 // the same IDs stay whole. Each command that prints IDs is run here.
 const LONG_RUN = /[0-9a-f]{20,}|[0-9A-Za-z]{32,}/u;
 
-// What text prints whole on purpose, each with why.
+// What text prints whole on purpose, each with why (lead-agents, #2924).
 const WHOLE_ON_PURPOSE = [
-  // A removal is permanent, and the app takes a name before the beginning of
-  // an ID, so the Agent a stopped hold names is removed by its whole ID.
-  /dure remove agent-[0-9a-f]{32}\b/gu,
+  // An operation ID, as the runs list's next-page cursor also is: --operation-id
+  // and --cursor take the whole value.
+  /\bspawn-[0-9a-f]{32}\b/gu,
+  // Workflow run, task and dispatch IDs: the backend lists none of them, so
+  // none can be found by its beginning.
+  /\b(?:run|task|dispatch)\.[0-9a-f]{64}\b/gu,
 ];
 
 const hex = (seed, length) => seed.repeat(Math.ceil(length / seed.length)).slice(0, length);
@@ -139,6 +142,9 @@ describe("text names every ID by its beginning, and --json keeps it whole", () =
       expect(status === 0 || args.includes("4cce08"), `${args.join(" ")}\n${text}`).toBe(true);
       expect(longRuns(text), `dure ${args.join(" ")}`).toEqual([]);
     }
+    // dure remove refuses a word that is both a name and a beginning, so the
+    // stopped Agent that holds a worktree is removed by its beginning.
+    expect(printed.find(({ args }) => args.join(" ") === "storage").text).toMatch(/dure remove 970661a0 --backend \S+/u);
   });
 
   it("says the same in --json with the whole IDs", async () => {
@@ -236,5 +242,23 @@ describe("dure send --to-client names computers, entries and agents by their beg
   it("says the same in --json with the whole IDs", async () => {
     const { printed: [report] } = await sent([["send", "--to-client", "lead", "--client", "711e9f", "--json", "hi"]]);
     expect(JSON.parse(report.text).receipt).toEqual({ schemaVersion: 1, entryId: ENTRY, clientId: TOWER, state: "queued" });
+  });
+});
+
+describe("what text prints whole on purpose", () => {
+  it("names the runs list's next page by its whole cursor, and its Runs by name", async () => {
+    // A full page of 64 Runs, whose last operation ID is the next page's cursor.
+    const runs = Array.from({ length: 64 }, (_, index) => {
+      const part = `${hex("5ca1ab1e", 30)}${index.toString(16).padStart(2, "0")}`;
+      return { agentId: `agent-${part}`, operationId: `spawn-${part}`, name: `review-${index}`, providerId: "codex",
+        workspaceId: `workspace-${part}`, projectId: "dure", launchState: "succeeded", createdAtMs: 1, updatedAtMs: 1 };
+    });
+    const cursor = runs.at(-1).operationId;
+    const { printed } = await withAnswers({ capabilities: ["agent_spawn.list"], resultOf: ({ operation }) =>
+      (operation === "agent_spawn.list" ? { schemaVersion: 1, runs, nextCursor: cursor } : undefined) },
+    [["runs", "list"]]);
+    expect(printed[0].status, printed[0].text).toBe(0);
+    expect(printed[0].text).toContain(`Next cursor: ${cursor}`);
+    expect(longRuns(printed[0].text)).toEqual([]);
   });
 });

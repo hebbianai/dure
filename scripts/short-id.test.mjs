@@ -31,6 +31,12 @@ describe("IDs as text shows them (#2924)", () => {
     expect(show(far)).toBe("12345678");
   });
 
+  it("shows no ID as a word typed beside them, so a refused word is never offered back", () => {
+    const show = shortIds([agent, `agent-${"12345678".repeat(4)}`], ["970661a0", "agent-1234", "worker"]);
+    expect(show(agent)).toBe("970661a0b");
+    expect(show(`agent-${"12345678".repeat(4)}`)).toBe("12345678");
+  });
+
   it("tells a beginning as text shows it from a whole ID", () => {
     expect([part.slice(0, 6), part, `agent-${part.slice(0, 7)}`].map(shortForm)).toEqual([true, true, true]);
     expect([agent, "agent-live", "worker", "12345", undefined].map(shortForm)).toEqual([false, false, false, false, false]);

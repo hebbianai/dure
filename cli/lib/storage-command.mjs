@@ -3,6 +3,7 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { projectWords, wholeProjectId } from "./project-selector.mjs";
+import { shortId } from "./short-id.mjs";
 
 const STORAGE_CAPABILITY = "storage.v1";
 /** The backend takes `timeLimitMs`: it answers by then with what it measured
@@ -128,11 +129,12 @@ function holdLabel({ hold, heldBy }) {
 }
 
 /** What frees a worktree that only stopped Agents hold: the command that
- * removes each by its exact ID on this backend. A name never decides a removal,
- * which is permanent: the app could take it for another Agent. */
+ * removes each by the beginning of its ID on this backend. A name never decides
+ * a removal, which is permanent: the app could take it for another Agent, and
+ * remove refuses a word that is a name and the beginning of an ID. */
 function releaseCommands({ heldBy }, backendId) {
   if (!heldBy || heldBy.more > 0 || !heldBy.agents.every(({ stopped }) => stopped)) return [];
-  return heldBy.agents.map(({ agentId }) => dureCommandLine(["remove", agentId, "--backend", backendId]));
+  return heldBy.agents.map(({ agentId }) => dureCommandLine(["remove", shortId(agentId), "--backend", backendId]));
 }
 
 function checkoutState(checkout, backendId) {
