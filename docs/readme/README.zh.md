@@ -21,8 +21,8 @@ Claude Code、Codex、Gemini CLI 等智能体，连同你的所有账号，尽�
 
 <a href="https://docs.dureai.dev/cn/introduction">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../public/images/work-dark.png" />
-    <img src="../public/images/work-light.png" alt="Dure 的“工作”界面：五种智能体排在同一个列表中，旁边是与其中一个的对话，以及各个 Claude 账号的限额用量列表" width="960" />
+    <source media="(prefers-color-scheme: dark)" srcset="media/work-dark.png" />
+    <img src="media/work-light.png" alt="Dure 的“工作”界面：五种智能体排在同一个列表中，旁边是与其中一个的对话，以及各个 Claude 账号的限额用量列表" width="960" />
   </picture>
 </a>
 
@@ -108,7 +108,7 @@ Dure 免费，并以 Apache-2.0 许可开源。它运行你已经安装的编程
 | macOS · Apple Silicon | [官方下载](https://www.dureai.dev/download/mac/) |
 | Windows | 源代码已公开；原生桌面验证和公开安装包尚待完成。 |
 | Linux · x86_64, arm64 | 公开测试版：[下载](https://www.dureai.dev/download/#linux) AppImage 或 Debian 软件包，并可在应用内更新。[在 Linux 上安装](https://docs.dureai.dev/cn/install#在-linux-上安装) · [限制](https://docs.dureai.dev/cn/install#linux-测试版的限制) |
-| iOS | 源代码已公开；设备验证和官方分发尚待完成。 |
+| iOS | [App Store](https://apps.apple.com/app/id6813029287)（iPhone；与 macOS 应用配对使用）。 |
 | Android · ARM64 | [下载预览版 APK](https://github.com/hebbianai/hebbian-releases/releases/download/android-v0.1.4/Dure_0.1.4_android_arm64.apk) · Android 7.0 及以上。已通过模拟器验证；尚未完成真机验证。 |
 
 源码构建和验证详情见[各平台开发指南](../../CONTRIBUTING.md#platforms)。
