@@ -9,7 +9,10 @@ import { isRecoveryHold } from "@/lib/agents/accountRecoveryContract";
 import { resultRead } from "@/lib/agents/agentReadMarks";
 import { compareWaitStart, hasResult } from "@/lib/agents/agentResult";
 import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+	type AgentDisplayState,
+	recoveryAdjustedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import {
 	type PendingApproval,
 	parseAgentApprovalRequest,
@@ -353,11 +356,15 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
  * agent a person is needed for has none: it is in Needs you.
  */
 function hasResultSince(
-	view: Pick<HomeRow, "row" | "need" | "displayState" | "activityAt" | "provider" | "listedBy">,
+	view: Pick<
+		HomeRow,
+		"row" | "need" | "displayState" | "activityAt" | "provider" | "listedBy" | "continuesAtMs"
+	>,
 	sinceMs: number,
 ): boolean {
 	return (
 		!view.need &&
+		view.continuesAtMs === undefined &&
 		hasResult(
 			{
 				state: view.displayState,
@@ -452,13 +459,14 @@ function currentFailure(session: RemoteSession): NeedsPersonFailure | undefined 
  * quiet: it no longer vouches for cached work.
  */
 function reportedDisplayState(
-	view: Pick<HomeRow, "row" | "displayState">,
+	view: Pick<HomeRow, "row" | "displayState" | "continuesAtMs">,
 ): AgentDisplayState | undefined {
 	const source = view.row.source;
 	if (!source.reachable) return undefined;
-	return lifecycleDisplayState(source.session.lifecycle) === "exited"
-		? "exited"
-		: view.displayState;
+	if (lifecycleDisplayState(source.session.lifecycle) === "exited") return "exited";
+	return view.displayState
+		? recoveryAdjustedDisplayState(view.displayState, view.continuesAtMs)
+		: undefined;
 }
 
 /**
@@ -469,7 +477,7 @@ function reportedDisplayState(
  * only an SSH census lists never carries one: neither is a gap.
  */
 function unreported(
-	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy">,
+	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy" | "continuesAtMs">,
 ): boolean {
 	const source = view.row.source;
 	return (
@@ -489,7 +497,7 @@ function unreported(
  * that.
  */
 export function homeRowDisplayState(
-	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy">,
+	view: Pick<HomeRow, "row" | "displayState" | "provider" | "listedBy" | "continuesAtMs">,
 ): AgentDisplayState {
 	const lifecycle = lifecycleDisplayState(view.row.source.session.lifecycle);
 	if (lifecycle === "exited") return "exited";

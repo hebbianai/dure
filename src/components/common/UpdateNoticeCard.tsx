@@ -58,7 +58,7 @@ export function UpdateNoticeCard({
 					role="alert"
 					className="mt-3 max-h-24 select-text overflow-auto break-words text-xs text-destructive"
 				>
-					{notice.error}
+					{resolveText(notice.error)}
 				</p>
 			) : null}
 			{notice.progress ? (

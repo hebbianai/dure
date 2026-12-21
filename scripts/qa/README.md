@@ -64,16 +64,16 @@ Every smoke through the app runner builds it.
 | Change | Package scripts | Runs on | Needs |
 | --- | --- | --- | --- |
 | Terminal and Hmux runtime | `pnpm hmux:test`, `pnpm test:hmux-managed-input` | Apple silicon | |
-| | `pnpm test:hmux-client-environment` | macOS or Linux | Rust |
-| | `pnpm test:hmux-legacy-kill`, `pnpm test:hmux-upgrade`, `pnpm test:hmux-legacy-restore` | macOS; Linux untested | Rust; python3 for the first |
+| | `pnpm test:hmux-client-environment` | Apple silicon, or Linux x86_64 with `CARGO_BUILD_TARGET=x86_64-unknown-linux-musl` | Rust |
+| | `pnpm test:hmux-legacy-kill`, `pnpm test:hmux-upgrade`, `pnpm test:hmux-legacy-restore` | Apple silicon | Rust; python3 for the first |
 | Sessions, managed agents, recovery | `pnpm test:hmux-resume-all`, `pnpm test:hmux-run-rehost`, `pnpm test:hmux-native-close`, `pnpm test:hmux-conversation-resume`, `pnpm test:hmux-runtime-transition`, `pnpm test:hmux-native-account-recovery`, `pnpm test:hmux-shared-conversations` | Apple silicon | nothing more: a scripted stand-in plays the provider |
 | | `pnpm test:account-switch-acceptance <backend bundle> [case...]`: an agent with a task, a background job and an unread message is switched to another account and must finish its task, Claude and Codex, terminal and Chat; for Claude also with the old account at its usage limit when the job ends; one line per case | Linux; macOS untested | a release's `Dure_backend_*.tar.gz`; `claude` and `codex` on `PATH` (or `DURE_QA_CLAUDE_BIN`, `DURE_QA_CODEX_BIN`), and, for a run without network, the Claude chat runtime the bundle pins in `DURE_QA_CLAUDE_CHAT_RUNTIME`; stand-in models, so no sign-in. Run it in a disposable container: `scripts/qa/account-switch-acceptance-container.sh <bundle> <new folder>` needs only Docker, installs the newest providers and the runtime, then runs the cases without network. The Account switch acceptance workflow runs that for each release and comments on #2675 when a line changes |
 | | `pnpm test:account-switch-records <application-state.sqlite3> [days]`: the account switches one backend ran in the last days (7 when left out), from its own records: switches by kind of agent and final state, the time from request to result, each switch that didn't commit with the reason its record holds, and whether a Chat finished a turn on its new account. The output names no agent, account, path or message text, so it can be posted as it is | macOS or Linux | Node only. It opens the store read-only (`mode=ro`), so a running backend's store works, such as `~/.dure/backend/application-state.sqlite3` on a desktop |
 | | `pnpm test:hmux-create-runtime-compatibility`, `pnpm test:hmux-managed-create-timing` | Apple silicon | |
-| | `pnpm test:hmux-retired-routing` | macOS; Linux untested | Rust |
+| | `pnpm test:hmux-retired-routing` | Apple silicon | Rust |
 | | `pnpm test:hmux-recovery-admission`, `pnpm test:hmux-managed-successor-adoption`, `pnpm test:hmux-agent-removal`, `pnpm test:hmux-managed-rehost-sync`, `pnpm test:app-e2e` | Apple silicon, app runner | nothing more: a fake or stub provider is included |
 | Providers | `pnpm test:gemini-hooks`, `pnpm test:qwen-hooks`, `pnpm test:openclaude-hooks`, `pnpm test:antigravity-hooks`, `pnpm test:opencode-plugin`, `pnpm test:hmux-claude-hook-identity` | macOS or Linux | Node; python3 for the last |
-| | `pnpm test:hmux-claude-approval-dialogs` | macOS or Linux | python3, Rust and `claude` on `PATH`; it answers a local stand-in for the Messages API, so no sign-in |
+| | `pnpm test:hmux-claude-approval-dialogs` | Apple silicon or Linux x86_64 | python3, Rust and `claude` on `PATH`; it answers a local stand-in for the Messages API, so no sign-in |
 | | `pnpm test:codex-permission-settings` | macOS or Linux | `codex` on `PATH`; it starts the real app-server in a disposable home with a stand-in model, so no sign-in |
 | | `pnpm test:codex-turn-settings` | macOS or Linux | `codex` on `PATH`; it asks the real app-server, in a disposable home with a stand-in model, whether a Chat takes a model and effort from its next turn and confirms them |
 | | `pnpm test:hmux-managed-claude-hook` | Apple silicon, app runner | `claude` on `PATH`, or `DURE_QA_CLAUDE_BIN` |
@@ -90,7 +90,7 @@ Every smoke through the app runner builds it.
 | | `pnpm test:hmux-window-focus`, `pnpm test:hmux-window-focus-handoff`, `pnpm test:hmux-focus-release-input`, `pnpm test:pane-focus-history`, `pnpm test:hmux-webview-recovery` | Apple silicon, focus smoke | an idle Mac and `HEBBIAN_QA_ALLOW_FOCUS_STEAL=1` |
 | Spaces, panes and layout | `pnpm test:hmux-spaces-pane-move`, `pnpm test:program-status-spaces`, `pnpm test:desktop-tab-reorder`, `pnpm test:hmux-pane-app-restart` | Apple silicon, app runner | |
 | | `pnpm test:pane-toolbar`, `pnpm ui:capture` | any OS | Playwright's Chromium |
-| CLI | `pnpm test:dure-tui` | macOS; Linux untested | Rust, python3 |
+| CLI | `pnpm test:dure-tui` | Apple silicon | Rust, python3 |
 | | `pnpm test:cli-hmux-space-owner` | Apple silicon, app runner | |
 | Mobile | `pnpm test:mobile-simulator` | Apple silicon, app runner | Xcode and its iOS Simulator |
 | | `pnpm test:hmux-phone-hub-native`: the backend's phone hub serves a phone from real Hmux with no app running. A prompt needs the product Hmux runtime, which this command builds. The nightly full verification of main runs it | Apple silicon | Rust |

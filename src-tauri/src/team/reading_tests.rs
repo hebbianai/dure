@@ -868,6 +868,7 @@ fn a_page_with_more_than_was_asked_keeps_the_end_its_range_reads_from() {
             3,
             answered(Answer::Messages(MessagePage {
                 messages: served.clone(),
+                receipts: Vec::new(),
                 more: false,
                 following: None,
             })),

@@ -2,7 +2,8 @@
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { noChoices } from "@/lib/work/workSections";
+import { useWorkListChoices } from "@/lib/work/workListStore";
+import { changeRow, noChoices, organizeWorkRows, withGroupFolded } from "@/lib/work/workSections";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -12,7 +13,11 @@ import { agentFixture } from "@/test/agentFixtures";
 const listed = vi.hoisted(() => ({ rows: [] as WorkRow[], every: [] as WorkRow[] }));
 vi.mock("@/components/work/useWorkConversations", async (original) => ({
 	...(await original<typeof import("@/components/work/useWorkConversations")>()),
-	useWorkConversations: () => ({ choices: noChoices, hidden: [], names: [], headings: new Map(), rows: listed.rows, shown: 1, every: listed.every, selected: undefined }),
+	useWorkConversations: () => {
+		const choices = useWorkListChoices.getState();
+		const list = { rows: listed.rows, every: listed.every };
+		return { choices, ...organizeWorkRows(list, choices, () => ({ id: "p", name: "one" })), every: listed.every, selected: undefined };
+	},
 }));
 
 import { WorkConversationList } from "@/components/work/WorkConversationList";
@@ -87,9 +92,8 @@ describe("search in the Work list (#2651)", () => {
 		fireEvent.click(icon());
 		expect(document.activeElement).toBe(field());
 		expect(icon().getAttribute("aria-pressed")).toBe("true");
-		// Nothing typed yet: the list is as it was, its fold included.
-		expect(names()).toHaveLength(1);
-		expect(screen.getByText(t("work.conversations.showAll", { count: 2 }))).toBeTruthy();
+		// Nothing typed yet: the list is as it was.
+		expect(names()).toHaveLength(2);
 	});
 
 	it("finds by name, project and the newest words, also an agent the list leaves out", () => {
@@ -102,8 +106,21 @@ describe("search in the Work list (#2651)", () => {
 		expect(names()).toEqual([expect.stringContaining("Release lead"), expect.stringContaining("QA runner")]);
 		search("published");
 		expect(names()).toEqual([expect.stringContaining("Docs site")]);
-		// Everything found shows: nothing is behind "Show all".
-		expect(screen.queryByText(t("work.conversations.showAll", { count: 2 }))).toBeNull();
+	});
+
+	it("finds a row in a group the person folded, with no heading among what is found", () => {
+		seed();
+		// A section beside the project gives both a heading; the project is folded.
+		const sectioned = changeRow(noChoices, listed.rows[1], { operation: "move", section: "Site" });
+		useWorkListChoices.setState(withGroupFolded(sectioned, "project:p", true));
+		render(<WorkConversationList />);
+		expect(names()).toEqual([expect.stringContaining("Docs site")]);
+		expect(screen.getByRole("button", { name: /^one/, expanded: false })).toBeTruthy();
+		fireEvent.click(icon());
+		search("release");
+		expect(names()).toEqual([expect.stringContaining("Release lead")]);
+		expect(screen.queryByRole("button", { name: /^one/ })).toBeNull();
+		useWorkListChoices.setState(noChoices);
 	});
 
 	it("says so when nothing matches", () => {
@@ -122,7 +139,7 @@ describe("search in the Work list (#2651)", () => {
 		search("qa");
 		fireEvent.keyDown(field(), { key: "Escape" });
 		expect(screen.queryByRole("textbox")).toBeNull();
-		expect(names()).toHaveLength(1);
+		expect(names()).toHaveLength(2);
 		expect(document.activeElement).toBe(icon());
 		expect(useWorkConversationStore.getState().query).toBeNull();
 	});

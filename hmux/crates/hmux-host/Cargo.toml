@@ -32,13 +32,12 @@ default = ["local-runtime"]
 local-runtime = []
 # The session state machine, the terminal replay engine behind it and the
 # presentation checkpoints it writes. Only the process that owns the PTY runs
-# them. They need one terminal core, so enable a core feature below rather than
-# this one; test builds of this crate enable one through the dev-dependency on
+# them. They need the terminal core, so enable `ghostty-core` below rather than
+# this one; test builds of this crate enable it through the dev-dependency on
 # itself.
 session-host = ["local-runtime", "dep:base64"]
-# The shipping terminal core: libghostty-vt from an externally built exact-pin
-# receipt. hmux-runtime's `terminal-state-stream` feature enables it, and every
-# product build requires that feature. It wins when both cores are enabled.
+# The terminal core: libghostty-vt from an externally built exact-pin receipt.
+# hmux-runtime always enables it.
 ghostty-core = [
     "session-host",
     "dep:prost",
@@ -47,13 +46,8 @@ ghostty-core = [
     "dep:terminal-state-protocol",
     "terminal-core-ghostty/external-proof",
 ]
-# The reference core. No product build ships it, so a fix that lands only here
-# does not reach the app. It stays until the terminal-replay tests pass with the
-# shipping core and the Hmux test lanes use it instead (#1152).
-alacritty-core = ["session-host", "dep:alacritty_terminal"]
 
 [dependencies]
-alacritty_terminal = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 fs2.workspace = true
 hmux-local-platform = { path = "../hmux-local-platform" }
@@ -70,6 +64,6 @@ terminal-state-protocol = { path = "../terminal-state-protocol", optional = true
 [dev-dependencies]
 # Test runs build the session host, so `cargo test -p hmux-host` exercises it
 # while every consumer's build stays core-free.
-hmux-host = { path = ".", features = ["alacritty-core"] }
+hmux-host = { path = ".", features = ["ghostty-core"] }
 tempfile.workspace = true
 vt100.workspace = true

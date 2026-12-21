@@ -8,8 +8,6 @@ use crate::local_protocol::ScreenSnapshotProfile;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TerminalCoreCheckpointFormat {
-    #[cfg(not(feature = "ghostty-core"))]
-    LegacyAnsiRedrawV1,
     #[cfg(feature = "ghostty-core")]
     EngineNativeV1,
 }

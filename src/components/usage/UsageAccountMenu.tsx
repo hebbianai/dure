@@ -17,6 +17,8 @@ import {
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { t } from "@/lib/i18n";
+import { OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
+import { cn } from "@/lib/utils";
 import { useStore } from "@/store";
 import { type AccountProfile, PROVIDERS, type Provider } from "@/types";
 
@@ -148,7 +150,10 @@ export function UsageAccountMenu({
 				align="start"
 				collisionPadding={8}
 				collisionBoundary={menuBoundary ?? undefined}
-				className="w-(--radix-dropdown-menu-trigger-width) max-w-(--radix-dropdown-menu-content-available-width)"
+				className={cn(
+					OPAQUE_SURFACE_CLASS,
+					"w-(--radix-dropdown-menu-trigger-width) max-w-(--radix-dropdown-menu-content-available-width)",
+				)}
 			>
 				<DropdownMenuRadioGroup
 					value={activeId ? `credential:${activeId}` : "default"}

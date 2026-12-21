@@ -130,6 +130,18 @@ export interface AgentTierInputs {
   /** How long this window has watched the Host's current sign-out episode;
    * absent when it has only just seen it. */
   signOutAgeMs?: number;
+  /** When the agent's backend recovery continues it by itself after its usage
+   * limit resets, while it waits for that. */
+  continuesAtMs?: number;
+}
+
+/** While automatic account recovery waits for a usage limit's reset, an
+ * error reads as waiting rather than as a failure needing the person. */
+export function recoveryAdjustedDisplayState(
+  state: AgentDisplayState,
+  continuesAtMs: number | undefined,
+): AgentDisplayState {
+  return state === "error" && continuesAtMs !== undefined ? "waiting" : state;
 }
 
 /** How long a sign-out recovery lists, but has not taken, still reads as
@@ -188,7 +200,12 @@ export function resolveAgentState(input: AgentTierInputs): AgentDisplayState {
     // Recovery is about to start the conversation again on another account:
     // it reads as starting, and nobody is called for it. Once recovery cannot
     // move it, the sign-out is a wait for a person.
-    return signOutRecovery(input) ? "connecting" : hostActivityDisplayState(hmux);
+    return signOutRecovery(input)
+      ? "connecting"
+      : recoveryAdjustedDisplayState(
+          hostActivityDisplayState(hmux),
+          input.continuesAtMs,
+        );
   }
   const presented = heuristic ?? UNOBSERVED_AGENT_ACTIVITY;
   const fencedHeuristic =

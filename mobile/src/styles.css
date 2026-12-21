@@ -536,10 +536,21 @@ body {
   height: 1px;
 }
 
-.structured-terminal__notice {
+/* Zero-height sticky anchor at the top edge so a long notice never shifts the
+   grid, covers the cursor line being typed at 320px, or overlaps the bottom
+   tray pill (#2626). */
+.structured-terminal__notice-slot {
   position: sticky;
-  bottom: 0;
+  top: 0;
+  left: 0;
   z-index: 2;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.structured-terminal__notice {
+  position: relative;
   width: fit-content;
   max-width: 100%;
   padding: 4px 8px;
@@ -550,6 +561,7 @@ body {
   font-size: calc(11 * var(--type));
   /* A reason or a code in it wraps at the narrowest phone, never past it. */
   overflow-wrap: anywhere;
+  pointer-events: auto;
 }
 
 .structured-terminal-dom {
