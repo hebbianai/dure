@@ -47,5 +47,4 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "作業を表示",
 	"work.conversation.nothingYet": "まだ何もありません。このエージェントからのメッセージはここに表示されます。",
 	"work.conversation.reading": "読み込み中…",
-	"work.conversation.requestEnded": "リクエストは回答されないまま終わりました。エージェントのセッションが終了したか、再起動しました。",
 };

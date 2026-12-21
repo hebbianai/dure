@@ -95,7 +95,6 @@ const shows = (agent: Agent = helper) =>
 	);
 const line = () => document.querySelector("[data-slot=the-line]");
 const card = () => document.querySelector("[data-slot=work-agent-asks]");
-const ended = () => document.querySelector("[data-slot=work-request-ended]");
 
 /** Presses `name` once the card takes answers. */
 async function press(name: string) {
@@ -163,44 +162,35 @@ describe("WorkAgentAsks", () => {
 		// The agent took the answer up: the line says what it does now.
 		runtime({ activity: "working" }, "working");
 		expect(line()).toBeTruthy();
-		expect(ended()).toBeNull();
 	});
 
-	it("drops the card without a word once the request is answered elsewhere", () => {
-		runtime(asking, "blocked");
-		shows();
-		expect(card()).toBeTruthy();
-		// The terminal, its Chat or the phone answered it: the Host moved on.
-		runtime({ activity: "working" }, "working");
-		expect(card()).toBeNull();
-		expect(ended()).toBeNull();
-		expect(line()).toBeTruthy();
+	it("drops the card once the request is answered elsewhere or ends, as Chat does", () => {
+		for (const after of [
+			// The terminal, its Chat or the phone answered it: the Host moved on.
+			{ activity: "working" as const },
+			// A restart replaced the session that asked.
+			{ terminalEpoch: "epoch-2" },
+		]) {
+			runtime(asking, "blocked");
+			const { unmount } = shows();
+			expect(card()).toBeTruthy();
+			runtime(after);
+			expect(card()).toBeNull();
+			expect(line()).toBeTruthy();
+			unmount();
+		}
 	});
 
-	it("closes a request that ended without an answer with one sentence", () => {
+	it("keeps the line while the agent's work beside shows the card", () => {
 		runtime(asking, "blocked");
-		shows();
-		expect(card()).toBeTruthy();
-		// A restart replaced the session that asked.
-		runtime({ terminalEpoch: "epoch-2" });
-		expect(card()).toBeNull();
-		expect(ended()?.textContent).toBe(t("work.conversation.requestEnded"));
-		expect(line()).toBeTruthy();
-		// The next request takes its place.
-		runtime(
-			{ ...asking, terminalEpoch: "epoch-2", attentionId: "attention-9" },
-			"blocked",
+		render(
+			<WorkAgentAsks
+				title="Helper"
+				line={<p data-slot="the-line">{t("agents.status.approvalRequired")}</p>}
+			/>,
 		);
-		expect(ended()).toBeNull();
-		expect(card()).toBeTruthy();
-	});
-
-	it("never calls a request ended while the runtime can't be seen", () => {
-		runtime(asking, "blocked");
-		shows();
-		act(() => useStore.setState({ sessionAgentRuntimeState: {} }));
 		expect(card()).toBeNull();
-		expect(ended()).toBeNull();
+		expect(line()).toBeTruthy();
 	});
 
 	it("leads to the terminal for a request only the terminal answers", () => {
@@ -325,34 +315,6 @@ describe("WorkAgentAsks", () => {
 			expect(waiting.answerPending).toHaveBeenCalledWith("request-1", {
 				decision: "allow",
 			});
-		});
-
-		it("says a request ended when a restart replaced the runtime that asked", () => {
-			mocks.chatSession.mockReturnValue(session([permission]));
-			act(() => useAgentAttention.setState({ displayStates: { chatty: "blocked" } }));
-			const { rerender } = shows(chatty);
-			expect(card()).toBeTruthy();
-			const restarted = session([]);
-			mocks.chatSession.mockReturnValue({
-				...restarted,
-				page: {
-					...restarted.page!,
-					binding: {
-						...restarted.page!.binding,
-						runtime: { runtimeGeneration: "runtime-2", providerEpoch: "query-2" },
-					},
-				},
-			});
-			act(() => useAgentAttention.setState({ displayStates: { chatty: "waiting" } }));
-			rerender(
-				<WorkAgentAsks
-					agent={chatty}
-					title="Chatty"
-					line={<p data-slot="the-line" />}
-				/>,
-			);
-			expect(card()).toBeNull();
-			expect(ended()).toBeTruthy();
 		});
 	});
 });

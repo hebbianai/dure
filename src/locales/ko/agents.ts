@@ -434,7 +434,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.workSearchMany": "검색 {count}회",
 	"agents.chat.workSearchOne": "검색 1회",
 	"agents.chat.workedFor": "{duration} 작업",
-	"agents.chat.submitAnswer": "답변 제출",
+	"agents.chat.submitAnswer": "답변 보내기",
 	"agents.chat.transcript": "대화",
 	"agents.chat.toolState.canceled": "취소됨",
 	"agents.chat.toolState.completed": "완료됨",

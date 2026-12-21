@@ -73,7 +73,14 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 					workShown={workShown}
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
 				/>
-				{row.direct && <DirectConversationBody conversation={row.direct.conversation} name={name} agent={agent} />}
+				{row.direct && (
+					<DirectConversationBody
+						conversation={row.direct.conversation}
+						name={name}
+						// Its work beside shows what it asks: the conversation keeps the line.
+						asking={workShown ? undefined : agent}
+					/>
+				)}
 			</section>
 			{agent && workShown && (
 				<div className="flex min-h-0 w-[min(28rem,45%)] shrink-0 border-l border-glass-hairline">
@@ -195,12 +202,14 @@ function ClientSource({
 function DirectConversationBody({
 	conversation,
 	name,
-	agent,
+	asking,
 }: {
 	conversation: string;
 	name: string;
-	/** The app's agent the conversation is with, when the app runs it. */
-	agent?: Agent;
+	/** The app's agent whose requests the conversation shows on their card:
+	 * absent for one the app doesn't run, and while its work beside shows
+	 * them. */
+	asking?: Agent;
 }) {
 	const source = useOptionalTeamChannels();
 	if (!source) return <PaneEmptyState title={t("work.conversation.reading")} />;
@@ -213,7 +222,7 @@ function DirectConversationBody({
 					.get(organization)
 					?.find((each) => each.key === conversationKey(organization, conversation));
 	return listed ? (
-		<DirectTimeline listed={listed} name={name} agent={agent} />
+		<DirectTimeline listed={listed} name={name} asking={asking} />
 	) : (
 		<PaneEmptyState title={t("work.conversation.reading")} />
 	);
@@ -222,11 +231,11 @@ function DirectConversationBody({
 function DirectTimeline({
 	listed,
 	name,
-	agent,
+	asking,
 }: {
 	listed: TeamListedConversation;
 	name: string;
-	agent?: Agent;
+	asking?: Agent;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const { fontSize, lineHeight } = useChatContentTypography();
@@ -270,7 +279,7 @@ function DirectTimeline({
 				/>
 			)}
 			{/* What the agent asks, answered here, in place of the line that names its wait. */}
-			<WorkAgentAsks agent={agent} title={name} line={<TeamAgentNow listed={listed} />} />
+			<WorkAgentAsks agent={asking} title={name} line={<TeamAgentNow listed={listed} />} />
 			<TeamComposer
 				key={String(key)}
 				conversation={key}

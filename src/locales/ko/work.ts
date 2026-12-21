@@ -47,5 +47,4 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "작업 보기",
 	"work.conversation.nothingYet": "아직 아무것도 없습니다. 이 에이전트가 하는 말이 여기에 표시됩니다.",
 	"work.conversation.reading": "읽는 중…",
-	"work.conversation.requestEnded": "요청이 답 없이 끝났습니다. 에이전트의 세션이 끝났거나 다시 시작되었습니다.",
 };

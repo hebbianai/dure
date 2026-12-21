@@ -47,5 +47,4 @@ export const work: Record<string, string> = {
 	"work.conversation.showWork": "Voir son travail",
 	"work.conversation.nothingYet": "Rien pour l’instant. Ce que cet agent vous dit apparaît ici.",
 	"work.conversation.reading": "Lecture…",
-	"work.conversation.requestEnded": "La demande s'est terminée sans réponse : la session de l'agent s'est arrêtée ou a redémarré.",
 };
