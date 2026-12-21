@@ -5,7 +5,6 @@ import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
-import { WorkNewRow } from "@/components/work/WorkNewRow";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { WorkStarts } from "@/components/work/WorkStarts";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
@@ -80,7 +79,6 @@ export function WorkConversationList({ className }: { className?: string }) {
 	return (
 		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
 			<WorkListHead />
-			<WorkNewRow />
 			{!found && <WorkStarts starts={starts} />}
 			{rows.length === 0 && !hasHidden ? (
 				starts.length === 0 || found ? (
@@ -89,7 +87,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 					</p>
 				) : null
 			) : (
-				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pb-3">
+				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pt-1.5 pb-3">
 					{found ? (
 						<ul className="flex flex-col gap-px px-1.5">{found.map((row) => renderRow(row))}</ul>
 					) : (

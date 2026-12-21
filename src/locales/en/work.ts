@@ -44,7 +44,6 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversation.copySessionId": "Copy session ID",
 	"work.new.greeting": "What should we work on?",
 	"work.new.title": "New",
-	"work.new.draft": "Draft",
 	"work.new.agent": "New agent",
 	"work.new.to": "To",
 	"work.new.noProject": "No project",

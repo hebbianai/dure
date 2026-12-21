@@ -43,7 +43,6 @@ export const work: Record<string, string> = {
 	"work.conversation.copySessionId": "세션 ID 복사",
 	"work.new.greeting": "어떤 작업을 해 볼까요?",
 	"work.new.title": "새로 만들기",
-	"work.new.draft": "초안",
 	"work.new.agent": "새 에이전트",
 	"work.new.to": "받는 대상",
 	"work.new.noProject": "프로젝트 없음",
