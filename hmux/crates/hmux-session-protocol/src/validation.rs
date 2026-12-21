@@ -2254,6 +2254,7 @@ mod tests {
                 dialog: None,
                 dialog_name: None,
                 always: None,
+                reason: None,
             })),
             ..valid.clone()
         };
@@ -3395,7 +3396,8 @@ mod tests {
     /// A Host that predates "Always allow" reads a request from a newer
     /// reporter, the option and all, as it reads any other (#2078): these
     /// mirror the released shapes, which deny no unknown field. It finds no
-    /// key there that answers the option, so it never types one.
+    /// key there that answers the option, so it never types one. A reporter's
+    /// reason (#2704) it reads past just as well.
     #[test]
     fn a_host_that_predates_always_reads_its_request_and_takes_no_key_for_it() {
         use crate::{
@@ -3458,10 +3460,11 @@ mod tests {
             always: Some(crate::AgentApprovalAlways {
                 rule: "Bash(npm run *)".into(),
             }),
+            reason: Some("Rule Bash from user settings says to ask.".into()),
         };
         assert!(newer.is_valid());
         let sent = serde_json::to_string(&newer).unwrap();
-        assert!(sent.contains(r#""always""#));
+        assert!(sent.contains(r#""always""#) && sent.contains(r#""reason""#));
         let read: ReleasedRequest = serde_json::from_str(&sent).unwrap();
         assert_eq!(read.tool_name, "Bash");
         assert_eq!(
@@ -3506,6 +3509,7 @@ mod tests {
             }),
             dialog_name: Some("approve Bash: cargo test --all".into()),
             always: None,
+            reason: None,
         };
         // A peer that predates the dialog and `whole` sends neither and ignores
         // both, and one that cannot say the request is whole says nothing of it.
@@ -3549,8 +3553,14 @@ mod tests {
                 .validate(&FrameLimits::default())
                 .is_ok()
         );
-        // Diagnostics never print the command.
-        assert!(!format!("{request:?}").contains("cargo test"));
+        // Diagnostics never print the command, or why it is asked.
+        let reasoned = AgentApprovalRequest {
+            reason: Some("Dangerous rm operation".into()),
+            ..request.clone()
+        };
+        assert!(reasoned.is_valid());
+        let printed = format!("{reasoned:?}");
+        assert!(!printed.contains("cargo test") && !printed.contains("Dangerous"));
 
         let invalid_request = |change: fn(&mut AgentApprovalRequest)| {
             let mut request = request.clone();
@@ -3591,6 +3601,12 @@ mod tests {
                     Some("x".repeat(crate::AGENT_APPROVAL_REQUEST_MAX_DIALOG_NAME_BYTES + 1));
             }),
             invalid_request(|request| request.dialog.as_mut().unwrap().name.clear()),
+            invalid_request(|request| request.reason = Some(" ".into())),
+            invalid_request(|request| request.reason = Some("two\nlines".into())),
+            invalid_request(|request| {
+                request.reason =
+                    Some("x".repeat(crate::AGENT_APPROVAL_REQUEST_MAX_SUMMARY_BYTES + 1));
+            }),
             invalid_dialog(|dialog| dialog.keys.clear()),
             invalid_dialog(|dialog| dialog.titles.clear()),
             invalid_dialog(|dialog| dialog.questions = vec![" ".into()]),

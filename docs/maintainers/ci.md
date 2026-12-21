@@ -73,9 +73,17 @@ together then shows in the run after the merge.
 [after-merge.yml](../../.github/workflows/after-merge.yml) runs the three jobs on
 `main`, for everything since its last successful run, whether or not the queue ran
 them. One run goes on while a newer push replaces the one waiting behind it. Its
-macOS jobs stand in the line for hosted runners, behind the merge queue and a
-release. Neither of those waits for it, and its result is no release evidence: a
-dispatch of `public-repository.yml` on `main` or on a release's tag leaves these jobs
+macOS jobs wait for hosted runners in a line of their own, by the
+[same rule](#the-line-for-hosted-macos-runners), but not behind other runs in the
+line. While they wait, the run watches itself. Once one of its own jobs has
+failed, timed out or was cancelled, its macOS jobs don't run, so it reports at
+once. To check that commit again, re-run all its jobs: a rerun of the failed jobs
+alone leaves the macOS jobs skipped. After an hour, if a newer push's run waits
+behind it, it is cancelled and reports nothing, and the newer run checks the same
+commits. It keeps its place while no run here has passed for 3 hours, and a
+dispatch or a rerun never gives way. Neither the queue nor a release waits for
+it, and its result is no release evidence: a dispatch of `public-repository.yml`
+on `main` or on a release's tag leaves these jobs
 out as well. A release with `verification=full` runs their suites itself before it
 makes its tag. A run that doesn't pass opens an issue, or adds a comment to the open
 one, with the changes it covered. To run the three jobs without a new commit on
@@ -130,12 +138,19 @@ the commands of `pnpm verify:push:sampler`, on the pull request too. Its census
 code differs on macOS, so the desktop checks also run `pnpm sampler:test` and
 `pnpm sampler:clippy` there when the plan selects the sampler: a step of a job that takes a hosted Mac
 anyway, instead of a job that would take another.
-Hmux and desktop checks run on macOS
+Hmux checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
-terminal core that Hmux and the desktop's Hmux runtime sidecar link. Of the two
-Hmux programs the app bundles, CI's desktop checks build only the runtime, which
-some of them run. tauri-build also copies the Hmux CLI, so CI stands in for it
-with a program that fails the job if a check runs it. CI's desktop checks
+terminal core that Hmux links. They run what needs that Mac (`pnpm
+hmux:verify:ci`): the tests of the crates that link the Ghostty core or start
+the runtime (the runtime, the Host, the CLI and the core), the tests of the
+modules whose code differs on macOS, and the lints, which also read that code.
+The job `Hmux tests on Linux` runs the other crates' tests (`pnpm
+hmux:test:workspace`); the local `pnpm hmux:test` runs both halves. The desktop
+checks run the desktop app's tests on macOS without either Hmux program:
+tauri-build copies both into the app, so CI stands in for them with programs
+that fail the job if a check runs one, and Hmux's own tests run the runtime.
+The desktop's lints run only in `Rust lints on Linux`, so code that only macOS
+builds is linted by `pnpm verify:push:desktop` alone. CI's desktop checks
 build the dure crate's tests without debug info, which saves about 100
 seconds; a failing test still names its file and line. For a backtrace with
 line numbers, run the test on a Mac with full debug info:
@@ -230,7 +245,8 @@ number of jobs the account may run at once is limited. It starts its macOS jobs
 when no release still has to get the runners for its builds, when neither `main`
 nor its merge queue has a hosted macOS job waiting for a runner, and when the
 run that had its turn before has its runners. So at most one run's jobs stand in
-front of the merge queue's.
+front of the merge queue's, and one run's [after the merge](#what-runs-after-the-merge),
+which waits by the same rule in a line of its own.
 
 A new version goes out as soon as it is built, so the release comes first. An
 entry of the merge queue starts its hosted macOS jobs at once, unless a hosted
@@ -337,7 +353,11 @@ passes.
 ## Cancelled and rebuilt runs
 
 Every workflow that pull requests run keeps one run in flight per pull request:
-a newer update cancels the older run. Runs for pushes,
+a newer update cancels the older run. Merging or closing the pull request also
+starts a run of the three that can wait for hosted macOS runners (public
+repository checks, Windows and Linux desktop): it runs no job and only cancels
+the run still going, which GitHub would leave going and in the line for those
+runners. Runs for pushes,
 dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the

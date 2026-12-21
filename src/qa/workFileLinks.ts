@@ -2,9 +2,11 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
-import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { openWorkForQa } from "@/lib/qa/openWorkForQa";
 import { qaLog } from "@/lib/qa/qaLog";
-import { useWorkViewStore } from "@/lib/work/workViewStore";
+import { agentKey } from "@/lib/work/conversationList";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -40,7 +42,7 @@ const painted = () =>
 
 function conversation(key: string): HTMLElement | null {
 	return document.querySelector<HTMLElement>(
-		`[data-work-column="${CSS.escape(key)}"] [data-slot="work-conversation"]`,
+		`[data-work-agent="${CSS.escape(key)}"] [data-slot="work-conversation"]`,
 	);
 }
 
@@ -131,7 +133,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 	useStore.setState((state) => ({
 		agents: [...state.agents, ...fixture.agents],
 	}));
-	openWorkColumnsForQa();
+	openWorkForQa();
 	await waitFor(
 		"The ended agents did not read Exited",
 		() =>
@@ -149,7 +151,9 @@ async function run(report: (phase: string, facts?: object) => void) {
 		["none-dark", fixture.none, "for the and/or rules"],
 	];
 	for (const [phase, key, words] of phases) {
-		useWorkViewStore.getState().select(key);
+		useWorkConversationStore
+			.getState()
+			.select(agentKey(LOCAL_BACKEND_PROFILE, key));
 		const theme = phase.endsWith("-dark") ? "dark" : "light";
 		let steady = 0;
 		await waitFor(

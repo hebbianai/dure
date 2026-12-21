@@ -80,6 +80,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1440, height: 1500 },
     about: "Every provider in the Work list, New run control and Chat header, with Claude status separation",
   },
+  "quick-message": {
+    page: "scripts/qa/quick-message.fixture.html",
+    viewport: { width: 640, height: 520 },
+    scenes: ["chosen", "picker", "files", "sending", "refused", "none", "short", "short-picker"],
+    about: "The quick message box over a made-up main window: its recipient, picker, files, Send, a refusal, and a window too short for it",
+  },
   "schedule-workspace": {
     page: "scripts/qa/schedule-workspace.fixture.html",
     viewport: { width: 1000, height: 900 },
@@ -101,6 +107,12 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     viewport: { width: 1200, height: 760 },
     scenes: ["start", "start-none", "start-many", "channel", "members", "settings"],
     about: "The personal workspace's first page, a channel with its agents, Add agents, and its switch",
+  },
+  "work-decisions": {
+    page: "scripts/qa/work-decisions.fixture.html",
+    viewport: { width: 900, height: 640 },
+    scenes: ["offer", "kept", "left", "few", "many", "removed"],
+    about: "What the person decided for a project: the line under an answered question, and the list from the count in the conversation's head",
   },
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",

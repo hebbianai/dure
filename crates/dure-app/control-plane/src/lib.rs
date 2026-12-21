@@ -131,7 +131,6 @@ mod provider_sign_in;
 mod release_signature;
 mod release_use;
 pub use release_use::release_use;
-mod slack_connector;
 mod workspace_environment;
 use provider_executable::resolve_provider_executable;
 mod provider_model_catalog;
@@ -788,7 +787,6 @@ struct ServiceDescriptor {
 struct ServiceState {
     scope_id: String,
     browser: browser_service::BrowserService,
-    slack: slack_connector::SlackConnectorService,
     phone_hub: phone_hub::PhoneHubService,
     descriptor: ServiceDescriptor,
     canonical_descriptor_path: PathBuf,
@@ -813,6 +811,8 @@ struct ServiceState {
     credential_aware_workflow_launcher:
         Arc<dyn workflow_launch::CredentialAwareWorkflowSessionLauncher>,
     workflow_prompt_deliverer: Arc<dyn WorkflowPromptDeliverer>,
+    /// Messages typed into terminals that have no inbox (#1925).
+    typed_messages: agent_inbox::TypedMessages,
     workflow_prompt_activity_observer: Arc<dyn WorkflowPromptActivityObserver>,
     workspace_acquirer: Arc<dyn workspace_git::WorkspaceAcquirer>,
     pull_requests: pull_requests::PullRequestService,
@@ -952,8 +952,8 @@ impl ServiceState {
     }
 
     async fn wait_for_mutation_authority(&self) {
-        // Staged activation is published by another process. Both persisted
-        // Slack ingress and goal continuation wait for this same authority.
+        // Staged activation is published by another process. Goal
+        // continuation waits for this authority.
         while !self.is_mutation_authority() {
             tokio::time::sleep(self.replacement.poll()).await;
         }
@@ -4040,12 +4040,31 @@ async fn dispatch_context_target(
     state: &ServiceState,
     session: &WorkflowSessionGenerationV1,
 ) -> Result<InteractionTarget, BackendDispatchError> {
+    match dispatch_of_session(state, session).await? {
+        SessionDispatch::Bound(target) => Ok(target),
+        SessionDispatch::Unassigned => Err(session_dispatch_unassigned()),
+    }
+}
+
+/// What binds a live Session generation.
+enum SessionDispatch {
+    /// The Dispatch whose inbox it reads.
+    Bound(InteractionTarget),
+    /// No Dispatch: [`session_dispatch_unassigned`].
+    Unassigned,
+}
+
+/// The Dispatch that binds this live Session generation, if any.
+async fn dispatch_of_session(
+    state: &ServiceState,
+    session: &WorkflowSessionGenerationV1,
+) -> Result<SessionDispatch, BackendDispatchError> {
     let error = match state
         .store
         .orchestration_target_for_exact_session(session)
         .await
     {
-        Ok(target) => return Ok(target),
+        Ok(target) => return Ok(SessionDispatch::Bound(target)),
         Err(error) => error,
     };
     if !matches!(&error, DomainStoreErrorV1::IdentityConflict { .. }) {
@@ -4058,7 +4077,7 @@ async fn dispatch_context_target(
         .map_err(dispatch_context_error)?;
     if inspection.target.is_none() {
         verify_exact_orchestration_session(state, session).await?;
-        return Err(session_dispatch_unassigned());
+        return Ok(SessionDispatch::Unassigned);
     }
     Err(orchestration_store_error(error)
         .with_disposition(BackendFailureDispositionV1::StaleGeneration))
@@ -4066,8 +4085,9 @@ async fn dispatch_context_target(
 
 /// Hmux observed this Session generation as live, but no Dispatch binds it,
 /// so it has no durable inbox yet. Only the Session's own context lookup can
-/// enroll it; a message to it cannot be delivered until then. Exact-session
-/// methods report this as terminal.
+/// enroll it; no message opens in its inbox until then, and what this backend
+/// writes to its agent is typed instead ([`agent_inbox::AgentInbox`], #1925).
+/// Exact-session methods report this as terminal.
 fn session_dispatch_unassigned() -> BackendDispatchError {
     BackendDispatchError {
         code: "orchestration_generation_conflict".into(),
@@ -4158,9 +4178,6 @@ async fn dispatch_authorized(
     authority: BackendRequestAuthority,
     request: &BackendRequest,
 ) -> Result<Value, BackendDispatchError> {
-    if request.operation == slack_connector::OPERATION {
-        return boxed_operation(|| state.slack.dispatch(&request.body)).await;
-    }
     if request.operation == browser_service::OPERATION {
         return boxed_operation(|| state.browser.dispatch(&state.store, &request.body)).await;
     }

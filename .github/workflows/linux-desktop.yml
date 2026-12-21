@@ -20,6 +20,10 @@ on:
         type: string
   pull_request:
     branches: [main]
+    # Closing also starts a run: in the pull request's concurrency group below, it
+    # cancels the run still going, which GitHub leaves going otherwise and which
+    # would take its turn for hosted macOS runners (#2866). It skips every job.
+    types: [opened, synchronize, reopened, closed]
     paths:
       - .github/workflows/linux-desktop.yml
       - .github/workflows/linux-desktop-build.yml
@@ -46,8 +50,9 @@ concurrency:
 jobs:
   macos-turn:
     name: Hosted macOS turn
-    # A fork's copy of the schedule builds nothing; GitHub skips the jobs below.
-    if: ${{ github.event_name != 'schedule' || github.repository == 'hebbianai/dure' }}
+    # A fork's copy of the schedule, and a closed pull request's run, build
+    # nothing; GitHub skips the jobs below.
+    if: ${{ github.event.action != 'closed' && (github.event_name != 'schedule' || github.repository == 'hebbianai/dure') }}
     permissions:
       actions: read
       contents: read

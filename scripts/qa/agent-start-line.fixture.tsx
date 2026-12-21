@@ -10,7 +10,7 @@
 // it in Korean.
 import { createRoot } from "react-dom/client";
 import { QuickDispatchNotices } from "@/components/agents/quickDispatch/QuickDispatchNotices";
-import { WorkList } from "@/components/work/WorkList";
+import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { quickDispatchFailureMessage } from "@/lib/agents/quickDispatch/quickDispatchFailure";
 import {
 	beginQuickDispatchIntent,
@@ -123,7 +123,7 @@ const container = document.getElementById("root");
 if (container) {
 	createRoot(container).render(
 		<div className="flex h-screen text-foreground">
-			<WorkList className="w-64 shrink-0 bg-sidebar" />
+			<WorkConversationList className="w-64 shrink-0 bg-sidebar" />
 			<main className="relative min-w-0 flex-1 bg-background">
 				{scene !== "list" && <QuickDispatchNotices dialogOpen={false} />}
 			</main>

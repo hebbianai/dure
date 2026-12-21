@@ -141,7 +141,13 @@ pub(super) async fn serve(
                 }
                 _ => None,
             };
-            let ran = match opened.run(&home, who, request.command).await {
+            let mut command = request.command;
+            // Only this backend names the project a question is asked for,
+            // from where its agent runs (#2846): an agent's own is not taken.
+            if let (Who::Agent(_), Command::Post { ask: Some(ask), .. }) = (&who, &mut command) {
+                ask.project = None;
+            }
+            let ran = match opened.run(&home, who, command).await {
                 Ok(ran) => ran,
                 Err(error) => return Err(personal_error(error)),
             };

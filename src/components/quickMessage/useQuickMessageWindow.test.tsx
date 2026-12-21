@@ -1,0 +1,299 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "@/lib/i18n";
+import type { QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
+import {
+	answerQuickWindow,
+	focusQuickWindow,
+	quickAsks,
+	quickBoxRun,
+	quickWindow,
+	settleQuickWindow,
+} from "@/test/quickMessageWindowFake";
+
+vi.mock("@/lib/ipc/quickMessage", async () => (await import("@/test/quickMessageWindowFake")).fakeQuickMessageIpc);
+vi.mock("@/lib/workspace/window/currentWindowFocus", async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	...(await import("@/test/quickMessageWindowFake")).fakeWindowFocus,
+}));
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setTitle: async () => {} }) }));
+vi.mock("@/lib/workspace/window/windows", async (importOriginal) => ({
+	...(await importOriginal<object>()),
+	startWebviewKeyboardFocus: () => () => {},
+}));
+vi.mock("@/lib/quickMessage/quickMessageSettings", () => ({ readSavedSettings: async () => {} }));
+
+import { QuickMessageRoot } from "@/components/quickMessage/QuickMessageRoot";
+
+const lead: QuickRecipient = { id: "local\nlead", name: "lead", waits: false, kind: "message", files: true };
+const docs: QuickRecipient = { id: "local\ndocs", name: "docs", waits: false, kind: "opensInDure", files: false };
+
+let rev = 0;
+const state = (more: Partial<QuickMessageState> = {}): QuickMessageState => {
+	rev += 1;
+	return {
+		host: "host-1",
+		rev,
+		recipients: [lead, docs],
+		chosen: lead.id,
+		draft: { body: "", files: [], sending: false },
+		applied: { from: quickBoxRun(), seq: 0 },
+		...more,
+	};
+};
+
+let visibility: DocumentVisibilityState = "visible";
+async function becomes(next: DocumentVisibilityState) {
+	visibility = next;
+	await act(async () => {
+		document.dispatchEvent(new Event("visibilitychange"));
+	});
+	await settleQuickWindow();
+}
+
+/** The box drawn in a shown window that the system gave the focus. */
+async function shownInFront() {
+	render(<QuickMessageRoot />);
+	await settleQuickWindow();
+	await answerQuickWindow(state());
+	await focusQuickWindow(true);
+}
+
+const field = () => screen.getByPlaceholderText(t("team.composer.placeholder", { name: "lead" })) as HTMLTextAreaElement;
+const search = () => screen.getByRole("combobox", { name: t("app.quickMessage.findAgent") });
+const kinds = () => quickWindow.told.map((intent) => intent.kind);
+const wait = async (ms: number) => {
+	await act(async () => {
+		vi.advanceTimersByTime(ms);
+	});
+	await settleQuickWindow();
+};
+
+beforeEach(() => {
+	rev = 0;
+	visibility = "visible";
+	vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+	quickWindow.reset();
+});
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+});
+
+describe("the quick message box closes when its window loses the focus (#3098)", () => {
+	// Off Linux, where a loss counts at once (on Linux: below).
+	beforeEach(() => setDesktopPlatform("macos"));
+
+	it("hides the one way Esc does once the focus goes, its words given to the main window first", async () => {
+		await shownInFront();
+		fireEvent.change(field(), { target: { value: "Half a thought" } });
+		// Moving between the field and the list stays in the window.
+		fireEvent.keyDown(field(), { key: "Tab" });
+		act(() => search().focus());
+		act(() => field().focus());
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		expect(quickAsks()).toEqual([expect.objectContaining({ kind: "write", to: lead.id, body: "Half a thought" })]);
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+		// Shown again, the draft the main window kept is the box's.
+		await becomes("hidden");
+		await becomes("visible");
+		await answerQuickWindow(state({ draft: { body: "Half a thought", files: [], sending: false } }));
+		expect(field()).toHaveProperty("value", "Half a thought");
+	});
+
+	it("loses nothing while the system never gave it the focus, nor while it was hidden", async () => {
+		visibility = "hidden";
+		render(<QuickMessageRoot />);
+		await settleQuickWindow();
+		// Built at the press: the focus came and went before it was shown.
+		await focusQuickWindow(true);
+		await focusQuickWindow(false);
+		await becomes("visible");
+		await answerQuickWindow(state());
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		expect(kinds()).not.toContain("closed");
+	});
+
+	it("stays while its own file picker has the focus, whether a file was picked or not", async () => {
+		await shownInFront();
+		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await focusQuickWindow(false);
+		fireEvent(picker, new Event("cancel", { bubbles: true }));
+		await focusQuickWindow(true);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await focusQuickWindow(false);
+		fireEvent.change(picker, { target: { files: [] } });
+		await focusQuickWindow(true);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		// Back from it, the box goes with the next loss.
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("closes once a Send on its way is refused, the refusal kept for its next showing", async () => {
+		await shownInFront();
+		fireEvent.change(field(), { target: { value: "Ship it" } });
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		await focusQuickWindow(false);
+		const sent = quickAsks().find((ask) => ask.kind === "send");
+		const seq = sent?.kind === "send" ? sent.seq : 0;
+		expect(seq).toBeGreaterThan(0);
+		await answerQuickWindow(state({ draft: { body: "Ship it", files: [], sending: true }, applied: { from: quickBoxRun(), seq } }));
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		const refused = { body: "Ship it", files: [], sending: false, notice: { reason: "denied" } };
+		await answerQuickWindow(state({ draft: refused, applied: { from: quickBoxRun(), seq } }));
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		await becomes("hidden");
+		await becomes("visible");
+		await answerQuickWindow(state({ draft: refused, applied: { from: quickBoxRun(), seq } }));
+		expect(screen.getByRole("alert")).toBeTruthy();
+		expect(field()).toHaveProperty("value", "Ship it");
+	});
+
+	it("leaves the hiding to the main window when a Send is taken", async () => {
+		await shownInFront();
+		fireEvent.change(field(), { target: { value: "Ship it" } });
+		fireEvent.keyDown(field(), { key: "Enter" });
+		await settleQuickWindow();
+		// The main window hides the box as the Send is taken: it loses the
+		// focus before the page hears it is hidden.
+		await focusQuickWindow(false);
+		await becomes("hidden");
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+
+	it("leaves the hiding to the main window it asked to bring Dure forward", async () => {
+		await shownInFront();
+		fireEvent.keyDown(field(), { key: "Tab" });
+		fireEvent.change(search(), { target: { value: "docs" } });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "openInDure", id: docs.id }]);
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await focusQuickWindow(true);
+		fireEvent.change(search(), { target: { value: "nobody" } });
+		fireEvent.keyDown(search(), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()[1]).toEqual({ kind: "newAgent" });
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+});
+
+describe("on Linux, a key another program holds system-wide leaves the box open (#3098)", () => {
+	beforeEach(() => {
+		setDesktopPlatform("linux");
+		vi.useFakeTimers();
+	});
+
+	it("hides nothing and tells the main window nothing when the focus comes back within 200 ms", async () => {
+		await shownInFront();
+		const said = quickWindow.told.length;
+		await focusQuickWindow(false);
+		await wait(150);
+		await focusQuickWindow(true);
+		await wait(1_000);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		expect(quickWindow.told.slice(said).filter((intent) => intent.kind !== "opened")).toEqual([]);
+	});
+
+	it("hides once when the focus stays away", async () => {
+		await shownInFront();
+		await focusQuickWindow(false);
+		await wait(199);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await wait(1);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+		await wait(1_000);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("does nothing for a loss still waiting when the box is gone", async () => {
+		await shownInFront();
+		await focusQuickWindow(false);
+		cleanup();
+		await wait(1_000);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+
+	it("stays when it is shown again right after it closed, whichever came first, the loss or the closing", async () => {
+		await shownInFront();
+		// Closed as Esc closes it: hidden, and then its window loses the focus.
+		await becomes("hidden");
+		await focusQuickWindow(false);
+		await wait(100);
+		await becomes("visible");
+		// 250 ms after that loss, its key still held: the focus is not back yet.
+		await wait(150);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await focusQuickWindow(true);
+
+		// Closed by the key again: the loss first, the closing within its wait.
+		await focusQuickWindow(false);
+		await wait(50);
+		await becomes("hidden");
+		await wait(50);
+		await becomes("visible");
+		await wait(150);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await focusQuickWindow(true);
+		await wait(1_000);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		// It still closes for a loss that lasts.
+		await focusQuickWindow(false);
+		await wait(200);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("takes the focus back once its file picker says what was picked, or that nothing was", async () => {
+		await shownInFront();
+		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await focusQuickWindow(false);
+		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
+		fireEvent(picker, new Event("cancel", { bubbles: true }));
+		expect(quickWindow.takeFocus).toHaveBeenCalledTimes(1);
+		await focusQuickWindow(true);
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await focusQuickWindow(false);
+		fireEvent.change(picker, { target: { files: [] } });
+		expect(quickWindow.takeFocus).toHaveBeenCalledTimes(2);
+		// The window manager gives the focus back as asked: the box stays.
+		await focusQuickWindow(true);
+		await wait(1_000);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+});
+
+describe("off Linux, the box's window is left to the system (#3098)", () => {
+	it.each(["macos", "windows"] as const)("on %s, hides at once when the focus goes", async (desktop) => {
+		setDesktopPlatform(desktop);
+		await shownInFront();
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(["macos", "windows"] as const)("on %s, asks for no focus after its file picker", async (desktop) => {
+		setDesktopPlatform(desktop);
+		await shownInFront();
+		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await focusQuickWindow(false);
+		fireEvent(picker, new Event("cancel", { bubbles: true }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		fireEvent.change(picker, { target: { files: [] } });
+		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
+	});
+});

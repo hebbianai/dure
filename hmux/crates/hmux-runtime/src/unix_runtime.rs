@@ -25,7 +25,7 @@ mod managed_create_reconcile;
 mod managed_provider_launch_gate;
 mod managed_rehost;
 mod managed_starting_generation;
-mod managed_conversation_continuation;
+mod managed_conversation_writer;
 mod managed_stop_fence;
 mod managed_stop_intent;
 mod managed_stop_reconcile;
@@ -5739,12 +5739,12 @@ fn client_read_loop(
                 state.broadcast_after_host(host, application.broadcasts);
                 #[cfg(feature = "terminal-state-stream")]
                 state.agent_prompt_admission.notify();
-                if let Some(degraded) = application.continued_conversation.as_ref().and_then(
-                    |continued| {
-                        managed_conversation_continuation::record(
+                if let Some(degraded) = application.observed_conversation.as_ref().and_then(
+                    |observed| {
+                        managed_conversation_writer::record(
                             &state.discovery_root,
                             &state.common,
-                            continued,
+                            observed,
                         )
                     },
                 ) {

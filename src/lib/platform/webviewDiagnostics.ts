@@ -12,6 +12,7 @@ const BOUNDARIES = new Set([
 	"[boundary:source-control-window]",
 	"[boundary:popout-window]",
 	"[boundary:presentation-window]",
+	"[boundary:quick-message-window]",
 ]);
 
 // Do not stringify console values, traverse objects, call getters, or retain

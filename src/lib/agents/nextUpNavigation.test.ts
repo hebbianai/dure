@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({
 	navigateToPanel: vi.fn(),
 	openAgentPanelOnDesktop: vi.fn(),
 	openAgentInWork: vi.fn(async () => {}),
-	workPreviewOn: vi.fn(() => false),
 	hidden: {} as Record<string, { paneId: string; desktopId: string; at: number }>,
 	storeState: {
 		activeSpaceId: "space-a",
@@ -30,7 +29,6 @@ vi.mock("@/lib/workspace/dock/dockRegistry", () => ({
 vi.mock("@/lib/workspace/pane/hiddenPanesStore", () => ({
 	useHiddenPanes: { getState: () => ({ hidden: mocks.hidden }) },
 }));
-vi.mock("@/lib/work/workPreview", () => ({ workPreviewOn: mocks.workPreviewOn }));
 vi.mock("@/lib/work/openWorkConversation", () => ({
 	openAgentInWork: mocks.openAgentInWork,
 }));
@@ -62,7 +60,6 @@ beforeEach(() => {
 	mocks.storeState.agents = ["a", "b", "c"].map((id) => ({ id, name: id }));
 	mocks.storeState.layouts = {};
 	mocks.storeState.sessionAgentRuntimeState = {};
-	mocks.workPreviewOn.mockReturnValue(false);
 	mocks.mountedDockviewEntries.mockReturnValue([]);
 	mocks.getDockview.mockReturnValue(undefined);
 	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
@@ -82,8 +79,7 @@ describe("openWaitingAgent (#3113)", () => {
 		approvalRequest: { toolName: "Bash", summary: "cargo test", choices },
 	});
 
-	it("opens the agent in Work while Work shows conversations and answers what it asks", () => {
-		mocks.workPreviewOn.mockReturnValue(true);
+	it("opens the agent in Work when Work answers what it asks", () => {
 		mocks.storeState.agents = [terminal as { id: string; name: string }];
 		mocks.storeState.sessionAgentRuntimeState = { [terminal.sessionId]: asking(["approve", "deny"]) };
 		expect(openWaitingAgent("a")).toBe(true);
@@ -92,16 +88,12 @@ describe("openWaitingAgent (#3113)", () => {
 		expect(mocks.openAgentPanelOnDesktop).not.toHaveBeenCalled();
 	});
 
-	it("brings its pane forward for what only the terminal answers, or while Work shows the old screen", () => {
-		mocks.workPreviewOn.mockReturnValue(true);
+	it("brings its pane forward for what only the terminal answers", () => {
 		mocks.storeState.agents = [terminal as { id: string; name: string }];
 		mocks.storeState.sessionAgentRuntimeState = { [terminal.sessionId]: asking([]) };
 		expect(openWaitingAgent("a")).toBe(true);
-		mocks.workPreviewOn.mockReturnValue(false);
-		mocks.storeState.sessionAgentRuntimeState = {};
-		expect(openWaitingAgent("a")).toBe(true);
 		expect(mocks.openAgentInWork).not.toHaveBeenCalled();
-		expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledTimes(2);
+		expect(mocks.openAgentPanelOnDesktop).toHaveBeenCalledTimes(1);
 	});
 });
 

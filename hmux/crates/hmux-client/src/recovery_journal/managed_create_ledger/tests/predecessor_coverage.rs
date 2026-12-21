@@ -23,6 +23,7 @@ fn write_precoverage_v3_root_generation(
             request_digest: digest.to_string(),
             conversation_identity: None,
             conversation_writer_released: false,
+            observed_conversation_identity: None,
             canonical_rehost_recipe: None,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {
@@ -65,6 +66,7 @@ fn write_precoverage_v3_predecessor_generation(
             request_digest: digest.to_string(),
             conversation_identity: None,
             conversation_writer_released: false,
+            observed_conversation_identity: None,
             canonical_rehost_recipe: None,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {
@@ -89,6 +91,7 @@ fn write_precoverage_v3_predecessor_generation(
             request_digest: digest.to_string(),
             conversation_identity: None,
             conversation_writer_released: false,
+            observed_conversation_identity: None,
             canonical_rehost_recipe: None,
             created_unix_ms: unix_time_ms(),
             authority: Some(ManagedCreateLedgerAuthorityV3 {

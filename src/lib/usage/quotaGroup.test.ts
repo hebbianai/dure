@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import table from "../../../crates/dure-app/testdata/provider-quota-group-v1.json";
+import { parseLoginUsage } from "@/lib/usage/registeredLoginUsage";
+import { servedLogin } from "@/test/loginUsageFixture";
 import { exhaustedQuotaGroup, quotaGroupForModel } from "./quotaGroup";
 
 describe("quotaGroupForModel", () => {
@@ -16,20 +18,14 @@ describe("quotaGroupForModel", () => {
 
 describe("exhaustedQuotaGroup", () => {
 	const bucket = (group: string, window: string, usedPercent: number, resetsAt: number | null) => ({
-		id: `${group}-${window}`,
-		name: "Quota",
 		group,
 		window,
 		usedPercent,
 		resetsAt,
 	});
-	const snapshot = (buckets: ReturnType<typeof bucket>[]) => ({
-		credentialId: "acc",
-		capturedAt: 100,
-		attemptedAt: 100,
-		error: null,
-		buckets,
-	});
+	/** An account's quotas as the backend's reader serves them. */
+	const snapshot = (groupWindows: ReturnType<typeof bucket>[], quotaGroups: string[] = []) =>
+		parseLoginUsage(servedLogin("acc", { capturedAt: 100, groupWindows, quotaGroups }).usage);
 
 	it("reads the model's group used up until its last full window resets", () => {
 		const read = snapshot([
@@ -70,6 +66,16 @@ describe("exhaustedQuotaGroup", () => {
 		const full = snapshot([bucket("Gemini Models", "5h", 100, 2_000)]);
 		expect(exhaustedQuotaGroup(full, null, 1_000)).toBeNull();
 		expect(exhaustedQuotaGroup(full, "llama-5", 1_000)).toBeNull();
-		expect(exhaustedQuotaGroup(undefined, "gemini-4-neon", 1_000)).toBeNull();
+		expect(exhaustedQuotaGroup(null, "gemini-4-neon", 1_000)).toBeNull();
+	});
+
+	it("reads a model's group over every group the reading names, as the backend does", () => {
+		// "Gemini Pro Models" has only windows that reset since, so the
+		// reading names it without a window: "gemini" names two groups.
+		const read = snapshot([bucket("Gemini Models", "5h", 100, 2_000)], [
+			"Gemini Models",
+			"Gemini Pro Models",
+		]);
+		expect(exhaustedQuotaGroup(read, "gemini-4-neon", 1_000)).toBeNull();
 	});
 });

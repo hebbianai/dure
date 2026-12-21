@@ -2,8 +2,8 @@ use std::cell::Cell;
 
 use hmux_client::{
     AgentApprovalChoice, AgentApprovalRequest, AgentRuntimeActivity, AgentRuntimeAttention,
-    AgentRuntimeLifecycle, AgentRuntimeStateDescriptor, AgentRuntimeStateSource, EndpointDescriptor,
-    EndpointKind, ExactSessionProbeResult, ProcessDescriptor, ProtocolVersion,
+    AgentRuntimeLifecycle, AgentRuntimeStateDescriptor, AgentRuntimeStateSource,
+    EndpointDescriptor, EndpointKind, ExactSessionProbeResult, ProcessDescriptor, ProtocolVersion,
     ProviderConversationIdentityDescriptor, ProviderConversationIdentitySource, SessionClass,
     SessionDescriptor, SessionInspection, SessionLifecycle, SessionRetirementPolicy,
     SessionRetirementReceipt, SessionRetirementReceiptReason, SessionRetirementReceiptState,
@@ -366,6 +366,7 @@ fn agent_runtime_state_projection_carries_whether_an_approval_is_said_whole() {
             dialog: None,
             dialog_name: Some("approve Bash: ls".into()),
             always: None,
+            reason: None,
         };
         let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
             approval_request: Some(request.into()),
@@ -378,7 +379,7 @@ fn agent_runtime_state_projection_carries_whether_an_approval_is_said_whole() {
 }
 
 #[test]
-fn agent_runtime_state_projection_carries_the_rule_always_allow_saves() {
+fn agent_runtime_state_projection_carries_the_rule_always_allow_saves_and_the_reason() {
     let request = AgentApprovalRequest {
         tool_name: "Bash".into(),
         summary: "npm run build".into(),
@@ -389,6 +390,7 @@ fn agent_runtime_state_projection_carries_the_rule_always_allow_saves() {
         always: Some(hmux_client::AgentApprovalAlways {
             rule: "Bash(npm run *)".into(),
         }),
+        reason: Some("This command requires approval.".into()),
     };
     let projected = project_agent_runtime_state(AgentRuntimeStateDescriptor {
         approval_request: Some(request.into()),

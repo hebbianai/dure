@@ -15,6 +15,8 @@ function recorder() {
 		installMutes: service("mutes"),
 		installAlertRules: service("alert-rules"),
 		installAppIconBadge: service("app-icon-badge"),
+		installMenuBarItem: service("menu-bar-item"),
+		installQuickMessageHost: service("quick-message-host"),
 		installHostObservation: service("host-observation"),
 	};
 	return { calls, service, services };
@@ -30,9 +32,13 @@ describe("startAlertingWindowServices", () => {
 			"start:mutes",
 			"start:alert-rules",
 			"start:app-icon-badge",
+			"start:menu-bar-item",
+			"start:quick-message-host",
 		]);
 		stop();
-		expect(calls.slice(5)).toEqual([
+		expect(calls.slice(7)).toEqual([
+			"stop:quick-message-host",
+			"stop:menu-bar-item",
 			"stop:app-icon-badge",
 			"stop:alert-rules",
 			"stop:mutes",
@@ -50,11 +56,15 @@ describe("startAlertingWindowServices", () => {
 			"start:mutes",
 			"start:alert-rules",
 			"start:app-icon-badge",
+			"start:menu-bar-item",
+			"start:quick-message-host",
 			"start:host-observation",
 		]);
 		stop();
-		expect(calls.slice(6)).toEqual([
+		expect(calls.slice(8)).toEqual([
 			"stop:host-observation",
+			"stop:quick-message-host",
+			"stop:menu-bar-item",
 			"stop:app-icon-badge",
 			"stop:alert-rules",
 			"stop:mutes",
@@ -80,6 +90,10 @@ describe("startAlertingWindowServices", () => {
 			"start:mutes",
 			"start:alert-rules",
 			"start:app-icon-badge",
+			"start:menu-bar-item",
+			"start:quick-message-host",
+			"stop:quick-message-host",
+			"stop:menu-bar-item",
 			"stop:app-icon-badge",
 			"stop:alert-rules",
 			"stop:mutes",

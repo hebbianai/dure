@@ -595,7 +595,6 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.autoEffort": "自動",
 	"agents.quickDispatch.autoModel": "自動",
 	"agents.quickDispatch.dismissFailure": "閉じる",
-	"agents.quickDispatch.invalidSelection": "有効なモデル ID または推論の強度を入力してください。",
 	"agents.quickDispatch.defaultAccount": "デフォルトのアカウント",
 	"agents.quickDispatch.progress.spawning": "ワークツリーを準備してエージェントを起動しています…",
 	"agents.quickDispatch.progress.spawningOn": "{host} でワークツリーを準備し、エージェントを起動しています…",

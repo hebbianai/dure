@@ -25,7 +25,13 @@ const usage = {
 	modelWeekly: [],
 	otherWindows: [],
 	groupWindows: [],
+	quotaGroups: [],
+	separateLimits: [],
+	credits: null,
 	resetWindows: [],
+	source: null,
+	usageResetsAvailable: null,
+	lastCheck: null,
 };
 const idle = {
 	registry: undefined,

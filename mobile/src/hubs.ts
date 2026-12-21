@@ -44,6 +44,7 @@ export function hubListing(hub: HubRow, probe: HubProbe & KeyAskWire & PersonalW
       ? { keyAsks: probe.ssh_key_asks }
       : {}),
     ...(probe.personal ? { personal: true as const } : {}),
+    ...(probe.personal_answers ? { personalAnswers: true as const } : {}),
     ...(hub.account ? { account: hub.account } : {}),
     ...(probe.boxes?.length ? { boxes: probe.boxes } : {}),
   };
@@ -163,15 +164,14 @@ export function unreadHubs(
 }
 
 /**
- * 이 컴퓨터에 어디서 닿을 수 있는지, 한 줄로.
+ * Where this computer can be reached from, in one line.
  *
- * 이 문장이 목록에 있는 이유: 릴레이가 없는 컴퓨터는 집을 나서는 순간 조용히
- * 안 붙는데, 그 실패는 앱이 고장난 것과 구별되지 않는다. 나가기 전에 읽을 수
- * 있는 자리는 목록뿐이다.
+ * The list says it because a computer with no relay quietly stops connecting
+ * the moment the person leaves home, and that failure looks like a broken
+ * app. The list is the one place to read it before going out.
  *
- * `t()`를 여기서 부르지 않고 한국어 원문(=번역 키)을 돌려준다. 화면이 번역하고,
- * 이 함수는 로케일과 무관하게 같은 값을 돌려주는 순수 함수로 남는다 —
- * `sessionListView`의 `FILTER_LABEL`이 같은 규칙이다.
+ * It returns the copy key, not `t()`'s words: the screen translates, and this
+ * stays a pure function that gives the same value in every locale.
  */
 export function hubReach(hub: HubRow): string {
   return reachOf(hub.relay_offered);

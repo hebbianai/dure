@@ -259,7 +259,7 @@ impl Draft<'_> {
 
     /// Whether the question at `seq` was answered with a value of the
     /// person's that still stands: what they chose is theirs to change.
-    fn chosen(&self, conversation: &ResourceId, seq: u64, ask: &Ask) -> bool {
+    pub(super) fn chosen(&self, conversation: &ResourceId, seq: u64, ask: &Ask) -> bool {
         let by = ask
             .settled_by
             .and_then(|by| self.message(conversation, by).ok());

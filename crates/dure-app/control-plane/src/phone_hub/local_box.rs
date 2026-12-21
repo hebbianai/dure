@@ -53,6 +53,10 @@ impl LocalBox for BackendBox {
             .and_then(hebbian_process_sampler::process_start_unix_ms)
     }
 
+    fn session_processes_gone(&self, session: &SessionDescriptor) -> bool {
+        hmux_client::local_session_processes_gone(session)
+    }
+
     fn recorded_conversations(&self) -> Option<&dyn RecordedConversations> {
         Some(self.records.as_ref())
     }

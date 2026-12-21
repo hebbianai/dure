@@ -39,9 +39,10 @@ import { element, loader } from "./dom";
 import { currentLanguage, t } from "./i18n";
 import { newActionId } from "./actionId";
 import { keepReadingCards } from "./requestCardsScroll";
-import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal } from "./personalCommands";
+import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPersonal, UNSURE } from "./personalCommands";
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
+import { createTalkQuestions, type QuestionDraft, type Unanswered } from "./talkQuestion";
 import { createTalkUploads } from "./talkUploads";
 import { drawParts, partsAround, type TextPart } from "./textParts";
 
@@ -55,6 +56,9 @@ export interface TalkViewOptions {
 	readonly row: TeamRecentConversation;
 	/** What the person calls the computer that keeps it. */
 	readonly computer: string;
+	/** Whether files go with an answer, and open from a message: not yet on a
+	 *  server's conversation. */
+	readonly files?: boolean;
 	readonly query: (query: PersonalQuery) => Promise<PersonalOutcome>;
 	readonly command: (command: PersonalCommand) => Promise<PersonalOutcome>;
 	/** What was read of it last, from before. */
@@ -73,6 +77,11 @@ export interface TalkViewOptions {
 	readonly now?: () => number;
 	/** Names an answer (`actionId.newActionId`). */
 	readonly answerId?: () => string;
+	/** Why an agent's question isn't answered here with its choices or
+	 * fields now; none where its computer takes them. Asked again on `asked`. */
+	readonly unanswered?: () => Unanswered | undefined;
+	/** What the person did on its questions' cards, kept past this screen. */
+	readonly questionDrafts?: Map<number, QuestionDraft>;
 	/** What the agent asks the person now, drawn above the box (#3113), or
 	 * nothing. Asked again on `asked`. */
 	readonly asks?: () => HTMLElement | undefined;
@@ -84,11 +93,12 @@ export interface TalkController {
 	setVisible(visible: boolean): void;
 	/** Its computer told of a change, or can be reached again, or no longer. */
 	told(): void;
-	/** What its agent asks may have changed (`asks`). */
+	/** What its agent asks, or whether its computer takes answers, may have
+	 * changed (`asks`, `unanswered`). */
 	asked(): void;
 	/** Whether its agent works now, as home's row for it says. */
 	agentWorks(works: boolean): void;
-	/** Settles once the answer on its way went, or didn't. None: none is. */
+	/** Settles once the answers on their way went, or didn't. None: none is. */
 	sent(): Promise<void> | undefined;
 	dispose(): void;
 }
@@ -96,9 +106,6 @@ export interface TalkController {
 const UNREACHABLE = "talk.refused.unreachable";
 const UNCONFIRMED = "talk.refused.unconfirmed";
 const FILES_LOST = "talk.filesLost";
-
-/** Reasons that leave open whether an answer was taken. */
-const UNSURE: ReadonlySet<string | undefined> = new Set(["computer.unavailable", "computer.unknown"]);
 
 /** Why an answer was not taken, in words. An answer the phone could not send
  * at all has no reason. */
@@ -206,7 +213,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** Stands for the composer where the agent takes no more messages. */
 	const closed = agent?.here === false ? element("div", "chat__closed talk__closed") : undefined;
 	const picker = createComposerPictures({
-		offered: true,
+		offered: options.files !== false,
 		files: { most: MOST_FILES, maxBytes: MAX_FILE_BYTES },
 		changed: () => edited(),
 		refused: (added) => {
@@ -235,6 +242,18 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		show: options.showFile,
 		changed: () => frame.followEnd(),
 		copyText: options.copyText,
+	});
+	const questions = createTalkQuestions({
+		computer,
+		unanswered: options.unanswered ?? (() => undefined),
+		...(options.questionDrafts ? { drafts: options.questionDrafts } : {}),
+		answerId,
+		changed: () => frame.followEnd(),
+		send: async (seq, value, clientId) => {
+			const outcome = await told({ do: "post", conversation: row.conversation, body: "", clientId, answers: { seq, value } });
+			void refresh();
+			return outcome;
+		},
 	});
 	const images = createChatImages({
 		ask: files.ask,
@@ -328,8 +347,9 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				const { message } = item;
 				const meta = caption(message, !(next?.kind === "message" && next.grouped),
 					next?.kind === "message" ? next.message : undefined);
+				const settled = questions.settled(message, pages?.messages);
 				return {
-					key: JSON.stringify([message, meta]),
+					key: JSON.stringify([message, meta, settled]),
 					draw: () => {
 						const role = others.has(message.author) ? "agent" : "user";
 						const gone = message.deletedAtMs !== undefined;
@@ -343,6 +363,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 							files.others(message),
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
+						const question = role === "agent" && !gone ? questions.card(message, settled) : undefined;
+						if (question) drawn.append(question);
 						if (meta.length === 0) return drawn;
 						const caption = element("div", "chat__meta-text");
 						for (const parts of meta) {
@@ -692,14 +714,20 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		told() {
 			if (visible) void refresh();
 		},
-		asked: paintAsks,
+		asked() {
+			paintAsks();
+			questions.recheck();
+		},
 		agentWorks(now) {
 			if (works === now) return;
 			works = now;
 			paintStatus();
 			frame.followEnd();
 		},
-		sent: () => sent,
+		sent: () => {
+			const going = [sent, questions.pending()].filter((one) => one !== undefined);
+			return going.length > 0 ? Promise.all(going).then(() => undefined) : undefined;
+		},
 		dispose() {
 			if (disposed) return;
 			disposed = true;

@@ -1,0 +1,967 @@
+//! The periodic account usage check: the schedule that reads every
+//! registered account's current limits through its provider's own usage
+//! reader, and the snapshot files it keeps in a Dure home. The desktop app
+//! runs it, and so can a backend that holds logins of its own (#3202): each
+//! supplies its readers ([`AccountUsageReader`]) and its Dure home
+//! ([`UsageHome`]).
+//!
+//! Session logs change only after an account is used. This owner reads every
+//! registered account's current limits on a schedule, without opening a pane
+//! or a turn, so inactive accounts stay current too. Each provider's latest
+//! successful reading per account is kept owner-only in the Dure home, and a
+//! failed check never erases it: the error describes only that attempt. A
+//! result is recorded only while the account still holds the login it was
+//! read under, so a request in flight when the person signs in again never
+//! lands on the new login. A check that fails until the provider renews the
+//! login asks the provider's own program to renew it, at most once every
+//! few hours per account, and reads the account again.
+//!
+//! Each provider checks its accounts on its own schedule. Rounds back off
+//! while no provider reads any account, so a broken setup is not retried
+//! every interval. A round that read nothing because its service could not
+//! be reached runs again in a minute instead, for about an hour, so readings
+//! recover soon after the network comes back; and a provider that reads
+//! again wakes the others still failing.
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
+use std::future::Future;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::{Mutex as AsyncMutex, watch};
+
+use super::{AccountUsageSnapshot, LoginRenewal, LoginRenewalOutcome};
+use crate::login_usage::{LoginUsageLocation, LoginUsageV1, read_login_usage};
+
+const CACHE_SCHEMA_VERSION: u32 = 1;
+const POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const MAX_POLL_JITTER: Duration = Duration::from_secs(60);
+/// A scheduled round checks every account at least this often while it is
+/// neither backing off nor retrying.
+const CHECKED_WITHIN: Duration =
+    Duration::from_secs(POLL_INTERVAL.as_secs() + MAX_POLL_JITTER.as_secs());
+/// A round that could not reach the service runs again this soon, without
+/// growing the backoff.
+const UNREACHABLE_RETRY: Duration = Duration::from_secs(60);
+const MAX_RETRY_JITTER: Duration = Duration::from_secs(15);
+/// Unreachable rounds in a row that retry soon, about an hour of them. A
+/// longer outage, or a service Dure is never let through to, waits the poll
+/// interval instead.
+const UNREACHABLE_RETRIES: u32 = 60;
+const INACTIVE_PROBE_STAGGER: Duration = Duration::from_secs(2);
+/// One read, and one more when the login changed under the first.
+const READS_PER_CHECK: usize = 2;
+/// How often one account's login may be renewed while its check keeps
+/// failing for want of a renewal. A renewal starts the provider's program,
+/// so an account nobody uses costs one start every few hours.
+const RENEWAL_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
+const MAX_CACHE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PROFILES: usize = 64;
+const DEFAULT_CREDENTIAL_KEY: &str = "default";
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+/// One provider's usage reader, run by that provider's schedule.
+pub trait AccountUsageReader: Send + Sync + 'static {
+    /// The provider ID the account catalog names it by.
+    const PROVIDER: &'static str;
+    /// The cache in the Dure home that keeps this provider's readings.
+    const CACHE_FILE_NAME: &'static str;
+    /// The check failed before it could read any account.
+    const HOME_UNAVAILABLE: &'static str;
+    /// The account's registered profile directory did not validate.
+    const CREDENTIAL_UNAVAILABLE: &'static str;
+    /// Whether the person's own login, outside any Dure account, is read too.
+    const READS_DEFAULT_LOGIN: bool = true;
+    /// The failure codes that mean the provider's service could not be
+    /// reached, as when the network is down. They clear when it comes back.
+    const UNREACHABLE: &'static [&'static str] = &[];
+    /// What one successful check observes.
+    type Reading: Clone
+        + Debug
+        + Default
+        + PartialEq
+        + Serialize
+        + DeserializeOwned
+        + Send
+        + Sync
+        + 'static;
+    /// What one collection prepares once for all of this provider's accounts.
+    type Context: Send + Sync;
+    /// Which login an account's directory holds. A sign-in, sign-out or
+    /// account switch changes it; it is compared, never stored.
+    type Login: PartialEq + Send;
+
+    /// The provider's own state directory for its default login.
+    fn default_directory(home: &Path) -> PathBuf;
+
+    fn prepare(home: &Path) -> impl Future<Output = Result<Self::Context, &'static str>> + Send;
+
+    /// The login the account's directory holds now, read without its secret.
+    fn login<'a>(
+        account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> impl Future<Output = Self::Login> + Send + 'a;
+
+    fn read<'a>(
+        context: &'a Self::Context,
+        home: &'a Path,
+        account: &'a UsageAccount,
+        directory: &'a Path,
+    ) -> impl Future<Output = Result<Self::Reading, &'static str>> + Send + 'a;
+
+    /// The check failure that lasts until the provider renews the account's
+    /// login, for a provider whose own program renews it on request.
+    const RENEWABLE: Option<&'static str> = None;
+
+    /// Whether any of the provider's programs uses the account's login now,
+    /// or might: a renewal beside it could race it for the login. Unknown
+    /// counts as in use.
+    fn login_in_use<'a>(
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        _directory: &'a Path,
+    ) -> impl Future<Output = bool> + Send + 'a {
+        std::future::ready(true)
+    }
+
+    /// What one renewal of an account's login runs, once prepared.
+    type Renewal: Send;
+
+    /// Everything a renewal needs before its program starts, such as the
+    /// program and its environment; why not, when it cannot run.
+    fn prepare_renewal<'a>(
+        _home: &'a Path,
+        _account: &'a UsageAccount,
+        _directory: &'a Path,
+    ) -> impl Future<Output = Result<Self::Renewal, &'static str>> + Send + 'a {
+        std::future::ready(Err("account_usage_renewal_unsupported"))
+    }
+
+    /// Asks the provider's own program to renew the account's login, without
+    /// starting a model turn. The collector calls it only after a
+    /// `RENEWABLE` failure, while no program uses the login, at most once
+    /// per `RENEWAL_INTERVAL` per account.
+    fn renew<'a>(
+        _context: &'a Self::Context,
+        _renewal: Self::Renewal,
+        _directory: &'a Path,
+    ) -> impl Future<Output = RenewalRun> + Send + 'a {
+        std::future::ready(RenewalRun::default())
+    }
+}
+
+/// How the provider's program ran for one renewal: its exit code, when it
+/// exited, and why it could not run or finish, if it did not.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RenewalRun {
+    pub exit_code: Option<i32>,
+    pub error: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountUsageProfileInput {
+    pub provider_id: String,
+    pub credential_id: Option<String>,
+    pub directory: Option<String>,
+}
+
+/// One account the check reads: a registered credential with its validated
+/// profile directory, or the provider's default login (`credential_id` is
+/// `None`). `directory` is `None` when the registered one did not validate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UsageAccount {
+    pub credential_id: Option<String>,
+    pub directory: Option<PathBuf>,
+}
+
+impl UsageAccount {
+    /// The name of a registered account's validated profile folder.
+    fn profile_directory_name(&self) -> Option<String> {
+        self.credential_id.as_ref()?;
+        let name = self.directory.as_deref()?.file_name()?;
+        Some(name.to_str()?.to_owned())
+    }
+}
+
+struct AccountsInner<T> {
+    loaded: bool,
+    /// The file as last loaded, to load again only once it changed.
+    loaded_stamp: Option<Vec<crate::conversation_files::Stamp>>,
+    accounts: BTreeMap<String, UsageAccount>,
+    snapshots: BTreeMap<String, AccountUsageSnapshot<T>>,
+}
+
+impl<T> Default for AccountsInner<T> {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            loaded_stamp: None,
+            accounts: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotCache<T> {
+    schema_version: u32,
+    snapshots: Vec<AccountUsageSnapshot<T>>,
+}
+
+/// The Dure home a usage check keeps its snapshot files in, as the app or
+/// backend that runs the check finds it.
+pub trait UsageHome: Send + Sync + 'static {
+    /// The Dure home, or why it cannot be found.
+    fn root(&self) -> Result<PathBuf, String>;
+
+    /// Keeps `root` private to this account before anything is put in it.
+    fn keep_private(&self, root: &Path) -> std::io::Result<()>;
+}
+
+/// One account of the catalog with what this host recorded about its limits,
+/// read by the reader the backend observes logins with (`login_usage`), so
+/// the app shows the numbers recovery and `dure recovery get` act on. Only
+/// limits: Claude's accounts share one transcript store (~/.claude/projects,
+/// linked into each account overlay), so tokens cannot be told apart by
+/// account.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLoginUsage {
+    /// The registered account; `None` is the provider's default login.
+    pub credential_id: Option<String>,
+    /// `None` when nothing describes the account's use.
+    pub usage: Option<LoginUsageV1>,
+}
+
+/// What one round over a provider's accounts found, which sets when its
+/// next one runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Round {
+    /// Some account was read, or the catalog lists none.
+    Read,
+    /// No account was read, and some check could not reach the provider's
+    /// service.
+    Unreachable,
+    /// No account was read for other reasons.
+    Failed,
+}
+
+impl Round {
+    /// The round from each account's check: the result it recorded, or
+    /// `None` when it recorded none.
+    fn of<R: AccountUsageReader>(checks: &[Option<Result<(), &'static str>>]) -> Self {
+        if checks.contains(&Some(Ok(()))) {
+            Self::Read
+        } else if checks
+            .iter()
+            .any(|check| matches!(check, Some(Err(code)) if R::UNREACHABLE.contains(code)))
+        {
+            Self::Unreachable
+        } else {
+            Self::Failed
+        }
+    }
+}
+
+/// When a provider's next round runs.
+#[derive(Default)]
+struct Schedule {
+    /// Rounds in a row in which no provider read an account, not counting
+    /// this provider's rounds that could not reach its service.
+    failure_streak: u32,
+    /// This provider's rounds in a row that could not reach its service.
+    unreachable_streak: u32,
+}
+
+impl Schedule {
+    /// The wait after `round`. `some_provider_reads` is whether any
+    /// provider's latest round, this one included, read an account. A round
+    /// that could not reach the service runs again in a minute, up to
+    /// `UNREACHABLE_RETRIES` in a row and then on the poll interval, and
+    /// leaves the backoff where it was. Otherwise the wait doubles twice, up
+    /// to an hour, while no provider reads.
+    fn after(&mut self, round: Round, some_provider_reads: bool, now: u64) -> Duration {
+        if round == Round::Unreachable {
+            self.unreachable_streak = self.unreachable_streak.saturating_add(1);
+            if self.unreachable_streak <= UNREACHABLE_RETRIES {
+                return UNREACHABLE_RETRY + jitter(now, MAX_RETRY_JITTER);
+            }
+            return POLL_INTERVAL + jitter(now, MAX_POLL_JITTER);
+        }
+        self.unreachable_streak = 0;
+        if some_provider_reads {
+            self.failure_streak = 0;
+        } else {
+            self.failure_streak = self.failure_streak.saturating_add(1);
+        }
+        POLL_INTERVAL * (1_u32 << self.failure_streak.min(2)) + jitter(now, MAX_POLL_JITTER)
+    }
+}
+
+/// What one provider's schedule shares with the others'.
+#[derive(Default)]
+pub struct ScheduleSignals {
+    /// Wakes the schedule early: for a changed catalog, or when another
+    /// provider reads again while this one is failing.
+    wake: tokio::sync::Notify,
+    /// The latest round read no account.
+    failing: AtomicBool,
+}
+
+impl ScheduleSignals {
+    fn failing(&self) -> bool {
+        self.failing.load(Ordering::Relaxed)
+    }
+}
+
+/// One provider's accounts and readings inside the shared owner.
+pub struct ProviderAccounts<R: AccountUsageReader> {
+    inner: Mutex<AccountsInner<R::Reading>>,
+    refresh: AsyncMutex<Round>,
+    signals: ScheduleSignals,
+    /// The service could not be reached at the latest check that found out:
+    /// a reading clears it, a check that could not reach the service sets
+    /// it, and other failures leave it as it was.
+    unreachable: AtomicBool,
+    /// Whether this host checks the accounts. One that defers to another
+    /// host's check of the same Dure home (#3202) runs no round, records no
+    /// result and writes nothing: it reads that host's readings from the
+    /// file each time instead.
+    checks_here: watch::Sender<bool>,
+    /// Where the readings are kept; `home` elsewhere is the person's home.
+    dure_home: Arc<dyn UsageHome>,
+}
+
+impl<R: AccountUsageReader> ProviderAccounts<R> {
+    /// The provider's accounts, with readings kept in `home`.
+    pub fn new(dure_home: Arc<dyn UsageHome>) -> Self {
+        Self {
+            inner: Mutex::new(AccountsInner::default()),
+            refresh: AsyncMutex::new(Round::Failed),
+            signals: ScheduleSignals::default(),
+            unreachable: AtomicBool::new(false),
+            checks_here: watch::Sender::new(true),
+            dure_home,
+        }
+    }
+
+    /// Whether this host checks the accounts (`true`, as at the start), or
+    /// defers to another host that checks the same Dure home. A round under
+    /// way stops before its next account, and nothing more of it is kept; a
+    /// host that checks here again checks at once, going on from the
+    /// readings as the file holds them, so the accounts are never checked
+    /// twice over nor left unchecked across the change. Saying the same
+    /// again changes nothing.
+    pub fn check_here(&self, here: bool) {
+        // Under the lock, a record either lands before the change or sees it.
+        let mut inner = self.inner.lock().unwrap();
+        let switched = self.checks_here.send_if_modified(|checks_here| {
+            let switched = *checks_here != here;
+            *checks_here = here;
+            switched
+        });
+        if switched {
+            inner.loaded = false;
+            self.load_if_needed(&mut inner);
+        }
+    }
+
+    /// Whether this host checks the accounts, as [`Self::check_here`] said.
+    pub fn checks_here(&self) -> bool {
+        *self.checks_here.borrow()
+    }
+
+    /// What this provider's schedule shares with the others'.
+    pub fn signals(&self) -> &ScheduleSignals {
+        &self.signals
+    }
+
+    /// Checks the accounts now instead of at the end of the wait, as for a
+    /// changed catalog.
+    pub fn wake(&self) {
+        self.signals.wake.notify_one();
+    }
+
+    fn cache_path(&self) -> Result<PathBuf, String> {
+        Ok(self.dure_home.root()?.join(R::CACHE_FILE_NAME))
+    }
+
+    /// Loads the readings from the file: once while this host checks, as
+    /// only it writes them then, and again each time the other host wrote
+    /// them while this host defers.
+    fn load_if_needed(&self, inner: &mut AccountsInner<R::Reading>) {
+        if inner.loaded && self.checks_here() {
+            return;
+        }
+        let Ok(path) = self.cache_path() else {
+            inner.loaded = true;
+            return;
+        };
+        let stamp = crate::conversation_files::stamps(&path).ok();
+        if inner.loaded && stamp == inner.loaded_stamp {
+            return;
+        }
+        inner.loaded = true;
+        inner.loaded_stamp = stamp;
+        inner.snapshots.clear();
+        if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > MAX_CACHE_BYTES) {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        let Ok(cache) = serde_json::from_slice::<SnapshotCache<R::Reading>>(&bytes) else {
+            return;
+        };
+        if cache.schema_version != CACHE_SCHEMA_VERSION {
+            return;
+        }
+        for snapshot in cache.snapshots {
+            inner
+                .snapshots
+                .insert(credential_key(snapshot.credential_id.as_deref()), snapshot);
+        }
+    }
+
+    /// Replace this provider's catalog and drop readings of removed
+    /// accounts. Returns whether the catalog changed, and the cache write.
+    pub fn sync(&self, accounts: BTreeMap<String, UsageAccount>) -> (bool, Result<(), String>) {
+        let mut inner = self.inner.lock().unwrap();
+        self.load_if_needed(&mut inner);
+        let changed = inner.accounts != accounts;
+        inner.accounts = accounts;
+        let current: BTreeSet<_> = inner.accounts.keys().cloned().collect();
+        let snapshot_count = inner.snapshots.len();
+        inner.snapshots.retain(|key, _| current.contains(key));
+        let persisted = if inner.snapshots.len() == snapshot_count || !self.checks_here() {
+            Ok(())
+        } else {
+            self.persist(&inner.snapshots)
+        };
+        (changed, persisted)
+    }
+
+    pub fn snapshots(&self) -> Vec<AccountUsageSnapshot<R::Reading>> {
+        let mut inner = self.inner.lock().unwrap();
+        self.load_if_needed(&mut inner);
+        inner.snapshots.values().cloned().collect()
+    }
+
+    /// Each account's limits at `observed_at_ms`, as the backend reads them
+    /// from the readings this check keeps in the Dure home and from what
+    /// else this host recorded of the account's use there.
+    pub fn login_usage(&self, observed_at_ms: i64) -> Vec<AccountLoginUsage> {
+        let accounts: Vec<UsageAccount> = {
+            let mut inner = self.inner.lock().unwrap();
+            self.load_if_needed(&mut inner);
+            inner.accounts.values().cloned().collect()
+        };
+        let Some(application_home) = self
+            .cache_path()
+            .ok()
+            .and_then(|cache| Some(cache.parent()?.to_path_buf()))
+        else {
+            return Vec::new();
+        };
+        accounts
+            .into_iter()
+            .map(|account| {
+                let reference_ids = Vec::from_iter(account.credential_id.clone());
+                let location = LoginUsageLocation {
+                    application_home: &application_home,
+                    // The default login has no profile folder of its own.
+                    profile_directory: account
+                        .credential_id
+                        .as_ref()
+                        .and(account.directory.as_deref()),
+                    reference_ids: &reference_ids,
+                };
+                let usage = read_login_usage(R::PROVIDER, &location, observed_at_ms).usage;
+                AccountLoginUsage {
+                    credential_id: account.credential_id,
+                    usage: Some(usage).filter(|usage| !usage.is_unknown()),
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the newest check of any account is older than a scheduled
+    /// round's interval, or no account was checked yet: the schedule fell
+    /// behind, as across a sleep (its timer does not run then) or a
+    /// backoff. A catalog without accounts is never behind.
+    pub fn behind(&self, now: u64) -> bool {
+        // The host that checks keeps its own schedule.
+        if !self.checks_here() {
+            return false;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        self.load_if_needed(&mut inner);
+        if inner.accounts.is_empty() {
+            return false;
+        }
+        let newest = inner
+            .snapshots
+            .values()
+            .filter_map(|snapshot| snapshot.attempted_at)
+            .max();
+        newest
+            .is_none_or(|attempted_at| now.saturating_sub(attempted_at) > CHECKED_WITHIN.as_secs())
+    }
+
+    /// Check every account now. A refresh requested while one is running
+    /// shares that collection's result instead of starting another. A host
+    /// that defers checks nothing: its readings are the other host's.
+    pub async fn refresh(&self) -> Round {
+        if !self.checks_here() {
+            return Round::Read;
+        }
+        let mut result = match self.refresh.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => return *self.refresh.lock().await,
+        };
+        *result = self.collect().await;
+        self.signals
+            .failing
+            .store(*result != Round::Read, Ordering::Relaxed);
+        *result
+    }
+
+    /// Check every account now and then on the schedule, for as long as the
+    /// host runs. `providers` holds every provider's signals, this one's
+    /// included.
+    pub async fn run(&self, providers: &[&ScheduleSignals]) {
+        let mut schedule = Schedule::default();
+        let mut read = true;
+        let mut checks_here = self.checks_here.subscribe();
+        loop {
+            // A host that defers waits, taking in the wakes meant for its
+            // rounds: none is left to start a second round right after the
+            // one it runs when it checks here again.
+            while !self.checks_here() {
+                tokio::select! {
+                    _ = checks_here.changed() => {}
+                    _ = self.signals.wake.notified() => {}
+                }
+            }
+            let round = self.refresh().await;
+            // Reading again after a round that read nothing means what
+            // stopped it, most often the network, is back: providers still
+            // failing check now instead of at the end of their backoff.
+            if round == Round::Read && !read {
+                for provider in providers.iter().filter(|provider| provider.failing()) {
+                    provider.wake.notify_one();
+                }
+            }
+            read = round == Round::Read;
+            let some_provider_reads = providers.iter().any(|provider| !provider.failing());
+            let delay = schedule.after(round, some_provider_reads, now_secs());
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = self.signals.wake.notified() => {}
+                _ = checks_here.changed() => {}
+            }
+        }
+    }
+
+    async fn collect(&self) -> Round {
+        let accounts: Vec<_> = self
+            .inner
+            .lock()
+            .unwrap()
+            .accounts
+            .values()
+            .cloned()
+            .collect();
+        if accounts.is_empty() {
+            return Round::Read;
+        }
+        let home = match std::env::var("HOME") {
+            Ok(home) => PathBuf::from(home),
+            Err(_) => return self.record_all_failures(&accounts, R::HOME_UNAVAILABLE),
+        };
+        let context = match R::prepare(&home).await {
+            Ok(context) => context,
+            Err(code) => return self.record_all_failures(&accounts, code),
+        };
+        let mut checks = Vec::with_capacity(accounts.len());
+        for (index, account) in accounts.iter().enumerate() {
+            if index > 0 {
+                tokio::time::sleep(INACTIVE_PROBE_STAGGER).await;
+            }
+            // The host that checks now reads the rest.
+            if !self.checks_here() {
+                return Round::Read;
+            }
+            checks.push(self.check(&context, &home, account).await);
+        }
+        Round::of::<R>(&checks)
+    }
+
+    /// Read one account and record the result. A failure that lasts until
+    /// the provider renews the login asks the provider to renew it, when no
+    /// renewal was asked for within `RENEWAL_INTERVAL` and no program uses
+    /// the login now, and the service was reachable at the latest check that
+    /// found out (otherwise a later pass tries again: offline, a renewal could
+    /// not renew and would use up its interval), and reads again; the
+    /// renewal and how it went are kept with the account's snapshot.
+    /// Returns the latest result recorded, without its reading.
+    async fn check(
+        &self,
+        context: &R::Context,
+        home: &Path,
+        account: &UsageAccount,
+    ) -> Option<Result<(), &'static str>> {
+        let Some(directory) = account.directory.as_deref() else {
+            self.record_result(account, now_secs(), Err(R::CREDENTIAL_UNAVAILABLE));
+            return Some(Err(R::CREDENTIAL_UNAVAILABLE));
+        };
+        let read = self
+            .read_and_record(context, home, account, directory)
+            .await;
+        let renewable = matches!(read, Some(Err(code)) if R::RENEWABLE == Some(code));
+        if !renewable
+            || !self.renewal_due(account)
+            || self.unreachable.load(Ordering::Relaxed)
+            || R::login_in_use(home, account, directory).await
+        {
+            return read;
+        }
+        let requested_at = now_secs();
+        let renewal = match R::prepare_renewal(home, account, directory).await {
+            Ok(renewal) => renewal,
+            Err(error) => {
+                let failed = RenewalRun {
+                    exit_code: None,
+                    error: Some(error),
+                };
+                self.record_renewal(account, renewal_outcome::<R>(requested_at, failed, read));
+                return read;
+            }
+        };
+        // Preparing can take seconds (a login shell starts): a program that
+        // started on the login meanwhile would race the renewal.
+        if R::login_in_use(home, account, directory).await {
+            return read;
+        }
+        let started = LoginRenewal {
+            requested_at,
+            outcome: LoginRenewalOutcome::Started,
+            exit_code: None,
+            error: None,
+        };
+        if !self.record_renewal(account, started) {
+            return read;
+        }
+        let run = R::renew(context, renewal, directory).await;
+        let read = self
+            .read_and_record(context, home, account, directory)
+            .await;
+        self.record_renewal(account, renewal_outcome::<R>(requested_at, run, read));
+        read
+    }
+
+    /// Read one account and record the result while the account still holds
+    /// the login the read was made under. A person who signs in again, signs
+    /// out or switches accounts during the read leaves a result about a login
+    /// the account no longer holds, so the account is read again under its
+    /// current one; if that changes too, the snapshot stays as it was and
+    /// this returns `None`.
+    async fn read_and_record(
+        &self,
+        context: &R::Context,
+        home: &Path,
+        account: &UsageAccount,
+        directory: &Path,
+    ) -> Option<Result<(), &'static str>> {
+        for _ in 0..READS_PER_CHECK {
+            let attempted_at = now_secs();
+            let login = R::login(account, directory).await;
+            let result = R::read(context, home, account, directory).await;
+            if R::login(account, directory).await == login {
+                let outcome = result.as_ref().map(|_| ()).map_err(|code| *code);
+                match outcome {
+                    Ok(()) => self.unreachable.store(false, Ordering::Relaxed),
+                    Err(code) if R::UNREACHABLE.contains(&code) => {
+                        self.unreachable.store(true, Ordering::Relaxed)
+                    }
+                    Err(_) => {}
+                }
+                self.record_result(account, attempted_at, result);
+                return Some(outcome);
+            }
+        }
+        None
+    }
+
+    /// Whether no renewal of the account's login was asked for within
+    /// `RENEWAL_INTERVAL`. The time is kept with the account's snapshot, so a
+    /// restart does not renew it again early.
+    fn renewal_due(&self, account: &UsageAccount) -> bool {
+        let now = now_secs();
+        let key = credential_key(account.credential_id.as_deref());
+        let mut inner = self.inner.lock().unwrap();
+        self.load_if_needed(&mut inner);
+        inner.snapshots.get(&key).is_some_and(|snapshot| {
+            snapshot.renewal.as_ref().is_none_or(|renewal| {
+                now.saturating_sub(renewal.requested_at) >= RENEWAL_INTERVAL.as_secs()
+            })
+        })
+    }
+
+    /// Keeps one renewal of the account's login with its snapshot. Returns
+    /// false when the catalog no longer holds the account in that directory,
+    /// or while this host defers, so no renewal starts then.
+    fn record_renewal(&self, account: &UsageAccount, renewal: LoginRenewal) -> bool {
+        let key = credential_key(account.credential_id.as_deref());
+        let Some(mut inner) = self.writable() else {
+            return false;
+        };
+        if inner
+            .accounts
+            .get(&key)
+            .is_none_or(|current| current.directory != account.directory)
+        {
+            return false;
+        }
+        let Some(snapshot) = inner.snapshots.get_mut(&key) else {
+            return false;
+        };
+        snapshot.renewal = Some(renewal);
+        let _ = self.persist(&inner.snapshots);
+        true
+    }
+
+    fn record_all_failures(&self, accounts: &[UsageAccount], code: &'static str) -> Round {
+        let attempted_at = now_secs();
+        for account in accounts {
+            self.record_result(account, attempted_at, Err(code));
+        }
+        Round::of::<R>(&[Some(Err(code))])
+    }
+
+    /// Records `result` for `account` while the catalog holds the account
+    /// in the same directory. A check records through this only after its
+    /// login fence and reach flag (`check`); a caller of its own, such as a
+    /// host's test, records without them.
+    pub fn record_result(
+        &self,
+        account: &UsageAccount,
+        attempted_at: u64,
+        result: Result<R::Reading, &'static str>,
+    ) {
+        let key = credential_key(account.credential_id.as_deref());
+        let Some(mut inner) = self.writable() else {
+            return;
+        };
+        let Some(current) = inner.accounts.get(&key) else {
+            return;
+        };
+        // The catalog moved this account to another directory mid-check.
+        if current.directory != account.directory {
+            return;
+        }
+        let snapshot = inner
+            .snapshots
+            .entry(key)
+            .or_insert_with(|| AccountUsageSnapshot {
+                credential_id: account.credential_id.clone(),
+                ..AccountUsageSnapshot::default()
+            });
+        // A folder that does not validate now still names the last reading's.
+        if let Some(name) = account.profile_directory_name() {
+            snapshot.profile_directory_name = Some(name);
+        }
+        apply_check(snapshot, attempted_at, result);
+        let _ = self.persist(&inner.snapshots);
+    }
+
+    /// The readings, to change and write, unless this host defers: the
+    /// other host's then, they are never changed here. Decided under the
+    /// lock [`Self::check_here`] changes it under.
+    fn writable(&self) -> Option<std::sync::MutexGuard<'_, AccountsInner<R::Reading>>> {
+        let inner = self.inner.lock().unwrap();
+        self.checks_here().then_some(inner)
+    }
+
+    fn persist(
+        &self,
+        snapshots: &BTreeMap<String, AccountUsageSnapshot<R::Reading>>,
+    ) -> Result<(), String> {
+        persist_cache(
+            self.dure_home.as_ref(),
+            &self.cache_path()?,
+            &SnapshotCache {
+                schema_version: CACHE_SCHEMA_VERSION,
+                snapshots: snapshots.values().cloned().collect(),
+            },
+        )
+    }
+}
+
+/// How a renewal went: the check right after it read the account, found the
+/// login still expired, or could not tell, because the program did not run
+/// or finish or the check failed for another reason.
+fn renewal_outcome<R: AccountUsageReader>(
+    requested_at: u64,
+    run: RenewalRun,
+    read: Option<Result<(), &'static str>>,
+) -> LoginRenewal {
+    let (outcome, error) = match (run.error, read) {
+        (Some(error), _) => (LoginRenewalOutcome::Failed, Some(error)),
+        (None, Some(Ok(()))) => (LoginRenewalOutcome::Renewed, None),
+        (None, Some(Err(code))) if R::RENEWABLE == Some(code) => {
+            (LoginRenewalOutcome::StillExpired, None)
+        }
+        (None, Some(Err(code))) => (LoginRenewalOutcome::Failed, Some(code)),
+        (None, None) => (
+            LoginRenewalOutcome::Failed,
+            Some("account_usage_login_changed"),
+        ),
+    };
+    LoginRenewal {
+        requested_at,
+        outcome,
+        exit_code: run.exit_code,
+        error: error.map(str::to_owned),
+    }
+}
+
+/// Validate one provider's catalog. Registered directories go through the
+/// same trust boundary as managed launches; a renderer-supplied path that
+/// fails it is kept as an account the check reports unavailable.
+pub fn validate_accounts<R: AccountUsageReader>(
+    home: &str,
+    profiles: &[&AccountUsageProfileInput],
+) -> Result<BTreeMap<String, UsageAccount>, String> {
+    if profiles.len() > MAX_PROFILES {
+        return Err("account_usage_profile_limit_exceeded".to_string());
+    }
+    let mut validated = BTreeMap::new();
+    for profile in profiles {
+        let key = credential_key(profile.credential_id.as_deref());
+        if validated.contains_key(&key) {
+            return Err("account_usage_duplicate_credential".to_string());
+        }
+        let directory = match (&profile.credential_id, &profile.directory) {
+            (None, None) if !R::READS_DEFAULT_LOGIN => {
+                return Err("account_usage_default_login_unread".to_string());
+            }
+            (None, None) => Some(R::default_directory(Path::new(home))),
+            (Some(credential_id), Some(directory)) => crate::resolve_account_profile_directory(
+                R::PROVIDER,
+                home,
+                credential_id,
+                directory,
+            )
+            .ok(),
+            _ => return Err("account_usage_invalid_credential_reference".to_string()),
+        };
+        validated.insert(
+            key,
+            UsageAccount {
+                credential_id: profile.credential_id.clone(),
+                directory,
+            },
+        );
+    }
+    Ok(validated)
+}
+
+pub fn apply_check<T>(
+    snapshot: &mut AccountUsageSnapshot<T>,
+    attempted_at: u64,
+    result: Result<T, &'static str>,
+) {
+    snapshot.attempted_at = Some(attempted_at);
+    match result {
+        Ok(reading) => {
+            snapshot.captured_at = Some(attempted_at);
+            snapshot.error = None;
+            snapshot.reading = reading;
+        }
+        Err(code) => {
+            // The last success is never erased. The error describes only this
+            // attempt, which the app shows as stale beside `captured_at`.
+            snapshot.error = Some(code.to_string());
+        }
+    }
+}
+
+/// The catalog key of an account: its credential, or the default login.
+pub fn credential_key(credential_id: Option<&str>) -> String {
+    credential_id
+        .map(|credential_id| format!("credential:{credential_id}"))
+        .unwrap_or_else(|| DEFAULT_CREDENTIAL_KEY.to_string())
+}
+
+pub fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+pub fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Up to `max` more, spread by the clock so clients do not retry together.
+fn jitter(now: u64, max: Duration) -> Duration {
+    Duration::from_secs(now % (max.as_secs() + 1))
+}
+
+fn owner_only(options: &mut std::fs::OpenOptions) {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+}
+
+fn persist_cache<T: Serialize>(home: &dyn UsageHome, path: &Path, cache: &T) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "account_usage_cache_path_invalid".to_string())?;
+    // The cache sits in the Dure home, which its owner keeps private first.
+    home.keep_private(parent)
+        .map_err(|_| "account_usage_cache_unavailable".to_string())?;
+    let bytes =
+        serde_json::to_vec(cache).map_err(|_| "account_usage_cache_encode_failed".to_string())?;
+    let temporary = path.with_extension(format!(
+        "tmp.{}.{}",
+        std::process::id(),
+        TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed),
+    ));
+    let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        owner_only(&mut options);
+        let mut file = options
+            .open(&temporary)
+            .map_err(|_| "account_usage_cache_unavailable".to_string())?;
+        file.write_all(&bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| "account_usage_cache_write_failed".to_string())?;
+        std::fs::rename(&temporary, path)
+            .map_err(|_| "account_usage_cache_publish_failed".to_string())?;
+        std::fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|_| "account_usage_cache_publish_failed".to_string())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests;

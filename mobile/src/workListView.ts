@@ -23,10 +23,11 @@ import { rowStateWords } from "./homeSessionRow";
 import { t } from "./i18n";
 import { bindPressHold } from "./pressHold";
 import { providerGlyph } from "./providerGlyph";
+import { isServer } from "./personalPlaces";
 import { compactTime } from "./relativeTime";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
 import { holdsConversation, type LastConversation } from "./lastConversation";
-import { drawParts } from "./textParts";
+import { drawParts, partsAround } from "./textParts";
 import {
 	searchWork,
 	type WorkItem,
@@ -105,8 +106,22 @@ function name(item: WorkItem): string {
 	return workItemName(item) ?? t("talk.agent");
 }
 
+/** The server a row's conversation is kept on (#2824): its row names it, so
+ * it is told apart from this computer's, whose own rows say only when. */
+function server(item: WorkItem): string | undefined {
+	const source = item.talk?.source;
+	return source && isServer(source.id) ? source.label : undefined;
+}
+
 function time(item: WorkItem, now: number): HTMLElement | undefined {
-	return item.atMs === undefined ? undefined : element("span", "work-row__time", compactTime(item.atMs, now));
+	if (item.atMs === undefined) return undefined;
+	const at = compactTime(item.atMs, now);
+	const on = server(item);
+	if (!on) return element("span", "work-row__time", at);
+	// A long name gives way, before the agent's does; the time stays whole.
+	const when = element("span", "work-row__time work-row__time--server");
+	when.append(element("span", "work-row__where", on), element("span", "work-row__at", ` · ${at}`));
+	return when;
 }
 
 /** What the orange mark says, for a screen reader. */
@@ -127,28 +142,39 @@ function unreadMark(item: WorkItem): HTMLElement {
 	return mark;
 }
 
+type Said =
+	| {
+			readonly text: string;
+			readonly message?: boolean;
+			readonly mono?: boolean;
+			/** The words name the row's state, so its mark is not named again. */
+			readonly namesState?: boolean;
+	  }
+	| readonly (string | Node)[];
+
 /** What the row says: that its conversation's agent works now, in its
  * mark's word, while nothing waits for the person; else the conversation's
  * newest words, or how many files they brought with none, else what it
- * waits for, else what its computer says the agent does. A computer that
- * says none of them gets the row without words. */
-function said(
-	item: WorkItem,
-): { readonly text: string; readonly message?: boolean; readonly mono?: boolean } | readonly (string | Node)[] | undefined {
+ * waits for; else, for an agent that ended, its mark's word, as the
+ * desktop names that mark, since a row always says what happened; else what
+ * its computer says the agent does. A computer that says none of them gets
+ * the row without words. */
+function said(item: WorkItem): Said | undefined {
 	if (item.talk && workItemWorks(item)) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
 	const newest = workItemWords(item);
 	if (newest !== undefined) return { text: newest, message: true };
 	const files = item.talk?.row.newest.files ?? 0;
 	if (files > 0) return { text: t(files === 1 ? "home.talks.files.one" : "home.talks.files.other", { n: files }) };
 	if (item.card) return drawParts(waitParts(item.card));
+	if (item.view && homeRowDisplayState(item.view) === "exited")
+		return { text: t(AGENT_STATUS_MARK.exited.labelKey), namesState: true };
 	const detail = item.view?.detail;
 	return detail ? { text: detail, mono: isMonoRowDetail(item.view?.detailSource) } : undefined;
 }
 
 /** The row's words line: what the agent's state says first, as the old row's
  * info line led with it (`rowStateWords`), then what the row says. */
-function words(item: WorkItem, state: readonly HTMLElement[]): HTMLElement | undefined {
-	const what = said(item);
+function words(what: Said | undefined, state: readonly HTMLElement[]): HTMLElement | undefined {
 	if (!what && state.length === 0) return undefined;
 	const node = element("span", "work-row__words");
 	if (state.length) {
@@ -209,9 +235,11 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	if (when) head.append(when);
 	body.append(head);
 	const state = view ? rowStateWords(view, model.now, current) : { fields: [], namesState: false };
-	// Two rows of one name on two computers each say which.
-	const where = model.shared?.has(name(item)) ? workItemComputer(item) : undefined;
-	const line = words(item, [
+	// Two rows of one name on two computers each say which, unless the time
+	// already names the server.
+	const where = model.shared?.has(name(item)) && !server(item) ? workItemComputer(item) : undefined;
+	const what = said(item);
+	const line = words(what, [
 		...(where ? [element("span", "session-row__field", t("agents.row.runsOn", { location: where }))] : []),
 		...state.fields,
 	]);
@@ -221,7 +249,8 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 		if (waits) sub.append(unreadMark(item));
 		body.append(sub);
 	}
-	button.append(lead(item, opening, state.namesState), body);
+	const namesState = state.namesState || (what !== undefined && "namesState" in what && what.namesState === true);
+	button.append(lead(item, opening, namesState), body);
 	const go = press(item, actions);
 	if (go) button.addEventListener("click", go);
 	else button.disabled = true;
@@ -395,8 +424,9 @@ export function renderSearchResults(
 }
 
 export interface WorkFootModel {
-	/** The paired computers, and how many of them answer now. */
-	readonly computers: { readonly paired: number; readonly connected: number };
+	/** The computers sheet's rows, how many of them answer now, and the name
+	 *  of what doesn't when it is one thing (`footComputers`). */
+	readonly computers: { readonly paired: number; readonly connected: number; readonly away?: string };
 }
 
 export interface WorkFootActions {
@@ -408,10 +438,30 @@ export interface WorkFootActions {
 }
 
 /** What the foot says of the computers: how many answer of those paired. */
-function computersText({ paired, connected }: WorkFootModel["computers"]): string {
-	if (connected === 0) return t("work.foot.noComputer");
-	if (connected < paired) return t("work.foot.someComputers", { n: connected, of: paired });
-	return connected === 1 ? t("work.foot.computers.one") : t("work.foot.computers.other", { n: connected });
+function computersText({ paired, connected, away }: WorkFootModel["computers"]): (Node | string)[] {
+	if (connected === 0) return [t("work.foot.noComputer")];
+	if (away !== undefined) return awayParts(away);
+	if (connected < paired) return [t("work.foot.someComputers", { n: connected, of: paired })];
+	return [connected === 1 ? t("work.foot.computers.one") : t("work.foot.computers.other", { n: connected })];
+}
+
+/** "Can't reach {name}": the name and the words around it each stay whole,
+ * so the line breaks only between them, and a name longer than the line
+ * breaks inside itself rather than being cut. */
+function awayParts(name: string): (Node | string)[] {
+	return partsAround("work.foot.cantReach", "name", name).flatMap((part) => {
+		if (part.whole) return drawParts([part]);
+		const words = part.text.trim();
+		const lead = part.text.startsWith(words) ? "" : " ";
+		const tail = part.text.endsWith(words) ? "" : " ";
+		return [lead, element("span", "work-foot__words", words), tail].filter((each) => each !== "");
+	});
+}
+
+/** Green while all answer, amber while some don't, grey while none does. */
+function computersDot({ paired, connected }: WorkFootModel["computers"]): string {
+	if (connected === 0) return "work-foot__dot";
+	return connected < paired ? "work-foot__dot work-foot__dot--away" : "work-foot__dot work-foot__dot--on";
 }
 
 /** The foot under the thumb: Settings, the connected computers, and +. Each
@@ -425,11 +475,9 @@ export function renderWorkFoot(model: WorkFootModel, actions: WorkFootActions): 
 	settings.addEventListener("click", actions.settings);
 	const computers = element("button", "work-foot__computers");
 	computers.type = "button";
-	const all = model.computers.connected > 0 && model.computers.connected === model.computers.paired;
-	computers.append(
-		element("span", all ? "work-foot__dot work-foot__dot--on" : "work-foot__dot"),
-		element("span", "work-foot__count", computersText(model.computers)),
-	);
+	const count = element("span", "work-foot__count");
+	count.append(...computersText(model.computers));
+	computers.append(element("span", computersDot(model.computers)), count);
 	computers.addEventListener("click", actions.computers);
 	const add = element("button", "work-foot__add");
 	add.type = "button";

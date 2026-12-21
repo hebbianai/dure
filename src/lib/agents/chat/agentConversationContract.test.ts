@@ -85,21 +85,23 @@ function request(direction: "after" | "before" | "tail" = "tail") {
 
 describe("agent conversation contract", () => {
 	it.each(["tail", "before", "after"] as const)(
-		"accepts a one-row %s page containing only a refused-steer projection",
+		"accepts one-row %s pages containing only delivery evidence",
 		(direction) => {
-			const payload = read();
-			const only = payload.page.rows[0]!;
-			const evidence = { ...only, item: { ...only.item, body: {
-				type: "provider_evidence", namespace: "dure.delivery", kind: "refused_steer",
-				value: { queuedClientMessageId: "message-1-queued" },
-			} } };
-			const parsed = parseAgentTimelineReadV1({ ...payload, page: {
-				...payload.page, rows: [evidence], hasMore: true,
-			} }, { ...request(direction), limit: 1 });
-			expect(parsed?.type).toBe("page");
-			if (parsed?.type !== "page") throw new Error("expected a valid page");
-			expect(parsed.page.rows).toEqual([evidence]);
-			expect(parsed.page.finalCursor).toEqual(only.cursor);
+			for (const kind of ["refused_steer", "unconfirmed"]) {
+				const payload = read();
+				const only = payload.page.rows[0]!;
+				const evidence = { ...only, item: { ...only.item, body: {
+					type: "provider_evidence", namespace: "dure.delivery", kind,
+					value: { queuedClientMessageId: "message-1-queued" },
+				} } };
+				const parsed = parseAgentTimelineReadV1({ ...payload, page: {
+					...payload.page, rows: [evidence], hasMore: true,
+				} }, { ...request(direction), limit: 1 });
+				expect(parsed?.type).toBe("page");
+				if (parsed?.type !== "page") throw new Error("expected a valid page");
+				expect(parsed.page.rows).toEqual([evidence]);
+				expect(parsed.page.finalCursor).toEqual(only.cursor);
+			}
 		},
 	);
 

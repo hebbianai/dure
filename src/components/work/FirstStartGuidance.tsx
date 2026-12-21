@@ -27,7 +27,6 @@ import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { openWorkConversation } from "@/lib/work/openWorkConversation";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { useWorkPreview } from "@/lib/work/workPreview";
 import {
 	retireFirstStartHistory as retire,
 	useFirstStartHistory,
@@ -61,11 +60,9 @@ export function FirstStartGuidance({
 }) {
 	const hydrated = useAgentRegistryHydrated();
 	const { seen } = useFirstStartHistory(hydrated);
-	const preview = useWorkPreview();
 	const [active, setActive] = useState<FirstStartOffer>();
 	if (
 		!hydrated ||
-		!preview ||
 		windowSidebarScope() !== "main" ||
 		(seen.length === 3 && !active)
 	)

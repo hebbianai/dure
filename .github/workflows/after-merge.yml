@@ -7,7 +7,10 @@ name: After the merge
 #
 # A run covers every commit since the last one that passed here. One runs and one
 # waits, and a newer push replaces the one that waits. Nothing waits for this run:
-# not the merge queue, and not a Beta. Its macOS jobs stand in line behind both.
+# not the merge queue, and not a Beta. Its macOS jobs stand in line behind both,
+# in a line of their own. They don't run once one of its own jobs has failed, and
+# a run whose turn has waited an hour while a newer push waits behind it is
+# cancelled instead (scripts/lib/hosted-macos-line.mjs, afterMergeStop).
 # A manual dispatch runs all of them, and no push replaces it.
 on:
   push:
@@ -26,7 +29,7 @@ jobs:
     name: After the merge
     permissions:
       contents: read
-      actions: write # asked for by the job that stops a merge queue run, which this never is
+      actions: write # cancels a run that gave way to a newer one; the job that stops a merge queue run never runs here
       pull-requests: read
     uses: ./.github/workflows/public-repository.yml
     with:

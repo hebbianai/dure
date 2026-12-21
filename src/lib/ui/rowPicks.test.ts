@@ -4,11 +4,9 @@ import {
 	pickedRowSurface,
 	pickedRuns,
 	type RowAt,
-	type RowPicks,
 	rowAnchorAfterClick,
 	rowClickOf,
 	rowKeysAfterClick,
-	rowPicksAfterClick,
 	rowPicksTargets,
 	rowPicksWithin,
 } from "@/lib/ui/rowPicks";
@@ -17,10 +15,6 @@ const order = ["a", "b", "c", "d", "e"];
 const none = { metaKey: false, ctrlKey: false, shiftKey: false };
 const at = (key: string, place?: number): RowAt =>
 	place === undefined ? { key } : { key, at: place };
-const picks = (keys: string[], anchor: string | null): RowPicks => ({
-	keys: new Set(keys),
-	anchor: anchor === null ? null : at(anchor),
-});
 const sorted = (keys: ReadonlySet<string>) => [...keys].sort();
 
 describe("rowClickOf", () => {
@@ -43,76 +37,6 @@ describe("rowClickOf", () => {
 
 	it("is plain without a modifier", () => {
 		expect(rowClickOf(none, at("a"), order)).toBe("plain");
-	});
-});
-
-describe("rowPicksAfterClick", () => {
-	it("picks none on a plain click and anchors there", () => {
-		const next = rowPicksAfterClick(
-			picks(["a", "b"], "a"),
-			at("d"),
-			"plain",
-			order,
-		);
-		expect(sorted(next.keys)).toEqual([]);
-		expect(next.anchor).toEqual(at("d"));
-	});
-
-	it("adds or removes one row on a toggle and anchors there", () => {
-		const added = rowPicksAfterClick(
-			picks(["a"], "a"),
-			at("c"),
-			"toggle",
-			order,
-		);
-		expect(sorted(added.keys)).toEqual(["a", "c"]);
-		expect(added.anchor).toEqual(at("c"));
-		const removed = rowPicksAfterClick(added, at("a"), "toggle", order);
-		expect(sorted(removed.keys)).toEqual(["c"]);
-		expect(removed.anchor).toEqual(at("a"));
-	});
-
-	it("takes every row from the anchor in either direction and keeps the anchor", () => {
-		const down = rowPicksAfterClick(picks(["e"], "b"), at("d"), "range", order);
-		expect(sorted(down.keys)).toEqual(["b", "c", "d"]);
-		expect(down.anchor).toEqual(at("b"));
-		const up = rowPicksAfterClick(down, at("a"), "range", order);
-		expect(sorted(up.keys)).toEqual(["a", "b"]);
-		expect(up.anchor).toEqual(at("b"));
-	});
-
-	it("ranges between the places clicked when a row is drawn twice", () => {
-		// H waits, so it is drawn under Needs you and again in its group.
-		const drawn = ["H", "L", "A", "H", "B"];
-		const fromB = rowPicksAfterClick(
-			picks([], null),
-			at("B", 4),
-			"plain",
-			drawn,
-		);
-		const range = rowPicksAfterClick(fromB, at("H", 3), "range", drawn);
-		expect(sorted(range.keys)).toEqual(["B", "H"]);
-		// An anchor without a place, or whose place moved, starts at its first.
-		expect(
-			sorted(
-				rowPicksAfterClick(picks([], "B"), at("L", 1), "range", drawn).keys,
-			),
-		).toEqual(["A", "B", "H", "L"]);
-		expect(
-			sorted(
-				rowPicksAfterClick(
-					{ keys: new Set(), anchor: at("A", 0) },
-					at("L", 1),
-					"range",
-					drawn,
-				).keys,
-			),
-		).toEqual(["A", "L"]);
-	});
-
-	it("leaves the picks alone for a range to a row off screen", () => {
-		const before = picks(["a"], "b");
-		expect(rowPicksAfterClick(before, at("gone"), "range", order)).toBe(before);
 	});
 });
 

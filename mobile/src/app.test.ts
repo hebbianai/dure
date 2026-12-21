@@ -1135,8 +1135,14 @@ describe("네이티브 플러그인 흉내", () => {
 
 let disposeApp: (() => void) | undefined;
 afterEach(() => {
+  // A terminal's field polls its caret while it is focused, and a poll left
+  // running past the last test fires after the file's document is gone. Leave
+  // the field, as a person would, and say the selection changed: a field the
+  // screen has already re-rendered away lets go of its poll on that.
+  (document.activeElement as HTMLElement | null)?.blur();
   disposeApp?.();
   disposeApp = undefined;
+  document.dispatchEvent(new Event("selectionchange"));
 });
 
 async function launch(): Promise<HTMLElement> {
@@ -1374,32 +1380,58 @@ describe("세션 출력 배선", () => {
     })).toBe(true));
   });
 
-  it("레이아웃 없는 직접 SSH 목록에서도 다른 세션으로 전환한다", async () => {
+  /** The Work list is the way to another session (#3089): what the terminal's Space-grouped switcher reached stands on it. */
+  it("lists a computer's plain shell and an SSH host's terminals, and goes from one terminal to another in two taps", async () => {
+    hubRows = [hubRow()];
+    hubCatalogSessions = [{ ...remoteSession(), session_id: "hub-shell", session_name: "zsh-box", provider_id: "local-shell", box_id: "this-laptop", box_label: "맥북" }];
     censusReports = [
       {
         server_id: "lab",
         server_label: "Loopback lab",
-        outcome: {
-          state: "listed",
-          sessions: [
-            remoteSession(),
-            {
-              ...remoteSession(),
-              session_id: "other-session",
-              session_name: "other",
-            },
-          ],
-        },
+        outcome: { state: "listed", sessions: [remoteSession(), { ...remoteSession(), session_id: "other-session", session_name: "other" }] },
       },
     ];
-    const root = await openTerminal();
-
-    pick(root, ".session__icon--sessions").click();
+    const root = await launch();
+    const row = (name: string) =>
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((open) => open.querySelector(".work-row__name")?.textContent === name);
+    const title = () => root.querySelector(".session__header .session__title")?.textContent;
+    await vi.waitFor(() => expect(["zsh-box", "lab", "other"].map((name) => Boolean(row(name)))).toEqual([true, true, true]));
+    pick(root, ".work-row__open:not(:disabled)[data-session-id='hub-shell']").click();
     await settle();
+    expect(title()).toBe("zsh-box");
 
-    expect(
-      [...root.querySelectorAll(".tray__panel--sessions .session-row__title")].map((row) => row.textContent),
-    ).toEqual(["lab", "other"]);
+    for (const name of ["lab", "other"]) {
+      pick(root, ".session__header .session__back").click();
+      await settle();
+      row(name)?.click();
+      await settle();
+      expect(title()).toBe(name);
+    }
+  });
+
+  it("goes back to the Work list from a session started in a host's settings, one tap from another terminal", async () => {
+    createRefusal = false;
+    censusReports = [
+      {
+        server_id: "lab",
+        server_label: "Loopback lab",
+        outcome: { state: "listed", sessions: [{ ...remoteSession(), session_id: "other-session", session_name: "other" }] },
+      },
+    ];
+    const root = await launch();
+    pick(root, ".work-foot__settings").click();
+    pick(root, ".settings__host").click();
+    pick(root, ".host-settings__list-row").click();
+    await settle();
+    pick(root, ".host-settings__start").click();
+    await settle();
+    expect(root.querySelector(".session__header .session__title")?.textContent).toBe("lab");
+
+    pick(root, ".session__header .list-back").click();
+    await settle();
+    pick(root, ".work-row__open[data-session-id='other-session']").click();
+    await settle();
+    expect(root.querySelector(".session__header .session__title")?.textContent).toBe("other");
   });
 
   it("늦은 attach 실패가 더 최근에 연 세션을 관찰 attach로 덮지 않는다", async () => {
@@ -3018,21 +3050,6 @@ describe("방향키 패드", () => {
   });
 
   /**
-   * 트레이 아이콘 세 개가 무엇을 여는지. 두 번 틀렸으므로 시안을 그대로 박아
-   * 둔다.
-   *
-   * - list  → 다른 세션 (2863:75522 에서 이 첫 단추가 켜져 있다)
-   * - move  → 방향키 패드 (2835:77049 가 그 자리를 가리킨다)
-   * - grid  → 명령/키 서랍. 2829:75893(최근 명령)과 2823:75265(키 그리드)가
-   *   **같은 세 번째 단추**를 켠다 — 둘을 가르는 것은 아래 바의 명령/키 탭이지
-   *   토글이 아니다.
-   */
-  /**
-   * 알약의 세 자리는 History / Command / Keyboard 다(3017:81400, 81505, 81555).
-   * 다른 세션은 그 셋에 자리가 없어서 헤더의 두 번째 아이콘으로 올라갔다 —
-   * 시안이 그 자리를 채우는 곳이다. 문은 여전히 하나다.
-   */
-  /**
    * 헤더의 깃 버튼은 Source control 을 연다(3042:80841). 전에는 권한 패널을
    * 열었는데, 깃 모양 아이콘이 권한을 여는 것은 아이콘이 거짓말을 하는 것이다.
    */
@@ -3055,10 +3072,13 @@ describe("방향키 패드", () => {
   });
 
   /**
-   * 알약 안은 이력·⌘ 두 자리, 키보드는 알약 옆의 좌석(2026-09-15 B안): 보낼 게
-   * 생기면 그 좌석이 전송 원이 되므로 알약의 폭은 두 상태에서 같다.
+   * The pill holds History and Command (3017:81400, 81505, 81555) and the
+   * keyboard sits in the seat beside it (2026-09-15, option B): once there is
+   * something to send, that seat becomes the send button, so the pill is as
+   * wide in both states. Another session is on the Work list (#3089), so the
+   * header keeps the git button alone.
    */
-  it("시안대로: 알약은 두 자리, 키보드는 옆 좌석, 세션 스위처는 헤더", async () => {
+  it("holds two toggles in the pill, the keyboard in the seat beside it, and only the git button in the header", async () => {
     const root = await openTerminal();
 
     expect(root.querySelectorAll(".tray__pill .tray__toggle")).toHaveLength(2);
@@ -3066,13 +3086,8 @@ describe("방향키 패드", () => {
     expect(root.querySelector(".tray__seat .tray__toggle--keyboard")).not.toBeNull();
     expect(root.querySelector(".tray__seat .tray__send")).not.toBeNull();
     expect(root.querySelector(".tray__toggle--sessions")).toBeNull();
-    expect(root.querySelectorAll(".session__icons .icon-tap")).toHaveLength(2);
-
-    pick(root, ".session__icon--sessions").click();
-    await settle();
-    expect(pick(root, ".session__icon--sessions").getAttribute("aria-pressed")).toBe("true");
-    expect(pick(root, ".tray__toggle--history").getAttribute("aria-pressed")).toBe("false");
-    expect(pick(root, ".tray__toggle--keys").getAttribute("aria-pressed")).toBe("false");
+    expect(root.querySelectorAll(".session__icons .icon-tap")).toHaveLength(1);
+    expect(root.querySelector(".session__icons .session__icon--connection")).not.toBeNull();
   });
 
   /**
@@ -5371,6 +5386,48 @@ describe("페어링한 컴퓨터", () => {
     expect(root.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
   });
 
+  it("shows a message from another conversation over the one open, and a tap opens that conversation", async () => {
+    // Earlier app cases reload modules; spy on the instances this app will use.
+    const [{ personalCommands }, { watchCommands }] = await Promise.all([import("./personalCommands"), import("./watchCommands")]);
+    hubRows = [hubRow()];
+    hubNewOffered = true; // A computer that offers New serves the person's conversations too.
+    const talk = (id: string, name: string, seq: number, unread: number, text: string) => ({ conversation: `conversation-${id}`, kind: "dm",
+      with: [{ principal: `principal-${id}`, kind: "agent", agentId: id, name }],
+      newest: { seq, atMs: Date.now(), author: `principal-${id}`, text, files: 0 }, unread, lastReadSeq: seq - unread });
+    let items = [talk("wiring", "wiring", 1, 0, "Done."), talk("atlas", "atlas lead", 1, 0, "Earlier.")];
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
+      ? { answer: "recent", with: { organizationId: "org-1", items } } : { answer: "messages", with: { messages: [], more: false } } } }));
+    const notices: ((notice: "changed" | "ended") => void)[] = [];
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockImplementation(async (_hub, onNotice) => {
+      notices.push(onNotice as (notice: "changed" | "ended") => void);
+      return () => {};
+    });
+    try {
+      const root = await launch();
+      // A computer tells a watch it took to read, and again at each change.
+      const changed = () => { for (const notice of notices) notice("changed"); };
+      await vi.waitFor(() => expect(notices).not.toHaveLength(0));
+      changed();
+      await vi.waitFor(() => expect(root.textContent).toContain("atlas lead"));
+      [...root.querySelectorAll<HTMLButtonElement>(".work-row__open")].find((row) => row.textContent?.includes("wiring"))?.click();
+      await settle();
+      expect(root.querySelector(".session__title")?.textContent).toBe("wiring");
+      expect(root.querySelector(".incoming")).toBeNull();
+
+      items = [items[0]!, talk("atlas", "atlas lead", 2, 1, "Should the importer skip rows without a date?")];
+      changed();
+      await vi.waitFor(() => expect(root.querySelector(".session > .session__header + .incoming")?.textContent).toContain("atlas lead"));
+      expect(root.querySelector(".incoming__words")?.textContent).toBe("Should the importer skip rows without a date?");
+      pick(root, ".incoming__open").click();
+      await settle();
+      expect(root.querySelector(".session__title")?.textContent).toBe("atlas lead");
+      expect(root.querySelector(".incoming")).toBeNull();
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [query, watch]) mock.mockRestore();
+    }
+  });
+
   /** #844: an ended agent's row opens its last conversation, read only, with nothing to attach. */
   it("opens an ended agent on its last conversation without attaching a terminal", async () => {
     hubRows = [hubRow()];
@@ -6049,10 +6106,13 @@ describe("the foot's + and computers entry", () => {
     expect(plus.getAttribute("aria-label")).toBe(t("새로 만들기"));
 
     plus.click();
+    // Within the tap itself: iOS raises the keyboard only for a focus the tap caused.
+    expect(document.activeElement).toBe(root.querySelector(".new-agent .chat__input"));
     await settle();
 
     expect(root.querySelector(".sheet")).toBeNull();
     expect(root.querySelector(".new-agent .chat__input")).not.toBeNull();
+    expect(document.activeElement).toBe(root.querySelector(".new-agent .chat__input"));
   });
 
   /** The list stays in sight under the sheet: it is what the computers serve. */
@@ -6084,7 +6144,7 @@ describe("the foot's + and computers entry", () => {
     censusReports = [{ server_id: "lab", server_label: "Loopback lab", outcome: { state: "unreachable", code: "x", detail: "y" } }];
     const root = await launch();
     await vi.waitFor(() =>
-      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.someComputers", { n: 1, of: 2 })));
+      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.cantReach", { name: "Loopback lab" })));
     pick(root, ".work-foot__computers").click();
     await settle();
 

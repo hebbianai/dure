@@ -18,9 +18,11 @@ import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
+import { isServer, placeOf } from "./personalPlaces";
 import { type RemoteSession, sessionTitle } from "./sessions";
 import { type TalkAskApp, talkAskCard } from "./talkAsk";
 import { seenPictures } from "./talkFiles";
+import type { QuestionDraft } from "./talkQuestion";
 import { createTalkView } from "./talkView";
 
 /** The computer's row a chat-only screen opened from. */
@@ -50,12 +52,29 @@ interface ChatOnlyController {
   dispose(): void;
 }
 
+/** What the person did on questions' cards, by conversation, while the app runs. */
+const questionDrafts = new Map<string, Map<number, QuestionDraft>>();
+
 function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
   const { source, row } = talk;
   const asks = deps.asks;
+  const { hubId } = placeOf(source.id);
+  const drafts = questionDrafts.get(talk.key) ?? new Map<number, QuestionDraft>();
+  questionDrafts.set(talk.key, drafts);
   return createTalkView({
     row,
     computer: source.label,
+    files: !isServer(source.id),
+    // This computer's app passes no answer to a server's question on yet
+    // (`server_workspace.rs`, #2825). A computer is answered once its listing
+    // says it takes them, and not before it listed.
+    unanswered: () => {
+      if (isServer(source.id)) return { why: "talk.question.server" };
+      const hub = asks?.listing().hubs.find((listed) => listed.hubId === hubId);
+      if (!hub) return {};
+      return hub.personalAnswers ? undefined : { why: "talk.question.update" };
+    },
+    questionDrafts: drafts,
     query: (query) => personalCommands.hubPersonalQuery(source.id, query),
     command: (command) => personalCommands.hubPersonalCommand(source.id, command),
     kept: keptTalk(localStorage, source.id, row.conversation),

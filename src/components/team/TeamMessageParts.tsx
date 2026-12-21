@@ -107,12 +107,12 @@ export function MessageActions({
 					</DropdownMenuTrigger>
 					<DropdownMenuContent
 						align="end"
-						className={cn(OPAQUE_SURFACE_CLASS, "flex min-w-0 gap-0.5 p-1")}
+						className={cn(OPAQUE_SURFACE_CLASS, "flex w-auto min-w-0 gap-0.5 p-1")}
 					>
 						{QUICK_REACTIONS.map((emoji) => (
 							<DropdownMenuItem
 								key={emoji}
-								className="size-7 justify-center p-0 text-base"
+								className="my-0 size-7 shrink-0 justify-center p-0 text-base"
 								onSelect={() => onReact(emoji)}
 							>
 								{emoji}

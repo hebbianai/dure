@@ -48,6 +48,11 @@ vi.mock("@/lib/ipc/dureBackendProfiles", () => ({
 vi.mock("@/lib/ipc/dureProviderCredentialProfile", () => ({
 	registerDureProviderCredentialProfile: mocks.register,
 }));
+// Settings shows the editor in Pro.
+vi.mock("@/components/workspace/useInterfaceMode", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/components/workspace/useInterfaceMode")>()),
+	useInterfaceMode: () => "pro",
+}));
 
 function snapshot(
 	backend = "local",
@@ -94,6 +99,10 @@ afterEach(cleanup);
 
 it("edits the viewed server's allowed account order without selecting or copying personal accounts", async () => {
 	const authority = snapshot("team").routeAuthority;
+	mocks.profiles.mockResolvedValue([
+		{ id: "local", kind: "local", default: false },
+		{ id: "team", kind: "ssh", default: true },
+	]);
 	// Registered under their folders' names, so they read "one" and "two".
 	const profiles = ["codex-one", "codex-two"].map((referenceId) => ({
 		schemaVersion: 1,
@@ -102,10 +111,9 @@ it("edits the viewed server's allowed account order without selecting or copying
 		credentialGeneration: `generation-${referenceId}`,
 	}));
 	mocks.get.mockResolvedValue({ ...snapshot("team"), profiles });
-	const view = render(<AccountRecoverySettings authority={authority} />);
+	render(<AccountRecoverySettings />);
 	fireEvent.click(await screen.findByRole("checkbox", { name: "one" }));
 	fireEvent.click(screen.getByRole("checkbox", { name: "two" }));
-	view.rerender(<AccountRecoverySettings authority={structuredClone(authority)} />);
 	expect(mocks.get).toHaveBeenCalledOnce();
 	fireEvent.click(screen.getByRole("button", { name: "Move two up" }));
 	fireEvent.click(
@@ -113,8 +121,7 @@ it("edits the viewed server's allowed account order without selecting or copying
 	);
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 	await waitFor(() => expect(mocks.put).toHaveBeenCalledOnce());
-	expect(mocks.get).toHaveBeenCalledWith("team", "codex", authority);
-	expect(mocks.profiles).not.toHaveBeenCalled();
+	expect(mocks.get).toHaveBeenCalledWith("team", "codex", undefined);
 	expect(mocks.register).not.toHaveBeenCalled();
 	expect(mocks.put.mock.calls[0][0]).toMatchObject({
 		enabled: true,
@@ -125,8 +132,11 @@ it("edits the viewed server's allowed account order without selecting or copying
 });
 
 it("saves continuing after a reset on its own, without allowing any account", async () => {
-	const authority = snapshot("team").routeAuthority;
-	render(<AccountRecoverySettings authority={authority} />);
+	mocks.profiles.mockResolvedValueOnce([
+		{ id: "local", kind: "local", default: false },
+		{ id: "team", kind: "ssh", default: true },
+	]);
+	render(<AccountRecoverySettings />);
 	// Codex's runtime reports its reset too, so its policy offers the switch.
 	const reset = await screen.findByRole("switch", {
 		name: "Continue when the limit resets",
@@ -135,6 +145,7 @@ it("saves continuing after a reset on its own, without allowing any account", as
 	fireEvent.click(reset);
 	fireEvent.click(screen.getByRole("button", { name: "Save" }));
 	await waitFor(() => expect(mocks.put).toHaveBeenCalledOnce());
+	expect(mocks.get).toHaveBeenCalledWith("team", "codex", undefined);
 	expect(mocks.put.mock.calls[0][0]).toMatchObject({
 		providerId: "codex",
 		enabled: false,

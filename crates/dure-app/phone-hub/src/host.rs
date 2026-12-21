@@ -71,6 +71,15 @@ pub trait LocalBox: Send + Sync {
     /// use. Unknown when this box cannot tell.
     fn process_started_unix_ms(&self, process_id: u32) -> Option<u64>;
 
+    /// Whether this box proves a session's Host and provider gone. A Host
+    /// that dies without recording an exit, as every Host does when its
+    /// computer restarts, leaves a manifest that still says ready; with this
+    /// proof that session has ended, as the desktop shows it. A box that
+    /// can't prove it says no, and the session goes as its manifest says.
+    fn session_processes_gone(&self, _session: &SessionDescriptor) -> bool {
+        false
+    }
+
     /// The conversations this box's host records for its agents, so a
     /// session whose Host ended is still read (#844). A box whose host keeps
     /// none serves no ended session's conversation, and its catalog offers
