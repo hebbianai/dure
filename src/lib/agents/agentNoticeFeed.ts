@@ -33,6 +33,7 @@ import {
 	subscribeDureAgentNotices,
 } from "@/lib/ipc/dureAgentNotices";
 import {
+	type AgentNoticeReceipt,
 	agentNoticeAdmit,
 	agentNoticeReceipt,
 	type RelayedAgentNotice,
@@ -226,6 +227,29 @@ async function relayToPhones(
 	}
 }
 
+/** Tells the backend of `profileId` what the desktop did with `notice`, under
+ * the subscriber its feed named. An answer that does not arrive leaves the
+ * backend's wait to end it, and is said here: the backend then reports the
+ * notice as unconfirmed. */
+async function answerNotice(
+	profileId: string,
+	notice: DureAgentNoticeV1,
+	desktop: Pick<AgentNoticeReceipt, "status" | "reason">,
+	answer: ShowNoticeDependencies["answer"],
+): Promise<void> {
+	await answer(profileId, {
+		notice: notice.id,
+		subscriber: notice.subscriber,
+		status: desktop.status,
+		...(desktop.reason ? { reason: desktop.reason } : {}),
+	}).catch((error: unknown) => {
+		console.warn(
+			"[notices] a backend was not told what became of a notice",
+			typeof error === "string" ? error : "receipt-failed",
+		);
+	});
+}
+
 /** The sender the app's own admission charges a server's notices to: one
  * budget for each backend other than this computer's. */
 function serverNoticeSender(profileId: string): string {
@@ -250,14 +274,12 @@ export async function showBackendNotice(
 			.admit(serverNoticeSender(profileId), notice.text)
 			.catch(() => null);
 		if (admission?.outcome !== "admitted") {
-			await dependencies
-				.answer(profileId, {
-					notice: notice.id,
-					subscriber: notice.subscriber,
-					status: "not_sent",
-					reason: "rate_limited",
-				})
-				.catch(() => {});
+			await answerNotice(
+				profileId,
+				notice,
+				{ status: "not_sent", reason: "rate_limited" },
+				dependencies.answer,
+			);
 			return;
 		}
 	}
@@ -286,17 +308,7 @@ export async function showBackendNotice(
 		})
 		.then((receipt) => receipt.desktop)
 		.catch(() => ({ status: "failed" as const, reason: "dispatch-failed" }));
-	// An answer that does not arrive leaves the backend's wait to end it.
-	await dependencies
-		.answer(profileId, {
-			notice: notice.id,
-			subscriber: notice.subscriber,
-			status: desktop.status,
-			...("reason" in desktop && desktop.reason
-				? { reason: desktop.reason }
-				: {}),
-		})
-		.catch(() => {});
+	await answerNotice(profileId, notice, desktop, dependencies.answer);
 	await relayed;
 }
 

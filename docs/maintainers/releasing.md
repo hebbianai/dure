@@ -258,14 +258,34 @@ Release again:
 gh workflow run public-repository.yml --repo hebbianai/dure --ref main
 ```
 
+A Beta doesn't wait for a run of every suite on its commit (#2866). It needs
+main's checks to have reached its source and workflow commits, as main's push
+runs plan from them (`mainChecksReach` in `scripts/public-ci.mjs`): a successful
+push or dispatch run of main on the commit, or, above main's newest such run
+below it, the merge queue's successful check of every commit on top of its
+parent. Each of those runs planned the checks of what its change touched, the
+long tests of sensitive ground among them, so a red job elsewhere on main
+doesn't hold a Beta, and a commit put on main outside the queue holds it until
+main's run on that commit or a later one succeeds. A change to the checks
+themselves since the version the Beta follows, the files `decidesChecks` in
+`scripts/lib/push-gate-scope.mjs` names, judged its own queue run, so then the
+Beta's commit needs the evidence a `full` version needs. That evidence also lets
+a Beta through from a commit main's checks don't reach, such as one on another
+branch. Otherwise the source job refuses with `release_beta_ci_required` and
+names where main's checks reach. Publication relies on that source job, which it
+requires to have succeeded, and doesn't read main's runs again. A Beta's tag
+commit differs from its source only in the version files, which the release
+proves byte for byte, so its publication doesn't wait for the tag's own run.
+Main's runs and the tag's run still decide whether a version reaches Stable.
+
 `verification` names what a version passes before publication (#2865):
 
 - `beta` is the short check, the rule for every Beta version, whatever its
-  number. It needs no authorization of its own. It skips only the full
-  regression, and the public notes say so and that the full regression comes
-  before a version reaches Stable. Source CI, normal admission, Apple signing
-  and notarization, the updater signature, artifact integrity, packaged
-  acceptance and cleanup all still apply.
+  number. It needs no authorization of its own. It skips the full regression and
+  takes its source CI from the merge queue, as above, and the public notes say
+  that the full regression comes before a version reaches Stable. Source CI,
+  normal admission, Apple signing and notarization, the updater signature,
+  artifact integrity, packaged acceptance and cleanup all still apply.
 - `full`, the default, adds the full regression, remote `pnpm verify:release`.
   A version needs it before it reaches Stable.
 

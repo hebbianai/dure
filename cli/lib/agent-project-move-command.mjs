@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readAgentRuntimeChangeOutcome } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
-import { endsAgentProjectMovePlan, isAgentProjectMoveCommitted, isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
+import { agentProjectMoveChange, endsAgentProjectMovePlan, isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
@@ -32,10 +32,7 @@ const NOTHING_MOVED = "Nothing was stopped or moved.";
 async function checkedApply(prepared, failure, { backend, requestBackend }) {
   const { plan } = prepared;
   const { outcome, observed } = await readAgentRuntimeChangeOutcome(failure, {
-    agentId: plan.source.agentId, sourceRevision: plan.source.revision,
-    ours: (transition) => transition.operationId === plan.operationId,
-    done: (stable) => isAgentProjectMoveCommitted(stable, plan),
-    backend, requestBackend,
+    agentId: plan.source.agentId, ...agentProjectMoveChange(plan), backend, requestBackend,
   });
   const reason = ownLoginReason(failure) ?? sentence(failure.message);
   if (outcome === "not_changed") {

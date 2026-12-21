@@ -109,6 +109,31 @@ describe("subscribeDureAgentNotices", () => {
 		await subscription?.close();
 	});
 
+	it("reads a kept notice, whose id is its place in the conversation", async () => {
+		const channel = { onmessage: (_message: unknown) => {} };
+		const { events, opened } = subscribe(
+			async (command) =>
+				command === "dure_backend_subscribe"
+					? envelope({ schemaVersion: 1, subscriber: SUBSCRIBER })
+					: true,
+			channel,
+		);
+		await opened;
+		const id = `cnv-${"a".repeat(32)}:9`;
+		channel.onmessage(
+			event({
+				subscriber: SUBSCRIBER,
+				notice: {
+					id,
+					text: "Done",
+					sender: null,
+					kept: { organizationId: "org-1", conversation: id.slice(0, -2), seq: 9 },
+				},
+			}),
+		);
+		expect(events).toMatchObject([{ kind: "notice", id }]);
+	});
+
 	it("ends its trust in a notice without a subscriber, an id or a sane sender", async () => {
 		for (const malformed of [
 			notice(null, { subscriber: undefined }),
