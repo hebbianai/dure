@@ -1,8 +1,5 @@
 #![cfg(unix)]
 
-#[path = "../../hmux-ssh-transport/tests/process_gone/mod.rs"]
-mod process_gone;
-
 use hebbian_process_sampler::SharedProcessSampler;
 #[cfg(feature = "terminal-state-stream")]
 use hmux_client::ConnectionRecord;
@@ -9634,7 +9631,16 @@ fn process_is_stopped(process_id: u32) -> bool {
 }
 
 fn wait_for_process_exit(process_id: u32, timeout: Duration) -> bool {
-    process_gone::gone_by(i32::try_from(process_id).unwrap(), Instant::now() + timeout)
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !process_exists(process_id) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 fn wait_for_process_generation_exit_with_timeout(

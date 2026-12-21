@@ -48,6 +48,10 @@ const GHOSTTY_PROOF_MATERIALIZER = path.join(
   REPOSITORY_ROOT,
   "scripts/ensure-ghostty-vt-proof.mjs",
 );
+const LINUX_PROCESS_BOUNDARY = path.join(
+  REPOSITORY_ROOT,
+  "scripts/native/linux-process-boundary.py",
+);
 
 export function hmuxTestRetirementJournalRoot(temporaryBoundary) {
   return path.join(
@@ -447,12 +451,22 @@ export async function runGuardian(
   let reaperReceipt;
   let ownedProcessSnapshot;
 
+  // On Linux the lead adopts orphans as a child subreaper and reaps only its
+  // own children, so an orphan that ended (a Host's descendant, a route's hop)
+  // would stay a zombie until the run ends, and a test that waits for it to end
+  // would fail. There the command runs under a subreaper that reaps them, as
+  // init does.
+  const supervised =
+    process.platform === "linux"
+      ? ["python3", LINUX_PROCESS_BOUNDARY, "reap-exec", ...command]
+      : command;
+
   try {
     await requireNativeProcessGroupSupport();
     const status = await superviseCommand(
       descriptor,
-      command[0],
-      command.slice(1),
+      supervised[0],
+      supervised.slice(1),
       {
         async beforeWitnessCheck({ ownedProcesses }) {
           ownedProcessSnapshot = await captureOwnedProcessSnapshot(

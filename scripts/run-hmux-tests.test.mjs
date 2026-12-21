@@ -800,9 +800,13 @@ describe("Hmux test guardian", () => {
     });
 
     expect(status).toBe(23);
-    expect(observed.command).toBe("fixture");
+    // On Linux the command runs under the reaper (the next test).
+    const reaper =
+      process.platform === "linux"
+        ? ["python3", path.join(directory, "native/linux-process-boundary.py"), "reap-exec"]
+        : [];
+    expect([observed.command, ...observed.args]).toEqual([...reaper, "fixture", "argument"]);
     expect(observed.concurrentSweep).toEqual([]);
-    expect(observed.args).toEqual(["argument"]);
     expect(observed.descriptor).toBe(
       path.join(observed.stateRoot, "test-process-group.json"),
     );
@@ -835,6 +839,30 @@ describe("Hmux test guardian", () => {
     expect(fs.existsSync(observed.stateRoot)).toBe(false);
     expect(environment).toEqual({});
   });
+
+  test.runIf(process.platform === "linux")(
+    "the Linux reaper adopts an orphan, reaps it once it ends, and exits as its command did",
+    () => {
+      const orphan = path.join(temporaryDirectory(), "orphan.pid");
+      // The subshell leaves `sleep` orphaned at once. While it runs, its parent
+      // is the reaper, the command's parent. Once it ends, nothing is left of
+      // it: not even a zombie.
+      const script = [
+        '(sleep 0.3 & echo $! > "$0")',
+        'pid=$(cat "$0")',
+        '[ "$(cut -d " " -f 4 /proc/$pid/stat)" = "$PPID" ] || exit 8',
+        "sleep 1",
+        "[ -e /proc/$pid ] && exit 9",
+        "exit 7",
+      ].join("; ");
+      const reaped = spawnSync(
+        "python3",
+        [path.join(directory, "native/linux-process-boundary.py"), "reap-exec", "sh", "-c", script, orphan],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+      expect(reaped.status, reaped.stderr).toBe(7);
+    },
+  );
 
   test("cleanup uncertainty is typed, nonzero, and preserves its evidence root", async () => {
     const parent = temporaryDirectory();

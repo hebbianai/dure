@@ -310,12 +310,7 @@ impl Write for Wire {
 }
 
 #[cfg(test)]
-#[path = "../../tests/process_gone/mod.rs"]
-mod process_gone;
-
-#[cfg(test)]
 mod tests {
-    use super::process_gone::gone_by;
     use super::*;
     use std::net::TcpListener;
 
@@ -436,6 +431,20 @@ mod tests {
         assert_eq!(target(&endpoint(22), None), "127.0.0.1, port 22");
     }
 
+    /// Whether every process of `group` is gone by `deadline`.
+    fn group_gone_by(group: i32, deadline: Instant) -> bool {
+        loop {
+            // SAFETY: signal 0 only asks whether the group has a process.
+            if unsafe { libc::kill(-group, 0) } != 0 {
+                return io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn a_proxy_and_what_it_started_end_with_its_client() {
         // `sleep` stands for a hop the proxy starts in its group.
@@ -446,13 +455,16 @@ mod tests {
         let (client, input) = UnixStream::pair().unwrap();
         let (output, _answers) = UnixStream::pair().unwrap();
         let carried = thread::spawn(move || joint.carry(input, output, LIMIT));
-        assert!(!gone_by(
-            -group,
+        assert!(!group_gone_by(
+            group,
             Instant::now() + Duration::from_millis(200)
         ));
         drop(client);
         assert_eq!(carried.join().unwrap().unwrap(), Joined::ByClient);
-        assert!(gone_by(-group, Instant::now() + Duration::from_secs(5)));
+        assert!(group_gone_by(
+            group,
+            Instant::now() + Duration::from_secs(5)
+        ));
     }
 
     #[test]
@@ -468,6 +480,9 @@ mod tests {
         let carried = thread::spawn(move || joint.carry(input, output, LIMIT));
         stopper.stop();
         assert_eq!(carried.join().unwrap().unwrap(), Joined::ByClient);
-        assert!(gone_by(-group, Instant::now() + Duration::from_secs(5)));
+        assert!(group_gone_by(
+            group,
+            Instant::now() + Duration::from_secs(5)
+        ));
     }
 }
