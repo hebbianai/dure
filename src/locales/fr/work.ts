@@ -65,5 +65,7 @@ export const work: Record<string, string> = {
 	"work.side.about.runsOn": "S’exécute sur",
 	"work.side.about.worksFor": "Travaille pour",
 	"work.side.about.stop": "Arrêter",
+	"work.side.about.stopWorkingQuestion": "Arrêter {name} ? Son tour en cours se termine. La conversation et le dossier restent, et Reprendre le relance.",
 	"work.side.about.stopFailed": "Impossible d’arrêter cet agent.",
+	"work.side.about.resumeFailed": "Impossible de reprendre cet agent.",
 };

@@ -65,5 +65,7 @@ export const work: Record<string, string> = {
 	"work.side.about.runsOn": "运行于",
 	"work.side.about.worksFor": "隶属于",
 	"work.side.about.stop": "停止",
+	"work.side.about.stopWorkingQuestion": "要停止 {name} 吗？当前轮次将结束。对话和文件夹会保留，点击恢复即可重新启动。",
 	"work.side.about.stopFailed": "无法停止此智能体。",
+	"work.side.about.resumeFailed": "无法恢复此智能体。",
 };

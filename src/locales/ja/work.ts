@@ -65,5 +65,7 @@ export const work: Record<string, string> = {
 	"work.side.about.runsOn": "実行先",
 	"work.side.about.worksFor": "担当先",
 	"work.side.about.stop": "停止",
+	"work.side.about.stopWorkingQuestion": "{name} を停止しますか？進行中のターンは終了します。会話とフォルダーは残り、「再開」でもう一度起動できます。",
 	"work.side.about.stopFailed": "このエージェントを停止できませんでした。",
+	"work.side.about.resumeFailed": "このエージェントを再開できませんでした。",
 };

@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { AgentCredentialSwitcher } from "@/components/agents/AgentCredentialSwitcher";
 import { AgentRenameDialog } from "@/components/agents/AgentRenameDialog";
 import {
@@ -11,15 +11,18 @@ import {
 	useAgentAccountName,
 	useAgentRowTitles,
 } from "@/components/agents/useAgentRowFacts";
+import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useOlderAgents } from "@/components/agents/useAgentUpdate";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
+import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import {
 	useWorkSideAboutLaunch,
 	useWorkSideAboutSummary,
-	useWorkSideCanStop,
+	useWorkSideAgentRunState,
+	useWorkSideResume,
 	useWorkSideRunsOn,
 } from "@/components/work/useWorkSideAbout";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
@@ -36,31 +39,57 @@ import { type Agent, PROVIDERS } from "@/types";
 
 /** The About tab of a conversation's right side (#2651): one-line task summary
  * when known, what Dure knows of the agent (Model, Effort, Account editable
- * where available), and what the person can do with it (Rename, Show in Space,
- * Stop-and-keep). A fact Dure doesn't know has no row. */
+ * directly through the backend without needing an open pane), and what the
+ * person can do with it (Rename, Show in Space, Stop/Resume). A fact Dure
+ * doesn't know has no row. */
 export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const [renaming, setRenaming] = useState(false);
+	const [confirmingStop, setConfirmingStop] = useState(false);
 	const [stopping, setStopping] = useState(false);
-	const [stopError, setStopError] = useState<string | null>(null);
+	const [resuming, setResuming] = useState(false);
+	const [stoppedLocally, setStoppedLocally] = useState(false);
+	const [actionError, setActionError] = useState<string | null>(null);
+
+	const agentTitle = useAgentTitle(agent);
 	const summary = useWorkSideAboutSummary(agent);
-	const { facts: launch, run: runLaunch, catalogOffered } =
-		useWorkSideAboutLaunch(agent);
+	const launch = useWorkSideAboutLaunch(agent);
 	const runsOn = useWorkSideRunsOn(agent);
 	const worksFor = useWorksFor(agent.id);
-	const canStop = useWorkSideCanStop(agent);
+	const runState = useWorkSideAgentRunState(agent);
+	const resumeAgent = useWorkSideResume(agent);
 	// "Update agents" runs in the main window, and opens its list there.
 	const older = useOlderAgents();
 	const updatable =
 		isMainWindow() && older.some((entry) => entry.agentId === agent.id);
 
-	const onStop = async () => {
+	// Reset transient action state when switching to another agent.
+	useEffect(() => {
+		void agent.id;
+		setConfirmingStop(false);
+		setStopping(false);
+		setResuming(false);
+		setStoppedLocally(false);
+		setActionError(null);
+	}, [agent.id]);
+
+	// Once the runtime becomes ended in store, drop the local optimistic flag.
+	useEffect(() => {
+		if (runState === "ended") setStoppedLocally(false);
+	}, [runState]);
+
+	const isStopped = runState === "ended" || stoppedLocally;
+
+	const executeStop = async () => {
 		if (stopping) return;
 		setStopping(true);
-		setStopError(null);
+		setActionError(null);
 		try {
 			await stopAndKeepAgent(agent);
+			setConfirmingStop(false);
+			setStoppedLocally(true);
 		} catch (error) {
-			setStopError(
+			setConfirmingStop(false);
+			setActionError(
 				error instanceof Error && error.message.trim()
 					? error.message
 					: t("work.side.about.stopFailed"),
@@ -70,7 +99,33 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 		}
 	};
 
-	const errorMessage = stopError ?? launch.error;
+	const onStopClick = () => {
+		if (runState === "working") {
+			setConfirmingStop(true);
+			return;
+		}
+		void executeStop();
+	};
+
+	const onResumeClick = async () => {
+		if (resuming) return;
+		setResuming(true);
+		setActionError(null);
+		try {
+			await resumeAgent();
+			setStoppedLocally(false);
+		} catch (error) {
+			setActionError(
+				error instanceof Error && error.message.trim()
+					? error.message
+					: t("work.side.about.resumeFailed"),
+			);
+		} finally {
+			setResuming(false);
+		}
+	};
+
+	const errorMessage = actionError ?? launch.error;
 
 	return (
 		<ScrollArea className="min-h-0 flex-1">
@@ -84,34 +139,30 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					<Fact label={t("work.side.about.agent")}>
 						{PROVIDERS[agent.provider].label}
 					</Fact>
-					{launch.model && (
+					{launch.facts.model && (
 						<Fact label={t("agents.quickDispatch.modelLabel")}>
 							<LaunchFactValue
 								label={t("agents.quickDispatch.modelLabel")}
-								field={launch.model}
-								catalogOffered={catalogOffered}
-								onLoadCatalog={() => void runLaunch?.({ kind: "load_catalog" })}
+								field={launch.facts.model}
+								onOpenCatalog={launch.onOpenCatalog}
 								onSelect={(value) => {
-									if (!runLaunch) return;
-									void runLaunch(
-										value === CHECK_FOR_UPDATES_VALUE
-											? { kind: "check_for_updates" }
-											: { kind: "select", field: "model", value },
-									);
+									if (value === CHECK_FOR_UPDATES_VALUE) {
+										launch.onCheckUpdates();
+										return;
+									}
+									void launch.onSelectField("model", value);
 								}}
 							/>
 						</Fact>
 					)}
-					{launch.effort && (
+					{launch.facts.effort && (
 						<Fact label={t("agents.quickDispatch.effortLabel")}>
 							<LaunchFactValue
 								label={t("agents.quickDispatch.effortLabel")}
-								field={launch.effort}
-								catalogOffered={catalogOffered}
-								onLoadCatalog={() => void runLaunch?.({ kind: "load_catalog" })}
+								field={launch.facts.effort}
+								onOpenCatalog={launch.onOpenCatalog}
 								onSelect={(value) => {
-									if (!runLaunch) return;
-									void runLaunch({ kind: "select", field: "effort", value });
+									void launch.onSelectField("effort", value);
 								}}
 							/>
 						</Fact>
@@ -129,48 +180,73 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 					)}
 				</dl>
 				<div className="flex flex-col gap-2">
-					<div className="flex flex-wrap gap-2">
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							onClick={() => setRenaming(true)}
-						>
-							{t("common.agentRename.tooltip")}
-						</Button>
-						<Button
-							type="button"
-							variant="outline"
-							size="sm"
-							onClick={() => revealAgent(agent.id)}
-						>
-							{t("work.detail.showInSpace")}
-						</Button>
-						{canStop && (
+					{confirmingStop ? (
+						<InlineConfirmRow
+							wholeQuestion
+							question={t("work.side.about.stopWorkingQuestion", {
+								name: agentTitle,
+							})}
+							confirmLabel={t("work.side.about.stop")}
+							cancelLabel={t("common.cancel")}
+							busy={stopping}
+							onConfirm={() => void executeStop()}
+							onCancel={() => setConfirmingStop(false)}
+						/>
+					) : (
+						<div className="flex flex-wrap gap-2">
 							<Button
 								type="button"
 								variant="outline"
 								size="sm"
-								disabled={stopping}
-								aria-busy={stopping}
-								onClick={() => void onStop()}
+								onClick={() => setRenaming(true)}
 							>
-								{t("work.side.about.stop")}
+								{t("common.agentRename.tooltip")}
 							</Button>
-						)}
-						{updatable && (
 							<Button
 								type="button"
 								variant="outline"
 								size="sm"
-								onClick={openAgentUpdate}
+								onClick={() => revealAgent(agent.id)}
 							>
-								{t("agents.update.open")}
+								{t("work.detail.showInSpace")}
 							</Button>
-						)}
-					</div>
+							{isStopped ? (
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									disabled={resuming}
+									aria-busy={resuming}
+									onClick={() => void onResumeClick()}
+								>
+									{t("common.resumeContinue")}
+								</Button>
+							) : (
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									disabled={stopping}
+									aria-busy={stopping}
+									onClick={onStopClick}
+								>
+									{t("work.side.about.stop")}
+								</Button>
+							)}
+							{updatable && (
+								<Button
+									type="button"
+									variant="outline"
+									size="sm"
+									onClick={openAgentUpdate}
+								>
+									{t("agents.update.open")}
+								</Button>
+							)}
+						</div>
+					)}
 					{errorMessage && (
-						<ErrorText title={stopError ? undefined : launch.errorTitle}>
+						<ErrorText title={actionError ? undefined : launch.errorTitle}>
 							{errorMessage}
 						</ErrorText>
 					)}
@@ -188,51 +264,33 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 function LaunchFactValue({
 	label,
 	field,
-	catalogOffered,
-	onLoadCatalog,
+	onOpenCatalog,
 	onSelect,
 }: {
 	label: string;
 	field: AboutLaunchField;
-	catalogOffered: boolean;
-	onLoadCatalog: () => void;
+	onOpenCatalog: () => void;
 	onSelect: (value: string | null) => void;
 }) {
 	if (!field.editable) {
 		return <span>{field.display}</span>;
 	}
-	const note = field.warning ?? field.waiting;
 	return (
 		<SelectField
 			variant="value"
-			aria-label={note ? `${label}: ${note}` : label}
-			title={note ? `${label}: ${field.display} · ${note}` : `${label}: ${field.display}`}
+			aria-label={label}
+			title={`${label}: ${field.display}`}
 			value={field.checkedValue ?? ""}
 			display={field.display}
 			disabled={field.busy}
 			onOpenChange={(open) => {
-				if (open && catalogOffered) onLoadCatalog();
+				if (open) onOpenCatalog();
 			}}
 			onValueChange={(next) => onSelect(next || null)}
 		>
-			{field.warning && (
-				<p role="note" className="px-2 py-1 text-xs text-status-warn">
-					{field.warning}
-				</p>
-			)}
-			{field.waiting && (
-				<p role="status" className="px-2 py-1 text-xs text-muted-foreground">
-					{field.waiting}
-				</p>
-			)}
 			{field.status && (
 				<p role="status" className="px-2 py-1 text-xs text-muted-foreground">
 					{field.status}
-				</p>
-			)}
-			{field.effect && (
-				<p className="min-w-64 px-2 py-1 text-xs text-muted-foreground [contain:inline-size]">
-					{field.effect}
 				</p>
 			)}
 			{field.options.map((option) => (
@@ -245,16 +303,6 @@ function LaunchFactValue({
 					value={option.value ?? ""}
 					disabled={option.unavailableReason !== undefined}
 					description={option.unavailableReason}
-					title={
-						option.restarts && option.unavailableReason === undefined
-							? option.restartsBecause
-							: undefined
-					}
-					trailing={
-						option.restarts && option.unavailableReason === undefined
-							? t("agents.runtime.optionRestarts")
-							: undefined
-					}
 				>
 					{option.label}
 				</SelectOption>
