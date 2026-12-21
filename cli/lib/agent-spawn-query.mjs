@@ -1,5 +1,5 @@
 import { spawnFailureDetail } from "./agent-spawn-refusals.mjs";
-import { START_CAPABILITY, startPayload, startRequest, startUnsupported } from "./agent-start-query.mjs";
+import { startPayload, startRequest, startSupport } from "./agent-start-query.mjs";
 import { isProviderModelSelection, isProviderEffortSelection } from "./contracts/provider-launch-selection.mjs";
 import { backendSourceSummary } from "./backend-source.mjs";
 import { createHash } from "node:crypto";
@@ -300,7 +300,7 @@ function validNormalizedRequest(value) {
   );
 }
 
-function validPreviewRequest(value) {
+function validPreviewRequest(value, newAgent) {
   if (!record(value)) return false;
   const hasProjectId = value.projectId !== undefined;
   const hasProjectPath = value.projectPath !== undefined;
@@ -345,7 +345,7 @@ function validPreviewRequest(value) {
     isDureDomainIdV1(value.idempotencyKey) &&
     isDureDomainIdV1(value.providerId) &&
     isDureSlugV1(value.agentName) &&
-    validWorktree(value.worktree, { allowUnresolvedBase: true }) &&
+    validWorktree(value.worktree, { allowUnresolvedBase: true, allowCloud: newAgent }) &&
     (value.permissionOverride === undefined ||
       PERMISSION_OVERRIDES.includes(value.permissionOverride)) &&
     (value.includePresentationProject === undefined ||
@@ -1333,7 +1333,7 @@ export async function collectAgentSpawnQuery({
     !Number.isSafeInteger(effectiveDeadlineMs) ||
     effectiveDeadlineMs < 1 ||
     effectiveDeadlineMs > maxDeadlineMs ||
-    ((action === "preview" || newAgent) && !validPreviewRequest(request)) ||
+    ((action === "preview" || newAgent) && !validPreviewRequest(request, newAgent)) ||
     (action === "apply" && !newAgent &&
       (!isDureDomainIdV1(operationId) ||
         !SHA256.test(planToken ?? "") ||
@@ -1360,7 +1360,7 @@ export async function collectAgentSpawnQuery({
     );
   }
   const starts = newAgent && action !== "status";
-  const unsupported = starts ? startUnsupported(profile) : null;
+  const { required, unsupported } = starts ? startSupport(profile, request.worktree, request.providerId) : {};
   if (unsupported) return errorReport(action, unsupported.code, Date.now(), Date.now() - startedAt, unsupported.details);
   const newRequest = starts ? startRequest(request, { prompt, implicitProject, agentNameSupplied, prepareOnly: action === "preview" }) : null;
   let response;
@@ -1369,7 +1369,7 @@ export async function collectAgentSpawnQuery({
       profile,
       {
         operation: starts ? "agent_spawn.start" : `agent_spawn.${action}`,
-        requiredCapabilities: starts ? [START_CAPABILITY] : action === "preview"
+        requiredCapabilities: starts ? required : action === "preview"
           ? [
               "agent_spawn.preview.v2",
               ...(request.includePresentationProject

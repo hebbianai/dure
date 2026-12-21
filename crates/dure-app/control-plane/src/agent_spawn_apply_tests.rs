@@ -680,15 +680,74 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
         .await
         .unwrap();
+    let run = apply_codex(&store, request(), 1).await;
+    assert!(!store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
+}
+
+#[tokio::test]
+async fn recent_cloud_runs_are_unique_latest_first_and_scoped_to_the_exact_login() {
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteDomainStore::open(root.path().join("application-state.sqlite3"))
+        .await
+        .unwrap();
+    let login = |id: &str, generation: &str| AgentExecutionProfileV1::CredentialReference {
+        reference_id: id.into(),
+        credential_generation: Some(generation.into()),
+    };
+    let owner = login("owner", "generation-1");
+    let provider = request().provider_id;
+    for (index, (execution_profile, environment_id)) in [
+        (owner.clone(), Some("asenvcfg_one")),
+        (owner.clone(), Some("asenvcfg_two")),
+        (owner.clone(), Some("asenvcfg_one")),
+        (owner.clone(), None),
+        (login("other", "generation-1"), Some("asenvcfg_other")),
+        (login("owner", "generation-2"), Some("asenvcfg_changed")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut intent = request();
+        intent.idempotency_key = format!("cloud-start-{index}");
+        intent.agent_name = format!("cloud-{index}");
+        intent.execution_profile = execution_profile;
+        intent.worktree = AgentSpawnWorktreePolicyV1::Cloud {
+            environment_id: environment_id.map(str::to_owned),
+        };
+        let run = apply_codex(&store, intent, index as i64 + 1).await;
+        assert!(store.agent_runs_in_cloud(&run.plan.agent_id).await.unwrap());
+    }
+    let recent = store.recent_cloud_runs(&provider, &owner).await.unwrap();
+    assert_eq!(
+        recent
+            .iter()
+            .map(|run| run.plan.request.agent_name.as_str())
+            .collect::<Vec<_>>(),
+        ["cloud-2", "cloud-1"]
+    );
+    assert!(
+        store
+            .recent_cloud_runs(&provider, &AgentExecutionProfileV1::ProviderDefault)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+async fn apply_codex(
+    store: &SqliteDomainStore,
+    intent: AgentSpawnPreviewIntentV1,
+    at: i64,
+) -> AgentSpawnJournalReceiptV1 {
     let providers = crate::provider_extension::test_codex_structured_agent_provider_registry();
     let planned = agent_spawn_api::preview(
-        &store,
+        store,
         &providers,
         "dure-local",
         "generation-1",
         project(),
-        request(),
-        1,
+        intent,
+        at,
     )
     .await
     .unwrap();
@@ -708,8 +767,8 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     };
 
     let succeeded = apply(
-        &store,
-        authorize(&store, "dure-local", &body).await.unwrap(),
+        store,
+        authorize(store, "dure-local", &body).await.unwrap(),
         &body,
         Some(execution),
     )
@@ -722,6 +781,7 @@ async fn codex_structured_spawn_applies_through_the_common_chat_launcher() {
     let binding = structured_binding(&succeeded).unwrap();
     assert_eq!(binding.provider_id.as_str(), "codex");
     assert_eq!(binding.agent_id, succeeded.plan.agent_id);
+    succeeded
 }
 
 #[derive(Clone)]

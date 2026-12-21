@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { processIdentity } from "../lib/process-identity.mjs";
 import fs from "node:fs";
 import path from "node:path";
+import { normalizeBundlePermissions } from "./lib/bundle-permissions.mjs";
 import { waitForQaLogReceipt } from "./lib/qa-log-receipt.mjs";
 import { performBackendProfileRequest } from "../../cli/lib/backend-transport.mjs";
 import { loadBackendProfiles } from "../../cli/lib/backend-profiles.mjs";
@@ -54,11 +55,12 @@ if (!live) {
   // second disposable installation through the same replacement owner as deploy.
   const bundle = path.dirname(path.dirname(before.controlPlaneIdentity.executablePath));
   const replacement = path.join(home, "replacement-cli", path.basename(bundle));
-  const previousMask = process.umask(0);
+  const previousMask = process.umask(0o022);
   try {
     fs.cpSync(bundle, replacement, {
       recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE,
     });
+    normalizeBundlePermissions(replacement);
   } finally { process.umask(previousMask); }
   await promisify(execFile)(process.execPath, [path.join(replacement, "bin/dure.mjs"), "backend", "activate", "--backend", "local", "--json"], { timeout: 60_000 });
   const after = JSON.parse(fs.readFileSync(descriptorPath, "utf8"));

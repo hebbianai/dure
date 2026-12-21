@@ -1,3 +1,8 @@
+import { CHAT_ATTACHMENTS_UNAVAILABLE } from "@/lib/agents/chat/chatAttachmentTarget";
+import { claudeCloudSession } from "../../../cli/lib/contracts/claude-cloud.mjs";
+import { Button } from "@/components/ui/button";
+import { openExternalUrl } from "@/lib/platform/externalOpen";
+import { cloudProvider } from "@/lib/work/cloudPlace";
 import { type ReactNode, useEffect, useState } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
@@ -108,7 +113,18 @@ function WorkChatConversation({
 	// The window's shared lease on the session: the pane, its large window
 	// and this column read and send through the same controller.
 	const session = useAgentChatSession(agent.id, profile);
-	const attachmentTarget = useChatAttachmentTarget(agent);
+	const cloud =
+		session.page?.place?.kind === "cloud" && cloudProvider(agent.provider);
+	const hosted = claudeCloudSession(session.page?.place, session.page);
+	const resultLink = hosted?.result;
+	const lostThread = Boolean(
+		cloud &&
+			session.page &&
+			!session.page.activeTurn &&
+			!session.page.binding.providerConversationRef,
+	);
+	const localTarget = useChatAttachmentTarget(agent);
+	const attachmentTarget = cloud ? CHAT_ATTACHMENTS_UNAVAILABLE : localTarget;
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const identity = session.draftIdentity;
 	// A runtime change that did not start the Agent stops every surface's
@@ -129,7 +145,9 @@ function WorkChatConversation({
 	// conversation, the column runs no other pane controls: it has no
 	// recovery or new conversation, and its team is the managed list above,
 	// so there is no team line.
-	const launchSelection = useAgentPaneLaunchSelection(launchPaneId);
+	const launchSelection = useAgentPaneLaunchSelection(
+		cloud ? undefined : launchPaneId,
+	);
 	return (
 		<AgentChatTranscript
 			session={session}
@@ -140,6 +158,33 @@ function WorkChatConversation({
 				<AgentChatPendingAnswer session={session} pending={pending} />
 			)}
 		>
+			{hosted ? (
+				<div className="flex flex-wrap items-center gap-x-2 px-3 py-1 text-meta text-muted-foreground">
+					<span role="status">
+						{hosted.status === "working"
+							? t(hosted.delivery === "queued" ? "work.cloud.claudeQueued" : "work.cloud.claudeWorking")
+							: t("work.cloud.claudeSent")}
+					</span>
+					<Button type="button" variant="link" size="xs" className="px-0" onClick={() => void openExternalUrl(hosted.url)}>
+						{t("work.cloud.claudeOpen")}
+					</Button>
+					{resultLink && (
+						<Button type="button" variant="link" size="xs" className="px-0" onClick={() => void openExternalUrl(resultLink)}>
+							{t("work.cloud.claudeResult")}
+						</Button>
+					)}
+					<span>{t("work.cloud.claudeStop")}</span>
+				</div>
+			) : cloud && (
+				<p className="px-3 py-1 text-meta text-muted-foreground">
+					{t("work.cloud.runsOn", { name: cloud.name })}
+				</p>
+			)}
+			{lostThread && cloud && (
+				<ChatAlert className="mx-2">
+					{t("work.cloud.notResumable", { provider: cloud.reviewIn })}
+				</ChatAlert>
+			)}
 			<AgentGoalBar
 				key={`${identity.backendProfileId}:${identity.agentId}:${identity.interactionSessionId}`}
 				session={session}
@@ -147,11 +192,11 @@ function WorkChatConversation({
 			{!readOnly && (
 				<ChatComposer
 					session={session}
-					disabled={false}
+					disabled={lostThread}
 					attachmentTarget={attachmentTarget}
 					runtimeRepair={runtimeRepair}
 					launchSelection={launchSelection}
-					onOpenLaunchPane={() => revealAgent(agent.id)}
+					onOpenLaunchPane={cloud ? undefined : () => revealAgent(agent.id)}
 				/>
 			)}
 		</AgentChatTranscript>

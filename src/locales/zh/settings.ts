@@ -654,6 +654,8 @@ export const settings: Record<string, string> = {
 	"settings.providers.cli.notExecutable": "{path} 没有执行权限。请修复其权限或重新安装 CLI。",
 	"settings.providers.cli.environmentTimeout": "在 PATH 中查找 {command} 耗时过长，因此未能检查。",
 	"settings.providers.cli.environmentFailed": "在 PATH 中查找 {command} 失败，因此未能检查。",
+	"settings.providers.cli.interactiveEnvironmentTimeout": "交互式 shell 加载 PATH 耗时过长，因此未能检查 {command}。",
+	"settings.providers.cli.interactiveEnvironmentFailed": "交互式 shell 加载 PATH 失败，因此未能检查 {command}。",
 	"settings.providers.cli.versionTimeout": "{command} --version 未在 {seconds} 秒内完成。请在终端中运行它查看原因。",
 	"settings.providers.cli.versionFailed": "{command} --version 运行失败。请在终端中运行它查看错误。",
 	"settings.providers.install.title": "其他智能体",

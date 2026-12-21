@@ -120,9 +120,10 @@ fn read_claude_keychain_login(
         return Ok(None);
     }
     if output.exceeded_limit {
-        return Err(
-            "credential_transfer_too_large: Claude Keychain credential exceeds 4 MiB".to_string(),
-        );
+        return Err(format!(
+            "credential_transfer_too_large: Claude Keychain credential exceeds {} MiB",
+            MAX_CREDENTIAL_BYTES / (1024 * 1024)
+        ));
     }
     if !output.status.success() {
         return Err("credential_transfer_unavailable: Claude Keychain access failed".to_string());
@@ -319,6 +320,8 @@ mod tests {
         let login = account.path().join(".gemini/antigravity-cli");
         std::fs::create_dir_all(&login).unwrap();
         std::fs::write(login.join("antigravity-oauth-token-unified"), b"token").unwrap();
+        assert_eq!(status(), LoginStatus::Unauthenticated);
+        std::fs::write(login.join("antigravity-oauth-token-unified-session"), b"").unwrap();
         assert_eq!(status(), LoginStatus::Authenticated);
         // The person's own login is in the keychain and stays unknown.
         assert_eq!(

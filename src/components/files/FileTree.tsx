@@ -665,7 +665,7 @@ export function FileTree({
               </div>
             )}
             {visibleSearchState?.error && (
-              <SshFailure error={visibleSearchState.error} className="px-2 py-2">
+              <SshFailure error={visibleSearchState.error} hostId={hostId} className="px-2 py-2">
                 <ErrorText className="px-2 py-2 break-all">
                   {visibleSearchState.error}
                 </ErrorText>
@@ -716,7 +716,7 @@ export function FileTree({
               </div>
             )}
             {error && (
-              <SshFailure error={error} onRetry={reload} className="px-2 py-2">
+              <SshFailure error={error} hostId={hostId} onRetry={reload} className="px-2 py-2">
                 <ErrorText className="px-2 py-2 break-all">{error}</ErrorText>
               </SshFailure>
             )}

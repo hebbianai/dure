@@ -1213,6 +1213,77 @@ pub(crate) async fn record_provider_gap(
     Ok(result)
 }
 
+pub(crate) async fn backfill_assistant_message(
+    pool: &SqlitePool,
+    interaction_session_id: &AgentInteractionSessionIdV1,
+    timeline_epoch: &AgentTimelineEpochV1,
+    item_id: &AgentTimelineItemIdV1,
+    markdown: &str,
+) -> Result<Option<AgentTimelineCursorV1>, DomainStoreErrorV1> {
+    let replacement = AgentTimelineItemBodyV1::Message {
+        role: AgentTimelineMessageRoleV1::Assistant,
+        markdown: markdown.to_owned(),
+    };
+    replacement.validate()?;
+    let mut connection = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| map_sqlx("backfill_agent_timeline_assistant_message", error))?;
+    let Some(binding) = binding_on(&mut connection, interaction_session_id).await? else {
+        return Ok(None);
+    };
+    if binding.timeline_epoch != *timeline_epoch {
+        return Ok(None);
+    }
+    let Some(source) = sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT body_json FROM agent_timeline_rows
+        WHERE interaction_session_id = ?1
+          AND timeline_epoch = ?2
+          AND item_id = ?3
+        "#,
+    )
+    .bind(interaction_session_id.as_str())
+    .bind(timeline_epoch.as_str())
+    .bind(item_id.as_str())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("backfill_agent_timeline_assistant_message", error))?
+    else {
+        return Ok(None);
+    };
+    let existing: AgentTimelineItemBodyV1 = decode("agent_timeline_rows.body_json", &source)?;
+    match existing {
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::Assistant,
+            markdown: current,
+        } if current != markdown => {}
+        _ => return Ok(None),
+    }
+    sqlx::query(
+        r#"
+        UPDATE agent_timeline_rows
+        SET body_json = ?4
+        WHERE interaction_session_id = ?1
+          AND timeline_epoch = ?2
+          AND item_id = ?3
+        "#,
+    )
+    .bind(interaction_session_id.as_str())
+    .bind(timeline_epoch.as_str())
+    .bind(item_id.as_str())
+    .bind(encode("agent_timeline_item", &replacement)?)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("backfill_agent_timeline_assistant_message", error))?;
+    let cursor = timeline_cursor_on(&mut connection, &binding).await?;
+    connection
+        .commit()
+        .await
+        .map_err(|error| map_sqlx("backfill_agent_timeline_assistant_message", error))?;
+    Ok(Some(cursor))
+}
+
 pub(crate) async fn reconcile_history(
     pool: &SqlitePool,
     snapshot: &AgentHistorySnapshotV1,

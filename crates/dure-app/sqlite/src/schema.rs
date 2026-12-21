@@ -1,6 +1,7 @@
 mod backups;
 mod migration;
 pub(crate) use backups::is_recoverable_backup;
+pub use backups::{StoreBackupsSummary, migration_backups_summary};
 use backups::{UpgradeBackup, backup_path_to_text, prune_backups};
 use migration::migrate_schema;
 
