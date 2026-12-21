@@ -37,6 +37,6 @@ pub(crate) use home::TeamHome;
 pub(crate) use host::{Listed, State, TeamHost, TeamHostError};
 pub(crate) use personal::{
     Beginning, Carried, Decided, Mention, Opened, PersonalError, PersonalWorkspace, Planned,
-    Reading, UploadError, Who,
+    Reading, Said, UploadError, Who,
 };
 pub(crate) use ports::system_clock;

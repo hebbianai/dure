@@ -40,6 +40,7 @@ mod direct;
 mod files;
 mod route;
 
+pub(crate) use direct::Said;
 pub(crate) use files::{Beginning, Carried, UploadError};
 pub(crate) use route::{Mention, Planned, Reading};
 

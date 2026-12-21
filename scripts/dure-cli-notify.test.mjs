@@ -703,3 +703,117 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(keptAnyway.output.stdout).toContain("Kept for the person from Builder");
   });
 });
+
+describe("dure notify asks the person (#2843)", () => {
+  const builder = { id: "agent-1", name: "Builder" };
+  const agent = { DURE_AGENT_ID: "agent-1" };
+  const notSent = (reason) => ({ status: "not_sent", reason });
+  const asked = { schemaVersion: 1, status: "delivered", alerted: true, notice: "cnv-1:9",
+    kept: { organizationId: "org-1", conversation: "cnv-1", seq: 9 }, agent: builder,
+    desktop: { status: "shown" }, phone: { status: "queued" } };
+  const options = (labels) => labels.map((label, at) => ({ id: String(at + 1), label }));
+
+  it("asks with choices or fields beside the words, and names the question's message", async () => {
+    const choice = withBackend({ answer: () => ({ result: asked }), app: APP });
+    expect(await choice.run(["Which way?", "--option", "Start fresh", "--option", "Keep going"], agent)).toBe(0);
+    expect(choice.backendRequests[0].body).toEqual({
+      schemaVersion: 1, text: "Which way?", sender: { agentId: "agent-1" },
+      ask: { response: { kind: "select", options: options(["Start fresh", "Keep going"]),
+        minSelections: 1, maxSelections: 1 } },
+    });
+    expect(choice.appRequests).toEqual([]);
+    expect(choice.output.stdout).toBe("Kept for the person and delivered from Builder: desktop shown, phone queued.\n"
+      + "The question is message 9; dure notify --withdraw 9 withdraws it.\n");
+
+    const many = withBackend({ answer: () => ({ result: asked }) });
+    await many.run(["Which ones?", "--many", "--option", "a", "--option", "b", "--option", "c"], agent);
+    expect(many.backendRequests[0].body.ask.response).toMatchObject({ minSelections: 1, maxSelections: 3 });
+
+    const fields = withBackend({ answer: () => ({ result: asked }) });
+    expect(await fields.run(["When?", "--field", "Day=Monday", "--field", "Time", "--json"], agent)).toBe(0);
+    expect(fields.backendRequests[0].body.ask).toEqual({ response: { kind: "fields", fields: [
+      { id: "1", label: "Day", value: "Monday" }, { id: "2", label: "Time" }] } });
+    expect(JSON.parse(fields.output.stdout)).toEqual({ ok: true, ...asked });
+  });
+
+  it("says why the host did not take a question, and shows nothing", async () => {
+    const refusal = (why) => ({ result: { schemaVersion: 1, status: "not_delivered", notice: "n.7", kept: null,
+      notKept: "refused", refusal: { refused: "invalid_ask", why }, agent: builder,
+      desktop: notSent("not_kept"), phone: notSent("not_kept") } });
+    for (const [why, says] of [
+      ["not_2_to_6_options", "A question has 2 to 6 choices: give --option 2 to 6 times."],
+      ["asks_for_secret", "A field is not for a password, a key or a token: leave secrets out of messages."],
+      ["too_many_open", "20 of your questions wait for the person. "
+        + "Withdraw one that needs no answer any more first: dure notify --withdraw SEQ."],
+      ["a_newer_reason", "Dure did not take the question (a_newer_reason)."],
+    ]) {
+      const refused = withBackend({ answer: () => refusal(why), app: APP });
+      expect(await refused.run(["Which?", "--option", "Only"], agent)).toBe(1);
+      expect(refused.output.stdout).toBe(`Not asked: ${says} Nothing was shown.\n`);
+      expect(refused.appRequests).toEqual([]);
+    }
+  });
+
+  it("asks only as an agent, through this host's backend, and never as words alone", async () => {
+    for (const [args, says] of [
+      [["Which?", "--option", "a", "--field", "b"], "Ask with --option or with --field, not both."],
+      [["Which?", "--many"], "--many goes with --option."],
+    ]) {
+      const wrong = withBackend({ answer: () => ({ result: asked }) });
+      expect(await wrong.run(args, agent)).toBe(2);
+      expect(wrong.output.stderr).toBe(`${says}\n`);
+      expect(wrong.backendRequests).toEqual([]);
+    }
+    const command = withBackend({ answer: () => ({ result: asked }) });
+    expect(await command.run(["Which?", "--option", "a", "--option", "b"])).toBe(2);
+    expect(command.output.stderr).toContain("Only an agent asks the person");
+    expect(command.backendRequests).toEqual([]);
+
+    // No backend that takes notices, or one from before questions: the app
+    // would show the words without the choices, so nothing is shown.
+    const none = withBackend({ capabilities: [], app: APP });
+    expect(await none.run(["Which?", "--option", "a", "--option", "b"], agent)).toBe(1);
+    expect(none.output.stderr).toContain("A question goes only through this host's Dure backend");
+    expect(none.appRequests).toEqual([]);
+    const before = withBackend({ answer: refusedBy("phone_hub_notice_invalid"), app: APP });
+    expect(await before.run(["Which?", "--option", "a", "--option", "b"], agent)).toBe(2);
+    expect(before.output.stderr).toContain("one from before Dure took questions takes none");
+    expect(before.appRequests).toEqual([]);
+  });
+
+  it("withdraws a question of the agent's own in its conversation with the person", async () => {
+    const conversations = { schemaVersion: 1, answer: { answer: "recent", with: { items: [
+      { conversation: "cnv-2", kind: "channel", with: [], unread: 0, lastReadSeq: 0 },
+      { conversation: "cnv-1", kind: "dm", with: [{ principal: "prn-mina", kind: "person" }], unread: 0, lastReadSeq: 0 },
+    ] } } };
+    const answers = (command) => (request) => ({
+      result: request.operation === "team.personal_query" ? conversations : command,
+    });
+    const capabilities = ["phone_hub.v1", "team.v1"];
+    const done = withBackend({ capabilities, answer: answers({ schemaVersion: 1, reply: { reply: "done" } }) });
+    expect(await done.run(["--withdraw", "9"], agent)).toBe(0);
+    expect(done.backendRequests).toEqual([
+      { operation: "team.personal_query", requiredCapabilities: ["team.v1"], body: { schemaVersion: 1,
+        query: { read: "recent", kinds: ["dm"], limit: 50 }, agent: { agentId: "agent-1" } } },
+      { operation: "team.personal_command", requiredCapabilities: ["team.v1"], body: { schemaVersion: 1,
+        command: { do: "set_ask", conversation: "cnv-1", seq: 9, to: { state: "withdrawn" } }, agent: { agentId: "agent-1" } } },
+    ]);
+    expect(done.output.stdout).toBe("Withdrew the question of message 9: the person no longer sees it waiting.\n");
+
+    const settled = withBackend({ capabilities,
+      answer: answers({ schemaVersion: 1, refused: { refused: "invalid_ask", why: "settled" } }) });
+    expect(await settled.run(["--withdraw", "9"], agent)).toBe(1);
+    expect(settled.output.stderr).toBe("The question of message 9 is answered already.\n");
+
+    for (const args of [["--withdraw", "nine"], ["--withdraw", "0"], ["--withdraw", "9", "and", "words"]]) {
+      const wrong = withBackend({ capabilities, answer: answers({}) });
+      expect(await wrong.run(args, agent)).toBe(2);
+      expect(wrong.backendRequests).toEqual([]);
+    }
+    const command = withBackend({ capabilities, answer: answers({}) });
+    expect(await command.run(["--withdraw", "9"])).toBe(2);
+    const older = withBackend({ answer: answers({}) });
+    expect(await older.run(["--withdraw", "9"], agent)).toBe(1);
+    expect(older.output.stderr).toContain("Questions are kept only by this host's Dure backend");
+  });
+});
