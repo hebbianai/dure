@@ -19,7 +19,7 @@ import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/c
 import { renderComputersSheet } from "../src/computersSheetView";
 import { element } from "../src/dom";
 import { t } from "../src/i18n";
-import { renderIncoming } from "../src/incomingBanner";
+import { incomingWaits, renderIncoming } from "../src/incomingBanner";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
 import { drawerParts, waitingElsewhere } from "../src/workDrawer";
@@ -32,6 +32,8 @@ applyQaLanguage(query);
 watchTextSize();
 const ko = document.documentElement.lang === "ko";
 const scene = query.get("scene") ?? "list";
+/** The conversation alone, with no list: open, or with a card over it (a question, or a plain message). */
+const alone = scene === "open" || scene === "incoming" || scene === "incoming-plain";
 const now = Date.now();
 const MINUTE = 60_000;
 const scope = query.get("scope");
@@ -96,11 +98,14 @@ function conversation(): HTMLElement {
 		{ back: () => {}, chat: (container) => view.mount(container), work: () => {} },
 	);
 	// Open, it reads its messages; under the list it stays as it was drawn.
-	if (scene === "open" || scene === "incoming") view.setVisible(true);
+	if (alone) view.setVisible(true);
 	// A message from another conversation, over this one (`incomingBanner.ts`).
 	const items = workItems(projectWork(model, now).list).filter((item) => item.talk && item.waits && item.talk.key !== open.talk);
-	const came = items.find((item) => workItemName(item) === "atlas lead") ?? items[0];
-	if (scene === "incoming" && came) {
+	const came =
+		scene === "incoming-plain"
+			? workItems(projectWork(model, now).list).find((item) => item.talk && workItemName(item) === "docs lead" && !incomingWaits(item))
+			: (items.find((item) => workItemName(item) === "atlas lead") ?? items[0]);
+	if (alone && scene !== "open" && came) {
 		// Drawn as it arrives: at the time of its message.
 		page.querySelector(".session__header")?.after(renderIncoming(came, came.talk?.row.newest.atMs ?? now, { open: () => {}, dismiss: () => {} }));
 	}
@@ -133,7 +138,7 @@ const actions: CensusActions = {
 
 function draw(): void {
 	const view = element("div", "view");
-	if (scene === "open" || scene === "incoming") {
+	if (alone) {
 		const workspace = element("div", "workspace workspace--detail");
 		const detail = element("div", "workspace__detail");
 		detail.append(conversation());
