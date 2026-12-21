@@ -19,10 +19,11 @@ import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/c
 import { renderComputersSheet } from "../src/computersSheetView";
 import { element } from "../src/dom";
 import { t } from "../src/i18n";
+import { renderIncoming } from "../src/incomingBanner";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
 import { drawerParts, waitingElsewhere } from "../src/workDrawer";
-import { projectWork } from "../src/workList";
+import { projectWork, workItemName, workItems } from "../src/workList";
 import { applyQaLanguage } from "./language";
 import { OPEN_TALK, workFixture } from "./workFixture";
 
@@ -95,7 +96,14 @@ function conversation(): HTMLElement {
 		{ back: () => {}, chat: (container) => view.mount(container), work: () => {} },
 	);
 	// Open, it reads its messages; under the list it stays as it was drawn.
-	if (scene === "open") view.setVisible(true);
+	if (scene === "open" || scene === "incoming") view.setVisible(true);
+	// A message from another conversation, over this one (`incomingBanner.ts`).
+	const items = workItems(projectWork(model, now).list).filter((item) => item.talk && item.waits && item.talk.key !== open.talk);
+	const came = items.find((item) => workItemName(item) === "atlas lead") ?? items[0];
+	if (scene === "incoming" && came) {
+		// Drawn as it arrives: at the time of its message.
+		page.querySelector(".session__header")?.after(renderIncoming(came, came.talk?.row.newest.atMs ?? now, { open: () => {}, dismiss: () => {} }));
+	}
 	return page;
 }
 
@@ -125,7 +133,7 @@ const actions: CensusActions = {
 
 function draw(): void {
 	const view = element("div", "view");
-	if (scene === "open") {
+	if (scene === "open" || scene === "incoming") {
 		const workspace = element("div", "workspace workspace--detail");
 		const detail = element("div", "workspace__detail");
 		detail.append(conversation());
