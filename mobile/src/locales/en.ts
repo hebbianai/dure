@@ -689,6 +689,7 @@ export const en: Record<string, string> = {
   "home.phoneUpdate.empty": "Sessions appear here once Dure on this phone is updated.",
   "settings.update.available": "Update available",
   "settings.privacyPolicy": "Privacy policy",
+  "work.row.other": "Other",
   "work.search": "Search",
   "work.search.clear": "Clear search",
   "work.search.scopes": "Search in",

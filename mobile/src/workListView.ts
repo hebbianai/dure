@@ -1,7 +1,7 @@
 /**
  * The Work list's parts (#3089): Search with its quick scopes at the top, a
- * row per conversation, an approval answered in its row, and the foot with
- * Settings, the connected computers and +. What the rows are and their order
+ * row per conversation under its group's heading, an approval answered in
+ * its row, and the foot with Settings, the connected computers and +. What the rows are and their order
  * is `workList.ts`; the screen around them is `censusView.ts`.
  */
 
@@ -9,6 +9,7 @@ import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { isMonoRowDetail } from "@/lib/spaces/rowInfoLine";
 import { waitsForPerson } from "@/lib/team/recentConversations";
 import type { UnifiedRow } from "./allSessions";
+import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconMessage from "./assets/icon-message-square.svg";
 import iconPlus from "./assets/icon-plus-lg.svg";
 import iconSearch from "./assets/icon-search.svg";
@@ -28,6 +29,7 @@ import { drawParts } from "./textParts";
 import {
 	searchWork,
 	type WorkItem,
+	type WorkItemGroup,
 	workItemComputer,
 	workItemName,
 	workItemOpens,
@@ -59,6 +61,8 @@ export interface WorkRowsModel {
 	readonly current?: CurrentConversation;
 	/** Names rows on several computers share (`namesOnSeveralComputers`). */
 	readonly shared?: ReadonlySet<string>;
+	/** The groups the person folded, by key (`workFolds.ts`). */
+	readonly folded?: ReadonlySet<string>;
 }
 
 /** The conversation open under the list (`lastConversation.ts`). */
@@ -66,6 +70,8 @@ export type CurrentConversation = LastConversation;
 
 export interface WorkRowsActions extends WaitActions {
 	readonly openTalk?: (talk: NonNullable<WorkItem["talk"]>) => void;
+	/** The person folded a group, or opened it again. */
+	readonly fold?: (key: string, folded: boolean) => void;
 	/** A row was held: its menu stands over everything (`app.ts`). */
 	readonly hold?: (row: UnifiedRow, anchor: MenuAnchor) => void;
 }
@@ -182,7 +188,7 @@ function press(item: WorkItem, actions: WorkRowsActions): (() => void) | undefin
 	return view && item.card && waitExited(item.card) && info ? () => info(view.row) : undefined;
 }
 
-function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsActions): HTMLElement {
+function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsActions, under = false): HTMLElement {
 	const view = item.view;
 	const card = item.card;
 	if (card && waitsOnApproval(card) && waitShown(card, model.approvalAnswers)) {
@@ -198,6 +204,8 @@ function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsAction
 	item$.dataset.work = item.key;
 	const current = isCurrent(item, model.current);
 	if (current) item$.classList.add("work-row--current");
+	// It stands under its lead, the row before it.
+	if (under) item$.classList.add("work-row--under");
 	const button = element("button", "work-row__open");
 	button.type = "button";
 	if (view) button.dataset.sessionId = view.row.sessionId;
@@ -239,26 +247,54 @@ function renderWorkRows(
 	items: readonly WorkItem[],
 	model: WorkRowsModel,
 	actions: WorkRowsActions,
+	under: ReadonlySet<string> = new Set(),
 ): HTMLElement {
 	const list = element("ul", "work-rows");
 	list.dataset.list = name;
-	list.append(...items.map((item) => renderRow(item, model, actions)));
+	list.append(...items.map((item) => renderRow(item, model, actions, under.has(item.key))));
 	return list;
 }
 
-/** The list as it rests: the pins under their heading, a rule, then the
- * rest. */
+/** A group's heading, which folds its rows, and the rows. Folded, the
+ * heading says how many it holds. */
+function renderGroup(group: WorkItemGroup, model: WorkRowsModel, actions: WorkRowsActions): HTMLElement[] {
+	const rows = renderWorkRows(group.key, group.items, model, actions, group.under);
+	const label = group.pinned ? t("spaces.pane.pinned") : (group.name ?? t("work.row.other"));
+	const heading = element("button", "work-fold");
+	heading.type = "button";
+	heading.dataset.group = group.key;
+	const draw = (folded: boolean): void => {
+		heading.setAttribute("aria-expanded", String(!folded));
+		heading.replaceChildren(
+			glyph(iconChevronRight, 12, "work-fold__chevron"),
+			groupHeading(label, folded ? group.items.length : undefined),
+		);
+		rows.hidden = folded;
+	};
+	draw(model.folded?.has(group.key) === true);
+	// In place: the rows around it stay where the person reads them.
+	heading.addEventListener("click", () => {
+		const folded = !rows.hidden;
+		draw(folded);
+		actions.fold?.(group.key, folded);
+	});
+	return [heading, rows];
+}
+
+/** The list as it rests: what waits on top, then each group under its
+ * heading. One project and nothing pinned is a plain list. */
 export function renderWorkList(model: WorkRowsModel, actions: WorkRowsActions): HTMLElement[] {
-	const { pinned, rest } = model.list;
-	const parts: HTMLElement[] = [];
-	if (pinned.length) {
-		const heading = element("div", "work-heading");
-		heading.append(groupHeading(t("spaces.pane.pinned")));
-		parts.push(heading, renderWorkRows("pinned", pinned, model, actions));
-		if (rest.length) parts.push(element("hr", "work-divider"));
+	const { top, groups } = model.list;
+	const headed = groups.length > 1 || groups.some((group) => group.pinned);
+	if (!headed) {
+		const [only] = groups;
+		const items = [...top, ...(only?.items ?? [])];
+		return items.length ? [renderWorkRows("rest", items, model, actions, only?.under)] : [];
 	}
-	if (rest.length) parts.push(renderWorkRows("rest", rest, model, actions));
-	return parts;
+	return [
+		...(top.length ? [renderWorkRows("top", top, model, actions)] : []),
+		...groups.flatMap((group) => renderGroup(group, model, actions)),
+	];
 }
 
 export interface WorkSearchActions {

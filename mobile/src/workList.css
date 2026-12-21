@@ -147,13 +147,49 @@
   margin: 4px 8px;
 }
 
-/* `flex: none`: in the scrolling column an empty item would shrink away. */
-.work-divider {
+/* A group's heading, which folds its rows: the Pinned label's type behind a
+   small chevron on the rows' mark column. Its words stand close over the
+   first row they name, and the tap height reaches up into the air over
+   them. `flex: none`: in the scrolling column it would shrink away. */
+.work-fold {
   flex: none;
-  height: 1px;
-  margin: 6px 8px;
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  width: 100%;
+  min-height: var(--tap-min);
+  padding: 0 8px 6px 16px;
   border: 0;
-  background: var(--border);
+  background: none;
+  color: var(--muted-foreground);
+  text-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.work-fold .group-heading {
+  min-width: 0;
+  margin: 0;
+}
+
+.work-fold__chevron {
+  margin-bottom: 3px;
+  transition: transform 120ms ease;
+}
+
+.work-fold[aria-expanded="true"] .work-fold__chevron {
+  transform: rotate(90deg);
+}
+
+.work-fold:active,
+.work-fold:active .group-heading,
+.work-fold:active .group-heading__count {
+  color: var(--foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .work-fold__chevron {
+    transition: none;
+  }
 }
 
 .work-rows {
@@ -163,6 +199,11 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* A folded group's rows: `display: flex` would show them. */
+.work-rows[hidden] {
+  display: none;
 }
 
 .work-row {
@@ -183,6 +224,11 @@
   font-family: var(--font-ui);
   text-align: start;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* A worker under its lead, the row before it: in by half a mark. */
+.work-row--under .work-row__open {
+  padding-inline-start: 24px;
 }
 
 .work-row__open:active,
