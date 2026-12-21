@@ -322,6 +322,21 @@ impl Secrets {
         })
     }
 
+    /// The card of a value held for exactly this run whose card does not
+    /// say yet that it was given.
+    fn being_given(&self, run: &Run, agent: &AgentRef) -> Option<Value> {
+        let (kept, _) = self.0.kept();
+        let given = kept.iter().find(|it| {
+            !it.said
+                && it.value.is_some()
+                && &it.agent == agent
+                && it.name == run.name
+                && it.command == run.command
+                && it.folder == run.folder
+        })?;
+        Some(json!({ "conversation": given.conversation, "seq": given.seq }))
+    }
+
     fn end(
         &self,
         conversation: &ResourceId,
@@ -620,6 +635,11 @@ async fn run_command(
     if let Some((value, card)) = secrets(state).value_for(&run, &agent_ref) {
         return Ok(json!({ "schemaVersion": 1, "value": value, "card": card }));
     }
+    // Given a moment ago: the card says so in a moment.
+    if let Some(mut card) = secrets(state).being_given(&run, &agent_ref) {
+        card["same"] = json!(true);
+        return Ok(json!({ "schemaVersion": 1, "waiting": card }));
+    }
     let (opened, home) = opened(state, None).await?;
     let open = opened
         .open_secret_cards(&home, agent_ref)
@@ -869,7 +889,9 @@ mod tests {
         let agent = AgentRef::new("bot").unwrap();
         assert!(secrets.hold(given(4)).unwrap());
         assert!(secrets.value_for(&its_run(), &agent).is_none());
+        assert_eq!(secrets.being_given(&its_run(), &agent).unwrap()["seq"], 4);
         secrets.said(&ResourceId::new("cnv-secret").unwrap(), 4);
+        assert!(secrets.being_given(&its_run(), &agent).is_none());
         let (value, card) = secrets.value_for(&its_run(), &agent).unwrap();
         assert_eq!(value, "tok-3141-marker");
         assert_eq!(card["seq"], 4);

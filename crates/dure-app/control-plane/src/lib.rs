@@ -5035,16 +5035,18 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         if source.len() as u64 > MAX_REQUEST_BYTES || !source.ends_with(b"\n") {
             return Ok(());
         }
-        let request: BackendRequest = match serde_json::from_slice(&source) {
+        let mut request: BackendRequest = match serde_json::from_slice(&source) {
             Ok(request) => request,
             Err(_) => return Ok(()),
         };
-        // What may hold a secret's value is zeroed once read (#2843). It is
-        // served once this build advertises it, one request a connection.
+        // What may hold a secret's value is zeroed once read, and its body
+        // when it goes, however the request ends (#2843). It is served once
+        // this build advertises it, one request a connection.
         let secret = request.operation == phone_hub::personal_secret::OPERATION;
-        if secret {
+        let secret_body = secret.then(|| {
             phone_hub::personal_secret::wipe_bytes(&mut source);
-        }
+            phone_hub::personal_secret::Wiped(std::mem::take(&mut request.body))
+        });
         let serve_secret = secret
             && phone_hub::personal_secret::served()
             && !persistent
@@ -5099,13 +5101,8 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
                                 // Served on this socket alone, where the
-                                // caller's process is known. Its body is
-                                // zeroed however the request ends.
-                                if secret {
-                                    let mut request = request;
-                                    let body = phone_hub::personal_secret::Wiped(std::mem::take(
-                                        &mut request.body,
-                                    ));
+                                // caller's process is known.
+                                if let Some(body) = secret_body {
                                     if !serve_secret {
                                         return Err("backend_operation_unsupported".into());
                                     }
