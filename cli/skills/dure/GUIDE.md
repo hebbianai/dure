@@ -397,7 +397,9 @@ A Codex Run with a hook that is new or changed stops at Codex's question about
 it ("Hooks need review"), with `agent_spawn_prompt_behind_hook_review` and the
 gate `hook_review`: the person answers it in the session, and Codex then submits
 the prompt.
-With `--json` the receipt's `summary.startupGate` names the gate.
+With `--json` the receipt's `summary.startupGate` names the gate, and
+`summary.error.message` gives the commands that show a person the waiting
+terminal and says what becomes of the brief once they answer.
 A Codex Chat Run has no sign-in screen: when its login is missing or expired the
 receipt ends `retry_required` with `codex_app_server_credential_unavailable`, and
 the output says how to start on another account or keep the Run.
@@ -1694,6 +1696,19 @@ EOF
 you can read of at most 32 MiB; the person opens it in your conversation. A file
 the person sends you comes with their message as a path on this computer: open
 it there.
+
+When the person has to choose, ask with the choices on a card: give
+`--option` 2 to 6 times (`--many` lets them pick more than one), or `--field`
+1 to 4 times for short answers they fill in. Your message's words are the
+question. Their answer comes to you as their message, in the words of what
+they chose; they may answer in their own words instead. The receipt names the
+question's message: once it needs no answer any more, withdraw it with
+`dure notify --withdraw SEQ`. Never ask for a password, a key or a token.
+
+```sh
+dure notify --option "Add the column now" --option "Wait for the backfill" "Which migration should I run?"
+dure notify --field "Day=Monday" --field "Time" "When should the release go out?"
+```
 
 Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are

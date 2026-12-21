@@ -134,14 +134,27 @@ fn the_screen_publishes() {
     is(
         FromScreen::AlertRules {
             rules: AlertRules {
-                managed_agent_done: true,
                 agent_messages: true,
             },
         },
         json!({
             "type": "alert_rules",
-            "rules": { "managed_agent_done": true, "agent_messages": true },
+            "rules": { "agent_messages": true },
         }),
+    );
+    // An older screen's rule for the finished turns of managed agents is
+    // taken and left (#3124).
+    assert_eq!(
+        serde_json::from_value::<FromScreen>(json!({
+            "type": "alert_rules",
+            "rules": { "managed_agent_done": true, "agent_messages": true },
+        }))
+        .unwrap(),
+        FromScreen::AlertRules {
+            rules: AlertRules {
+                agent_messages: true,
+            },
+        }
     );
     // A rule the screen does not name is off.
     assert_eq!(
@@ -222,8 +235,7 @@ fn a_hub_before_the_alert_rules_reads_them_as_unknown() {
     }
     let rules = FromScreen::AlertRules {
         rules: AlertRules {
-            managed_agent_done: true,
-            ..AlertRules::default()
+            agent_messages: true,
         },
     };
     let framed = frame::encode(&rules, MAX_CONTROL_BYTES).unwrap();
