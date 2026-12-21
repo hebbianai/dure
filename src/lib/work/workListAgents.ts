@@ -19,18 +19,25 @@ export function workListAgents(
 	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
 	activityTimes?: ReadonlyMap<string, number>,
 ) {
-	// The relation names a manager by its id alone. Where two backends have an
-	// agent of that id, the worker's own backend's is meant.
 	const named = new Map<string, Agent[]>();
 	for (const agent of agents) named.set(agent.id, [...(named.get(agent.id) ?? []), agent]);
+	// A worker's lead runs on the worker's own backend or, for a server's
+	// worker, on this computer (#2823); never on another server. The relation
+	// names it by its id alone: where both have an agent of that id, the id
+	// doesn't say which, and the list claims neither.
+	const leadOf = (profile: string, manager: string | undefined) => {
+		const those = manager === undefined ? [] : (named.get(manager) ?? []);
+		const own = those.find((agent) => backendProfileOf(agent) === profile);
+		const here = those.find((agent) => backendProfileOf(agent) === LOCAL_BACKEND_PROFILE);
+		return profile === LOCAL_BACKEND_PROFILE || !(own && here) ? (own ?? here) : undefined;
+	};
 	return agents.map((app): ListAgent & { app: Agent } => {
 		const { id } = app;
 		const state = displayStates[id];
 		const activityAt = activityTimes?.get(id);
 		const profile = backendProfileOf(app);
 		const manager = relations.managerOf(id);
-		const those = manager === undefined ? [] : (named.get(manager) ?? []);
-		const lead = those.find((agent) => backendProfileOf(agent) === profile) ?? those[0];
+		const lead = leadOf(profile, manager);
 		return {
 			id, app, profile,
 			managed: manager !== undefined,

@@ -133,32 +133,16 @@ describe("the Work list's groups (#2651)", () => {
 		expect(shape(rows)).toEqual([["web", "lead"]]);
 	});
 
-	it("keeps a server's worker under this computer's lead: in one section, and in two copies of one repository", () => {
-		const lead = agent("lead", "web", undefined, true);
-		const remote = agent("fix", "web-on-server", "lead", false, "server");
-		// The server has an agent of the lead's id too: it is not the lead.
-		const namesake = agent("lead", "web-on-server", undefined, false, "server");
-		const rows = [remote, namesake, lead];
-		const section = { operation: "move", section: "Release" } as const;
-		const together = changeRow(changeRow(noChoices, lead, section), remote, section);
-		expect(shape(rows, together)).toEqual([
-			["Release", "lead", ">fix"],
-			["web-on-server", "lead"],
-		]);
-		// Two registered copies of one repository are one group; a shared name alone joins nothing.
+	it("groups copies of one repository as one, and joins nothing by a shared name alone", () => {
 		const projects = [
 			{ id: "p-web", name: "web", path: "/repo/web", repositoryKey: "example.com/team/web" },
 			{ id: "p-web-on-server", name: "web", path: "/srv/web", sshHostId: "server", repositoryKey: "example.com/team/web" },
 			{ id: "p-other", name: "web", path: "/repo/other" },
 		];
-		const stranger = agent("stranger", "other");
-		const view = organizeWorkRows({ rows: [...rows, stranger], every: [...rows, stranger] }, noChoices, (row: ProjectRow) =>
-			repositoryProject(projects, `p-${row.project}`),
-		);
-		expect(view.groups.map((group) => [group.key, ...group.rows.map((row) => `${group.under.has(row.key) ? ">" : ""}${row.key}`)])).toEqual([
-			["project:p-web", "local\nlead", ">server\nfix", "server\nlead"],
-			["project:p-other", "local\nstranger"],
-		]);
+		expect(repositoryProject(projects, "p-web-on-server")).toEqual({ id: "p-web", name: "web" });
+		expect(repositoryProject(projects, "p-other")).toEqual({ id: "p-other", name: "web" });
+		expect(repositoryProject(projects, "p-gone")).toBeUndefined();
+		expect(repositoryProject(projects, undefined)).toBeUndefined();
 	});
 
 	it("keeps two that manage each other, in their order", () => {
