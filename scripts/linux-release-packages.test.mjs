@@ -223,29 +223,39 @@ const PACKAGED_CLI = [
   "versions/0.2.63+fixture/install.json 644 3",
 ];
 
+const REMOTE = "hmux-remote/x86_64-unknown-linux-musl";
+const putIn = (root) => (relative, bytes) => {
+  fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
+  fs.writeFileSync(path.join(root, relative), bytes);
+};
+
+/** What `tauri build` leaves in bundle/appimage: the AppDir and its image. */
+function tauriAppImage(root) {
+  const put = putIn(root);
+  const appDir = "bundle/appimage/Dure.AppDir";
+  // linuxdeploy rewrote two executables and left the CLI and data alone.
+  put(`${appDir}/usr/bin/hmux-runtime`, Buffer.concat([elf("runtime"), Buffer.from(" rpath")]));
+  put(`${appDir}/usr/bin/hmux`, elf("cli"));
+  put(`${appDir}/usr/bin/dure`, elf("app, linked against bundled libraries"));
+  put(`${appDir}/usr/lib/Dure/resources/${REMOTE}/bin/hmux-runtime`, Buffer.concat([elf("remote runtime"), Buffer.from(" rpath")]));
+  put(`${appDir}/usr/lib/Dure/resources/${REMOTE}/install.json`, "{}\n");
+  put("bundle/appimage/Dure_0.2.63_amd64.AppImage", "patched image");
+  return path.join(root, appDir);
+}
+
 function patchedBundle() {
   const root = checkout();
-  const put = (relative, bytes) => {
-    fs.mkdirSync(path.dirname(path.join(root, relative)), { recursive: true });
-    fs.writeFileSync(path.join(root, relative), bytes);
-  };
-  const remote = "hmux-remote/x86_64-unknown-linux-musl";
+  const put = putIn(root);
+  const remote = REMOTE;
   put("src-tauri/binaries/hmux-runtime-x86_64-unknown-linux-gnu", elf("runtime"));
   put("src-tauri/binaries/hmux-x86_64-unknown-linux-gnu", elf("cli"));
   put("src-tauri/binaries/README.md", "not bundled");
   put(`src-tauri/resources/${remote}/bin/hmux-runtime`, elf("remote runtime"));
   put(`src-tauri/resources/${remote}/install.json`, "{}\n");
   put("src-tauri/resources/mobile-runtime/serve-sim-native.dylib", elf("not bundled on Linux"));
-  const appDir = "bundle/appimage/Dure.AppDir";
-  // linuxdeploy rewrote two executables and left the CLI and data alone.
-  put(`${appDir}/usr/bin/hmux-runtime`, Buffer.concat([elf("runtime"), Buffer.from(" rpath")]));
-  put(`${appDir}/usr/bin/hmux`, elf("cli"));
-  put(`${appDir}/usr/bin/dure`, elf("app, linked against bundled libraries"));
-  put(`${appDir}/usr/lib/Dure/resources/${remote}/bin/hmux-runtime`, Buffer.concat([elf("remote runtime"), Buffer.from(" rpath")]));
-  put(`${appDir}/usr/lib/Dure/resources/${remote}/install.json`, "{}\n");
-  put("bundle/appimage/Dure_0.2.63_amd64.AppImage", "patched image");
+  const appDir = tauriAppImage(root);
   stageCli(root);
-  return { root, bundleRoot: path.join(root, "bundle"), appDir: path.join(root, appDir) };
+  return { root, bundleRoot: path.join(root, "bundle"), appDir };
 }
 
 function chmodDirectories(directory, mode) {
@@ -295,6 +305,7 @@ test("restores the exact bundled executables linuxdeploy rewrote, adds the Dure 
     root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64",
     repack: () => { throw new Error("must not repack"); },
   })).toEqual({ restored: [], addedDureCli: false, settledModes: 0 });
+  expect(fs.readdirSync(path.join(value.bundleRoot, "appimage")).sort()).toEqual(["Dure.AppDir", "Dure_0.2.63_amd64.AppImage"]);
   // An AppDir holding another payload is refused.
   fs.appendFileSync(path.join(cli, "current/install.json"), " ");
   expect(() => finishAppImage({ root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64" }))
@@ -539,6 +550,34 @@ test("keeps the original AppImage when the repacked one does not hold the source
     },
   })).toThrow("the repacked AppImage changed usr/bin/hmux-runtime");
   expect(fs.readFileSync(path.join(value.bundleRoot, "appimage/Dure_0.2.63_amd64.AppImage"), "utf8")).toBe("patched image");
+});
+
+test("refuses to finish again after a finish that stopped, until tauri build writes the bundle again", () => {
+  const value = patchedBundle();
+  const appimage = path.join(value.bundleRoot, "appimage");
+  const tauriImage = path.join(appimage, "Dure_0.2.63_amd64.AppImage");
+  const image = imageOf(value.appDir);
+  expect(() => finishAppImage({
+    root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64",
+    repack: image.repack,
+    extract(repacked) {
+      fs.rmSync(`${repacked}.tree`, { recursive: true });
+      throw new Error("the runner stopped");
+    },
+  })).toThrow("the runner stopped");
+  // The AppDir now looks finished beside Tauri's image.
+  const rerun = () => finishAppImage({ root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64", ...imageOf(value.appDir) });
+  expect(rerun).toThrow(`a finish of ${appimage} stopped before it wrote the AppImage; run tauri build again, then finish`);
+  expect(fs.readFileSync(tauriImage, "utf8")).toBe("patched image");
+
+  // tauri build writes the AppDir and a new image.
+  fs.rmSync(value.appDir, { recursive: true });
+  tauriAppImage(value.root);
+  const later = new Date(fs.statSync(tauriImage).mtimeMs + 60_000);
+  fs.utimesSync(tauriImage, later, later);
+  expect(rerun()).toMatchObject({ addedDureCli: true });
+  expect(fs.readFileSync(tauriImage, "utf8")).toBe("repacked image");
+  expect(fs.readdirSync(appimage).sort()).toEqual(["Dure.AppDir", "Dure_0.2.63_amd64.AppImage"]);
 });
 
 test("refuses an AppDir without the bundled Hmux runtime", () => {

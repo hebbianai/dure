@@ -14,6 +14,9 @@
 //     - Both packages: every entry is packed with the packaged modes (0755
 //       for directories and executables, 0644 for data), and each finished
 //       package is checked to carry no entry with group or other write access.
+//     A finish that stopped part way leaves the AppImage's AppDir edited
+//     beside Tauri's image; finishing that bundle again is refused until
+//     `tauri build` writes it again.
 //     - Backend payload: the staged Dure CLI payload alone, as a gzip tar in
 //       <bundle-root>/backend, which `dure backend install` sends to a Linux
 //       host in place of the whole Debian package. Written anew on every run
@@ -81,6 +84,10 @@ const DURE_CLI = `resources/${LINUX_BACKEND_PAYLOAD_ROOT}`;
 const DURE_CLI_EXECUTABLES = ["node", "dure-control-plane", "dure-claude-process-relay", "hmux", "hmux-runtime"];
 
 const digest = (algorithm, file) => createHash(algorithm).update(fs.readFileSync(file)).digest("hex");
+const fileIdentity = (file) => {
+  const stat = fs.statSync(file);
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+};
 
 /** A package must be a regular, nonempty file, never a link or a stub. */
 function requirePackageFile(file) {
@@ -291,6 +298,16 @@ export function finishAppImage({
     throw new Error(`expected one AppDir and one AppImage in ${directory}`);
   }
   const appDir = path.join(directory, appDirs[0]);
+  const image = path.join(directory, images[0]);
+  // Finishing edits the AppDir in place, so a finish that stopped leaves an
+  // AppDir that looks finished beside the image Tauri wrote. Until the
+  // finished image replaces that one, a marker names it.
+  const pending = path.join(directory, ".finish-pending");
+  const tauriImage = fileIdentity(image);
+  if (fs.existsSync(pending) && fs.readFileSync(pending, "utf8") === tauriImage) {
+    throw new Error(`a finish of ${directory} stopped before it wrote the AppImage; run tauri build again, then finish`);
+  }
+  fs.writeFileSync(pending, tauriImage);
   const product = appDirs[0].slice(0, -".AppDir".length);
   const cliTarget = path.join(appDir, "usr/lib", product, DURE_CLI);
   // The payload goes in before the executables are listed, so its own
@@ -310,9 +327,9 @@ export function finishAppImage({
   // The image keeps the AppDir's modes; linuxdeploy copies some files with modes no package should carry.
   const settledModes = settlePackagedModes(appDir).length;
   if (restored.length === 0 && !addedCli && settledModes === 0) {
+    fs.rmSync(pending);
     return { restored, addedDureCli: false, settledModes };
   }
-  const image = path.join(directory, images[0]);
   const repacked = path.join(directory, `.${images[0]}.repacked`);
   fs.rmSync(repacked, { force: true });
   repack(appDir, repacked, arch);
@@ -340,6 +357,7 @@ export function finishAppImage({
     fs.rmSync(scratch, { recursive: true, force: true });
   }
   fs.renameSync(repacked, image);
+  fs.rmSync(pending);
   return { restored, addedDureCli: addedCli, settledModes };
 }
 
