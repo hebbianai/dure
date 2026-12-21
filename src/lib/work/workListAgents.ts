@@ -1,9 +1,11 @@
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
+import { isAgentPinned } from "@/lib/agents/agentPin";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { agentKey, type ListAgent } from "@/lib/work/conversationList";
+import type { PinnedPanes } from "@/lib/workspace/pane/panePin";
 import type { Agent } from "@/types";
 
 /** The menu and CLI use the same backend identity and list membership.
@@ -13,7 +15,8 @@ export function workListAgents(
 	relations: AgentRelations,
 	needsPerson: NeedsPersonMap,
 	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
-	activityTimes?: ReadonlyMap<Agent, number>,
+	activityTimes: ReadonlyMap<Agent, number> | undefined,
+	pins: PinnedPanes,
 ) {
 	const named = new Map<string, Agent[]>();
 	for (const agent of agents) named.set(agent.id, [...(named.get(agent.id) ?? []), agent]);
@@ -36,6 +39,7 @@ export function workListAgents(
 		const lead = leadOf(profile, manager);
 		return {
 			id, app, profile,
+			pinned: isAgentPinned(pins, profile, id),
 			managed: manager !== undefined,
 			...(lead === undefined ? {} : { lead: agentKey(agentBackendProfileId(lead), lead.id) }),
 			leads: relations.managedBy(id).length > 0,

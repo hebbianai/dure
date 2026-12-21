@@ -1,10 +1,10 @@
-// What a right-click on a row of the new Work screen's list (#2965) offers
+// What the Work list and the conversation title offer
 // beside the agent's own menu, as data: the list draws these in order and
 // runs each by its `action`. A new entry is added here.
 import { t } from "@/lib/i18n";
 
 export type WorkRowMenuAction =
-	| "mute" | "unmute" | "openWindow"
+	| "pin" | "unpin" | "copySessionId" | "mute" | "unmute" | "openWindow"
 	| "read" | "unread" | "copy" | "hide" | "restore" | "delete";
 
 export interface WorkRowMenuEntry {
@@ -15,6 +15,10 @@ export interface WorkRowMenuEntry {
 export interface WorkRowMenuContext {
 	/** One of this app's agents: the rest of its menu applies to it. */
 	readonly appAgent: boolean;
+	/** The title offers the session ID. The list offers the conversation ID. */
+	readonly inHeader?: boolean;
+	readonly hasSessionId?: boolean;
+	readonly pinned?: boolean;
 	/** Whether the person muted its alerts; unknown for an agent this app
 	 * doesn't list. */
 	readonly notificationsMuted?: boolean;
@@ -29,7 +33,15 @@ export interface WorkRowMenuContext {
  * this app doesn't list has only what works without the agent's record. */
 export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRowMenuEntry[] {
 	const entries: WorkRowMenuEntry[] = [];
-	if (context.unread !== undefined) {
+	if (context.appAgent) {
+		entries.push(context.pinned
+			? { action: "unpin", label: t("workspace.pane.unpin") }
+			: { action: "pin", label: t("workspace.pane.pin") });
+		if (context.inHeader && context.hasSessionId) {
+			entries.push({ action: "copySessionId", label: t("work.conversation.copySessionId") });
+		}
+	}
+	if (!context.inHeader && context.unread !== undefined) {
 		entries.push(context.unread
 			? { action: "read", label: t("work.row.markRead") }
 			: { action: "unread", label: t("work.row.markUnread") });
@@ -44,6 +56,7 @@ export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRo
 				: { action: "mute", label: t("agents.notifications.mute") },
 		);
 	}
+	if (context.inHeader) return entries;
 	if (context.unread !== undefined) {
 		entries.push({ action: "copy", label: t("sessions.actions.copyConversationId") });
 	}

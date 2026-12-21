@@ -41,6 +41,7 @@ export type WorkRow = WorkConversationRow<WorkListAgent>;
  * row it shows (`shownWorkRow`). */
 export function useWorkConversations() {
 	const direct = useDirectConversations();
+	const pins = useStore((state) => state.pinnedPanes);
 	const agents = useStore((state) => state.agents);
 	const relations = useAgentRelations();
 	const needsPerson = useNeedsPerson();
@@ -52,11 +53,11 @@ export function useWorkConversations() {
 	const base = useMemo(
 		() =>
 			workConversationList(
-				workListAgents(agents, relations, needsPerson, displayStates, activityTimes),
+				workListAgents(agents, relations, needsPerson, displayStates, activityTimes, pins),
 				direct.rows,
 				startedKey,
 			),
-		[agents, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey],
+		[agents, pins, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey],
 	);
 	const choices = useWorkListChoices();
 	const projects = useStore((state) => state.projects);
@@ -79,6 +80,11 @@ export function useWorkConversations() {
 }
 
 export { workRowKeyOf };
+
+/** Work and the agent's pane share the pin on its backend. */
+export function setWorkRowPinned(row: WorkRow, pinned: boolean): void {
+	if (row.agent) useStore.getState().setAgentPinned(row.agent.profile, row.agent.id, pinned);
+}
 
 /** What a row calls its agent: the app's title for it, else the name its
  * conversation gives it. */
