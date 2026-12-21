@@ -27,7 +27,13 @@ const EVERYTHING: AppCommandContext = {
 	hasNextUp: true,
 	devBuild: true,
 	proInterface: true,
-	views: ["work", "spaces", "channels", "recovery", "files", "ssh"],
+	views: [
+		{ key: "work", name: "Work", keywords: ["work"] },
+		{ key: "spaces", name: "Spaces", keywords: ["spaces"] },
+		{ key: "recovery", name: "Sessions", keywords: ["sessions", "history"] },
+		{ key: "ssh", name: "SSH", keywords: ["ssh"] },
+		{ key: '["dure.github","dure.github.views","dure.github.issues"]', name: "GitHub", keywords: ["GitHub"] },
+	],
 	shownView: "spaces",
 };
 
@@ -152,16 +158,14 @@ function viewRows(context = EVERYTHING) {
 }
 
 describe("view commands (#2847)", () => {
-	it("opens every view the window can open but the one on screen, in the rail's order", () => {
+	it("opens every view the window can open but the one on screen, in its order", () => {
 		const rows = viewRows();
-		expect(rows.map(({ title }) => title)).toEqual([
-			t("search.appCommand.showView", { name: t("work.title") }),
-			t("search.appCommand.showView", { name: t("team.title") }),
-			t("search.appCommand.showView", { name: t("common.session") }),
-			t("search.appCommand.showView", { name: t("common.file") }),
-			t("search.appCommand.showView", { name: "SSH" }),
-		]);
-		expect(rows[2]?.action).toEqual({
+		expect(rows.map(({ title }) => title)).toEqual(
+			["Work", "Sessions", "SSH", "GitHub"].map((name) =>
+				t("search.appCommand.showView", { name }),
+			),
+		);
+		expect(rows[1]?.action).toEqual({
 			type: "app-command",
 			command: "open-view",
 			view: "recovery",
@@ -169,9 +173,9 @@ describe("view commands (#2847)", () => {
 	});
 
 	it("offers the view on screen once the sidebar is folded", () => {
-		expect(appCommandViewTargets({ ...EVERYTHING, shownView: null })).toContain(
-			"spaces",
-		);
+		expect(
+			appCommandViewTargets({ ...EVERYTHING, shownView: null }).map(({ key }) => key),
+		).toContain("spaces");
 	});
 
 	it("offers no view the window cannot open", () => {
@@ -268,10 +272,11 @@ describe("app command matching", () => {
 	});
 
 	it("finds a view off the rail by its name", () => {
-		expect(firstId(`> ${t("common.session")}`)).toBe(
-			"command:app:open-view:recovery",
-		);
+		expect(firstId("> sessions")).toBe("command:app:open-view:recovery");
 		expect(firstId("> ssh")).toBe("command:app:open-view:ssh");
+		expect(firstId("> github")).toBe(
+			'command:app:open-view:["dure.github","dure.github.views","dure.github.issues"]',
+		);
 	});
 
 	it("finds a Space by its name", () => {

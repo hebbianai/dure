@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 	permissionByRoot: new Map<string, DurePluginPermissionSnapshot>(),
 }));
 
-vi.mock("@/components/plugins/usePluginPermissionWorkspace", () => ({
+vi.mock("@/lib/plugins/usePluginPermissionWorkspace", () => ({
 	usePluginPermissionWorkspace: ({ workspaceRoot }: { workspaceRoot: string }) => ({
 		permission: mocks.permissionByRoot.get(workspaceRoot) ?? null,
 		permissionLoaded: true,

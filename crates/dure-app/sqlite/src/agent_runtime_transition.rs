@@ -661,7 +661,40 @@ pub(crate) async fn update_selection(
             "selection revision changed before commit",
         ));
     }
+    if target.provider_id != source.provider_id {
+        move_agent_provider_on(connection, source, target).await?;
+    }
     crate::agent_queue::settle_for_selection_on(connection, target, target.updated_at_ms).await
+}
+
+/// The durable Agent goes on with the provider its new selection runs
+/// (#2857), in the commit that selects it.
+async fn move_agent_provider_on(
+    connection: &mut SqliteConnection,
+    source: &AgentRuntimeSelectionV1,
+    target: &AgentRuntimeSelectionV1,
+) -> Result<(), DomainStoreErrorV1> {
+    let moved = sqlx::query(
+        r#"
+        UPDATE agents SET provider_id = ?2, updated_at_ms = MAX(updated_at_ms, ?4)
+        WHERE agent_id = ?1 AND provider_id = ?3
+        "#,
+    )
+    .bind(target.agent_id.as_str())
+    .bind(target.provider_id.as_str())
+    .bind(source.provider_id.as_str())
+    .bind(target.updated_at_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("commit_agent_provider", error))?;
+    if moved.rows_affected() != 1 {
+        return Err(identity_conflict(
+            "agent runtime selection",
+            source.agent_id.as_str(),
+            "the durable Agent no longer runs the source's provider",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn selection_on(
