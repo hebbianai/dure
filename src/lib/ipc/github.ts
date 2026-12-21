@@ -325,3 +325,102 @@ export async function ghWorkspaceProjects(
 			}
 		: result;
 }
+
+export interface GitHubIssueSummary {
+	readonly number: number;
+	readonly title: string;
+	readonly closed: boolean;
+	readonly url?: string;
+}
+
+export interface GitHubBranchPullRequest {
+	readonly number: number;
+	readonly title: string;
+	readonly state: "open" | "closed" | "merged";
+	readonly headRefName: string;
+	readonly url?: string;
+}
+
+/** Reads an issue's title and open/closed state from `gh` in a local checkout. */
+export async function ghIssueSummary(
+	repoPath: string,
+	number: number,
+): Promise<GitHubIssueSummary | null> {
+	try {
+		const out = await ghExec(
+			["issue", "view", String(number), "--json", "number,title,state,url"],
+			{ repo: repoPath, timeoutMs: 12_000 },
+		);
+		if (out.code !== 0) return null;
+		const raw = JSON.parse(out.stdout) as Record<string, unknown>;
+		if (
+			typeof raw.number !== "number" ||
+			typeof raw.title !== "string" ||
+			typeof raw.state !== "string"
+		) {
+			return null;
+		}
+		return {
+			number: raw.number,
+			title: raw.title,
+			closed: raw.state.toUpperCase() === "CLOSED",
+			...(typeof raw.url === "string" ? { url: raw.url } : {}),
+		};
+	} catch {
+		return null;
+	}
+}
+
+/** Finds the pull request whose head branch is `branch` in a local checkout.
+ * Prefers an open pull request when more than one shares the branch name. */
+export async function ghPullRequestForBranch(
+	repoPath: string,
+	branch: string,
+): Promise<GitHubBranchPullRequest | null> {
+	try {
+		const out = await ghExec(
+			[
+				"pr",
+				"list",
+				"--head",
+				branch,
+				"--state",
+				"all",
+				"--json",
+				"number,title,state,url,headRefName",
+				"--limit",
+				"5",
+			],
+			{ repo: repoPath, timeoutMs: 12_000 },
+		);
+		if (out.code !== 0) return null;
+		const parsed = JSON.parse(out.stdout);
+		if (!Array.isArray(parsed)) return null;
+		const matching: GitHubBranchPullRequest[] = [];
+		for (const item of parsed) {
+			if (typeof item !== "object" || item === null) continue;
+			const raw = item as Record<string, unknown>;
+			if (
+				typeof raw.number !== "number" ||
+				typeof raw.title !== "string" ||
+				typeof raw.state !== "string" ||
+				raw.headRefName !== branch
+			) {
+				continue;
+			}
+			const upper = raw.state.toUpperCase();
+			const state =
+				upper === "OPEN" ? "open" : upper === "MERGED" ? "merged" : "closed";
+			matching.push({
+				number: raw.number,
+				title: raw.title,
+				state,
+				headRefName: raw.headRefName,
+				...(typeof raw.url === "string" ? { url: raw.url } : {}),
+			});
+		}
+		return matching.find((pr) => pr.state === "open") ?? matching[0] ?? null;
+	} catch {
+		return null;
+	}
+}

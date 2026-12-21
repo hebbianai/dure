@@ -88,8 +88,8 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
   "work-side": {
     page: "scripts/qa/work-side.fixture.html",
     viewport: { width: 1200, height: 760 },
-    scenes: ["work", "about"],
-    about: "A Work conversation with its right-side tabs open (Work and About)",
+    scenes: ["work", "team", "about"],
+    about: "A Work conversation with its right-side tabs open (Work, Team, and About)",
   },
 });
 

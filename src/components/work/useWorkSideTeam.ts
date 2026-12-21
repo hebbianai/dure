@@ -1,0 +1,216 @@
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
+import { useAgentRelations } from "@/components/agents/useAgentRelations";
+import { useAgentRowTitles } from "@/components/agents/useAgentRowFacts";
+import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
+import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { pendingApproval } from "@/lib/agents/approvalRequest";
+import { pendingQuestion } from "@/lib/agents/questionRequest";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import {
+	readWorkClaims,
+	workClaimUnsupported,
+	type WorkClaimRecordV1,
+} from "@/lib/ipc/dureWorkClaims";
+import { useDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { waitsForPerson } from "@/lib/team/recentConversations";
+import {
+	buildWorkTeamJobs,
+	collectTeamGithubTargets,
+	matchClaimsByAgent,
+	type TeamAgentFact,
+	type TeamJobsView,
+} from "@/lib/work/workSideTeam";
+import { workTeamGithubCache } from "@/lib/work/workTeamGithub";
+import { useStore } from "@/store";
+import type { Agent } from "@/types";
+
+function backendProfileOf(agent: Agent): string {
+	return agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
+}
+
+function directAgentId(direct: DirectConversation): string | undefined {
+	return direct.with.find((party) => party.kind === "agent" && party.agentId)
+		?.agentId;
+}
+
+/** Reads the lead agent's direct managed agents, their backend work claims
+ * (`work_claim.list`), and cached desktop `gh` issue/PR metadata, returning
+ * the Team tab's grouped job rows. */
+export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
+	const relations = useAgentRelations();
+	const managedIds = relations.managedBy(leadAgentId);
+	const titles = useAgentRowTitles(managedIds);
+	const needsPerson = useNeedsPerson();
+	const displayStates = useAgentAttention((state) => state.displayStates);
+	const direct = useDirectConversations();
+	// Re-evaluates relative times and the 7-day finished cutoff on day rollovers.
+	const dayStart = useLocalDayTick();
+
+	const managedAgents = useStore(
+		useShallow((state) => {
+			const byId = new Map(state.agents.map((each) => [each.id, each]));
+			return managedIds
+				.map((id) => byId.get(id))
+				.filter((each): each is Agent => each !== undefined);
+		}),
+	);
+	const projectPaths = useStore(
+		useShallow((state) => {
+			const map = new Map<string, string>();
+			for (const project of state.projects) {
+				if (project.kind === "local" && project.path) {
+					map.set(project.id, project.path);
+				}
+			}
+			return map;
+		}),
+	);
+	const runtimeBySession = useStore((state) => state.sessionAgentRuntimeState);
+	const activityTimes = useAgentsActivityAt(managedAgents);
+
+	const profileKey = useMemo(() => {
+		const profiles = new Set<string>();
+		for (const agent of managedAgents) profiles.add(backendProfileOf(agent));
+		return [...profiles].sort().join("\0");
+	}, [managedAgents]);
+
+	const [claimsByProfile, setClaimsByProfile] = useState<
+		Readonly<Record<string, readonly WorkClaimRecordV1[]>>
+	>({});
+
+	useEffect(() => {
+		if (!profileKey) {
+			setClaimsByProfile({});
+			return;
+		}
+		const profiles = profileKey.split("\0");
+		let cancelled = false;
+		void Promise.all(
+			profiles.map(async (profile) => {
+				try {
+					const result = await readWorkClaims(profile);
+					return [profile, result.claims] as const;
+				} catch (error) {
+					if (workClaimUnsupported(error)) return [profile, []] as const;
+					return [profile, []] as const;
+				}
+			}),
+		).then((entries) => {
+			if (cancelled) return;
+			const next: Record<string, readonly WorkClaimRecordV1[]> = {};
+			for (const [profile, claims] of entries) next[profile] = claims;
+			setClaimsByProfile(next);
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [profileKey, managedIds.length]);
+
+	const allClaims = useMemo(
+		() => Object.values(claimsByProfile).flat(),
+		[claimsByProfile],
+	);
+
+	const agentFacts = useMemo<readonly TeamAgentFact[]>(() => {
+		const directByAgent = new Map<string, DirectConversation>();
+		for (const row of direct.rows) {
+			const id = directAgentId(row);
+			if (!id) continue;
+			const key = `${row.source.profile}\n${id}`;
+			if (!directByAgent.has(key)) directByAgent.set(key, row);
+		}
+		const titleById = new Map<string, string>();
+		for (let i = 0; i < managedIds.length; i += 1) {
+			const title = titles[i];
+			if (title) titleById.set(managedIds[i], title);
+		}
+
+		return managedAgents.map((agent): TeamAgentFact => {
+			const profile = backendProfileOf(agent);
+			const selectKey = `${profile}\n${agent.id}`;
+			const conversation = directByAgent.get(selectKey);
+			const runtime = runtimeBySession[agent.sessionId];
+			const question = pendingQuestion(runtime);
+			const approval = pendingApproval(runtime);
+			const convWaits = conversation !== undefined && waitsForPerson(conversation);
+			const waits = needsPerson.has(agent.id) || convWaits;
+			const waitingWords =
+				question?.request.questions[0]?.question ??
+				(approval
+					? (approval.request.summary ?? approval.request.toolName)
+					: undefined) ??
+				(convWaits ? conversation.newest.text : undefined);
+			const atMs =
+				conversation?.newest.atMs ?? activityTimes.get(agent.id);
+			const localRepoPath =
+				agent.worktreePath && projectPaths.has(agent.projectId)
+					? agent.worktreePath
+					: projectPaths.get(agent.projectId);
+			return {
+				id: agent.id,
+				profile,
+				selectKey,
+				title: titleById.get(agent.id) ?? agent.name,
+				provider: agent.provider,
+				sessionId: agent.sessionId,
+				...(agent.worktreePath ? { worktreePath: agent.worktreePath } : {}),
+				...(localRepoPath ? { localRepoPath } : {}),
+				displayState: displayStates[agent.id],
+				waits,
+				...(waitingWords ? { waitingWords } : {}),
+				...(atMs === undefined ? {} : { atMs }),
+			};
+		});
+	}, [
+		managedAgents,
+		managedIds,
+		titles,
+		direct.rows,
+		runtimeBySession,
+		needsPerson,
+		activityTimes,
+		projectPaths,
+		displayStates,
+	]);
+
+	const githubTargets = useMemo(() => {
+		const matched = matchClaimsByAgent(allClaims, agentFacts);
+		return collectTeamGithubTargets(matched, agentFacts);
+	}, [allClaims, agentFacts]);
+
+	useEffect(() => {
+		for (const target of githubTargets.issues) {
+			void workTeamGithubCache.ensureIssue(target.repoPath, target.number);
+		}
+		for (const target of githubTargets.branches) {
+			void workTeamGithubCache.ensurePullRequest(target.repoPath, target.branch);
+		}
+	}, [githubTargets]);
+
+	const githubVersion = useSyncExternalStore(
+		workTeamGithubCache.subscribe,
+		workTeamGithubCache.getVersion,
+		workTeamGithubCache.getVersion,
+	);
+
+	return useMemo(() => {
+		void githubVersion;
+		void dayStart;
+		return buildWorkTeamJobs({
+			agents: agentFacts,
+			claims: allClaims,
+			github: {
+				issue: (repoPath, number) =>
+					workTeamGithubCache.peekIssue(repoPath, number),
+				pullRequest: (repoPath, branch) =>
+					workTeamGithubCache.peekPullRequest(repoPath, branch),
+			},
+			nowMs: Date.now(),
+		});
+	}, [agentFacts, allClaims, githubVersion, dayStart]);
+}
