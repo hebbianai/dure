@@ -1035,8 +1035,8 @@ hosted macOS runners, the Windows installer and what runs on pushes to `main`.
 job of the public checks runs each suite, where that job runs for your pull
 request, and what to write in it. A pull request from a fork runs these jobs;
 when your account is new to GitHub and nothing of yours is merged here yet, they
-first wait for a maintainer's approval ([step 6](#your-first-pull-request)). One
-from a branch of this repository, a maintainer's, runs only the first two rows:
+first wait for a maintainer's approval ([step 6](#your-first-pull-request)). A
+maintainer's, from a branch of this repository, runs only the first two rows:
 its Rust jobs run in the merge queue and on `main`, unless it has the label
 `ci: macos`.
 

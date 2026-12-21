@@ -32,20 +32,23 @@
 // that reaches the pushed commit, the push run repeats no code check; a commit
 // that skipped the queue stops it there, and the push run checks the rest.
 //
-// A pull request from a branch of this repository runs only the quick checks:
+// A maintainer's pull request, from a branch of this repository and not opened by
+// Dependabot, runs only the quick checks:
 // documentation, the store steps, types and lint, and the JavaScript suites. Its
 // Rust and macOS jobs run in its merge queue entry and on main (the Dure lead,
 // 2026-12-21, #2866: the account's hosted machines were full of pull request runs
 // while the queue's waited for one). A fork's pull request runs every check, for
-// nobody else runs its code before a maintainer queues it.
+// nobody else runs its code before a maintainer queues it, and so does Dependabot's,
+// whose updates of dependencies fail on the Rust that uses them.
 //
 // A pull request leaves the checks that need a hosted macOS runner to its merge
 // queue entry, unless somebody asks for them with a label
-// (lib/pull-request-macos-checks.mjs). On a branch of this repository the label
+// (lib/pull-request-macos-checks.mjs). On a maintainer's pull request the label
 // brings back every check the quick ones leave out. Only pull requests do: their runs are
 // evidence for no commit of main, and every other event runs the ones it waits for.
-// Linux formats and lints the same code on the pull request (runLinuxLints), and in
-// every other run, so that a commit is never released past a lint nobody ran.
+// Linux formats and lints the same code on a fork's pull request (runLinuxLints), and
+// in every run but a maintainer's pull request, so that a commit is never released
+// past a lint nobody ran.
 //
 // The plan also names the commit it verifiably compared against, so checks
 // relative to a base (the god-file growth check) measure the same change. A
@@ -156,8 +159,8 @@ const PLAN_KEYS = Object.freeze([
 // against (empty when it could not compare).
 const PLAN_OUTPUT_KEYS = Object.freeze([...PLAN_KEYS, "comparisonBase"]);
 const planOutputName = (key) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
-// What a pull request from a branch of this repository leaves to its merge queue
-// entry and main: every job but the quick ones (runCodeChecks).
+// What a maintainer's pull request leaves to its merge queue entry and main: every
+// job but the quick ones (runCodeChecks).
 const LEFT_TO_THE_QUEUE = Object.freeze(PLAN_KEYS.filter((key) => key !== "runCodeChecks"));
 // Each code job must succeed when its plan output selects it and be skipped
 // otherwise.
@@ -351,8 +354,9 @@ export function planPublicCi({
   passedInPullRequest = [],
   // The ref the run is on, as GITHUB_REF names it.
   ref = "",
-  // Whether a pull request's branch is in this repository, not a fork's.
-  fromThisRepository = false,
+  // Whether a pull request is a maintainer's: from a branch of this repository, and
+  // not opened by Dependabot.
+  maintainerBranch = false,
   cwd = process.cwd(),
   environment = process.env,
 }) {
@@ -360,9 +364,10 @@ export function planPublicCi({
   // The long tests of main's commits, and of the release tags made from them, run there.
   const tag = /^refs\/tags\/(.+)$/.exec(ref)?.[1];
   const longTestsElsewhere = ref === "refs/heads/main" || (tag !== undefined && isReleaseTag(tag));
-  const quickChecksOnly = eventName === "pull_request" && fromThisRepository && !macosRequested;
-  const leftToTheQueue = (plan) => quickChecksOnly
-    ? { ...plan, ...Object.fromEntries(LEFT_TO_THE_QUEUE.map((key) => [key, false])), quickChecksOnly }
+  const quick = eventName === "pull_request" && maintainerBranch && !macosRequested;
+  // quickChecksOnly says that it left something out, which the run's page then explains.
+  const leftToTheQueue = (plan) => quick && LEFT_TO_THE_QUEUE.some((key) => plan[key])
+    ? { ...plan, ...Object.fromEntries(LEFT_TO_THE_QUEUE.map((key) => [key, false])), quickChecksOnly: true }
     : plan;
   const full = (reason) => leftToTheQueue({
     ...Object.fromEntries(
@@ -552,7 +557,7 @@ function main() {
       ref: process.env.GITHUB_REF,
       staleMainCacheJobs: (process.env.CI_STALE_MAIN_CACHES ?? "").split(",").filter(Boolean),
       passedInPullRequest: (process.env.CI_PASSED_IN_PULL_REQUEST ?? "").split(",").filter(Boolean),
-      fromThisRepository: process.env.CI_FROM_THIS_REPOSITORY === "true",
+      maintainerBranch: process.env.CI_MAINTAINER_BRANCH === "true",
     });
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     if (plan.quickChecksOnly && process.env.GITHUB_STEP_SUMMARY) {

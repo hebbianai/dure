@@ -192,12 +192,14 @@ describe("public CI main pushes", () => {
   it("gives the planner no actor identity, ref or credentials to exempt a push with", () => {
     const plan = workflow.jobs.plan.steps.find((step) => step.id === "plan");
     expect(Object.keys(plan.env).sort()).toEqual([
-      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_FROM_THIS_REPOSITORY", "CI_HEAD_SHA", "CI_MACOS_REQUEST", "CI_PASSED_IN_PULL_REQUEST",
+      "CI_BASE_SHA", "CI_EVENT_NAME", "CI_HEAD_SHA", "CI_MACOS_REQUEST", "CI_MAINTAINER_BRANCH", "CI_PASSED_IN_PULL_REQUEST",
       "CI_STALE_MAIN_CACHES", "CI_TIER",
     ]);
     // Only a pull request run can have it true, and a pull request's run is evidence for no
     // commit of main: its merge queue entry and main run every check whatever it says (#2866).
-    expect(plan.env.CI_FROM_THIS_REPOSITORY).toBe("${{ github.event.pull_request.head.repo.full_name == github.repository }}");
+    expect(plan.env.CI_MAINTAINER_BRANCH).toBe(
+      "${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' }}",
+    );
     // Only after-merge.yml sets it. It selects what no change waited for.
     expect(plan.env.CI_TIER).toBe("${{ inputs.tier }}");
     // Only a pull request run can have it, and it only adds checks.
@@ -2204,12 +2206,12 @@ describe("public CI change planning", () => {
     });
   });
 
-  describe("a pull request from a branch of this repository (#2866)", () => {
+  describe("a maintainer's pull request (#2866)", () => {
     const plan = (paths, options = {}) => {
       const fixture = repositoryFixture();
       for (const path of paths) fixture.write(path);
       const head = fixture.commit();
-      return planPublicCi({ ...fixture, head, eventName: "pull_request", fromThisRepository: true, ...options });
+      return planPublicCi({ ...fixture, head, eventName: "pull_request", maintainerBranch: true, ...options });
     };
     // Every job but the quick ones, which run the JavaScript suites, types and lint.
     const leftOut = [...Object.keys(RUST_JOB_SCOPES), "runMacosTurn", "macosInQueue", "runLinuxLints"];
@@ -2228,8 +2230,9 @@ describe("public CI change planning", () => {
         const quick = plan([path]);
         expect(quick, path).toMatchObject({ runCodeChecks: true, quickChecksOnly: true });
         for (const key of leftOut) expect(quick[key], `${path}: ${key}`).toBe(false);
-        // A fork's pull request runs them: nobody else runs its code before a maintainer queues it.
-        const fork = plan([path], { fromThisRepository: false });
+        // A fork's or Dependabot's pull request runs them: nobody else runs its code before a
+        // maintainer queues it.
+        const fork = plan([path], { maintainerBranch: false });
         expect(fork.quickChecksOnly, path).toBeUndefined();
         expect(Object.keys(RUST_JOB_SCOPES).some((key) => fork[key]), path).toBe(true);
         // The queue and main run every one of them, whoever's branch it was. Each plan has a
@@ -2237,7 +2240,7 @@ describe("public CI change planning", () => {
         const jobs = ({ comparisonBase, ...selection }) => selection;
         for (const eventName of ["merge_group", "push"]) {
           expect(jobs(plan([path], { eventName })), `${path}: ${eventName}`)
-            .toEqual(jobs(plan([path], { eventName, fromThisRepository: false })));
+            .toEqual(jobs(plan([path], { eventName, maintainerBranch: false })));
         }
       }
     });
@@ -2252,32 +2255,42 @@ describe("public CI change planning", () => {
       const uncompared = plan(["src-tauri/src/lib.rs"], { base: "a".repeat(40) });
       expect(uncompared).toMatchObject({ runCodeChecks: true, quickChecksOnly: true, reason: "comparison-unavailable" });
       for (const key of leftOut) expect(uncompared[key], key).toBe(false);
-      expect(plan(["README.md"])).toMatchObject({ runCodeChecks: false, runMacosTurn: false });
+      // It says it left something out only when it did.
+      const documentation = plan(["README.md"]);
+      expect(documentation).toMatchObject({ runCodeChecks: false, runMacosTurn: false });
+      expect(documentation.quickChecksOnly).toBeUndefined();
+      expect(plan(["src/app.ts"]).quickChecksOnly).toBeUndefined();
     });
 
     it("learns from the workflow whose branch it is, and says on the run's page where the other checks run", () => {
       const step = workflow.jobs.plan.steps.find((candidate) => candidate.id === "plan");
-      const fromHere = (event_name, head) =>
-        String(evaluateExpression(step.env.CI_FROM_THIS_REPOSITORY, {
-          github: { event_name, repository: "hebbianai/dure", event: head ? { pull_request: { head: { repo: { full_name: head } } } } : {} },
+      const maintainers = (event_name, head, login = "komojini") =>
+        String(evaluateExpression(step.env.CI_MAINTAINER_BRANCH, {
+          github: {
+            event_name,
+            repository: "hebbianai/dure",
+            event: head ? { pull_request: { head: { repo: { full_name: head } }, user: { login } } } : {},
+          },
         }));
-      expect(fromHere("pull_request", "hebbianai/dure")).toBe("true");
-      expect(fromHere("pull_request", "somebody/dure")).toBe("false");
-      expect(fromHere("merge_group")).toBe("false");
+      expect(maintainers("pull_request", "hebbianai/dure")).toBe("true");
+      expect(maintainers("pull_request", "somebody/dure")).toBe("false");
+      expect(maintainers("pull_request", "hebbianai/dure", "dependabot[bot]")).toBe("false");
+      expect(maintainers("merge_group")).toBe("false");
+      expect(maintainers("push")).toBe("false");
 
       const fixture = repositoryFixture();
       fixture.write("src-tauri/src/lib.rs");
       const head = fixture.commit();
       const output = join(fixture.cwd, "output.txt");
       const summary = join(fixture.cwd, "summary.md");
-      const run = (fromThisRepository) => spawnSync(process.execPath, [join(repositoryRoot, "scripts/public-ci.mjs"), "plan"], {
+      const run = (maintainerBranch) => spawnSync(process.execPath, [join(repositoryRoot, "scripts/public-ci.mjs"), "plan"], {
         cwd: fixture.cwd,
         env: {
           ...withoutLocalGitOverrides(),
           CI_EVENT_NAME: "pull_request",
           CI_BASE_SHA: fixture.base,
           CI_HEAD_SHA: head,
-          CI_FROM_THIS_REPOSITORY: fromThisRepository,
+          CI_MAINTAINER_BRANCH: maintainerBranch,
           GITHUB_OUTPUT: output,
           GITHUB_STEP_SUMMARY: summary,
         },

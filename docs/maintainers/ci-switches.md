@@ -137,8 +137,9 @@ one goes on at the latest 15 minutes after it started.
 
 Pull requests leave their macOS checks to the merge queue, and the Windows
 installer to the nightly build, unless they have the label `ci: macos`
-([rule](ci.md#macos-checks-on-a-pull-request)). While the repository has the
-label `ci: macos on every pull request`, every pull request runs both itself
+([rule](ci.md#macos-checks-on-a-pull-request)). A maintainer's pull request also
+leaves its other Rust jobs to the queue. While the repository has the label
+`ci: macos on every pull request`, every pull request runs all of them itself
 again.
 
 ```sh
