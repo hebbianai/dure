@@ -1002,6 +1002,9 @@ async fn apply_provider_event_on(
             AgentTimelineMutationV1::StartSession { item } => {
                 timeline_changed |= start_session_on(connection, &binding, item).await?;
             }
+            AgentTimelineMutationV1::StartTurn { item } => {
+                timeline_changed |= start_turn_on(connection, &binding, item).await?;
+            }
             AgentTimelineMutationV1::RecordChange { item, unsaid } => {
                 timeline_changed |= record_change_on(connection, &binding, item, unsaid).await?;
             }
@@ -1967,6 +1970,24 @@ async fn start_session_on(
     .map_err(|error| map_sqlx("read_agent_session_lifecycle", error))?;
     if newest.as_deref() == Some("session_ready")
         || has_timeline_item(connection, binding, &item.item_id).await?
+    {
+        return Ok(false);
+    }
+    append_item_on(connection, binding, item).await
+}
+
+/// Starts a turn the provider began by itself unless a turn is active
+/// ([`AgentTimelineMutationV1::StartTurn`]). The check and the row share the
+/// write transaction with every prompt's admission, so of a prompt's turn
+/// and the provider's, whichever the store saw first is the running turn.
+async fn start_turn_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    item: &AgentTimelineItemDraftV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    if active_turn_for_session(connection, binding)
+        .await?
+        .is_some()
     {
         return Ok(false);
     }

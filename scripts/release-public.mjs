@@ -20,11 +20,9 @@ import {
   releaseCargoWorkspacesAt,
 } from "./lib/release-candidate.mjs";
 import { releasePushRemote } from "./lib/release-push.mjs";
-import {
-  ciEvidenceGaps,
-  exactCiEvidenceRuns,
-  normalizeFullCommitSha,
-} from "./lib/release-gate.mjs";
+import { normalizeFullCommitSha, releaseCiEvidence } from "./lib/release-gate.mjs";
+import { mainChecksReach, readCheckedMain } from "./public-ci.mjs";
+import { decidesChecks, parseNullDelimitedGitPaths } from "./lib/push-gate-scope.mjs";
 import {
   COMPATIBILITY_REPOSITORY,
   LINUX_SIGNING_JOB,
@@ -209,46 +207,25 @@ function requireReleaseAdmin() {
   }
 }
 
-function exactCi(sha) {
-  const runs = JSON.parse(
-    gh(
-      "run",
-      "list",
-      "--repo",
-      RELEASE_REPOSITORY,
-      "--commit",
-      sha,
-      "--workflow",
-      "public-repository.yml",
-      "--limit",
-      "30",
-      "--json",
-      "headSha,status,conclusion,databaseId,event,headBranch",
-    ),
-  );
-  // Any of these runs may carry the evidence; one can conclude success with its
-  // code jobs skipped, as a documentation-only push run does.
-  const observed = [];
-  for (const candidate of exactCiEvidenceRuns(sha, runs)) {
-    assert(
-      Number.isSafeInteger(candidate.databaseId) && candidate.databaseId > 0,
-      "release_exact_ci_run_id_invalid",
-    );
-    const gaps = ciEvidenceGaps(
-      api(
-        `repos/${RELEASE_REPOSITORY}/actions/runs/${candidate.databaseId}/jobs?filter=latest&per_page=100`,
-      ),
-    );
-    if (gaps.length === 0) return;
-    observed.push(`run ${candidate.databaseId}: ${gaps.join(", ")}`);
-  }
-  throw new Error(
-    `release_exact_ci_required: ${sha} (${observed.join("; ") || "no successful run"}); ` +
-      "run public-repository.yml on a ref at this commit and wait for it to succeed, " +
-      `for example \`gh workflow run public-repository.yml --repo ${RELEASE_REPOSITORY} --ref main\` ` +
-      "while main points at it",
-  );
-}
+// Main's checked commits, read once, for a Beta's commits.
+let checkedMain;
+const { exactCi, betaCi, releaseCommitsCi } = releaseCiEvidence({
+  gh,
+  api,
+  repository: RELEASE_REPOSITORY,
+  checksReach: (head) =>
+    mainChecksReach({ head, ...(checkedMain ??= readCheckedMain({ repository: RELEASE_REPOSITORY })) }),
+  // The tag as this checkout has it, never a branch of the same name.
+  checkFilesChanged: (since, head) => {
+    let tag;
+    try {
+      tag = git("rev-parse", "--verify", "--quiet", `refs/tags/${since}^{commit}`);
+    } catch {
+      return null;
+    }
+    return parseNullDelimitedGitPaths(run("git", ["diff", "--name-only", "-z", `${tag}...${head}`])).filter(decidesChecks);
+  },
+});
 
 function checkVersionCommit(tagSha, sourceSha, tag) {
   const version = releaseVersion(tag);
@@ -316,7 +293,10 @@ function preflight() {
     "",
     "release_clean_source_required",
   );
-  for (const sha of new Set([sourceSha, workflowSha])) exactCi(sha);
+  for (const sha of new Set([sourceSha, workflowSha])) {
+    if (selected.verification === "beta") betaCi(sha, { since: `v${selected.published ?? versions[0]}` });
+    else exactCi(sha);
+  }
   for (const repository of [RELEASE_REPOSITORY, COMPATIBILITY_REPOSITORY]) {
     for (const route of [
       `git/ref/tags/${selected.tag}`,
@@ -819,8 +799,7 @@ function promote() {
     proof.sourceSha,
   );
   checkVersionCommit(proof.tagSha, proof.sourceSha, tag);
-  for (const sha of new Set([proof.sourceSha, proof.workflowSha, proof.tagSha]))
-    exactCi(sha);
+  releaseCommitsCi(proof);
   const publicKey = JSON.parse(
     run("git", ["show", `${proof.tagSha}:src-tauri/tauri.conf.json`]),
   ).plugins.updater.pubkey;

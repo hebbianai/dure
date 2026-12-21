@@ -489,7 +489,7 @@ describe("headless runtime command", () => {
       });
       expect(calls).toEqual([
         {
-          profile: { id: "selected", transport: { kind }, deadlineMs: 45_000 },
+          profile: { id: "selected", transport: { kind }, deadlineMs: 185_000 },
           request: {
             requestId: "same-target-request",
             operation: "agent_runtime.transition",
@@ -504,6 +504,28 @@ describe("headless runtime command", () => {
       ]);
     },
   );
+
+  // A change waits for the Agent's lock, which an attach may hold for 90
+  // seconds, and the backend answers it within 180.
+  it.each([
+    ["a switch", 185_000, { args: ["switch", "agent-1", "terminal"] }],
+    ["a hibernate", 185_000, { args: ["hibernate", "agent-1"], expectedRevision: 1 }],
+    ["a wake", 185_000, { args: ["wake", "agent-1"], operationId: "operation-1", expectedRevision: 1 }],
+    ["a read", 45_000, { args: ["get", "agent-1"] }],
+    ["a read of the idle policy", 45_000, { args: ["idle"] }],
+    ["a switch with its own limit", 2_500, { args: ["switch", "agent-1", "terminal"], deadlineMs: 2_500 }],
+  ])("gives %s %i ms, whatever the saved profile says", async (_name, expected, command) => {
+    const limits = [];
+    await collectAgentRuntimeCommand({
+      ...command,
+      resolveBackend: async () => ({ profile: { id: "selected", transport: { kind: "local" }, deadlineMs: 10_000 } }),
+      requestBackend: async (profile, _request, options) => {
+        limits.push(Math.min(profile.deadlineMs, options.deadlineMs));
+        return { backend: { id: "selected" }, result: {} };
+      },
+    });
+    expect(limits).toEqual([expected]);
+  });
 
   it("projects a parked operation as state rather than successful replacement", async () => {
     const result = {

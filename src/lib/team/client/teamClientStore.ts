@@ -666,8 +666,8 @@ export function createTeamClientStore(
 				watchedListeners.delete(listener);
 			};
 		},
-		/** Reads who is in the organization again. */
-		readPeople: people.read,
+		/** Reads who is in again as after a watch that told of a change. */
+		readPeople: (organization: OrganizationId) => enqueue(organization, { conversations: false, people: true, roots: [] }),
 		/** Hears each place the person read in this store's window. */
 		observeReadMarks(listener: (mark: ReadMark) => void) {
 			readListeners.add(listener);
