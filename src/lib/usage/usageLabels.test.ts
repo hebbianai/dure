@@ -247,7 +247,7 @@ describe("account limit lines after a reset", () => {
 				pct: null,
 			},
 			separate: [
-				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2d", pct: 30 },
+				{ id: "seven_day_sonnet", label: "Weekly · Sonnet · resets in 2 days", pct: 30 },
 				{ id: "seven_day_lantern", label: `Another limit · reset ${at(nowSec - 86_400)}`, pct: null },
 			],
 		});
@@ -275,7 +275,7 @@ describe("account limit lines after a reset", () => {
 			],
 		});
 		expect(accountLimitLines(unknown, "Another limit", nowSec, "en").separate).toEqual([
-			{ id: "seven_day_lantern", label: "Another limit · resets in 2d", pct: 30 },
+			{ id: "seven_day_lantern", label: "Another limit · resets in 2 days", pct: 30 },
 		]);
 		// One window alone keeps its own name.
 		const alone = meter({

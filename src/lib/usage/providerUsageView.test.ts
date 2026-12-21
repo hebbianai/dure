@@ -116,14 +116,14 @@ describe("the Claude usage view: notices", () => {
 			"the account usage check measured the limits",
 			report(checked()),
 			"installed",
-			[t("usage.source.checkedAgo", { ago: "2m" }), sharedTokens],
+			[t("usage.source.checkedAgo", { ago: "2 min" }), sharedTokens],
 		],
 		[
 			"the last check failed and its reading is kept",
 			report(checked({ error: "claude_usage_rate_limited" })),
 			"installed",
 			[
-				t("usage.source.accountCheckFailedKeepLast", { ago: "2m" }),
+				t("usage.source.accountCheckFailedKeepLast", { ago: "2 min" }),
 				sharedTokens,
 			],
 		],
@@ -174,7 +174,7 @@ describe("the Claude usage view: notices", () => {
 			}),
 			"installed",
 			[
-				t("usage.source.statusLineCapturedDetail", { ago: "1m" }),
+				t("usage.source.statusLineCapturedDetail", { ago: "1 min" }),
 				t("usage.status.checkFailed"),
 				sharedTokens,
 			],
@@ -186,7 +186,7 @@ describe("the Claude usage view: notices", () => {
 			}),
 			"installed",
 			[
-				t("usage.source.statusLineCapturedDetail", { ago: "5m" }),
+				t("usage.source.statusLineCapturedDetail", { ago: "5 min" }),
 				sharedTokens,
 			],
 		],
@@ -281,7 +281,7 @@ describe("the Claude usage view: limits and metrics", () => {
 			{ id: "claude-weekly", kind: "general", value: "90%" },
 		]);
 		expect(view.limits[0]?.reset).toBe(
-			t("usage.reset.standalone", { reset: "2h" }),
+			t("usage.reset.standalone", { reset: "2 hr" }),
 		);
 		expect(view.limits[1]?.reset).toMatch(/^Resets \w+ at /);
 	});
@@ -309,7 +309,7 @@ describe("the Claude usage view: limits and metrics", () => {
 				value: "97%",
 				pct: 97,
 				reached: false,
-				reset: t("usage.reset.standalone", { reset: "1d 2h" }),
+				reset: t("usage.reset.standalone", { reset: "1 day 2 hr" }),
 			},
 		]);
 	});
@@ -387,7 +387,7 @@ describe("the Claude usage view: limits and metrics", () => {
 			{ label: t("usage.tokens.fiveHour"), value: "2k" },
 			{
 				label: t("usage.tokens.last24hWithWorking", { total: "2.4M", n: 2 }),
-				value: t("usage.reset.rowValue", { reset: "30m" }),
+				value: t("usage.reset.rowValue", { reset: "30 min" }),
 				mutedValue: true,
 			},
 		]);
@@ -459,7 +459,7 @@ describe("the Codex usage view: notices", () => {
 			"the App Server measured the limits",
 			report({ codexAccountSnapshots: [codexSnapshot()] }),
 			undefined,
-			[t("usage.source.appServerCaptured", { ago: "3m" }), noneTotal],
+			[t("usage.source.appServerCaptured", { ago: "3 min" }), noneTotal],
 		],
 		[
 			"the App Server refresh failed and the last reading is kept",
@@ -467,7 +467,7 @@ describe("the Codex usage view: notices", () => {
 				codexAccountSnapshots: [codexSnapshot({ error: "codex_usage_unavailable" })],
 			}),
 			undefined,
-			[t("usage.source.appServerFailedKeepLast", { ago: "3m" }), noneTotal],
+			[t("usage.source.appServerFailedKeepLast", { ago: "3 min" }), noneTotal],
 		],
 		[
 			"the check failed with no reading",
@@ -566,7 +566,7 @@ describe("the Codex usage view: limits", () => {
 				value: "12%",
 				pct: 12,
 				reached: false,
-				reset: t("usage.reset.standalone", { reset: "1h" }),
+				reset: t("usage.reset.standalone", { reset: "1 hr" }),
 			},
 			{
 				id: "codex-weekly",
@@ -575,7 +575,7 @@ describe("the Codex usage view: limits", () => {
 				value: "34%",
 				pct: 34,
 				reached: false,
-				reset: t("usage.reset.standalone", { reset: "1d" }),
+				reset: t("usage.reset.standalone", { reset: "1 day" }),
 			},
 			// A model's budget stays one row: its weekly window.
 			{
@@ -585,7 +585,7 @@ describe("the Codex usage view: limits", () => {
 				value: "81%",
 				pct: 81,
 				reached: false,
-				reset: t("usage.reset.standalone", { reset: "2d" }),
+				reset: t("usage.reset.standalone", { reset: "2 days" }),
 			},
 		]);
 	});
@@ -688,16 +688,16 @@ describe("the Antigravity usage view", () => {
 				reached,
 			]),
 		).toEqual([
-			["5 hours · Gemini Models", "20%", "Resets in 1h", false],
-			["Weekly · Gemini Models", "72%", "Resets in 2d", false],
+			["5 hours · Gemini Models", "20%", "Resets in 1 hr", false],
+			["Weekly · Gemini Models", "72%", "Resets in 2 days", false],
 			["5 hours · Claude and GPT models", "0%", null, false],
-			["Weekly · Claude and GPT models", "100%", "Resets in 1d", true],
+			["Weekly · Claude and GPT models", "100%", "Resets in 1 day", true],
 		]);
 		expect(view.tip.split("\n")).toEqual([
-			"Gemini Models 5h — 20% of limit · resets in 1h",
-			"Gemini Models weekly — 72% of limit · resets in 2d",
+			"Gemini Models 5h — 20% of limit · resets in 1 hr",
+			"Gemini Models weekly — 72% of limit · resets in 2 days",
 			"Claude and GPT models 5h — 0% of limit",
-			"Claude and GPT models weekly — 100% of limit · resets in 1d",
+			"Claude and GPT models weekly — 100% of limit · resets in 1 day",
 		]);
 		// agy reports no tokens, and nothing needs installing.
 		expect(view.metrics).toEqual([
@@ -707,11 +707,11 @@ describe("the Antigravity usage view", () => {
 	});
 
 	it.each([
-		["a reading", check(), t("usage.source.checkedAgo", { ago: "2m" })],
+		["a reading", check(), t("usage.source.checkedAgo", { ago: "2 min" })],
 		[
 			"a check that failed since",
 			check({ attemptedAt: NOW, error: "antigravity_usage_timeout" }),
-			t("usage.source.accountCheckFailedKeepLast", { ago: "2m" }),
+			t("usage.source.accountCheckFailedKeepLast", { ago: "2 min" }),
 		],
 		[
 			"a check that never succeeded",
