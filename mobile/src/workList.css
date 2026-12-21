@@ -272,7 +272,7 @@
 }
 
 /* One quiet line, and two in the foreground while it waits for the person.
-   Korean breaks between words (`keep-all`) at a line height it reads at. */
+   Korean breaks between words as everywhere (line-breaking.css). */
 .work-row__words {
   display: -webkit-box;
   flex: 1;
@@ -289,10 +289,6 @@
 .work-row__words--mono {
   font-family: var(--font-mono);
   font-size: calc(12 * var(--type));
-}
-
-.work-row__words:lang(ko) {
-  word-break: keep-all;
 }
 
 .work-row--waits .work-row__words {
