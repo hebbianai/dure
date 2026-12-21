@@ -20,7 +20,8 @@
 //!
 //! `gh` already stores, refreshes and scopes the person's credentials. When it
 //! is not signed in, that is its own reason rather than a 401 this code would
-//! have to interpret. Nothing here holds a token.
+//! have to interpret. The observer resolves a token for each request through
+//! `gh`, passes it only in that child's environment, and never caches it.
 
 use std::ffi::OsStr;
 use std::future::Future;
@@ -34,6 +35,9 @@ use serde::de::DeserializeOwned;
 use crate::Budget;
 
 mod head_pull_requests;
+mod host;
+
+pub use host::repository_host;
 
 pub use head_pull_requests::{
     ForgeRateLimit, HeadPullRequest, HeadPullRequestQuery, HeadPullRequests, MAX_HEAD_BRANCHES,
