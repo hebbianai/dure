@@ -20,20 +20,22 @@ pub struct ManagedConversationIdentity {
     pub conversation_id: String,
 }
 
-/// The live session on this computer that holds a conversation's one writer
-/// claim, whether or not this app lists its Agent.
+/// The session on this computer that holds a conversation's one writer
+/// claim, whether or not this app lists its Agent. `running` is false while a
+/// create holds its pre-start claim and has not completed yet.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationWriter {
     pub session_id: String,
     pub workspace_id: String,
+    pub running: bool,
 }
 
-/// The running session that holds this exact conversation in the ledger under
-/// `discovery_root`. A create claims the conversation before its session runs,
-/// and a create that failed can leave the claim for its own retry, so a claim
-/// whose create never completed names nobody. It asks no Host. Like every
-/// admission, it records the exit of a holder that has ended.
+/// The session that holds this exact conversation in the ledger under
+/// `discovery_root`, or `None` when nobody holds it. Distinguishes a claim
+/// whose create has completed (`running: true`) from one still starting
+/// (`running: false`). It asks no Host. Like every admission, it records the
+/// exit of a holder that has ended.
 fn conversation_writer_in(
     discovery_root: &Path,
     provider_id: &str,
@@ -51,9 +53,10 @@ fn conversation_writer_in(
         holder.session_id(),
     )?
     .is_some();
-    Ok(running.then(|| ConversationWriter {
+    Ok(Some(ConversationWriter {
         session_id: holder.session_id().to_string(),
         workspace_id: holder.workspace_id().to_string(),
+        running,
     }))
 }
 
@@ -379,10 +382,14 @@ mod tests {
         else {
             panic!("the conversation must be free to reserve")
         };
-        // A resume that has not started, or failed to, holds only its claim.
+        // A resume that has not started yet holds its pre-start claim (not running).
         assert_eq!(
             conversation_writer_in(root.path(), "claude", "conversation-1"),
-            Ok(None)
+            Ok(Some(ConversationWriter {
+                session_id: "session-resumed".into(),
+                workspace_id: "workspace-1".into(),
+                running: false,
+            }))
         );
 
         // Hmux keeps its discovery folder private, and checks that it is.
@@ -418,6 +425,7 @@ mod tests {
             Ok(Some(ConversationWriter {
                 session_id: "session-resumed".into(),
                 workspace_id: "workspace-1".into(),
+                running: true,
             }))
         );
         // The claim is the provider's and the conversation's, not near it.

@@ -29,6 +29,7 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.showAgent": "Mostrar {name}",
 	"terminal.recovery.sameNameAgent": "otro agente con el mismo nombre",
 	"terminal.recovery.heldElsewhere": "Otra sesión continúa esta conversación.",
+	"terminal.recovery.openInSessions": "Abrir en Sesiones",
 	"terminal.recovery.signInTitle": "Es necesario iniciar sesión",
 	"terminal.recovery.signInBody": "{account} cerró sesión o su sesión caducó, así que la sesión se detuvo en la pantalla de inicio de sesión. Vuelve a iniciar sesión o cambia de cuenta y luego reanuda.",
 	"terminal.recovery.signInBodyUnnamed": "Esta cuenta cerró sesión o su sesión caducó, así que la sesión se detuvo en la pantalla de inicio de sesión. Vuelve a iniciar sesión o cambia de cuenta y luego reanuda.",

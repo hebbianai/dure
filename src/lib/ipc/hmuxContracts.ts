@@ -312,6 +312,9 @@ export type HmuxManagedRehostResolution =
 export interface HmuxConversationWriter {
 	readonly sessionId: string;
 	readonly workspaceId: string;
+	/** False when a create holds its pre-start claim and has not completed
+	 * yet. Omitted by older fixtures, which represent a running writer. */
+	readonly running?: boolean;
 }
 
 export interface HmuxManagedConversationIdentity {

@@ -30,6 +30,7 @@ export const terminal: Record<string, string> = {
 	"terminal.recovery.showAgent": "{name} を表示",
 	"terminal.recovery.sameNameAgent": "同じ名前の別のエージェント",
 	"terminal.recovery.heldElsewhere": "別のセッションがこの会話を続けています。",
+	"terminal.recovery.openInSessions": "セッションで開く",
 	"terminal.recovery.signInTitle": "サインインが必要です",
 	"terminal.recovery.signInBody": "{account} はサインアウトされているか、サインインの有効期限が切れているため、セッションはサインイン画面で停止しました。再度サインインするかアカウントを切り替えてから再開してください。",
 	"terminal.recovery.signInBodyUnnamed": "このアカウントはサインアウトされているか、サインインの有効期限が切れているため、セッションはサインイン画面で停止しました。再度サインインするかアカウントを切り替えてから再開してください。",

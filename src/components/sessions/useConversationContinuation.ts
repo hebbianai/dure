@@ -6,8 +6,11 @@ import {
 	useContinuationProofs,
 } from "@/lib/sessions/recovery/conversationContinuationProof";
 import {
+	type ConversationWriterHolder,
 	checkConversationWriter,
 	conversationWriterCheck,
+	conversationWriterHolder,
+	conversationWriterRevision,
 	conversationWriterSubject,
 	useConversationWriterChecks,
 } from "@/lib/sessions/recovery/conversationWriterCheck";
@@ -18,21 +21,25 @@ import type { Agent } from "@/types";
  * - `none`: nobody else runs it.
  * - `checking`: whether another session does is not answered yet. Offer
  *   nothing meanwhile.
- * - `held`: another session does, and the app could not list its Agent.
+ * - `held`: another session claims or runs it, and the app could not list its
+ *   Agent. `holder` is set when that session is running on this computer and
+ *   Sessions can show it; absent while a create only holds its pre-start claim.
  * - `certain`: the Agent's own session ended and exactly one Agent goes on
  *   with it, by its Host's own word. A surface switches to it by itself.
  * - `named`: anything less. A surface names the Agent and a person decides. */
 export type ConversationContinuation =
-	| { readonly state: "none" | "checking" | "held" }
+	| { readonly state: "none" | "checking"; readonly checkRevision?: number }
+	| {
+			readonly state: "held";
+			readonly checkRevision?: number;
+			readonly holder?: ConversationWriterHolder;
+	  }
 	| {
 			readonly state: "certain" | "named";
 			readonly agentId: string;
 			readonly name: string;
+			readonly checkRevision?: number;
 	  };
-
-const NONE: ConversationContinuation = { state: "none" };
-const CHECKING: ConversationContinuation = { state: "checking" };
-const HELD: ConversationContinuation = { state: "held" };
 
 /** How often a surface in view asks again. A move to another account ends this
  * session first and starts the next one after, and a session the app could not
@@ -65,6 +72,12 @@ export function useConversationContinuation(
 	const check = useConversationWriterChecks(({ checks }) =>
 		alone ? conversationWriterCheck(checks, alone) : "clear",
 	);
+	const holder = useConversationWriterChecks(({ holders }) =>
+		alone ? conversationWriterHolder(holders, alone) : undefined,
+	);
+	const checkRevision = useConversationWriterChecks(({ revisions }) =>
+		alone ? conversationWriterRevision(revisions, alone) : 0,
+	);
 	const aloneId = alone?.id;
 	const subject = alone && conversationWriterSubject(alone);
 	useEffect(() => {
@@ -78,8 +91,13 @@ export function useConversationContinuation(
 		return () => clearInterval(recheck);
 	}, [watching, aloneId, subject]);
 	if (!peer) {
-		return check === "checking" ? CHECKING : check === "held" ? HELD : NONE;
+		if (check === "checking") return { state: "checking", checkRevision };
+		if (check === "claimed") return { state: "held", checkRevision };
+		if (check === "held") {
+			return { state: "held", checkRevision, ...(holder ? { holder } : {}) };
+		}
+		return { state: "none", checkRevision };
 	}
-	if (proof === "checking") return CHECKING;
-	return { state: proof === "proven" ? "certain" : "named", ...peer };
+	if (proof === "checking") return { state: "checking", checkRevision };
+	return { state: proof === "proven" ? "certain" : "named", ...peer, checkRevision };
 }
