@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import type { IDockviewPanelProps } from "dockview-react";
 import { afterEach, expect, it, vi } from "vitest";
+import { STILL_READ_MS } from "@/lib/browser/framePace";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { showToast } from "@/lib/toast";
 import {
@@ -502,6 +503,11 @@ it("changes Spaces without a release warning when an idle browser loses its back
 });
 
 it("shows current URLs in a focused address field until its value is edited", async () => {
+	// A still page is read about once a second (#1207). Each step moves the
+	// clock past that pause, so the next read lands however busy the runner is.
+	vi.useFakeTimers();
+	const nextRead = () =>
+		act(async () => vi.advanceTimersByTimeAsync(STILL_READ_MS + 100));
 	const f = fixture();
 	let url = "https://www.dureai.dev/";
 	let release!: () => void;
@@ -520,16 +526,22 @@ it("shows current URLs in a focused address field until its value is edited", as
 		const address = screen.getByRole("textbox", {
 			name: "panels.browser.address",
 		}) as HTMLInputElement;
-		await waitFor(() => expect(f.client.observe).toHaveBeenCalled());
+		await act(async () => vi.advanceTimersByTimeAsync(0));
+		expect(f.client.observe).toHaveBeenCalled();
 		fireEvent.focus(address);
-		await act(async () => release());
-		await waitFor(() => expect(f.api.setTitle).toHaveBeenCalledWith(url));
+		release();
+		await act(async () => vi.advanceTimersByTimeAsync(0));
+		expect(f.api.setTitle).toHaveBeenCalledWith(url);
 		expect(address.value).toBe(url);
+		// Past the first frame and its repeats: the page stands still.
+		await nextRead();
 		url = "https://www.dureai.dev/docs";
-		await waitFor(() => expect(address.value).toBe(url));
+		await nextRead();
+		expect(address.value).toBe(url);
 		fireEvent.change(address, { target: { value: "unfinished.example" } });
 		url = "https://www.dureai.dev/lab";
-		await waitFor(() => expect(f.api.setTitle).toHaveBeenCalledWith(url));
+		await nextRead();
+		expect(f.api.setTitle).toHaveBeenCalledWith(url);
 		expect(address.value).toBe("unfinished.example");
 		fireEvent.blur(address);
 		expect(address.value).toBe(url);
