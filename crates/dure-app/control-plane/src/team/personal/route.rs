@@ -32,8 +32,9 @@ pub(crate) struct Mention {
     pub(crate) channel: Option<String>,
     /// The agent of this backend that wrote it; `None` when the person did.
     pub(crate) by_agent: Option<AgentRef>,
-    /// The message it answers, when it says which and that one is still
-    /// there.
+    /// The message it answers, when it says which: one the person named,
+    /// a question they answered on its card, or the one open question
+    /// their words settled.
     pub(crate) answers: Option<Answered>,
 }
 
@@ -42,8 +43,9 @@ pub(crate) struct Mention {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Answered {
     /// Its beginning on one line, with what looks like a secret taken out
-    /// ([`quoted`]).
-    pub(crate) words: String,
+    /// ([`quoted`]). None where nothing of it is told: it is deleted, it
+    /// shows nothing, or it is what the person gave on a question's card.
+    pub(crate) words: Option<String>,
     pub(crate) by: AnsweredBy,
 }
 
@@ -382,16 +384,23 @@ fn mention(facts: &dyn HostFacts, person: &PrincipalId, item: InboxItem, seq: u6
 
 /// The message the mention at `seq` answers, read as it stands when the
 /// mention goes to its agent: one deleted since is quoted no more, and
-/// nothing of it is kept with the mention.
+/// nothing of it is kept with the mention. That the mention answers one
+/// is told all the same.
 ///
 /// What the person gave on a question's card is never quoted: a value
 /// given there is said once, to the agent that asked, and not again.
 fn answered(facts: &dyn HostFacts, item: &InboxItem, seq: u64) -> Option<Answered> {
     let named = facts.message(&item.conversation, seq)?.answers?;
-    let answered = facts.message(&item.conversation, named.seq)?;
+    let unshown = Answered {
+        words: None,
+        by: AnsweredBy::Other,
+    };
+    let Some(answered) = facts.message(&item.conversation, named.seq) else {
+        return Some(unshown);
+    };
     let given_on_a_card = matches!(&answered.answers, Some(given) if given.value.is_some());
     if answered.deleted_at_ms.is_some() || given_on_a_card {
-        return None;
+        return Some(unshown);
     }
     // A message without words carries files: their names stand for it.
     let names: Vec<&str> = answered
@@ -399,7 +408,7 @@ fn answered(facts: &dyn HostFacts, item: &InboxItem, seq: u64) -> Option<Answere
         .iter()
         .map(|file| file.name.as_str())
         .collect();
-    let words = quoted(&answered.body).or_else(|| quoted(&names.join(", ")))?;
+    let words = quoted(&answered.body).or_else(|| quoted(&names.join(", ")));
     let wrote = |agent: &AgentRef| {
         let home = facts.agent_home(&answered.author);
         home.is_some_and(|(_, wrote)| &wrote == agent)

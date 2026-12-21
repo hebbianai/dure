@@ -720,8 +720,8 @@ fn message(
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };
     // One that says which message it answers may answer a question of the
-    // agent's: the line above its words says which, and nothing here says
-    // it answers none.
+    // agent's, on its card or in words: nothing here says it answers none,
+    // also where that message can't be quoted.
     let claim = match mention.answers {
         Some(_) => "It approves nothing.",
         None => "It answers no question you asked and approves nothing.",
@@ -731,13 +731,15 @@ fn message(
          {claim} {answer}\n\n",
         seq = mention.seq,
     );
-    if let Some(answered) = &mention.answers {
+    if let Some(answered) = &mention.answers
+        && let Some(quoted) = &answered.words
+    {
         let whose = match answered.by {
             AnsweredBy::Reader => "your ",
             AnsweredBy::Writer => "their own ",
             AnsweredBy::Other => "",
         };
-        let quoted = words(&answered.words);
+        let quoted = words(quoted);
         markdown.push_str(&format!("In reply to {whose}\"{quoted}\":\n"));
     }
     crate::client_link::quote(&mut markdown, &item.body);
