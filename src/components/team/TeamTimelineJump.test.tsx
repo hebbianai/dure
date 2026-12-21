@@ -4,7 +4,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
-import { JUMP_MARK_MS, TeamTimeline } from "@/components/team/TeamTimeline";
+import { EARLIER_QUIET_MS, JUMP_MARK_MS, TeamTimeline } from "@/components/team/TeamTimeline";
 import { t } from "@/lib/i18n";
 import { CHOICE_WAITS_MS, useChannelsView } from "@/lib/team/channelsViewStore";
 import { conversationKey, type TeamMessage, type TeamOutcome } from "@/lib/team/teamModel";
@@ -316,6 +316,32 @@ describe("scrolling up to the first message held", () => {
 		await scrollTo(undefined);
 		await scrollTo("message:29");
 		expect(showEarlier).toHaveBeenCalledTimes(2);
+	});
+
+	it("says a page is being read only when it takes longer than a moment, until it lands", async () => {
+		const above = () => screen.getByRole("banner").textContent;
+		const { rerender } = render(timeline(held(29, 40), { earlier: true }));
+		await scrollTo("message:29");
+		act(() => void vi.advanceTimersByTime(EARLIER_QUIET_MS - 1));
+		expect(above()).toBe("");
+		act(() => void vi.advanceTimersByTime(1));
+		expect(above()).toBe(t("common.loading"));
+		rerender(timeline(held(19, 40), { earlier: true }));
+		await answer(CAME);
+		expect(above()).toBe("");
+		// One that lands at once says nothing, then or later.
+		await scrollTo(undefined);
+		await scrollTo("message:19");
+		await answer(CAME);
+		act(() => void vi.advanceTimersByTime(EARLIER_QUIET_MS * 2));
+		expect(above()).toBe("");
+		// Nor one the person left before the moment was over.
+		await scrollTo(undefined);
+		await scrollTo("message:19");
+		act(() => void vi.advanceTimersByTime(EARLIER_QUIET_MS - 1));
+		await scrollTo(undefined);
+		act(() => void vi.advanceTimersByTime(EARLIER_QUIET_MS));
+		expect(above()).toBe("");
 	});
 
 	it("keeps the lines before the first message above the list, where earlier messages come under them", () => {

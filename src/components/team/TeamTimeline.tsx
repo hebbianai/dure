@@ -21,6 +21,9 @@ import { showToast } from "@/lib/toast";
 
 /** How long the message the person went to stays marked. */
 export const JUMP_MARK_MS = 1800;
+/** How long a page of earlier messages may take before the timeline says it
+ * is being read. */
+export const EARLIER_QUIET_MS = 300;
 
 /** A line across the timeline with its words at the start: a day, how many
  * replies follow a thread's root, or where the reader's unread messages
@@ -148,12 +151,20 @@ export function TeamTimeline({
 	// held: a page for each row they reach as the first, so a page that
 	// leaves them there is followed by the one before it, and one that
 	// could not be read is asked for again only when they come back.
+	// A page that takes longer than a moment says so at the top until it
+	// lands; one that comes at once shows nothing.
 	const [startShown, setStartShown] = useState<string>();
+	const [readingEarlier, setReadingEarlier] = useState(false);
 	useEffect(() => {
 		if (startShown === undefined || !earlier) return;
+		const slow = setTimeout(() => setReadingEarlier(true), EARLIER_QUIET_MS);
 		void actions.showEarlier(conversation).then((outcome) => {
+			clearTimeout(slow);
+			setReadingEarlier(false);
 			if (!outcome.taken) showToast(t(noticeKey(outcome.notice.reason)));
 		});
+		// Away from the start before then: nothing is said of it.
+		return () => clearTimeout(slow);
 	}, [startShown, earlier, actions, conversation]);
 	// Its own effect: taking the request above ends that one, and would end
 	// this timer with it.
@@ -270,7 +281,24 @@ export function TeamTimeline({
 		<MessagePictures pictures={pictures}>
 			<AgentChatVirtualTimeline
 				items={shown}
-				header={head > 0 && items.slice(0, head).map((item) => <Fragment key={item.key}>{item.content}</Fragment>)}
+				header={
+					(readingEarlier || head > 0) && (
+						<>
+							{readingEarlier && (
+								<p
+									role="status"
+									data-slot="team-earlier-reading"
+									className="m-0 py-1 text-center text-meta text-muted-foreground"
+								>
+									{t("common.loading")}
+								</p>
+							)}
+							{items.slice(0, head).map((item) => (
+								<Fragment key={item.key}>{item.content}</Fragment>
+							))}
+						</>
+					)
+				}
 				layout="start"
 				rowsAtEnd={rowsAtEnd}
 				onAtEndChange={onLatestShown}
