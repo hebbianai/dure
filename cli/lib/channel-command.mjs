@@ -4,6 +4,7 @@ import { backendUpdateAdvice } from "./backend-release-record.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { readThread, threadJson, threadText } from "./channel-read.mjs";
 import { agentDisplayName, matchingAgents } from "./client-registry.mjs";
+import { nameOrShortId } from "./short-id.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 
 // `dure channel`: the channels of the person's personal workspace, on the
@@ -218,7 +219,8 @@ export async function runChannelCommand(
           ...threadJson(thread, names.nameOf, names.agentOf),
         }));
       } else {
-        output(threadText(channelName, thread, names.nameOf));
+        // Text names an agent the app doesn't list by its short ID; --json keeps it whole.
+        output(threadText(channelName, thread, (principal) => nameOrShortId(names.nameOf(principal), names.agentOf(principal))));
       }
       // Read, so the mention it was is answered for the speaker.
       const marked = decided(await run({ do: "mark_read", conversation: found.conversation.id, seq: command.seq }));

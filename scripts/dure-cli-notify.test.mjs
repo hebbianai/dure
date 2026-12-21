@@ -527,8 +527,7 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(busy.backendRequests.map((request) => request.body.text)).toEqual([long, long, long]);
     expect(busy.pauses).toEqual([250, 1_000]);
     expect(busy.output.stdout).toBe("Kept for the person from Builder, with no notification: "
-      + "desktop not sent (no_app), phone not sent (no_phone).
-");
+      + "desktop not sent (no_app), phone not sent (no_phone).\n");
 
     // Still busy: the message is fine and was not kept, so the same command
     // is the next step, not a shorter message.
