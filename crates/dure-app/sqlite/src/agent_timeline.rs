@@ -1323,9 +1323,13 @@ async fn reconcile_history_on(
         ));
     }
 
+    let notices =
+        crate::child_result_notices::resolve_history_notices_on(connection, &current, &snapshot.items)
+            .await?;
     let mut timeline_changed = false;
     for item in &snapshot.items {
-        timeline_changed |= append_item_on(connection, &current, item).await?;
+        let item = crate::child_result_notices::apply_recorded_notice(item, &notices);
+        timeline_changed |= append_item_on(connection, &current, &item).await?;
     }
     if snapshot.omits_older_history() {
         // The newest window is shown behind its boundary; the history stays
@@ -1437,9 +1441,13 @@ async fn continue_history_on(
             )
             .await?;
         }
+        let notices =
+            crate::child_result_notices::resolve_history_notices_on(connection, &current, continued)
+                .await?;
         for item in continued {
             if !has_timeline_item(connection, &current, &item.item_id).await? {
-                timeline_changed |= append_item_on(connection, &current, item).await?;
+                let item = crate::child_result_notices::apply_recorded_notice(item, &notices);
+                timeline_changed |= append_item_on(connection, &current, &item).await?;
             }
         }
         // A window leaves out history the provider resumes from; the summary

@@ -1,11 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dure_app::{
-    AgentClientMessageIdV1, AgentInteractionSessionIdV1, AgentNoticeV1, AgentStartTurnIntentV1,
-    AgentTimelineItemBodyV1, AgentTimelineMessageRoleV1, ChildResultNoticeV1, DomainStoreErrorV1,
+    AgentClientMessageIdV1, AgentInteractionBindingV1, AgentInteractionSessionIdV1, AgentNoticeV1,
+    AgentProviderMessageIdV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
+    AgentTimelineItemDraftV1, AgentTimelineMessageRoleV1, ChildResultNoticeV1, DomainStoreErrorV1,
     OperationIdV1, child_results_notice,
 };
-use sqlx::SqliteConnection;
+use sqlx::{Row, SqliteConnection};
 
 use crate::SqliteDomainStore;
 use crate::error::{map_sqlx, serialization};
@@ -378,4 +379,115 @@ pub(crate) async fn waiting_notices_on(
         .into_iter()
         .filter_map(|(input, parts)| Some((input, child_results_notice(&parts)?)))
         .collect())
+}
+
+/// Dure's own notice records for user messages in a provider transcript page
+/// (`items`), keyed by `provider_message_id`. Matches strictly by the
+/// `(provider_id, provider_conversation_ref)` and Dure's recorded
+/// `provider_message_id -> client_message_id -> Notice` lineage — never by
+/// message text — so a person's message with identical text stays a user
+/// message, and a missing record stays a plain message (#2236).
+pub(crate) async fn resolve_history_notices_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    items: &[AgentTimelineItemDraftV1],
+) -> Result<BTreeMap<AgentProviderMessageIdV1, AgentNoticeV1>, DomainStoreErrorV1> {
+    let Some(conversation_ref) = binding.provider_conversation_ref.as_deref() else {
+        return Ok(BTreeMap::new());
+    };
+    let candidate_ids: BTreeSet<&str> = items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.body,
+                AgentTimelineItemBodyV1::Message {
+                    role: AgentTimelineMessageRoleV1::User,
+                    ..
+                }
+            )
+        })
+        .filter_map(|item| {
+            item.provider_message_id
+                .as_ref()
+                .map(AgentProviderMessageIdV1::as_str)
+        })
+        .collect();
+    if candidate_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let ids_json = serde_json::to_string(&candidate_ids.into_iter().collect::<Vec<_>>())
+        .map_err(|error| serialization("history_notice_ids", error))?;
+    let rows = sqlx::query(
+        r#"
+        SELECT ev.provider_message_id, nr.body_json
+        FROM agent_interaction_sessions AS s
+        JOIN agent_timeline_rows AS ev
+          ON ev.interaction_session_id = s.interaction_session_id
+         AND ev.provider_message_id IS NOT NULL
+         AND ev.client_message_id IS NOT NULL
+        JOIN agent_timeline_rows AS nr
+          ON nr.interaction_session_id = ev.interaction_session_id
+         AND nr.client_message_id = ev.client_message_id
+         AND json_extract(nr.body_json, '$.type') = 'notice'
+        WHERE s.provider_id = ?1
+          AND s.provider_conversation_ref = ?2
+          AND ev.provider_message_id IN (SELECT value FROM json_each(?3))
+        ORDER BY nr.created_at_ms DESC, nr.sequence DESC
+        "#,
+    )
+    .bind(binding.provider_id.as_str())
+    .bind(conversation_ref)
+    .bind(&ids_json)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| map_sqlx("read_history_notices", error))?;
+    let mut resolved = BTreeMap::new();
+    for row in rows {
+        let raw_id: String = row
+            .try_get("provider_message_id")
+            .map_err(|error| map_sqlx("read_history_notices", error))?;
+        let Ok(provider_message_id) = AgentProviderMessageIdV1::new(raw_id) else {
+            continue;
+        };
+        if resolved.contains_key(&provider_message_id) {
+            continue;
+        }
+        let body_json: String = row
+            .try_get("body_json")
+            .map_err(|error| map_sqlx("read_history_notices", error))?;
+        let Ok(AgentTimelineItemBodyV1::Notice { notice, .. }) =
+            serde_json::from_str::<AgentTimelineItemBodyV1>(&body_json)
+        else {
+            continue;
+        };
+        if notice.validate_written().is_ok() {
+            resolved.insert(provider_message_id, notice);
+        }
+    }
+    Ok(resolved)
+}
+
+/// Projects a transcript history item as Dure's `Notice` row when its
+/// `provider_message_id` matches a recorded notice in `notices`.
+pub(crate) fn apply_recorded_notice(
+    item: &AgentTimelineItemDraftV1,
+    notices: &BTreeMap<AgentProviderMessageIdV1, AgentNoticeV1>,
+) -> AgentTimelineItemDraftV1 {
+    if let (
+        Some(provider_message_id),
+        AgentTimelineItemBodyV1::Message {
+            role: AgentTimelineMessageRoleV1::User,
+            markdown,
+        },
+    ) = (&item.provider_message_id, &item.body)
+        && let Some(notice) = notices.get(provider_message_id)
+    {
+        let mut rebuilt = item.clone();
+        rebuilt.body = AgentTimelineItemBodyV1::Notice {
+            notice: notice.clone(),
+            markdown: markdown.clone(),
+        };
+        return rebuilt;
+    }
+    item.clone()
 }
