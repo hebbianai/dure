@@ -1,10 +1,10 @@
 /** The app's periodic account usage check, applied to the readings the usage
- * UI shows. Each provider's check keeps one snapshot per account (the last
- * success, beside the latest attempt); this module is the one place that
- * finds an account's snapshot and its limits and says how fresh it is.
- * Claude's and Codex's limits come read by the reader the backend uses. */
+ * UI shows. The usage report serves each account as the backend's reader
+ * reads it: its limits, which reading they are, and how the latest check
+ * went. This module is the one place that finds an account's served login
+ * and its check and says how fresh it is. */
 
-import type { AccountLoginUsage, AccountUsageCheck } from "@/lib/ipc";
+import type { AccountLoginUsage } from "@/lib/ipc";
 import {
 	parseLoginUsage,
 	type RegisteredLoginUsage,
@@ -14,15 +14,6 @@ import {
  * and the usage-limit handoff policy so "fresh" means the same thing in both. */
 export const USAGE_OBSERVATION_FRESH_FOR_SECONDS = 30 * 60;
 const FRESH_FOR_SECONDS = USAGE_OBSERVATION_FRESH_FOR_SECONDS;
-
-export function accountSnapshotForCredential<S extends AccountUsageCheck>(
-	snapshots: readonly S[] | undefined,
-	credentialId: string | null | undefined,
-): S | undefined {
-	return snapshots?.find(
-		(snapshot) => snapshot.credentialId === (credentialId ?? null),
-	);
-}
 
 /** One account's limits as the usage report serves them, read as the
  * backend reads them; null when nothing describes the account. */
@@ -34,6 +25,32 @@ export function accountLoginUsage(
 		(entry) => entry.credentialId === (credentialId ?? null),
 	);
 	return login ? parseLoginUsage(login.usage) : null;
+}
+
+/** The app's account usage check of one account, as its served login says,
+ * in epoch seconds: when the check last read it (null when it never did, or
+ * the limits shown are a newer reading's), and when its latest attempt was
+ * and the error it failed with. Undefined when the check has not tried it. */
+export interface AccountUsageCheck {
+	capturedAt: number | null;
+	attemptedAt: number | null;
+	error: string | null;
+}
+
+export function accountUsageCheck(
+	login: RegisteredLoginUsage | null,
+): AccountUsageCheck | undefined {
+	const capturedAt =
+		login?.source === "check" && login.capturedAtMs != null
+			? login.capturedAtMs / 1000
+			: null;
+	const attempt = login?.lastCheck ?? null;
+	if (capturedAt === null && !attempt) return undefined;
+	return {
+		capturedAt,
+		attemptedAt: attempt ? attempt.checkedAtMs / 1000 : null,
+		error: attempt?.error ?? null,
+	};
 }
 
 /** A window of the check's last reading whose reset has passed. The
@@ -85,27 +102,25 @@ export interface UncheckedUsage {
 }
 
 export function uncheckedUsage(
-	snapshot: AccountUsageCheck | undefined,
+	check: AccountUsageCheck | undefined,
 	lastReadAt: number | null,
 ): UncheckedUsage | null {
-	if (!snapshot?.error || !UNTIL_RENEWED.has(snapshot.error)) return null;
+	if (!check?.error || !UNTIL_RENEWED.has(check.error)) return null;
 	if (
 		lastReadAt != null &&
-		snapshot.attemptedAt != null &&
-		lastReadAt > snapshot.attemptedAt
+		check.attemptedAt != null &&
+		lastReadAt > check.attemptedAt
 	)
 		return null;
 	return { since: lastReadAt };
 }
 
-export type AccountSnapshotFreshness = "fresh" | "stale" | "unavailable";
-
-export function accountSnapshotFreshness(
-	snapshot: AccountUsageCheck | undefined,
+export function accountCheckFreshness(
+	check: AccountUsageCheck | undefined,
 	nowSec: number,
-): AccountSnapshotFreshness {
-	if (!snapshot?.capturedAt) return "unavailable";
-	if (snapshot.error || nowSec - snapshot.capturedAt > FRESH_FOR_SECONDS)
+): "fresh" | "stale" | "unavailable" {
+	if (!check?.capturedAt) return "unavailable";
+	if (check.error || nowSec - check.capturedAt > FRESH_FOR_SECONDS)
 		return "stale";
 	return "fresh";
 }

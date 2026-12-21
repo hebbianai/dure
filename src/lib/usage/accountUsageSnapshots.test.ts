@@ -1,50 +1,55 @@
 import { describe, expect, it } from "vitest";
 import { servedLogin } from "@/test/loginUsageFixture";
 import {
+	accountCheckFreshness,
 	accountLoginUsage,
-	accountSnapshotForCredential,
-	accountSnapshotFreshness,
+	accountUsageCheck,
 	type ResetWindow,
 	shownResetWindows,
 	uncheckedUsage,
 } from "./accountUsageSnapshots";
 
 describe("accountUsageSnapshots", () => {
-	it("calls a check that failed since its last success stale", () => {
+	it("calls a check that failed since its last success stale, and an old one too", () => {
+		const check = { capturedAt: 100, attemptedAt: 100, error: null };
+		expect(accountCheckFreshness(check, 110)).toBe("fresh");
 		expect(
-			accountSnapshotFreshness(
-				{
-					credentialId: "cx",
-					capturedAt: 100,
-					attemptedAt: 200,
-					error: "codex_usage_unavailable",
-				},
-				110,
+			accountCheckFreshness(
+				{ ...check, attemptedAt: 200, error: "codex_usage_unavailable" },
+				210,
 			),
 		).toBe("stale");
+		expect(accountCheckFreshness(check, 100 + 31 * 60)).toBe("stale");
+		expect(accountCheckFreshness({ ...check, capturedAt: null }, 110)).toBe(
+			"unavailable",
+		);
+		expect(accountCheckFreshness(undefined, 110)).toBe("unavailable");
 	});
 
-	it("matches the implicit default credential without guessing another account", () => {
-		const snapshots = [
-			{
-				credentialId: null,
-				capturedAt: 1,
-				attemptedAt: 1,
-				error: null,
-				rateLimits: [],
-			},
-			{
-				credentialId: "cx",
-				capturedAt: 2,
-				attemptedAt: 2,
-				error: null,
-				rateLimits: [],
-			},
-		];
-		expect(accountSnapshotForCredential(snapshots, undefined)?.capturedAt).toBe(
-			1,
-		);
-		expect(accountSnapshotForCredential(snapshots, "missing")).toBeUndefined();
+	it("reads an account's check from its login: its reading only when the limits are the check's", () => {
+		const login = (
+			source: "check" | "statusLine" | null,
+			lastCheck: { checkedAt: number; error: string | null } | null,
+		) =>
+			accountLoginUsage(
+				[servedLogin("acc", { capturedAt: 100, source, lastCheck })],
+				"acc",
+			);
+		expect(
+			accountUsageCheck(login("check", { checkedAt: 200, error: "codex_usage_timeout" })),
+		).toEqual({ capturedAt: 100, attemptedAt: 200, error: "codex_usage_timeout" });
+		// A newer statusLine reading: the check's own reading is not shown.
+		expect(
+			accountUsageCheck(login("statusLine", { checkedAt: 90, error: null })),
+		).toEqual({ capturedAt: null, attemptedAt: 90, error: null });
+		expect(accountUsageCheck(login("check", null))).toEqual({
+			capturedAt: 100,
+			attemptedAt: null,
+			error: null,
+		});
+		// The check never tried it, or a backend that does not say.
+		expect(accountUsageCheck(login(null, null))).toBeUndefined();
+		expect(accountUsageCheck(null)).toBeUndefined();
 	});
 
 	it("finds an account's limits by its credential, the default login by none, and parses them", () => {
@@ -91,7 +96,6 @@ describe("accountUsageSnapshots", () => {
 
 	it("waits for the account's next use only while its login has expired and nothing read it since", () => {
 		const check = (error: string | null) => ({
-			credentialId: "acc",
 			capturedAt: 10,
 			attemptedAt: 100,
 			error,

@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub use dure_provider_profile::usage_check::collector::AccountLoginUsage;
-pub use dure_provider_profile::usage_check::{AccountUsageSnapshot, ClaudeUsageReading};
+pub use dure_provider_profile::usage_check::ClaudeUsageReading;
 
 use crate::session_credentials::{AttributionConfidence, ConversationCredential};
 use crate::usage_cache::{self, ClaudeRecord, FileStamp, ResumePlan, UsageScanCache};
@@ -52,10 +52,6 @@ pub struct CodexUsageReading {
     pub rate_limit_resets_available: Option<u64>,
 }
 
-pub type CodexUsageSnapshot = AccountUsageSnapshot<CodexUsageReading>;
-
-pub type ClaudeUsageSnapshot = AccountUsageSnapshot<ClaudeUsageReading>;
-
 /// One quota an Antigravity account reported (#1925): a window over a group
 /// of models, such as the Gemini models' five hours.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -79,8 +75,6 @@ pub struct AntigravityUsageBucket {
 pub struct AntigravityUsageReading {
     pub buckets: Vec<AntigravityUsageBucket>,
 }
-
-pub type AntigravityUsageSnapshot = AccountUsageSnapshot<AntigravityUsageReading>;
 
 #[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
@@ -127,6 +121,7 @@ pub struct UsageReport {
     pub codex: ProviderUsage,
     /// Each Claude account's limits: its account usage check, with the
     /// statusLine reading's 5-hour and weekly windows when that one is newer.
+    /// Each login says which reading won and how the latest check went.
     pub claude_logins: Vec<AccountLoginUsage>,
     /// Each Codex account's limits from its account usage check.
     pub codex_logins: Vec<AccountLoginUsage>,
@@ -134,16 +129,6 @@ pub struct UsageReport {
     pub antigravity_logins: Vec<AccountLoginUsage>,
     /// 계정별 Codex 사용량 + 미분류 묶음.
     pub codex_accounts: Vec<AccountUsage>,
-    /// 등록 credential별 Codex App Server 실측 snapshot. 세션 로그 창과
-    /// 독립적으로 마지막 성공값을 보존한다.
-    pub codex_account_snapshots: Vec<CodexUsageSnapshot>,
-    /// Each registered Claude account's latest account usage check, which
-    /// says how its last attempt went; `claude_logins` has the limits.
-    pub claude_account_snapshots: Vec<ClaudeUsageSnapshot>,
-    /// Each Dure Antigravity account's latest account usage check, which
-    /// says how its last attempt went; `antigravity_logins` has the quotas.
-    /// The person's own agy login is never read, so it has none.
-    pub antigravity_account_snapshots: Vec<AntigravityUsageSnapshot>,
 }
 
 #[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
