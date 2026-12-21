@@ -207,7 +207,7 @@ fn patches_launches_and_the_offer_reach_their_own_screens() {
     );
 }
 
-/// A desktop started without a screen (a test listener) still answers each
+/// A desktop started without a screen (a test's hub) still answers each
 /// kind in its own document, with a reason a person can act on, rather than
 /// closing in silence.
 #[test]

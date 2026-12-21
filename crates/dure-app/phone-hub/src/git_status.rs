@@ -68,8 +68,8 @@ pub enum GitStatusIntent {
 }
 
 impl GitStatusIntent {
-    /// What the phone hears when this desktop has no screen to ask (a test
-    /// listener). Closing silently would read as no answer at all.
+    /// What the phone hears when this desktop has no screen to ask (a test's
+    /// hub). Closing silently would read as no answer at all.
     fn unavailable(&self) -> &'static str {
         match self {
             Self::Read => "This desktop cannot read the change list",
@@ -83,7 +83,7 @@ impl GitStatusIntent {
 
 /// 변경 목록을 읽어 줄 수 있는 쪽에게 넘기고, 결과를 기다리는 길.
 ///
-/// 트레이트인 이유는 리스너를 Tauri 없이
+/// 트레이트인 이유는 허브를 Tauri 없이
 /// 시험할 수 있어야 하고, 이 왕복의 실패 경로(응답 없음)를 시험이 직접 만들 수
 /// 있어야 한다.
 pub type GitStatusSink = dyn Deliver<GitStatusRequest, HubGitStatusResult>;

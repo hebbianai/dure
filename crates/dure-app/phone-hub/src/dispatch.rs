@@ -1,6 +1,6 @@
 //! What an authenticated phone asked for, and who answers it.
 //!
-//! The listener (`server.rs`) owns the connection up to the acknowledgement:
+//! `server.rs` owns the connection up to the acknowledgement:
 //! TLS, the device token, the deadline. From there each request kind is
 //! handed to the module of its family through one exhaustive `match`, so a
 //! kind this build adds is a compile error here until it has an answer. It
@@ -194,7 +194,7 @@ pub(super) fn serve(
         // 화면이 내려보낸 그대로. 여기서 폴더를 세지 않는 이유는 `launch_offer.rs`
         // 머리말에 있다 — 스페이스·프로젝트·설치된 제공자는 전부 앱의 개념이고,
         // 같은 표를 Rust 에 한 벌 더 만들면 두 벌이 갈리는 날 폰은 없는 폴더를
-        // 고를 수 있게 된다. 화면이 없는 빌드(시험용 리스너)는 빈 목록이 아니라
+        // 고를 수 있게 된다. 화면이 없는 빌드(시험용 허브)는 빈 목록이 아니라
         // "아직 안 보냄" 이다 — 그 둘은 사람이 할 일이 다르다.
         HubRequest::AgentSpawnOfferV1
         | HubRequest::AgentSpawnStartV1
