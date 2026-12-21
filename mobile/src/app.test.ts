@@ -6654,7 +6654,7 @@ describe("세션 화면의 데스크탑 묶음", () => {
     expect(invocations.find((entry) => entry.command === "hub_session_accounts")?.args)
       .toMatchObject({ sessionId: "hub-live" });
     expect(sheet()?.querySelector('[data-account="acct-work"] .account-sheet__detail')?.textContent)
-      .toBe("100% of the 5-hour limit used · resets in 1h\u00a020m");
+      .toBe("100% of the 5-hour limit used · resets in 1\u00a0hr\u00a020\u00a0min");
 
     const choose = async () => {
       sheet()?.querySelector<HTMLButtonElement>('[data-account="acct-spare"]')?.click();
