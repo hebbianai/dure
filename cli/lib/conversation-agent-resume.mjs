@@ -183,7 +183,8 @@ export function formatConversationAgentResume(report) {
     `${report.providerId} conversation ${report.conversationId}: ${report.state}`,
     report.claimed
       ? `Agent: ${reference.name}. Nothing recorded which conversation it ran: this goes by your word that it was this one.`
-      : `Agent: ${reference.name} has this conversation and keeps it`,
+      // Hmux refused its restart: another session wrote the conversation after its own.
+      : recovery?.writer ? `Agent: ${reference.name}` : `Agent: ${reference.name} has this conversation and keeps it`,
     ...(report.state === "preview" ? [
       sourceLine(report),
       `Apply gives the same Agent a new session on ${report.moves ? `account ${report.account}` : "its own account"}. ` +
