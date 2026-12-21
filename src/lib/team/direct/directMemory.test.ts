@@ -140,6 +140,36 @@ describe("what the app keeps of the conversations with agents", () => {
 		expect(keptPostsOf("build").list()).toEqual([]);
 	});
 
+	it("lets one window at a time settle a server's posts, and the others go on without waiting", async () => {
+		// The browser's lock, as asked: one that is held is given to nobody
+		// who asks only if it is free.
+		const held = new Set<string>();
+		const request = vi.spyOn(navigator.locks, "request").mockImplementation((async (
+			name: string,
+			options: LockOptions,
+			work: (lock: Lock | null) => Promise<unknown>,
+		) => {
+			if (options.ifAvailable && held.has(name)) return work(null);
+			held.add(name);
+			try {
+				return await work({ name, mode: "exclusive" } as Lock);
+			} finally {
+				held.delete(name);
+			}
+		}) as never);
+		try {
+			let done!: () => void;
+			const first = keptPostsOf("build").alone(() => new Promise<string>((resolve) => (done = () => resolve("first"))));
+			await expect(keptPostsOf("build").alone(async () => "second")).resolves.toBeUndefined();
+			await expect(keptPostsOf("other").alone(async () => "other")).resolves.toBe("other");
+			done();
+			await expect(first).resolves.toBe("first");
+			await expect(keptPostsOf("build").alone(async () => "later")).resolves.toBe("later");
+		} finally {
+			request.mockRestore();
+		}
+	});
+
 	describe("in two windows", () => {
 		/** Another window of this app: its own state over the same storage. */
 		const window2 = async () => {
