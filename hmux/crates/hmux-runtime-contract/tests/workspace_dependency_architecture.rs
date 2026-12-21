@@ -204,7 +204,7 @@ fn target_edges() -> BTreeSet<LocalEdge> {
         edge("hmux-host", "hmux-session-protocol"),
         edge("hmux-host", "hmux-local-platform"),
         edge("hmux-local-platform", "hmux-session-protocol"),
-        // The session host's terminal core, behind `ghostty-core`.
+        // The session host's terminal core, behind `session-host`.
         optional_edge("hmux-host", "terminal-core-ghostty"),
         optional_edge("hmux-host", "terminal-state-protocol"),
         // Test runs enable the terminal core on the crate itself, so its own

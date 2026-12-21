@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 use super::ColdHistoryStorage;
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 use crate::terminal_replay::{TerminalReplay, TerminalReplayLimits};
 
 mod creation_admission;
@@ -410,7 +410,7 @@ impl SessionDiscovery {
         self.path.join(MANIFEST_FILE_NAME)
     }
 
-    #[cfg(feature = "ghostty-core")]
+    #[cfg(feature = "session-host")]
     pub(crate) fn cold_history_storage(
         &self,
         lock: Arc<LifetimeLock>,
@@ -680,7 +680,7 @@ impl SessionDiscovery {
         result.map(|()| handoff)
     }
 
-    #[cfg(feature = "ghostty-core")]
+    #[cfg(feature = "session-host")]
     pub fn write_rehost_presentation_handoff(
         &self,
         source: &PresentationCheckpointSource,

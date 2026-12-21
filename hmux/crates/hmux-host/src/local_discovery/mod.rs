@@ -1,4 +1,4 @@
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 mod cold_history_storage;
 mod discovery_error;
 mod discovery_key;
@@ -13,7 +13,7 @@ mod registration_capacity;
 mod session_lookup;
 mod workspace_identity;
 
-#[cfg(feature = "ghostty-core")]
+#[cfg(feature = "session-host")]
 pub(crate) use cold_history_storage::ColdHistoryStorage;
 pub use discovery_error::{DiscoveryError, SecurityViolation, StaleDiscoveryReason};
 pub use discovery_key::{

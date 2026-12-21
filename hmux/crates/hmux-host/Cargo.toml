@@ -30,16 +30,14 @@ default = ["local-runtime"]
 # It carries no terminal core: the desktop app, the control plane and the hmux
 # CLI take it alone, and `pnpm hmux:clippy` lints that build on its own.
 local-runtime = []
-# The session state machine, the terminal replay engine behind it and the
-# presentation checkpoints it writes. Only the process that owns the PTY runs
-# them. They need the terminal core, so enable `ghostty-core` below rather than
-# this one; test builds of this crate enable it through the dev-dependency on
-# itself.
-session-host = ["local-runtime", "dep:base64"]
-# The terminal core: libghostty-vt from an externally built exact-pin receipt.
-# hmux-runtime always enables it.
-ghostty-core = [
-    "session-host",
+# The session state machine, the terminal replay engine behind it with its
+# terminal core (libghostty-vt from an externally built exact-pin receipt), and
+# the presentation checkpoints it writes. Only the process that owns the PTY
+# runs them: hmux-runtime always enables it, and test builds of this crate
+# enable it through the dev-dependency on itself.
+session-host = [
+    "local-runtime",
+    "dep:base64",
     "dep:prost",
     "dep:regex",
     "dep:terminal-core-ghostty",
@@ -64,6 +62,6 @@ terminal-state-protocol = { path = "../terminal-state-protocol", optional = true
 [dev-dependencies]
 # Test runs build the session host, so `cargo test -p hmux-host` exercises it
 # while every consumer's build stays core-free.
-hmux-host = { path = ".", features = ["ghostty-core"] }
+hmux-host = { path = ".", features = ["session-host"] }
 tempfile.workspace = true
 vt100.workspace = true

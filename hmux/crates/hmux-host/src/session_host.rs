@@ -1,7 +1,6 @@
 mod input;
 mod inspection;
 
-#[cfg(feature = "ghostty-core")]
 use crate::local_discovery::{LifetimeLock, SessionDiscovery};
 use crate::local_protocol::{
     ProcessProof, ReconnectCursor, RecoveredPresentation, ScreenSnapshot, ScreenSnapshotProfile,
@@ -10,20 +9,16 @@ use crate::local_protocol::{
 use crate::provider_epoch::{CompletedProviderEpoch, ExitTombstone, ProviderExitStatus};
 use crate::terminal_replay::{
     AgentIdentityObservation, AgentRuntimeObservation, AgentStateReportFold,
-    AgentStateReportObservation, ExecutionLocationObservation, IngestedTerminalOutput,
-    PreparedTerminalResize, ProcessLoadObservation, ProviderConversationIdentityObservation,
-    ReplayResult, TerminalCheckpoint, TerminalPresentationDegradation, TerminalReplay,
-    TerminalReplayError, TerminalReplayLimits, WorkingDirectoryObservation,
-};
-#[cfg(feature = "ghostty-core")]
-use crate::terminal_replay::{
-    CapturedViewportFrame, CapturedViewportSource, ViewProjection, ViewportCaptureRequest,
-    ViewportIntentApplication, ViewportIntentDisposition, WheelPtySink,
+    AgentStateReportObservation, CapturedViewportFrame, CapturedViewportSource,
+    ExecutionLocationObservation, IngestedTerminalOutput, PreparedTerminalResize,
+    ProcessLoadObservation, ProviderConversationIdentityObservation, ReplayResult,
+    TerminalCheckpoint, TerminalPresentationDegradation, TerminalReplay, TerminalReplayError,
+    TerminalReplayLimits, ViewProjection, ViewportCaptureRequest, ViewportIntentApplication,
+    ViewportIntentDisposition, WheelPtySink, WorkingDirectoryObservation,
 };
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fmt;
-#[cfg(feature = "ghostty-core")]
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -71,7 +66,6 @@ enum ProviderEpoch {
     Transitioning,
 }
 
-#[cfg(feature = "ghostty-core")]
 pub struct DurableTerminalHistory<'a> {
     discovery: &'a SessionDiscovery,
     lifetime_lock: Arc<LifetimeLock>,
@@ -79,7 +73,6 @@ pub struct DurableTerminalHistory<'a> {
     terminal_default_colors: TerminalDefaultColors,
 }
 
-#[cfg(feature = "ghostty-core")]
 impl<'a> DurableTerminalHistory<'a> {
     pub fn new(
         discovery: &'a SessionDiscovery,
@@ -150,7 +143,6 @@ impl SessionHost {
         ))
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn new_with_durable_terminal_history(
         fence: SessionFence,
         provider_process: ProcessProof,
@@ -230,7 +222,6 @@ impl SessionHost {
         }
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn encode_structured_input(
         &mut self,
         expected_fence: &SessionFence,
@@ -279,7 +270,6 @@ impl SessionHost {
         Ok(())
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn activate_durable_terminal_history(
         &self,
         expected_fence: &SessionFence,
@@ -294,7 +284,6 @@ impl SessionHost {
         Ok(())
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn reconcile_terminal_history(
         &mut self,
         expected_fence: &SessionFence,
@@ -809,7 +798,6 @@ impl SessionHost {
         }
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn attach_view_projection(
         &mut self,
         expected_fence: &SessionFence,
@@ -823,7 +811,6 @@ impl SessionHost {
         Ok(replay.attach_view_projection()?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn apply_viewport_intent(
         &mut self,
         expected_fence: &SessionFence,
@@ -839,7 +826,6 @@ impl SessionHost {
         Ok(replay.apply_viewport_intent(projection, ingress)?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn route_viewport_intent(
         &mut self,
         expected_fence: &SessionFence,
@@ -856,7 +842,6 @@ impl SessionHost {
         Ok(replay.route_viewport_intent(projection, ingress, wheel_pty_sink)?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn set_view_projection_rows(
         &mut self,
         expected_fence: &SessionFence,
@@ -872,7 +857,6 @@ impl SessionHost {
         Ok(replay.set_view_projection_rows(projection, viewport_rows)?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn capture_latest_viewport_frame(
         &mut self,
         expected_fence: &SessionFence,
@@ -890,7 +874,6 @@ impl SessionHost {
     /// Carries the attachment's active find forward after output advanced.
     /// Returns whether the find changed. On error the previous answer is kept
     /// and no longer refreshed; a frame can still be captured.
-    #[cfg(feature = "ghostty-core")]
     pub fn refresh_view_find(
         &mut self,
         expected_fence: &SessionFence,
@@ -906,7 +889,6 @@ impl SessionHost {
         Ok(replay.refresh_view_find(projection)?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn capture_viewport_source(
         &mut self,
         expected_fence: &SessionFence,
@@ -922,7 +904,6 @@ impl SessionHost {
         Ok(replay.capture_viewport_source(requests, maximum_capture_bytes)?)
     }
 
-    #[cfg(feature = "ghostty-core")]
     pub fn detach_view_projection(
         &mut self,
         expected_fence: &SessionFence,
@@ -1004,7 +985,6 @@ impl SessionHost {
         }
     }
 
-    #[cfg(feature = "ghostty-core")]
     #[must_use]
     pub fn current_terminal_state_revision(&self) -> u64 {
         match &self.current {

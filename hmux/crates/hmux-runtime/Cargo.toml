@@ -28,8 +28,8 @@ path = "src/main.rs"
 dure-provider-hooks = { path = "../../../crates/dure-app/provider-hooks" }
 fs2.workspace = true
 hmux-client = { path = "../hmux-client" }
-# The Host runs sessions, so it always needs a terminal core: the shipping one.
-hmux-host = { path = "../hmux-host", features = ["ghostty-core"] }
+# The Host runs sessions, with their terminal core.
+hmux-host = { path = "../hmux-host", features = ["session-host"] }
 hmux-local-platform = { path = "../hmux-local-platform" }
 hmux-runtime-contract = { path = "../hmux-runtime-contract" }
 portable-pty.workspace = true
