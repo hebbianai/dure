@@ -11,11 +11,11 @@
  */
 
 /** How far a finger travels before the drag says which way it goes. */
-export const SWIPE_INTENT_PX = 10;
+const SWIPE_INTENT_PX = 10;
 /** How far right a drag goes to open the list. */
 export const SWIPE_OPEN_PX = 72;
 /** A rightward flick at least this fast opens it from any distance. */
-export const SWIPE_FLING_PX_PER_MS = 0.5;
+const SWIPE_FLING_PX_PER_MS = 0.5;
 
 /** What a drag that moved `dx` across and `dy` down so far is. */
 export function swipeIntent(dx: number, dy: number): "undecided" | "swipe" | "other" {

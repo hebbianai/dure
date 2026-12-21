@@ -1255,6 +1255,8 @@ button.scm__file-open:active {
 }
 
 .list-back__count {
+  /* Drawn in its 18px pill, as the list's own count, the count keeps its size
+     at every Text Size: a larger number would leave the pill. */
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
