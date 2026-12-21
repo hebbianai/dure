@@ -1051,6 +1051,35 @@ async fn from_agent(
     Ok(with_keeping(answer, &keeping))
 }
 
+/// Alerts once for a newly kept automatic reply. The caller's transaction
+/// decides whether this reply was new, so a retry never reaches this path.
+pub(crate) async fn alert_kept(state: &ServiceState, sender: &Sender, text: &str, at: KeptAt) {
+    let notices = &state.phone_hub.notices;
+    let now = Instant::now();
+    if !notices.sender_wait(sender.agent_id.as_str(), now).is_zero() {
+        return;
+    }
+    notices.spend_sender(sender.agent_id.as_str(), now);
+    if !at.answers_the_person
+        && notices
+            .admit_computer(now, SystemTime::now())
+            .await
+            .is_err()
+    {
+        return;
+    }
+    let shown = beginning(&redact(text).text, RECENT_TEXT_CHARACTERS);
+    alert(
+        state,
+        &at.notice(),
+        &shown,
+        Some(sender),
+        None,
+        Some(at.clone()),
+    )
+    .await;
+}
+
 /// An answer that also says whether the notice was kept, and whether it
 /// alerted anyone. A kept one that alerted nobody is `kept`.
 fn with_keeping(mut answer: Value, keeping: &Keeping) -> Value {

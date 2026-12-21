@@ -24,6 +24,15 @@ impl AgentSpawnBranchModeV1 {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentSpawnWorktreePolicyV1 {
     ProjectRoot,
+    /// The local project identifies the repository. The provider owns the checkout.
+    Cloud {
+        #[serde(
+            rename = "environmentId",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        environment_id: Option<String>,
+    },
     Dedicated {
         base_commit_sha: String,
         branch: String,
@@ -45,6 +54,21 @@ pub enum AgentSpawnWorktreePolicyV1 {
 pub(super) fn validate_worktree(
     worktree: &AgentSpawnWorktreePolicyV1,
 ) -> Result<(), AgentSpawnContractErrorV1> {
+    if let AgentSpawnWorktreePolicyV1::Cloud {
+        environment_id: Some(id),
+    } = worktree
+        && (id.is_empty()
+            || id.len() > 256
+            || !id.as_bytes()[0].is_ascii_alphanumeric()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'~')))
+    {
+        return Err(invalid_plan(
+            "environmentId",
+            "must be a bounded cloud environment ID",
+        ));
+    }
     if let AgentSpawnWorktreePolicyV1::Dedicated {
         base_commit_sha,
         branch,
@@ -97,6 +121,12 @@ fn validate_base_commit(base_commit_sha: &str) -> Result<(), AgentSpawnContractE
 pub(super) fn hash_worktree(hash: &mut Sha256, worktree: &AgentSpawnWorktreePolicyV1) {
     use super::hash_field;
     match worktree {
+        AgentSpawnWorktreePolicyV1::Cloud { environment_id } => {
+            hash_field(hash, "worktree", "cloud");
+            if let Some(id) = environment_id {
+                hash_field(hash, "environment_id", id);
+            }
+        }
         AgentSpawnWorktreePolicyV1::ProjectRoot => {
             hash_field(hash, "worktree", "project_root");
         }
