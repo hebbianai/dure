@@ -40,6 +40,16 @@ On a pull request, the selected jobs that run on macOS wait for its merge queue
 entry unless it has the label `ci: macos`, as
 [macOS checks on a pull request](#macos-checks-on-a-pull-request) says.
 
+A pull request from a branch of this repository runs only the quick checks:
+documentation, the store steps, types and lint, and the frontend, script and
+mobile web suites. Its Rust jobs, on every system, run on its merge queue entry
+and on `main`, and its run's summary says so. The label `ci: macos` brings all of
+them back to the pull request. A fork's pull request runs every job its change
+selects, because nobody else runs its code before a maintainer queues it
+([plan](../../scripts/public-ci.mjs)). The Dure lead decided this on 2026-12-21
+(#2866): maintainers' pull request runs held about 29,600 hosted job-minutes that
+day, and the merge queue's runs waited behind them for a machine.
+
 ## What runs after the merge
 
 The app core, Hmux and desktop jobs take longer than every change should wait
