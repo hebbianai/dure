@@ -306,10 +306,16 @@ test("restores the exact bundled executables linuxdeploy rewrote, adds the Dure 
     repack: () => { throw new Error("must not repack"); },
   })).toEqual({ restored: [], addedDureCli: false, settledModes: 0 });
   expect(fs.readdirSync(path.join(value.bundleRoot, "appimage")).sort()).toEqual(["Dure.AppDir", "Dure_0.2.63_amd64.AppImage"]);
-  // An AppDir holding another payload is refused.
-  fs.appendFileSync(path.join(cli, "current/install.json"), " ");
+  // An AppDir holding another payload is refused, and that refusal changes
+  // nothing, so the finished bundle finishes again once the payload is back.
+  const installed = path.join(cli, "current/install.json");
+  const payload = fs.readFileSync(installed);
+  fs.appendFileSync(installed, " ");
   expect(() => finishAppImage({ root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64" }))
     .toThrow("holds a different Dure CLI payload");
+  fs.writeFileSync(installed, payload);
+  expect(finishAppImage({ root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64" }))
+    .toEqual({ restored: [], addedDureCli: false, settledModes: 0 });
 });
 
 /** Entries below a tree, links aside, with group or other write access. */
@@ -567,8 +573,13 @@ test("refuses to finish again after a finish that stopped, until tauri build wri
   })).toThrow("the runner stopped");
   // The AppDir now looks finished beside Tauri's image.
   const rerun = () => finishAppImage({ root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64", ...imageOf(value.appDir) });
-  expect(rerun).toThrow(`a finish of ${appimage} stopped before it wrote the AppImage; run tauri build again, then finish`);
+  const stopped = `a finish of ${appimage} stopped before it wrote the AppImage; run tauri build again, then finish`;
+  expect(rerun).toThrow(stopped);
   expect(fs.readFileSync(tauriImage, "utf8")).toBe("patched image");
+  // Nor is Tauri's image collected.
+  expect(() => collectLinuxPackages({ root: value.root, bundleRoot: value.bundleRoot, arch: "x86_64", output: path.join(value.root, "out") }))
+    .toThrow(stopped);
+  expect(fs.existsSync(path.join(value.root, "out"))).toBe(false);
 
   // tauri build writes the AppDir and a new image.
   fs.rmSync(value.appDir, { recursive: true });
