@@ -173,7 +173,7 @@
     "src/lib/editor/codeLang.test.ts": 7,
     "src/lib/editor/codeLangExtensions.test.ts": 3,
     "src/lib/editor/codeMinimap.test.ts": 20,
-    "src/lib/files/imageZoom.test.ts": 4,
+    "src/lib/files/imageZoom.test.ts": 3,
     "src/lib/files/paths.test.ts": 4,
     "src/lib/files/recentFileOpens.test.ts": 4,
     "src/lib/github/gh.test.ts": 22,
