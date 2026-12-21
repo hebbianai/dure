@@ -80,6 +80,7 @@ function WorkConversationRow({
 	const activity = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
 	const words = rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
+	const unread = row.direct?.unread ?? 0;
 	return (
 		<button
 			type="button"
@@ -117,17 +118,41 @@ function WorkConversationRow({
 						</time>
 					)}
 				</span>
-				{words && (
-					<span
-						className={cn(
-							"min-w-0 text-meta [overflow-wrap:anywhere]",
-							row.waits ? "line-clamp-2 text-foreground/90" : "truncate text-muted-foreground",
-						)}
-					>
-						{words}
+				{(words || unread > 0) && (
+					<span className="flex min-w-0 items-start gap-2">
+						<span
+							className={cn(
+								"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
+								row.waits ? "line-clamp-2 text-foreground/90" : "truncate text-muted-foreground",
+							)}
+						>
+							{words}
+						</span>
+						{unread > 0 && <UnreadMark count={unread} />}
 					</span>
 				)}
 			</span>
 		</button>
+	);
+}
+
+/** What the person has not read yet, under the row's time in the accent of
+ * the timeline's "New" line: a dot, with the number when there is more than
+ * one (#2970). A screen reader hears the number with "unread". */
+function UnreadMark({ count }: { count: number }) {
+	return (
+		<span className="flex h-4 shrink-0 items-center">
+			{count > 1 ? (
+				<span
+					aria-hidden="true"
+					className="min-w-4 rounded-full bg-status-warn px-1 text-center text-[10px] leading-4 font-medium text-background tabular-nums"
+				>
+					{count > 99 ? "99+" : count}
+				</span>
+			) : (
+				<span aria-hidden="true" className="size-2 rounded-full bg-status-warn" />
+			)}
+			<span className="sr-only">, {t("work.conversations.unread", { count })}</span>
+		</span>
 	);
 }

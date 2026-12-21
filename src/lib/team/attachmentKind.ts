@@ -51,3 +51,12 @@ export function inlineImage(
 	}
 	return matches(head) ? { mime: attachment.mediaType, dataB64 } : undefined;
 }
+
+/** A file's kind as its name says it, for its chip: the extension, as people
+ * read it (`PDF`, `MD`); none for a name with no short one. */
+export function fileKindLabel(name: string): string | undefined {
+	const dot = name.lastIndexOf(".");
+	if (dot <= 0) return undefined;
+	const extension = name.slice(dot + 1);
+	return /^[A-Za-z0-9]{1,5}$/.test(extension) ? extension.toUpperCase() : undefined;
+}

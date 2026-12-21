@@ -33,8 +33,8 @@ must have been added; anywhere else it speaks as you. list shows the channels
 the speaker reads. CHANNEL is a channel's name, with or without #, or its id.
 After a lone --, the rest is TEXT, even what looks like an option. --reply-to N
 posts in the thread of message N. --mention AGENT names an agent, found as every
-dure command finds it (its name, project/name or ID); it gets the message when
-its turn ends. A post sent again with the same --request-id is posted once by
+dure command finds it (its name, project/name or ID); it gets the message, also
+while it works. A post sent again with the same --request-id is posted once by
 the same speaker; a post that may not have gone through says its request id.
 
 read shows message N with its thread: the thread's first message, its newest

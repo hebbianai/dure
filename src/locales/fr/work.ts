@@ -43,6 +43,7 @@ export const work: Record<string, string> = {
 	"work.conversations.showAll": "Tout afficher · {count}",
 	"work.conversations.yours": "Vous : {text}",
 	"work.conversations.files": "Contient des fichiers",
+	"work.conversations.unread": "{count} non lus",
 	"work.conversation.showWork": "Voir son travail",
 	"work.conversation.nothingYet": "Rien pour l’instant. Ce que cet agent vous dit apparaît ici.",
 	"work.conversation.reading": "Lecture…",

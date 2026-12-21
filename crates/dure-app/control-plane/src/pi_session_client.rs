@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::agent_conversation::AgentProviderCommandErrorV1 as Error;
 use crate::json_rpc_socket_client::{JsonRpcSocketClient, JsonRpcSocketIncoming};
+use crate::managed_provider_connection::{REQUEST_TIMEOUT, RequestPatience};
 use crate::provider_timeline_journal::{digest, protocol_error, store_error};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -143,6 +144,14 @@ impl PiSessionClient {
         ))
     }
 
+    /// The same client, whose requests wait as `patience` says.
+    pub(crate) fn with_patience(self, patience: RequestPatience) -> Self {
+        Self {
+            rpc: self.rpc.with_patience(patience),
+            ..self
+        }
+    }
+
     pub(crate) async fn state(&self) -> Result<SessionState, Error> {
         let state: SessionState = serde_json::from_value(
             self.rpc
@@ -249,17 +258,18 @@ impl PiSessionClient {
         Ok(Some((file, header_end)))
     }
 
+    /// A list that only fills the pickers: a Pi that doesn't answer in the
+    /// usual time keeps its connection, so its turn goes on.
+    async fn listed(&self, method: &str) -> Result<Value, Error> {
+        self.rpc
+            .request_if_answered(method, json!({}), REQUEST_TIMEOUT)
+            .await
+            .ok_or_else(|| protocol_error("Pi catalog missing"))
+    }
+
     pub(crate) async fn catalog(&self, state: &SessionState) -> Result<Value, Error> {
-        let response = self
-            .rpc
-            .request("get_available_models", json!({}))
-            .await
-            .map_err(store_error)?;
-        let levels = self
-            .rpc
-            .request("get_available_thinking_levels", json!({}))
-            .await
-            .map_err(store_error)?;
+        let response = self.listed("get_available_models").await?;
+        let levels = self.listed("get_available_thinking_levels").await?;
         let levels = levels
             .get("levels")
             .and_then(Value::as_array)

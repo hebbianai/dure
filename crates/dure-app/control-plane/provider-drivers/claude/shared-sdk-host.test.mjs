@@ -2128,3 +2128,182 @@ test("a failed turn forwards the driver's classified reason and Claude's bounded
 		client.detach();
 	}
 });
+
+// hebbianai/dure#2836: Claude begins a turn by itself when a background task
+// it started reports back or a wakeup it scheduled fires. That turn runs as
+// a prompt's turn does: the Query reads running, a steer joins it, an
+// interrupt stops it, and its end is recorded under its own ID.
+async function ownTurnFixture(index) {
+	const calls = { interrupt: [], start: [], steer: [] };
+	const prompts = new Map();
+	let hostSide;
+	let running;
+	const host = createSharedClaudeSdkHost({
+		hostGeneration: `host-own-turn-${index}`,
+		createQuery: async ({ ownTurn, terminal }) => {
+			hostSide = ownTurn;
+			return {
+				...passiveInteractionControls(),
+				// Like the driver, a prompt that reaches a turn Claude began by
+				// itself goes on in that turn. The turn settles a few ticks
+				// after the provider ended it, as a driver's turn may.
+				async startTurn({ clientMessageId }) {
+					calls.start.push(clientMessageId);
+					if (running) return await running.promise;
+					const turn = Promise.withResolvers();
+					prompts.set(clientMessageId, turn);
+					return await turn.promise;
+				},
+				steerTurn({ clientMessageId }) {
+					calls.steer.push(clientMessageId);
+				},
+				async interruptTurn({ clientMessageId }) {
+					calls.interrupt.push(clientMessageId);
+					return { cancelledMessageIds: [], receiptAvailable: true, stillQueuedMessageIds: [] };
+				},
+				async close() {
+					terminal({ code: 0, signal: null });
+				},
+				async invalidate(reason) {
+					terminal({ reason });
+				},
+			};
+		},
+	});
+	const client = attach(host, `client-own-turn-${index}`);
+	const prepared = binding(300 + index);
+	await client.bind(prepared);
+	return {
+		calls,
+		client,
+		prepared,
+		prompts,
+		// Claude begins a turn by itself; `heard` settles once the host has.
+		begin(clientMessageId) {
+			running = Promise.withResolvers();
+			const end = running;
+			const heard = hostSide({ clientMessageId, completion: end.promise });
+			end.promise.then(
+				() => {
+					if (running === end) running = undefined;
+				},
+				() => {
+					if (running === end) running = undefined;
+				},
+			);
+			return { end, heard };
+		},
+		turnEvents() {
+			return client
+				.replay(prepared.identity, 0)
+				.events.filter(({ payload }) => typeof payload?.clientMessageId === "string")
+				.map(({ kind, payload }) => [kind, payload.clientMessageId]);
+		},
+		state: () => client.snapshot().queries[0].state,
+	};
+}
+
+test("a turn Claude begins by itself after a prompt's turn runs as a turn of its own", async () => {
+	const fixture = await ownTurnFixture(1);
+	const { calls, client, prepared } = fixture;
+	client.startTurn(prepared.identity, {
+		clientMessageId: "own-prompt-1",
+		input: "start a background shell",
+	});
+	// The task reports back the moment the prompt's turn ended, before the
+	// host recorded that end.
+	fixture.prompts.get("own-prompt-1").resolve({ stopReason: "end_turn" });
+	const own = fixture.begin("provider-turn-1");
+	await own.heard;
+	assert.equal(fixture.state(), "running", "the Query works on what the task returned");
+	await assert.rejects(client.closeQueryIfIdle(prepared.identity), /query_busy/u);
+
+	client.steerTurn(prepared.identity, { clientMessageId: "own-steer-1", input: "and this" });
+	assert.deepEqual(calls.steer, ["own-steer-1"], "the person's message steers Claude's turn");
+	await client.interruptTurn(prepared.identity, {
+		clientMessageId: "provider-turn-1",
+		interruptRequestId: "own-interrupt-1",
+	});
+	assert.deepEqual(calls.interrupt, ["provider-turn-1"], "Stop reaches Claude's turn by its ID");
+
+	own.end.resolve({ stopReason: "end_turn" });
+	await waitForReplay(
+		client,
+		prepared.identity,
+		({ events }) => events.filter(({ kind }) => kind === "turn_completed").length === 2,
+	);
+	assert.equal(fixture.state(), "waiting_for_input");
+	assert.deepEqual(fixture.turnEvents(), [
+		["user_message_accepted", "own-prompt-1"],
+		["turn_completed", "own-prompt-1"],
+		["turn_started", "provider-turn-1"],
+		["user_message_accepted", "own-steer-1"],
+		["turn_completed", "provider-turn-1"],
+	]);
+	assert.deepEqual(calls.start, ["own-prompt-1"]);
+	client.detach();
+});
+
+test("a turn Claude begins by itself that fails is recorded as a failed turn", async () => {
+	const fixture = await ownTurnFixture(2);
+	const { client, prepared } = fixture;
+	const own = fixture.begin("provider-turn-2");
+	await own.heard;
+	const resetsAtMs = Date.now() + 3_600_000;
+	own.end.reject(
+		Object.assign(new Error("dure_claude_agent_sdk_turn_failed"), {
+			providerCause: { error: "rate_limit", message: "You've hit your limit", status: 429 },
+			reason: "rate_limit",
+			resetsAtMs,
+		}),
+	);
+	const replay = await waitForReplay(client, prepared.identity, ({ events }) =>
+		events.some(({ kind }) => kind === "turn_failed"),
+	);
+	assert.deepEqual(replay.events.find(({ kind }) => kind === "turn_failed").payload, {
+		cause: { error: "rate_limit", message: "You've hit your limit", requiredRuntimeVersion: null, status: 429 },
+		clientMessageId: "provider-turn-2",
+		reason: "rate_limit",
+		resetsAtMs,
+	});
+	assert.equal(fixture.state(), "waiting_for_input");
+	client.detach();
+});
+
+test("a prompt that reaches the host as Claude begins a turn by itself goes on in that turn", async () => {
+	const fixture = await ownTurnFixture(3);
+	const { calls, client, prepared } = fixture;
+	const own = fixture.begin("provider-turn-3");
+	await own.heard;
+	// The backend had not recorded Claude's turn yet, so it started a turn
+	// for the prompt.
+	client.startTurn(prepared.identity, { clientMessageId: "joined-prompt-1", input: "hello" });
+	assert.deepEqual(calls.start, ["joined-prompt-1"], "the prompt reached Claude");
+	assert.equal(fixture.state(), "running");
+	await assert.rejects(
+		client.interruptTurn(prepared.identity, {
+			clientMessageId: "provider-turn-3",
+			interruptRequestId: "own-interrupt-3",
+		}),
+		/stale_turn_identity/u,
+		"the running turn is the prompt's now",
+	);
+	assert.throws(
+		() =>
+			client.startTurn(prepared.identity, { clientMessageId: "joined-prompt-2", input: "again" }),
+		/query_busy/u,
+		"only a turn Claude began by itself takes a prompt in",
+	);
+
+	own.end.resolve({ stopReason: "end_turn" });
+	await waitForReplay(client, prepared.identity, ({ events }) =>
+		events.some(({ kind }) => kind === "turn_completed"),
+	);
+	assert.deepEqual(fixture.turnEvents(), [
+		["turn_started", "provider-turn-3"],
+		["user_message_accepted", "joined-prompt-1"],
+		["turn_completed", "joined-prompt-1"],
+	]);
+	assert.equal(fixture.state(), "waiting_for_input");
+	client.detach();
+});

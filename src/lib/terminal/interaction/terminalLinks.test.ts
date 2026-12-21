@@ -16,6 +16,7 @@ import {
 	terminalLinkDestination,
 	terminalTextLinkAt,
 	terminalViewportLinkAt,
+	textPathLinks,
 } from "./terminalLinks";
 
 /** The link under the first occurrence of `needle` in `text`. */
@@ -149,6 +150,59 @@ const cells = (from: number, to: number, styleIndex = 0) =>
 	Array.from({ length: to - from }, (_, offset) =>
 		create(TerminalCellSchema, { graphemeIndex: from + offset, styleIndex }),
 	);
+
+describe("every path a text names", () => {
+	it("finds each path in order, with its line, as a click on it would", () => {
+		const text =
+			"The review is in /home/me/briefs/review.md; see (src/app.ts:12:3), lib\\a.ts(4,2) and ~/notes.md.";
+		expect(
+			textPathLinks(text).map(({ path, line, column, start, end }) => ({
+				path,
+				line,
+				column,
+				text: text.slice(start, end),
+			})),
+		).toEqual([
+			{
+				path: "/home/me/briefs/review.md",
+				line: undefined,
+				column: undefined,
+				text: "/home/me/briefs/review.md",
+			},
+			{ path: "src/app.ts", line: 12, column: 3, text: "src/app.ts:12:3" },
+			{ path: "lib\\a.ts", line: 4, column: 2, text: "lib\\a.ts(4,2)" },
+			{
+				path: "~/notes.md",
+				line: undefined,
+				column: undefined,
+				text: "~/notes.md",
+			},
+		]);
+	});
+
+	it("ends a path before a particle that follows it, as Korean writes one", () => {
+		expect(
+			textPathLinks(
+				"리뷰는 /home/me/briefs/review.md에 있고, 수정은 src/app.ts:12에서 했습니다. 문서/메모는 그대로입니다.",
+			).map(({ path, line }) => ({ path, line })),
+		).toEqual([
+			{ path: "/home/me/briefs/review.md", line: undefined },
+			{ path: "src/app.ts", line: 12 },
+		]);
+		// A name in another script keeps its letters.
+		expect(textPathLinks("열기: ~/문서/보고서.md")[0]?.path).toBe(
+			"~/문서/보고서.md",
+		);
+	});
+
+	it("finds no path in a web address, an email or plain words", () => {
+		expect(
+			textPathLinks(
+				"See https://example.com/docs/a.md or write me@example.com, and/or 24/7 for 1/2 of it.",
+			),
+		).toEqual([]);
+	});
+});
 
 describe("terminal viewport links", () => {
 	// "ab src/x.ts:3 cd界" soft-wrapped after "ab src/x", then a second line.

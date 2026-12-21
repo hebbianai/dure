@@ -6,8 +6,9 @@ const agent = (id: string, more: Partial<ListAgent> = {}): ListAgent => ({
 	id,
 	profile: "local",
 	managed: false,
+	leads: false,
 	needsPerson: false,
-	ended: false,
+	session: "live",
 	...more,
 });
 
@@ -65,8 +66,8 @@ describe("workConversationList", () => {
 				agent("silent-worker", { managed: true }),
 				agent("speaking-worker", { managed: true }),
 				agent("stuck-worker", { managed: true, needsPerson: true }),
-				agent("ended-silent", { ended: true }),
-				agent("ended-spoke", { ended: true }),
+				agent("ended-silent", { session: "ended" }),
+				agent("ended-spoke", { session: "ended" }),
 			],
 			[direct("speaking-worker", 10), direct("ended-spoke", 5)],
 		);
@@ -76,6 +77,72 @@ describe("workConversationList", () => {
 			"local\nended-spoke",
 			"local\nlead",
 		]);
+	});
+
+	it("lists an agent that leads others though it has a manager and said nothing yet", () => {
+		const list = workConversationList(
+			[
+				agent("top"),
+				agent("lead-under-top", { managed: true, leads: true }),
+				agent("worker", { managed: true }),
+				agent("ended-lead", { managed: true, leads: true, session: "ended" }),
+			],
+			[],
+		);
+		expect(keys(list)).toEqual(["local\nlead-under-top", "local\ntop"]);
+	});
+
+	it("puts sessions it can't reach below the others that said nothing yet, and keeps them listed", () => {
+		const list = workConversationList(
+			[
+				agent("unreached-lead", { leads: true, session: "unreached", activityAt: 500 }),
+				agent("unreached", { session: "unreached", activityAt: 400 }),
+				agent("live", { activityAt: 1 }),
+				agent("live-lead", { leads: true }),
+			],
+			[],
+		);
+		expect(keys(list)).toEqual([
+			"local\nlive-lead",
+			"local\nlive",
+			"local\nunreached-lead",
+			"local\nunreached",
+		]);
+	});
+
+	it("puts leads first among agents that said nothing yet, then the one active last", () => {
+		const list = workConversationList(
+			[
+				agent("never-seen"),
+				agent("old", { activityAt: 10 }),
+				agent("old-lead", { leads: true, activityAt: 50 }),
+				agent("recent", { activityAt: 300 }),
+				agent("lead-under-another", { managed: true, leads: true, activityAt: 200 }),
+				agent("middle", { activityAt: 100 }),
+				agent("spoke", { activityAt: 1 }),
+				agent("asks", { needsPerson: true, activityAt: 2 }),
+			],
+			[direct("spoke", 5)],
+		);
+		expect(keys(list)).toEqual([
+			"local\nasks",
+			"local\nspoke",
+			"local\nlead-under-another",
+			"local\nold-lead",
+			"local\nrecent",
+			"local\nmiddle",
+			"local\nold",
+			"local\nnever-seen",
+		]);
+	});
+
+	it("shows the leads before Show all when many old agents started before them", () => {
+		const old = Array.from({ length: RESTING_SHOWN * 3 }, (_, index) => agent(`old-${index}`, { activityAt: index }));
+		const leads = ["lead-a", "lead-b", "lead-c"].map((id) => agent(id, { leads: true }));
+		const list = workConversationList([...old, ...leads], []);
+		const shown = keys(list).slice(0, list.shown);
+		expect(shown.slice(0, 3)).toEqual(["local\nlead-a", "local\nlead-b", "local\nlead-c"]);
+		expect(shown[3]).toBe(`local\nold-${RESTING_SHOWN * 3 - 1}`);
 	});
 
 	it("tells agents with the same id on two computers apart", () => {

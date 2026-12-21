@@ -44,6 +44,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversations.showAll": "Show all · {count}",
 	"work.conversations.yours": "You: {text}",
 	"work.conversations.files": "Has files",
+	"work.conversations.unread": "{count} unread",
 	"work.conversation.showWork": "Show its work",
 	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",
 	"work.conversation.reading": "Reading…",
