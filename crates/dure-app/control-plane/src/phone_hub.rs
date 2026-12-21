@@ -135,8 +135,6 @@ use std::time::{Duration, Instant};
 use team_switch::{Offers, SwitchHome, TeamSwitch, Unsaved};
 use tokio::sync::Mutex;
 pub(crate) use watch::AlertWatch;
-#[cfg(test)]
-pub(crate) use watch::managed_by_an_agent;
 
 /// The phone hub's one control-plane capability, advertised when this backend
 /// hosts the phone hub.
@@ -1148,7 +1146,6 @@ impl PhoneHubService {
                     return Err(BackendDispatchError::from(CHOICES_FROM_SCREEN));
                 }
                 hosting.alerts.follow_choices(AlertRules {
-                    managed_agent_done: request.managed_agent_done,
                     agent_messages: request.agent_messages,
                 });
                 Ok(json!({ "schemaVersion": 1 }))
@@ -1933,7 +1930,10 @@ struct StartOverRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AlertRulesRequest {
     schema_version: u16,
-    managed_agent_done: bool,
+    /// What an older app sends for the finished turns of managed agents.
+    /// Taken and left: a finished turn alerts nothing by itself (#3124).
+    #[serde(default, rename = "managedAgentDone")]
+    _managed_agent_done: bool,
     agent_messages: bool,
 }
 

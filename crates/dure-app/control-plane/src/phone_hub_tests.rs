@@ -2131,7 +2131,6 @@ fn messages_on(service: &PhoneHubService) {
         .owner
         .follow_rules(dure_phone_hub::alerts::AlertRules {
             agent_messages: true,
-            ..Default::default()
         });
 }
 

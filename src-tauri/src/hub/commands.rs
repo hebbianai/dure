@@ -1579,19 +1579,13 @@ pub fn hub_publish_launch_offer(
 /// on each change. They reach the backend's hub only when it takes them
 /// (`host.rs`); its own alerts follow them while the app is closed.
 /// `agent_messages` is the desktop's "Messages from agents" under its master
-/// switch (#1246 S3 PR 8c).
+/// switch (#1246 S3 PR 8c). A finished turn alerts nothing by itself
+/// (#3124), so no rule follows the finished turns of managed agents.
 #[tauri::command]
-pub fn hub_publish_alert_rules(
-    state: tauri::State<'_, HubState>,
-    managed_agent_done: bool,
-    agent_messages: bool,
-) {
+pub fn hub_publish_alert_rules(state: tauri::State<'_, HubState>, agent_messages: bool) {
     state
         .screen
-        .publish_alert_rules(dure_phone_hub::alerts::AlertRules {
-            managed_agent_done,
-            agent_messages,
-        });
+        .publish_alert_rules(dure_phone_hub::alerts::AlertRules { agent_messages });
 }
 
 /// The person's alert choices, for the phone hub of the Host the backend
