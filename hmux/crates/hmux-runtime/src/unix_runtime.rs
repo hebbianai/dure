@@ -170,7 +170,9 @@ use host::{
 use host_resource_budget::{
     ConnectionClass, ConnectionPermit, ConnectionRejection, HostResourceBudget, HostResourceLimits,
 };
-use idle_retirement::{IdleRetirementDecision, IdleRetirementInput, evaluate_idle_retirement};
+use idle_retirement::{
+    IdleRetirementDecision, IdleRetirementInput, evaluate_idle_retirement_with_fresh_recheck,
+};
 use managed_authorization::ManagedAuthorizationGrants;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use presentation_checkpoint_writer::{
@@ -3399,15 +3401,18 @@ impl ServerState {
         let provider_identity_matches = self.provider_start_time.is_some()
             && process_start_time(self.provider_pid) == self.provider_start_time;
         let snapshot = complete_process_snapshot_for_retirement(self.provider_pid);
-        evaluate_idle_retirement(IdleRetirementInput {
-            authorized,
-            other_attachments,
-            provider_exited: self.provider_exit_observed.load(Ordering::Acquire),
-            provider_pid: self.provider_pid,
-            provider_identity_matches,
-            expected_program: self.provider_program.to_string_lossy().as_ref(),
-            snapshot: snapshot.as_ref(),
-        })
+        evaluate_idle_retirement_with_fresh_recheck(
+            IdleRetirementInput {
+                authorized,
+                other_attachments,
+                provider_exited: self.provider_exit_observed.load(Ordering::Acquire),
+                provider_pid: self.provider_pid,
+                provider_identity_matches,
+                expected_program: self.provider_program.to_string_lossy().as_ref(),
+                snapshot: snapshot.as_ref(),
+            },
+            || fresh_process_snapshot_for_retirement(self.provider_pid),
+        )
     }
 
     fn read_ready_retirement_policy_exact(
@@ -4336,6 +4341,17 @@ fn complete_process_snapshot_for_retirement(
         }
     }
     None
+}
+
+fn fresh_process_snapshot_for_retirement(
+    provider_pid: u32,
+) -> Option<hebbian_process_sampler::ProcessSnapshot> {
+    let sampler = SharedProcessSampler::host_default().ok()?;
+    sampler.fresh_process_snapshot().ok().or_else(|| {
+        sampler
+            .complete_process_snapshot_containing(provider_pid, Duration::from_millis(1))
+            .ok()
+    })
 }
 
 fn retryable_idle_retirement_reason(reason: SessionRetirementReceiptReason) -> bool {
