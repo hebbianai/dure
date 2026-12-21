@@ -7,6 +7,7 @@ import { peopleRead, type UnnamedSender } from "@/lib/team/teamModel";
 const NAME_WAIT_MS = 2_000;
 
 const UNNAMED: Record<UnnamedSender, string> = {
+	you: "team.personal.you",
 	agent: "team.agent.unnamed",
 	someone: "team.someone",
 };

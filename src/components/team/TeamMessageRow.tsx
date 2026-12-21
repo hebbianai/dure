@@ -25,7 +25,13 @@ import { messageControls, NO_MESSAGE_CONTROLS } from "@/lib/team/grantedControls
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { messageQuote } from "@/lib/team/messageQuote";
 import { principalNames, teamPrincipalLine } from "@/lib/team/principalLine";
-import type { ConversationKey, TeamMessage, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
+import {
+	type ConversationKey,
+	type TeamMessage,
+	type TeamNotice,
+	type TeamOutcome,
+	unnamedAuthor,
+} from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
 import { clockTime } from "@/lib/ui/moment";
 import { dropPressSelection, type PressedSelection, selectionAtPress } from "@/lib/ui/pressedSelection";
@@ -114,14 +120,13 @@ export function TeamMessageRow({
 	// What was selected when the button of a right-click went down.
 	const pressed = useRef<PressedSelection>(undefined);
 	const author = directory.get(message.author);
-	// The host vouches for an agent's message, also when nobody names it.
-	const unnamed = message.shownAs === "agent" ? "agent" : "someone";
 	// Given where the conversation is one agent's, and its files can be read.
 	const fileLinks = useChatFileLinks();
 	// The message this one answers in words, which its quote names.
 	const answered =
 		message.deletedAtMs === undefined && message.answers?.value === undefined ? message.answers?.seq : undefined;
 	const { organization, listed } = useChannelsSelection();
+	const unnamed = unnamedAuthor(message, viewer, organization);
 	const here = listed.find((each) => each.key === conversation);
 	const place = here?.conversation;
 	const closed = here?.placeNotice === "closed";

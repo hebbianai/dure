@@ -11,6 +11,7 @@ import { t } from "@/lib/i18n";
 import {
 	conversationKey,
 	peopleRead,
+	unnamedAuthor,
 	type TeamChannelsActions,
 	type TeamChannelsSnapshot,
 	type TeamMessage,
@@ -31,10 +32,10 @@ const C = conversationKey("o", "c");
 
 /** What the view holds: `people` as they were read, none while they were
  * not read yet. */
-function snapshot(people: readonly TeamPrincipal[]): TeamChannelsSnapshot {
+function snapshot(people: readonly TeamPrincipal[], personal = false): TeamChannelsSnapshot {
 	return {
 		viewer: MINA.id,
-		organizations: [{ id: "o", name: "Mina", personal: true, granted: [] }],
+		organizations: [{ id: "o", name: "Mina", personal, granted: [] }],
 		organizationMembers: new Map([["o", people.map((each) => each.id)]]),
 		directory: new Map(people.map((each) => [each.id, each])),
 		conversations: new Map([
@@ -76,8 +77,8 @@ const notified: TeamMessage = {
 	],
 };
 
-const within = (people: readonly TeamPrincipal[], children: React.ReactNode) => (
-	<TeamChannelsProvider source={{ snapshot: snapshot(people), actions: {} as TeamChannelsActions }}>
+const within = (people: readonly TeamPrincipal[], children: React.ReactNode, personal = false) => (
+	<TeamChannelsProvider source={{ snapshot: snapshot(people, personal), actions: {} as TeamChannelsActions }}>
 		{children}
 	</TeamChannelsProvider>
 );
@@ -113,6 +114,27 @@ describe("peopleRead", () => {
 		// A party named by its conversation is not the people.
 		expect(peopleRead(snapshot([STORY]))).toBe(false);
 		expect(peopleRead(snapshot([MINA]))).toBe(true);
+	});
+});
+
+describe("unnamedAuthor", () => {
+	const by = (author: string, shownAs?: TeamMessage["shownAs"]) => ({ author, ...(shownAs ? { shownAs } : {}) });
+
+	it("is the viewer for their own message, wherever it is", () => {
+		expect(unnamedAuthor(by(MINA.id, "local"), MINA.id, { personal: true })).toBe("you");
+		expect(unnamedAuthor(by(MINA.id, "signed"), MINA.id, undefined)).toBe("you");
+	});
+
+	it("is an agent where the host vouches for its message, or in the person's own workspace", () => {
+		expect(unnamedAuthor(by(STORY.id, "agent"), MINA.id, undefined)).toBe("agent");
+		// Only agents write there besides the person, whatever checked the message.
+		expect(unnamedAuthor(by(STORY.id), MINA.id, { personal: true })).toBe("agent");
+		expect(unnamedAuthor(by(STORY.id, "signed"), MINA.id, { personal: true })).toBe("agent");
+	});
+
+	it("is someone otherwise", () => {
+		expect(unnamedAuthor(by("prn-ray", "signed"), MINA.id, { personal: false })).toBe("someone");
+		expect(unnamedAuthor(by("prn-ray"), MINA.id, undefined)).toBe("someone");
 	});
 });
 
@@ -158,6 +180,13 @@ describe("who wrote a message, when nobody names them", () => {
 		expect(head()).toContain(t("team.someone"));
 		expect(head()).not.toContain(t("team.agent.unnamed"));
 		expect(plainMark()).not.toBeNull();
+	});
+
+	it("reads You on the person's own message while nobody says their name", () => {
+		render(within([], row({ ...notified, author: MINA.id, shownAs: "local", attachments: undefined }), true));
+		act(() => void vi.advanceTimersByTime(2_000));
+		expect(head()).toContain(t("team.personal.you"));
+		expect(bars() + blanks()).toBe(0);
 	});
 
 	it("names the agent of a milestone the same way", () => {
