@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
@@ -112,7 +112,7 @@ describe("the menu of a Work row (#2965)", () => {
 	it.each([
 		["the Menu key", { key: "ContextMenu" }],
 		["Shift+F10", { key: "F10", shiftKey: true }],
-	])("opens from the keyboard with %s, and gives focus back to the row", (_name, key) => {
+	])("opens from the keyboard with %s, and gives focus back to the row", async (_name, key) => {
 		mocks.rows = [row("mine", true)];
 		render(<WorkConversationList />);
 		const button = named("mine");
@@ -121,7 +121,8 @@ describe("the menu of a Work row (#2965)", () => {
 		expect(screen.getByRole("menu")).toBeTruthy();
 		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
 		expect(screen.queryByRole("menu")).toBeNull();
-		expect(document.activeElement).toBe(button);
+		// The menu hands focus back a moment after it is gone.
+		await waitFor(() => expect(document.activeElement).toBe(button));
 	});
 
 	it("leaves F10 alone without Shift", () => {
