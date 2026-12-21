@@ -194,7 +194,7 @@ describe("public CI main pushes", () => {
     expect(JSON.stringify(workflow.jobs.plan)).not.toMatch(/github\.actor|secrets\./);
   });
 
-  it("reads GitHub only in the push base step, on pull requests for the labels, and on pushes to main for main's caches", () => {
+  it("reads GitHub only in the push base step, on pull requests for the labels and to give way, and on pushes to main for main's caches", () => {
     const lookup = workflow.jobs.plan.steps.find((step) => step.id === "push-base");
     expect(lookup.run).toBe("node scripts/public-ci.mjs push-base");
     expect(lookup.env).toEqual({ GH_TOKEN: "${{ github.token }}", CI_HEAD_SHA: "${{ github.sha }}", CI_TIER: "${{ inputs.tier }}" });
@@ -211,12 +211,16 @@ describe("public CI main pushes", () => {
       CI_HEAD_SHA: "${{ github.sha }}",
       CI_LAST_RUN_SHA: "${{ steps.push-base.outputs.last-run }}",
     });
+    // It reads the runs of main and releases, and orders pull request runs behind them (#2866).
+    const giveWay = workflow.jobs.plan.steps.find((step) => step.name === "Give way to merges and releases");
+    expect(giveWay.if).toBe("github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off'");
+    expect(giveWay.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
     expect(workflow.jobs.plan.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
     // The only other step with the token cancels the run, in a job that checks nothing out.
     const [cancel] = workflow.jobs["stop-early"].steps;
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
-        if (![lookup, labels, cache, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
+        if (![lookup, labels, cache, giveWay, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
       }
     }
     expect(lookup["continue-on-error"]).toBeUndefined();
@@ -833,6 +837,16 @@ describe("public CI workflow wiring", () => {
   const packageScripts = JSON.parse(readFileSync(resolve(repositoryRoot, "package.json"), "utf8"))
     .scripts;
 
+  // A job's limit on an event: a number, or an expression of the event's name
+  // (the plan gives pull requests time to give way, #2866).
+  const EVENTS = ["pull_request", "merge_group", "push", "workflow_dispatch"];
+  const timeoutOf = (job, eventName) =>
+    typeof job["timeout-minutes"] === "number"
+      ? job["timeout-minutes"]
+      : runInNewContext(String(job["timeout-minutes"]).replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
+          github: { event_name: eventName },
+        });
+
   it("pins every action to a full commit and never persists checkout credentials", () => {
     for (const step of steps.filter((step) => step.uses)) {
       expect(step.uses).toMatch(/^[\w.-]+(?:\/[\w.-]+)+@[0-9a-f]{40}$/);
@@ -841,7 +855,7 @@ describe("public CI workflow wiring", () => {
       }
     }
     for (const [name, job] of jobs.filter(([, job]) => !job.uses)) {
-      expect(job["timeout-minutes"], name).toBeGreaterThan(0);
+      for (const eventName of EVENTS) expect(timeoutOf(job, eventName), `${name} ${eventName}`).toBeGreaterThan(0);
     }
   });
 
@@ -852,7 +866,7 @@ describe("public CI workflow wiring", () => {
     // macOS turn is a reusable workflow with its own limits, and queue runs
     // pass it at once.
     for (const [name, job] of jobs.filter(([, job]) => !job.uses)) {
-      expect(job["timeout-minutes"], name).toBeLessThanOrEqual(60);
+      for (const eventName of EVENTS) expect(timeoutOf(job, eventName), `${name} ${eventName}`).toBeLessThanOrEqual(60);
     }
     expect(workflow.jobs.hmux["timeout-minutes"]).toBeLessThanOrEqual(45);
     expect(workflow.jobs.desktop["timeout-minutes"]).toBeLessThanOrEqual(45);
