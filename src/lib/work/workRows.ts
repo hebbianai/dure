@@ -19,6 +19,7 @@ import {
 	type WorkConversationRow,
 	workConversationList,
 } from "@/lib/work/conversationList";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -52,6 +53,7 @@ export function workListAgents(
 			needsPerson: needsPerson.has(agent.id),
 			session: sessionOf(displayStates[agent.id]),
 			...(activityAt === undefined ? {} : { activityAt }),
+			...(agent.startedAtMs === undefined ? {} : { startedAt: agent.startedAtMs }),
 			app: agent,
 		};
 	});
@@ -95,7 +97,15 @@ export function readWorkConversationList(
 			activityTimes: agentActivityTimes(state.agents, state.sessionActivity),
 		}),
 		directs,
+		startedRowKey(useWorkNewStore.getState().started),
 	);
+}
+
+/** The row of the agent New has just started, which the list puts first. */
+export function startedRowKey(
+	started: { profile: string; agentId: string } | null | undefined,
+): string | undefined {
+	return started ? `${started.profile}\n${started.agentId}` : undefined;
 }
 
 /** The name a row shows, as the stores hold it now. */

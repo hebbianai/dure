@@ -359,7 +359,7 @@ test("remove says why the backend refused it", async () => {
     { details: { code: "backend_operation_unsupported" } }); });
   assert.equal(await runAccountsCommand(["remove", "antigravity", "--account", "antigravity-work"],
     older.options), false);
-  assert.deepEqual(older.errors, ["Backend vm predates dure accounts remove. Update Dure on that host, then run `dure backend activate` there (its agents keep running; a Chat reply in progress can be lost)."]);
+  assert.deepEqual(older.errors, ["Backend vm predates dure accounts remove. Update Dure on that host, then run `dure backend activate` there (its agents keep running, and Chats keep their turn and the commands they started)."]);
 
   assert.throws(() => parseAccountsCommand(["remove", "antigravity"]), { message: ACCOUNTS_HELP });
 });
