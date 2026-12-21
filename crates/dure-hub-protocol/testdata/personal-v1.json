@@ -1,6 +1,12 @@
 {
-  "about": "What agents say to the person, on the phone (#2824). `requests` are the hello's kinds. `queries` and `commands` are everything a phone may ask and do; a hub refuses `refused_queries` and `refused_commands` whole. `answers` carry the backend's own document (#2651) or why there is none. A phone reads `unknown_answers` as a reason it doesn't know, and `answers_of_another_version` as a computer that needs an update, or a phone that does.",
+  "about": "What agents say to the person, on the phone (#2824). `requests` are the hello's kinds. `catalog_before_answers` is a computer's from before it took what the person chose or filled in for a question. `queries` and `commands` are everything a phone may ask and do; a hub refuses `refused_queries` and `refused_commands` whole. `answers` carry the backend's own document (#2651) or why there is none. A phone reads `unknown_answers` as a reason it doesn't know, and `answers_of_another_version` as a computer that needs an update, or a phone that does.",
   "catalog": {
+    "hub_catalog_version": 5,
+    "sessions": [],
+    "unreachable": [],
+    "personal": { "version": 1, "answers": true }
+  },
+  "catalog_before_answers": {
     "hub_catalog_version": 5,
     "sessions": [],
     "unreachable": [],
@@ -93,7 +99,21 @@
       "clientId": "c-ans-3",
       "attachments": ["att-9a"]
     },
-    { "do": "upload_cancel", "upload": "upl-0e" }
+    { "do": "upload_cancel", "upload": "upl-0e" },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "",
+      "clientId": "c-ans-4",
+      "answers": { "seq": 7, "value": { "kind": "select", "optionIds": ["o2"] } }
+    },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "",
+      "clientId": "c-ans-5",
+      "answers": { "seq": 7, "value": { "kind": "fields", "values": [{ "id": "branch", "value": "main" }] } }
+    }
   ],
   "refused_commands": [
     { "do": "create_channel", "name": "notes", "visibility": "open", "clientId": "c-1" },
@@ -130,7 +150,49 @@
     },
     { "do": "post", "conversation": "cnv-0b", "body": "B, please." },
     { "do": "mark_read", "conversation": "cnv-0b" },
-    { "read": "recent", "kinds": ["dm"], "limit": 50 }
+    { "read": "recent", "kinds": ["dm"], "limit": 50 },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "Yes, that one.",
+      "clientId": "c-ans-6",
+      "answers": { "seq": 7 }
+    },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "",
+      "clientId": "c-ans-7",
+      "answers": { "seq": 7, "value": { "kind": "secret", "given": true } }
+    },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "",
+      "clientId": "c-ans-7",
+      "answers": { "seq": 7, "value": { "kind": "a_later_kind" } }
+    },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "",
+      "clientId": "c-ans-7",
+      "answers": { "seq": 7, "quote": "B, please." }
+    },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "",
+      "clientId": "c-ans-7",
+      "answers": { "seq": 7, "value": { "kind": "select", "optionIds": ["o2"], "note": "and B" } }
+    },
+    {
+      "do": "post",
+      "conversation": "cnv-0b",
+      "body": "",
+      "clientId": "c-ans-7",
+      "answers": { "seq": 7, "value": { "kind": "fields", "values": [{ "id": "branch", "value": "main", "secret": true }] } }
+    }
   ],
   "answers": [
     {

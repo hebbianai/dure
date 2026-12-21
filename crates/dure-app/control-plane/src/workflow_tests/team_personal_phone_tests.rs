@@ -1,17 +1,20 @@
 //! What this backend's agents say to the person, as the person's phones read
 //! and answer it (#2824).
 
-use super::team_personal_files_tests::{PLAN, upload};
+use super::team_personal_files_tests::{PLAN, direct_with, upload};
 use super::team_personal_tests::{add, command, latest, notes, post, query, switch};
 use super::*;
 use crate::phone_hub::test_support::{held, offers_personal, personal_phones};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use dure_hub_protocol::personal::{PersonalCommand, PersonalOutcome, PersonalQuery};
+use dure_hub_protocol::personal::{
+    PersonalAnswerValue, PersonalAnswers, PersonalCommand, PersonalOutcome, PersonalQuery,
+};
 use dure_hub_protocol::watch::{Change, Changes as _};
 use dure_phone_hub::agent_chat::BackendFailure;
 use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::personal::{PersonalBackend, answer_command, answer_query};
+use dure_team::ask::{AskField, AskOption, AskResponse, Question};
 use dure_team::host::{Command, Query};
 use dure_team::id::{AttachmentId, ResourceId};
 use sha2::{Digest, Sha256};
@@ -76,7 +79,11 @@ impl Backend {
     }
 
     async fn read(&self) -> Result<Value, BackendFailure> {
-        let query = json!({ "schemaVersion": 1, "query": latest(&self.conversation) });
+        self.read_in(&self.conversation).await
+    }
+
+    async fn read_in(&self, conversation: &ResourceId) -> Result<Value, BackendFailure> {
+        let query = json!({ "schemaVersion": 1, "query": latest(conversation) });
         self.ask("team.personal_query", query, None).await
     }
 
@@ -103,12 +110,112 @@ impl Backend {
         reply["seq"].as_u64().expect("its number")
     }
 
+    /// The agent's question in its direct conversation `direct` with the
+    /// person, answered with `response`: its number.
+    async fn agent_asks(
+        &self,
+        direct: &ResourceId,
+        text: &str,
+        id: &str,
+        response: AskResponse,
+    ) -> u64 {
+        let mut asking = post(direct, text, id);
+        if let Command::Post { ask, .. } = &mut asking {
+            *ask = Some(Box::new(Question {
+                response: Some(response),
+                ..Question::default()
+            }));
+        }
+        let said = command(&self.state, Some(AGENT), &asking).await;
+        let reply = &said.unwrap()["reply"];
+        assert_eq!(reply["reply"], "posted", "{reply}");
+        reply["seq"].as_u64().expect("its number")
+    }
+
+    /// What the hub answers a phone's command, as the person.
+    async fn through_hub(&self, command: PersonalCommand) -> Value {
+        let phones = Arc::clone(&self.phones);
+        let answered = tokio::task::spawn_blocking(move || {
+            answer_command(Ok(&*phones), Ok(command), &PhonePermission::always())
+        });
+        let PersonalOutcome::Result(result) = answered.await.unwrap().outcome else {
+            panic!("no answer");
+        };
+        result
+    }
+
     fn read_through(&self, seq: u64) -> Command {
         Command::MarkRead {
             conversation: self.conversation.clone(),
             seq,
         }
     }
+}
+
+/// A or B, as the vectors' answers choose.
+fn choice() -> AskResponse {
+    let option = |id: &str, label: &str| AskOption {
+        id: id.into(),
+        label: label.into(),
+        description_markdown: None,
+    };
+    AskResponse::Select {
+        options: vec![option("o1", "A"), option("o2", "B")],
+        min_selections: 1,
+        max_selections: 1,
+    }
+}
+
+/// The branch, as the vectors' answers fill it in.
+fn form() -> AskResponse {
+    AskResponse::Fields {
+        fields: vec![AskField {
+            id: "branch".into(),
+            label: "Which branch?".into(),
+            value: None,
+        }],
+    }
+}
+
+/// Two answers to one question, as a double tap or two phones send them:
+/// the same one again posts once, and another is told the question was
+/// answered, through the hub. The question keeps the first answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_answer_to_a_question_hears_that_it_was_answered() {
+    let backend = backend().await;
+    let direct = direct_with(&backend.state, AGENT).await;
+    let asked = backend
+        .agent_asks(&direct, "A or B?", "c-ask-1", choice())
+        .await;
+    let answer = |id: &str, option: &str| PersonalCommand::Post {
+        conversation: direct.as_str().to_owned(),
+        body: String::new(),
+        client_id: id.into(),
+        read_through: None,
+        attachments: Vec::new(),
+        answers: Some(PersonalAnswers {
+            seq: asked,
+            value: PersonalAnswerValue::Select {
+                option_ids: vec![option.into()],
+            },
+        }),
+    };
+    let first = backend.through_hub(answer("c-phone-1", "o2")).await;
+    assert_eq!(first["reply"]["reply"], "posted", "{first}");
+    let settled_by = first["reply"]["seq"].as_u64().expect("its number");
+    let again = backend.through_hub(answer("c-phone-1", "o2")).await;
+    assert_eq!(again["reply"]["seq"].as_u64(), Some(settled_by), "{again}");
+    let other = backend.through_hub(answer("c-phone-2", "o1")).await;
+    let settled = json!({ "refused": "invalid_answer", "why": "settled" });
+    assert_eq!(other["refused"], settled, "{other}");
+
+    let read = backend.read_in(&direct).await.unwrap();
+    let messages = read["answer"]["with"]["messages"].as_array().unwrap();
+    let question = messages.iter().find(|it| it["seq"] == asked).unwrap();
+    assert_eq!(question["ask"]["state"], "answered", "{question}");
+    assert_eq!(question["ask"]["settledBy"], settled_by, "{question}");
+    let answers = messages.iter().filter(|it| it.get("answers").is_some());
+    assert_eq!(answers.count(), 1, "{read}");
 }
 
 /// A phone reads what the desktop reads, and answers as the person. The same
@@ -264,6 +371,15 @@ async fn everything_a_phone_may_ask_is_answered_here() {
         command(&backend.state, None, &said).await.unwrap();
     }
     let (plan, _) = backend.sent_file("plan.png", PLAN).await;
+    // The questions the vectors' answers choose for and fill in, where the
+    // agent asks: in its direct conversation with the person.
+    let direct = direct_with(&backend.state, AGENT).await;
+    let chosen = backend
+        .agent_asks(&direct, "A or B?", "c-ask-1", choice())
+        .await;
+    let filled = backend
+        .agent_asks(&direct, "Which branch?", "c-ask-2", form())
+        .await;
     let vector = include_str!("../../../../dure-hub-protocol/testdata/personal-v1.json")
         .replace("cnv-0b", backend.conversation.as_str())
         .replace("att-0c", plan.as_str());
@@ -294,6 +410,16 @@ async fn everything_a_phone_may_ask_is_answered_here() {
         }
         if document.get("attachments").is_some() {
             document["attachments"] = json!([file]);
+        }
+        if document.get("answers").is_some() {
+            document["conversation"] = json!(direct);
+            let kind = document.pointer("/answers/value/kind");
+            let seq = if kind == Some(&json!("fields")) {
+                filled
+            } else {
+                chosen
+            };
+            document["answers"]["seq"] = json!(seq);
         }
         let sends = document["do"].as_str().unwrap_or_default();
         if writes && sends != "open" && !sends.starts_with("upload_") {
@@ -413,6 +539,7 @@ async fn a_phone_sends_a_file_though_an_answer_is_lost() {
         client_id: "c-big".into(),
         read_through: None,
         attachments: vec![file],
+        answers: None,
     });
     assert_eq!(posted.await["reply"]["reply"], "posted");
 }

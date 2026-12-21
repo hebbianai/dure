@@ -132,7 +132,7 @@ pub(super) fn kept_files(opened: &Opened) -> Vec<PathBuf> {
 }
 
 /// The person's direct conversation with `agent`, which this backend runs.
-async fn direct_with(state: &ServiceState, agent: &str) -> ResourceId {
+pub(super) async fn direct_with(state: &ServiceState, agent: &str) -> ResourceId {
     let registered = command(state, None, &register(agent)).await.unwrap();
     let open = Command::OpenDm {
         with: serde_json::from_value(registered["reply"]["principal"].clone()).unwrap(),

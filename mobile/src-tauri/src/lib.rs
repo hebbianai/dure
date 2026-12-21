@@ -2857,7 +2857,10 @@ fn describe(
             .collect(),
         ssh_key_answer: catalog.ssh_key_answer,
         agent_spawn: catalog.agent_spawn.clone(),
-        personal: catalog.personal == Some(dure_hub_protocol::personal::HubPersonal::SERVED),
+        personal: catalog.personal.is_some_and(|served| served.readable()),
+        personal_answers: catalog
+            .personal
+            .is_some_and(|served| served.readable() && served.answers),
         boxes: catalog.boxes.clone(),
         held_hosts: catalog.held_hosts,
     }
@@ -2994,6 +2997,10 @@ pub struct HubProbe {
     /// this phone reads (`HubCatalog::personal`, #2824).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub personal: bool,
+    /// It takes what the person chose or filled in for an agent's question
+    /// (`HubPersonal::answers`): the phone offers the choices only here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub personal_answers: bool,
     /// The account the computer reached each of its boxes as, from the
     /// catalog's `boxes` (#2247): the screen tells by it which of the
     /// computer's rows a full Host's own hub brings too. None from an older
@@ -3662,11 +3669,16 @@ mod tests {
             serde_json::from_value(vector["catalog"].clone()).unwrap();
         let later = HubPersonal {
             version: HUB_PERSONAL_VERSION + 1,
+            answers: true,
         };
-        for (personal, told) in [
-            (catalog.personal, Some(serde_json::json!(true))),
-            (Some(later), None),
-            (None, None),
+        let before: dure_hub_protocol::catalog::HubCatalog =
+            serde_json::from_value(vector["catalog_before_answers"].clone()).unwrap();
+        let yes = Some(serde_json::json!(true));
+        for (personal, told, answers) in [
+            (catalog.personal, yes.clone(), yes.clone()),
+            (before.personal, yes, None),
+            (Some(later), None, None),
+            (None, None, None),
         ] {
             let ack = dure_hub_protocol::hello::HubHelloAck {
                 hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -3681,6 +3693,7 @@ mod tests {
             let probe = describe("hub-1", "Laptop", false, ack, &catalog);
             let value = serde_json::to_value(&probe).unwrap();
             assert_eq!(value.get("personal").cloned(), told, "{personal:?}");
+            assert_eq!(value.get("personal_answers").cloned(), answers, "{personal:?}");
         }
     }
 
