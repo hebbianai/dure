@@ -933,7 +933,9 @@ fn claude_request(request: StructuredProviderOpenRequestV1) -> ClaudeStructuredO
     }
 }
 
-pub(crate) fn claude_error(error: ClaudeStructuredRuntimeErrorV1) -> StructuredProviderRuntimeErrorV1 {
+pub(crate) fn claude_error(
+    error: ClaudeStructuredRuntimeErrorV1,
+) -> StructuredProviderRuntimeErrorV1 {
     use ClaudeStructuredRuntimeErrorV1 as Claude;
     use StructuredProviderRuntimeErrorKindV1 as Kind;
 
