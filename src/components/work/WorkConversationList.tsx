@@ -21,6 +21,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const all = useWorkConversationStore((state) => state.all);
 	const showAll = useWorkConversationStore((state) => state.showAll);
 	const select = useWorkConversationStore((state) => state.select);
+	const openBeside = useWorkConversationStore((state) => state.openBeside);
 	// Times say "Yesterday" from midnight on.
 	useLocalDayTick();
 	const found = useWorkFound(list);
@@ -41,6 +42,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 									row={row}
 									selected={row.key === list.selected?.key}
 									onSelect={() => select(row.key)}
+									onOpenBeside={() => openBeside(row.key)}
 								/>
 							</li>
 						))}
@@ -77,10 +79,12 @@ function WorkConversationRow({
 	row,
 	selected,
 	onSelect,
+	onOpenBeside,
 }: {
 	row: WorkRow;
 	selected: boolean;
 	onSelect(): void;
+	onOpenBeside(): void;
 }) {
 	const name = useRowName(row);
 	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
@@ -95,7 +99,9 @@ function WorkConversationRow({
 				"flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left",
 				selected ? "bg-glass-tint-selected" : "hover:bg-glass-tint-hover",
 			)}
-			onClick={onSelect}
+			// With the platform's key held, as a pick among rows reads it
+			// (rowPicks), it opens beside what is open.
+			onClick={(event) => (event.metaKey || event.ctrlKey ? onOpenBeside() : onSelect())}
 		>
 			{/* An agent this app doesn't list has no provider to show, and
 			    the same dot while it waits. */}

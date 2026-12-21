@@ -1,10 +1,9 @@
-import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
+import { WorkConversationColumns } from "@/components/work/WorkConversationColumns";
 import { WorkDetailColumn, WorkDetailEmpty } from "@/components/work/WorkDetail";
-import { WorkConversationSource, WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkList } from "@/components/work/WorkList";
 import { useSelectedColumnInView } from "@/components/work/useSelectedColumnInView";
-import { useWorkConversations } from "@/components/work/useWorkConversations";
 import { WindowContentPainted } from "@/components/workspace/WindowContentPainted";
 import { t } from "@/lib/i18n";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -12,7 +11,6 @@ import {
 	type WorkDetailColumn as WorkDetailColumnPlace,
 	workDetailColumns,
 } from "@/lib/work/workViewState";
-import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkPreview } from "@/lib/work/workPreview";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 
@@ -23,25 +21,14 @@ export function WorkMain() {
 }
 
 /** The new Work screen's main area (#2651), while it is turned on (#2863):
- * the conversation of the row the list shows. */
+ * the conversation of the row the list shows, and those opened beside it. */
 function WorkConversationsMain() {
-	const { selected } = useWorkConversations();
-	const chosen = useWorkConversationStore((state) => state.selected);
-	const select = useWorkConversationStore((state) => state.select);
-	// What shows stays until the person picks another: read, it drops in the
-	// list and takes nothing else with it.
-	useEffect(() => {
-		if (selected && selected.key !== chosen) select(selected.key);
-	}, [selected, chosen, select]);
-	const profile = selected?.direct?.source.profile;
 	return (
 		<div
 			data-slot="work-main"
 			className="pane-card-surface absolute inset-0 flex overflow-hidden rounded-[var(--glass-radius-pane)] bg-glass-pane"
 		>
-			<WorkConversationSource key={profile ?? ""} profile={profile}>
-				<WorkDirectConversation key={selected?.key} row={selected} />
-			</WorkConversationSource>
+			<WorkConversationColumns />
 			<WindowContentPainted />
 		</div>
 	);

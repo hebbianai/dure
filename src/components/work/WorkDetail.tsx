@@ -10,9 +10,11 @@ import {
 	X,
 } from "lucide-react";
 import {
+	createContext,
 	type KeyboardEvent,
 	type ReactNode,
 	useCallback,
+	useContext,
 	useMemo,
 	useState,
 } from "react";
@@ -462,6 +464,11 @@ const COLUMN_ACTIONS: Readonly<
 	close: { icon: X, labelKey: "common.close", run: (_, close) => close() },
 };
 
+/** The new Work screen (#2651) opens and closes its own conversations: an
+ * agent's work in one of them has that close alone, none where nothing else
+ * is open, and no pin. */
+export const WorkOwnClose = createContext<(() => void) | null | undefined>(undefined);
+
 /** A column's controls, ending with the one that closes it
  * (workColumnActions). */
 function WorkColumnActions({
@@ -473,6 +480,16 @@ function WorkColumnActions({
 }) {
 	const pinned = useWorkViewStore((state) => state.pinned);
 	const close = useCloseWorkColumn();
+	const ownClose = useContext(WorkOwnClose);
+	if (ownClose !== undefined) {
+		return ownClose ? (
+			<span data-slot="work-column-actions" className={cn("flex items-center", className)}>
+				<IconButton title={t("common.close")} onClick={ownClose}>
+					<X />
+				</IconButton>
+			</span>
+		) : null;
+	}
 	return (
 		<span
 			data-slot="work-column-actions"

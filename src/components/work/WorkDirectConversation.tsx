@@ -1,4 +1,4 @@
-import { PanelRight } from "lucide-react";
+import { PanelRight, X } from "lucide-react";
 import {
 	type ReactNode,
 	useCallback,
@@ -22,10 +22,11 @@ import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
+import { IconButton } from "@/components/ui/icon-button";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
-import { WorkDetailColumn } from "@/components/work/WorkDetail";
+import { WorkDetailColumn, WorkOwnClose } from "@/components/work/WorkDetail";
 import {
 	useAgentProjectName,
 	useBackendAgents,
@@ -45,11 +46,18 @@ import { timelineRows } from "@/lib/team/timelineRows";
 import { cn } from "@/lib/utils";
 import { grantedBetweenTwo, withAppAgents } from "@/lib/work/directConversationView";
 
-/** The new Work screen's main area (#2651): the person's conversation with
- * the agent of the row the list shows, and its work beside it when asked.
- * Until the agent wrote to the person, its work is what shows, with its
- * timeline and its box. */
-export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
+/** One conversation of the new Work screen's main area (#2651): the person's
+ * conversation with the agent of a row of the list, and its work beside it
+ * when asked. Until the agent wrote to the person, its work is what shows,
+ * with its timeline and its box. */
+export function WorkDirectConversation({
+	row,
+	onClose,
+}: {
+	row: WorkRow | undefined;
+	/** Closes it, while others are open beside it. */
+	onClose?: () => void;
+}) {
 	const [workShown, setWorkShown] = useState(false);
 	const dayStart = useLocalDayTick();
 	const name = useRowName(row);
@@ -57,9 +65,11 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 	const agent = row.agent?.app;
 	if (!row.direct && agent) {
 		return (
-			<div className="flex min-h-0 min-w-0 flex-1">
-				<AgentWork agentId={agent.id} dayStart={dayStart} />
-			</div>
+			<WorkOwnClose.Provider value={onClose ?? null}>
+				<div className="flex min-h-0 min-w-0 flex-1">
+					<AgentWork agentId={agent.id} dayStart={dayStart} />
+				</div>
+			</WorkOwnClose.Provider>
 		);
 	}
 	return (
@@ -70,6 +80,7 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 					name={name}
 					workShown={workShown}
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
+					onClose={onClose}
 				/>
 				{row.direct && <DirectConversationBody conversation={row.direct.conversation} name={name} />}
 			</section>
@@ -89,17 +100,20 @@ function AgentWork({ agentId, dayStart }: { agentId: string; dayStart: number })
 	);
 }
 
-/** One line: who, in which project, and the way to its work. */
+/** One line: who, in which project, and the way to its work. With others
+ * open beside it, the way to its work is its icon alone, and it closes. */
 function WorkConversationHead({
 	row,
 	name,
 	workShown,
 	onToggleWork,
+	onClose,
 }: {
 	row: WorkRow;
 	name: string;
 	workShown: boolean;
 	onToggleWork?: () => void;
+	onClose?: () => void;
 }) {
 	const agent = row.agent?.app;
 	const project = useAgentProjectName(agent);
@@ -107,16 +121,23 @@ function WorkConversationHead({
 		<header className="flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4">
 			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">{name}</h1>
 			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
-			{onToggleWork && (
-				<ToolbarControl
-					label={t("work.conversation.showWork")}
-					icon={<PanelRight aria-hidden="true" className="size-3.5" />}
-					status={t("work.conversation.showWork")}
-					aria-pressed={workShown}
-					className={cn("ml-auto text-meta", workShown && "bg-glass-tint-selected text-foreground")}
-					onClick={onToggleWork}
-				/>
-			)}
+			<span className="ml-auto flex shrink-0 items-center gap-0.5">
+				{onToggleWork && (
+					<ToolbarControl
+						label={t("work.conversation.showWork")}
+						icon={<PanelRight aria-hidden="true" className="size-3.5" />}
+						status={onClose ? undefined : t("work.conversation.showWork")}
+						aria-pressed={workShown}
+						className={cn("text-meta", workShown && "bg-glass-tint-selected text-foreground")}
+						onClick={onToggleWork}
+					/>
+				)}
+				{onClose && (
+					<IconButton title={t("common.close")} onClick={onClose}>
+						<X />
+					</IconButton>
+				)}
+			</span>
 		</header>
 	);
 }

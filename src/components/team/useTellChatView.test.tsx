@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const said = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/team/chatViews", () => ({ sayChatView: said }));
+vi.mock("@/lib/team/chatViews", () => ({ chatViewTeller: () => said }));
 const focus = vi.hoisted(() => ({
 	focused: true,
 	listener: undefined as ((focused: boolean) => void) | undefined,
