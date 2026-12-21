@@ -175,6 +175,13 @@ describe("the quick message box (#3098)", () => {
 		expect(quickAsks()).toEqual([{ kind: "newAgent" }]);
 	});
 
+	it("asks for a choice on the To button while nobody is chosen, in words apart from the search field's", async () => {
+		await show(state({ chosen: null, draft: null }));
+		expect(toButton().textContent).toBe(t("app.quickMessage.chooseAgent"));
+		expect(search().getAttribute("placeholder")).toBe(t("app.quickMessage.findAgent"));
+		expect(t("app.quickMessage.chooseAgent")).not.toBe(t("app.quickMessage.findAgent"));
+	});
+
 	it("shows the files the main window holds and takes one away by its id", async () => {
 		await show(state({ draft: draft({ files: [file("file-1", "a.txt"), file("file-2", "b.txt")] }) }));
 		const [first] = screen.getAllByRole("button", { name: t("agents.chat.attachmentRemove") });

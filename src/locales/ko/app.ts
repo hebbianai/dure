@@ -32,6 +32,7 @@ export const app: Record<string, string> = {
 	"app.menuBar.settings": "설정…",
 	"app.menuBar.waiting": "Dure: {count}개가 기다리고 있습니다",
 	"app.notifications.agentProcessExited": "에이전트 프로세스가 종료되었습니다",
+	"app.quickMessage.chooseAgent": "에이전트 선택",
 	"app.quickMessage.findAgent": "에이전트 찾기",
 	"app.quickMessage.newAgent": "새 에이전트…",
 	"app.quickMessage.noMatch": "그 이름의 에이전트가 없습니다",
