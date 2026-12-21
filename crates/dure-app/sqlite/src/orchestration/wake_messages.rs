@@ -80,6 +80,40 @@ macro_rules! woken_rows {
     };
 }
 
+impl crate::SqliteDomainStore {
+    /// Pending channel messages a digest will cover, without observing or
+    /// acknowledging them. The caller verifies authors in the personal store.
+    /// The row cap bounds the preview; the ordinary inbox read keeps the rest.
+    pub async fn orchestration_pending_channel_wakes(
+        &self,
+        reference: &str,
+        through: u64,
+    ) -> Result<Vec<WokenInteractionV1>, DomainStoreErrorV1> {
+        let Some(named) = named_delivery(&self.pool, reference).await? else {
+            return Ok(Vec::new());
+        };
+        let found = rows(
+            sqlx::query(woken_rows!(
+                "workflow_interaction_deliveries AS delivery",
+                "delivery.authority_key = ?1 AND delivery.participant = ?2
+             AND delivery.event_cursor <= ?3 AND delivery.delivery_state = 'queued'
+             AND json_extract(interaction.record_json, '$.common.sender.origin.kind') = 'channel'
+             ORDER BY delivery.event_cursor LIMIT 8"
+            ))
+            .bind(&named.authority_key)
+            .bind(named.receipt.participant.as_str())
+            .bind(i64::try_from(through).map_err(|_| corrupt_wake())?)
+            .fetch_all(&self.pool)
+            .await,
+        )?;
+        Ok(found
+            .into_iter()
+            .filter(|row| row.receipt.endpoint == named.receipt.endpoint)
+            .filter_map(|row| row.woken)
+            .collect())
+    }
+}
+
 /// The Messages of the wake that names `reference`, oldest first, or none
 /// when no one delivery has it. A digest names the oldest delivery it was
 /// written for, and the others were recorded with it

@@ -33,7 +33,6 @@ export const work: Record<string, string> = {
 	"work.detail.moveRight": "Mover para a direita",
 	"work.detail.removed": "Este agente foi removido.",
 	"work.conversation.label": "Conversa",
-	"work.conversation.none": "Nenhum registro de conversa para mostrar aqui.",
 	"work.backgroundWork.failed": "{n} com falha",
 	"work.backgroundWork.stopped": "{n} parado(s)",
 	"work.backgroundWork.done": "{n} concluído(s)",

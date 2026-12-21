@@ -31,3 +31,10 @@
 .talk__closed p {
   margin: 0;
 }
+
+/* One file a row, each as wide as it needs: side by side, the same files would
+   stand differently in each language. */
+.talk .chat__files {
+  flex-direction: column;
+  align-items: flex-start;
+}

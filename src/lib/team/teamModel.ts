@@ -51,6 +51,9 @@ interface TeamOrganization {
 	/** The actions the host grants the reader on the organization itself,
 	 * such as `conversation.create` and `dm.open`. */
 	granted: readonly string[];
+	/** Its host keeps which message a message answers: one can be replied
+	 * to in a direct conversation there. */
+	answers?: true;
 	/** This app's own record of what it checked there was changed outside
 	 * it: nothing shows as signed until the person resets it. `prompt` says
 	 * whether the system then asks them to confirm it's them, as it does on
@@ -482,6 +485,8 @@ interface TeamDraft {
 	body: string;
 	mentions: readonly PrincipalId[];
 	files: readonly TeamDraftFile[];
+	/** The message it replies to, by its number. */
+	answers?: number;
 }
 
 /** What the host says about a request: a refusal (`denied`,
