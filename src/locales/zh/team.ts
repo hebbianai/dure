@@ -78,6 +78,7 @@ export const team: Record<string, string> = {
 	"team.question.withdrawn": "代理已撤回此问题",
 	"team.question.passed": "未能及时收到回答",
 	"team.question.newerDure": "更新版本的 Dure 可以回答此问题",
+	"team.question.permissionOn": "在 {server} 上请求权限",
 	"team.decisions.keep": "以后都这样做",
 	"team.decisions.kept": "已为 {project} 记下",
 	"team.decisions.undo": "撤销",

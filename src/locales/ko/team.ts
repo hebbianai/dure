@@ -78,6 +78,7 @@ export const team: Record<string, string> = {
 	"team.question.withdrawn": "에이전트가 이 질문을 거두었습니다",
 	"team.question.passed": "제때 답이 오지 않았습니다",
 	"team.question.newerDure": "최신 Dure에서 답할 수 있습니다",
+	"team.question.permissionOn": "{server}에서 권한을 요청합니다",
 	"team.decisions.keep": "앞으로도 이렇게 하기",
 	"team.decisions.kept": "{project}에 정해 둠",
 	"team.decisions.undo": "되돌리기",

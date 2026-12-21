@@ -54,6 +54,9 @@ interface TeamOrganization {
 	/** Its host keeps which message a message answers: one can be replied
 	 * to in a direct conversation there. */
 	answers?: true;
+	/** What the person calls the server its host runs on; absent for this
+	 * computer's. */
+	server?: string;
 	/** This app's own record of what it checked there was changed outside
 	 * it: nothing shows as signed until the person resets it. `prompt` says
 	 * whether the system then asks them to confirm it's them, as it does on

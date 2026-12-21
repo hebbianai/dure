@@ -78,6 +78,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.question.withdrawn": "The agent withdrew this question",
 	"team.question.passed": "No answer came in time",
 	"team.question.newerDure": "A newer Dure can answer this",
+	"team.question.permissionOn": "Asks permission on {server}",
 	"team.decisions.keep": "Do it this way from now on",
 	"team.decisions.kept": "Kept for {project}",
 	"team.decisions.undo": "Undo",
