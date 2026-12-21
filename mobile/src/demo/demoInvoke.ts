@@ -42,6 +42,7 @@ import type {
 } from "../ipc";
 import type { HubAgentSettingKind } from "@/lib/hub/agentSettingWire";
 import type { RemoteSession } from "../sessions";
+import type { NewAnswer } from "../newAgent";
 import type { SessionAccountChoice, SessionAccountOutcome } from "../sessionAccountWire";
 import {
   BRANCHES,
@@ -347,6 +348,19 @@ function remoteSession(session: unknown): RemoteSession {
 
 // ── Commands ───────────────────────────────────────────────────────────────
 
+/** The demo computers do not advertise the New capability. */
+function newUnavailable(args: Args): NewAnswer<never> {
+  hubState(str(args, "id"));
+  return {
+    hub_agent_spawn_version: 1,
+    error: {
+      code: "backend_expectation_mismatch",
+      message: "Update the backend to start a new agent from this note.",
+      disposition: "terminal",
+    },
+  };
+}
+
 const handlers: Record<string, Handler> = {
   list_servers: () => listing(),
   "plugin:notification|is_permission_granted": () => true,
@@ -462,6 +476,9 @@ const handlers: Record<string, Handler> = {
     hubState(str(args, "id"));
     return browse(typeof args.path === "string" ? args.path : null);
   },
+  hub_agent_spawn_offer: newUnavailable,
+  hub_agent_spawn_start: newUnavailable,
+  hub_agent_spawn_status: newUnavailable,
   hub_create_folder: (args) => {
     hubState(str(args, "id"));
     return createFolder(str(args, "parent"), str(args, "name"));

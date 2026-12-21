@@ -469,7 +469,6 @@ export const en: Record<string, string> = {
   "{hub}에 연결됨.": "Connected to {hub}.",
   "+를 눌러 에이전트를 시작하세요.": "Press + to start an agent.",
   추가: "Add",
-  "등록된 폴더에서 에이전트를 시작합니다": "Start an agent in a folder you have registered",
   "SSH 호스트 추가": "Add an SSH host",
   // 홈 목록의 길게 누르기 메뉴와 연결 실패 카드 (Figma 3356:85254 / 85402 / 85606)
   "세션 열기": "Open session",
@@ -596,7 +595,6 @@ export const en: Record<string, string> = {
 
   "새로 만들기": "New",
   "새 에이전트": "New agent",
-  "열기": "Open",
   "짝지은 컴퓨터가 없습니다": "No paired computer",
 
 
