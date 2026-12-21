@@ -232,6 +232,12 @@ export function namesOnSeveralComputers(list: WorkList): ReadonlySet<string> {
 const working = (item: WorkItem): boolean =>
 	item.view !== undefined && homeRowDisplayState(item.view) === "working";
 
+/** Whether the row's agent works now and nothing waits for the person: its
+ * conversation's row then says so, in place of its newest words. */
+export function workItemWorks(item: WorkItem): boolean {
+	return !item.waits && working(item);
+}
+
 function inScope(item: WorkItem, scope: WorkScope | undefined): boolean {
 	switch (scope?.kind) {
 		case undefined:

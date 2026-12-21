@@ -20,6 +20,8 @@
  * - `unconfirmed`: a message whose arrival is unknown, with a manual way to send again;
  * - `empty`: nothing was read yet and the computer can't be reached.
  * - `receipts`: answered, read and sent messages beside a delivery wait.
+ *
+ * `&works` has the agent work now.
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
@@ -258,6 +260,8 @@ const view = createTalkView({
 	copyText: async () => true,
 	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
+// `&works` has its agent work now, as home's row for it says.
+view.agentWorks(query.has("works"));
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
 		{ title: agentName, machine: `dure · ${computer}` },

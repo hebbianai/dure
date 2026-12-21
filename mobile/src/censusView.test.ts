@@ -7,6 +7,7 @@
  * absences are the point of several of these tests.
  */
 
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { PendingApproval } from "@/lib/agents/approvalRequest";
 import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { RecentSource } from "@/lib/team/recentConversations";
@@ -462,6 +463,20 @@ describe("the Work list", () => {
     expect(row.querySelector(".work-row__name")?.textContent).toBe("a");
     expect(row.querySelector(".work-row__time")?.textContent).toBe(t("work.time.minutes", { n: 20 }));
     expect(row.querySelector(".work-row__words")?.textContent).toBe("Two ways to fix it.");
+  });
+
+  it("says a conversation's agent works now in place of its newest words, unless a message waits", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([agent("busy", "working", 30), agent("asks", "working", 40), agent("rests", "waiting", 50)]),
+        said: inbox([said("busy", "On it.", 5), said("asks", "A or B?", 6, { unread: 1, lastReadSeq: 3 }), said("rests", "Done.", 7)]),
+      }),
+      noActions,
+    );
+    const words = (id: string) => rowOf(screen, id)?.querySelector(".work-row__words")?.textContent;
+    expect(words("busy")).toBe(t(AGENT_STATUS_MARK.working.labelKey));
+    expect(words("asks")).toBe("A or B?");
+    expect(words("rests")).toBe("Done.");
   });
 
   it("says what a row without words does, or what it waits for, or nothing", () => {
