@@ -514,6 +514,9 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Persistent runners keep their caches; this action's post step removes
+        # existing cargo/bin files, including the runner's rustup executable.
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: |
             hmux
@@ -552,6 +555,9 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Persistent runners keep their caches; this action's post step removes
+        # existing cargo/bin files, including the runner's rustup executable.
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: |
             crates/dure-hub-protocol
@@ -618,6 +624,9 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Persistent runners keep their caches; this action's post step removes
+        # existing cargo/bin files, including the runner's rustup executable.
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: |
             mobile/src-tauri
@@ -676,6 +685,9 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Persistent runners keep their caches; this action's post step removes
+        # existing cargo/bin files, including the runner's rustup executable.
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: |
             src-tauri
@@ -761,6 +773,9 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Persistent runners keep their caches; this action's post step removes
+        # existing cargo/bin files, including the runner's rustup executable.
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: hmux -> target
           # Pull requests restore main's cache without evicting it.
@@ -867,6 +882,9 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Persistent runners keep their caches; this action's post step removes
+        # existing cargo/bin files, including the runner's rustup executable.
+        if: runner.environment == 'github-hosted'
         # All parts but the first build the same package, so they share its copy.
         with:
           workspaces: |
@@ -914,6 +932,9 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Persistent runners keep their caches; this action's post step removes
+        # existing cargo/bin files, including the runner's rustup executable.
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: |
             src-tauri
@@ -1045,6 +1066,9 @@ jobs:
       - name: Prepare repository-pinned Rust
         run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Persistent runners keep their caches; this action's post step removes
+        # existing cargo/bin files, including the runner's rustup executable.
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: crates/dure-relay -> target
           # Pull requests restore main's cache without evicting it.

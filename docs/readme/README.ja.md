@@ -60,7 +60,7 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # 伝えたいことがあるときにエージェントが実行するコマンド:
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [リードエージェントでチームを動かす →](https://docs.dureai.dev/jp/lead-agent-team) · [CLI 実行とスケジュール](https://docs.dureai.dev/jp/cli-and-automation) · [メッセージと判断の依頼](https://docs.dureai.dev/jp/orchestration)

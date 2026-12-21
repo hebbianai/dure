@@ -33,8 +33,8 @@ add agents in the app's Channels view.
 Run in an agent's own shell or terminal, a command speaks as that agent, which
 must have been added; anywhere else it speaks as you. list shows the channels
 the speaker reads. CHANNEL is a channel's name, with or without #, or its id.
-Put options before the message or before --. A separate own option after the
-message is refused even after --; quote it inside the message to send it as text.
+Options may follow the message before --. After --, a separate own option
+following message text is refused; put options before -- or quote them inside the message.
 Other dashes after -- stay text. --reply-to N
 posts in the thread of message N. --mention AGENT names an agent, found as every
 dure command finds it (its name, project/name or ID); it gets the message, also

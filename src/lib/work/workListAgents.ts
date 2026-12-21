@@ -1,14 +1,10 @@
-import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { agentKey, type ListAgent } from "@/lib/work/conversationList";
 import type { Agent } from "@/types";
-
-export function backendProfileOf(agent: Agent): string {
-	return agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
-}
 
 /** The menu and CLI use the same backend identity and list membership.
  * Activity times only order rows in the visible list. */
@@ -27,21 +23,21 @@ export function workListAgents(
 	// doesn't say which, and the list claims neither.
 	const leadOf = (profile: string, manager: string | undefined) => {
 		const those = manager === undefined ? [] : (named.get(manager) ?? []);
-		const own = those.find((agent) => backendProfileOf(agent) === profile);
-		const here = those.find((agent) => backendProfileOf(agent) === LOCAL_BACKEND_PROFILE);
+		const own = those.find((agent) => agentBackendProfileId(agent) === profile);
+		const here = those.find((agent) => agentBackendProfileId(agent) === LOCAL_BACKEND_PROFILE);
 		return profile === LOCAL_BACKEND_PROFILE || !(own && here) ? (own ?? here) : undefined;
 	};
 	return agents.map((app): ListAgent & { app: Agent } => {
 		const { id } = app;
 		const state = displayStates[id];
 		const activityAt = activityTimes?.get(id);
-		const profile = backendProfileOf(app);
+		const profile = agentBackendProfileId(app);
 		const manager = relations.managerOf(id);
 		const lead = leadOf(profile, manager);
 		return {
 			id, app, profile,
 			managed: manager !== undefined,
-			...(lead === undefined ? {} : { lead: agentKey(backendProfileOf(lead), lead.id) }),
+			...(lead === undefined ? {} : { lead: agentKey(agentBackendProfileId(lead), lead.id) }),
 			leads: relations.managedBy(id).length > 0,
 			needsPerson: needsPerson.has(id),
 			session: state === "exited" ? "ended" : !state || state === "unknown" ? "unreached" : "live",

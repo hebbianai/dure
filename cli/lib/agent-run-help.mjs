@@ -33,8 +33,8 @@ Usage:
              [--prompt TEXT] [--window-label LABEL]
              [--idempotency-key KEY] [--json]
 
-Put options before the prompt or before --. A separate own option after the
-prompt is refused even after --; quote it inside the prompt to send it as text.
+Options may follow the prompt before --. After --, a separate own option
+following prompt text is refused; put options before -- or quote them inside the prompt.
 
 --project selects a registered backend project by name or ID, or by 6+ characters of an ID
 dure projects list shows short. --path selects the registered project containing the
