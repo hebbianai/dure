@@ -81,6 +81,9 @@ pub struct CompletedManagedRehostOperation {
     pub operation_id: String,
     pub source_session_id: String,
     pub source_workspace_id: String,
+    /// The replacement it created.
+    pub target_session_id: String,
+    pub target_workspace_id: String,
     pub created_unix_ms: u64,
     /// When it completed; records from before completions kept their time
     /// have none.
@@ -178,6 +181,8 @@ pub fn managed_rehost_operations(discovery_root: &Path) -> Result<ManagedRehostO
                 operation_checkpoint,
             } => (resume_checkpoint, operation_checkpoint),
             RecoveryRecordState::Completed {
+                target_session_id,
+                target_workspace_id,
                 outcome,
                 operation_checkpoint,
                 completed_unix_ms,
@@ -188,6 +193,8 @@ pub fn managed_rehost_operations(discovery_root: &Path) -> Result<ManagedRehostO
                         operation_id: rehost_operation_id(&record),
                         conversation: journaled_conversation(operation_checkpoint.as_ref()),
                         completed_unix_ms: *completed_unix_ms,
+                        target_session_id: target_session_id.clone(),
+                        target_workspace_id: target_workspace_id.clone(),
                         source_session_id: record.source_session_id,
                         source_workspace_id: record.source_workspace_id,
                         created_unix_ms: record.created_unix_ms,

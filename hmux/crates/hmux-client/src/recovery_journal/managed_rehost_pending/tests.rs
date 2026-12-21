@@ -477,6 +477,8 @@ fn a_rehost_that_ran_to_its_receipt_is_listed_as_completed() {
     assert_eq!(completed.operation_id, OPERATION_ID);
     assert_eq!(completed.source_session_id, SOURCE_SESSION);
     assert_eq!(completed.source_workspace_id, WORKSPACE);
+    assert_eq!(completed.target_session_id, REPLACEMENT);
+    assert_eq!(completed.target_workspace_id, WORKSPACE);
     assert_eq!(
         completed
             .conversation

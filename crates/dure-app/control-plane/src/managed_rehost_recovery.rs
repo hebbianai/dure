@@ -27,7 +27,9 @@
 //! resumed at all, or when resuming it is refused because another session
 //! writes it. One whose replacement already reached the managed create ledger
 //! is resumed as before, because that replacement holds the conversation
-//! until it finishes.
+//! until it finishes. A session that a completed rehost created counts its
+//! predecessors as itself: an Agent still bound to one of them holds the
+//! conversation through it until that rehost is published.
 //!
 //! One it finished is published to the Agent whose binding still names its
 //! source, as `dure hmux rehost publish` would (#2958). Without that, the
@@ -134,6 +136,9 @@ pub(crate) struct RehostSource<'a> {
     pub(crate) session_id: &'a str,
     pub(crate) workspace_id: &'a str,
     pub(crate) conversation: Option<&'a ProviderConversationIdentitySeed>,
+    /// The sessions its source was rehosted from, nearest first, as far as
+    /// the journal still records them.
+    pub(crate) predecessors: &'a [AgentSpawnParentV1],
 }
 
 impl<'a> From<&'a PendingManagedRehostOperation> for RehostSource<'a> {
@@ -142,6 +147,7 @@ impl<'a> From<&'a PendingManagedRehostOperation> for RehostSource<'a> {
             session_id: &operation.source_session_id,
             workspace_id: &operation.source_workspace_id,
             conversation: operation.conversation.as_ref(),
+            predecessors: &[],
         }
     }
 }
@@ -152,6 +158,7 @@ impl<'a> From<&'a CompletedManagedRehostOperation> for RehostSource<'a> {
             session_id: &operation.source_session_id,
             workspace_id: &operation.source_workspace_id,
             conversation: operation.conversation.as_ref(),
+            predecessors: &[],
         }
     }
 }
@@ -178,10 +185,13 @@ impl ConversationRecords for SqliteDomainStore {
                 session_id: rehost.session_id.to_owned(),
                 workspace_id: rehost.workspace_id.to_owned(),
             };
+            let lineage: Vec<_> = std::iter::once(source)
+                .chain(rehost.predecessors.iter().cloned())
+                .collect();
             self.conversation_went_on_elsewhere(
                 &provider_id,
                 conversation.conversation_id(),
-                &source,
+                &lineage,
             )
             .await
             .map_err(|error| error.to_string())
@@ -605,12 +615,19 @@ pub(crate) async fn sweep(
             .map_err(|error| error.to_string())??
     };
     let mut report = SweepReport::default();
+    let created_by = replacements(&operations.completed);
     for operation in operations.pending {
         if operation.age(now_unix_ms) < minimum_age {
             report.deferred += 1;
             continue;
         }
-        let went_on = records.went_on(RehostSource::from(&operation)).await;
+        let predecessors = predecessors(&created_by, &operation);
+        let went_on = records
+            .went_on(RehostSource {
+                predecessors: &predecessors,
+                ..RehostSource::from(&operation)
+            })
+            .await;
         match went_on {
             Ok(false) => {}
             Ok(true) => {
@@ -691,6 +708,52 @@ pub(crate) async fn sweep(
         }
     }
     Ok(report)
+}
+
+/// The source of the completed rehost that created each session.
+fn replacements(
+    completed: &[CompletedManagedRehostOperation],
+) -> HashMap<(&str, &str), AgentSpawnParentV1> {
+    completed
+        .iter()
+        .map(|operation| {
+            let target = (
+                operation.target_session_id.as_str(),
+                operation.target_workspace_id.as_str(),
+            );
+            let source = AgentSpawnParentV1 {
+                session_id: operation.source_session_id.clone(),
+                workspace_id: operation.source_workspace_id.clone(),
+            };
+            (target, source)
+        })
+        .collect()
+}
+
+/// The sessions a pending operation's source was rehosted from, nearest
+/// first. Each journal record names one edge, so the walk ends within as many
+/// steps, also on a cycle.
+fn predecessors(
+    created_by: &HashMap<(&str, &str), AgentSpawnParentV1>,
+    operation: &PendingManagedRehostOperation,
+) -> Vec<AgentSpawnParentV1> {
+    let mut lineage: Vec<AgentSpawnParentV1> = Vec::new();
+    let (mut session, mut workspace) = (
+        operation.source_session_id.as_str(),
+        operation.source_workspace_id.as_str(),
+    );
+    while lineage.len() < created_by.len()
+        && let Some(source) = created_by.get(&(session, workspace))
+    {
+        let returns = source.session_id == operation.source_session_id
+            && source.workspace_id == operation.source_workspace_id;
+        if returns || lineage.contains(source) {
+            break;
+        }
+        lineage.push(source.clone());
+        (session, workspace) = (source.session_id.as_str(), source.workspace_id.as_str());
+    }
+    lineage
 }
 
 const WENT_ON: ManagedRehostExpiryCause = ManagedRehostExpiryCause::ConversationWentOn;
