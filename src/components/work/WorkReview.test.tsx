@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// Load the real viewer during suite setup. A cold module transform on a
+// shared runner should not consume the interaction test's time budget.
+import "@/components/scm/DiffPanel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useWorkReview } from "@/components/work/WorkReview";
 import type { WorkRow } from "@/components/work/useWorkConversations";
