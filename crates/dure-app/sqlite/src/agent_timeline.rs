@@ -27,6 +27,32 @@ use crate::agent_runtime_close::{ensure_open_on, ensure_runtime_binding_write_on
 use crate::error::{corrupt_identifier, corrupt_row, map_sqlx, serialization, storage};
 use crate::records::agent_from_row;
 
+/// Indexed lifecycle metadata stays derived from the authoritative timeline payload.
+pub(crate) const ADD_BODY_TYPE: &str = r#"
+ALTER TABLE agent_timeline_rows ADD COLUMN body_type TEXT
+GENERATED ALWAYS AS (CASE WHEN json_valid(body_json)
+    THEN json_extract(body_json, '$.type') END) VIRTUAL
+"#;
+
+pub(crate) const ADD_LIFECYCLE_STATE: &str = r#"
+ALTER TABLE agent_timeline_rows ADD COLUMN lifecycle_state TEXT
+GENERATED ALWAYS AS (CASE WHEN json_valid(body_json)
+    THEN json_extract(body_json, '$.state') END) VIRTUAL
+"#;
+
+pub(crate) const CREATE_LIFECYCLE_INDEX: &str = r#"
+CREATE INDEX agent_timeline_rows_lifecycle
+ON agent_timeline_rows (interaction_session_id, timeline_epoch, lifecycle_state,
+    sequence, turn_id, client_message_id)
+WHERE body_type = 'lifecycle'
+"#;
+
+pub(crate) const CREATE_LIFECYCLE_SEQUENCE_INDEX: &str = r#"
+CREATE INDEX agent_timeline_rows_lifecycle_sequence
+ON agent_timeline_rows (interaction_session_id, timeline_epoch, sequence, lifecycle_state)
+WHERE body_type = 'lifecycle'
+"#;
+
 pub(crate) async fn create(
     pool: &SqlitePool,
     binding: &AgentInteractionBindingV1,
@@ -3642,20 +3668,15 @@ async fn session_ready_after_on(
     .map_err(|error| map_sqlx("read_agent_session_ready", error))
 }
 
-pub(crate) async fn active_turn_for_session(
-    connection: &mut SqliteConnection,
-    binding: &AgentInteractionBindingV1,
-) -> Result<Option<AgentTimelineActiveTurnV1>, DomainStoreErrorV1> {
-    let row = sqlx::query(
-        r#"
+// Only lifecycle rows participate; two ready rows already end any turn.
+pub(crate) const ACTIVE_TURN_SQL: &str = r#"
         WITH latest_start AS (
             SELECT sequence, turn_id, client_message_id
             FROM agent_timeline_rows
             WHERE interaction_session_id = ?1
               AND timeline_epoch = ?2
-              AND json_valid(body_json) = 1
-              AND json_extract(body_json, '$.type') = 'lifecycle'
-              AND json_extract(body_json, '$.state') = 'turn_started'
+              AND body_type = 'lifecycle'
+              AND lifecycle_state = 'turn_started'
               AND turn_id IS NOT NULL
               AND client_message_id IS NOT NULL
             ORDER BY sequence DESC
@@ -3669,9 +3690,8 @@ pub(crate) async fn active_turn_for_session(
             WHERE terminal.interaction_session_id = ?1
               AND terminal.timeline_epoch = ?2
               AND terminal.sequence > started.sequence
-              AND json_valid(terminal.body_json) = 1
-              AND json_extract(terminal.body_json, '$.type') = 'lifecycle'
-              AND json_extract(terminal.body_json, '$.state') IN (
+              AND terminal.body_type = 'lifecycle'
+              AND terminal.lifecycle_state IN (
                   'turn_completed', 'turn_failed', 'turn_canceled'
               )
               AND (
@@ -3693,30 +3713,29 @@ pub(crate) async fn active_turn_for_session(
               WHERE stopped.interaction_session_id = ?1
                 AND stopped.timeline_epoch = ?2
                 AND stopped.sequence > started.sequence
-                AND json_valid(stopped.body_json) = 1
-                AND json_extract(stopped.body_json, '$.type') = 'lifecycle'
-                AND json_extract(stopped.body_json, '$.state') IN (
+                AND stopped.body_type = 'lifecycle'
+                AND stopped.lifecycle_state IN (
                     'session_failed', 'session_exited'
                 )
           )
           AND (
-              SELECT COUNT(*)
-              FROM agent_timeline_rows AS ready
-              WHERE ready.interaction_session_id = ?1
-                AND ready.timeline_epoch = ?2
-                AND ready.sequence > started.sequence
-                AND json_valid(ready.body_json) = 1
-                AND json_extract(ready.body_json, '$.type') = 'lifecycle'
-                AND json_extract(ready.body_json, '$.state') = 'session_ready'
+              SELECT COUNT(*) FROM (
+                  SELECT 1 FROM agent_timeline_rows AS ready
+                  WHERE ready.interaction_session_id = ?1
+                    AND ready.timeline_epoch = ?2
+                    AND ready.sequence > started.sequence
+                    AND ready.body_type = 'lifecycle'
+                    AND ready.lifecycle_state = 'session_ready'
+                  LIMIT 2
+              )
           ) <= CASE COALESCE((
-              SELECT json_extract(previous.body_json, '$.state')
-              FROM agent_timeline_rows AS previous
+              SELECT previous.lifecycle_state
+              FROM agent_timeline_rows AS previous INDEXED BY agent_timeline_rows_lifecycle_sequence
               WHERE previous.interaction_session_id = ?1
                 AND previous.timeline_epoch = ?2
                 AND previous.sequence < started.sequence
-                AND json_valid(previous.body_json) = 1
-                AND json_extract(previous.body_json, '$.type') = 'lifecycle'
-                AND json_extract(previous.body_json, '$.state') IN (
+                AND previous.body_type = 'lifecycle'
+                AND previous.lifecycle_state IN (
                     'session_ready', 'session_failed', 'session_exited'
                 )
               ORDER BY previous.sequence DESC
@@ -3725,13 +3744,18 @@ pub(crate) async fn active_turn_for_session(
               WHEN 'session_ready' THEN 0
               ELSE 1
           END
-        "#,
-    )
-    .bind(binding.interaction_session_id.as_str())
-    .bind(binding.timeline_epoch.as_str())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|error| map_sqlx("read_agent_timeline_active_turn", error))?;
+        "#;
+
+pub(crate) async fn active_turn_for_session(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+) -> Result<Option<AgentTimelineActiveTurnV1>, DomainStoreErrorV1> {
+    let row = sqlx::query(ACTIVE_TURN_SQL)
+        .bind(binding.interaction_session_id.as_str())
+        .bind(binding.timeline_epoch.as_str())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| map_sqlx("read_agent_timeline_active_turn", error))?;
     row.map(|row| {
         Ok(AgentTimelineActiveTurnV1 {
             turn_id: parse_id(

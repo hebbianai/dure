@@ -2128,6 +2128,10 @@ const CURRENT_SCHEMA_STATEMENTS: &[&str] = &[
     CREATE_AGENT_INTERACTION_SESSIONS,
     CREATE_AGENT_PROVIDER_STREAMS,
     CREATE_AGENT_TIMELINE_ROWS,
+    crate::agent_timeline::ADD_BODY_TYPE,
+    crate::agent_timeline::ADD_LIFECYCLE_STATE,
+    crate::agent_timeline::CREATE_LIFECYCLE_INDEX,
+    crate::agent_timeline::CREATE_LIFECYCLE_SEQUENCE_INDEX,
     CREATE_AGENT_TIMELINE_LIVE_TEXT,
     CREATE_AGENT_TIMELINE_SOURCE_RECEIPTS,
     CREATE_AGENT_PROVIDER_GAPS,
@@ -3820,6 +3824,25 @@ async fn initialize_or_migrate(pool: &SqlitePool, path: &Path) -> Result<(), Dom
                     89,
                     &statements,
                     "migrate_v88_to_v89",
+                )
+                .await?;
+            }
+            89 => {
+                // Lifecycle lookups use derived, indexed metadata instead of
+                // parsing every message body in a conversation (#1245).
+                migrate_schema(
+                    pool,
+                    &mut backup,
+                    metadata.migration,
+                    89,
+                    90,
+                    &[
+                        crate::agent_timeline::ADD_BODY_TYPE,
+                        crate::agent_timeline::ADD_LIFECYCLE_STATE,
+                        crate::agent_timeline::CREATE_LIFECYCLE_INDEX,
+                        crate::agent_timeline::CREATE_LIFECYCLE_SEQUENCE_INDEX,
+                    ],
+                    "migrate_v89_to_v90",
                 )
                 .await?;
             }
