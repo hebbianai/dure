@@ -655,6 +655,8 @@ export const settings: Record<string, string> = {
 	"settings.providers.cli.notExecutable": "{path} no está marcado como ejecutable. Corrige sus permisos o reinstala la CLI.",
 	"settings.providers.cli.environmentTimeout": "Buscar {command} en tu PATH tardó demasiado, así que no se comprobó.",
 	"settings.providers.cli.environmentFailed": "No se pudo buscar {command} en tu PATH, así que no se comprobó.",
+	"settings.providers.cli.interactiveEnvironmentTimeout": "Tu shell interactivo tardó demasiado en cargar el PATH, así que no se pudo comprobar {command}.",
+	"settings.providers.cli.interactiveEnvironmentFailed": "Tu shell interactivo no pudo cargar el PATH, así que no se pudo comprobar {command}.",
 	"settings.providers.cli.versionTimeout": "{command} --version no terminó en {seconds} segundos. Ejecútalo en una terminal para ver por qué.",
 	"settings.providers.cli.versionFailed": "{command} --version falló. Ejecútalo en una terminal para ver el error.",
 	"settings.providers.install.title": "Otros agentes",

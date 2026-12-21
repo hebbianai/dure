@@ -51,6 +51,23 @@ describe("nativeConversationRecord", () => {
 			terminalEpoch: "epoch-1",
 			working: true,
 		});
+		// After an Escape interrupt, the Host keeps activity at working while
+		// the program reports itself at rest; the conversation ends its live
+		// responding indicator without changing agent activity (#1727).
+		expect(
+			nativeConversationRecord(
+				recorded,
+				{ ...running, activity: "working", programStatus: { state: "idle" } },
+				"working",
+			),
+		).toMatchObject({ kind: "live", working: false });
+		expect(
+			nativeConversationRecord(
+				recorded,
+				{ ...running, activity: "working", programStatus: { state: "working" } },
+				"working",
+			),
+		).toMatchObject({ kind: "live", working: true });
 		// A pane that cannot show it now has none, as its View menu says.
 		expect(
 			nativeConversationRecord(recorded, running, "working", true),

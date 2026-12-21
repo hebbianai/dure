@@ -139,7 +139,7 @@ export function FilesPane() {
             }}
           />
           {createErr && (
-            <SshFailure error={createErr} className="px-1 pt-1">
+            <SshFailure error={createErr} hostId={focus?.hostId} className="px-1 pt-1">
               <div className="px-1 pt-1 text-meta break-all text-destructive">{createErr}</div>
             </SshFailure>
           )}
