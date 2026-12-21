@@ -77,3 +77,11 @@ export const shortId = (id) => shortIds([id])(id);
 /** A name as text shows it: as `show` gives `id` when the name is that ID,
  * as it is for an Agent known only by its ID. */
 export const nameOrShortId = (name, id, show = shortId) => (name === id ? show(id) : name);
+
+/** How a SESSION column shows each of `sessions`, the Sessions its rows are
+ * bound to: `workspace/session`, each by the beginning that read, attach and
+ * send take among them (#2924), or `-` for none. */
+export function sessionCells(sessions) {
+  const show = shortIds(sessions.flatMap((session) => (session ? [session.workspaceId, session.sessionId] : [])));
+  return (session) => (session ? `${show(session.workspaceId)}/${show(session.sessionId)}` : "-");
+}

@@ -1,0 +1,205 @@
+import { describe, expect, it, vi } from "vitest";
+import type { PendingApproval } from "@/lib/agents/approvalRequest";
+import { type RecentSource, recentKey } from "@/lib/team/recentConversations";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
+import type { HubSessions } from "./allSessions";
+import type { CensusModel } from "./censusView";
+import { t } from "./i18n";
+import type { HubProbeSession } from "./ipc";
+import { askingTalk, renderTalkAsk, talkAsk } from "./talkAsk";
+import { projectWork, type WorkList, workItems } from "./workList";
+import { needsYouKey, renderApprovalRow, type WaitActions } from "./workWaits";
+
+const now = 1_700_000_000_000;
+const approval: PendingApproval = {
+	attentionId: "attention-7",
+	request: {
+		toolName: "Bash",
+		summary: "cargo test -p dure",
+		choices: ["approve", "approve_always", "deny"],
+		dialogName: "approve Bash: cargo test -p dure",
+		whole: true,
+	},
+};
+
+/** Agent `id` of the QA Mac, in `displayState`. */
+function agent(id: string, displayState: string, patch: Partial<HubProbeSession> = {}): HubProbeSession {
+	return {
+		session_id: `session-${id}`,
+		session_name: `Agent ${id}`,
+		workspace_id: "qa",
+		session_class: "standalone",
+		lifecycle: "ready",
+		provider_id: "claude",
+		runner_principal: "qa",
+		runner_instance: "i",
+		channel_epoch: "e",
+		host_instance_id: "h",
+		terminal_epoch: `epoch-${id}`,
+		capabilities: [],
+		ready: true,
+		box_id: "this-laptop",
+		box_label: "QA Mac",
+		approval_answer: true,
+		...patch,
+		presentation: {
+			displayState: displayState as never,
+			activityAt: now - 60_000,
+			projectName: "Dure",
+			kind: "agent",
+			provider: "claude",
+			agentId: `agent-${id}`,
+			...patch.presentation,
+		},
+	};
+}
+
+/** What agent `id` said to the person. */
+function talk(id: string): TeamRecentConversation {
+	return {
+		conversation: `cnv-${id}`,
+		kind: "dm",
+		with: [{ principal: `prn-${id}`, kind: "agent", agentId: `agent-${id}`, name: `Talk ${id}` }],
+		newest: { seq: 4, atMs: now - 30_000, author: `prn-${id}`, text: "Here is the plan", files: 0 },
+		unread: 0,
+		lastReadSeq: 4,
+	} as TeamRecentConversation;
+}
+
+function listOf(sessions: HubProbeSession[], talks: string[]): WorkList {
+	const hub: HubSessions = { hubId: "qa-hub", hubLabel: "QA Mac", reachable: true, sessions };
+	const said: RecentSource = { id: "qa-hub", label: "QA Mac", reachable: true, readAtMs: now, rows: talks.map(talk) };
+	const model: CensusModel = {
+		census: [],
+		hubs: [hub],
+		failures: [],
+		busy: false,
+		emptyMessage: "",
+		layout: { desktop_order: [], placements: {} },
+		said: [said],
+	};
+	return projectWork(model).list;
+}
+
+const talkKey = (id: string) => recentKey("qa-hub", `cnv-${id}`);
+const rowKey = (list: WorkList, id: string) => {
+	const view = workItems(list).find((item) => item.view?.row.sessionId === `session-${id}`)?.view;
+	if (!view) throw new Error(`no row for ${id}`);
+	return view.row.key;
+};
+
+const everyWait = () =>
+	listOf(
+		[
+			agent("approves", "blocked", { presentation: { approval } }),
+			agent("asks", "input"),
+			agent("errs", "error"),
+			agent("works", "working"),
+			agent("alone", "blocked", { presentation: { approval } }),
+		],
+		["approves", "asks", "errs", "works"],
+	);
+
+describe("what a conversation shows its agent asks (#3113)", () => {
+	it("is the agent's approval or question, and no other wait", () => {
+		const list = everyWait();
+		expect(talkAsk(list, talkKey("approves"))?.status.kind).toBe("approval");
+		expect(talkAsk(list, talkKey("asks"))?.status.kind).toBe("input");
+		expect(talkAsk(list, talkKey("errs"))).toBeUndefined();
+		expect(talkAsk(list, talkKey("works"))).toBeUndefined();
+		expect(talkAsk(list, talkKey("nobody"))).toBeUndefined();
+	});
+
+	it("is the card the Work list's row carries, so one answer serves both", () => {
+		const list = everyWait();
+		const row = workItems(list).find((item) => item.talk?.key === talkKey("approves"));
+		expect(talkAsk(list, talkKey("approves"))).toBe(row?.card);
+	});
+});
+
+describe("the conversation an alert opens on (#3113)", () => {
+	it("is the agent's conversation while the agent asks there", () => {
+		const list = everyWait();
+		expect(askingTalk(list, rowKey(list, "approves"))?.key).toBe(talkKey("approves"));
+		expect(askingTalk(list, rowKey(list, "asks"))?.key).toBe(talkKey("asks"));
+	});
+
+	it("is none for an agent with no conversation, or one that asks nothing there", () => {
+		const list = everyWait();
+		expect(askingTalk(list, rowKey(list, "alone"))).toBeUndefined();
+		expect(askingTalk(list, rowKey(list, "errs"))).toBeUndefined();
+		expect(askingTalk(list, rowKey(list, "works"))).toBeUndefined();
+		expect(askingTalk(list, "no such row")).toBeUndefined();
+	});
+});
+
+describe("the card above the box (#3113)", () => {
+	const actions = () => ({
+		open: vi.fn<WaitActions["open"]>(),
+		openTerminal: vi.fn<NonNullable<WaitActions["openTerminal"]>>(),
+		answerApproval: vi.fn<NonNullable<WaitActions["answerApproval"]>>(),
+	});
+	const buttons = (node: HTMLElement | undefined) =>
+		[...(node?.querySelectorAll("button") ?? [])].map((button) => button.textContent);
+
+	it("answers an approval the computer takes from the phone, as its row does", () => {
+		const list = listOf([agent("approves", "blocked", { presentation: { approval } })], ["approves"]);
+		const card = talkAsk(list, talkKey("approves"))!;
+		const act = actions();
+		const node = renderTalkAsk(card, {}, act);
+		expect(node?.textContent).toContain(t("agents.status.approvalRequired"));
+		expect(node?.textContent).toContain(t("chat.approval.title", { tool: "Bash" }));
+		expect(node?.textContent).toContain("cargo test -p dure");
+		expect(buttons(node)).toEqual([t("chat.openTerminal"), t("home.needsYou.deny"), t("home.needsYou.approve")]);
+		expect(node?.dataset.request).toBe(needsYouKey(card));
+		node?.querySelector("button")?.click();
+		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
+		expect(act.open).not.toHaveBeenCalled();
+	});
+
+	it("keeps the Work row's Open, which says nothing new there (#3113 review)", () => {
+		const list = listOf([agent("approves", "blocked", { presentation: { approval } })], ["approves"]);
+		const card = talkAsk(list, talkKey("approves"))!;
+		const row = renderApprovalRow(card, {}, actions(), document.createElement("div"));
+		expect(buttons(row)).toEqual([t("home.needsYou.open"), t("home.needsYou.deny"), t("home.needsYou.approve")]);
+	});
+
+	it("opens an agent its chat owns as its row does: it has no terminal", () => {
+		const list = listOf([agent("asks", "input", { agent_chat: true })], ["asks"]);
+		const card = talkAsk(list, talkKey("asks"))!;
+		const act = actions();
+		const node = renderTalkAsk(card, {}, act);
+		expect(buttons(node)).toEqual([t("home.needsYou.open")]);
+		node?.querySelector("button")?.click();
+		expect(act.open).toHaveBeenCalledWith(card.view.row.source);
+		expect(act.openTerminal).not.toHaveBeenCalled();
+	});
+
+	it("leads an approval the phone can't answer to the terminal, with no Allow", () => {
+		const unparsed = listOf([agent("approves", "blocked", { approval_answer: false })], ["approves"]);
+		const node = renderTalkAsk(talkAsk(unparsed, talkKey("approves"))!, {}, actions());
+		expect(node?.textContent).toContain(t("chat.approval.inTerminal"));
+		expect(buttons(node)).toEqual([t("chat.openTerminal")]);
+	});
+
+	it("goes once the computer took this phone's answer, and stays while it is on its way", () => {
+		const list = listOf([agent("approves", "blocked", { presentation: { approval } })], ["approves"]);
+		const card = talkAsk(list, talkKey("approves"))!;
+		const key = needsYouKey(card);
+		const answer = (state: "sending" | "sent") => ({ [key]: { attentionId: approval.attentionId, state } });
+		expect(renderTalkAsk(card, answer("sending"), actions())).toBeDefined();
+		expect(renderTalkAsk(card, answer("sent"), actions())).toBeUndefined();
+	});
+
+	it("says what a question waits for, as its row does, and opens the terminal it is answered in", () => {
+		const list = listOf([agent("asks", "input")], ["asks"]);
+		const card = talkAsk(list, talkKey("asks"))!;
+		const act = actions();
+		const node = renderTalkAsk(card, {}, act);
+		expect(node?.textContent).toContain(t("home.needsYou.input"));
+		expect(buttons(node)).toEqual([t("chat.openTerminal")]);
+		node?.querySelector("button")?.click();
+		expect(act.openTerminal).toHaveBeenCalledWith(card.view.row.source);
+		expect(act.answerApproval).not.toHaveBeenCalled();
+	});
+});

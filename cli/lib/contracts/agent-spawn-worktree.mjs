@@ -31,12 +31,24 @@ export function checkoutRegistrationMatches(worktree, registration) {
     sameGitCheckoutInstanceV1(worktree.instance, registration.instance);
 }
 
-export function validWorktree(value, { allowUnresolvedBase = false } = {}) {
+// The provider determines which opaque ID is required. Preserve the
+// published scope when present, and never translate a name into an ID.
+function validPlaceId(id) {
+  return typeof id === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,255}$/.test(id);
+}
+
+export function validCloudEnvironment(providerId, id) {
+  if (providerId === "antigravity") return validPlaceId(id);
+  return providerId === "codex" && validPlaceId(id) &&
+    /^(?:[a-zA-Z0-9][a-zA-Z0-9_-]*~)?asenvcfg_[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(id) &&
+    !/(?:^|~)asenvcfg_base$/.test(id);
+}
+
+export function validWorktree(value, { allowUnresolvedBase = false, allowCloud = !allowUnresolvedBase } = {}) {
   if (exactKeys(value, ["kind"]) && value.kind === "project_root") return true;
   if (value?.kind === "cloud") {
-    return !allowUnresolvedBase && exactKeysWithOptional(value, ["kind"], ["environmentId"]) &&
-      (value.environmentId === undefined || (typeof value.environmentId === "string" &&
-        /^[a-zA-Z0-9][a-zA-Z0-9_~-]{0,255}$/.test(value.environmentId)));
+    return allowCloud && exactKeysWithOptional(value, ["kind"], ["environmentId"]) &&
+      (value.environmentId === undefined || validPlaceId(value.environmentId));
   }
   // A preview may name an existing linked worktree only by its root folder;
   // the backend observes it and plans the same existing checkout.

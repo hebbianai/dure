@@ -108,7 +108,7 @@ function model(sessions: HubProbeSession[], reachable = true): CensusModel {
 }
 
 const cardsOf = (sessions: HubProbeSession[], reachable = true) =>
-	needsYou(homeRows(model(sessions, reachable), now).rows);
+	needsYou(homeRows(model(sessions, reachable)).rows);
 
 describe("needsYou", () => {
 	it("lists every agent only a person can move forward, across Spaces, newest wait first, and nothing else", () => {
@@ -142,7 +142,7 @@ describe("needsYou", () => {
 			["errored", "error"],
 			["question", "input"],
 		]);
-		const rows = homeRows(model(sessions), now).rows;
+		const rows = homeRows(model(sessions)).rows;
 		const row = (id: string) => rows.find((view) => view.row.sessionId === id);
 		expect(row("limited")?.need).toBeUndefined();
 		// The row says when it continues; a row listed for a person says why.
@@ -165,7 +165,6 @@ describe("needsYou", () => {
 				session("pinned", "error", held("pinned")),
 				session("later", "error", held("a_later_reason")),
 			]),
-			now,
 		).rows;
 		const agentOf = (id: string) => rows.find((view) => view.row.sessionId === id)?.agent;
 		expect(agentOf("pinned")).toMatchObject({
@@ -278,7 +277,7 @@ describe("needsYou", () => {
 			layout: { desktop_order: [], placements: {} },
 			census: [own("crashed", exitOf("crashed")), own("signed-out", exitOf("signed-out", "provider_exited_at_sign_in")), own("older")],
 		};
-		const cards = needsYou(homeRows(phoneOnly, now).rows);
+		const cards = needsYou(homeRows(phoneOnly).rows);
 		expect(cards.map((card) => [card.view.row.sessionId, card.status.kind, card.server])).toEqual([
 			["crashed", "unexpected_exit", "Build box"],
 			["signed-out", "sign_in_exit", "Build box"],
@@ -288,7 +287,6 @@ describe("needsYou", () => {
 		// its remembered row carries no need, as a quiet computer's does not.
 		const quiet = homeRows(
 			{ ...phoneOnly, census: [{ ...own("crashed", exitOf("crashed")), reachable: false }] },
-			now,
 		).rows;
 		expect(quiet.map((view) => [view.row.sessionId, view.need])).toEqual([["crashed", undefined]]);
 	});
@@ -877,9 +875,12 @@ describe("answering from home", () => {
 			replyFailed: t("notifications.push.reply.failed"),
 			answerFailed: t("notifications.push.message.failed"),
 			via: t("notifications.push.messageVia"),
+			summaryOne: t("notifications.push.summaryOne"),
+			summaryMany: t("notifications.push.summaryMany"),
 		});
 		// The extension puts the server's name in, so the line keeps its slot.
 		expect(t("notifications.push.messageVia")).toContain("{server}");
+		expect(t("notifications.push.summaryMany")).toContain("{count}");
 	});
 
 	/** #625: with Face ID on, an alert's action opens the app and answers past the sheet. */

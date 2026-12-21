@@ -7,8 +7,18 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 const directory = new URL("../.github/workflows/", import.meta.url);
-const condition = "vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))";
+const condition = "vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group'";
 const route = "${{ " + condition + " && 'dure-queue-v3' || 'ubuntu-24.04' }}";
+const lightRoute = "${{ " + condition + " && 'dure-queue-light' || 'ubuntu-24.04' }}";
+const scriptsRoute = "${{ " + condition + " && (matrix.project == 'scripts-slow' && 'dure-queue-light' || 'dure-queue-v3') || 'ubuntu-24.04' }}";
+const lightJobs = new Set([
+  "public-repository.yml:plan",
+  "public-repository.yml:documentation",
+  "public-repository.yml:store-steps",
+  "public-repository.yml:scripts-grouped",
+  "public-repository.yml:public-repository",
+  "dependency-advisories.yml:audit",
+]);
 const appRoute = "${{ " + condition + " && (matrix.part == 'control-plane' && 'dure-queue-large' || 'dure-queue-v3') || 'ubuntu-24.04' }}";
 const matrixRoute = "${{ matrix.os == 'ubuntu-24.04' && " + condition + " && 'dure-queue-v3' || matrix.os }}";
 const hosted = (value) => typeof value === "string" && /^(ubuntu|macos|windows)-[\d.]+(?:-arm)?$/.test(value);
@@ -17,6 +27,15 @@ const workflows = Object.fromEntries(readdirSync(directory).filter((name) => /\.
 const app = workflows["public-repository.yml"].jobs.app;
 
 describe("queue runner admission in every workflow", () => {
+  it("limits light routing to the measured script variants", () => {
+    expect(workflows["public-repository.yml"].jobs["scripts-grouped"].strategy.matrix.group)
+      .toEqual(["frontend authority", "launch and processes", "app deploy", "deadlines"]);
+    expect(runInNewContext(scriptsRoute.slice(3, -2), {
+      github: { repository: "hebbianai/dure", event_name: "merge_group" },
+      vars: { QUEUE_RUNNERS: "self" }, matrix: { project: "unmeasured" },
+    })).toBe("dure-queue-v3");
+  });
+
   it("never registers Rust cache cleanup against a persistent runner's toolchain", () => {
     let checked = 0;
     for (const [file, workflow] of Object.entries(workflows)) {
@@ -55,7 +74,10 @@ describe("queue runner admission in every workflow", () => {
         }
         const value = job["runs-on"];
         const context = `${file}: ${name}`;
-        if (job === app ? value === appRoute : [route, matrixRoute].includes(value)) {
+        const expected = job === app ? [appRoute]
+          : file === "public-repository.yml" && name === "scripts-vitest" ? [scriptsRoute]
+          : lightJobs.has(`${file}:${name}`) ? [lightRoute] : [route, matrixRoute];
+        if (expected.includes(value)) {
           guarded++;
           expect(job.container, context).toBeUndefined();
           expect(job.services, context).toBeUndefined();
@@ -82,23 +104,26 @@ describe("queue runner admission in every workflow", () => {
 
   it("moves every Linux queue job including reusable workflows, and leaves other systems hosted", () => {
     for (const file of ["public-repository.yml", "dependency-advisories.yml", "hosted-macos-turn.yml"]) {
-      for (const job of Object.values(workflows[file].jobs)) {
+      for (const [name, job] of Object.entries(workflows[file].jobs)) {
         if (job.uses) continue;
         const variants = job === app
           ? job.strategy.matrix.part.map((part) => ({ os: "ubuntu-24.04", part }))
-          : (job.strategy?.matrix?.os ?? ["ubuntu-24.04"]).map((os) => ({ os }));
-        for (const { os, part } of variants) {
-          const queue = part === "control-plane" ? "dure-queue-large" : "dure-queue-v3";
+          : name === "scripts-vitest"
+            ? job.strategy.matrix.project.map((project) => ({ os: "ubuntu-24.04", project }))
+            : (job.strategy?.matrix?.os ?? ["ubuntu-24.04"]).map((os) => ({ os }));
+        for (const { os, part, project } of variants) {
+          const queue = part === "control-plane" ? "dure-queue-large"
+            : lightJobs.has(`${file}:${name}`) || project === "scripts-slow" ? "dure-queue-light" : "dure-queue-v3";
           for (const event of ["merge_group", "push", "pull_request", "pull_request_target", "workflow_dispatch", "issue_comment", "workflow_run", "schedule", "release", "unknown"]) {
             for (const ref of ["refs/heads/main", "refs/heads/topic", "refs/tags/v1", "refs/pull/1/merge"]) {
               for (const toggle of ["self", "hosted", "", "true"]) {
                 const value = job["runs-on"];
                 const result = value.startsWith("${{") ? runInNewContext(value.slice(3, -2), {
                   github: { repository: "hebbianai/dure", event_name: event, ref },
-                  vars: { QUEUE_RUNNERS: toggle }, matrix: { os, part },
+                  vars: { QUEUE_RUNNERS: toggle }, matrix: { os, part, project },
                 }) : value;
                 const eligible = !hosted(value) && os === "ubuntu-24.04" && toggle === "self"
-                  && (event === "merge_group" || (event === "push" && ref === "refs/heads/main"));
+                  && event === "merge_group";
                 expect(result, `${job.name} ${part ?? os} ${event} ${ref} ${toggle}`).toBe(eligible ? queue : hosted(value) ? value : os);
               }
             }

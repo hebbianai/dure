@@ -99,7 +99,7 @@ export function BackendsPage({
 	// While an older backend is in this computer's way, nothing here can read
 	// what its own backend holds. Its row says why; the others don't repeat it.
 	const inTheWay = usePreviousBackendStore(
-		(state) => state.shown.backend !== null,
+		(state) => state.shown.backend !== null || state.shown.updatingData,
 	);
 	const read: ClientLinkConsentsRead =
 		inTheWay && consents.read.kind === "unreadable"

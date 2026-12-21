@@ -1914,26 +1914,79 @@ async fn an_outcome_whose_steer_its_provider_refused_is_queued_once_under_a_seco
     child_result_delivery::tick(&state, &mut ChildResultDeliveries::new(&state))
         .await
         .unwrap();
-    // The refused steer stays in the running turn, as a person's refused
-    // steer does, so the agent still hears the outcome from the queue.
-    let finished = message_starting(
-        &state,
-        &conversation,
-        "Your child Run **fix-12** finished a turn",
-    )
-    .await;
-    let requeued = format!("{finished}-queued");
+    // The failed effect stays stored, while the person sees its queued notice once.
+    let page = crate::agent_conversation_outcome::read_tail(&state.store, &conversation, 64)
+        .await
+        .unwrap()
+        .unwrap();
+    let queue = &page.queued_inputs.inputs;
+    assert_eq!(queue.len(), 1);
+    let requeued = queue[0].client_message_id.as_str();
+    let finished = requeued
+        .strip_suffix("-queued")
+        .expect("the second input ID");
+    let effect = state
+        .store
+        .agent_input_effect(
+            &conversation.interaction_session_id,
+            &AgentClientMessageIdV1::new(finished).unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(effect.state, AgentTurnEffectStateV1::Failed);
     assert_eq!(
-        message_rows(&state, &conversation, &finished).await.len(),
-        1
+        effect.provider_receipt.as_ref().unwrap()["errorCode"],
+        "turn_not_running"
     );
     assert_eq!(
-        held(&state, &conversation, &requeued).await,
+        effect.intent.turn_id,
+        page.active_turn.as_ref().unwrap().turn_id
+    );
+    assert!(
+        effect
+            .intent
+            .input
+            .starts_with("Your child Run **fix-12** finished a turn")
+    );
+    assert!(!queue[0].preview.is_empty());
+    assert!(effect.intent.input.starts_with(&queue[0].preview));
+    assert!(matches!(queue[0].notice.as_ref(), Some(notice)
+        if notice.kind == dure_app::AgentNoticeKindV1::ChildResults));
+    assert_eq!(
+        held(&state, &conversation, requeued).await,
         Some(Held::Queued(AgentQueuedTurnStateV1::Queued))
     );
-    let queue = busy.queue(&state).await;
-    assert_eq!(queue.len(), 1);
-    assert_eq!(queue[0].client_message_id.as_str(), requeued);
+    let original = page
+        .rows
+        .iter()
+        .find(|row| {
+            row.item
+                .client_message_id
+                .as_ref()
+                .is_some_and(|id| id.as_str() == finished)
+        })
+        .expect("the failed journal row remains");
+    assert!(
+        matches!(&original.item.body, AgentTimelineItemBodyV1::ProviderEvidence { namespace, kind, value }
+        if namespace == "dure.delivery" && kind == "refused_steer" && value["queuedClientMessageId"] == requeued)
+    );
+    let visible_rows = page
+        .rows
+        .iter()
+        .filter(|row| {
+            row.item
+                .client_message_id
+                .as_ref()
+                .is_some_and(|id| [finished, requeued].contains(&id.as_str()))
+                && row.item.body.is_turn_input()
+        })
+        .count();
+    assert_eq!(
+        visible_rows + queue.len(),
+        1,
+        "one visible notice for this outcome"
+    );
     assert!(busy.provider.inputs().is_empty());
     assert!(prompt_deliverer.requests().is_empty());
 }
@@ -3742,4 +3795,213 @@ async fn a_notice_out_of_date_is_withdrawn_also_while_its_lead_is_stopped() {
             .unwrap();
     }
     assert_eq!(busy.queue(&state).await, []);
+}
+
+/// Stopping a turn before the provider reads a steered notice brings back
+/// only the child outcomes that were actually in that notice, never an
+/// outcome that only counted as heard without being sent (#2425).
+#[tokio::test]
+async fn stopping_a_turn_does_not_bring_back_an_outcome_that_only_counted_as_heard() {
+    use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
+    use dure_app::ChildOutcomeV1;
+
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed; 2], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["work-5", "work-6"]).await;
+    lead.provider.drop_steers_on_stop();
+    let binding = lead.lead.binding.clone();
+
+    let real_child = &lead.children[0];
+    let old_child = &lead.children[1];
+    let real_run = &lead.runs[0].operation_id;
+    let old_run = &lead.runs[1].operation_id;
+    let parts = crate::child_result_notices::update(
+        &state,
+        &binding,
+        vec![
+            NoticeUpdate {
+                operation_id: real_run.clone(),
+                heard_turn: None,
+                outcome: Some(NoticeOutcome {
+                    marker: format!("turn_completed:{}:1", real_child.terminal_epoch),
+                    outcome: ChildOutcomeV1::TurnCompleted,
+                    agent_id: real_child.binding.agent_id.clone(),
+                    name: "work-5".into(),
+                    markdown: "Your child Run **work-5** finished a turn.\n".into(),
+                    earlier_input_id: "earlier-real".into(),
+                    terminal_message_id: "terminal-real".into(),
+                    old_news: false,
+                }),
+            },
+            NoticeUpdate {
+                operation_id: old_run.clone(),
+                heard_turn: None,
+                outcome: Some(NoticeOutcome {
+                    marker: format!("turn_completed:{}:1", old_child.terminal_epoch),
+                    outcome: ChildOutcomeV1::TurnCompleted,
+                    agent_id: old_child.binding.agent_id.clone(),
+                    name: "work-6".into(),
+                    markdown: "Your child Run **work-6** finished a turn.\n".into(),
+                    earlier_input_id: "earlier-old".into(),
+                    terminal_message_id: "terminal-old".into(),
+                    old_news: true,
+                }),
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    let old_part = parts
+        .iter()
+        .find(|part| part.operation_id == *old_run)
+        .unwrap();
+    assert_eq!(old_part.heard_part, None);
+    assert_eq!(lead.provider.steered().len(), 1);
+
+    let mut state = state;
+    make_fixture_mutation_authority(&mut state);
+    let state = Arc::new(state);
+    interrupt_lead(&state, &binding, StopFrom::Connection).await;
+
+    let queue = lead.queue(&state).await;
+    assert_eq!(queue.len(), 1, "{queue:#?}");
+    assert!(
+        queue[0].1.contains("work-5") && !queue[0].1.contains("work-6"),
+        "only work-5 was in the dropped notice: {queue:#?}"
+    );
+}
+
+/// When a new Chat notice part is created for a dialog opened over a turn
+/// the lead already heard (for example, while the lead was still in a
+/// terminal before moving into Chat without a restart), handing the heard
+/// turn to the new part keeps the dialog from being told twice (#2425).
+#[tokio::test]
+async fn a_new_chat_notice_part_keeps_the_turn_already_heard_in_terminal() {
+    use crate::child_result_notices::{NoticeOutcome, NoticeUpdate};
+    use dure_app::ChildOutcomeV1;
+
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["work-5"]).await;
+    let binding = lead.lead.binding.clone();
+    let child = &lead.children[0];
+    let run = &lead.runs[0].operation_id;
+    let heard_turn = format!("turn_completed:{}:1", child.terminal_epoch);
+
+    let parts = crate::child_result_notices::update(
+        &state,
+        &binding,
+        vec![NoticeUpdate {
+            operation_id: run.clone(),
+            heard_turn: Some(heard_turn.clone()),
+            outcome: Some(NoticeOutcome {
+                marker: format!("input_required:{}:1:dialog-1", child.terminal_epoch),
+                outcome: ChildOutcomeV1::InputRequired,
+                agent_id: child.binding.agent_id.clone(),
+                name: "work-5".into(),
+                markdown: "Your child Run **work-5** has a dialog open.\n".into(),
+                earlier_input_id: "earlier-dialog".into(),
+                terminal_message_id: "terminal-dialog".into(),
+                old_news: false,
+            }),
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].heard_turn.as_deref(), Some(heard_turn.as_str()));
+    assert_eq!(lead.provider.steered().len(), 1);
+
+    // Passing the already-heard turn marker now counts as heard and does not
+    // overwrite the dialog's heard marker, so re-observing the dialog sends
+    // nothing a second time.
+    crate::child_result_notices::update(
+        &state,
+        &binding,
+        vec![NoticeUpdate {
+            operation_id: run.clone(),
+            heard_turn: Some(heard_turn.clone()),
+            outcome: Some(NoticeOutcome {
+                marker: heard_turn.clone(),
+                outcome: ChildOutcomeV1::TurnCompleted,
+                agent_id: child.binding.agent_id.clone(),
+                name: "work-5".into(),
+                markdown: "Your child Run **work-5** finished a turn.\n".into(),
+                earlier_input_id: "earlier-turn".into(),
+                terminal_message_id: "terminal-turn".into(),
+                old_news: false,
+            }),
+        }],
+    )
+    .await
+    .unwrap();
+    crate::child_result_notices::update(
+        &state,
+        &binding,
+        vec![NoticeUpdate {
+            operation_id: run.clone(),
+            heard_turn: Some(heard_turn),
+            outcome: Some(NoticeOutcome {
+                marker: format!("input_required:{}:1:dialog-1", child.terminal_epoch),
+                outcome: ChildOutcomeV1::InputRequired,
+                agent_id: child.binding.agent_id.clone(),
+                name: "work-5".into(),
+                markdown: "Your child Run **work-5** has a dialog open.\n".into(),
+                earlier_input_id: "earlier-dialog".into(),
+                terminal_message_id: "terminal-dialog".into(),
+                old_news: false,
+            }),
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(lead.provider.steered().len(), 1);
+}
+
+/// When a terminal child's Host record is gone (`not_found`, archived in
+/// `host_absences`), child-result delivery tells the parent it exited and
+/// stops retrying, and settlement reports `exited` (#2180).
+#[tokio::test]
+async fn a_terminal_child_with_an_archived_host_absence_reports_exited_and_stops_retrying() {
+    let (_root, state, _launcher, _) =
+        fixture_with_delivery(vec![LaunchOutcome::Succeed], Vec::new()).await;
+    let lead = BusyLead::start(&state, &["work-5"]).await;
+    let child = &lead.children[0];
+
+    // First, the Host record is missing before any absence is recorded:
+    // delivery backs off and registers the uninspected child for Host pass.
+    let mut deliveries = ChildResultDeliveries::new(&state);
+    lead.report_nothing(&state, 0);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert!(lead.provider.steered().is_empty());
+
+    // Host pass probes the child and records its exact generation absent.
+    state.host_absences.record(child);
+    let settlement = child_result_delivery::settlement(&state, &child.binding.agent_id).await;
+    assert_eq!(
+        settlement.reading["state"], "exited",
+        "{:?}",
+        settlement.reading
+    );
+
+    deliveries.minutes_later(6);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    let steered = lead.provider.steered();
+    assert_eq!(steered.len(), 1, "{steered:#?}");
+    assert!(
+        steered[0].contains("exited"),
+        "parent should hear exited: {}",
+        steered[0]
+    );
+
+    // Further ticks do not retry or send anything again.
+    deliveries.minutes_later(6);
+    child_result_delivery::tick(&state, &mut deliveries)
+        .await
+        .unwrap();
+    assert_eq!(lead.provider.steered().len(), 1);
 }

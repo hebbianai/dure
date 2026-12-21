@@ -1,9 +1,11 @@
 //! Full copies of the application store taken before a schema upgrade.
 //!
-//! An upgrade copies the store once, before its first step, and every step of
-//! that upgrade records the same copy as its recovery point. Once the store
-//! opens cleanly at the current schema, only its newest [`KEPT_BACKUPS`]
-//! copies remain; the newest holds the store as the previous release left it.
+//! An upgrade copies the store at most once, before its first step that
+//! rewrites, deletes, or rebuilds data (purely additive single-transaction
+//! steps take no copy), and every subsequent step that needs a copy records
+//! the same file as its recovery point. Once the store opens cleanly at the
+//! current schema, only its newest [`KEPT_BACKUPS`] copies remain; the newest
+//! holds the store as the previous release left it.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -106,6 +108,29 @@ pub(super) fn prune_backups(database_path: &Path) {
     for backup in backups.into_iter().skip(KEPT_BACKUPS) {
         let _ = std::fs::remove_file(backup.path);
     }
+}
+
+/// Space used by one store's schema-upgrade backup files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreBackupsSummary {
+    pub count: usize,
+    pub bytes: u64,
+}
+
+/// Lists the backup files of `database_path` and sums their sizes on disk.
+pub fn migration_backups_summary(database_path: &Path) -> StoreBackupsSummary {
+    let mut count = 0;
+    let mut bytes = 0_u64;
+    for backup in store_backups(database_path) {
+        if let Ok(metadata) = std::fs::metadata(&backup.path)
+            && metadata.is_file()
+        {
+            count += 1;
+            bytes = bytes.saturating_add(metadata.len());
+        }
+    }
+    StoreBackupsSummary { count, bytes }
 }
 
 /// A backup file of one store, ordered by when it was taken.

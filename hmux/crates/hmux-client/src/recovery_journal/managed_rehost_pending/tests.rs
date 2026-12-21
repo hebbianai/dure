@@ -410,11 +410,13 @@ fn completed_and_unknown_operations_are_not_pending() {
         .unwrap();
     drop(reservation);
 
-    // A refused precondition replaced nothing: it is not a completed rehost.
+    // A refused precondition replaced nothing: it is not a completed rehost,
+    // and no session came from its source.
     assert_eq!(
         managed_rehost_operations(root.path()).unwrap(),
         ManagedRehostOperations::default()
     );
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
     assert_eq!(
         expire_at(root.path(), u64::MAX / 2),
         ManagedRehostExpiry::NotPending
@@ -498,6 +500,27 @@ fn a_rehost_that_ran_to_its_receipt_is_listed_as_completed() {
     assert_eq!(
         legacy.age(legacy.created_unix_ms + 2_000),
         Duration::from_secs(2)
+    );
+}
+
+#[test]
+fn a_completion_the_index_has_not_seen_yet_is_an_edge() {
+    let root = private_root();
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
+    // Pending, it made no edge yet.
+    drop(strand(root.path()));
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
+
+    let root = private_root();
+    write_completed(root.path(), unix_time_ms());
+    assert_eq!(
+        managed_rehost_edges(root.path()).unwrap(),
+        [ManagedRehostEdge {
+            source_session_id: SOURCE_SESSION.into(),
+            source_workspace_id: WORKSPACE.into(),
+            target_session_id: REPLACEMENT.into(),
+            target_workspace_id: WORKSPACE.into(),
+        }]
     );
 }
 

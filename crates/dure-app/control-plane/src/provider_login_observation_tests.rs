@@ -2,7 +2,8 @@ use super::*;
 use dure_provider_profile::login_usage::{
     ANTIGRAVITY_NOT_SIGNED_IN, CLAUDE_STATUS_LINE_READINGS, CLAUDE_USAGE_CHECK,
     CODEX_LOGIN_EXPIRED, CODEX_USAGE_CHECK, GroupUsageWindowV1, LoginRenewalV1, ModelUsageWindowV1,
-    OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, UsageCreditsV1, UsageWindowV1,
+    OtherUsageWindowV1, ResetUsageWindowV1, ResetWindowKindV1, SeparateLimitV1, UsageCreditsV1,
+    UsageWindowV1,
 };
 use serde_json::json;
 
@@ -683,7 +684,8 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
     let application_home = home.join(".dure");
     let profile = application_home.join("accounts/codex-work");
     let limit = |five: f64, weekly: f64, credits: Value| {
-        json!([{"limitId": "codex-model", "usedPercent": 99.0, "resetsAt": NOW_S + 60},
+        json!([{"limitId": "codex_spark", "limitName": "GPT-5.3-Codex-Spark",
+            "usedPercent": 100.0, "resetsAt": NOW_S + 60},
             {"limitId": "codex", "usedPercent": five, "resetsAt": NOW_S + 60,
             "usedPercentWeekly": weekly, "weeklyResetsAt": NOW_S + 600, "credits": credits}])
     };
@@ -736,6 +738,11 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
                 captured_at_ms: Some(captured * 1000),
                 five_hour: Some(window(100.0, Some(NOW_S + 60), captured)),
                 weekly: Some(window(20.0, Some(NOW_S + 600), captured)),
+                separate_limits: vec![SeparateLimitV1 {
+                    name: Some("GPT-5.3-Codex-Spark".into()),
+                    five_hour: Some(window(100.0, Some(NOW_S + 60), captured)),
+                    weekly: None,
+                }],
                 credits: Some(UsageCreditsV1 {
                     unlimited: false,
                     balance: Some(12.5),
@@ -759,10 +766,15 @@ fn codex_reads_the_app_check_by_account_id_and_its_signed_out_result() {
             signed_in: None,
         }
     );
-    assert_eq!(
-        observe_at(Some(&profile), &["acc-work", "acc-work-alias"]).limit_reading(),
-        Some((None, captured * 1000))
-    );
+    let alias = observe_at(Some(&profile), &["acc-work", "acc-work-alias"]);
+    assert_eq!(alias.limit_reading(), Some((None, captured * 1000)));
+    // A full limit of Codex's own for some models sets the login aside for
+    // no model: Codex names the limit, not the models it covers, and its
+    // name's words are in every model of the family.
+    for model in ["gpt-5.3-codex-spark", "gpt-5.5"] {
+        assert!(!alias.exhausted_for_model(Some(model)));
+        assert_eq!(alias.used_up_group(Some(model), NOW_MS), None);
+    }
     let work = observe_at(Some(&profile), &["acc-work"]);
     assert_eq!(
         work.limit_reading(),
@@ -908,6 +920,7 @@ fn a_registered_login_is_served_as_its_windows_check_and_sign_in() {
             }],
             group_windows: Vec::new(),
             quota_groups: Vec::new(),
+            separate_limits: Vec::new(),
             reset_windows: vec![ResetUsageWindowV1 {
                 kind: ResetWindowKindV1::ModelWeekly,
                 name: Some("Opus".into()),
@@ -1317,10 +1330,20 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
         observe_at(Some(&profile), &["acc-out"]).signed_in,
         Some(false)
     );
-    // A login in the account's folder now is a sign-in since that check.
+    // A login in the account's folder now is a sign-in since that check, only
+    // once both of agy's unified login files are present (#2645).
     let login = profile.join(".gemini/antigravity-cli/antigravity-oauth-token-unified");
     fs::create_dir_all(login.parent().unwrap()).unwrap();
     fs::write(&login, b"fixture").unwrap();
+    assert_eq!(
+        observe_at(Some(&profile), &["acc-out"]).signed_in,
+        Some(false)
+    );
+    fs::write(
+        profile.join(".gemini/antigravity-cli/antigravity-oauth-token-unified-session"),
+        b"",
+    )
+    .unwrap();
     assert_eq!(observe_at(Some(&profile), &["acc-out"]).signed_in, None);
     assert_eq!(observe_at(None, &[]), ProviderLoginObservationV1::default());
 }

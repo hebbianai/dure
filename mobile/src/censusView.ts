@@ -14,7 +14,6 @@ import type { Arrangements } from "./hostArrangement";
 import iconDureMark from "./assets/icon-dure-mark.svg";
 import { element, fadeWhileScrollable, glyph, loader } from "./dom";
 import { t } from "./i18n";
-import type { RestSighting } from "@/lib/agents/agentIdle";
 import { silentComputers } from "./homeProjection";
 import { renderSilentComputerNotice } from "./homeSessionRow";
 import { type PhoneUpdateActions, renderPhoneUpdateLine } from "./phoneUpdateView";
@@ -25,6 +24,7 @@ import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import type { RecentListRow, RecentSource } from "@/lib/team/recentConversations";
 import type { MenuAnchor } from "./sessionRowMenuPlacement";
 import type { NeedsYouCard } from "./homeProjection";
+import { loadWorkFolds, saveWorkFold } from "./workFolds";
 import { namesOnSeveralComputers, projectWork, type WorkSearch, workItems } from "./workList";
 import {
   type CurrentConversation,
@@ -79,8 +79,6 @@ export interface CensusModel {
   /** A conversation the person just started with New (`homeListing.started`):
    * it leads the Work list's unpinned rows until another New is sent. */
   readonly firstTalk?: string;
-  /** When this phone saw each agent come to rest (`nextHomeRests`). */
-  readonly rests?: ReadonlyMap<string, RestSighting>;
   /** Search, while it is open: the words typed and the quick scope. */
   readonly search?: WorkSearch;
   /** The computers this phone paired with, and how many of them answer now.
@@ -96,8 +94,10 @@ export interface CensusActions extends PhoneUpdateActions {
   readonly openTerminal?: (source: UnifiedSource) => void;
   readonly pair: () => void;
   readonly settings: () => void;
-  /** The add sheet the foot's + opens. */
-  readonly add?: () => void;
+  /** The computers sheet the foot's computers entry opens. */
+  readonly computers?: () => void;
+  /** New, which the foot's + opens. */
+  readonly startNew?: () => void;
   /**
    * Ask every computer again.
    *
@@ -173,7 +173,7 @@ function pullStrip(model: CensusModel, actions: CensusActions): HTMLElement {
 export function renderHomeScreen(model: CensusModel, actions: CensusActions): HTMLElement {
   const screen = element("section", "home work");
   const now = Date.now();
-  const projected = projectWork(model, now, { first: model.firstTalk });
+  const projected = projectWork(model, { first: model.firstTalk });
   const { list } = projected;
   const search = model.search;
   const searching = {
@@ -187,6 +187,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     ...(model.opening ? { opening: model.opening } : {}),
     ...(model.current ? { current: model.current } : {}),
     shared: namesOnSeveralComputers(list),
+    folded: loadWorkFolds(),
   };
   const body = element("div", "home__body");
   // Search draws its results in place as the words change: a redraw of the
@@ -203,7 +204,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   body.append(pullStrip(model, actions));
   // A computer that sends no agent's state is said once, above the rows,
   // and its rows keep their mark.
-  for (const computer of silentComputers(projected.rows)) body.append(renderSilentComputerNotice(computer, "p"));
+  for (const computer of silentComputers(projected.rows)) body.append(renderSilentComputerNotice(computer));
   // Then the paired computers that have features this version can't show:
   // it is about this phone, not about these rows.
   const update = renderPhoneUpdateLine(model.hubs, model.unread?.outdated ?? [], actions);
@@ -223,8 +224,8 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
   if (search) {
     drawResults(search.query);
     body.append(results);
-  } else body.append(...renderWorkList(rowsModel, actions));
-  const listed = list.pinned.length + list.rest.length + list.others.length;
+  } else body.append(...renderWorkList(rowsModel, { ...actions, fold: saveWorkFold }));
+  const listed = workItems(list).length;
   if (!search && listed === 0) {
     const unread = !model.census.length && model.hubs.every((hub) => hub.sessions.length === 0);
     // Sessions on a computer this version can't read may be running. With no
@@ -247,7 +248,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     screen.append(
       renderWorkFoot(
         { computers },
-        { settings: actions.settings, add: () => actions.add?.() },
+        { settings: actions.settings, computers: () => actions.computers?.(), startNew: () => actions.startNew?.() },
       ),
     );
   }

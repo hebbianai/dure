@@ -9,11 +9,11 @@ access, and a maintainer decides.
 
 `QUEUE_RUNNERS=self` routes the public checks' Linux jobs, including their
 reusable workflows, to a maintainer-owned Linux machine. The `runs-on`
-expression permits only `merge_group` and `push` to `refs/heads/main` in
-`hebbianai/dure`. Every other value, including an absent variable, uses
-GitHub-hosted Ubuntu 24.04. Pull requests, manual dispatches, scheduled runs
-and workflow-run continuations always use hosted machines. macOS and Windows
-keep their existing runners.
+expression permits only `merge_group` in `hebbianai/dure`, reserving the pool
+for merge-queue entries. Every other value, including an absent variable, uses
+GitHub-hosted Ubuntu 24.04. Pushes to `main`, pull requests, manual dispatches,
+scheduled runs and workflow-run continuations always use hosted machines.
+macOS and Windows keep their existing runners.
 
 ```sh
 # Enable only after the runners and the lead's watchdog are healthy.
@@ -49,9 +49,9 @@ to the main-ref workflow files provides a stronger access boundary; configuring
 that requires an organization administrator's decision and credentials.
 
 One runner service has 12 GiB for the app core control-plane matrix part,
-and two have 7 GiB each for the other Linux jobs. Two additional
-services remain stopped as standby. Every active service is limited to three
-CPU cores, with no swap and `CARGO_BUILD_JOBS=3`. The 26 GiB combined memory cap
+two have 7 GiB each for general Linux jobs, and one has 3 GiB for
+selected light jobs. One additional service remains stopped as standby. Every
+active service is limited to three CPU cores, with no swap and `CARGO_BUILD_JOBS=3`. The 29 GiB combined memory cap
 leaves headroom for the operating system. Each runs as a separate unprivileged
 account, with sudo only to its paired unprivileged script-test account.
 No job needs Docker. Node and pnpm follow the repository pins, and Rust
@@ -65,12 +65,25 @@ to protect the persistent runners' Cargo and Rustup binaries during cleanup.
 The app core test step sets `CARGO_INCREMENTAL=0` on both kinds of runner.
 
 The current route uses `dure-queue-large` only for the control-plane part and
-`dure-queue-v3` for other Linux jobs. During migration the 12 GiB runner also
-serves `dure-queue` and `dure-queue-v2` until older jobs drain. The 7 GiB runners
-have neither legacy label, so an older control-plane job cannot reach them.
-Remove the legacy labels after draining, leaving the large runner dedicated
-to its matrix part. The installed root-owned hook is outside every checkout
-and is updated manually only after the lead approves it. Runner auto-update
+`dure-queue-v3` for general Linux jobs. The 3 GiB runner serves only
+`dure-queue-light`; the two general runners also accept that label. Light
+routing covers selection, documentation, store-step and aggregate checks,
+dependency advisories, `scripts-slow`, and the four grouped script suites.
+Their observed complete-job memory peaks were below 2 GiB. The main `scripts`
+project reached about 4 GiB and stays on the general pool. The routing test
+requires review before adding another light script variant.
+
+The Mac-side capacity controller selects hosted machines when more than ten
+self-hosted jobs wait, or the oldest wait exceeds eight minutes. Existing jobs
+keep their selected labels and drain. Automatic return requires fewer than
+five waiting jobs and an oldest wait below five minutes for ten continuous
+minutes, plus healthy runners. Release jobs take priority: queued release jobs
+block a move to hosted, and a hosted release job waiting over five minutes
+while hosted merge-queue jobs are active triggers a return to healthy
+self-hosted capacity. An unavailable API observation does not clear protection.
+
+The installed root-owned hook is outside every checkout and is updated manually
+only after the lead approves it. Runner auto-update
 is disabled. The watchdog reports a new release to the lead for review before
 an administrator installs it.
 

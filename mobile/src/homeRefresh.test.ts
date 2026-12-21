@@ -82,8 +82,11 @@ beforeEach(() => {
   document.body.replaceChildren(root);
 });
 afterEach(() => {
+  // Let go of the terminal fields' caret polls, as app.test.ts does.
+  (document.activeElement as HTMLElement | null)?.blur();
   dispose?.();
   dispose = undefined;
+  document.dispatchEvent(new Event("selectionchange"));
   root.remove();
   vi.useRealTimers();
 });
@@ -247,8 +250,8 @@ it("preserves a typed SSH form, its caret and focus across an earlier automatic 
   await launch();
   const release = holdHub();
   await vi.advanceTimersByTimeAsync(2_000);
-  button(".work-foot__add").click();
-  button(".add-sheet__row:nth-child(2)").click();
+  button(".work-foot__computers").click();
+  button(".computers-sheet__row:nth-child(2)").click();
   const input = root.querySelector<HTMLInputElement>(".ssh-add__input");
   expect(input).not.toBeNull();
   if (!input) return;
@@ -273,8 +276,8 @@ it("clears a queued full refresh in state without replacing the form the person 
   const release = holdHub();
   await vi.advanceTimersByTimeAsync(2_000);
   button(".home__refresh").click();
-  button(".work-foot__add").click();
-  button(".add-sheet__row:nth-child(2)").click();
+  button(".work-foot__computers").click();
+  button(".computers-sheet__row:nth-child(2)").click();
   const input = root.querySelector<HTMLInputElement>(".ssh-add__input");
   expect(input).not.toBeNull();
   if (!input) return;
@@ -291,13 +294,13 @@ it("clears a queued full refresh in state without replacing the form the person 
   expect(button(".home__refresh").disabled).toBe(false);
 });
 
-it("does not refresh while an Add sheet covers Home", async () => {
+it("does not refresh while the computers sheet covers Home", async () => {
   await launch();
-  button(".work-foot__add").click();
-  const sheet = root.querySelector(".sheet--add");
+  button(".work-foot__computers").click();
+  const sheet = root.querySelector(".sheet--computers");
   expect(sheet).not.toBeNull();
   await vi.advanceTimersByTimeAsync(60_000);
-  expect(root.querySelector(".sheet--add")).toBe(sheet);
+  expect(root.querySelector(".sheet--computers")).toBe(sheet);
   expect(native.hubOpen).toHaveBeenCalledTimes(1);
 });
 

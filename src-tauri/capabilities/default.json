@@ -11,11 +11,17 @@
     "core:default",
     "opener:default",
     {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "codex://settings" }]
+    },
+    {
       "identifier": "opener:allow-open-path",
       "allow": [{ "path": "$HOME/**" }]
     },
     "dialog:default",
-    "updater:default",
+    "updater:allow-download",
+    "updater:allow-install",
+    "updater:allow-download-and-install",
     "process:allow-restart",
     "clipboard-manager:allow-write-text",
     "clipboard-manager:allow-read-text",

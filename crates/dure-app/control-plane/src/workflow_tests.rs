@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use agent_orchestration::domain::{DecisionState, InteractionRecord, InteractionTarget};
 use dure_app::{
-    AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1, AGENT_TIMELINE_SCHEMA_VERSION_V1,
-    AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1, AgentIdV1,
-    AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
+    AGENT_CHECKPOINT_SCHEMA_VERSION_V1, AGENT_RUNTIME_CLOSE_SCHEMA_VERSION_V1,
+    AGENT_TIMELINE_SCHEMA_VERSION_V1, AgentCheckpointBindingAuthorityV1, AgentExecutionProfileV1,
+    AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1, AgentInteractionSessionIdV1,
     AgentProviderRuntimeFenceV1, AgentRecordV1, AgentRuntimeBindingAuthorityV1,
     AgentRuntimeCloseAdvanceRequestV1, AgentRuntimeCloseAdvanceV1, AgentRuntimeCloseIntentV1,
     AgentRuntimeCloseStateV1, AgentRuntimeCloseStoppedTransitionV1, AgentRuntimeCloseStore,
@@ -139,6 +139,7 @@ mod team_personal_files_tests;
 mod team_personal_phone_tests;
 mod team_personal_route_tests;
 mod team_personal_tests;
+mod terminal_inbox_tests;
 mod work_claim_tests;
 
 #[derive(Clone)]
@@ -1587,6 +1588,7 @@ async fn fixture_with_source_launch_authority(
         )),
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
+        typed_messages: crate::agent_inbox::TypedMessages::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
@@ -1604,6 +1606,7 @@ async fn fixture_with_source_launch_authority(
         agent_directory_root: root.path().join("Dure/Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
+        wake_watch: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
@@ -1891,6 +1894,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         )),
         credential_aware_workflow_launcher: Arc::new(launcher.clone()),
         workflow_prompt_deliverer: Arc::new(prompt_deliverer.clone()),
+        typed_messages: crate::agent_inbox::TypedMessages::default(),
         workflow_prompt_activity_observer: Arc::new(prompt_activity_observer.clone()),
         workspace_acquirer: Arc::new(workspace_git::GitWorkspaceAcquirer::default()),
         pull_requests: crate::pull_requests::PullRequestService::on_path(),
@@ -1908,6 +1912,7 @@ async fn reopen_fixture_service_state_with_prompt_observation(
         agent_directory_root: state.agent_directory_root.clone(),
         run_links: Default::default(),
         child_hosts: Default::default(),
+        wake_watch: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),
@@ -3674,7 +3679,7 @@ async fn a_busy_backend_can_still_be_stopped_and_one_without_authority_says_whos
     assert!(admit("backend.shutdown").is_ok());
     drop(busy);
     assert_eq!(
-        admit("agent_checkpoint.read").unwrap_err().code,
+        admit("agent_checkpoint.binding.ensure").unwrap_err().code,
         "recovering"
     );
 }

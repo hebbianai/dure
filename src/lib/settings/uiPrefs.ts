@@ -56,6 +56,8 @@ export interface UiPrefs {
    *  이다 — 단계별 완료를 저장하면 실제 상태(폴더·CLI 유무)와 어긋나 화면이
    *  거짓말을 한다. 각 단계는 열릴 때마다 라이브로 판정한다. */
   onboardingDismissed: boolean;
+  /** First-start cards already seen or skipped, kept after their work is removed. */
+  firstStartHintsSeen?: import("@/lib/onboarding/firstStartHistory").FirstStartHint[];
   /** What the "agents still run an older Dure" card offered on each backend
    *  when the person answered "Not now". The card comes back once a backend
    *  offers a newer release. */
@@ -63,6 +65,11 @@ export interface UiPrefs {
   /** "Update agents after each update": after Dure updates, the main window
    *  restarts agents on an older Dure once they rest. Off unless set. */
   agentUpdateAutomatic?: boolean;
+  /** "Get Beta versions" under App updates: the app takes every version from
+   *  the Beta feed, or only those promoted to Stable. Unset is Beta until the
+   *  first Stable version exists (#2865). Read through
+   *  lib/ipc/appUpdateFeed.ts. */
+  appUpdateBeta?: boolean;
   /** The agents Update agents asked to end their background work and hasn't
    *  told yet that they restarted. Written by its run alone. */
   agentUpdateAsks?: AgentUpdateAsks;
@@ -183,8 +190,10 @@ export const UI_PREFS_KEYS = [
   "hiddenUsageProviders",
   "shortcutTerminalFirst",
   "onboardingDismissed",
+  "firstStartHintsSeen",
   "agentUpdateNotNow",
   "agentUpdateAutomatic",
+  "appUpdateBeta",
   "agentUpdateAsks",
   "diffFileListWidth",
   "usageScanProviders",

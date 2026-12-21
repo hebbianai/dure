@@ -1,4 +1,5 @@
-import { Folder, FolderPlus } from "lucide-react";
+import { FolderPlus } from "lucide-react";
+import { DureDotLogo } from "@/components/common/DureDotLogo";
 import { PanelStatus } from "@/components/common/PanelStatus";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
@@ -20,7 +21,7 @@ export function SpacesEmptyState({
 	filtersActive?: boolean;
 	onResetFilters?: () => void;
 	onAddFolder: () => void;
-	/** 첫 실행 가이드를 열 데스크탑 — 자동 표시를 닫은 뒤의 복귀 경로다. */
+	/** The desktop whose existing New view the guide action opens. */
 	desktopId?: string;
 }) {
 	if (kind === "no_locations") {
@@ -30,11 +31,7 @@ export function SpacesEmptyState({
 				className="min-h-0 flex-1 gap-6 overflow-y-auto px-5 py-8 text-center"
 			>
 				<span className="sr-only">{t("spaces.empty.noFolders")}</span>
-				<Folder
-					aria-hidden
-					className="size-12 shrink-0 fill-foreground/10"
-					strokeWidth={1.25}
-				/>
+				<DureDotLogo className="w-36 max-w-full" />
 				<div className="flex max-w-full flex-col items-center gap-2">
 					<Button variant="glass" onClick={onAddFolder}>
 						<FolderPlus aria-hidden />

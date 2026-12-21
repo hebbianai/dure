@@ -7,6 +7,7 @@ mod agent_notice;
 mod agent_registry;
 mod app_channel;
 mod app_instance;
+mod app_update;
 mod app_run_record;
 mod worktree_release;
 mod app_home;
@@ -87,6 +88,7 @@ mod managed_hooks;
 mod managed_create_resolution;
 #[path = "hmux/managed_provider_launch.rs"]
 mod managed_provider_launch;
+mod menu_bar;
 mod mobile_pairing;
 mod native_title_bar;
 mod notification_click_qa;
@@ -2309,6 +2311,7 @@ pub fn run() {
             mobile_simulator::mobile_simulator_act,
             #[cfg(target_os = "macos")]
             durable_window_exit::set_app_quit_confirmation_copy,
+            menu_bar::menu_bar_show,
             mobile_pairing::mobile_pairing_networks,
             mobile_pairing::mobile_pairing_qr,
             hub::commands::hub_resume,
@@ -2360,6 +2363,7 @@ pub fn run() {
             hmux_managed_create_chain_stop_v2,
             hmux_convert_session,
             app_caps,
+            app_update::app_update_check,
             webview_storage::webview_storage_options,
             durable_writes::durable_write_take,
             durable_writes::durable_write_newest,

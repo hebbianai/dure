@@ -5,6 +5,7 @@
 
 mod autostart;
 mod backend_hub;
+mod held_watches;
 /// The backend's phone hub and the team space's hosting over it, as the
 /// team space's end-to-end test reaches them over a transport of its own.
 #[cfg(test)]

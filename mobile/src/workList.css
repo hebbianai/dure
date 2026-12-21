@@ -147,13 +147,50 @@
   margin: 4px 8px;
 }
 
-/* `flex: none`: in the scrolling column an empty item would shrink away. */
-.work-divider {
+/* A group's heading, which folds its rows: the Pinned label's type, its
+   chevron on the rows' mark column and its words on their title column
+   (8 + 30 + 10). The words stand close over the first row they name, and
+   the tap height reaches up into the air over them. `flex: none`: in the
+   scrolling column it would shrink away. */
+.work-fold {
   flex: none;
-  height: 1px;
-  margin: 6px 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: var(--tap-min);
+  padding: 20px 10px 4px 8px;
   border: 0;
-  background: var(--border);
+  background: none;
+  color: var(--muted-foreground);
+  text-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.work-fold .group-heading {
+  min-width: 0;
+  margin: 0;
+}
+
+.work-fold__chevron {
+  margin-inline: 9px;
+  transition: transform 120ms ease;
+}
+
+.work-fold[aria-expanded="true"] .work-fold__chevron {
+  transform: rotate(90deg);
+}
+
+.work-fold:active,
+.work-fold:active .group-heading,
+.work-fold:active .group-heading__count {
+  color: var(--foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .work-fold__chevron {
+    transition: none;
+  }
 }
 
 .work-rows {
@@ -163,6 +200,11 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* A folded group's rows: `display: flex` would show them. */
+.work-rows[hidden] {
+  display: none;
 }
 
 .work-row {
@@ -183,6 +225,11 @@
   font-family: var(--font-ui);
   text-align: start;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* A worker under its lead, the row before it: in by half a mark. */
+.work-row--under .work-row__open {
+  padding-inline-start: 24px;
 }
 
 .work-row__open:active,
@@ -294,7 +341,7 @@
 }
 
 /* One quiet line, and two in the foreground while it waits for the person.
-   Korean breaks between words (`keep-all`) at a line height it reads at. */
+   Korean breaks between words as everywhere (line-breaking.css). */
 .work-row__words {
   display: -webkit-box;
   flex: 1;
@@ -311,10 +358,6 @@
 .work-row__words--mono {
   font-family: var(--font-mono);
   font-size: calc(12 * var(--type));
-}
-
-.work-row__words:lang(ko) {
-  word-break: keep-all;
 }
 
 .work-row--waits .work-row__words {
@@ -448,61 +491,43 @@
 }
 
 .work-foot__settings {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  padding: 4px 8px 4px 4px;
-  border: 0;
-  border-radius: 12px;
-  background: none;
-  color: var(--foreground);
-  text-align: start;
-}
-
-.work-foot__settings:active {
-  background: var(--glass-chrome);
-}
-
-.work-foot__mark {
   flex: none;
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
   border-radius: 9999px;
   background: var(--glass-chip);
   color: var(--foreground);
 }
 
-.work-foot__words {
-  flex: 1;
+.work-foot__settings:active,
+.work-foot__computers:active {
+  background: var(--glass-chrome);
+}
+
+/* The computers entry: a chip that says how many answer, and opens the sheet
+   where one is paired or added. Its words wrap rather than lose the count. */
+.work-foot__computers {
+  flex: 0 1 auto;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.work-foot__label {
-  overflow: hidden;
-  font: 500 calc(14 * var(--type))/1.25 var(--font-ui);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.work-foot__status {
   display: flex;
   align-items: center;
-  gap: 5px;
-  min-width: 0;
+  gap: 7px;
+  min-height: 40px;
+  padding: 4px 14px 4px 12px;
+  border: 0;
+  border-radius: 20px;
+  background: var(--glass-chip);
+  color: var(--foreground);
 }
 
 .work-foot__dot {
   flex: none;
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 9999px;
   background: var(--muted-foreground);
 }
@@ -511,16 +536,14 @@
   background: var(--status-run);
 }
 
-.work-foot__computers {
-  overflow: hidden;
-  color: var(--muted-foreground);
-  font: 400 calc(12 * var(--type-chrome))/1.3 var(--font-ui);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.work-foot__count {
+  font: 500 calc(13 * var(--type-chrome))/1.25 var(--font-ui);
+  text-align: start;
 }
 
 .work-foot__add {
   flex: none;
+  margin-inline-start: auto;
   display: grid;
   place-items: center;
   width: 44px;

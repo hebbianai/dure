@@ -18,6 +18,7 @@
 #   The assets directory holds this release's Dure_*.dmg and Dure.app.tar.gz.
 #   DURE_MACOS_SMOKE_EVIDENCE  directory for each scenario's evidence
 set -eu
+umask 022
 
 assets=${1:-}
 previous=${2:-}
