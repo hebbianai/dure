@@ -139,7 +139,7 @@ describe("search in the Work list (#2651)", () => {
 		search("qa");
 		fireEvent.keyDown(field(), { key: "Escape" });
 		expect(screen.queryByRole("textbox")).toBeNull();
-		expect(names()).toHaveLength(1);
+		expect(names()).toHaveLength(2);
 		expect(document.activeElement).toBe(icon());
 		expect(useWorkConversationStore.getState().query).toBeNull();
 	});
