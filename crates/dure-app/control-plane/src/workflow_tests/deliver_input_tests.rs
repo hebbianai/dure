@@ -242,6 +242,7 @@ async fn replace_runtime(
             target_execution_profile: source.execution_profile.clone(),
             provider_conversation_ref: source.provider_conversation_ref.clone(),
             replaced_at_ms: source.updated_at_ms + 1,
+            target_provider_id: None,
         })
         .await
         .unwrap();

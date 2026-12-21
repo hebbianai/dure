@@ -176,6 +176,12 @@ export interface AgentRuntimeChange {
   done(stable: RuntimeTransitionEnvelope): boolean;
 }
 export function agentRuntimeChangeOutcome(value: unknown, change: AgentRuntimeChange): AgentRuntimeChangeOutcome;
+export function agentRuntimeSelectionChange(change: {
+  readonly sourceRevision: number;
+  readonly interactionProfile: RuntimeInteractionProfile;
+  readonly executionProfile?: unknown;
+  readonly launchSelection?: { readonly model: string | null; readonly effort: string | null; readonly permissionMode?: string };
+}): AgentRuntimeChange;
 
 export function agentRuntimeRestartableClosedSource(
   value: unknown,

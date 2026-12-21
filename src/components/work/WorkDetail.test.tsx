@@ -2399,4 +2399,17 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		expect(screen.queryByRole("button", { name: t("work.conversation.showWork") })).toBeNull();
 		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
 	});
+
+	it("gives an agent whose provider shows no box here a box to write to it first (#3111)", () => {
+		useStore.setState({
+			agents: [...useStore.getState().agents, agent("agy", { provider: "antigravity" })],
+		});
+		useWorkConversationStore.setState({ selected: "local\nagy", all: false });
+		render(<WorkMain />);
+		expect(screen.getByText(t("work.conversation.nothingYet"))).toBeTruthy();
+		expect(screen.queryByText(t("work.conversation.none"))).toBeNull();
+		expect(screen.getByPlaceholderText(t("team.composer.placeholder", { name: "Agent agy" }))).toBeTruthy();
+		// Its work is a click away, beside the conversation.
+		expect(screen.getByRole("button", { name: t("work.conversation.showWork") })).toBeTruthy();
+	});
 });

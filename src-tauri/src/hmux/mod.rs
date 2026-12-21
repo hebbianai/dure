@@ -92,7 +92,7 @@ use hmux_client::{
     ProviderConversationIdentityDescriptor, ProviderStateEnvironment,
     PROVIDER_CONVERSATION_IDENTITY_ONLY_REPORT_CAPABILITY,
     RecoveredPresentationDescriptor, ScreenSnapshotDescriptor, ScreenSnapshotProfileDescriptor,
-    SessionClass, SessionDescriptor, SessionFence, SessionLifecycle, SessionProbeStatus,
+    SessionClass, SessionDescriptor, SessionLifecycle, SessionProbeStatus,
     SessionSelector, StandaloneCreateRequest, StandaloneResurrectionRecipe,
     MANAGED_STOP_CONVERSATION_FENCE_REQUEST_VERSION,
     TerminalEnvironment,
@@ -445,18 +445,6 @@ pub struct StandaloneUpgradeReceipt {
     pub reason: Option<String>,
     pub requires_confirmation: bool,
     pub replacement_session: Option<SessionSummary>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReportedSessionFence {
-    pub session_id: String,
-    pub workspace_id: String,
-    pub runner_principal: String,
-    pub runner_instance: String,
-    pub channel_epoch: String,
-    pub host_instance_id: String,
-    pub terminal_epoch: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -1492,36 +1480,6 @@ fn encode_bytes(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-impl ReportedSessionFence {
-    pub(crate) fn into_session_fence(self) -> Result<SessionFence, String> {
-        for (name, value) in [
-            ("workspace id", self.workspace_id.as_str()),
-            ("session id", self.session_id.as_str()),
-            ("runner principal", self.runner_principal.as_str()),
-            ("runner instance", self.runner_instance.as_str()),
-            ("host instance id", self.host_instance_id.as_str()),
-            ("terminal epoch", self.terminal_epoch.as_str()),
-        ] {
-            validate_identifier(name, value)?;
-        }
-        let channel_epoch = self
-            .channel_epoch
-            .parse::<u64>()
-            .ok()
-            .filter(|epoch| *epoch > 0)
-            .ok_or_else(|| "channel epoch must be a non-zero decimal u64".to_string())?;
-        Ok(SessionFence {
-            workspace_id: self.workspace_id,
-            session_id: self.session_id,
-            runner_principal: self.runner_principal,
-            runner_instance: self.runner_instance,
-            channel_epoch,
-            host_instance_id: self.host_instance_id,
-            terminal_epoch: self.terminal_epoch,
-        })
-    }
-}
-
 /// Read the complete product catalog inside a reclaimable runtime helper.
 ///
 /// A missing or timed-out helper is an explicit census failure. Returning an
@@ -1667,28 +1625,6 @@ mod tests {
         assert!(
             error.starts_with("hmux_state_gc_invalid_mode:"),
             "unknown modes must fail closed with a typed code: {error}"
-        );
-    }
-
-    #[test]
-    fn reported_fence_requires_a_complete_nonzero_generation() {
-        let valid = ReportedSessionFence {
-            session_id: "session-1".into(),
-            workspace_id: "workspace-1".into(),
-            runner_principal: "local-user".into(),
-            runner_instance: "runner-1".into(),
-            channel_epoch: "1".into(),
-            host_instance_id: "host-1".into(),
-            terminal_epoch: "terminal-1".into(),
-        };
-        assert!(valid.clone().into_session_fence().is_ok());
-        assert!(
-            ReportedSessionFence {
-                channel_epoch: "0".into(),
-                ..valid
-            }
-            .into_session_fence()
-            .is_err()
         );
     }
 

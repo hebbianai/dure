@@ -576,6 +576,7 @@ pub(super) async fn move_child_to_chat(
             requested_at_ms: at_ms,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();

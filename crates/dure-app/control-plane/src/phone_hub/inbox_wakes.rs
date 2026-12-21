@@ -76,10 +76,11 @@ async fn told(backend: &ServiceState, reference: &str, most: usize) -> Vec<Inbox
     told
 }
 
-/// The name this backend has for the Agent `agent_id`; none for one it no
+/// The name the person knows the Agent `agent_id` by
+/// ([`super::PhoneHubService::agent_name`]); none for one this backend no
 /// longer has.
 async fn agent_name(backend: &ServiceState, agent_id: &str) -> Option<String> {
     let agent_id = AgentIdV1::new(agent_id).ok()?;
     let agent = backend.store.agent(&agent_id).await.ok()??;
-    Some(agent.display_name)
+    Some(backend.phone_hub.agent_name(agent))
 }

@@ -220,6 +220,7 @@ describe("Update agents texts", () => {
 			agentId,
 			sessionId: `session-${agentId}`,
 			name: agentId,
+			profileId: "local",
 			fromVersion: "0.2.142",
 			toVersion: "0.2.150",
 			state,
@@ -233,8 +234,7 @@ describe("Update agents texts", () => {
 			agentUpdateStatusText(
 				{ rows, stoppedAt },
 				running,
-				olderCount,
-				"0.2.150",
+				Array.from({ length: olderCount }, () => ({ toVersion: "0.2.150" })),
 			);
 		const waiting = row("b", {
 			kind: "waiting",
@@ -271,6 +271,33 @@ describe("Update agents texts", () => {
 		).toBe(t("agents.update.stoppedLine", { name: "docs-writer" }));
 		expect(status([row("a", { kind: "updated" })], false, 0)).toBe(
 			t("agents.update.doneLine", { version: "0.2.150" }),
+		);
+	});
+
+	it("says the agents are up to date when they went to more than one release", () => {
+		const updated = (agentId: string, toVersion: string): AgentUpdateRow => ({
+			agentId,
+			sessionId: `session-${agentId}`,
+			name: agentId,
+			profileId: agentId === "a" ? "local" : "build",
+			fromVersion: "0.2.142",
+			toVersion,
+			state: { kind: "updated" },
+		});
+		const run = {
+			rows: [updated("a", "0.2.153"), updated("b", "0.2.150")],
+			stoppedAt: null,
+		};
+
+		// Before a run, with agents on two releases.
+		expect(
+			agentUpdateStatusText({ rows: [], stoppedAt: null }, false, [
+				{ toVersion: "0.2.153" },
+				{ toVersion: "0.2.150" },
+			]),
+		).toBe(t("agents.update.lineReleases"));
+		expect(agentUpdateStatusText(run, false, [])).toBe(
+			t("agents.update.doneLineReleases"),
 		);
 	});
 });

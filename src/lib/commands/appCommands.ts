@@ -10,13 +10,20 @@ import {
 	type ShortcutId,
 	switchDesktopKeys,
 } from "@/lib/settings/settingsShortcuts";
-import type { RailViewId } from "@/lib/sidebar/railViews";
-import type { SidebarTab } from "@/lib/sidebar/sidebarTabs";
 
 /** A Space a command can act on, as the tab strip names it. */
 interface AppCommandSpace {
 	readonly id: string;
 	readonly name: string;
+}
+
+/** A sidebar view the palette can open: one of the rail's, or a plugin's. */
+interface AppCommandView {
+	/** A rail view's id, or a plugin view's container key. */
+	readonly key: string;
+	readonly name: string;
+	/** English words search finds it by under any UI language. */
+	readonly keywords: readonly string[];
 }
 
 /** What the app looks like at the moment the palette opens. */
@@ -33,10 +40,10 @@ export interface AppCommandContext {
 	/** Basic mode folds Pinpoint away, its shortcut included. */
 	readonly proInterface: boolean;
 	/** The views this window can open, on the rail or not, in its order
-	 * (lib/sidebar/railViews). */
-	readonly views: readonly RailViewId[];
-	/** The view on screen now: its tab selected and the sidebar open. */
-	readonly shownView: SidebarTab | null;
+	 * (lib/sidebar/railViews), then the plugin views the person can see. */
+	readonly views: readonly AppCommandView[];
+	/** The key of the view on screen now, while the sidebar is open. */
+	readonly shownView: string | null;
 }
 
 type Applies = (context: AppCommandContext) => boolean;
@@ -207,7 +214,7 @@ export type PlainAppCommandId = Exclude<
 export type AppCommandRequest =
 	| { readonly command: PlainAppCommandId }
 	| { readonly command: SpaceCommandId; readonly spaceId: string }
-	| { readonly command: ViewCommandId; readonly view: RailViewId };
+	| { readonly command: ViewCommandId; readonly view: string };
 
 export interface AppCommand extends AppCommandBehavior {
 	readonly id: AppCommandId;
@@ -260,6 +267,8 @@ export function appCommandSpaceTargets(
 
 /** Every view the window can open but the one on screen, which opening
  * again would not change. */
-export function appCommandViewTargets(context: AppCommandContext): RailViewId[] {
-	return context.views.filter((view) => view !== context.shownView);
+export function appCommandViewTargets(
+	context: AppCommandContext,
+): AppCommandView[] {
+	return context.views.filter((view) => view.key !== context.shownView);
 }
