@@ -1822,7 +1822,8 @@ describe("Run account switching", () => {
           const text = formatRunsCommand(report);
           expect(text).toContain(reason.replaceAll("{name}", f.entry.name));
           expect(text).not.toContain(`${f.entry.agentId},`);
-          expect(text).toContain(`ID: ${f.entry.agentId}`);
+          // Text names the Agent by one short ID (#2924); --json keeps the whole one.
+          expect(text.split("\n")).toContain(`ID: ${f.entry.agentId.slice("agent-".length, "agent-".length + 8)}`);
         }
       });
 
@@ -2985,7 +2986,9 @@ describe("Agents the app lists, selected by name", () => {
     expect(text.split("\n")[0]).toBe("claude-1: account Work (preview)");
     expect(text).toContain("Apply: dure runs switch-account claude-1 --account Work --confirm-restart\n");
     expect(text).not.toContain("acc-1");
-    expect(rawIds(text)).toEqual([`ID: ${f.entry.agentId}`]);
+    // Text names the Agent by name and one short ID (#2924); --json keeps the whole one.
+    expect(rawIds(text)).toEqual([]);
+    expect(text.split("\n")).toContain(`ID: ${f.entry.agentId.slice("agent-".length, "agent-".length + 8)}`);
 
     const applied = await f.collect(["switch-account", "claude-1", "--account", "Work", "--confirm-restart"]);
     expect(applied).toMatchObject({ accountSwitch: { state: "completed" } });
@@ -3004,7 +3007,9 @@ describe("Agents the app lists, selected by name", () => {
     const text = formatRunsCommand(shown);
     expect(text.split("\n")[0]).toBe("app/claude-1: stable runtime selection");
     expect(text).toContain("Recover: dure runs resume app/claude-1\n");
-    expect(rawIds(text)).toEqual([`ID: ${f.entry.agentId}`]);
+    // Text names the Agent by name and one short ID (#2924); --json keeps the whole one.
+    expect(rawIds(text)).toEqual([]);
+    expect(text.split("\n")).toContain(`ID: ${f.entry.agentId.slice("agent-".length, "agent-".length + 8)}`);
   });
 
   it("quotes a display name that is not one plain word", async () => {
@@ -3844,7 +3849,10 @@ describe("Resume from a provider conversation ID", () => {
       planToken: f.planned.plan.planToken, expectedLastSequence: f.planned.lastSequence, prompt: null });
     const text = formatRunsCommand(report);
     expect(text).toContain(`Agent: ${f.planned.plan.request.agentName} in project`);
-    expect(text).toContain(`Open: dure runs open ${f.planned.plan.agentId} --space <space-id>`);
+    // Short IDs (#2924); --json keeps the whole ones.
+    expect(f.planned.plan.agentId).toBe("agent-0123456789abcdef0123456789abcdef");
+    expect(text).toContain("Session: 01234567\nOpen: dure runs open 01234567 --space <space-id>");
+    expect(text).not.toMatch(/0123456789abcdef/u);
     expect(runsCommandExitCode(report)).toBe(0);
   });
 
@@ -3905,7 +3913,10 @@ describe("Resume from a provider conversation ID", () => {
       registration: { state: "failed", error: { code: "run_background_registration_failed" } } } });
     const text = formatRunsCommand(report);
     expect(text).toContain("Registration: failed (run_background_registration_failed)");
-    expect(text).toContain(`Open: dure runs open ${f.planned.plan.agentId} --space <space-id>`);
+    // Short IDs (#2924); --json keeps the whole ones.
+    expect(f.planned.plan.agentId).toBe("agent-0123456789abcdef0123456789abcdef");
+    expect(text).toContain("Session: 01234567\nOpen: dure runs open 01234567 --space <space-id>");
+    expect(text).not.toMatch(/0123456789abcdef/u);
     expect(runsCommandExitCode(report)).toBe(0);
   });
 

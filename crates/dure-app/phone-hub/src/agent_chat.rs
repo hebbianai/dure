@@ -6,10 +6,11 @@
 //!   requests (`agent_conversation.*`). This module asks it exactly what the
 //!   desktop's structured chat asks (`src/lib/ipc/dureAgentConversation.ts`),
 //!   on the backend profile the agent is listed with.
-//! - **The send rule** is the one `dure send` and the desktop chat follow
-//!   (`agent_chat_delivery`): a message starts a turn when none
-//!   runs, steers the running turn, and waits in the conversation's queue
-//!   when the conversation took neither.
+//! - **Where a message goes** is the backend's decision
+//!   (`agent_conversation.deliver_input`), as for `dure send` and the desktop
+//!   chat: it steers the running turn, starts one when none runs, or waits in
+//!   the conversation's queue. A backend without it gets the rule in
+//!   `agent_chat_delivery`. It goes in 0.4.0.
 //! - **This module** routes (this box, the agents its host lists),
 //!   projects the timeline to what may cross to the phone
 //!   (`dure_hub_protocol::agent_chat`), and names the backend ids after the
@@ -21,7 +22,7 @@
 //!   page again with `AgentChatTimelineV1`. No text rides the watch, so the
 //!   projection above stays the only thing that crosses.
 
-use super::agent_chat_delivery::{InputIds, Outcome, PressIds, recorded, settle};
+use super::agent_chat_delivery::{InputIds, Outcome, PressIds, delivered, recorded, settle};
 use super::agent_chat_request::{permission_for_phone, reconnect_for_phone, takes_phone_allow};
 use super::conversation::BoxRoute;
 use super::host::ChatAgents;
@@ -85,6 +86,16 @@ impl BackendFailure {
 }
 
 const SCREEN_UNREACHABLE: &str = "screen_unreachable";
+
+/// The operation that decides where a message goes.
+const DELIVER_INPUT: &str = "agent_conversation.deliver_input";
+
+/// How the app says it did not send a request: it does not know the
+/// operation, or the backend does not declare it. It goes in 0.4.0.
+const NOT_SENT: [&str; 2] = [
+    "backend_transport_operation_unsupported",
+    "backend_transport_capability_missing",
+];
 
 /// The side that carries one request to a backend profile and returns the
 /// operation's result. The desktop's backend transport in the app; the
@@ -396,6 +407,7 @@ struct Bound {
 enum ChatRead {
     Inspect,
     Timeline,
+    /// Only for a backend without `deliver_input`. It goes in 0.4.0.
     InspectInput,
 }
 
@@ -511,8 +523,8 @@ impl Asked<'_> {
         }
     }
 
-    /// What every action is decided on: the agent's binding and its current
-    /// page, with the running turn and the pending requests.
+    /// What an interrupt or an answer is decided on: the agent's binding and
+    /// its current page, with the running turn and the pending requests.
     fn current(&self, agent_id: &str) -> Result<(Bound, AgentTimelinePageV1), Refusal> {
         let bound = self.bound(agent_id)?;
         let page = self.page(&bound, None, 1)?;
@@ -520,7 +532,7 @@ impl Asked<'_> {
     }
 
     /// What the conversation keeps of the message written under `sent`, if
-    /// anything.
+    /// anything. It goes in 0.4.0.
     fn kept(&self, bound: &Bound, sent: &InputIds) -> Result<Option<Outcome>, BackendFailure> {
         let result = self.call(
             &bound.profile_id,
@@ -542,7 +554,7 @@ impl Asked<'_> {
 
     /// Writes the message under `sent` as `write`, and what the backend's
     /// answer says became of it. It is the person's own message, typed on
-    /// their paired phone, and every write of it says so.
+    /// their paired phone, and every write of it says so. It goes in 0.4.0.
     fn write(
         &self,
         bound: &Bound,
@@ -569,29 +581,66 @@ impl Asked<'_> {
         }
     }
 
-    /// Sends a message by the turn-boundary rule ([`settle`]). A retried press
-    /// finds what the first one did: its queued copy, or its first write.
+    /// Sends a message to the backend, which decides where it goes. It is the
+    /// person's own, typed on their paired phone. A press sent again names the
+    /// same IDs, so the backend looks it up and delivers nothing twice.
     fn send_message(
         &self,
         bound: &Bound,
-        page: &AgentTimelinePageV1,
         action_id: &str,
         input: &str,
     ) -> HubAgentChatActionResult {
         let ids = PressIds::of(action_id);
-        // A read that fails before this press writes anything did nothing.
-        let unread = |failure| {
-            let (code, detail) = read_refusal(failure);
-            HubAgentChatActionResult::refused(code, detail)
-        };
+        // A press made before the backend decided may have left a queued copy
+        // under the phone's own second ID, which the backend does not look
+        // under. It goes in 0.4.0.
         match self.kept(bound, &ids.queued) {
             Ok(Some(queued)) => return send_result(queued),
             Ok(None) => {}
             Err(failure) => return unread(failure),
         }
+        let session = &bound.binding.interaction_session_id;
+        let body = json!({
+            "schemaVersion": 1,
+            "interactionSessionId": session,
+            "turnId": ids.direct.turn_id,
+            "clientMessageId": ids.direct.client_message_id,
+            "input": input,
+            "requestedAtMs": (self.chats.now_ms)(),
+        });
+        let person = Some(AgentInputOriginV1::Person);
+        let outcome = match self.write_call(&bound.profile_id, DELIVER_INPUT, body, person) {
+            Ok(answer) => delivered(&answer, session, &ids.direct, input),
+            Err(failure) if NOT_SENT.contains(&failure.code.as_str()) => {
+                return self.send_to_older_backend(bound, &ids, input);
+            }
+            // Its ID names other text, so nothing was sent.
+            Err(failure) if failure.code == "agent_conversation_conflict" => {
+                let detail = failure_detail(&failure);
+                return HubAgentChatActionResult::refused(AgentChatRefusal::Rejected, detail);
+            }
+            Err(failure) => Outcome::WriteFailed(failure),
+        };
+        send_result(outcome)
+    }
+
+    /// Sends a message by the turn-boundary rule ([`settle`]), for a backend
+    /// without `deliver_input`. A retried press finds what the first one did:
+    /// its first write, after [`Self::send_message`] found no queued copy.
+    /// It goes in 0.4.0.
+    fn send_to_older_backend(
+        &self,
+        bound: &Bound,
+        ids: &PressIds,
+        input: &str,
+    ) -> HubAgentChatActionResult {
         let written = match self.kept(bound, &ids.direct) {
             Ok(Some(earlier)) => earlier,
             Ok(None) => {
+                let page = match self.page(bound, None, 1) {
+                    Ok(page) => page,
+                    Err((code, detail)) => return HubAgentChatActionResult::refused(code, detail),
+                };
                 let first = match &page.active_turn {
                     None => MessageWrite::Start,
                     Some(active) => MessageWrite::Steer {
@@ -753,18 +802,22 @@ impl AgentChatSink for BackendAgentChats {
     ) -> HubAgentChatActionResult {
         let mut asked = self.asked();
         asked.permission = Some(permission);
-        let (bound, page) = match asked.current(agent_id) {
-            Ok(current) => current,
-            Err((code, detail)) => return HubAgentChatActionResult::refused(code, detail),
-        };
+        let refused = |(code, detail): Refusal| HubAgentChatActionResult::refused(code, detail);
         match action {
-            ChatAction::Send { text } => asked.send_message(&bound, &page, action_id, text),
-            ChatAction::Interrupt { turn_id } => {
-                asked.interrupt_turn(&bound, &page, action_id, turn_id)
-            }
-            ChatAction::Answer { request_id, answer } => {
-                asked.answer_pending(&bound, &page, action_id, request_id, answer)
-            }
+            // A message needs no page: the backend decides where it goes.
+            ChatAction::Send { text } => asked
+                .bound(agent_id)
+                .map_or_else(refused, |bound| asked.send_message(&bound, action_id, text)),
+            ChatAction::Interrupt { turn_id } => asked
+                .current(agent_id)
+                .map_or_else(refused, |(bound, page)| {
+                    asked.interrupt_turn(&bound, &page, action_id, turn_id)
+                }),
+            ChatAction::Answer { request_id, answer } => asked
+                .current(agent_id)
+                .map_or_else(refused, |(bound, page)| {
+                    asked.answer_pending(&bound, &page, action_id, request_id, answer)
+                }),
         }
     }
 
@@ -1163,7 +1216,8 @@ fn effect_result(
     }
 }
 
-/// One write of a message.
+/// One write of a message, for a backend without `deliver_input`.
+/// It goes in 0.4.0.
 #[derive(Clone, Copy)]
 enum MessageWrite<'a> {
     /// A new turn, while none runs.
@@ -1254,6 +1308,12 @@ fn backend_refusal(code: &str) -> Option<AgentChatRefusal> {
 
 fn failure_detail(failure: &BackendFailure) -> String {
     format!("{} ({})", failure.message, failure.code)
+}
+
+/// A press whose read failed before it wrote anything: it did nothing.
+fn unread(failure: BackendFailure) -> HubAgentChatActionResult {
+    let (code, detail) = read_refusal(failure);
+    HubAgentChatActionResult::refused(code, detail)
 }
 
 /// A read that failed. Nothing was changed, so every failure is a refusal.

@@ -1068,6 +1068,70 @@ describe("Ask to finish", () => {
 		expect(backend.messages).toHaveLength(1);
 	});
 
+	it("tries again by itself an agent it is to ask whose restart was refused for no known reason, and asks it", async () => {
+		const backend = fakeBackend({ a: [BACKGROUND, REFUSED, BACKGROUND] });
+		backend.hosts.a = { revision: "1", resting: BACKGROUND };
+		const look = async (ms: number) => {
+			backend.advance(ms);
+			backend.tick();
+			await settled();
+		};
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		await look(AGENT_UPDATE_RETRY_MS);
+		expect(rowState("a")).toEqual(TRYING_AGAIN);
+		await look(AGENT_UPDATE_RETRY_MS);
+		expect(rowState("a")).toEqual(BACKGROUND);
+		expect(backend.calls).toEqual(["a", "a", "a"]);
+		expect(backend.messages).toEqual([]);
+
+		await look(AGENT_UPDATE_ASK_MS - 2 * AGENT_UPDATE_RETRY_MS);
+		expect(backend.messages).toEqual([
+			["a", "session-a", finishUpText(candidate("a"))],
+		]);
+		expect(rowState("a")).toEqual(ASKED);
+	});
+
+	it("gives an agent it asked by itself three tries after the ask, whatever was refused before", async () => {
+		const answers: Record<string, AgentUpdateRowState[]> = {
+			a: [BACKGROUND, REFUSED, REFUSED, BACKGROUND],
+		};
+		const backend = fakeBackend(answers);
+		backend.hosts.a = { revision: "1", resting: BACKGROUND };
+		const look = async (ms: number) => {
+			backend.advance(ms);
+			backend.tick();
+			await settled();
+		};
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		await look(AGENT_UPDATE_RETRY_MS);
+		await look(AGENT_UPDATE_RETRY_MS);
+		expect(rowState("a")).toEqual(TRYING_AGAIN);
+		await look(AGENT_UPDATE_ASK_MS - 2 * AGENT_UPDATE_RETRY_MS);
+		expect(rowState("a")).toEqual(ASKED);
+
+		answers.a.splice(0, answers.a.length, REFUSED, { kind: "updated" });
+		backend.hosts.a = { revision: "2", resting: READY, reported: false };
+		backend.hostReport();
+		await settled();
+		expect(rowState("a")).toEqual(TRYING_AGAIN);
+		expect(backend.messages).toHaveLength(1);
+	});
+
+	it("doesn't try again an agent it would ask by itself once the setting is off", async () => {
+		const backend = fakeBackend({ a: [BACKGROUND, REFUSED] });
+		backend.hosts.a = { revision: "1", resting: BACKGROUND };
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, false);
+		backend.advance(AGENT_UPDATE_RETRY_MS);
+		backend.tick();
+		await settled();
+		expect(rowState("a")).toEqual(REFUSED);
+		expect(backend.messages).toEqual([]);
+	});
+
 	it("doesn't ask by itself an agent the person handed over", async () => {
 		const backend = busy(BACKGROUND);
 		startAgentUpdate([candidate("a")], backend.deps);

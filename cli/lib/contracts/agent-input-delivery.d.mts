@@ -1,6 +1,10 @@
 /** Where one input to an agent's conversation landed. */
 export type AgentInputDelivery = "sent" | "steered" | "queued";
 
+/** Where `agent_conversation.deliver_input` says one input went, as its
+ * sender reports it. Any other word is no delivery. */
+export const DELIVERED: Readonly<Partial<Record<string, AgentInputDelivery>>>;
+
 /** What became of one input: delivered, refused by its provider (`steered`
  * when it was a steer), unconfirmed, or refused by the backend with a code. */
 export type AgentInputOutcome =

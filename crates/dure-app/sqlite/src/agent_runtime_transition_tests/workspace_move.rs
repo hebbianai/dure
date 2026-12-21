@@ -412,6 +412,7 @@ async fn structured_move_target(
             target_execution_profile: binding.execution_profile,
             provider_conversation_ref: binding.provider_conversation_ref,
             replaced_at_ms: 130,
+            target_provider_id: None,
         })
         .await
         .unwrap();

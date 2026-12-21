@@ -51,6 +51,7 @@ import {
   versionReport,
 } from "./lib/runtime-diagnostics.mjs";
 import { hmuxCommand } from "./lib/hmux-command.mjs";
+import { sessionPairOptions } from "./lib/session-pair.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
   inspectRuntimeIdentity,
@@ -1749,11 +1750,8 @@ async function cmdAgentSpawn(sub, opts) {
         "        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]",
     );
   }
-  const {
-    agentSpawnQueryExitCode,
-    collectAgentSpawnQuery,
-    formatAgentSpawnQuery,
-  } = await import("./lib/agent-spawn-query.mjs");
+  const { agentSpawnQueryExitCode, collectAgentSpawnQuery } = await import("./lib/agent-spawn-query.mjs");
+  const { formatAgentSpawnQuery } = await import("./lib/spawn-receipt-text.mjs");
   const backend = await backendProfileQueryContext(opts);
   // A preview records the same parent `dure run` would.
   let runParent = { parent: undefined };
@@ -2110,7 +2108,6 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       : prompt || undefined;
   const {
     failedRunPresentation,
-    formatRunPresentation,
     hasPresentableAgentRuntime,
     presentAgentRunRuntime,
     registerAgentRunInBackground,
@@ -2279,7 +2276,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   process.stdout.write(
     opts.json
       ? `${JSON.stringify(output)}\n`
-      : `${formatAgentRun(report)}\n${formatRunPresentation(presentation)}\n${registration?.state === "failed" ? `registration\tfailed (${registration.error.code}); inspect with dure runs show ${report.receipt.plan.agentId}\n` : ""}`,
+      : `${formatAgentRun(report, { presentation, registration })}\n`,
   );
   process.exitCode = runCommandExitCode(runExitCode, presentation);
 }
@@ -4093,7 +4090,7 @@ async function main() {
         .nativeTargetExited({ receipt, command: hmuxCommand() }),
       requestId: opts.idempotencyKey,
       operationId: opts.operationId,
-      conversationId: opts.conversationId,
+      conversationId: opts.conversationId, provider: opts.provider,
       account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional,
       expectedOperationId: opts.expectedOperationId,
       credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
@@ -4219,6 +4216,7 @@ async function main() {
   }
   let opts;
   opts = cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest);
+  opts = await sessionPairOptions(cmd, opts, (load) => sessionQueryContext(opts, load), fail);
   if (
     cmd === "whoami" &&
     (opts.rest[0] === "help" || opts.rest[0] === "-h" || opts.rest[0] === "--help")

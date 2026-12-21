@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { WorktreeAgentDialog } from "@/components/agents/WorktreeAgentDialog";
-import { PageTitle } from "@/components/settings/PageTitle";
+import { SectionTitle } from "@/components/settings/SettingsSection";
 import { SshFailure } from "@/components/ssh/SshRefusalNotice";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
@@ -64,7 +64,7 @@ export function EnvironmentsPage({ onClose }: { onClose: () => void }) {
 	};
 	return (
 		<>
-			<PageTitle
+			<SectionTitle
 				title={t("environments.title")}
 				desc={t("environments.description")}
 			/>
