@@ -25,7 +25,7 @@ use super::{
     runtime_workspace, stop_identity, store_error, validate_source_observation,
 };
 use crate::agent_runtime_stop_boundary::SourceStopFailure;
-use crate::hmux_session_inspection::HmuxSessionInspectionFailure;
+use crate::hmux_session_inspection::{AgentBusyReason, HmuxSessionInspectionFailure};
 use crate::provider_credential_profile::PreparedProviderCredentialLaunchV1;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
@@ -363,7 +363,7 @@ async fn source_stop_fence(
     let Some(admitted) = &intent.pending_scheduled_prompts else {
         return inspection
             .managed_stop_quiescence_fence()
-            .map_err(|_| SourceStopFailure::SourceRetained(None));
+            .map_err(|_| kept_busy(inspection));
     };
     match super::only_scheduled_prompts(
         state,
@@ -375,6 +375,18 @@ async fn source_stop_fence(
     {
         Some((fence, prompts)) if prompts == *admitted => Ok(fence),
         _ => Err(SourceStopFailure::SourceRetained(None)),
+    }
+}
+
+/// A source kept at a look that is no idle boundary. When its Host reports
+/// what keeps it busy, such as a turn that started after admission, the
+/// refusal names that, the reason admission gives, so a command that waits
+/// for idle waits on (hebbianai/dure#2881). Without such a report it names
+/// nothing, as before.
+fn kept_busy(inspection: &HmuxSessionInspection) -> SourceStopFailure {
+    match inspection.busy_reason() {
+        AgentBusyReason::StateUnavailable => SourceStopFailure::SourceRetained(None),
+        reason => SourceStopFailure::SourceRetained(Some(reason.code().to_owned())),
     }
 }
 

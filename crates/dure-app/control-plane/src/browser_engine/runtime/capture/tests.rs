@@ -32,6 +32,23 @@ async fn apply(
     Ok(result.response.data["result"].clone())
 }
 
+#[test]
+fn a_media_reading_shows_no_notice_unless_it_says_so_and_never_fails_a_frame() {
+    assert_eq!(
+        MediaObservation::read(&json!({"unplayable":true})),
+        MediaObservation {
+            unplayable: true,
+            sound: false
+        }
+    );
+    for malformed in [json!(null), json!({"sound":"yes"}), json!([true])] {
+        assert_eq!(
+            MediaObservation::read(&malformed),
+            MediaObservation::default()
+        );
+    }
+}
+
 const OBSERVE: &str = "({width:innerWidth,height:innerHeight,x:scrollX,y:scrollY,print:matchMedia('print').matches,dark:matchMedia('(prefers-color-scheme:dark)').matches,getterCalls:window.getterCalls})";
 
 fn dimensions(bytes: &[u8], jpeg: bool) -> (u32, u32) {

@@ -433,14 +433,16 @@ describe("launch selection commands", () => {
 			{ kind: "select", field: "model", value: "gpt-5.6-sol" },
 			{ kind: "select", field: "effort", value: null },
 			{ kind: "select", field: "permissionMode", value: "default" },
-			{ kind: "apply_pending" },
-			{ kind: "cancel_pending" },
 		] satisfies AgentLaunchSelectionCommand[]) {
 			expect(await busy(command)).toEqual(refusal);
 		}
 		expect(launch.switchSelection).not.toHaveBeenCalled();
-		expect(launch.applyPendingNow).not.toHaveBeenCalled();
-		expect(launch.cancelPending).not.toHaveBeenCalled();
+		// The pending change is what it waits for: applying or cancelling it
+		// is never held (#2718).
+		expect(await busy({ kind: "apply_pending" })).toBeUndefined();
+		expect(await busy({ kind: "cancel_pending" })).toBeUndefined();
+		expect(launch.applyPendingNow).toHaveBeenCalledOnce();
+		expect(launch.cancelPending).toHaveBeenCalledOnce();
 
 		// A pick the owner ran says nothing here, even one the switch refused:
 		// the switch says so through the launch selection itself.

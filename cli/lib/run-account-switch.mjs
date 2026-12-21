@@ -18,6 +18,7 @@ import { accountsToShare, SHARE_CONVERSATIONS_FLAG, sharingLines, sharingParked,
   staysBehindLines } from "./account-conversation-sharing.mjs";
 import { isSharingRefusal, SHARING_NOT_AGREED } from "./contracts/conversation-sharing-refusal.mjs";
 import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { accountFolderSentence } from "./contracts/account-preparation-check.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { WAIT_AGAIN, callerIsSource, isSourceBusyRefusal, isSourceRetained, ownLoginComesBack, refusalLabel,
   retryWhileSourceBusy,
@@ -269,12 +270,20 @@ export async function collectRunAccountSwitch({
         receipt.authority?.interactionProfile === mode &&
         sameAgentExecutionProfile(receipt.executionProfile, targetProfile),
     });
-    const why = TARGET_LOGIN[ownLoginFailure(report.error.remoteCode)];
-    const login = why && `The login of ${accountLabel ?? account} ${why}`;
+    const failure = ownLoginFailure(report.error.remoteCode);
+    const login = TARGET_LOGIN[failure] && `The login of ${accountLabel ?? account} ${TARGET_LOGIN[failure]}`;
+    const refused = (message) => ({ ...applied, ok: false, state: "refused", execution: "refused",
+      error: { ...report.error, message } });
+    // The account folder's own entries the backend names, said as a start
+    // says them, with what to do. The backend names them only when it refuses
+    // the login before admitting the switch, so this switch changed nothing,
+    // whatever the read after it shows (#2733).
+    const folder = failure === "managed_provider_credential_unavailable" &&
+      accountFolderSentence({ code: report.error.remoteCode, message: report.error.message });
+    const folderRefusal = folder && `${login}. ${folder} Nothing was stopped or switched.`;
     if (outcome === "not_changed") {
-      return { ...applied, ok: false, state: "refused", execution: "refused", error: { ...report.error,
-        message: login ? `${login}, so nothing was stopped or switched.`
-          : `${sentence(report.error.message)} Nothing was stopped or switched.` } };
+      return refused(folderRefusal || (login ? `${login}, so nothing was stopped or switched.`
+        : `${sentence(report.error.message)} Nothing was stopped or switched.`));
     }
     // Only a login that comes back lets an admitted switch finish by itself.
     if (outcome === "under_way" && ownLoginComesBack(report.error)) {
@@ -283,7 +292,8 @@ export async function collectRunAccountSwitch({
     }
     if (outcome === "repair_required") return parked(report.error);
     if (outcome !== "completed") {
-      return { ...applied, ok: false, state: "unconfirmed", execution: "unconfirmed", error: report.error };
+      return folderRefusal ? refused(folderRefusal)
+        : { ...applied, ok: false, state: "unconfirmed", execution: "unconfirmed", error: report.error };
     }
     // Done meanwhile: its receipt gets the same checks and follow-up as an
     // answered switch's.

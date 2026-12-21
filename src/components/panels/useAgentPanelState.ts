@@ -33,6 +33,7 @@ import {
 	cancelDeferredCredentialSwitch,
 } from "@/lib/sessions/credentials/deferredCredentialSwitchRuntime";
 import { managedConversationId } from "@/lib/sessions/managed/managedConversationIdentity";
+import { getManagedCredentialSwitchTransition } from "@/lib/sessions/managed/managedCredentialSwitchTransition";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -285,6 +286,7 @@ export function useAgentPanelState(agentId: string, panelId: string) {
 						error: agent.pendingCredentialSwitch.lastError,
 					},
 					cancelPending: () =>
+						!getManagedCredentialSwitchTransition(agentId) &&
 						cancelDeferredCredentialSwitch(
 							agentId,
 							agent.pendingCredentialSwitch?.requestId,

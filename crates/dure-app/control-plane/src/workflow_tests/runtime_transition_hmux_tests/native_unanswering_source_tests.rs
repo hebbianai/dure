@@ -1,9 +1,13 @@
 //! A switch admitted while its source answered, whose source Host then stops
-//! answering, as a Host does that never noticed its provider exit.
+//! answering, as a Host does that never noticed its provider exit. Its
+//! modules drive the same admitted switch after other changes at the source:
+//! `handoff` after its conversation's writer claim moved, and
+//! `work_after_admission` after it started a turn.
 use super::*;
 use hmux_client::{LocalProcessGenerationStatus, ProcessDescriptor, SessionLifecycle};
 
 mod handoff;
+mod work_after_admission;
 
 const OPERATION: &str = "admitted-while-its-host-answered";
 

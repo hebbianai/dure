@@ -15,7 +15,7 @@ const workflows = readdirSync(directory)
 
 // GitHub expressions read a missing property as null.
 const evaluate = (source, github) =>
-  runInNewContext(String(source).replace(/([\w\]])\.(?=[A-Za-z_])/g, "$1?."), { github });
+  runInNewContext(String(source).replace(/([\w\]])\.(?=[A-Za-z_])/g, "$1?."), { github, inputs: {} });
 const group = (concurrency, github) =>
   String(concurrency.group).replace(/\$\{\{(.*?)\}\}/g, (_, source) => String(evaluate(source, github)));
 const cancels = (concurrency, github) => {
