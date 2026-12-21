@@ -503,12 +503,13 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
   it("asks a busy backend again, so it still keeps an agent's long message (#3152)", async () => {
     const long = "word ".repeat(100).trim();
     const answered = { status: "kept", kept, agent: builder, desktop: notSent("no_app"), phone: notSent("no_phone") };
-    const busy = withBackend({ answer: refusedFirst(2, "backend_busy", () => ({ result: answered })), app: APP });
+    const busy = withBackend({ answer: refusedFirst(2, "backend_busy", () => ({ result: answered })) });
     expect(await busy.run([long], { DURE_AGENT_ID: "agent-1" })).toBe(0);
     expect(busy.backendRequests.map((request) => request.body.text)).toEqual([long, long, long]);
     expect(busy.pauses).toEqual([250, 1_000]);
-    expect(busy.appRequests).toEqual([]);
-    expect(busy.output.stdout).toContain("Kept for the person from Builder");
+    expect(busy.output.stdout).toBe("Kept for the person from Builder, with no notification: "
+      + "desktop not sent (no_app), phone not sent (no_phone).
+");
 
     // Still busy: the message is fine and was not kept, so the same command
     // is the next step, not a shorter message.
