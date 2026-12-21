@@ -26,7 +26,6 @@ import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structur
 import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useAgentPaneLaunchSelection } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
-import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { AgentStructuredInteractionProfileV1 } from "@/lib/agents/chat/agentInteractionProfile";
 import { nativeAgentChatOwnerKey } from "@/lib/agents/chat/nativeAgentChat";
@@ -38,7 +37,6 @@ import {
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { t } from "@/lib/i18n";
 import { agentSessionWindowTarget } from "@/lib/workspace/window/agentSessionWindowTarget";
-import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
 /** The agent's conversation in a Work column with the composer each agent
@@ -163,12 +161,10 @@ function WorkNativeConversation({
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
 	// view reads them.
-	const { runtime, state: display } = useNativeAgentResponseState(agent);
+	const { runtime, observed, state: display } = useNativeAgentResponseState(agent);
 	// An unobserved agent's display defaults to "exited". That alone cannot
 	// select ended history or suppress the terminal on first open.
-	const observed = useAgentAttention((s) => s.displayStates[agent.id] !== undefined);
-	const recorded = useStore((s) => s.agentActivity[agent.id] !== undefined);
-	const state = observed || recorded ? display : "unknown";
+	const state = observed ? display : "unknown";
 	// The column keeps the conversation's runtime-owned state for as long as
 	// it shows the agent, under the pane's owner key, so a momentary drop of
 	// the runtime projection does not forget a sent prompt.
