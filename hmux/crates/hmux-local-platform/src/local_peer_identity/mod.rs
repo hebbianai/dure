@@ -3,10 +3,12 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "macos")]
+pub use unix::socket_peer_audit_token;
 #[cfg(unix)]
 pub use unix::{
-    UnixSocketPeerIdentity, accepted_socket_peer_process, current_user_identity,
-    peer_identity_for_socket, verify_pathname_socket_listener, verify_pathname_socket_same_user,
+    UnixSocketPeerIdentity, current_user_identity, peer_identity_for_socket, socket_peer_process,
+    verify_pathname_socket_listener, verify_pathname_socket_same_user,
 };
 #[cfg(windows)]
 pub use windows::{

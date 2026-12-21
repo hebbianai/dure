@@ -127,6 +127,8 @@ mod provider_executable;
 mod provider_login_observation;
 mod provider_recovery_api;
 mod provider_sign_in;
+#[cfg(target_os = "macos")]
+mod release_signature;
 mod release_use;
 pub use release_use::release_use;
 mod slack_connector;
@@ -4309,7 +4311,9 @@ async fn dispatch_authorized(
                 return Err("backend_shutdown_invalid".into());
             }
             match (body.mode.as_str(), body.target) {
-                ("stop", None) if state.is_mutation_authority() => {}
+                ("stop", None) if state.is_mutation_authority() => {
+                    Ok(json!({ "schemaVersion": 1, "status": "stopping" }))
+                }
                 ("replace", Some(target_hint)) => {
                     let intent = read_shutdown_replacement_intent(state)?;
                     if !valid_replacement_direction(
@@ -4321,10 +4325,20 @@ async fn dispatch_authorized(
                     if intent.target != target_hint {
                         return Err("backend_shutdown_intent_mismatch".into());
                     }
+                    // The Hosts this backend gave its agents go to the one
+                    // that replaces it, which takes them from this process
+                    // only (#2843). Readers of the plain answer read status.
+                    let started_hosts = state
+                        .credential_aware_workflow_launcher
+                        .started_hosts_to_carry();
+                    Ok(json!({
+                        "schemaVersion": 1,
+                        "status": "stopping",
+                        "startedHosts": started_hosts,
+                    }))
                 }
-                _ => return Err("backend_shutdown_invalid".into()),
+                _ => Err("backend_shutdown_invalid".into()),
             }
-            Ok(json!({ "schemaVersion": 1, "status": "stopping" }))
         }
         "backend.ping" => {
             if request.body != json!({ "schemaVersion": 1 }) {

@@ -196,7 +196,7 @@ pub(crate) struct Peer(pub(crate) ProcessDescriptor);
 /// as it connects.
 pub(crate) fn peer_of(stream: &UnixStream) -> Option<Peer> {
     use std::os::fd::AsFd as _;
-    let peer = hmux_local_platform::local_peer_identity::accepted_socket_peer_process;
+    let peer = hmux_local_platform::local_peer_identity::socket_peer_process;
     let process = peer(stream.as_fd()).ok()?;
     hmux_client::exact_local_process_generation(process)
         .ok()

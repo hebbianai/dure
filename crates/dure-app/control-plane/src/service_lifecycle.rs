@@ -651,6 +651,22 @@ pub async fn prepare_with_agent_conversation_runtimes(
     let socket = BoundSocket::bind(
         backend_root.control_plane_socket(SERVICE_DESCRIPTOR_SCHEMA_VERSION, &generation)?,
     )?;
+    // The backend a staged one replaces is proven now, while every client
+    // still reaches it at the socket of its generation: the only process the
+    // new one takes its agents' Hosts from (#2843).
+    let replaced = match current_descriptor.as_ref().filter(|_| options.staged) {
+        Some(current) => {
+            let served_at = backend_root
+                .control_plane_socket(current.schema_version, &current.generation)
+                .ok()
+                .filter(|socket| *socket == current.socket_path);
+            match served_at {
+                Some(socket) => replacement::handover::prove(&socket, current).await,
+                None => None,
+            }
+        }
+        None => None,
+    };
     drop(owner_file(&database_path)?);
     let store = Arc::new(
         SqliteDomainStore::open(database_path.clone())
@@ -895,7 +911,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
         subscription_slots: Arc::new(Semaphore::new(MAX_ACTIVE_SUBSCRIPTIONS)),
         connection_slots: Arc::new(Semaphore::new(MAX_ACTIVE_CONNECTIONS)),
         storage_inspection: Default::default(),
-        replacement: Default::default(),
+        replacement: replacement::Replacement::of(replaced),
         shutdown: Notify::new(),
     });
 
@@ -1133,8 +1149,9 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&request).unwrap()
         });
 
-        let refusal = replacement::ask_to_stop(&b, &root, source).await;
+        let (refusal, carried) = replacement::ask_to_stop(&b, &root, source, None).await;
         assert_eq!(refusal.as_deref(), Some("backend_busy"));
+        assert!(carried.is_empty());
         let asked = old.join().unwrap();
         assert_eq!(asked["operation"], "backend.shutdown");
         assert_eq!(asked["body"]["target"]["generation"], own);

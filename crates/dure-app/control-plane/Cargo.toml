@@ -67,8 +67,12 @@ tracing = "0.1"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The login keychain, which keeps the consent key (#1799).
+# The login keychain, which keeps the consent key (#1799), and the code
+# signature of the backend a new one replaces (#2843).
 security-framework = "3"
+# The audit token that names that backend's process, as the code signing
+# lookup takes it.
+core-foundation = "0.10"
 
 [dev-dependencies]
 # The in-memory host the rules are held to, which only tests may build.

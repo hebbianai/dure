@@ -102,20 +102,63 @@ pub fn verify_pathname_socket_listener(
     Ok(credential)
 }
 
-/// The process that dialed a pathname socket this process accepted, when it
-/// is this user's: the kernel records it at `connect(2)`. On macOS it is the
-/// dialing socket's own process (`LOCAL_PEERPID`), never the effective one
+/// The process at the other end of a pathname socket, when it is this
+/// user's: the one that dialed a socket this process accepted, or the
+/// listener of one it dialed. The kernel records it at `connect(2)`. On macOS
+/// it is the socket's own process (`LOCAL_PEERPID`), never the effective one
 /// another process can lend it (`LOCAL_PEEREPID`). Takes the descriptor so a
-/// server on any runtime's stream can ask.
-pub fn accepted_socket_peer_process(socket: BorrowedFd<'_>) -> Result<u32, PeerIdentityError> {
+/// stream of any runtime can ask.
+pub fn socket_peer_process(socket: BorrowedFd<'_>) -> Result<u32, PeerIdentityError> {
     let fd = socket.as_raw_fd();
+    verify_same_user_pathname(fd)?;
+    platform_peer_process_id(fd)
+}
+
+/// The audit token of the process at the other end of a pathname socket of
+/// this user's (`LOCAL_PEERTOKEN`). It names that one process: its pid, and
+/// which use of that pid it is, so a check of its code signature is a check
+/// of that process and of no later one that has its pid.
+#[cfg(target_os = "macos")]
+pub fn socket_peer_audit_token(socket: BorrowedFd<'_>) -> Result<[u32; 8], PeerIdentityError> {
+    let fd = socket.as_raw_fd();
+    verify_same_user_pathname(fd)?;
+    let mut token = [0_u32; 8];
+    let mut length = libc::socklen_t::try_from(std::mem::size_of_val(&token))
+        .expect("audit token size fits socklen_t");
+    // SAFETY: token points to writable storage of the advertised size, length
+    // is initialized, and fd is borrowed from a live socket.
+    let result = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERTOKEN,
+            token.as_mut_ptr().cast(),
+            &mut length,
+        )
+    };
+    if result != 0 {
+        return Err(PeerIdentityError::Os {
+            operation: "LOCAL_PEERTOKEN",
+            source: io::Error::last_os_error(),
+        });
+    }
+    if usize::try_from(length).ok() != Some(std::mem::size_of_val(&token)) {
+        return Err(PeerIdentityError::InvalidKernelResponse {
+            operation: "LOCAL_PEERTOKEN",
+        });
+    }
+    Ok(token)
+}
+
+/// That `fd` is a pathname socket whose other end is this user's.
+fn verify_same_user_pathname(fd: RawFd) -> Result<(), PeerIdentityError> {
     if !address_has_pathname(fd, AddressSide::Local)?
         && !address_has_pathname(fd, AddressSide::Peer)?
     {
         return Err(PeerIdentityError::NotAPathnameSocket);
     }
     verify_same_user(&|| platform_peer_identity(fd), &current_user_identity())?;
-    platform_peer_process_id(fd)
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -430,6 +473,19 @@ mod tests {
         let dialer = verify_pathname_socket_listener(&dialed, std::process::id());
 
         assert_eq!(credential.identity(), &current_user_identity());
+        {
+            use std::os::fd::AsFd as _;
+            assert_eq!(
+                socket_peer_process(dialed.as_fd()).unwrap(),
+                listener_process_id
+            );
+            // The token's sixth word is the pid it names (`audit_token_to_pid`).
+            #[cfg(target_os = "macos")]
+            assert_eq!(
+                socket_peer_audit_token(dialed.as_fd()).unwrap()[5],
+                listener_process_id
+            );
+        }
         assert!(matches!(
             dialer,
             Err(PeerIdentityError::PeerProcessMismatch { expected, actual })
@@ -474,13 +530,13 @@ mod tests {
         );
         let (accepted, _) = listener.accept().unwrap();
 
-        let peer = accepted_socket_peer_process(accepted.as_fd()).unwrap();
+        let peer = socket_peer_process(accepted.as_fd()).unwrap();
 
         assert_eq!(peer, dialer.0.id());
         assert_ne!(peer, std::process::id());
         let (left, _right) = UnixStream::pair().unwrap();
         assert!(matches!(
-            accepted_socket_peer_process(left.as_fd()),
+            socket_peer_process(left.as_fd()),
             Err(PeerIdentityError::NotAPathnameSocket)
         ));
     }
