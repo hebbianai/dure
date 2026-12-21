@@ -95,15 +95,23 @@ dure run --path /repo --provider codex --worktree fix-890 "…"
 dure run --path /repo --provider codex --worktree fix-890 --prompt-file brief.md
 ```
 
-Use `--prompt-file PATH` (or `--prompt-file -` / `-` for stdin) when passing a
-brief so no process command line holds it. An agent started by another agent
-opens no Space pane by default and appears in Work under its lead. Pass
-`--space` to open one. Closing a pane never stops its agent.
+Use `--prompt-file PATH` (or `--prompt-file -` / `-` for stdin) to keep the
+brief off Dure’s command line. See the Claude Cloud exception below. An agent
+started by another agent opens no Space pane by default and appears in Work
+under its lead. Pass `--space` to open one. Closing a pane never stops its agent.
 
-`--cloud` starts Codex Cloud from what's pushed to GitHub. Choose the account
+`--cloud` defaults to Codex Cloud and starts from what's pushed to GitHub. Choose the account
 that owns the environment and pass its complete published ID with `--env ID`,
 or omit it for Default. Use `dure send`, `dure read` and `dure runs` as usual.
 Review changes in Codex.
+
+`--cloud --provider claude` uses Claude Code and the GitHub CLI on the backend.
+Start from a trusted, clean checkout of GitHub's main branch. Claude may upload
+history across all branches. Use a clone with only published commits. The backend
+passes the initial task on the Claude Code command line even with `--prompt-file`.
+Keep secrets out of the task. Ask for a push or PR to get a result in Work.
+`dure send` queues follow-ups. `dure read NAME --json` shows the session link and any
+observed branch or PR. Open Claude to read replies or stop the remote session.
 
 **Local Runs without `--worktree NAME` land in the project root**, a checkout
 someone else may be editing. Name one whenever the agent will touch files; its

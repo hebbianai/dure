@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { ADMISSION_RETRY_PAUSES_MS, BACKEND_ADMISSION_REFUSALS } from "./backend-admission.mjs";
+import { BACKEND_ADMISSION_REFUSALS, askingAgain, refusedForNow } from "./backend-admission.mjs";
 import { AGENT_PERSON_INPUT_CAPABILITY, performBackendProfileRequest, takesPersonInputOrigin } from "./backend-transport.mjs";
 import { backendRefusalCode, providerFailureText } from "./backend-transport-error.mjs";
 import { agentInputOutcome, DELIVERED, isTurnBoundaryRefusal, settleAgentInput } from "./contracts/agent-input-delivery.mjs";
@@ -114,17 +114,9 @@ function delivered(answer, body) {
   return delivery ? { delivery, inputId: receipt.intent.clientMessageId } : { uncertain: true };
 }
 
-/** Whether `error` is a backend refusal with `disposition: "retry_same"` for a
- * transient backend state (starting, busy, or request deadline exceeded)
- * rather than a definitive conversation lookup refusal (#3099). */
-function isRetrySameRefusal(error) {
-  const code = backendRefusalCode(error);
-  return code !== undefined && !LOOKED_UP.has(code) && error.details?.disposition === "retry_same";
-}
-
-/** Has the backend deliver the input. While the backend refuses with a
- * `retry_same` code or the outcome is unknown it asks again under the same ID
- * within the send's existing deadline, which looks the input up and never
+/** Has the backend deliver the input. While the backend refuses it for now
+ * (refusedForNow), up to the send's existing deadline, or the outcome is
+ * unknown, it asks again under the same ID, which looks the input up and never
  * delivers it twice (#3099); `checking` runs once before an uncertain check. A
  * terminal refusal of the first request sent nothing and is the answer. One of
  * a later request says nothing of the first, unless the backend looked the
@@ -140,7 +132,7 @@ async function deliverInput(call, body, { pause, checking, nextPauseMs }) {
       const refused = backendRefusalCode(error);
       if (LOOKED_UP.has(refused)) {
         outcome = { refused, error };
-      } else if (isRetrySameRefusal(error)) {
+      } else if (refusedForNow(error)) {
         if (!everUncertain && BACKEND_ADMISSION_REFUSALS.has(refused)) {
           outcome = { refused, error, retry: true };
         } else {
@@ -155,13 +147,13 @@ async function deliverInput(call, body, { pause, checking, nextPauseMs }) {
       }
     }
     if (outcome.retry) {
-      const waitMs = nextPauseMs(attempt);
+      const waitMs = nextPauseMs(attempt, true);
       if (waitMs === null) return { refused: outcome.refused, error: outcome.error };
       await pause(waitMs);
       continue;
     }
     if (!outcome.uncertain) return outcome;
-    const waitMs = nextPauseMs(attempt);
+    const waitMs = nextPauseMs(attempt, outcome.retrySame === true);
     if (waitMs === null) return outcome;
     if (!checked) {
       checked = true;
@@ -173,7 +165,7 @@ async function deliverInput(call, body, { pause, checking, nextPauseMs }) {
 
 function notSent(code, reason, error) {
   const refusal = backendRefusalCode(error);
-  const message = BACKEND_ADMISSION_REFUSALS.has(refusal) || isRetrySameRefusal(error)
+  const message = BACKEND_ADMISSION_REFUSALS.has(refusal) || refusedForNow(error)
     ? "The backend is busy or starting. Nothing was sent. Sending again won't deliver it twice."
     : `${reason} (${refusal ?? error?.code ?? "request_failed"}). Nothing was sent.`;
   return new SendFailure(code, message, { cause: error });
@@ -201,19 +193,8 @@ export async function sendChatInput({
   checking = () => process.stderr.write(`Checking whether ${agentId} has the message.\n`),
 }) {
   const idempotencyKey = givenKey ?? randomUUID();
-  const configuredDeadlineMs = backend.transportOptions?.deadlineMs ?? backend.profile?.deadlineMs;
-  const startedAt = clock();
-  const remainingDeadlineMs = () => (
-    typeof configuredDeadlineMs === "number" && Number.isFinite(configuredDeadlineMs)
-      ? Math.max(0, configuredDeadlineMs - (clock() - startedAt))
-      : undefined
-  );
-  const nextPauseMs = (attempt) => {
-    if (attempt >= ADMISSION_RETRY_PAUSES_MS.length) return null;
-    const waitMs = ADMISSION_RETRY_PAUSES_MS[attempt];
-    const remaining = remainingDeadlineMs();
-    return remaining !== undefined && remaining <= waitMs ? null : waitMs;
-  };
+  const { remainingMs: remainingDeadlineMs, nextPauseMs } = askingAgain({
+    deadlineMs: backend.transportOptions?.deadlineMs ?? backend.profile?.deadlineMs, clock });
   const call = (operation, body, capability) => {
     const remaining = remainingDeadlineMs();
     const deadlineMs = remaining === undefined ? undefined : Math.max(1, Math.floor(remaining));
@@ -227,7 +208,7 @@ export async function sendChatInput({
       try {
         return await call(operation, body, capability);
       } catch (error) {
-        const waitMs = isRetrySameRefusal(error) ? nextPauseMs(attempt) : null;
+        const waitMs = refusedForNow(error) ? nextPauseMs(attempt, true) : null;
         if (waitMs === null) {
           throw notSent("chat_conversation_unreadable", `Could not read the conversation of ${agentId}`, error);
         }

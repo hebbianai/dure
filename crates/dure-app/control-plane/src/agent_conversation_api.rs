@@ -949,7 +949,8 @@ where
         Ok(match receipt {
             None => InputState::Undelivered,
             Some(dure_app::AgentInputReceiptV1::Turn { receipt })
-                if receipt.state == dure_app::AgentTurnEffectStateV1::Failed =>
+                if receipt.state == dure_app::AgentTurnEffectStateV1::Failed
+                    && !deliver_input::unconfirmed(&receipt) =>
             {
                 InputState::SteerRefused
             }
