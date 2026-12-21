@@ -26,7 +26,7 @@ vi.mock("@/lib/agents/agentInstalls", () => ({
 	useWorkflowDelegateProviders: () => ["codex", "claude"],
 }));
 vi.mock("@/components/plugins/usePluginViewCatalog", () => ({
-	usePluginCatalog: () => ({ catalog: [{}] }),
+	usePluginViewCatalog: () => ({ catalog: [{}] }),
 }));
 vi.mock("@/lib/plugins/durePlugins", () => ({
 	pluginLocalizedText: (text: { default: string }) => text.default,

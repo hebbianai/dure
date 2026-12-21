@@ -12,15 +12,8 @@ import {
 	Settings,
 	Workflow,
 } from "lucide-react";
-import {
-	type ComponentProps,
-	type ComponentType,
-	type ReactElement,
-	type ReactNode,
-	useMemo,
-} from "react";
+import type { ComponentProps, ComponentType, ReactElement, ReactNode } from "react";
 import { PluginMark } from "@/components/plugins/PluginMark";
-import { usePluginPermissionWorkspace } from "@/components/plugins/usePluginPermissionWorkspace";
 import { SshRailIcon } from "@/components/sidebar/RailIcons";
 import { useRailViews } from "@/components/sidebar/useRailViews";
 import { needYouOnly } from "@/lib/team/teamUnread";
@@ -47,18 +40,12 @@ import {
 	type DurePluginViewContainer,
 } from "@/lib/plugins/durePlugins";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
-import { isIssueTrackerPermissionEnabled } from "@/lib/plugins/issueTrackerClaimConfiguration";
-import { pluginWorkspaceContext } from "@/lib/plugins/pluginWorkspace";
 import {
 	RAIL_ICON_SIZE,
 	RAIL_ITEM_BASE,
 	railItemSurface,
 } from "@/lib/sidebar/railTone";
-import {
-	GITHUB_PLUGIN_ID,
-	RAIL_VIEWS,
-	type RailViewId,
-} from "@/lib/sidebar/railViews";
+import { RAIL_VIEWS, type RailViewId } from "@/lib/sidebar/railViews";
 import { cn } from "@/lib/utils";
 import {
 	dismissUpdateNotice,
@@ -99,33 +86,6 @@ const RAIL_ICONS: Record<RailViewId, ComponentType<{ className?: string }>> = {
 
 /** Plugins sits below the divider, after the plugins' own views. */
 const BELOW_DIVIDER: ReadonlySet<RailViewId> = new Set(["extension"]);
-
-function PluginRailItem({
-	pluginId,
-	children,
-}: {
-	pluginId: string;
-	children: ReactNode;
-}) {
-	// GitHub needs no turning on; visibility grants no access.
-	const alwaysVisible = pluginId === GITHUB_PLUGIN_ID;
-	const focus = useStore((state) => state.focusCtx);
-	const projects = useStore((state) => state.projects);
-	const workspace = useMemo(
-		() => pluginWorkspaceContext(focus, projects),
-		[focus, projects],
-	);
-	const { permission } = usePluginPermissionWorkspace(
-		!alwaysVisible && workspace?.source === "local"
-			? { pluginId, workspaceRoot: workspace.root }
-			: null,
-	);
-	// A bundled contribution is available to enable, not implicitly enabled.
-	// Reuse the same native receipt as settings and tracker reads.
-	return alwaysVisible || isIssueTrackerPermissionEnabled(permission)
-		? children
-		: null;
-}
 
 /** What a click on the item you are already on will do. */
 function railToggleHint(sidebarOpen: boolean): string {
@@ -207,18 +167,20 @@ function RailHideMenu({
 export function ActivityRail({
 	onOpenSettings,
 	pluginContainers = [],
-	activePluginContainerKey = null,
-	onOpenPluginContainer,
 }: {
 	onOpenSettings: () => void;
 	pluginContainers?: DurePluginViewContainer[];
-	activePluginContainerKey?: string | null;
-	onOpenPluginContainer?: (containerKey: string) => void;
 }) {
 	useSurfaceCommit("commit.rail");
 	const sidebarOpen = useWindowSidebarStore((state) => state.open);
 	const sidebarTab = useEffectiveSidebarTab();
 	const showTab = useWindowSidebarStore((state) => state.showTab);
+	const openPluginSelection = useWindowSidebarStore((state) => state.openPluginView);
+	// The selected plugin view, as search reads it; a key no plugin offers
+	// matches no icon.
+	const activePluginContainerKey = useWindowSidebarStore(
+		(state) => state.pluginSelection?.containerKey ?? null,
+	);
 	const toggleSidebar = useWindowSidebarStore((state) => state.toggle);
 	// The same needs-person map as Next up, the Dock badge and the Spaces
 	// rollups, so the count never disagrees with the list it leads to: Work's
@@ -292,10 +254,8 @@ export function ActivityRail({
 		if (sidebarTab === id) toggleSidebar();
 		else showTab(id);
 	};
-	const showPluginView = (containerKey: string) => {
-		onOpenPluginContainer?.(containerKey);
-		showTab("plugin");
-	};
+	const showPluginView = (containerKey: string) =>
+		openPluginSelection({ containerKey, viewId: null });
 	const openPluginView = (containerKey: string) => {
 		if (sidebarTab === "plugin" && activePluginContainerKey === containerKey) {
 			toggleSidebar();
@@ -357,29 +317,22 @@ export function ActivityRail({
 		const selected =
 			sidebarTab === "plugin" && activePluginContainerKey === containerKey;
 		return (
-			<PluginRailItem
+			<RailHideMenu
 				key={containerKey}
-				pluginId={contribution.plugin.manifest.id}
+				label={t("sidebar.rail.hide")}
+				onHide={() => views.hide(containerKey)}
 			>
-				<RailHideMenu
-					label={t("sidebar.rail.hide")}
-					onHide={() => views.hide(containerKey)}
+				<RailButton
+					label={label}
+					hint={selected ? railToggleHint(sidebarOpen) : label}
+					selected={selected}
+					aria-pressed={selected}
+					aria-expanded={selected && sidebarOpen}
+					onClick={() => openPluginView(containerKey)}
 				>
-					<RailButton
-						label={label}
-						hint={selected ? railToggleHint(sidebarOpen) : label}
-						selected={selected}
-						aria-pressed={selected}
-						aria-expanded={selected && sidebarOpen}
-						onClick={() => openPluginView(containerKey)}
-					>
-						<PluginMark
-							icon={contribution.container.icon}
-							className={RAIL_ICON_SIZE}
-						/>
-					</RailButton>
-				</RailHideMenu>
-			</PluginRailItem>
+					<PluginMark icon={contribution.container.icon} className={RAIL_ICON_SIZE} />
+				</RailButton>
+			</RailHideMenu>
 		);
 	};
 
@@ -387,13 +340,11 @@ export function ActivityRail({
 		RAIL_VIEWS.filter(
 			(view) => views.place(view.id) === place && BELOW_DIVIDER.has(view.id) === below,
 		);
-	const pluginsPlaced = (place: "rail" | "more") =>
-		pluginContainers.filter((contribution) => views.pluginPlace(contribution) === place);
 	// The open view's icon may be off the rail (hidden while open, or saved
 	// before it was): then "More", where it is listed, wears the chip.
 	const openInMore =
 		sidebarTab === "plugin"
-			? pluginsPlaced("more").some(
+			? views.plugins("more").some(
 					(contribution) =>
 						pluginSidebarContainerKey(contribution) === activePluginContainerKey,
 				)
@@ -446,11 +397,11 @@ export function ActivityRail({
 			{placed("rail", false).map(viewItem)}
 			{/* The divider parts the views from the plugins' own. It sits right
 			    below the views (2061:13945: 8px margin, a 24px line), not at the
-			    rail's foot. A plugin view the workspace has not turned on draws
-			    nothing, so with nothing after it the divider is alone and hides. */}
+			    rail's foot. With no plugin view and no Plugins after it, the
+			    divider is alone and hides. */}
 			<div className="flex flex-col items-center gap-1">
 				<div className="my-2 h-px w-6 bg-glass-hairline only:hidden" />
-				{pluginsPlaced("rail").map(pluginItem)}
+				{views.plugins("rail").map(pluginItem)}
 				{placed("rail", true).map(viewItem)}
 			</div>
 			<DropdownMenu>
@@ -460,29 +411,18 @@ export function ActivityRail({
 					</RailButton>
 				</DropdownMenuTrigger>
 				<DropdownMenuContent side="right" align="start" className="w-auto min-w-44">
-					{/* Alone only when every view is on the rail, or what is left
-					    is a plugin view this workspace has not turned on. */}
+					{/* Alone only when every view the person can see is on the rail. */}
 					<DropdownMenuLabel className="hidden max-w-56 font-normal only:block">
 						{t("sidebar.rail.moreEmpty")}
 					</DropdownMenuLabel>
 					{placed("more", false).map(moreViewItem)}
-					{pluginsPlaced("more").map((contribution) => {
+					{views.plugins("more").map((contribution) => {
 						const containerKey = pluginSidebarContainerKey(contribution);
-						return (
-							<PluginRailItem
-								key={containerKey}
-								pluginId={contribution.plugin.manifest.id}
-							>
-								{moreItem(
-									containerKey,
-									<PluginMark
-										icon={contribution.container.icon}
-										className={RAIL_ICON_SIZE}
-									/>,
-									pluginLocalizedText(contribution.container.title, lang),
-									() => showPluginView(containerKey),
-								)}
-							</PluginRailItem>
+						return moreItem(
+							containerKey,
+							<PluginMark icon={contribution.container.icon} className={RAIL_ICON_SIZE} />,
+							pluginLocalizedText(contribution.container.title, lang),
+							() => showPluginView(containerKey),
 						);
 					})}
 					{placed("more", true).map(moreViewItem)}

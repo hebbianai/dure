@@ -20,6 +20,10 @@ use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio_tungstenite::tungstenite::Message;
 
+/// What the fake app-server notes, and holds back, as if it were a method:
+/// its answer to a connection's WebSocket handshake.
+pub(super) const HANDSHAKE: &str = "handshake";
+
 /// How the Chat's own login fails.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum FailedLogin {
@@ -387,6 +391,8 @@ fn app_server(
             let (cwd, home, asked) = (cwd.clone(), home.clone(), Arc::clone(&asked));
             let mut held = held.clone();
             tokio::spawn(async move {
+                asked.lock().unwrap().push(HANDSHAKE.into());
+                let _ = held.wait_for(|held| *held != Some(HANDSHAKE)).await;
                 let mut socket = accept_async(stream).await.unwrap();
                 while let Some(Ok(Message::Text(source))) = socket.next().await {
                     let request: Value = serde_json::from_str(&source).unwrap();

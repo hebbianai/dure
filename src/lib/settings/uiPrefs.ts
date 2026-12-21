@@ -7,6 +7,7 @@ import {
   DEFAULT_SESSIONS_VIEW_OPTIONS,
   type SessionsViewOptions,
 } from "@/lib/sessions/sessionsViewOptions";
+import type { AgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
 import type { AgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 import type { Provider } from "@/types";
 import type { QuickCommand } from "@/lib/workspace/pane/quickCommands";
@@ -53,9 +54,10 @@ export interface UiPrefs {
    *  이다 — 단계별 완료를 저장하면 실제 상태(폴더·CLI 유무)와 어긋나 화면이
    *  거짓말을 한다. 각 단계는 열릴 때마다 라이브로 판정한다. */
   onboardingDismissed: boolean;
-  /** The Dure version whose "agents still run an older Dure" card the person
-   *  answered with "Not now". The card comes back with the next version. */
-  agentUpdateNotNow?: string;
+  /** What the "agents still run an older Dure" card offered on each backend
+   *  when the person answered "Not now". The card comes back once a backend
+   *  offers a newer release. */
+  agentUpdateNotNow?: AgentUpdateNotNow;
   /** "Update agents after each update": after Dure updates, the main window
    *  restarts agents on an older Dure once they rest. Off unless set. */
   agentUpdateAutomatic?: boolean;

@@ -1,4 +1,5 @@
 import { type AgentChatSubmission, normalizeAgentChatSubmissions } from "@/lib/agents/chat/agentChatSubmission";
+import { normalizeAgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
 import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
 // 영속 슬라이스와 그 정규화 — store에서 추출(god-file 다이어트).
 //
@@ -253,7 +254,9 @@ function normalizeCanonicalPersistedState(
   // Preferences of features that are gone.
   delete uiPrefs.surfaceOpacity;
   delete uiPrefs.slackTeamProfileId;
-  if (typeof uiPrefs.agentUpdateNotNow !== "string") delete uiPrefs.agentUpdateNotNow;
+  const agentUpdateNotNow = normalizeAgentUpdateNotNow(uiPrefs.agentUpdateNotNow);
+  if (agentUpdateNotNow) uiPrefs.agentUpdateNotNow = agentUpdateNotNow;
+  else delete uiPrefs.agentUpdateNotNow;
   if (typeof uiPrefs.agentUpdateAutomatic !== "boolean") delete uiPrefs.agentUpdateAutomatic;
   const agentUpdateAsks = normalizeAgentUpdateAsks(uiPrefs.agentUpdateAsks);
   if (agentUpdateAsks) uiPrefs.agentUpdateAsks = agentUpdateAsks;

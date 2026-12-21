@@ -34,7 +34,6 @@
     "scripts/qa/lib/hmux-window-focus-harness.mjs": 964,
     "scripts/qa/lib/isolated-root-retirement.mjs": 1071,
     "scripts/qa/lib/owned-process-group.mjs": 4700,
-    "scripts/qa/managed-claude-hook-channel-handoff-smoke.mjs": 929,
     "scripts/qa/plugin-native-provider-conformance.mjs": 1233,
     "scripts/queue-dev-app-deploy.mjs": 1708,
     "scripts/release-public.mjs": 1016

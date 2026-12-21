@@ -1,12 +1,14 @@
 // The rail's one store touchpoint for which views it shows (#2847): it reads
 // each view's signals, places every view through lib/sidebar/railViews and
 // writes the marks. ActivityRail only renders what this returns.
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
 import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 import { createScheduleClient } from "@/lib/ipc/dureSchedule";
 import type { DurePluginViewContainer } from "@/lib/plugins/durePlugins";
 import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
+import { usePluginsEnabled } from "@/lib/plugins/usePluginPermissionWorkspace";
+import { pluginWorkspaceContext } from "@/lib/plugins/pluginWorkspace";
 import {
 	GITHUB_PLUGIN_ID,
 	RAIL_VIEWS,
@@ -60,9 +62,38 @@ function markRailView(key: string, mark: "shown" | "hidden") {
 	state.setUiPrefs({ railViews: withRailViewMark(state.uiPrefs.railViews, key, mark) });
 }
 
+/** The plugin views a person can see here: GitHub's, which needs no turning
+ * on, and any other once its plugin is turned on for this local workspace.
+ * The rail, "More" and search read this one gate; it grants no access. */
+export function usePluginViewsShown(
+	containers: readonly DurePluginViewContainer[],
+): DurePluginViewContainer[] {
+	const focus = useStore((state) => state.focusCtx);
+	const projects = useStore((state) => state.projects);
+	const workspaceRoot = useMemo(() => {
+		const workspace = pluginWorkspaceContext(focus, projects);
+		return workspace?.source === "local" ? workspace.root : null;
+	}, [focus, projects]);
+	const enabled = usePluginsEnabled(
+		containers
+			.map((contribution) => contribution.plugin.manifest.id)
+			.filter((id) => id !== GITHUB_PLUGIN_ID),
+		workspaceRoot,
+	);
+	return useMemo(
+		() =>
+			containers.filter(
+				({ plugin }) =>
+					plugin.manifest.id === GITHUB_PLUGIN_ID || enabled.has(plugin.manifest.id),
+			),
+		[containers, enabled],
+	);
+}
+
 export interface RailViewsProjection {
 	place: (id: RailViewId) => RailViewPlace;
-	pluginPlace: (contribution: DurePluginViewContainer) => RailViewPlace;
+	/** The plugin views the person can see, those placed at `place`. */
+	plugins: (place: RailViewPlace) => DurePluginViewContainer[];
 	/** Keeps a view's icon on the rail: a view id or a plugin view's key. */
 	keep: (key: string) => void;
 	hide: (key: string) => void;
@@ -77,6 +108,7 @@ export function useRailViews({
 	waiting: ReadonlySet<RailViewId>;
 }): RailViewsProjection {
 	const marks = useStore((state) => state.uiPrefs.railViews);
+	const shownPlugins = usePluginViewsShown(pluginContainers);
 	const mode = useInterfaceMode();
 	const channels = useChannelsTabShown();
 	// The main window alone keeps views for content.
@@ -125,13 +157,15 @@ export function useRailViews({
 					})
 				: "none";
 		},
-		// A plugin's own view shows once the person turned the plugin on for
-		// this workspace (PluginRailItem); GitHub needs no turning on.
-		pluginPlace: (contribution) =>
-			railViewPlace(
-				contribution.plugin.manifest.id === GITHUB_PLUGIN_ID ? "more" : "content",
-				marks[pluginSidebarContainerKey(contribution)],
-				{ available: true, content: true },
+		// GitHub's view starts in "More"; another plugin's, on the rail.
+		plugins: (place) =>
+			shownPlugins.filter(
+				(contribution) =>
+					railViewPlace(
+						contribution.plugin.manifest.id === GITHUB_PLUGIN_ID ? "more" : "content",
+						marks[pluginSidebarContainerKey(contribution)],
+						{ available: true, content: true },
+					) === place,
 			),
 		keep: (key) => markRailView(key, "shown"),
 		hide: (key) => markRailView(key, "hidden"),

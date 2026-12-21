@@ -58,7 +58,7 @@ describe("what the chat's approval card does not show", () => {
 			["WebFetch", "https://example.com", "chat.approval.unshown.other"],
 		]) {
 			const { buttons, openTerminal, answerApproval } = asking({ toolName, summary, ...answers });
-			// The line stands for Open Terminal: one way there, not two.
+			// The line stands for Open the terminal: one way there, not two.
 			expect(buttons().map((button) => button.textContent)).toEqual([
 				t(key),
 				t("chat.approval.deny"),

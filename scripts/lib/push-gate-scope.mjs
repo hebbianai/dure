@@ -195,6 +195,9 @@ const SHARED_OR_GATE_PREFIXES = [
 // gate after changing their own authority, even though ordinary tested Node
 // tooling below uses the runtime-free script-tests scope.
 const VERIFICATION_AUTHORITY_PATHS = new Set([
+  // It reads which long jobs a pull request's run passed, which a merge queue
+  // entry then leaves out (public-ci.mjs).
+  "scripts/lib/ci-queue-wait.mjs",
   // It names the keys of the caches the Hmux and desktop jobs restore.
   "scripts/lib/main-caches.mjs",
   "scripts/lib/main-merge-queue.mjs",
@@ -662,6 +665,72 @@ const SUITE_OWNS = Object.freeze({
  */
 export function suiteOwnsPath(suite, path) {
   return !isEmptyScopePath(path) && SUITE_OWNS[suite](path);
+}
+
+const CORE_CODE = "crates/dure-app/(?:control-plane/)?(?:src|tests)/";
+const TEAM_CODE = "crates/dure-app/team/src/";
+const CLI_CODE = "cli/lib/";
+const HMUX_CLI_CODE = "hmux/crates/hmux-cli/src/";
+const HMUX_CLIENT_CODE = "hmux/crates/hmux-client/src/";
+const DESKTOP_CODE = "src-tauri/src/";
+/** The ground where a mistake reaches people's data, other versions or their
+ * machines, and a later fix can't take it back (#2866), by area. A merge queue entry
+ * that changes a long part's own files there runs that part's whole tests again,
+ * even when its pull request's own run passed them. Only the long parts' files are
+ * listed: the queue runs every other part's tests anyway. Each entry is the start of
+ * a path. */
+export const SENSITIVE_GROUND = Object.freeze({
+  "saved data and its steps": [
+    "crates/dure-app/(?:sqlite|team-sqlite)/",
+    `${CORE_CODE}(?:storage_|private_record|domain_store)`,
+    `${CLI_CODE}(?:migrate-home|agent-registry-file)`,
+    `${HMUX_CLIENT_CODE}recovery_journal/`,
+    `${DESKTOP_CODE}(?:durable_writes|agent_registry|app_state_snapshot)`,
+  ],
+  "protocols between versions": [
+    "crates/(?:dure-hub-protocol|dure-hub-client)/",
+    "crates/dure-app/protocol/",
+    `${TEAM_CODE}(?:wire|frame)`,
+    `${CLI_CODE}contracts/`,
+    "hmux/crates/(?:hmux-session-protocol|terminal-state-protocol|hmux-runtime-contract)/",
+    `${CORE_CODE}(?:capability_wire|codex_app_server_protocol|compatibility|contract)`,
+  ],
+  "sign-in and accounts": [
+    "crates/dure-app/provider-profile/",
+    `${CLI_CODE}(?:account|login|recovery-accounts|registered-account|run-account|app-selected-account|spawn-credential)`,
+    `${CORE_CODE}(?:provider_sign_in|provider_account|provider_credential|provider_login|listed_sign_ins)`,
+    `${DESKTOP_CODE}(?:accounts|login_|remote_login|remote_accounts|conversation_account|session_credentials|secrets)`,
+  ],
+  "remote access and keys": [
+    "crates/dure-app/(?:phone-hub|backend-client)/",
+    `${TEAM_CODE}(?:identity|invite_link|admission|principal)`,
+    `${CLI_CODE}(?:backend-ssh-|app-ssh-|ssh-)`,
+    "hmux/crates/hmux-ssh-transport/",
+    `${HMUX_CLI_CODE}(?:pairing|key_removal)`,
+    `${HMUX_CLIENT_CODE}(?:managed_authorization|offline_pairing|online_pairing)`,
+    `${CORE_CODE}(?:client_link|client_outbox|host_pass|phone_hub)`,
+    `${DESKTOP_CODE}(?:ssh|remote_|mobile_pairing|hub/|server)`,
+  ],
+  "the updater": [
+    `${CORE_CODE}(?:replacement|previous_backend|service_lifecycle|installation_identity|generation_lock|generation_socket|default_checkpoint)`,
+    `${CLI_CODE}updater-signature`,
+    `${HMUX_CLI_CODE}standalone_upgrade`,
+    `${DESKTOP_CODE}(?:dure_backend_|dure_cli_install)`,
+  ],
+  "starting and stopping sessions": [
+    "crates/dure-app/session-runtime/",
+    "hmux/crates/(?:hmux-runtime|hmux-local-platform)/",
+    "hmux/crates/hmux-host/src/(?:session_host|local_transport|provider_epoch)",
+    `${HMUX_CLIENT_CODE}(?:managed_stop|exited_retirement)`,
+    `${CORE_CODE}(?:agent_spawn|agent_runtime_|agent_recovery|agent_dispatch_stop|managed_|claude_structured_runtime|claude_sdk_host|codex_connection|structured_provider|owned_process)`,
+    `${DESKTOP_CODE}(?:spawn|hmux|managed_)`,
+  ],
+});
+const SENSITIVE = new RegExp(`^(?:${Object.values(SENSITIVE_GROUND).flat().join("|")})`);
+
+/** Whether a path is on the sensitive ground (SENSITIVE_GROUND). */
+export function onSensitiveGround(path) {
+  return SENSITIVE.test(path);
 }
 
 /**
