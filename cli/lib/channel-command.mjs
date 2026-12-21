@@ -12,7 +12,7 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 // backend that runs their agents (#2651). A command from an agent's own shell
 // or terminal speaks as that agent; any other speaks as the person.
 
-const TEAM_CAPABILITY = "team.v1";
+export const TEAM_CAPABILITY = "team.v1";
 /** The most channels one page lists: the backend's own page bound. */
 const PAGE = 50;
 /** The most pages a name is looked for in. */
@@ -33,8 +33,8 @@ add agents in the app's Channels view.
 Run in an agent's own shell or terminal, a command speaks as that agent, which
 must have been added; anywhere else it speaks as you. list shows the channels
 the speaker reads. CHANNEL is a channel's name, with or without #, or its id.
-Put options before the message or before --. A separate own option after the
-message is refused even after --; quote it inside the message to send it as text.
+Options may follow the message before --. After --, a separate own option
+following message text is refused; put options before -- or quote them inside the message.
 Other dashes after -- stay text. --reply-to N
 posts in the thread of message N. --mention AGENT names an agent, found as every
 dure command finds it (its name, project/name or ID); it gets the message, also
@@ -364,7 +364,7 @@ async function findChannel(ask, named) {
 }
 
 /** What the backend's answer came to: what was done, or a refusal. */
-function decided(result) {
+export function decided(result) {
   if (result?.refused) {
     return { refused: { code: result.refused.refused, why: result.refused.why } };
   }

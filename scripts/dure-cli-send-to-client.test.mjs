@@ -288,16 +288,17 @@ describe("dure send --to-client", () => {
     ["--to-client", "--via", "gpu-box", "claude-7"],
   ])("checks message options before the outbox for %j", async (...target) => {
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-    for (const separator of [[], ["--"]]) {
+    for (const message of [["--", "hello"], ["hello", "--"]]) {
       const c = collaborators();
       c.fail = vi.fn();
-      await runSendCommand([...target, ...separator, "hello", "--json"], c);
+      await runSendCommand([...target, ...message, "--json"], c);
       expect(c.fail).toHaveBeenCalledWith("--json came after the message; put options before the message or before --", 2);
       expect(c.sendToClient).not.toHaveBeenCalled();
       expect(c.targetBackend).not.toHaveBeenCalled();
     }
     for (const [args, text] of [
       [["--json", "use --json here"], "use --json here"],
+      [["use --json here", "--json"], "use --json here"],
       [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
     ]) {
       const c = collaborators();

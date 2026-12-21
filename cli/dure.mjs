@@ -3492,8 +3492,8 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Send exact UTF-8 text; JSON describes delivery, not task completion
                                       --idempotency-key applies to the running app broker path
                                       Uncertain app-independent delivery is checked in Chat, never sent twice
-  dure notify [--file PATH]... [--json] <message...>
-                                      Send the person a message, and an agent's files: alert and phone
+  dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--json] <message...>
+                                      Send the person a message, and an agent's files or question; --withdraw SEQ takes one back
   dure enter <name> [--draft-wait SECONDS] [--ignore-draft]
                                       Send Enter to submit the current prompt; waits like dure send
                                       while the user has a draft or the agent shows a question or dialog
@@ -3875,7 +3875,7 @@ async function main() {
   }
   if (cmd === "computer" || (cmd === "help" && rest[0] === "computer")) {
     const { runComputerCommand } = await import("./lib/computer-command.mjs");
-    runComputerCommand(cmd === "help" ? ["--help"] : rest, { controlDirectory: APP_CONTROL_DIR, fail });
+    await runComputerCommand(cmd === "help" ? ["--help"] : rest, { controlDirectory: APP_CONTROL_DIR, loadRegistry: loadRegistryOptional, fail });
     return;
   }
   if (cmd === "jev" || (cmd === "help" && rest[0] === "jev")) {
@@ -4129,8 +4129,12 @@ async function main() {
   }
   if ((cmd === "schedule" || cmd === "schedules") && ["create", "put"].includes(parseOpts(rest).rest[0])) {
     const { SCHEDULE_MESSAGE_OPTIONS } = await import("./lib/schedule-cli.mjs");
-    const classified = classifyMessageArgs(rest, { options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1 });
-    if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
+    for (const [args, literal] of [[rest, false], [parseOpts(rest).rest, true]]) {
+      const classified = classifyMessageArgs(args, {
+        options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1, literal,
+      });
+      if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
+    }
   }
   if (
     (cmd === "checkpoint" || cmd === "comment") &&

@@ -9,6 +9,13 @@ describe("chatBlocks", () => {
     ]);
   });
 
+  // The desktop reads this as a link to a file (#2908); the body is the same
+  // text for every reader, and a reader without the link shows it as written.
+  it("leaves a Markdown link to a file the text it was written as", () => {
+    const written = "Changed [the parser](src/lib/parser.ts#L12) and [README.md](README.md).";
+    expect(chatBlocks(written)).toEqual([{ kind: "paragraph", inline: [{ kind: "text", text: written }] }]);
+  });
+
   it("reads fenced code as code, language and all, without parsing inside it", () => {
     expect(chatBlocks("Run:\n```sh\npnpm test\n- not a list\n```\nDone")).toEqual([
       { kind: "paragraph", inline: [{ kind: "text", text: "Run:" }] },

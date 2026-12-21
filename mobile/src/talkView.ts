@@ -42,7 +42,7 @@ import { type PersonalCommand, type PersonalOutcome, type PersonalQuery, readPer
 import { type Answer, before, type Draft, type Kept } from "./personalKept";
 import { createTalkFiles, type TalkFilesOptions } from "./talkFiles";
 import { createTalkUploads } from "./talkUploads";
-import { drawParts, type TextPart } from "./textParts";
+import { drawParts, partsAround, type TextPart } from "./textParts";
 
 /** How many messages one read asks for. */
 const PAGE = 50;
@@ -268,26 +268,17 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** What stands under a message: the time, after the last of several said
 	 * together. */
-	function caption(message: TeamMessage, last: boolean): readonly TextPart[] {
-		const parts: TextPart[] = (message.notDelivered ?? []).map(
-			({ agent: principal, reason }) => ({
-				text: t(DELIVERY_TEXT.get(reason) ?? "talk.delivery.other", {
-					agent:
-						row.with.find((party) => party.principal === principal)?.name ??
-						agentName,
-				}),
-			}),
+	function caption(message: TeamMessage, last: boolean): readonly (readonly TextPart[])[] {
+		const lines = (message.notDelivered ?? []).map(({ agent: principal, reason }) =>
+			partsAround(
+				DELIVERY_TEXT.get(reason) ?? "talk.delivery.other",
+				"agent",
+				row.with.find((party) => party.principal === principal)?.name ?? agentName,
+			),
 		);
 		if (last)
-			parts.push({
-				text: formatMomentIn(
-					currentLanguage(),
-					"clock",
-					CLOCK,
-					message.createdAtMs,
-				),
-			});
-		return parts;
+			lines.push([{ text: formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs) }]);
+		return lines;
 	}
 
 	function logRow(item: TimelineRow, next: TimelineRow | undefined): LogRow | undefined {
@@ -320,9 +311,13 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 						);
 						if (item.grouped) drawn.classList.add("talk__row--grouped");
 						if (meta.length === 0) return drawn;
-						const line = element("span");
-						line.append(...drawParts(meta));
-						return withMeta(drawn, line);
+						const caption = element("div", "chat__meta-text");
+						for (const parts of meta) {
+							const line = element("span");
+							line.append(...drawParts(parts));
+							caption.append(line);
+						}
+						return withMeta(drawn, caption);
 					},
 				};
 			}

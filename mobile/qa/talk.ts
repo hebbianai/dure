@@ -16,6 +16,7 @@
  * - `attach`: files wait in the field with an answer; `attach-many`: as many as
  *   go; `sending`: they are on their way; `attach-refused`: the computer is too
  *   old to take them; `attach-lost`: the app ended before they were sent;
+ * - `delivery`: messages waiting for a step, approval, question or unknown reason;
  * - `empty`: nothing was read yet and the computer can't be reached.
  */
 import "../src/styles.css";
@@ -38,6 +39,7 @@ document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
 const scene = query.get("case") ?? "question";
+const computer = scene === "delivery" ? "Laptop" : "MacBook Pro";
 const now = Date.now();
 let seq = 0;
 const said = (author: string, minutesAgo: number, body: string, more: object = {}) => {
@@ -70,6 +72,14 @@ const question = [
 	agent(3, "Two ways to fix it:\n\n- **A** keeps the old tokens valid for a week.\n- **B** is simpler, but signs everyone out once.\n\nWhich one?"),
 ];
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	delivery: () => [
+		agent(4, "I am running the checks."),
+		...["step", "approval", "question", "future"].map((reason, index) =>
+			said("me", 3 - index, ["Check the phone layout too.", "Keep the current settings.", "Use the smaller option.", "Send the result here."][index], {
+				notDelivered: [{ agent: "agent", limit: `agent.${reason}` }],
+			}),
+		),
+	],
 	answered: () => [
 		...question,
 		me(2, "B, please."),
@@ -218,7 +228,7 @@ const view = createTalkView({
 		asking: 0,
 		lastReadSeq: scene === "question" || scene === "unreachable" ? 2 : seq,
 	},
-	computer: "MacBook Pro",
+	computer,
 	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
 	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
@@ -229,7 +239,7 @@ const view = createTalkView({
 });
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
-		{ title: "login-fix", machine: "dure · MacBook Pro" },
+		{ title: "login-fix", machine: `dure · ${computer}` },
 		{ back: () => {}, chat: (container) => view.mount(container), ...(gone ? {} : { work: () => {} }) },
 	),
 );
@@ -243,7 +253,7 @@ if (scene === "unreachable") {
 const soon = () => new Promise((passed) => setTimeout(passed, 10));
 if (scene === "sending" || scene === "attach-refused") {
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
-	const refused = t("talk.refused.update", { computer: "MacBook Pro" });
+	const refused = t("talk.refused.update", { computer });
 	while (!halted && !document.body.textContent?.includes(refused)) await soon();
 	document.documentElement.dataset.tapped = "all";
 }

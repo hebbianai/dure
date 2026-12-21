@@ -138,6 +138,46 @@ describe("the files an agent's message names", () => {
 		expect(screen.getByRole("article").textContent).toContain("Look at src/app.ts:12 again.");
 	});
 
+	it("open from a Markdown link, which shows its words alone", async () => {
+		show(message({ body: "Changed [the parser](src/lib/parser.ts#L12) and **[README.md](README.md)**." }));
+		fireEvent.click(screen.getByRole("button", { name: "the parser" }));
+		fireEvent.click(screen.getByRole("button", { name: "README.md" }));
+		await waitFor(() => expect(presentLocalFile).toHaveBeenCalledTimes(2));
+		expect(presentLocalFile).toHaveBeenNthCalledWith(1, "/repo/.worktrees/a/src/lib/parser.ts", "s-1", { reveal: { line: 12 } });
+		expect(presentLocalFile).toHaveBeenNthCalledWith(2, "/repo/.worktrees/a/README.md", "s-1", { reveal: undefined });
+		expect(screen.getByRole("article").textContent).toContain("Changed the parser and README.md.");
+		// One press opens one thing: the path in the link's words is no second link.
+		cleanup();
+		show(message({ body: "[src/app.ts](src/app.ts:3)" }));
+		expect(screen.getAllByRole("button", { name: /app\.ts/ })).toHaveLength(1);
+	});
+
+	it("leave a Markdown link the text it was where its file cannot be opened", () => {
+		const written = "See [the parser](src/lib/parser.ts#L12).";
+		// The person's own message.
+		show(message({ author: "mina", body: written }));
+		expect(link("the parser")).toBeNull();
+		expect(screen.getByRole("article").textContent).toContain(written);
+		cleanup();
+		// No agent of the app's writes here.
+		show(message({ body: written }), null);
+		expect(link("the parser")).toBeNull();
+		expect(screen.getByRole("article").textContent).toContain(written);
+		cleanup();
+		// A path that resolves nowhere: no folder to read it from.
+		show(message({ body: written }), { ...THEO_HERE, worktreePath: "" });
+		expect(link("the parser")).toBeNull();
+		expect(screen.getByRole("article").textContent).toContain(written);
+	});
+
+	it("leave a Markdown link to what reads as no file the text it was", () => {
+		const written = "Open [settings](/settings), [the build](Makefile) or callbacks[name](arg).";
+		show(message({ body: written }));
+		expect(screen.getByRole("article").textContent).toContain(written);
+		expect(presentLocalFile).not.toHaveBeenCalled();
+		expect(openExternalUrl).not.toHaveBeenCalled();
+	});
+
 	it("are words where the app cannot read the agent's files", () => {
 		// No agent of the app's writes here.
 		show(message({ body: "Fixed in src/app.ts:12." }), null);
