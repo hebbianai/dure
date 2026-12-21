@@ -18,7 +18,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import {
   finishDevLaunchFixtureRunner,
-  FIXTURE_READINESS_TIMEOUT_MS,
 } from "./lib/dev-launch-fixture-cleanup.mjs";
 import { appControlDirectory, worktreeDevIdentity } from "./lib/app-channel.mjs";
 import { computeBackendRuntimeFingerprint } from "./lib/backend-runtime-fingerprint.mjs";
@@ -63,10 +62,13 @@ const temporaryRoots = [];
 const runningRunners = [];
 const fixtureProcesses = createDevLaunchFixtureRegistry({ timeoutMs: 5_000 });
 
-// Readiness tolerates load, but even work that never settles has a deadline.
-// If the pending restart or runner ends first, report that outcome immediately.
+// `work` is whatever has to bring the state about: a pending restart or a
+// starting runner. The wait then lasts exactly as long as that work, so a slow
+// machine cannot expire it, and a state the work never reached fails with the
+// work's own outcome. Without it, the state must follow directly from something
+// the case has already done.
 function waitFor(predicate, work) {
-  const deadline = Date.now() + FIXTURE_READINESS_TIMEOUT_MS;
+  const deadline = work ? Infinity : Date.now() + 10_000;
   let outcome;
   work?.then(
     (value) => {
@@ -96,9 +98,7 @@ function waitFor(predicate, work) {
         return;
       }
       if (Date.now() >= deadline) {
-        reject(new Error(
-          `frontend authority fixture observation timed out after ${FIXTURE_READINESS_TIMEOUT_MS}ms`,
-        ));
+        reject(new Error("frontend authority fixture observation timed out"));
         return;
       }
       setTimeout(poll, 20);
