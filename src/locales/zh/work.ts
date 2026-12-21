@@ -63,6 +63,8 @@ export const work: Record<string, string> = {
 	"work.conversation.openPane": "打开智能体面板",
 	"work.conversation.nothingYet": "这里还没有内容。此智能体发给你的消息会显示在这里。",
 	"work.conversation.reading": "正在读取…",
+	"work.conversation.unreachable": "无法连接 {server}。",
+	"work.conversation.notRead": "无法读取此对话。",
 	"work.conversation.copySessionId": "复制会话 ID",
 	"work.new.title": "新建",
 	"work.new.draft": "草稿",
