@@ -31,7 +31,7 @@ import { assertNoConversationProjectOptions } from "./lib/conversation-project-o
 import { appControlDirectory, appRootDirectory, loadAppControlDescriptor } from "./lib/app-control-location.mjs";
 import { appBackendContext, backendProfileQueryContext, listedAgentBackend, recordedLocalBackend } from "./lib/backend-query-context.mjs";
 import { readAgentRegistryFile } from "./lib/agent-registry-file.mjs";
-import { agentDisplayName, loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
+import { loadSessionClientProjection, matchingAgents } from "./lib/client-registry.mjs";
 import { hmuxSessionUnavailable } from "./lib/send-target-session.mjs";
 import { OUTCOME_UNKNOWN, SendFailure, invalidSendArguments, peerDeliveryState, sendTargetUnavailable } from "./lib/send-failure.mjs";
 import { draftGuardGuidance } from "./lib/draft-guard-options.mjs";
@@ -52,6 +52,7 @@ import {
 } from "./lib/runtime-diagnostics.mjs";
 import { hmuxCommand } from "./lib/hmux-command.mjs";
 import { sessionPairOptions } from "./lib/session-pair.mjs";
+import { shortId } from "./lib/short-id.mjs";
 import { wholeProjectId } from "./lib/project-selector.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
@@ -1158,7 +1159,7 @@ async function cmdRead(query, opts) {
       }
       readScreen = await chatReader(query, target, opts);
     } else {
-      const { agentScreenReader } = await import("./lib/agent-current-session.mjs");
+      const { agentScreenReader, successorNote } = await import("./lib/agent-current-session.mjs");
       readScreen = agentScreenReader({
         agent: target,
         capture: (session, signal) =>
@@ -1171,11 +1172,7 @@ async function cmdRead(query, opts) {
         findSuccessor: findAgentSessionSuccessor,
         onSuccessor: (session) => {
           readLabel = session.sessionId;
-          process.stderr.write(
-            `${agentDisplayName(target)} now runs in Session ${session.sessionId} ` +
-              `(workspace ${session.workspaceId}); the app's agent registry still lists ` +
-              `${target.sessionId}. Reading the current Session.\n`,
-          );
+          process.stderr.write(successorNote(target, session, "Reading the current Session."));
         },
       });
       // A headless Run has no app registry entry. An exact terminal pair
@@ -1230,7 +1227,7 @@ async function cmdRead(query, opts) {
         process.stdout.write("\x1b[2J\x1b[H"); // clear
         const label =
           typeof readLabel === "string"
-            ? readLabel
+            ? shortId(readLabel)
             : `${readLabel.name} · ${readLabel.project}`;
         process.stdout.write(
           `\x1b[90m─ ${label} (follow, Ctrl-C to stop) ─\x1b[0m\n`,

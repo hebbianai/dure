@@ -626,6 +626,27 @@ export interface TeamChannelsSource {
 	actions: TeamChannelsActions;
 }
 
+/** Whether the people were read: they always name the viewer. Until then a
+ * name that is not held is on its way; after it, the people don't say it. */
+export function peopleRead(snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">): boolean {
+	return snapshot.directory.has(snapshot.viewer);
+}
+
+/** Who a sender nobody names is, as far as its place says: the viewer
+ * themself; an agent, where the host vouches for its message or only agents
+ * write besides the person; else someone. */
+export type UnnamedSender = "you" | "agent" | "someone";
+
+/** Who wrote `message`, for when nobody names them. */
+export function unnamedAuthor(
+	message: Pick<TeamMessage, "author" | "shownAs">,
+	viewer: PrincipalId,
+	organization: { personal?: boolean } | undefined,
+): UnnamedSender {
+	if (message.author === viewer) return "you";
+	return message.shownAs === "agent" || organization?.personal ? "agent" : "someone";
+}
+
 /** The name of `id`; none until the people who say it are read, and never
  * the id itself. A row shows `TeamName` then, a sentence `nameInWords`. */
 export function principalName(

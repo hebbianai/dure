@@ -302,3 +302,27 @@ describe("how an agent on a remote backend answers an agent of this computer (#2
     }
   });
 });
+
+// --parent SESSION --parent-workspace ID take them as dure ls shows them, by
+// their beginnings, and a pair that fits several Sessions selects none (#2924).
+describe("a parent Session typed by its beginnings", () => {
+  const part = (head) => head.padEnd(32, "0");
+  const lead = { sessionId: `session-${part("970661a0")}`, workspaceId: `workspace-${part("5e5e5e01")}` };
+  const twin = { sessionId: `session-${part("970661ff")}`, workspaceId: lead.workspaceId };
+  const census = (rows) => vi.fn(async (keep) => ({ kind: "dure.sessions.list", inventoryComplete: true, sessions: rows.filter(keep) }));
+  const local = backend({ kind: "local", capabilities: ["agent_spawn.parent_link.v1"] });
+  const parent = (selector, workspaceId, list) =>
+    resolveRunParentAcrossBackends({ selector, workspaceId, environment: {}, backend: local }, { list });
+
+  it("records the whole Session they select, and reads no census for whole IDs", async () => {
+    expect(await parent("970661a0", "5e5e5e01", census([lead, twin]))).toEqual({ parent: { session: lead }, source: "explicit" });
+    const list = census([lead]);
+    expect(await parent(lead.sessionId, lead.workspaceId, list)).toEqual({ parent: { session: lead }, source: "explicit" });
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("refuses a pair that fits several Sessions, naming each whole", async () => {
+    await expect(parent("970661", "5e5e5e01", census([lead, twin]))).rejects.toMatchObject({ code: "run_parent_invalid",
+      message: expect.stringContaining(`2 Sessions match 970661 --workspace 5e5e5e01. Retry with one of them:\n  ${lead.sessionId}`) });
+  });
+});

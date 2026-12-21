@@ -151,7 +151,9 @@ jobs:
           CI_LAST_RUN_SHA: ${{ steps.push-base.outputs.last-run }}
         run: node scripts/public-ci.mjs main-caches
       # A pull request leaves its macOS checks to the merge queue unless a label
-      # asks for them. A dispatch on its branch runs all of them, too.
+      # asks for them; on a maintainer's pull request the label also brings back
+      # the Rust checks that the quick ones leave out. A dispatch on its branch runs
+      # all of them, too.
       - name: Look for a label that asks for the macOS checks
         id: macos
         if: github.event_name == 'pull_request'
@@ -170,7 +172,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/public-ci.mjs pull-request-passes
-      # A push base that no successful run checked selects every check.
+      # A push base that no successful run checked selects every check. A
+      # maintainer's pull request (a branch of this repository, not Dependabot's)
+      # plans only the quick checks; its Rust and macOS checks run in the merge queue
+      # and on main (#2866). A fork's or Dependabot's runs every one.
       - name: Classify the complete change
         id: plan
         env:
@@ -181,6 +186,9 @@ jobs:
           CI_STALE_MAIN_CACHES: ${{ steps.main-caches.outputs.stale }}
           CI_PASSED_IN_PULL_REQUEST: ${{ steps.passed.outputs.jobs }}
           CI_TIER: ${{ inputs.tier }}
+          CI_MAINTAINER_BRANCH: >-
+            ${{ github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.user.login != 'dependabot[bot]' }}
         run: node scripts/public-ci.mjs plan
 
   documentation:
