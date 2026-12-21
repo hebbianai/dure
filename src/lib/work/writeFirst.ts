@@ -4,13 +4,11 @@
 // The conversation then stands where the box was, whatever the agent's
 // provider.
 import type { DirectConversations } from "@/lib/team/direct/directConversations";
-import { conversationKey, type ConversationKey, type TeamNotice } from "@/lib/team/teamModel";
+import type { TeamNotice } from "@/lib/team/teamModel";
 
-/** What one first send came to. A refusal after the conversation opened
- * names it: the words belong in its box from then on. */
-export type WriteFirstOutcome =
-	| { taken: true; conversation: ConversationKey }
-	| { taken: false; notice: TeamNotice; conversation?: ConversationKey };
+/** What one first send came to. A conversation is listed once a message is
+ * in it, so after a refusal nothing but this box says why. */
+export type WriteFirstOutcome = { taken: true } | { taken: false; notice: TeamNotice };
 
 /** Why nothing was sent when the backend could not be asked. */
 const UNAVAILABLE: TeamNotice = { reason: "unavailable" };
@@ -34,7 +32,6 @@ export async function writeFirst(
 	// The backend made its workspace with this conversation, if it had none.
 	const there = list.workspaceOf(to.profile);
 	if (!there) return { taken: false, notice: UNAVAILABLE };
-	const conversation = conversationKey(there.organization, opened.conversation);
 	try {
 		const reply = await there.client.command(there.organization, {
 			do: "post",
@@ -43,8 +40,8 @@ export async function writeFirst(
 			mentions: [],
 			clientId,
 		});
-		return "refused" in reply ? { taken: false, notice: reply.refused, conversation } : { taken: true, conversation };
+		return "refused" in reply ? { taken: false, notice: reply.refused } : { taken: true };
 	} catch {
-		return { taken: false, notice: UNAVAILABLE, conversation };
+		return { taken: false, notice: UNAVAILABLE };
 	}
 }

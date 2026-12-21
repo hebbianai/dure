@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TeamCommand } from "@/lib/team/client/contract";
 import type { DirectConversations } from "@/lib/team/direct/directConversations";
-import { conversationKey } from "@/lib/team/teamModel";
 import { writeFirst } from "@/lib/work/writeFirst";
 
 type List = Pick<DirectConversations, "openWith" | "workspaceOf">;
@@ -34,7 +33,7 @@ describe("the person's first words to an agent (#3111)", () => {
 			mentions: [],
 			clientId: "c-1",
 		});
-		expect(outcome).toEqual({ taken: true, conversation: conversationKey("org-mine", "dm-new") });
+		expect(outcome).toEqual({ taken: true });
 	});
 
 	it("says why when the backend opens nothing, and posts nothing", async () => {
@@ -52,19 +51,16 @@ describe("the person's first words to an agent (#3111)", () => {
 		});
 	});
 
-	it("names the conversation it opened when the post there is refused, or gets no answer", async () => {
-		const here = conversationKey("org-mine", "dm-new");
+	it("says why when the post in the opened conversation is refused, or gets no answer", async () => {
 		const refused = backend({ post: async () => ({ refused: { reason: "not_sent" } }) });
 		expect(await writeFirst(refused.list, { profile: "local", agentId: "agent-agy" }, "Hello")).toEqual({
 			taken: false,
 			notice: { reason: "not_sent" },
-			conversation: here,
 		});
 		const lost = backend({ post: () => Promise.reject(new Error("gone")) });
 		expect(await writeFirst(lost.list, { profile: "local", agentId: "agent-agy" }, "Hello")).toEqual({
 			taken: false,
 			notice: { reason: "unavailable" },
-			conversation: here,
 		});
 	});
 });
