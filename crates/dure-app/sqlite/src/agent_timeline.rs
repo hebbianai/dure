@@ -1394,9 +1394,12 @@ async fn reconcile_history_on(
         ));
     }
 
-    let notices =
-        crate::child_result_notices::resolve_history_notices_on(connection, &current, &snapshot.items)
-            .await?;
+    let notices = crate::child_result_notices::resolve_history_notices_on(
+        connection,
+        &current,
+        &snapshot.items,
+    )
+    .await?;
     let mut timeline_changed = false;
     for item in &snapshot.items {
         let item = crate::child_result_notices::apply_recorded_notice(item, &notices);
@@ -1512,9 +1515,10 @@ async fn continue_history_on(
             )
             .await?;
         }
-        let notices =
-            crate::child_result_notices::resolve_history_notices_on(connection, &current, continued)
-                .await?;
+        let notices = crate::child_result_notices::resolve_history_notices_on(
+            connection, &current, continued,
+        )
+        .await?;
         for item in continued {
             if !has_timeline_item(connection, &current, &item.item_id).await? {
                 let item = crate::child_result_notices::apply_recorded_notice(item, &notices);

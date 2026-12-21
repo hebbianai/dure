@@ -1,10 +1,11 @@
-// The Work conversation's right side (#2651) with its tabs Work, Team, and
-// About, over the canned backend of `pnpm ui:capture`. `?scene=` picks what
+// The Work conversation's right side (#2651) with its tabs Work, Team, Files,
+// and About, over the canned backend of `pnpm ui:capture`. `?scene=` picks what
 // shows: `work` (the default) shows a real live session transcript with a
 // running step; `about` shows the agent's details and actions; `team` shows a
 // lead agent's Team tab with one row per job (Waits for you, In progress, and
-// Finished folded); `restore` uses the window's saved state, including a closed
-// panel.
+// Finished folded); `files` shows the Files tab; `file-preview` shows an
+// in-side file preview; `restore` uses the window's saved state, including a
+// closed panel.
 import { useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
@@ -358,6 +359,49 @@ bridge.invoke = (cmd, args) => {
 };
 
 const isTeam = scene === "team";
+const isFiles =
+	scene === "files" || scene === "file-preview" || scene === "file-preview-log";
+
+const RELEASE_NOTES_TEXT = `# Dure 0.2.154
+
+## Sign-in recovery
+- Clear stale refresh cookies when the provider returns \`expired_token\`.
+- Surface a plain notice instead of looping on a silent 401.
+- Regression tests added in \`src/lib/auth/tokens.test.ts\`.
+
+## Verification
+- Verified local refresh recovery across two accounts.
+- Confirmed signed-out sessions prompt once and return cleanly.
+`;
+
+const AUTH_TRACE_TEXT = [
+	"18:30:10.041 INFO  auth.refresh  starting token refresh for account=work endpoint=https://auth.example.com/oauth/token?grant_type=refresh_token&client_id=dure-desktop",
+	"18:30:10.318 WARN  auth.refresh  provider returned status=401 error=expired_token request_id=req_01JFK7Q2V4R8P9W3X6M1N0B5C2",
+	"18:30:10.319 INFO  auth.session  clearing stale refresh cookie and marking account needs_reauth",
+	"18:30:10.322 INFO  auth.notice   emitted plain sign-in prompt to Work conversation conv-login-fix-1",
+	"18:30:11.104 INFO  auth.session  idle; waiting for fresh sign-in",
+	"18:30:12.008 INFO  auth.tests    tokens.test.ts: expired refresh cookie cleared without retry loop (passed)",
+	"18:30:12.019 INFO  auth.tests    tokens.test.ts: plain notice shown once on 401 (passed)",
+].join("\n");
+
+const RELEASE_NOTES_BYTES = new TextEncoder().encode(RELEASE_NOTES_TEXT);
+const AUTH_TRACE_BYTES = new TextEncoder().encode(AUTH_TRACE_TEXT);
+
+const RELEASE_NOTES_ATTACHMENT = {
+	id: "att-release-notes",
+	name: "0.2.154-release-notes.md",
+	mediaType: "text/plain",
+	bytes: RELEASE_NOTES_BYTES.length,
+	sha256: "1".repeat(64),
+};
+
+const AUTH_TRACE_ATTACHMENT = {
+	id: "att-auth-trace",
+	name: "token-refresh-trace.log",
+	mediaType: "text/plain",
+	bytes: AUTH_TRACE_BYTES.length,
+	sha256: "2".repeat(64),
+};
 
 useStore.setState({
 	projects: [project],
@@ -471,7 +515,7 @@ const SEEDED: FakeOrganization = {
 	],
 	conversations: [
 		{
-			conversation: { id: conversationId, kind: "dm", visibility: "private", name: shownAgent.name, lastSeq: 2 },
+			conversation: { id: conversationId, kind: "dm", visibility: "private", name: shownAgent.name, lastSeq: isTeam ? 2 : 3 },
 			members: ["prn-me", principalId],
 			messages: isTeam
 				? [
@@ -508,20 +552,21 @@ const SEEDED: FakeOrganization = {
 							conversation: conversationId,
 							seq: 1,
 							author: principalId,
-							createdAtMs: NOW - 2 * 60_000,
-							body: "Two ways to fix the sign-in error after a token expires: keep the old tokens with a migration, or start fresh and sign everyone out once.",
+							createdAtMs: NOW - 15 * 60_000,
+							body: "Two ways to fix https://github.com/hebbianai/dure/issues/412 after a token expires: keep the old tokens with a migration, or start fresh and sign everyone out once.",
 							mentions: [],
 							clientId: "cid-1",
 							replies: 0,
 							verified: "agent",
 							reactions: [],
+							attachments: [AUTH_TRACE_ATTACHMENT],
 						},
 						{
 							id: "m-2",
 							conversation: conversationId,
 							seq: 2,
 							author: "prn-me",
-							createdAtMs: NOW - 60_000,
+							createdAtMs: NOW - 5 * 60_000,
 							body: "Start fresh. Keep the notice short and clear.",
 							mentions: [],
 							clientId: "cid-2",
@@ -529,8 +574,22 @@ const SEEDED: FakeOrganization = {
 							verified: "signed",
 							reactions: [],
 						},
+						{
+							id: "m-3",
+							conversation: conversationId,
+							seq: 3,
+							author: principalId,
+							createdAtMs: NOW - 60_000,
+							body: "Done — opened https://github.com/hebbianai/dure/pull/414 and attached the release notes draft.",
+							mentions: [],
+							clientId: "cid-3",
+							replies: 0,
+							verified: "agent",
+							reactions: [],
+							attachments: [RELEASE_NOTES_ATTACHMENT],
+						},
 					],
-			lastReadSeq: 2,
+			lastReadSeq: isTeam ? 2 : 3,
 			granted: ["conversation.read", "message.post"],
 		},
 	],
@@ -568,10 +627,31 @@ const ROW: WorkRow = {
 	},
 };
 
-if (scene !== "restore") {
+if (scene === "file-preview") {
+	useWorkSideStore.getState().openFilePreview(ROW.key, {
+		conversation: conversationKey(ORG, conversationId),
+		attachment: RELEASE_NOTES_ATTACHMENT,
+		seq: 3,
+	});
+} else if (scene === "file-preview-log") {
+	useWorkSideStore.getState().openFilePreview(ROW.key, {
+		conversation: conversationKey(ORG, conversationId),
+		attachment: AUTH_TRACE_ATTACHMENT,
+		seq: 1,
+	});
+} else if (scene !== "restore") {
 	useWorkSideStore
 		.getState()
-		.openTab(ROW.key, scene === "about" ? "about" : isTeam ? "team" : "work");
+		.openTab(
+			ROW.key,
+			scene === "about"
+				? "about"
+				: isTeam
+					? "team"
+					: isFiles
+						? "files"
+						: "work",
+		);
 }
 
 const host = createFakeTeamHost([SEEDED]);
@@ -585,7 +665,27 @@ function WorkSideFixture() {
 		(listener) => store.subscribe(listener),
 		() => store.getState(),
 	);
-	const actions = useMemo(() => channelsActions(store, host.client), []);
+	const actions = useMemo(() => {
+		const base = channelsActions(store, host.client);
+		return {
+			...base,
+			readAttachment: async (_key: unknown, attachment: { id: string; mediaType: string }) => ({
+				mime: attachment.mediaType,
+				dataB64: btoa(
+					attachment.id === RELEASE_NOTES_ATTACHMENT.id
+						? RELEASE_NOTES_TEXT
+						: AUTH_TRACE_TEXT,
+				),
+			}),
+			readAttachmentHead: async (_key: unknown, attachment: { id: string }) => ({
+				bytes:
+					attachment.id === RELEASE_NOTES_ATTACHMENT.id
+						? RELEASE_NOTES_BYTES
+						: AUTH_TRACE_BYTES,
+				whole: true,
+			}),
+		};
+	}, []);
 	const appAgents = useMemo(
 		() => new Map([[shownAgent.id, { provider: shownAgent.provider, title: shownAgent.name }]]),
 		[],

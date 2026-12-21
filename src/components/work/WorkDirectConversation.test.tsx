@@ -250,15 +250,20 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		fireEvent.click(
 			screen.getByRole("menuitem", { name: t("workspace.pane.pin") }),
 		);
-		expect(
-			screen.getByLabelText(t("spaces.pane.pinned")).closest("button")
-				?.textContent,
-		).toContain("Agent agy");
+		// Its row stands under the list's Pinned heading, which is its pin there.
+		const pinnedGroup = () =>
+			[
+				...document.querySelectorAll<HTMLElement>('[data-slot="work-group"]'),
+			].find(
+				(group) =>
+					group.querySelector("h3")?.textContent === t("spaces.pane.pinned"),
+			);
+		expect(pinnedGroup()?.textContent).toContain("Agent agy");
 		fireEvent.keyDown(title, { key: "Enter" });
 		fireEvent.click(
 			screen.getByRole("menuitem", { name: t("workspace.pane.unpin") }),
 		);
-		expect(screen.queryByLabelText(t("spaces.pane.pinned"))).toBeNull();
+		expect(pinnedGroup()).toBeUndefined();
 	});
 
 	it("gives an agent whose provider shows no box here a box to write to it first (#3111)", () => {
@@ -283,7 +288,12 @@ describe("the Work screen, for an agent that never wrote to the person", () => {
 		);
 		expect(screen.getByTestId("terminal").textContent).toBe("s-agy");
 		expect(mocks.open).not.toHaveBeenCalled();
-		fireEvent.click(screen.getByRole("button", { name: t("common.close") }));
+		const aside = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
+		fireEvent.click(
+			within(aside).getByRole("button", { name: t("common.close") }),
+		);
 		expect(screen.queryByTestId("terminal")).toBeNull();
 	});
 });

@@ -87,7 +87,9 @@ export function homeNodeOf(
 }
 
 /** The node the computer says manages the row's Agent: an Agent, or a row. */
-function managerNodeOf(view: HomeRelationRow): string | undefined {
+export function managerNodeOf(
+	view: Pick<HomeRelationRow, "agentId" | "managerAgentId" | "managerSessionId">,
+): string | undefined {
 	if (!view.agentId) return undefined;
 	if (view.managerAgentId) return agentNode(view.managerAgentId);
 	return view.managerSessionId ? rowNode(view.managerSessionId) : undefined;
