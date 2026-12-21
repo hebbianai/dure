@@ -260,10 +260,11 @@ mod external {
         fn hmux_ghostty_core_observe(core: *mut c_void, observation: *mut NativeObservation)
         -> i32;
         fn hmux_ghostty_core_content_rows(core: *mut c_void, rows: *mut u16) -> i32;
+        fn hmux_ghostty_core_blank_history_tail(core: *mut c_void, rows: *mut usize) -> i32;
         fn hmux_ghostty_core_format(
             core: *mut c_void,
             styled: u8,
-            active_only: u8,
+            region: u8,
             buffer: *mut u8,
             capacity: usize,
             written: *mut usize,
@@ -846,10 +847,14 @@ mod external {
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub enum Format {
-        Plain,
+        /// Plain text of the active grid, as the person sees it.
+        PlainActive,
         StyledVt,
         /// Styled active grid, independent of the scrollable viewport.
         StyledActiveVt,
+        /// Styled rows above the normal screen's active grid, without the
+        /// terminal's state; empty on the alternate screen.
+        StyledHistoryVt,
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1607,9 +1612,22 @@ mod external {
             Ok(rows)
         }
 
+        /// Rows at the end of the history that `Format::StyledHistoryVt`
+        /// leaves out because no cell in them has text.
+        pub fn blank_history_tail(&self) -> Result<usize, CoreError> {
+            let mut rows = 0;
+            // SAFETY: the core and output pointer remain live during the call.
+            result(unsafe { hmux_ghostty_core_blank_history_tail(self.raw.as_ptr(), &mut rows) })?;
+            Ok(rows)
+        }
+
         pub fn format(&self, format: Format) -> Result<Vec<u8>, CoreError> {
-            let styled = u8::from(format != Format::Plain);
-            let active_only = u8::from(format == Format::StyledActiveVt);
+            let styled = u8::from(format != Format::PlainActive);
+            let region = match format {
+                Format::StyledVt => 0,
+                Format::PlainActive | Format::StyledActiveVt => 1,
+                Format::StyledHistoryVt => 2,
+            };
             self.variable_output(|buffer, capacity, written| {
                 // SAFETY: buffer is either null for the size query or writable
                 // for capacity bytes, and written is always valid.
@@ -1617,7 +1635,7 @@ mod external {
                     hmux_ghostty_core_format(
                         self.raw.as_ptr(),
                         styled,
-                        active_only,
+                        region,
                         buffer,
                         capacity,
                         written,
