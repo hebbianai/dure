@@ -338,7 +338,11 @@ impl RunningHub {
 
 impl Drop for RunningHub {
     fn drop(&mut self) {
-        self.stop();
+        self.link.stop();
+        // A test that failed fails rather than wait for what it left serving.
+        if !std::thread::panicking() {
+            self.link.join();
+        }
     }
 }
 

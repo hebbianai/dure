@@ -247,10 +247,9 @@ impl RelayLink {
     /// switch on again meanwhile, a new loop runs, and the old one then wakes
     /// and writes `RelayStatus::default()`.
     ///
-    /// 화면이 "꺼짐" 으로 돌아가는 것만이 아니다. `hub_pairing_offer` 가
-    /// `registered` 를 보고 QR 에 릴레이 주소를 실을지 정하므로, 그 순간 만든 QR
-    /// 은 **릴레이 없이 나간다** — 스캔한 폰은 집 밖에서 조용히 못 붙고, 그
-    /// 이유는 QR 안에 있어서 어디에도 드러나지 않는다.
+    /// Not only would the screen go back to "off": pairing reads `registered`
+    /// before it draws a code, and would wait for a link that is in fact
+    /// registered.
     fn set_for(&self, generation: usize, status: RelayStatus) {
         if self.current.load(Ordering::Acquire) != generation {
             return;
@@ -1675,9 +1674,9 @@ mod tests {
     /// the switch on again meanwhile, a new loop runs, and the old one then
     /// wakes and writes the default.
     ///
-    /// 화면이 "꺼짐" 으로 돌아가는 것만이 아니다. `hub_pairing_offer` 가
-    /// `registered` 를 보고 QR 에 릴레이 주소를 실을지 정하므로, 그 순간 만든
-    /// QR 은 릴레이 없이 나가고 스캔한 폰은 집 밖에서 조용히 못 붙는다.
+    /// Not only would the screen go back to "off": pairing reads `registered`
+    /// before it draws a code, and would wait for a link that is in fact
+    /// registered.
     #[test]
     fn a_stale_loop_cannot_overwrite_a_newer_links_status() {
         let link = Arc::new(RelayLink::default());

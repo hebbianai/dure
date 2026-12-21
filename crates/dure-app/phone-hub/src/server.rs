@@ -23,7 +23,7 @@ use super::devices::DeviceRegistry;
 use super::file_diff;
 use super::git_status;
 use super::host::{ChatAgents, ListedBox, LocalBox, RemoteBoxes, RemoteGateway, UnplacedAgents};
-use super::identity::{self, DeviceToken, HubCertificate};
+use super::identity::{self, DeviceToken};
 use super::layout::{ChatAgent, SidebarLayout};
 use super::listener;
 use super::pairing_codes::{self, PairingCodes};

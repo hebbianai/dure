@@ -203,7 +203,11 @@ impl TestHub {
 impl Drop for TestHub {
     fn drop(&mut self) {
         self.link.stop();
-        self.link.join();
+        // A test that failed may leave a request's thread waiting on it. It
+        // fails rather than wait for that thread.
+        if !std::thread::panicking() {
+            self.link.join();
+        }
     }
 }
 

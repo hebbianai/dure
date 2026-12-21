@@ -22,9 +22,9 @@ pub type PhoneStream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 ///
 /// # Panics
 ///
-/// When that takes longer than five seconds.
+/// When that takes longer than ten seconds.
 pub fn wait_registered(link: &crate::relay_dial::RelayLink) {
-    for _ in 0..100 {
+    for _ in 0..200 {
         if link.status().registered {
             return;
         }

@@ -118,7 +118,10 @@ impl RelayedHub {
 impl Drop for RelayedHub {
     fn drop(&mut self) {
         self.link.stop();
-        self.link.join();
+        // A test that failed fails rather than wait for what it left serving.
+        if !std::thread::panicking() {
+            self.link.join();
+        }
     }
 }
 
