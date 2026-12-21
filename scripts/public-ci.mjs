@@ -139,7 +139,8 @@ const CODE_RESULTS = Object.freeze({
   SCRIPTS_VITEST_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_GROUPED_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
-  // Holds the hosted macOS jobs of a pull request; on other events it does nothing.
+  // Holds the hosted macOS jobs of a pull request, and those of a merge queue entry
+  // while the release asks for a Mac first; on other events it does nothing.
   MACOS_TURN_RESULT: "RUN_MACOS_TURN",
   // Only says on the pull request's page where those jobs run.
   MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
@@ -246,6 +247,33 @@ export function lastCheckedMainRun({
     .trim()
     .split("\n");
   return history.find((commit, index) => index > 0 && checkedCommits.has(commit)) ?? null;
+}
+
+/**
+ * Whether main's checks reached head (#2866): a successful push or dispatch run
+ * on it, or, above main's newest such run below it, the merge queue's check of
+ * every commit on top of its parent. A Beta starts on this; main's other runs
+ * decide Stable.
+ */
+export function mainChecksReach({ head: given, checkedCommits, queueEntries, cwd, environment }) {
+  const head = String(given ?? "").toLowerCase();
+  if (checkedCommits.has(head)) return { reached: true, base: head, checked: true };
+  const { base, checked } = findPushBase({ head, checkedCommits, queueEntries, cwd, environment });
+  return { reached: checked && base === head, base, checked };
+}
+
+/**
+ * Main's checked commits and the queue's checked entries, as findPushBase takes
+ * them. After the merge only after-merge.yml's own runs count: the merge queue
+ * checked no more than a change waits for, so its runs don't move that base.
+ */
+export function readCheckedMain({ repository, afterMerge = false }) {
+  const workflowFile = afterMerge ? AFTER_MERGE_WORKFLOW_FILE : WORKFLOW_FILE;
+  const runsOf = (event, branch) => listSuccessfulRuns({ repository, workflowFile, event, branch });
+  return {
+    checkedCommits: new Set(CHECKED_MAIN_EVENTS.flatMap((event) => [...checkedMainCommits(runsOf(event, "main"))])),
+    queueEntries: afterMerge ? new Map() : checkedQueueEntries(runsOf("merge_group")),
+  };
 }
 
 const listSuccessfulRuns = ({ repository, workflowFile, event, branch }) =>
@@ -444,17 +472,10 @@ function main() {
   } else if (command === "push-base") {
     if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
     const head = process.env.CI_HEAD_SHA;
-    // The merge queue checked no more than a change waits for, so its runs don't
-    // move the base of what runs after the merge.
     const afterMerge = process.env.CI_TIER === AFTER_MERGE;
-    const workflowFile = afterMerge ? AFTER_MERGE_WORKFLOW_FILE : WORKFLOW_FILE;
-    const runsOf = (event, branch) =>
-      listSuccessfulRuns({ repository: process.env.GITHUB_REPOSITORY, workflowFile, event, branch });
-    const look = () => ({
-      checkedCommits: new Set(CHECKED_MAIN_EVENTS.flatMap((event) => [...checkedMainCommits(runsOf(event, "main"))])),
-      queueEntries: afterMerge ? new Map() : checkedQueueEntries(runsOf("merge_group")),
-    });
-    const { checkedCommits, queueEntries } = checkedSoFar(look);
+    const { checkedCommits, queueEntries } = checkedSoFar(() =>
+      readCheckedMain({ repository: process.env.GITHUB_REPOSITORY, afterMerge }),
+    );
     const { base, checked } = findPushBase({ head, checkedCommits, queueEntries });
     const lastRun = lastCheckedMainRun({ head, checkedCommits });
     appendFileSync(process.env.GITHUB_OUTPUT, `sha=${base ?? ""}\nchecked=${checked}\nlast-run=${lastRun ?? ""}\n`);

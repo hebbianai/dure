@@ -435,7 +435,8 @@ struct Listing {
     catalog_version: u16,
 }
 
-/// The listing [`list_sessions_over_ssh`] asks for.
+/// The listing [`list_sessions_over_ssh`] asks for, and the oldest in
+/// [`LISTINGS`].
 const POLICY_LISTING: Listing = Listing {
     request_version: GATEWAY_REQUEST_VERSION_RETIREMENT_POLICY,
     catalog_version: GATEWAY_CATALOG_VERSION_RETIREMENT_POLICY,
@@ -444,7 +445,7 @@ const POLICY_LISTING: Listing = Listing {
 /// The listings [`list_sessions_with_facts_over_ssh`] asks for, newest first.
 /// A gateway that refuses one by its version is asked the next, so a box whose
 /// `hmux` predates the newest still lists, with the facts it has.
-const FACT_LISTINGS: [Listing; 3] = [
+const LISTINGS: [Listing; 4] = [
     Listing {
         request_version: FAILURE_LISTING_REQUEST_VERSION,
         catalog_version: FAILURE_CATALOG_VERSION,
@@ -457,6 +458,7 @@ const FACT_LISTINGS: [Listing; 3] = [
         request_version: GATEWAY_REQUEST_VERSION_SESSION_FACTS,
         catalog_version: GATEWAY_CATALOG_VERSION_SESSION_FACTS,
     },
+    POLICY_LISTING,
 ];
 
 /// Lists every session visible through one pinned SSH gateway.
@@ -471,17 +473,18 @@ pub fn list_sessions_over_ssh(
 }
 
 /// Lists sessions together with the remote installation's selected build,
-/// per-session liveness facts and each session's failure record. Steps down to
-/// an older listing only after a typed unsupported-version refusal, never after
-/// auth or trust failures, and every attempt shares the one deadline.
+/// per-session liveness facts and each session's failure record, as far as the
+/// box's `hmux` has them. Steps down to an older listing only after a typed
+/// unsupported-version refusal, never after auth or trust failures, and every
+/// attempt shares the one deadline.
 pub fn list_sessions_with_facts_over_ssh(
     ssh: SshExecConfig,
     timeout: Duration,
 ) -> Result<Vec<RemoteCatalogSession>, CatalogError> {
     let limit = Limit::total(timeout)?;
-    let (oldest, newer) = FACT_LISTINGS
+    let (oldest, newer) = LISTINGS
         .split_last()
-        .expect("FACT_LISTINGS names at least one listing");
+        .expect("LISTINGS names at least one listing");
     for listing in newer {
         match list_sessions_over_ssh_version(ssh.clone(), limit, *listing) {
             Err(error) if error.is_unsupported_protocol_version() => {}
@@ -864,7 +867,7 @@ fn ask_gateway(
 }
 
 fn encode_request(request: GatewayRequest) -> Result<Vec<u8>, CatalogError> {
-    encode_request_with_listing_version(request, FACT_LISTINGS[0].request_version)
+    encode_request_with_listing_version(request, LISTINGS[0].request_version)
 }
 
 fn encode_request_with_listing_version(
@@ -1402,8 +1405,8 @@ mod tests {
         // Newest first, each answered by its own catalog version, so a box
         // whose gateway refuses one by version is asked the next.
         assert_eq!(
-            FACT_LISTINGS.map(|listing| (listing.request_version, listing.catalog_version)),
-            [(17, 5), (6, 4), (4, 3)]
+            LISTINGS.map(|listing| (listing.request_version, listing.catalog_version)),
+            [(17, 5), (6, 4), (4, 3), (2, 2)]
         );
 
         let compatible = encode_request_with_listing_version(

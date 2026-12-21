@@ -15,7 +15,7 @@ const projectMove = vi.hoisted(() => {
 		preview: vi.fn(async (projectId: string) => ({
 			operationId: `operation-${projectId}`,
 		})),
-		status: vi.fn(async () => "unconfirmed" as const),
+		status: vi.fn(async () => "unknown" as const),
 		repair: vi.fn(async () => {}),
 		apply: vi.fn(async () => {}),
 	});

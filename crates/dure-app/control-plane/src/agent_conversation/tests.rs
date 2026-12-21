@@ -23,6 +23,42 @@ struct FakeProvider {
 }
 
 #[test]
+fn a_long_provider_failure_still_reaches_the_clients() {
+    // A provider's own sentence can span lines and run past what the app's
+    // and the CLI's readers take; they then call the whole answer malformed.
+    let detail = format!("thread/resume failed:\nCaused by: {}", "é".repeat(400));
+    let error = AgentProviderCommandErrorV1::new("managed_provider_launch_failed", detail);
+    let response = crate::backend_error_body(crate::agent_conversation_api_error(
+        AgentConversationErrorV1::Provider(error).into(),
+    ));
+    let message = response["message"].as_str().unwrap();
+    assert!(message.len() <= 512, "{} bytes", message.len());
+    assert!(!message.chars().any(char::is_control), "{message}");
+    assert!(
+        message.starts_with(
+            "provider command managed_provider_launch_failed: thread/resume failed: Caused by: éé"
+        ),
+        "{message}"
+    );
+    assert!(message.ends_with("é…"), "{message}");
+    assert_eq!(
+        response["details"]["providerCode"],
+        "managed_provider_launch_failed"
+    );
+}
+
+#[test]
+fn a_refusal_without_words_says_its_code() {
+    let response = crate::backend_error_body(crate::BackendDispatchError {
+        code: "agent_conversation_provider_failed".into(),
+        message: "\n\t".into(),
+        details: None,
+        disposition: crate::BackendFailureDispositionV1::Terminal,
+    });
+    assert_eq!(response["message"], "agent_conversation_provider_failed");
+}
+
+#[test]
 fn oversized_provider_diagnostic_still_fits_the_durable_failure_receipt() {
     let error = AgentProviderCommandErrorV1::new("x".repeat(1000), "\0💥".repeat(100_000));
     assert_eq!(error.code, format!("{}…", "x".repeat(256)));

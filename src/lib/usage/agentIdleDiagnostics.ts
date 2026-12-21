@@ -47,8 +47,6 @@ export function idleObservationReason(reason: string): string {
 			return t("usage.cleanup.notStable");
 		case "agent_runtime_provider_conversation_unavailable":
 			return t("usage.cleanup.noConversation");
-		case "runtime_idle_observer_capacity":
-			return t("usage.cleanup.capacity");
 		case "runtime_idle_authority_unavailable":
 		case "runtime_idle_candidates_unavailable":
 		case "runtime_idle_policy_unavailable":

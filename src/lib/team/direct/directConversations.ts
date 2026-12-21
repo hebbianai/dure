@@ -105,6 +105,7 @@ export interface DirectConversationsOptions {
 
 /** One backend's conversations. */
 function createBackendList(profile: string, options: DirectConversationsOptions, changed: () => void) {
+	const visibility = options.visibility ?? documentVisibility;
 	let state: DirectSourceState = "reading";
 	let workspace: DirectWorkspace | undefined;
 	let rows: readonly TeamRecentConversation[] = [];
@@ -171,6 +172,10 @@ function createBackendList(profile: string, options: DirectConversationsOptions,
 			kept: options.kept(profile),
 			paceMs: PACE_MS,
 			onAway: () => retry("unreachable"),
+			// The conversation open beside the list holds the same watch: it
+			// waits too while nobody sees the window.
+			visible: () => visibility.visible(),
+			onVisible: (seen) => visibility.onChange(seen),
 		});
 		workspace = { organization, person, client, files: filesNow };
 		return workspace;

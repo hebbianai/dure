@@ -256,9 +256,6 @@ pub const TERMINAL_VIEWPORT_MULTIPART_CAPABILITY: &str = "terminal_viewport_mult
 /// correlated binary final receipts. Admission is connection-scoped and does
 /// not depend on client colocation or a controller lease.
 pub const TERMINAL_INPUT_INTENT_CAPABILITY: &str = "terminal_input_intent_v1";
-/// Allows a writable structured surface to update the terminal core defaults
-/// used for OSC 10/11 replies through the existing ordered viewport stream.
-pub const TERMINAL_DEFAULT_COLORS_CAPABILITY: &str = "terminal_default_colors_v1";
 /// Opt-in attachment role: successful width proposals from this writable
 /// viewport take precedence over ordinary writers until it detaches. Selecting
 /// this role does not resize the terminal or grant input authority by itself.
@@ -348,12 +345,6 @@ pub const TERMINAL_VIEWPORT_MULTIPART_PROTOCOL_VERSION: TerminalViewportProtocol
         envelope_minor: 5,
     };
 
-pub const TERMINAL_DEFAULT_COLORS_PROTOCOL_VERSION: TerminalViewportProtocolVersion =
-    TerminalViewportProtocolVersion {
-        envelope_major: 1,
-        envelope_minor: 6,
-    };
-
 pub const TERMINAL_HISTORY_FIND_PROTOCOL_VERSION: TerminalViewportProtocolVersion =
     TerminalViewportProtocolVersion {
         envelope_major: 1,
@@ -381,7 +372,6 @@ pub fn terminal_capability_request_is_consistent(requested_capabilities: &[Strin
         || process_observed_agent_prompt
         || requested(TERMINAL_VIEWPORT_WHEEL_CAPABILITY)
         || requested(TERMINAL_VIEWPORT_MULTIPART_CAPABILITY)
-        || requested(TERMINAL_DEFAULT_COLORS_CAPABILITY)
         || requested(TERMINAL_PREFERRED_WIDTH_CAPABILITY)
         || requested(TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY)
         || requested(TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY)
@@ -447,16 +437,9 @@ pub fn terminal_viewport_wheel_permitted(selected_capabilities: &[String]) -> bo
     })
 }
 
-/// Whether this writable attachment selected minor-6 default-color intents.
-#[must_use]
-pub fn terminal_default_colors_permitted(selected_capabilities: &[String]) -> bool {
-    writable_surface_permits(selected_capabilities, TERMINAL_DEFAULT_COLORS_CAPABILITY)
-}
-
 /// Capabilities that only a writable structured surface may select: a Host
 /// grants each one only beside `terminal_input_intent_v1`.
-const WRITABLE_SURFACE_CAPABILITIES: [&str; 6] = [
-    TERMINAL_DEFAULT_COLORS_CAPABILITY,
+const WRITABLE_SURFACE_CAPABILITIES: [&str; 5] = [
     TERMINAL_DRAFT_GUARDED_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_KEYS_INPUT_CAPABILITY,
     TERMINAL_DRAFT_GUARDED_OVER_DRAFT_INPUT_CAPABILITY,
@@ -6875,20 +6858,14 @@ mod tests {
         );
         assert!(!terminal_viewport_multipart_permitted(&base_surface));
         assert!(!terminal_viewport_wheel_permitted(&base_surface));
-        for capability in [
-            TERMINAL_INPUT_INTENT_CAPABILITY,
-            TERMINAL_DEFAULT_COLORS_CAPABILITY,
+        for selection in [
+            None,
+            Some(AgentPromptCapabilitySelection::Targeted),
+            Some(AgentPromptCapabilitySelection::LegacyFresh),
         ] {
             assert!(terminal_capability_permitted_for_agent_prompt(
-                None, capability,
-            ));
-            assert!(terminal_capability_permitted_for_agent_prompt(
-                Some(AgentPromptCapabilitySelection::Targeted),
-                capability,
-            ));
-            assert!(terminal_capability_permitted_for_agent_prompt(
-                Some(AgentPromptCapabilitySelection::LegacyFresh),
-                capability,
+                selection,
+                TERMINAL_INPUT_INTENT_CAPABILITY,
             ));
         }
         for (selection, capability, permitted) in [
@@ -6983,29 +6960,6 @@ mod tests {
         assert_eq!(
             selected_terminal_base_protocol_minor(&all_minor_five_records),
             Some(TERMINAL_STATE_BASE_PROTOCOL_MINOR),
-        );
-
-        let colors_without_writer = vec![
-            TERMINAL_STATE_BINARY_CAPABILITY.to_string(),
-            TERMINAL_VIEWPORT_PROJECTION_CAPABILITY.to_string(),
-            TERMINAL_DEFAULT_COLORS_CAPABILITY.to_string(),
-        ];
-        assert!(terminal_capability_request_is_consistent(
-            &colors_without_writer
-        ));
-        assert!(!terminal_default_colors_permitted(&colors_without_writer));
-
-        let color_writer = vec![
-            TERMINAL_STATE_BINARY_CAPABILITY.to_string(),
-            TERMINAL_VIEWPORT_PROJECTION_CAPABILITY.to_string(),
-            TERMINAL_INPUT_INTENT_CAPABILITY.to_string(),
-            TERMINAL_DEFAULT_COLORS_CAPABILITY.to_string(),
-        ];
-        assert!(terminal_default_colors_permitted(&color_writer));
-        assert_eq!(
-            selected_terminal_base_protocol_minor(&color_writer),
-            Some(TERMINAL_STATE_BASE_PROTOCOL_MINOR),
-            "default colors must not raise the envelope minor of existing records",
         );
     }
 

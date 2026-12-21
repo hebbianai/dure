@@ -3,9 +3,7 @@ use super::*;
 use dure_app::{AgentQueuedTurnStore, AgentRuntimeTransitionWakeRequestV1};
 
 pub(crate) mod idle;
-pub(crate) mod idle_checkpoint;
 mod idle_policy;
-mod idle_window;
 mod reclamation;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
