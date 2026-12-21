@@ -171,4 +171,24 @@ describe("first-start transcript reads", () => {
 		});
 		expect(hook.result.current.rows[0]?.facts?.replied).toBeUndefined();
 	});
+	it("does not mistake a person message in overlapping pages for a reply to a later answer", async () => {
+		mocks.query.mockResolvedValueOnce(
+			page(
+				[message(1, "person"), message(60, "person"), message(100, "agent")],
+				true,
+			),
+		);
+		mocks.query.mockResolvedValueOnce(
+			page(
+				[message(60, "person"), message(100, "agent"), message(101, "agent")],
+				true,
+			),
+		);
+		const hook = renderHook(read, { initialProps: direct([row(101)]) });
+		await waitFor(() =>
+			expect(hook.result.current.rows[0]?.facts?.answered).toBe(true),
+		);
+		expect(hook.result.current.replied).toBe(false);
+		expect(hook.result.current.rows[0]?.facts?.replied).toBeUndefined();
+	});
 });

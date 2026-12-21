@@ -104,12 +104,19 @@ export function useFirstStartFacts(
 						if ("answer" in latest && latest.answer === "messages") {
 							facts = firstConversationFacts(
 								row,
-								latest,
+								{
+									...latest,
+									messages: latest.messages.filter(
+										(message) => message.seq > through,
+									),
+								},
 								workspace.person,
 								facts,
 							);
-							through =
-								latest.messages[latest.messages.length - 1]?.seq ?? through;
+							through = Math.max(
+								through,
+								latest.messages[latest.messages.length - 1]?.seq ?? through,
+							);
 						}
 					}
 					kept.facts = facts;
