@@ -731,6 +731,7 @@ export const en: Record<string, string> = {
   "talk.file.noApp": "No app on this phone opens this file.",
   "talk.file.server": "Files from {computer} don't open on this phone yet.",
   "talk.file.notOpened": "Couldn't open this file. Tap to try again.",
+  "talk.file.showMore": "Show more",
   "talk.gone": "{agent} was removed and takes no messages.",
   "talk.stale": "Can't reach {computer}. Messages as of {time}.",
   "talk.unreachable": "Can't reach {computer}.",
@@ -907,5 +908,8 @@ export const en: Record<string, string> = {
   "talk.delivery.approval": "{agent} reads this after you answer its approval request.",
   "talk.delivery.question": "{agent} reads this after you answer its question.",
   "talk.delivery.other": "{agent} has not received this message yet.",
+  "talk.receipt.sent": "Sent",
+  "talk.receipt.read": "Read",
+  "talk.receipt.answered": "Answered",
   "talk.delivery.unconfirmed": "{agent} may not have received this. You can send it again.",
 };

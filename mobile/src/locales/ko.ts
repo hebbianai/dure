@@ -352,6 +352,7 @@ export const ko: Record<string, string> = {
   "talk.file.noApp": "이 휴대폰에 이 파일을 여는 앱이 없습니다.",
   "talk.file.server": "{computer}의 파일은 아직 이 휴대폰에서 열 수 없습니다.",
   "talk.file.notOpened": "파일을 열지 못했습니다. 다시 열려면 누르세요.",
+  "talk.file.showMore": "더 보기",
   "talk.gone": "{agent} 에이전트가 삭제되어 메시지를 받지 않습니다.",
   "talk.stale": "{computer}에 연결할 수 없습니다. {time}까지의 메시지입니다.",
   "talk.unreachable": "{computer}에 연결할 수 없습니다.",
@@ -514,4 +515,7 @@ export const ko: Record<string, string> = {
   "agentChat.wait.unknown": "대화를 읽지 못했습니다. Dure가 다시 시도합니다.",
   "agentChat.fallback.updateDesktop": "폰에서 이 에이전트와 채팅하려면 컴퓨터의 Dure를 업데이트하세요.",
   "agentChat.fallback.updatePhone": "이 에이전트와 채팅하려면 이 폰의 Dure를 업데이트하세요.",
+  "talk.receipt.sent": "전송됨",
+  "talk.receipt.read": "읽음",
+  "talk.receipt.answered": "답변됨",
 };
