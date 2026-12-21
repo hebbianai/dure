@@ -3,7 +3,7 @@
 // runs each by its `action`. A new entry is added here.
 import { t } from "@/lib/i18n";
 
-export type WorkRowMenuAction = "mute" | "unmute" | "showInSpace";
+export type WorkRowMenuAction = "openBeside" | "mute" | "unmute" | "showInSpace";
 
 export interface WorkRowMenuEntry {
 	readonly action: WorkRowMenuAction;
@@ -21,7 +21,8 @@ export interface WorkRowMenuContext {
 /** The entries of a row, in the order they show. A conversation whose agent
  * this app doesn't list has only what works without the agent's record. */
 export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRowMenuEntry[] {
-	const entries: WorkRowMenuEntry[] = [];
+	// Every row has a conversation's place, with or without the agent's record.
+	const entries: WorkRowMenuEntry[] = [{ action: "openBeside", label: t("work.conversations.openBeside") }];
 	if (context.appAgent) {
 		entries.push({ action: "showInSpace", label: t("work.detail.showInSpace") });
 	}

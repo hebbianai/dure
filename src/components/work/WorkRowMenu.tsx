@@ -1,4 +1,4 @@
-import { Bell, BellOff, LayoutGrid, type LucideIcon } from "lucide-react";
+import { Bell, BellOff, Columns2, LayoutGrid, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import {
@@ -15,6 +15,7 @@ import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { type WorkRowMenuAction, workRowMenuEntries } from "@/lib/work/workRowMenu";
 
 const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
+	openBeside: Columns2,
 	showInSpace: LayoutGrid,
 	mute: BellOff,
 	unmute: Bell,
@@ -29,7 +30,9 @@ export function WorkRowMenu({ row, children }: { row: WorkRow; children: ReactNo
 	const agent = row.agent?.app;
 	const notifications = useAgentNotificationsMute(agent?.id);
 	const select = useWorkConversationStore((state) => state.select);
+	const openBeside = useWorkConversationStore((state) => state.openBeside);
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
+		openBeside: () => openBeside(row.key),
 		showInSpace: () => agent && revealAgent(agent.id),
 		mute: notifications.toggle,
 		unmute: notifications.toggle,
