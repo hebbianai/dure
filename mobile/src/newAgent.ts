@@ -1,13 +1,13 @@
 /** The phone's closed adapter for agent_spawn.start.v1; no launch fallback. */
 export const NEW_CAPABILITY = "agent_spawn.start.v1";
 export const NEW_DRAFT_KEY = "dure.phone.new.v1";
-export const NEW_REQUEST_LIMIT = 256 * 1024;
+const NEW_REQUEST_LIMIT = 256 * 1024;
 
 export type NewPlace =
 	| { kind: "no_project" }
 	| { kind: "project"; projectId: string }
 	| { kind: "folder"; path: string };
-export type ExecutionProfile =
+type ExecutionProfile =
 	| { kind: "provider_default" }
 	| {
 			kind: "credential_reference";

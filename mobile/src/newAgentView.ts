@@ -30,7 +30,7 @@ import {
 	type NewResult,
 } from "./newAgent";
 
-export interface NewComputer {
+interface NewComputer {
 	id: string;
 	label: string;
 	reachable: boolean;
