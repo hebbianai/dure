@@ -83,7 +83,7 @@ function cutOff() {
 }
 
 function backend(result = inspected, { capabilities = ["storage.v1", "storage.time_limit.v1", "projects.list"], deadlineMs = 185_000 } = {}) {
-  const profile = { id: "local", deadlineMs, expected: { capabilities } };
+  const profile = { id: "local", transport: { kind: "local" }, deadlineMs, expected: { capabilities } };
   const transportOptions = { resolveSshReferences: () => [] };
   const requests = [];
   // Projects as projects.list gives them, for a --project given by name.
