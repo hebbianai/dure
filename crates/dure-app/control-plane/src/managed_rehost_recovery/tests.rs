@@ -77,6 +77,37 @@ impl ConversationRecords for ScriptedRecords {
     }
 }
 
+/// Its answer for every operation it is asked to publish.
+struct ScriptedPublisher {
+    answer: Result<Publication, String>,
+    calls: AtomicUsize,
+}
+
+impl ScriptedPublisher {
+    fn answering(answer: Result<Publication, String>) -> Self {
+        Self {
+            answer,
+            calls: AtomicUsize::new(0),
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+impl RehostPublisher for ScriptedPublisher {
+    fn publish<'a>(
+        &'a self,
+        operation: &'a PendingManagedRehostOperation,
+    ) -> BoxFuture<'a, Result<Publication, String>> {
+        assert_eq!(operation.operation_id, OPERATION_ID);
+        assert_eq!(operation.source_session_id, SOURCE_SESSION);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::ready(self.answer.clone()))
+    }
+}
+
 fn discovery_root() -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -140,9 +171,25 @@ async fn sweep_with(
     resumer: Arc<ScriptedResumer>,
     records: &ScriptedRecords,
 ) -> SweepReport {
-    sweep(root.to_path_buf(), resumer, records, Duration::ZERO)
-        .await
-        .unwrap()
+    let nobody = ScriptedPublisher::answering(Ok(Publication::NoAgent));
+    sweep_publishing(root, resumer, records, &nobody).await
+}
+
+async fn sweep_publishing(
+    root: &Path,
+    resumer: Arc<ScriptedResumer>,
+    records: &ScriptedRecords,
+    publisher: &ScriptedPublisher,
+) -> SweepReport {
+    sweep(
+        root.to_path_buf(),
+        resumer,
+        records,
+        publisher,
+        Duration::ZERO,
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -346,11 +393,13 @@ async fn young_reservations_stay_with_the_client_that_admitted_them() {
     strand(root.path(), false);
     let resumer = ScriptedResumer::refusing("hmux_managed_rehost_source_changed");
     let records = ScriptedRecords::answering(true);
+    let publisher = ScriptedPublisher::answering(Ok(Publication::Published));
 
     let report = sweep(
         root.path().to_path_buf(),
         Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
         &records,
+        &publisher,
         Duration::from_secs(60 * 60),
     )
     .await
@@ -392,6 +441,101 @@ async fn a_resumed_or_vanished_operation_is_finished_without_expiry() {
         // The scripted resumer wrote no receipt; the sweep itself never
         // removes a record that it did not prove refused.
         assert_eq!(pending(root.path()), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_operation_the_sweep_ran_to_its_receipt_is_published_to_its_agent() {
+    let vanished = ResumeFailure {
+        code: "hmux_managed_rehost_intent_not_found".into(),
+        message: "fixture".into(),
+    };
+    // One that vanished was finished, and published, by whoever ran it.
+    for (outcome, published) in [(Ok(()), 1), (Err(vanished), 0)] {
+        let root = discovery_root();
+        strand(root.path(), true);
+        let publisher = ScriptedPublisher::answering(Ok(Publication::Published));
+
+        let report = sweep_publishing(
+            root.path(),
+            ScriptedResumer::new(outcome),
+            &ScriptedRecords::answering(false),
+            &publisher,
+        )
+        .await;
+
+        assert_eq!(publisher.calls(), published);
+        assert_eq!(
+            report,
+            SweepReport {
+                resumed: 1,
+                published,
+                ..SweepReport::default()
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_publication_that_fails_or_finds_no_agent_leaves_the_rest_of_the_sweep_as_it_was() {
+    for (answer, unpublished) in [
+        (
+            Err("agent_runtime_native_rehost_explicit_recovery_required: fixture".to_string()),
+            1,
+        ),
+        (Ok(Publication::NoAgent), 0),
+    ] {
+        let root = discovery_root();
+        strand(root.path(), true);
+        let publisher = ScriptedPublisher::answering(answer);
+
+        let report = sweep_publishing(
+            root.path(),
+            ScriptedResumer::new(Ok(())),
+            &ScriptedRecords::answering(false),
+            &publisher,
+        )
+        .await;
+
+        assert_eq!(publisher.calls(), 1);
+        assert_eq!(
+            report,
+            SweepReport {
+                resumed: 1,
+                unpublished,
+                ..SweepReport::default()
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_operation_that_was_not_run_to_its_receipt_is_never_published() {
+    // Refused, kept for the next sweep, and ended because its conversation
+    // went on in another session.
+    for (outcome, went_on) in [
+        (Err("hmux_managed_rehost_unavailable"), false),
+        (Err("hmux_recovery_busy"), false),
+        (Ok(()), true),
+    ] {
+        let root = discovery_root();
+        strand(root.path(), false);
+        let resumer = match outcome {
+            Ok(()) => ScriptedResumer::new(Ok(())),
+            Err(code) => ScriptedResumer::refusing(code),
+        };
+        let publisher = ScriptedPublisher::answering(Ok(Publication::Published));
+
+        let report = sweep_publishing(
+            root.path(),
+            resumer,
+            &ScriptedRecords::answering(went_on),
+            &publisher,
+        )
+        .await;
+
+        assert_eq!(publisher.calls(), 0, "{outcome:?} went_on={went_on}");
+        assert_eq!(report.published, 0);
     }
 }
 

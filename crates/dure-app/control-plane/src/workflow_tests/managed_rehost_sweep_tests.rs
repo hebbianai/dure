@@ -117,11 +117,13 @@ async fn a_reservation_for_an_older_record_never_runs_once_the_writer_is_gone() 
     strand(journal.path(), OLDER);
     strand(journal.path(), CURRENT);
     let resumer = Arc::new(WriterGone::default());
+    let publisher: &ServiceState = &state;
 
     let report = sweep(
         journal.path().to_path_buf(),
         Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
         state.store.as_ref(),
+        publisher,
         Duration::ZERO,
     )
     .await
@@ -133,6 +135,9 @@ async fn a_reservation_for_an_older_record_never_runs_once_the_writer_is_gone() 
         report,
         SweepReport {
             resumed: 1,
+            // Published to the Agent bound to its source, the current one;
+            // the scripted resumer wrote no receipt to publish.
+            unpublished: 1,
             ended: 1,
             ..SweepReport::default()
         }

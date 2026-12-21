@@ -28,13 +28,18 @@
 //! writes it. One whose replacement already reached the managed create ledger
 //! is resumed as before, because that replacement holds the conversation
 //! until it finishes.
+//!
+//! One it finished is published to the Agent whose binding still names its
+//! source, as `dure hmux rehost publish` would (#2958). Without that, the
+//! client that admitted it is gone, and its session runs without the
+//! Agent's name. An Agent bound elsewhere since is left as it is.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dure_app::{AgentSpawnParentV1, ProviderIdV1};
+use dure_app::{AgentSpawnParentV1, OperationIdV1, ProviderIdV1};
 use dure_app_sqlite::SqliteDomainStore;
 use futures_util::future::BoxFuture;
 use hmux_client::recovery_journal::{
@@ -44,6 +49,8 @@ use hmux_client::recovery_journal::{
 use hmux_client::{ManagedSessionRehoster, refused_for_conversation_writer};
 use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE;
 
+use crate::agent_runtime_native_rehost::request::publish_completed;
+use crate::agent_runtime_session_lookup::session_agent;
 use crate::{HmuxToolchainIdentity, ServiceState};
 
 #[cfg(test)]
@@ -71,6 +78,7 @@ pub(crate) async fn run(state: Arc<ServiceState>) {
             state.hmux_identity.discovery_root.clone(),
             resumer,
             state.store.as_ref(),
+            state.as_ref(),
             MINIMUM_PENDING_AGE,
         )
         .await
@@ -137,6 +145,51 @@ impl ConversationRecords for SqliteDomainStore {
             )
             .await
             .map_err(|error| error.to_string())
+        })
+    }
+}
+
+/// What became of publishing a finished operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Publication {
+    /// The Agent bound to its source now runs in its replacement.
+    Published,
+    /// No Agent's binding names its source: nobody is moved.
+    NoAgent,
+}
+
+/// Publishes an operation this sweep finished to the Agent its source
+/// belongs to. Production asks this backend; tests script the answer.
+pub(crate) trait RehostPublisher: Send + Sync {
+    fn publish<'a>(
+        &'a self,
+        operation: &'a PendingManagedRehostOperation,
+    ) -> BoxFuture<'a, Result<Publication, String>>;
+}
+
+impl RehostPublisher for ServiceState {
+    fn publish<'a>(
+        &'a self,
+        operation: &'a PendingManagedRehostOperation,
+    ) -> BoxFuture<'a, Result<Publication, String>> {
+        Box::pin(async move {
+            let (session, workspace) =
+                (&operation.source_session_id, &operation.source_workspace_id);
+            let Some(agent_id) = session_agent(self, session, workspace).await else {
+                return Ok(Publication::NoAgent);
+            };
+            let operation_id = OperationIdV1::new(operation.operation_id.as_str())
+                .map_err(|error| error.to_string())?;
+            publish_completed(
+                self,
+                agent_id,
+                operation_id,
+                session.clone(),
+                workspace.clone(),
+            )
+            .await
+            .map(|_| Publication::Published)
+            .map_err(|error| format!("{}: {}", error.code, error.message))
         })
     }
 }
@@ -221,6 +274,11 @@ fn disposition(outcome: &Result<(), ResumeFailure>) -> Disposition {
 pub(crate) struct SweepReport {
     /// Operations whose receipt now exists.
     pub(crate) resumed: usize,
+    /// Of those, the ones published to the Agent bound to their source.
+    pub(crate) published: usize,
+    /// Of those, the ones whose publication failed. The record is completed,
+    /// so no later sweep tries again; `dure hmux rehost publish` can.
+    pub(crate) unpublished: usize,
     /// Reserved records removed because resumption refused and nothing
     /// destructive had happened.
     pub(crate) expired: usize,
@@ -236,6 +294,25 @@ pub(crate) struct SweepReport {
 impl SweepReport {
     fn changed(&self) -> bool {
         self.resumed > 0 || self.expired > 0 || self.ended > 0
+    }
+
+    /// Counts what became of publishing one finished operation.
+    fn note_publication(
+        &mut self,
+        operation: &PendingManagedRehostOperation,
+        published: Result<Publication, String>,
+    ) {
+        let id = &operation.operation_id;
+        match published {
+            Ok(Publication::Published) => self.published += 1,
+            Ok(Publication::NoAgent) => eprintln!(
+                "dure-control-plane: no Agent is bound to the source of managed rehost {id}; nothing was published"
+            ),
+            Err(error) => {
+                self.unpublished += 1;
+                eprintln!("dure-control-plane: could not publish managed rehost {id}: {error}");
+            }
+        }
     }
 
     /// Counts one retirement attempt for `cause`, and says why it happened.
@@ -270,8 +347,14 @@ impl fmt::Display for SweepReport {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "resumed={} expired={} ended={} retained={} deferred={}",
-            self.resumed, self.expired, self.ended, self.retained, self.deferred
+            "resumed={} published={} unpublished={} expired={} ended={} retained={} deferred={}",
+            self.resumed,
+            self.published,
+            self.unpublished,
+            self.expired,
+            self.ended,
+            self.retained,
+            self.deferred
         )
     }
 }
@@ -283,11 +366,13 @@ impl fmt::Display for SweepReport {
 /// operation lock already serializes executors, and a sweep must not launch
 /// several providers at once on a machine that is still coming back. An
 /// operation whose conversation `records` say went on ends without running,
-/// unless its replacement already reached the managed create ledger.
+/// unless its replacement already reached the managed create ledger. One it
+/// runs to its receipt goes to `publisher`.
 pub(crate) async fn sweep(
     discovery_root: PathBuf,
     resumer: Arc<dyn PendingRehostResumer>,
     records: &dyn ConversationRecords,
+    publisher: &dyn RehostPublisher,
     minimum_age: Duration,
 ) -> Result<SweepReport, String> {
     let now_unix_ms: u64 = SystemTime::now()
@@ -340,6 +425,12 @@ pub(crate) async fn sweep(
                     "dure-control-plane: resumed stranded managed rehost {}",
                     operation.operation_id
                 );
+                // Only one this sweep ran: a vanished one was finished, and
+                // published, by whoever ran it.
+                if outcome.is_ok() {
+                    let published = publisher.publish(&operation).await;
+                    report.note_publication(&operation, published);
+                }
             }
             Disposition::Retry => report.retained += 1,
             Disposition::Retire(cause) => {
