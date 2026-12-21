@@ -670,8 +670,9 @@ mod tests {
     const OLDER: &str = "backend.connection.persistent";
 
     /// The app checks its accounts itself unless the backend it runs here
-    /// checks them: a macOS backend, one from before backends checked, one
-    /// on another machine, and none leave them to the app.
+    /// checks them: a backend that does not say it does (as on macOS, or
+    /// from before backends checked), one on another machine, and none leave
+    /// them to the app.
     #[test]
     fn the_app_checks_its_accounts_unless_its_backend_here_checks_them() {
         assert!(checks_beside(None));

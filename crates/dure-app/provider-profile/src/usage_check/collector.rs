@@ -191,6 +191,8 @@ impl UsageAccount {
 
 struct AccountsInner<T> {
     loaded: bool,
+    /// The file as last loaded, to load again only once it changed.
+    loaded_stamp: Option<Vec<crate::conversation_files::Stamp>>,
     accounts: BTreeMap<String, UsageAccount>,
     snapshots: BTreeMap<String, AccountUsageSnapshot<T>>,
 }
@@ -199,6 +201,7 @@ impl<T> Default for AccountsInner<T> {
     fn default() -> Self {
         Self {
             loaded: false,
+            loaded_stamp: None,
             accounts: BTreeMap::new(),
             snapshots: BTreeMap::new(),
         }
@@ -351,18 +354,22 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
 
     /// Whether this host checks the accounts (`true`, as at the start), or
     /// defers to another host that checks the same Dure home. A round under
-    /// way stops before its next account; a host that checks here again
-    /// checks at once, from the readings as the file holds them, so the
-    /// accounts are never checked twice over nor left unchecked across the
-    /// change. Saying the same again changes nothing.
+    /// way stops before its next account, and nothing more of it is kept; a
+    /// host that checks here again checks at once, going on from the
+    /// readings as the file holds them, so the accounts are never checked
+    /// twice over nor left unchecked across the change. Saying the same
+    /// again changes nothing.
     pub fn check_here(&self, here: bool) {
+        // Under the lock, a record either lands before the change or sees it.
+        let mut inner = self.inner.lock().unwrap();
         let switched = self.checks_here.send_if_modified(|checks_here| {
             let switched = *checks_here != here;
             *checks_here = here;
             switched
         });
         if switched {
-            self.inner.lock().unwrap().loaded = false;
+            inner.loaded = false;
+            self.load_if_needed(&mut inner);
         }
     }
 
@@ -386,14 +393,24 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         Ok(self.dure_home.root()?.join(R::CACHE_FILE_NAME))
     }
 
+    /// Loads the readings from the file: once while this host checks, as
+    /// only it writes them then, and again each time the other host wrote
+    /// them while this host defers.
     fn load_if_needed(&self, inner: &mut AccountsInner<R::Reading>) {
-        // A host that defers reads the other host's latest each time.
         if inner.loaded && self.checks_here() {
             return;
         }
+        let Ok(path) = self.cache_path() else {
+            inner.loaded = true;
+            return;
+        };
+        let stamp = crate::conversation_files::stamps(&path).ok();
+        if inner.loaded && stamp == inner.loaded_stamp {
+            return;
+        }
         inner.loaded = true;
+        inner.loaded_stamp = stamp;
         inner.snapshots.clear();
-        let Ok(path) = self.cache_path() else { return };
         if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > MAX_CACHE_BYTES) {
             return;
         }
@@ -524,8 +541,15 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         let mut read = true;
         let mut checks_here = self.checks_here.subscribe();
         loop {
-            // Never closed: `self` holds the sender.
-            let _ = checks_here.wait_for(|here| *here).await;
+            // A host that defers waits, taking in the wakes meant for its
+            // rounds: none is left to start a second round right after the
+            // one it runs when it checks here again.
+            while !self.checks_here() {
+                tokio::select! {
+                    _ = checks_here.changed() => {}
+                    _ = self.signals.wake.notified() => {}
+                }
+            }
             let round = self.refresh().await;
             // Reading again after a round that read nothing means what
             // stopped it, most often the network, is back: providers still
@@ -692,10 +716,13 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     }
 
     /// Keeps one renewal of the account's login with its snapshot. Returns
-    /// false when the catalog no longer holds the account in that directory.
+    /// false when the catalog no longer holds the account in that directory,
+    /// or while this host defers, so no renewal starts then.
     fn record_renewal(&self, account: &UsageAccount, renewal: LoginRenewal) -> bool {
         let key = credential_key(account.credential_id.as_deref());
-        let mut inner = self.inner.lock().unwrap();
+        let Some(mut inner) = self.writable() else {
+            return false;
+        };
         if inner
             .accounts
             .get(&key)
@@ -729,13 +756,10 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         attempted_at: u64,
         result: Result<R::Reading, &'static str>,
     ) {
-        // A check that was under way when this host began to defer leaves
-        // the file to the host that checks now.
-        if !self.checks_here() {
-            return;
-        }
         let key = credential_key(account.credential_id.as_deref());
-        let mut inner = self.inner.lock().unwrap();
+        let Some(mut inner) = self.writable() else {
+            return;
+        };
         let Some(current) = inner.accounts.get(&key) else {
             return;
         };
@@ -756,6 +780,14 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         }
         apply_check(snapshot, attempted_at, result);
         let _ = self.persist(&inner.snapshots);
+    }
+
+    /// The readings, to change and write, unless this host defers: the
+    /// other host's then, they are never changed here. Decided under the
+    /// lock [`Self::check_here`] changes it under.
+    fn writable(&self) -> Option<std::sync::MutexGuard<'_, AccountsInner<R::Reading>>> {
+        let inner = self.inner.lock().unwrap();
+        self.checks_here().then_some(inner)
     }
 
     fn persist(
