@@ -159,13 +159,6 @@ interface UnifiedGroup {
 
 export interface UnifiedListing {
   readonly groups: UnifiedGroup[];
-  /**
-   * 살아 있는데 사이드바에 자리가 없어 그리지 않은 세션의 수.
-   *
-   * 안 그리는 것은 소유자 결정이지만(2026-08-12), 몇 개인지 아무 데도 안 적으면
-   * 사용자는 세션이 사라졌다고 읽는다.
-   */
-  readonly hidden: number;
 }
 
 /**
@@ -486,7 +479,6 @@ export function buildUnifiedListing(
   const byDesktop = new Map<string, UnifiedRow[]>();
   const byHost = new Map<string, { holder: Holder; rows: UnifiedRow[] }>();
   const seen = new Set<string>();
-  let hidden = 0;
 
   const place = (source: UnifiedSource): void => {
     const key = rowKey(source);
@@ -514,9 +506,8 @@ export function buildUnifiedListing(
       byHost.set(holder.hubId, host);
       return;
     }
-    // 자리가 없거나, 자리는 있는데 그 데스크탑이 순서에 없다(노트북 화면이 방금
-    // 지운 데스크탑이다). 어느 쪽이든 폰이 되살릴 자리가 아니다.
-    hidden += 1;
+    // No seat, or a seat in a desktop the order no longer has (the laptop just
+    // deleted it): either way not a place the phone brings back.
   };
 
   for (const source of preferredSources(input, accounts)) place(source);
@@ -548,7 +539,7 @@ export function buildUnifiedListing(
   );
   for (const host of hosts) groups.push({ label: host.holder.label, rows: host.rows });
 
-  return { groups, hidden };
+  return { groups };
 }
 
 

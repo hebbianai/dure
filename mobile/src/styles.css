@@ -2164,7 +2164,6 @@ img.session-row__provider { border-radius: 3px; }
   white-space: nowrap;
 }
 .session-row__text--mono { font-family: var(--font-mono); }
-.home__list { flex: none; gap: 2px; padding: 0 12px; }
 .session-row__field { display: flex; align-items: center; gap: 4px; min-width: 0; flex-shrink: 0; max-width: 100%; }
 /* The last field has the room the others leave. Once it has none the branch
    is cut, never the words before it. */
@@ -2386,68 +2385,6 @@ img.session-row__provider { border-radius: 3px; }
    is the group heading every other list uses. */
 .list__heading {
   list-style: none;
-}
-
-/* Under Home's 12px gutter the rows keep an 8px press margin, so their marks
-   stand at 20. The heading stands on that column too, not on the gutter
-   (2026-09-15 승연: "텍스트만 앞으로 튀어나와").
-
-   Vertically it belongs to the rows under it, so the air is split 2:1 — 24
-   over the label, 4 under it, on the list's own 2px row gap. Text to text
-   that is 36 to the row above (a row step is 24: 10 + 2 + 12) and 18 to the
-   first row it names. `.group-heading`'s 16/8 put the label 28 over and 22
-   under — nearly centred between the groups, and it read as a loose line
-   rather than the head of one (2026-09-15 승연: "한 덩어리처럼 잘 안 보이는데").
-   A heading that opens the list stands where a first row's title would, 12
-   in from the list's edge. */
-.home__list .list__heading {
-  padding: 24px 8px 4px;
-}
-
-.home__list .list__heading:first-child {
-  padding-top: 12px;
-}
-
-.home__list .group-heading {
-  margin: 0;
-}
-
-/* The Ended fold (censusView `endedFold`): a group heading that opens. Its
-   words stand where a heading's do, 24 under the row above and 4 over the
-   first row it opens, and the button's tap height reaches up into that air
-   rather than pushing the rows down. The chevron stands on the rows' mark
-   column, the words on their title column (8 + 16 + 8), as on the desktop's
-   Work list. */
-.home__list .home__fold {
-  padding: 0 8px;
-}
-
-.home__fold-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: var(--tap-min);
-  padding: 24px 0 4px;
-  border: 0;
-  background: none;
-  color: var(--muted-foreground);
-  text-align: left;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.home__list .home__fold:first-child .home__fold-toggle {
-  padding-top: 12px;
-}
-
-.home__fold-toggle:active,
-.home__fold-toggle:active .group-heading,
-.home__fold-toggle:active .group-heading__count {
-  color: var(--foreground);
-}
-
-.home__fold-toggle[aria-expanded="true"] .home__fold-chevron {
-  transform: rotate(90deg);
 }
 
 /* ── One session, and the tray that drives it ───────────────────────────────

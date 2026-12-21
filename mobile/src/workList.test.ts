@@ -111,7 +111,7 @@ function model(hubs: HubSessions[], sources: RecentSource[] = [], placed = false
 }
 
 const listOf = (census: CensusModel, first?: string): WorkList =>
-	projectWork(census, now, first === undefined ? {} : { first }).list;
+	projectWork(census, first === undefined ? {} : { first }).list;
 const names = (items: readonly WorkItem[]) => items.map((item) => workItemName(item));
 /** Each group as its name ("(pinned)" for the pinned ones, none where no
  * project is known), then its rows' names. */

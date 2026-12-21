@@ -362,15 +362,14 @@ export function workScopes(list: WorkList): {
 	};
 }
 
-/** Home as the Work list draws it at `now`: every row its computers list,
+/** Home as the Work list draws it: every row its computers list,
  * whatever Space a computer seats it in, the agents that wait on the person,
  * and the server keys that do. */
 export function projectWork(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "rests" | "said">,
-	now: number,
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said">,
 	options: WorkListOptions = {},
 ): { readonly rows: readonly HomeRow[]; readonly list: WorkList; readonly keys: readonly KeyAskCard[] } {
-	const { rows } = homeRows(model, now, true);
+	const { rows } = homeRows(model, true);
 	return {
 		rows,
 		list: workList(rows, model.said ?? [], needsYou(rows), options),

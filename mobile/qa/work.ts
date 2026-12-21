@@ -94,16 +94,16 @@ function conversation(): HTMLElement {
 		showFile: async () => {},
 	});
 	const page = renderAgentChatScreen(
-		{ title: OPEN_TALK.agent, machine: "web · MacBook Pro", waiting: waitingElsewhere(projectWork(model, now).list, open) },
+		{ title: OPEN_TALK.agent, machine: "web · MacBook Pro", waiting: waitingElsewhere(projectWork(model).list, open) },
 		{ back: () => {}, chat: (container) => view.mount(container), work: () => {} },
 	);
 	// Open, it reads its messages; under the list it stays as it was drawn.
 	if (alone) view.setVisible(true);
 	// A message from another conversation, over this one (`incomingBanner.ts`).
-	const items = workItems(projectWork(model, now).list).filter((item) => item.talk && item.waits && item.talk.key !== open.talk);
+	const items = workItems(projectWork(model).list).filter((item) => item.talk && item.waits && item.talk.key !== open.talk);
 	const came =
 		scene === "incoming-plain"
-			? workItems(projectWork(model, now).list).find((item) => item.talk && workItemName(item) === "docs lead" && !incomingWaits(item))
+			? workItems(projectWork(model).list).find((item) => item.talk && workItemName(item) === "docs lead" && !incomingWaits(item))
 			: (items.find((item) => workItemName(item) === "atlas lead") ?? items[0]);
 	if (alone && scene !== "open" && came) {
 		// Drawn as it arrives: at the time of its message.
