@@ -2,7 +2,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::agent_conversation::AgentConversationService;
-use crate::codex_app_server_protocol::{refuses_turn_pages, whole_thread_params};
+use crate::codex_app_server_protocol::{
+    has_nothing_to_resume, refuses_turn_pages, whole_thread_params,
+};
 use crate::codex_connection_driver_protocol::{
     THREAD_ATTACH_METHOD, supports_thread_attach, thread_attach_params,
 };
@@ -225,8 +227,12 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
 /// attach still opens:
 /// - the whole thread for Codex 0.129.0 to 0.150, which refuse
 ///   `excludeTurns` ([`refuses_turn_pages`]);
-/// - a thread without a saved turn yet: Codex finds nothing to resume, and
-///   the driver answers with the start it holds.
+/// - a thread without a saved turn yet: Codex finds nothing to resume
+///   ([`has_nothing_to_resume`]), and the driver answers with the start it
+///   holds.
+///
+/// Any other refusal is the attach's failure: asked again through the
+/// driver, a long thread would be read whole.
 async fn resume_thread(
     client: &JsonRpcSocketClient,
     through_driver: bool,
@@ -240,7 +246,7 @@ async fn resume_thread(
             let whole = whole_thread_params(params);
             open_thread(client, through_driver, "thread/resume", whole).await
         }
-        Err(error) if through_driver && error.code.starts_with("request_failed_") => {
+        Err(error) if through_driver && has_nothing_to_resume(&error) => {
             open_thread(client, through_driver, "thread/resume", params).await
         }
         reply => reply,

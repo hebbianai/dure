@@ -302,9 +302,11 @@ async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
 /// with every turn in one message, which a long thread carried past what the
 /// driver reads: the driver ended, and its Codex with it, in the middle of a
 /// turn (#3099). Before the thread's first turn Codex has nothing to resume,
-/// and the driver answers with the start it holds.
+/// and the driver answers with the start it holds. Any other refusal fails
+/// the attach rather than going through the driver.
 #[tokio::test]
 async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use crate::codex_connection_driver_protocol::thread_attach_params;
@@ -318,9 +320,10 @@ async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
     let endpoint = temporary.path().join("app.sock");
     let cwd = temporary.path().to_string_lossy().into_owned();
     let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let refusing = Arc::new(AtomicBool::new(false));
     let listener = bind_endpoint(&upstream_path).unwrap();
     let server = {
-        let (asked, cwd) = (Arc::clone(&asked), cwd.clone());
+        let (asked, refusing, cwd) = (Arc::clone(&asked), Arc::clone(&refusing), cwd.clone());
         tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
@@ -340,6 +343,7 @@ async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
                     "account/read" => json!({ "account": { "type": "apiKey" } }),
                     "config/read" => json!({ "config": {} }),
                     "thread/start" => json!({ "thread": thread, "cwd": cwd }),
+                    "thread/resume" if refusing.load(Ordering::SeqCst) => json!(null),
                     "thread/resume" if saved => json!({
                         "thread": thread,
                         "cwd": cwd,
@@ -361,10 +365,12 @@ async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
                     ));
                 }
                 let reply = if result.is_null() {
-                    let refused = if method == "thread/resume" {
-                        "no rollout found for thread id thread-history"
-                    } else {
-                        "unavailable"
+                    let refused = match method {
+                        "thread/resume" if refusing.load(Ordering::SeqCst) => {
+                            "thread-history is being archived"
+                        }
+                        "thread/resume" => "no rollout found for thread id thread-history",
+                        _ => "unavailable",
                     };
                     json!({ "id": id, "error": { "code": -32600, "message": refused } })
                 } else {
@@ -428,21 +434,23 @@ async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
             &settings,
             Arc::clone(&service),
         )
-        .await
-        .unwrap();
+        .await?;
         if let Some(detach) = attached.connection.detach() {
             detach.await;
         }
         attached.handler.abort();
+        Ok::<_, crate::structured_provider_runtime::StructuredProviderRuntimeErrorV1>(())
     };
 
-    reattach().await;
+    reattach().await.unwrap();
     earlier(
         "turn/start",
         json!({ "threadId": "thread-history", "input": [] }),
     )
     .await;
-    reattach().await;
+    reattach().await.unwrap();
+    refusing.store(true, Ordering::SeqCst);
+    let refused = reattach().await.unwrap_err();
 
     assert!(!driver.is_finished(), "the driver keeps running");
     assert_eq!(
@@ -453,7 +461,14 @@ async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
             // answers with the start it holds.
             "thread/resume excludeTurns=true includeTurns=null",
             "thread/resume excludeTurns=true includeTurns=null",
+            // Refused for another reason: no second ask through the driver,
+            // which would read the whole thread.
+            "thread/resume excludeTurns=true includeTurns=null",
         ],
+    );
+    assert_eq!(
+        refused.detail.as_deref(),
+        Some("thread/resume: thread-history is being archived"),
     );
     drop(input);
     driver.abort();
