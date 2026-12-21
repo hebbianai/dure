@@ -3,7 +3,7 @@ import { dureCommandLine } from "./dure-command-line.mjs";
 import { collectManagedRehostCommand } from "./managed-rehost-command.mjs";
 import {
   BACKEND_RECOVERY, collectManagedRehostPreview, formatManagedRecoveryCommands, formatNameCandidates,
-  formatRecoveryOutcome, managedRehostFinishCommand, restartNowLines,
+  formatRecoveryOutcome, managedRehostFinishCommand, nativeSourceUnavailable, restartNowLines,
 } from "./managed-rehost-preview.mjs";
 import { collectManagedRehostPublication } from "./managed-rehost-publication.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
@@ -144,6 +144,19 @@ export async function collectManagedRehostNamed({
     });
     // The restart's own target did not start: the backend parked it again.
     if (report.error?.remoteCode === "agent_runtime_repair_required") return parkedRestart(prepared, report.error);
+    // A change under way refuses the switch, as a move whose commit has not
+    // recorded its new session yet (#3243). Its outcome is not unknown: the
+    // runtime shows the change, and the resume refuses as it does for that
+    // runtime before any switch.
+    if (report.error?.remoteCode === "agent_runtime_transition_conflict") {
+      const current = await collectAgentRuntimeCommand({ args: ["get", prepared.agentId],
+        resolveBackend: async () => backend, requestBackend });
+      if (current.ok && current.result.state === "transitioning") {
+        const { schemaVersion, name, nativeExecution } = prepared;
+        return { schemaVersion, name, nativeExecution, ok: false, error: nativeSourceUnavailable(current.result),
+          agentId: prepared.agentId, observation: current.result, publication: "not_requested" };
+      }
+    }
     const receipt = report.ok ? report.result.receipt : undefined;
     if (!receipt || receipt.authority?.interactionProfile !== targetInteractionProfile ||
         receipt.selectionRevision <= expectedSourceRevision) {
