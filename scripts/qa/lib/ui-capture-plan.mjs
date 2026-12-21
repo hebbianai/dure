@@ -15,11 +15,6 @@ export const UI_CAPTURE_BASE_BRANCHES = Object.freeze(["upstream/main", "origin/
  * state by its `?scene=` names them in `scenes`; each is captured.
  */
 export const UI_CAPTURE_FIXTURES = Object.freeze({
-  "provider-colors": {
-    page: "scripts/qa/provider-colors.fixture.html",
-    viewport: { width: 1440, height: 1500 },
-    about: "Every provider in the Work list, New run control and Chat header, with Claude status separation",
-  },
   app: {
     page: "index.html",
     viewport: { width: 1440, height: 900 },
@@ -67,6 +62,11 @@ export const UI_CAPTURE_FIXTURES = Object.freeze({
     page: "scripts/qa/provider-cli-update.fixture.html",
     viewport: { width: 980, height: 700 },
     about: "Agent CLI update results",
+  },
+  "provider-colors": {
+    page: "scripts/qa/provider-colors.fixture.html",
+    viewport: { width: 1440, height: 1500 },
+    about: "Every provider in the Work list, New run control and Chat header, with Claude status separation",
   },
   "schedule-workspace": {
     page: "scripts/qa/schedule-workspace.fixture.html",
