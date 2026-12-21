@@ -71,7 +71,7 @@ describe("dure send --json when the send fails", () => {
     [["worker", "--track", "--no-enter", "hello"], "--track sends a message that is always submitted"],
     [["worker", "--stdin", "hello"], "Choose exactly one input source"],
   ])("reports %j, which it refuses before any target is read, as invalid arguments", async (args, words) => {
-    const c = await send([...args, "--json"], { backend: null });
+    const c = await send([args[0], "--json", ...args.slice(1)], { backend: null });
     const report = JSON.parse(c.printed);
     expect(report).toMatchObject({ apiVersion: "dure.send/v1", ok: false,
       error: { code: "dure_send_invalid_arguments", deliveryState: NOT_SENT } });

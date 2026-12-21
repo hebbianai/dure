@@ -42,6 +42,7 @@ mod replies;
 mod route;
 mod stretch;
 
+pub(crate) use direct::Said;
 pub(crate) use files::{Beginning, Carried, UploadError};
 pub(crate) use route::{AnsweredBy, Mention, Planned, Reading};
 

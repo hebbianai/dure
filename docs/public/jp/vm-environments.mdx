@@ -164,4 +164,4 @@ dure environment resume --id ENVIRONMENT_ID --revision CURRENT_REVISION
 dure environment destroy --id ENVIRONMENT_ID --revision CURRENT_REVISION
 ~~~
 
-コマンドはローカルバックエンドを対象とし、JSON を返します。`doctor` は `--json` を付けない場合、手順ごとに 1 行を出力します。作成は保留中のレコードの受け付けを返すだけなので、完了は `list` で確認してください。応答を受け取れずに再試行するときは、返された `requestId` をそのまま使ってください。ライフサイクルを変更する前に、最新の revision を読み取ってください。
+コマンドはローカルバックエンドを対象とし、JSON を返します。`doctor` は `--json` を付けない場合、手順ごとに 1 行を出力します。作成は保留中のレコードの受け付けを返すだけなので、完了は `list` で確認してください。応答を受け取れずに再試行するときは、返された `requestId` をそのまま使ってください。ライフサイクルを変更する前に、最新の revision を読み取ってください。`--id` には環境 ID の全体、または `doctor` が表示するように `env-` に続く 6 文字以上を指定できます。

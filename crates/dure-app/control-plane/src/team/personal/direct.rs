@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dure_team::ask::Question;
 use dure_team::conversation::{Message, Range};
 use dure_team::home::HomeChange;
 use dure_team::host::{Among, Command, Reply, Served};
@@ -20,6 +21,14 @@ use super::{Decided, Opened, PersonalError, Who, refused_as_unavailable};
 /// How many of an agent's messages after the person last wrote to it answer
 /// them: a line on what it checks, the answer, and one more (#3151).
 const ANSWERING: usize = 3;
+
+/// What an agent says to its person: its words, the files it uploaded for
+/// them, and what it asks (#2843).
+pub(crate) struct Said {
+    pub(crate) text: String,
+    pub(crate) attachments: Vec<AttachmentId>,
+    pub(crate) ask: Option<Question>,
+}
 
 impl Opened {
     /// The person's own words at this exact place, while the message is
@@ -86,16 +95,15 @@ impl Opened {
     /// their direct conversation, opened first if it must be: where it
     /// stands, the conversation and its number. Sent again under the same
     /// `client_id`, it is kept once. What looks like a secret is taken out
-    /// before it is written, as of every agent's post. It carries
-    /// `attachments`, files the agent uploaded for its person: the rules
-    /// let a message carry only its author's own.
+    /// before it is written, as of every agent's post. Its files are ones
+    /// the agent uploaded for its person: the rules let a message carry
+    /// only its author's own. What it asks, the host's rules check.
     pub(crate) async fn say(
         &self,
         home: &HomeId,
         agent: AgentRef,
         name: String,
-        text: String,
-        attachments: Vec<AttachmentId>,
+        said: Said,
         client_id: ClientId,
     ) -> Result<Decided<(ResourceId, u64)>, PersonalError> {
         let conversation = match self.open_with(home, agent.clone(), name).await? {
@@ -106,11 +114,11 @@ impl Opened {
         let post = Command::Post {
             conversation: conversation.clone(),
             thread: None,
-            body: text,
+            body: said.text,
             mentions: Vec::new(),
-            attachments,
+            attachments: said.attachments,
             client_id,
-            ask: None,
+            ask: said.ask.map(Box::new),
             answers: None,
             signed: None,
         };

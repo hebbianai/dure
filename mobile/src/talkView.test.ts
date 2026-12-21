@@ -311,6 +311,10 @@ describe("talkView", () => {
 			);
 		}
 		expect(host.textContent).not.toContain("agent.newer");
+		const caption = host.querySelector(".chat__row:last-child .chat__meta-text")!;
+		expect(caption.children).toHaveLength(2);
+		expect(caption.children[0].textContent).toBe(t("talk.delivery.other", { agent: "login-fix" }));
+		expect(caption.children[1].textContent).toMatch(/AM|PM/);
 		query.mockResolvedValue(page([mine(1, "First")]));
 		view?.told();
 		await settle();
