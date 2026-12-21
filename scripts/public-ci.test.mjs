@@ -90,6 +90,15 @@ const evaluateExpression = (source, context) =>
     context,
   );
 
+// GitHub's format(), for the expressions the tests evaluate.
+const format = (template, ...values) => template.replace(/\{(\d+)\}/g, (_, index) => values[index]);
+
+// The proof's cache root on a hosted runner, where the Actions caches apply.
+const hostedProofRoot = (value) =>
+  value.startsWith("${{") && value.endsWith("}}")
+    ? evaluateExpression(value, { format, runner: { environment: "github-hosted", temp: "${{ runner.temp }}" } })
+    : value;
+
 afterEach(() => {
   for (const fixture of fixtures.splice(0)) {
     expect(fixture.startsWith(join(tmpdir(), "dure-public-ci-"))).toBe(true);
@@ -1706,6 +1715,28 @@ describe("public CI workflow wiring", () => {
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(cache.with.key).toBe("${{ matrix.target || 'host' }}");
     expect(cache.with["save-if"]).toBe("${{ github.ref == 'refs/heads/main' && matrix.part != 'ghostty:rest' }}");
+    const proofCaches = job.steps.filter((step) => /^actions\/cache(\/restore|\/save)?@/.test(step.uses ?? ""));
+    expect(proofCaches.length).toBe(3);
+    const runs = (step, environment, part) =>
+      evaluateExpression(step.if.replaceAll("cache-hit", "cacheHit"), {
+        github: { ref: "refs/heads/main" },
+        matrix: { part, target: "x86_64-unknown-linux-musl" },
+        runner: { environment },
+        steps: { "ghostty-proof": { outputs: { cacheHit: "" } } },
+      });
+    // One part keeps the proof on main.
+    const save = proofCaches.find((step) => step.uses.startsWith("actions/cache/save@"));
+    expect(runs(save, "github-hosted", "ghostty:managed")).toBe(true);
+    expect(runs(save, "github-hosted", "ghostty:rest")).toBe(false);
+    // A queue runner's runner.temp differs from a hosted one's, so GitHub would
+    // never match these caches there, and it is emptied after each job. The proof
+    // stays in the script's default root there, and no cache step runs.
+    for (const step of proofCaches) expect(runs(step, "self-hosted", "ghostty:managed"), step.name).toBe(false);
+    const prepare = job.steps.find((step) => step.run?.includes("ensure-ghostty-vt-proof.mjs"));
+    const root = (environment) =>
+      evaluateExpression(prepare.env.DURE_GHOSTTY_VT_CACHE_ROOT, { format, runner: { environment, temp: "/runner/temp" } });
+    expect(root("github-hosted")).toBe("/runner/temp/dure-ghostty-vt");
+    expect(root("self-hosted")).toBe("");
   });
 
   it.each(["hmux", "hmux-linux"])("restores the pinned Ghostty build inputs for %s from the Actions cache before preparing the proof", (name) => {
@@ -1716,7 +1747,7 @@ describe("public CI workflow wiring", () => {
     const cache = job.steps.findIndex((step) => step.uses?.startsWith("actions/cache@"));
     expect(cache).toBeGreaterThan(-1);
     expect(cache).toBeLessThan(proof);
-    const proofRoot = job.steps[proof].env.DURE_GHOSTTY_VT_CACHE_ROOT;
+    const proofRoot = hostedProofRoot(job.steps[proof].env.DURE_GHOSTTY_VT_CACHE_ROOT);
     expect(job.steps[cache].with.path).toBe(`${proofRoot}/inputs/v2`);
     expect(job.steps[cache].with.key).toContain("hmux-ghostty-vt-provenance-v2");
   });
@@ -1730,7 +1761,7 @@ describe("public CI workflow wiring", () => {
     const [restore, inputs, build, save] = [/cache\/restore@/, /^actions\/cache@/, /ensure-ghostty-vt-proof/, /cache\/save@/].map(at);
     expect(restore).toBeGreaterThan(-1);
     expect([restore, inputs, build, save]).toEqual([restore, inputs, build, save].toSorted((left, right) => left - right));
-    const root = steps[build].env.DURE_GHOSTTY_VT_CACHE_ROOT;
+    const root = hostedProofRoot(steps[build].env.DURE_GHOSTTY_VT_CACHE_ROOT);
     // What the script looks through, and the same for both steps: GitHub finds a
     // cache only under the paths it was saved with.
     expect(steps[restore].with.path.trim().split("\n")).toEqual([`${root}/artifacts`, `${root}/targets`]);
@@ -1750,6 +1781,7 @@ describe("public CI workflow wiring", () => {
       evaluateExpression(step.if.replaceAll("cache-hit", "cacheHit"), {
         github: { ref },
         matrix,
+        runner: { environment: "github-hosted" },
         steps: { "ghostty-proof": { outputs: { cacheHit: hit } } },
       });
     expect(runs(steps[save], "refs/heads/main", "")).toBe(true);

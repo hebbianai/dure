@@ -910,8 +910,9 @@ jobs:
         id: main-cache-keys
         run: node scripts/public-ci.mjs cache-keys
       - name: Restore the finished Ghostty VT proof
-        # As in the Hmux checks, for the musl target this host builds.
-        if: matrix.target
+        # As in the Hmux checks, for the musl target this host builds. The
+        # maintainers' queue runners keep the proof in their own cache root.
+        if: matrix.target && runner.environment == 'github-hosted'
         id: ghostty-proof
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -921,7 +922,7 @@ jobs:
           key: hmux-ghostty-vt-proof-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}
       - name: Restore the pinned Ghostty VT build inputs
         # They include the Linux Zig the proof carries.
-        if: matrix.target && steps.ghostty-proof.outputs.cache-hit != 'true'
+        if: matrix.target && runner.environment == 'github-hosted' && steps.ghostty-proof.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/dure-ghostty-vt/inputs/v2
@@ -930,7 +931,8 @@ jobs:
         # The proof builder compiles with its reviewed Rust baseline.
         if: matrix.target
         env:
-          DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.temp }}/dure-ghostty-vt
+          # Empty on a queue runner: the script's default root persists there.
+          DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.environment == 'github-hosted' && format('{0}/dure-ghostty-vt', runner.temp) || '' }}
           TARGET: ${{ matrix.target }}
         run: |
           rustup toolchain install 1.85.0 --profile minimal
@@ -939,7 +941,7 @@ jobs:
           printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
       - name: Keep the finished Ghostty VT proof
         # As in the Hmux checks; one part keeps it.
-        if: matrix.part == 'ghostty:managed' && github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
+        if: matrix.part == 'ghostty:managed' && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

@@ -144,11 +144,12 @@ runtime (`pnpm hmux:test:workspace`). The two `ghostty` parts run the other four
 (the runtime, the Host, the CLI and the core) as static `x86_64-unknown-linux-musl`
 programs, linked with the core that Linux x86_64 prepares. They are cut by test
 program: `hmux:test:ghostty:managed` runs the programs whose names start with
-`m`, `hmux:test:ghostty:rest` the others, the unit tests, the Host's timing test
-alone and the guardian's fault matrix. The Hmux checks on macOS ARM64 run what
-only a Mac checks (`pnpm hmux:verify:ci`): the tests of the modules whose code
-differs on macOS, the broker's descriptor census among them, and the lints,
-which also read that code. The local `pnpm hmux:test` runs every crate's tests. The desktop
+`m`, `hmux:test:ghostty:rest` the others, the unit tests, the doctests and the
+Host's timing test alone. The Hmux checks on macOS ARM64 run what only a Mac
+checks (`pnpm hmux:verify:ci`): the tests of the modules whose code differs on
+macOS, the broker's descriptor census among them, the guardian's fault matrix,
+and the lints, which also read that code. The local `pnpm hmux:test` runs every
+crate's tests and the fault matrix. The desktop
 checks run the desktop app's tests on macOS without either Hmux program:
 tauri-build copies both into the app, so CI stands in for them with programs
 that fail the job if a check runs one, and Hmux's own tests run the runtime.

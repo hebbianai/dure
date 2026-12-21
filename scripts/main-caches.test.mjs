@@ -89,8 +89,8 @@ test("names the job that keeps each cache on main, and only main's runs keep the
     const save = steps.find((step) => step.uses?.startsWith("actions/cache/save@") && step.with.key.includes(`steps.${restore.id}.`));
     expect(save.with.path).toBe(restore.with.path);
     expect(save.with.key).toBe(`\${{ steps.${restore.id}.outputs.cache-primary-key }}`);
-    // On Linux one part of the matrix keeps it.
-    expect(save.if.replace(/^matrix\.part == 'ghostty:managed' && /, "").startsWith("github.ref == 'refs/heads/main' && ")).toBe(true);
+    // On Linux one part of the matrix keeps it, on a hosted runner.
+    expect(save.if.replace(/^matrix\.part == 'ghostty:managed' && runner\.environment == 'github-hosted' && /, "").startsWith("github.ref == 'refs/heads/main' && ")).toBe(true);
     expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(restore));
   }
 });

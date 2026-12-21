@@ -646,9 +646,10 @@ describe("Hmux test guardian", () => {
     const scripts = JSON.parse(
       fs.readFileSync(path.join(directory, "../package.json"), "utf8"),
     ).scripts;
-    // The local gate runs both halves. CI runs every crate's tests on Linux, and
-    // on a Mac the tests of the code that differs on macOS, and the lints.
-    expect(scripts["hmux:test"]).toBe("pnpm hmux:test:workspace && pnpm hmux:test:ghostty");
+    // The local gate runs both halves and the guardian's fault matrix. CI runs
+    // every crate's tests on Linux, and on a Mac the tests of the code that
+    // differs on macOS, the fault matrix and the lints.
+    expect(scripts["hmux:test"]).toBe("pnpm hmux:test:workspace && pnpm hmux:test:ghostty && node scripts/qa/hmux-test-guardian-fault-matrix.mjs");
     expect(scripts["hmux:verify:ci"]).toBe("pnpm hmux:test:macos && pnpm hmux:clippy");
     // Its guardian's cleanup starts the CLI, which no other crate of that half builds.
     expect(scripts["hmux:test:workspace"]).toBe(
@@ -659,12 +660,13 @@ describe("Hmux test guardian", () => {
       "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --test 'm*'",
     );
     expect(scripts["hmux:test:ghostty:rest"]).toBe(
-      "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --lib --bins --test '[!m]*' -- --skip terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --doc && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --lib --bin hmux-runtime -- --exact terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest && node scripts/qa/hmux-test-guardian-fault-matrix.mjs",
+      "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --lib --bins --test '[!m]*' -- --skip terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --doc && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --lib --bin hmux-runtime -- --exact terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest",
     );
-    // The runtime's and the CLI's tests of their macOS code, and the broker's
-    // descriptor census, after the CLI the guardian's cleanup starts.
+    // The runtime's and the CLI's tests of their macOS code and the broker's
+    // descriptor census. A CLI test program has cargo build the CLI the
+    // guardian's cleanup starts; none of its tests matches.
     expect(scripts["hmux:test:macos"]).toBe(
-      "node scripts/run-hmux-tests.mjs -- cargo build --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --bin hmux && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --bin hmux-runtime --bin hmux --test runtime_broker_fd -- process_session:: runtime_diagnostics::file_tests:: managed_abandonment:: runtime_status:: key_removal::connection:: concurrent_managed_hosts_do_not_retain_foreign_broker_pipes && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-local-platform --lib && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-client --lib -- legacy_terminate held_process host_socket_owner shell_bridge session_files",
+      "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-runtime -p hmux-host -p hmux-cli -p terminal-core-ghostty --features hmux-runtime/terminal-state-stream --bin hmux-runtime --bin hmux --test runtime_broker_fd --test build_info -- process_session:: runtime_diagnostics::file_tests:: managed_abandonment:: runtime_status:: key_removal::connection:: concurrent_managed_hosts_do_not_retain_foreign_broker_pipes && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-local-platform --lib && node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml -p hmux-client --lib -- legacy_terminate held_process host_socket_owner shell_bridge session_files && node scripts/qa/hmux-test-guardian-fault-matrix.mjs",
     );
     expect(scripts["hmux:clippy"]).toBe(
       "cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-host -- -D warnings && cargo clippy --locked --manifest-path hmux/Cargo.toml --workspace --all-targets -- -D warnings && node scripts/run-hmux-tests.mjs -- cargo clippy --locked --manifest-path hmux/Cargo.toml -p hmux-runtime --features terminal-state-stream --all-targets -- -D warnings",
@@ -680,9 +682,12 @@ describe("Hmux test guardian", () => {
     const cargoRuns = ["hmux:test:ghostty:managed", "hmux:test:ghostty:rest", "hmux:test:macos"]
       .flatMap((name) => scripts[name].split(" && "))
       .filter((command) => / cargo (test|build) /.test(command) && command.includes(" -p hmux-runtime "));
-    expect(cargoRuns.length).toBe(6);
+    expect(cargoRuns.length).toBe(5);
     // One feature set: the runs share one build, and none tests a runtime no product ships.
     for (const command of cargoRuns) {
+      // A plain build leaves out the dev-dependencies' features (tokio's macros),
+      // so it would compile tokio and everything above it a second time.
+      expect(command).toContain(" cargo test ");
       expect(command).toContain(
         ` ${coreCrates.map((name) => `-p ${name}`).join(" ")} --features hmux-runtime/terminal-state-stream`,
       );

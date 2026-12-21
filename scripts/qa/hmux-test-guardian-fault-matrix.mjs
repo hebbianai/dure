@@ -127,17 +127,31 @@ function runtimePids() {
     .map((match) => ({ command: match[2], pid: Number(match[1]) }));
   const expected = fs.realpathSync(hmuxRuntime);
   return candidates
-    .filter(({ command, pid }) => {
-      if (process.platform !== "linux") return command === expected;
-      try {
-        return fs.realpathSync(`/proc/${pid}/exe`) === expected;
-      } catch (error) {
-        if (error?.code === "ENOENT" || error?.code === "ESRCH") return false;
-        throw error;
-      }
-    })
+    .filter((candidate) => isRuntimeProcess(candidate, expected))
     .map(({ pid }) => pid)
     .sort((left, right) => left - right);
+}
+
+// Linux names a process's program only in /proc/<pid>/exe. A process that ended
+// meanwhile has none, and another user's (pid 1, sshd on a CI runner) cannot be
+// read; neither is a runtime this user started.
+const NOT_THIS_USERS_PROCESS = new Set(["EACCES", "ENOENT", "EPERM", "ESRCH"]);
+
+export function isRuntimeProcess(
+  { command, pid },
+  expected,
+  {
+    platform = process.platform,
+    readExecutable = (id) => fs.realpathSync(`/proc/${id}/exe`),
+  } = {},
+) {
+  if (platform !== "linux") return command === expected;
+  try {
+    return readExecutable(pid) === expected;
+  } catch (error) {
+    if (NOT_THIS_USERS_PROCESS.has(error?.code)) return false;
+    throw error;
+  }
 }
 
 export function unexpectedRuntimePids(expected, observed) {

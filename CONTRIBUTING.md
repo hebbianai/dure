@@ -990,7 +990,8 @@ and the CLI link. It also lints the Windows Hmux runtime for
 `x86_64-pc-windows-msvc`, with the Ghostty core but not its C shim, which needs
 the Windows SDK. CI runs every Hmux crate's tests on Linux, those that link the
 terminal core as `x86_64-unknown-linux-musl` programs; a Mac runs the tests of
-the code that differs on macOS and the lints; `Rust lints on Linux` formats and
+the code that differs on macOS, the test guardian's fault matrix and the lints;
+`Rust lints on Linux` formats and
 lints for Linux and Windows. `app:verify`
 checks the generated extension contracts and formats, lints and tests the
 `crates/dure-app` workspace and its provider driver; CI runs the lints and the
