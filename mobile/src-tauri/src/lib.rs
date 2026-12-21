@@ -1243,7 +1243,7 @@ async fn open_hub(app: &AppHandle, id: &str) -> Result<HubProbe, CommandError> {
             // 컴퓨터가 준 것들은 전부 죽은 자물쇠다. 지우지 않으면 폰은 열리지
             // 않는 서버 목록을 계속 들고 있고, 사용자가 보는 것은 "지웠는데도
             // 남아 있는 화면" 이다.
-            if refusal.code == hub_client::HubClientError::Refused.code() {
+            if unpair::takes_back_grant(&refusal.code) {
                 let _guard = device_reset::mutation_guard(generation)?;
                 unpair::take_back_grant(&pairing_stores(&app)?, &id, &asked_with)?;
             }
