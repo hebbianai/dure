@@ -7,7 +7,7 @@ use std::sync::Weak;
 
 use dure_team::conversation::beginning;
 
-use super::child_result_delivery_tests::chat_coordinator;
+use super::child_result_delivery_tests::{ChatConversation, chat_coordinator};
 use super::native_session_lookup_tests::seed_native_owner;
 use super::*;
 use crate::phone_hub::notices::{self, Notices};
@@ -351,7 +351,65 @@ async fn the_person_opens_an_agents_conversation_which_stays_once_it_is_gone() {
     assert_eq!(party["name"], "Chat coordinator");
     assert_eq!(party["here"], true);
 
-    let close = chat.stop(&state).await;
+    remove(&state, &chat).await;
+    let page = recent(&state).await;
+    let party = &page["items"][0]["with"][0];
+    assert_eq!(party["here"], false, "{page}");
+    assert_eq!(party["name"], "Chat coordinator", "its last name stays");
+    let refused = personal(&state, "team.personal_open", open(&agent)).await;
+    assert_eq!(code(refused), "team_agent_unknown");
+}
+
+/// The list names an agent as the desktop shows it (#3088): by the title of
+/// its seat in the sidebar the screen published, which holds a name a person
+/// gave it there, never the name it was started with. With no seat, by its
+/// record. Once it is gone, the name it was shown by last stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_names_an_agent_as_the_desktop_shows_it() {
+    use dure_hub_protocol::catalog::SessionPresentation;
+    use dure_phone_hub::layout::{SessionPlacement, SidebarLayout};
+
+    let (_root, state) = hosting().await;
+    let (chat, _) = chat_coordinator(&state).await;
+    let agent = chat.binding.agent_id.to_string();
+    let party = async || recent(&state).await["items"][0]["with"][0].clone();
+    notify(&state, from(&agent, "Ready.")).await;
+    assert_eq!(party().await["name"], "Chat coordinator", "by its record");
+
+    let seat = SessionPlacement {
+        desktop: "Workspace".into(),
+        project: "dure".into(),
+        title: "Login fix".into(),
+        order: 0,
+        branch: None,
+        presentation: Some(SessionPresentation {
+            agent_id: Some(agent.clone()),
+            ..SessionPresentation::default()
+        }),
+    };
+    let kept = state.phone_hub.kept_layout().await.expect("the hub hosts");
+    kept.publish(SidebarLayout {
+        placements: [(agent.clone(), seat)].into(),
+        desktop_order: vec!["Workspace".into()],
+        ..SidebarLayout::default()
+    });
+    assert_eq!(
+        party().await["name"],
+        "Login fix",
+        "as the sidebar shows it"
+    );
+
+    notify(&state, from(&agent, "Done.")).await;
+    kept.publish(SidebarLayout::default());
+    remove(&state, &chat).await;
+    let gone = party().await;
+    assert_eq!(gone["here"], false, "{gone}");
+    assert_eq!(gone["name"], "Login fix", "its last name stays");
+}
+
+/// Stops and removes the agent of `chat`, as a person's removal does.
+async fn remove(state: &ServiceState, chat: &ChatConversation) {
+    let close = chat.stop(state).await;
     let intent = state
         .store
         .agent_runtime_close(&close)
@@ -368,12 +426,6 @@ async fn the_person_opens_an_agents_conversation_which_stays_once_it_is_gone() {
         .admit_agent_runtime_removal(&intent, &plan)
         .await
         .unwrap();
-    let page = recent(&state).await;
-    let party = &page["items"][0]["with"][0];
-    assert_eq!(party["here"], false, "{page}");
-    assert_eq!(party["name"], "Chat coordinator", "its last name stays");
-    let refused = personal(&state, "team.personal_open", open(&agent)).await;
-    assert_eq!(code(refused), "team_agent_unknown");
 }
 
 /// An agent sends its person files as `dure notify --file` does: it
