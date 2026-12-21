@@ -541,13 +541,22 @@ function readAnswer(
 			return body ? { answer: "recent", ...readRecentPage(body) } : UNREADABLE;
 		case "messages": {
 			if (!body) return UNREADABLE;
+			const receipts = new Map(each(body.receipts, (item) => {
+				const receipt = record(item);
+				if (!receipt || !count(receipt.seq)) return undefined;
+				const status: NonNullable<TeamMessage["receipt"]> = receipt.status === "read" || receipt.status === "answered" ? receipt.status : "sent";
+				return { seq: receipt.seq, status };
+			}).map(({ seq, status }) => [seq, status] as const));
 			// A page is of one conversation, the place it was checked in.
 			const place = record(body.place)?.id;
 			const checked = readChecked(body, body.placeConflict === true && text(place) ? [{ id: place }] : []);
 			return {
 				answer: "messages",
 				// A message that did not come checked is not shown.
-				messages: each(body.messages, readOne),
+				messages: each(body.messages, readOne).map((message) => {
+					const receipt = receipts.get(message.seq);
+					return receipt ? { ...message, receipt } : message;
+				}),
 				more: body.more === true,
 				...(count(body.missing) ? { missing: body.missing } : {}),
 				...(checked ? { checked } : {}),

@@ -103,6 +103,30 @@ describe("chatInline", () => {
     ]);
   });
 
+  it("reads emphasis, but never inside a word", () => {
+    expect(chatInline("It is _done_ and *checked*.")).toEqual([
+      { kind: "text", text: "It is " },
+      { kind: "em", text: "done" },
+      { kind: "text", text: " and " },
+      { kind: "em", text: "checked" },
+      { kind: "text", text: "." },
+    ]);
+    expect(chatInline("call snake_case_name or 2 * 3 * 4")).toEqual([
+      { kind: "text", text: "call snake_case_name or 2 * 3 * 4" },
+    ]);
+  });
+
+  it("reads a link to the web, and leaves any other address as text", () => {
+    expect(chatInline("See [the policy](https://example.com/policy).")).toEqual([
+      { kind: "text", text: "See " },
+      { kind: "link", text: "the policy", url: "https://example.com/policy" },
+      { kind: "text", text: "." },
+    ]);
+    for (const other of ["[x](javascript:alert(1))", "[mail](mailto:a@b.c)", "[file](/etc/passwd)", "[x]( https://a.b)"]) {
+      expect(chatInline(other)).toEqual([{ kind: "text", text: other }]);
+    }
+  });
+
   it("keeps unmatched markers and dunder names as text", () => {
     expect(chatInline("a `b and **c")).toEqual([{ kind: "text", text: "a `b and **c" }]);
     expect(chatInline("call __init__ here")).toEqual([

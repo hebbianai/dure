@@ -429,6 +429,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
         let ack = dure_hub_protocol::hello::HubHelloAck {
             hub_hello_version: dure_hub_protocol::hello::HUB_HELLO_VERSION,
@@ -969,6 +970,7 @@ mod tests {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
         };
         let canary = "canary-9e1b: tests pass.";
         let (relay_endpoint, fingerprint, served) = computer_behind_a_relay(

@@ -60,7 +60,7 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # Ce qu'un agent exécute quand il a quelque chose pour vous :
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [Diriger une équipe avec un agent chef →](https://docs.dureai.dev/en/lead-agent-team) · [Exécutions et planifications en CLI](https://docs.dureai.dev/en/cli-and-automation) · [Messages et décisions](https://docs.dureai.dev/en/orchestration)
@@ -107,7 +107,7 @@ Dure est gratuit et open source sous licence Apache-2.0. Il exécute les outils 
 
 Utilisez les CLI d'agents déjà installées et vos comptes de fournisseur existants. L'accès aux modèles, les abonnements et les frais d'utilisation restent gérés par vos fournisseurs.
 
-Claude Code, Codex, OpenCode et Pi disposent d'intégrations de chat structuré lorsque l'environnement installé les prend en charge. Les fonctions de terminal, d'historique, de reprise et de compte varient selon le fournisseur. [Consulter les capacités par fournisseur →](https://docs.dureai.dev/en/providers)
+Claude Code, Codex, OpenCode, Pi et Antigravity disposent d'intégrations de chat structuré lorsque l'environnement installé les prend en charge. Les fonctions de terminal, d'historique, de reprise et de compte varient selon le fournisseur. [Consulter les capacités par fournisseur →](https://docs.dureai.dev/en/providers)
 
 ## Installation et disponibilité par plateforme
 

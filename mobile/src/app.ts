@@ -46,15 +46,10 @@ import type { RecentListRow } from "@/lib/team/recentConversations";
 import {
   forgetQuestion, hubListLabel, hubListing, hubReach, hubTitle, reachOf, shownEndpoint, sortHubs, unreadHubs,
 } from "./hubs";
-import {
-  actionIdFor,
-  emptyForm,
-  type LaunchForm,
-  newActionId,
-  preselect,
-  retryKeepsActionId,
-  selectSpace as selectSpaceIn,
-} from "./launch";
+import { newActionId } from "./actionId";
+import { createNewAgentView } from "./newAgentView";
+import { NEW_CAPABILITY, readNew } from "./newAgent";
+import { personalCommands } from "./personalCommands";
 import {
   accountHub,
   accountName,
@@ -71,12 +66,6 @@ import {
   agentSettingRefusalText,
   agentSettingShown,
 } from "./agentSettings";
-import { renderLaunchScreen } from "./launchView";
-import {
-  createFolderBrowserFlow,
-  type FolderBrowserScreen,
-  type LaunchScreen,
-} from "./folderBrowserFlow";
 import { describePairingError, pairedNotice } from "./pairingCopy";
 import { forgetEverything } from "./phoneForget";
 import {
@@ -332,15 +321,7 @@ type Screen =
       patch: FilePatch;
       returnTo: Screen;
     }
-  /**
-   * "새 에이전트". Figma `dure-UI` 3172:81560.
-   *
-   * `actionId` 는 **한 번의 누름**의 이름이고, 화면 상태에 있어야 재시도가 같은
-   * 값을 다시 보낸다. 매번 새로 지으면 노트북에게는 사람이 여러 번 누른 것과
-   * 같아지고, 그 순간 에이전트가 둘 뜬다.
-   */
-  | LaunchScreen
-  | FolderBrowserScreen
+  | { kind: "new" }
   | { kind: "pair"; stage: PairStage; busy: boolean }
   | { kind: "settings"; reset?: "confirm" | "busy"; clearCommands?: "confirm" }
   /**
@@ -938,16 +919,40 @@ export function startApp(root: HTMLElement): () => void {
     }
   }
 
-  const folderBrowserFlow = createFolderBrowserFlow({
+  const newAgent = createNewAgentView({
+    storage: localStorage,
+    computers: () => sortHubs(state.hubs).map((hub) => ({
+      id: hub.id, label: hubTitle(hub), reachable: !!state.hubSessions[hub.id]?.reachable && !state.hubErrors[hub.id],
+      offered: state.hubSessions[hub.id]?.agentSpawn?.capabilities.includes(NEW_CAPABILITY) === true,
+    })),
+    refresh: () => readHubs({ fresh: true }),
+    offer: ipc.hubAgentSpawnOffer, start: ipc.hubAgentSpawnStart, status: ipc.hubAgentSpawnStatus,
+    browse: ipc.hubBrowseFolder, createFolder: ipc.hubCreateFolder,
+    opened: async (hubId, result) => {
+      await readHubs({ fresh: true });
+      const conversation = result.conversation?.conversation;
+      const receipt = result.receipt;
+      if (!conversation || !receipt) throw new Error("The new conversation is not committed");
+      const talk = await home.talk(hubId, conversation);
+      if (!talk) throw new Error("The new conversation could not be read yet");
+      home.started(hubId, conversation);
+      const named = { ...talk, row: { ...talk.row, with: talk.row.with.map((party) =>
+        party.agentId === receipt.plan.agentId ? { ...party, name: receipt.plan.request.agentName } : party) } };
+      setState({ screen: { kind: "talk", talk: named, returnTo: { kind: "home" } } });
+    },
+    moveToLead: async (hubId, agentId, note) => {
+      const answer = await personalCommands.hubPersonalCommand(hubId, { do: "open", agentId });
+      if (!("result" in answer)) throw new Error("The lead conversation could not be opened");
+      const conversation = (answer.result as { conversation?: string }).conversation;
+      if (!conversation) throw new Error("The lead conversation is missing");
+      const talk = await home.talk(hubId, conversation);
+      if (!talk) throw new Error("The lead conversation could not be read");
+      if (note && !chatOnly.putBack(hubId, conversation, { text: note })) throw new Error("The lead draft could not be saved");
+      setState({ screen: { kind: "talk", talk, returnTo: { kind: "home" } } });
+    },
+    close: () => { newAgent.release(); setState({ screen: { kind: "home" } }); },
+    changed: () => { if (state.screen.kind === "new") setState({}); },
     back: nativeBack.bind,
-    browse: ipc.hubBrowseFolder,
-    create: ipc.hubCreateFolder,
-    offer: ipc.hubLaunchOffer,
-    show: (screen, clearBanner) =>
-      setState({ screen, ...(clearBanner ? { banner: undefined } : {}) }),
-    remember: (screen) => writeState({ screen }),
-    current: () => (state.screen.kind === "folder-browser" ? state.screen : undefined),
-    describeError,
   });
 
   /** A drawer that was asked for while the keyboard still held its space. */
@@ -1306,11 +1311,8 @@ export function startApp(root: HTMLElement): () => void {
         if (strip.added !== undefined) writeState({ screen: { ...strip, added: undefined } });
         break;
       }
-      case "launch":
-        view.append(renderLaunch(state.screen));
-        break;
-      case "folder-browser":
-        view.append(folderBrowserFlow.render(state.screen));
+      case "new":
+        view.append(newAgent.render());
         break;
       case "pair":
         view.append(renderPair(state.screen));
@@ -2328,9 +2330,17 @@ export function startApp(root: HTMLElement): () => void {
     return renderAddSheet({
       dismiss: nativeBack.bind(() => setState({ addSheet: false })),
       startAgent: () => {
+        const from = state.screen;
+        const hubId = from.kind === "talk" ? from.talk.source.id
+          : (from.kind === "terminal" || from.kind === "agent-chat") && from.source.kind === "hub" ? from.source.id : undefined;
+        const agentId = from.kind === "talk" ? from.talk.row.with.find((party) => party.kind === "agent")?.agentId : undefined;
+        const session = from.kind === "terminal" || from.kind === "agent-chat" ? from.session
+          : hubId && agentId ? state.hubSessions[hubId]?.sessions.find((row) => row.presentation?.agentId === agentId || row.session_id === agentId) : undefined;
+        const projectId = (session as HubProbeSession | undefined)?.presentation?.projectId;
         leaveForHomeAction(() => {
           setState({ addSheet: false });
-          void openLaunch();
+          setState({ screen: { kind: "new" } });
+          newAgent.open(hubId ? { hubId, projectId, projectName: (session as HubProbeSession | undefined)?.presentation?.projectName } : undefined);
         });
       },
       // The form, not the server list: the row promises a new connection, and
@@ -2350,231 +2360,12 @@ export function startApp(root: HTMLElement): () => void {
     });
   }
 
-  /**
-   * "새 에이전트" 시트를 열고, 그 컴퓨터에게 고를 수 있는 것을 묻는다.
-   *
-   * 시트를 먼저 세우고 나서 묻는다. 답을 기다렸다가 세우면, 노트북이 느린 날
-   * 사람은 자기가 누른 것이 먹혔는지 알 수 없다.
-   */
-  async function openLaunch(hubId?: string): Promise<void> {
-    const hub = hubId
-      ? state.hubs.find((candidate) => candidate.id === hubId)
-      : sortHubs(state.hubs)[0];
-    if (!hub) {
-      setState({
-        screen: { kind: "home" },
-        banner: t("짝지은 컴퓨터가 없습니다"),
-      });
-      return;
-    }
-    const opened = {
-      kind: "launch" as const,
-      hubId: hub.id,
-      boxLabel: hubTitle(hub),
-      stage: { kind: "loading" as const },
-      form: emptyForm(),
-      menu: undefined,
-    };
-    setState({ screen: opened, banner: undefined });
-    try {
-      const offer = await ipc.hubLaunchOffer(hub.id);
-      // 그 사이 사람이 시트를 닫았거나 다른 컴퓨터를 골랐으면 버린다. 늦게 온
-      // 답이 지금 보고 있는 목록을 갈아 끼우면, 고르는 중이던 것이 사라진다.
-      if (state.screen.kind !== "launch" || state.screen.hubId !== hub.id) return;
-      setState({
-        screen: {
-          ...state.screen,
-          stage: { kind: "ready", offer },
-          form: { ...state.screen.form, ...preselect(offer) },
-        },
-      });
-    } catch (error) {
-      if (state.screen.kind !== "launch" || state.screen.hubId !== hub.id) return;
-      setState({
-        screen: {
-          ...state.screen,
-          stage: { kind: "failed", message: describeError(error) },
-        },
-      });
-    }
-  }
-
-  /**
-   * 띄워 달라고 보내고 답을 기다린다.
-   *
-   * `actionId` 를 화면 상태에 남긴 뒤에 보낸다. 답이 오는 길이 끊겨 사람이 다시
-   * 누를 때 같은 값이 다시 나가야, 노트북이 재시도인 줄 알아보고 에이전트를
-   * 하나만 띄운다.
-   */
-  async function startAgent(screen: Extract<Screen, { kind: "launch" }>): Promise<void> {
-    if (screen.stage.kind !== "ready") return;
-    const { targetId, kindId, useWorktree, branch, folderPath } = screen.form;
-    if (!targetId || !kindId) return;
-    const actionId = actionIdFor(screen.press, screen.form);
-    const sending = {
-      ...screen,
-      press: { ...screen.form, actionId, targetId, kindId },
-      stage: { kind: "starting" as const, offer: screen.stage.offer },
-    };
-    setState({ screen: sending, banner: undefined });
-    try {
-      const outcome = await ipc.hubStartAgent(
-        screen.hubId,
-        targetId,
-        kindId,
-        actionId,
-        useWorktree,
-        useWorktree ? branch : null,
-        folderPath,
-      );
-      if (state.screen.kind !== "launch" || state.screen.hubId !== screen.hubId) return;
-      setState({
-        screen: {
-          ...sending,
-          stage: { kind: "done", offer: sending.stage.offer, outcome },
-        },
-      });
-    } catch (error) {
-      if (state.screen.kind !== "launch" || state.screen.hubId !== screen.hubId) return;
-      // 보내지 못한 것은 거절이 아니다. 같은 `actionId` 를 들고 ready 로 돌아가,
-      // 다시 누르면 노트북이 같은 누름으로 알아본다.
-      setState({
-        screen: {
-          ...sending,
-          stage: { kind: "ready", offer: sending.stage.offer },
-        },
-        banner: describeError(error),
-      });
-    }
-  }
-
-  function renderLaunch(screen: Extract<Screen, { kind: "launch" }>): HTMLElement {
-    const offer =
-      screen.stage.kind === "loading" || screen.stage.kind === "failed"
-        ? undefined
-        : screen.stage.offer;
-    const edit = (form: LaunchForm) => setState({ screen: { ...screen, form } });
-    const actions = {
-        // 보내 놓고 나가는 것은 막지 않는다 — 사람이 기다릴 이유가 없다. 다만
-        // 답이 오면 이 화면이 없어서 아무 데도 못 그리므로, 나가면서 그렇게
-        // 말한다. 조용히 사라지면 뜬 것도 안 뜬 것도 모르게 된다.
-        close: nativeBack.bind(() =>
-          setState({
-            screen: { kind: "home" },
-            banner:
-              screen.stage.kind === "starting"
-                ? t("띄우는 중입니다. 곧 목록에 나타납니다")
-                : undefined,
-          })),
-        openMenu: (menu) => setState({ screen: { ...screen, menu } }),
-        selectSpace: (spaceLabel) => {
-          if (!offer) return;
-          setState({
-            screen: {
-              ...screen,
-              form: selectSpaceIn(offer, screen.form, spaceLabel),
-              menu: undefined,
-            },
-          });
-        },
-        selectFolder: (targetId) =>
-          setState({
-            screen: {
-              ...screen,
-              form: {
-                ...screen.form,
-                targetId,
-                folderPath: undefined,
-                folderLabel: undefined,
-                folderHint: undefined,
-              },
-              menu: undefined,
-            },
-          }),
-        selectKind: (kindId) => edit({ ...screen.form, kindId }),
-        toggleWorktree: (on) => edit({ ...screen.form, useWorktree: on }),
-        // 다시 그리지 **않고** 적는다. 한 글자마다 화면을 갈아 끼우면 입력
-        // 칸이 새 노드가 되어 포커스가 날아가고, 폰에서는 그것이 키보드가
-        // 닫히는 것으로 보인다(2026-09-04 사용자 보고). 이 값에 매달린 유일한
-        // 화면 요소인 시작 버튼은 `launchView` 가 그 자리에서 갱신한다.
-        editBranch: (branch) =>
-          writeState({ screen: { ...screen, form: { ...screen.form, branch } } }),
-        addFolder: () =>
-          folderBrowserFlow.open(
-            screen,
-            state.hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) })),
-          ),
-        // 상태를 **다시 읽는다**. 브랜치 칸은 다시 그리지 않고 쓰므로(위
-        // `editBranch`), 이 자리에 닫혀 있는 `screen` 은 마지막으로 그린
-        // 폼이다 — 그것을 보내면 방금 친 이름이 사라진다.
-        start: () => {
-          const live = state.screen;
-          void startAgent(live.kind === "launch" ? live : screen);
-        },
-        // 다시 고를 때는 대개 누름의 이름을 버린다 — 이제부터는 새 누름이고,
-        // 같은 이름으로 다시 보내면 노트북은 아까 띄운 그 에이전트를 돌려준다.
-        //
-        // 노트북이 "모르겠다" 고 한 경우만 이름을 지킨다. 그 요청은 이미 닿아서
-        // 에이전트가 뜨는 중일 수 있고, 그때 새 이름을 지으면 하나 더 뜬다.
-        again: () =>
-          setState({
-            screen: {
-              ...screen,
-              press:
-                screen.stage.kind === "done" && retryKeepsActionId(screen.stage.outcome.code)
-                  ? screen.press
-                  : undefined,
-              stage:
-                screen.stage.kind === "done"
-                  ? { kind: "ready", offer: screen.stage.offer }
-                  : screen.stage,
-            },
-          }),
-        open: (sessionId) => void openStartedAgent(screen.hubId, sessionId),
-    } satisfies Parameters<typeof renderLaunchScreen>[1];
-    if (screen.menu) nativeBack.bind(() => actions.openMenu(undefined));
-    return renderLaunchScreen({
-      stage: screen.stage, form: screen.form, menu: screen.menu, boxLabel: screen.boxLabel,
-    }, actions);
-  }
-
   /** A plain report: up for the desktop's 2.5 seconds, then gone on its own. */
   function report(text: string | Notice): void {
     setState({ report: text });
     window.setTimeout(() => {
       if (!disposed && state.report === text) setState({ report: undefined });
     }, REPORT_MS);
-  }
-
-  /**
-   * 방금 뜬 에이전트를 연다.
-   *
-   * 먼저 목록을 다시 읽는다. 노트북이 돌려준 세션 id 는 방금 생긴 것이라 이
-   * 폰의 목록에는 아직 없고, 없는 줄을 열려고 하면 "그 세션을 찾지 못했습니다"
-   * 가 된다 — 사실은 방금 잘 뜬 세션인데.
-   *
-   * 그래도 못 찾으면 목록으로 돌려보내고 그렇게 말한다. 세션 id 는 제공자에
-   * 따라 붙는 데 시간이 걸리고, 그동안 빈 터미널을 여는 것보다 낫다.
-   */
-  async function openStartedAgent(hubId: string, sessionId: string): Promise<void> {
-    setState({ screen: { kind: "home" } });
-    await readHubs({ fresh: true });
-    const hub = state.hubSessions[hubId];
-    const session = hub?.sessions.find((candidate) => candidate.session_id === sessionId);
-    if (!hub || !session) {
-      report(t("에이전트를 띄웠습니다. 곧 목록에 나타납니다"));
-      return;
-    }
-    await openSession(
-      {
-        kind: "hub",
-        id: hubId,
-        label: session.box_label.trim() || hub.hubLabel,
-        boxId: session.box_id,
-      },
-      session,
-      { kind: "home" },
-    );
   }
 
   function renderCensus(): HTMLElement {
@@ -4790,6 +4581,14 @@ export function startApp(root: HTMLElement): () => void {
     await readHubs();
     if (disposed) return;
     void syncAlertActions();
+    try {
+      if (state.screen.kind === "home" && readNew(localStorage)?.attempt) {
+        setState({ screen: { kind: "new" } });
+        newAgent.open();
+      }
+    } catch {
+      // New itself shows a saved-note read failure when opened. Never erase it.
+    }
     // After the first read, so a tap that launched the app finds its row.
     // A shell that cannot listen leaves alerts opening the app as before.
     try {

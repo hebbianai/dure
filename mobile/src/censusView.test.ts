@@ -513,6 +513,19 @@ describe("the Work list", () => {
     expect(mark("asks")?.getAttribute("aria-label")).toBe(t("home.talks.asks"));
   });
 
+  it("puts the conversation the person just started with New first among the rows not pinned", () => {
+    const screen = renderHomeScreen(
+      model({
+        ...onLaptop([]),
+        said: inbox([said("older", "Started.", 30), said("newer", "Ready.", 2)]),
+        firstTalk: recentKey("h1", "cnv-older"),
+      }),
+      noActions,
+    );
+    const rows = [...screen.querySelectorAll<HTMLElement>('ul[data-list="rest"] .work-row__name')];
+    expect(rows.map((row) => row.textContent)).toEqual(["older", "newer"]);
+  });
+
   it("opens a row's conversation where it has one, and its agent otherwise", () => {
     const openTalk = vi.fn();
     const open = vi.fn();

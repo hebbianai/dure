@@ -20,7 +20,6 @@ export function useChatPaneActions(
 			runtimeOwnerKey,
 			identity.conversationId,
 			session.activeTurn?.turnId,
-			session.resendLastMessage?.failureId,
 		]),
 		chatPaneActionEntry(identity, session, session),
 	);

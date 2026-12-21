@@ -58,7 +58,7 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent, Dire
 		() =>
 			workConversationList(
 				agents.map((agent): WorkListAgent => {
-					const activityAt = activityTimes.get(agent.id);
+					const activityAt = activityTimes.get(agent);
 					return {
 						id: agent.id,
 						profile: agentBackendProfileId(agent),

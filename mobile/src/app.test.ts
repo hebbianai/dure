@@ -8,7 +8,8 @@ import { HOLD_MS } from "./holdDrag";
 import { currentLanguage, t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
-import type { HubProbeSession, LaunchOffer, SessionResolution } from "./ipc";
+import type { HubProbeSession, SessionResolution } from "./ipc";
+import { answered, newOffer, newResult } from "../qa/newAgentFixture";
 import type { RemoteSession } from "./sessions";
 import { HELP_URL, privacyPolicyUrl } from "./openExternal";
 import { phoneUpdateSource } from "./appStore";
@@ -30,7 +31,6 @@ const offlineCalls: { scanned: string; code: string }[] = [];
 let createRefusal = false;
 let pairFromScanError: unknown;
 let pairOfflineError: unknown;
-let rejectNextHubStart = false;
 /** Loses the next account switch's answer, as a dropped relay would. */
 let rejectNextAccountSwitch = false;
 /** Why the computer refuses the next agent setting; undefined applies it. */
@@ -39,9 +39,8 @@ let refuseNextAgentSetting: string | undefined;
  * the change lands after the next catalog read. */
 let catalogLagsAgentSetting = false;
 let lateCatalog: (() => void) | undefined;
-let hubLaunchOffer: LaunchOffer | undefined;
-let hubStartedSessionId: string | null = null;
 let hubCatalogSessions: HubProbeSession[] | undefined;
+let hubNewOffered = false;
 /** What the server answers `ssh_conversation_transcript` with: a failure, or the default transcript. */
 let sshTranscriptError: unknown;
 /** The person's message the server's transcript starts with. */
@@ -525,22 +524,6 @@ vi.mock("@tauri-apps/api/core", () => ({
                 detail: null,
               },
         );
-      case "hub_launch_offer":
-        // 노트북이 내려보낸 자리와 종류. 폼이 그려지려면 이 답이 있어야 한다.
-        return Promise.resolve(hubLaunchOffer ?? {
-          published: true,
-          targets: [
-            {
-              id: "t1",
-              space_label: "Main",
-              folder_label: "dure",
-              box_label: "",
-              path_hint: "~/dure",
-              startable: true,
-            },
-          ],
-          kinds: [{ id: "claude", label: "Claude Code", installed: true }],
-        });
       case "hub_git_status":
         return Promise.resolve(scmStatus());
       case "hub_scm_write":
@@ -567,18 +550,6 @@ vi.mock("@tauri-apps/api/core", () => ({
           ok: true,
           path: `${args.parent as string}/${args.name as string}`,
           entries: [],
-          detail: null,
-          code: null,
-        });
-      case "hub_start_agent":
-        if (rejectNextHubStart) {
-          rejectNextHubStart = false;
-          return Promise.reject(new Error("response lost"));
-        }
-        return Promise.resolve({
-          started: true,
-          agent_id: "a1",
-          session_id: hubStartedSessionId,
           detail: null,
           code: null,
         });
@@ -824,6 +795,7 @@ function hubRow() {
 /** 허브에 붙어 받은 목록. 세션 하나는 살아 있고 하나는 끝나 있다. */
 function hubProbe() {
   return {
+    ...(hubNewOffered ? { agent_spawn: { version: 1, capabilities: ["agent_spawn.start.v1"] }, personal: true } : {}),
     id: HUB_ID,
     box_label: "맥북",
     device_label: "내 폰",
@@ -1062,14 +1034,12 @@ async function openAllSessions(): Promise<HTMLElement> {
 // 나타난다.
 beforeEach(() => {
   hubRows = [];
+  hubNewOffered = false;
   pushActivationChannel = undefined;
-  rejectNextHubStart = false;
   rejectNextAccountSwitch = false;
   refuseNextAgentSetting = undefined;
   catalogLagsAgentSetting = false;
   lateCatalog = undefined;
-  hubLaunchOffer = undefined;
-  hubStartedSessionId = null;
   hubCatalogSessions = undefined;
   sshTranscriptError = undefined;
   sshFirstEntry = { role: "user", text: "Deploy the fix" };
@@ -6073,194 +6043,62 @@ describe("추가 시트", () => {
     expect(root.querySelector(".sheet--add")).toBeNull();
   });
 
-  it("새 에이전트는 노트북에게 무엇을 띄울 수 있는지 묻는다", async () => {
+  it("opens the returned New conversation with its returned name and never posts its note again", async () => {
+    // Earlier app cases reload modules; spy on the instance this app will use.
+    const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
+      import("./ipc"), import("./personalCommands"), import("./watchCommands"),
+    ]);
+    hubRows = [hubRow()];
+    hubNewOffered = true;
+    let committed = false;
+    const note = "Keep this exact first note";
+    const row = { conversation: "conversation-demo", kind: "dm", with: [{ principal: "principal-demo-agent", kind: "agent", agentId: "agent-demo", name: "stale-name" }],
+      newest: { seq: 1, atMs: Date.now(), author: "principal-demo-person", text: note, files: 0 }, unread: 0, lastReadSeq: 1 };
+    const offer = vi.spyOn(ipc, "hubAgentSpawnOffer").mockResolvedValue(answered(newOffer));
+    const start = vi.spyOn(ipc, "hubAgentSpawnStart").mockImplementation(async () => { committed = true; return answered(newResult); });
+    const query = vi.spyOn(personalCommands, "hubPersonalQuery").mockImplementation(async (_hub, query) => ({ result: { answer: query.read === "recent"
+      ? { answer: "recent", with: { organizationId: "org-1", items: committed ? [row] : [] } }
+      : { answer: "messages", with: { messages: [{ id: "message-demo", conversation: row.conversation, seq: 1, author: "principal-demo-person", body: note, createdAtMs: Date.now() }], more: false } } } }));
+    const command = vi.spyOn(personalCommands, "hubPersonalCommand").mockResolvedValue({ result: { reply: { reply: "done" } } });
+    const watch = vi.spyOn(watchCommands, "hubPersonalWatch").mockResolvedValue(() => {});
+    try {
+      const root = await launch();
+      pick(root, ".work-foot__add").click(); await settle();
+      pick(root, ".add-sheet__row").click(); await settle();
+      const input = root.querySelector<HTMLTextAreaElement>(".new-agent .chat__input")!;
+      input.value = note; input.dispatchEvent(new Event("input"));
+      await vi.waitFor(() => expect(pick(root, ".chat__send").disabled, root.textContent ?? "").toBe(false));
+      pick(root, ".chat__send").click();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(root.querySelector(".session__title")?.textContent).toBe("improve-the-sign-in"));
+      expect(start).toHaveBeenCalledOnce();
+      expect(start).toHaveBeenCalledWith(HUB_ID, expect.objectContaining({ note }));
+      expect(command.mock.calls.some(([, command]) => command.do === "post")).toBe(false);
+    } finally {
+      disposeApp?.(); disposeApp = undefined;
+      for (const mock of [offer, start, query, command, watch]) mock.mockRestore();
+    }
+  });
+
+  it("New opens the existing message box and refuses an older backend without launch fallback", async () => {
     hubRows = [hubRow()];
     const root = await launch();
     pick(root, ".work-foot__add").click();
     await settle();
     pick(root, ".add-sheet__row").click();
     await settle();
-
+    await settle();
     expect(root.querySelector(".sheet--add")).toBeNull();
-    expect(root.querySelector(".launch")).not.toBeNull();
-    expect(invocations.map((entry) => entry.command)).toContain("hub_launch_offer");
-  });
-
-  /**
-   * 브랜치 이름을 한 글자 칠 때마다 화면을 다시 그리면 입력 칸이 새 노드가 되고,
-   * 폰에서는 포커스가 날아가며 키보드가 닫힌다(2026-09-04 사용자 보고). 같은
-   * 노드가 살아 있는지로 확인한다 — 포커스는 jsdom 에서 믿을 값이 아니다.
-   */
-  it("브랜치를 치는 동안 입력 칸이 새로 그려지지 않는다", async () => {
-    hubRows = [hubRow()];
-    const root = await launch();
-    pick(root, ".work-foot__add").click();
-    await settle();
-    pick(root, ".add-sheet__row").click();
-    await settle();
-    // 제안이 도착해야 폼이 그려진다.
-    await settle();
-
-    const input = root.querySelector<HTMLInputElement>(".launch-branch");
-    if (!input) throw new Error(`no branch input: ${root.querySelector(".launch")?.className}`);
-    input.value = "agent/pairing";
+    const input = root.querySelector<HTMLTextAreaElement>(".new-agent .chat__input");
+    expect(input).not.toBeNull();
+    if (!input) throw new Error("New composer missing");
+    input.value = "Keep this note";
     input.dispatchEvent(new Event("input"));
-    await settle();
-
-    expect(root.querySelector(".launch-branch")).toBe(input);
-    // 값은 상태에 적혔다 — 시작이 그 이름으로 나가야 한다.
-    pick(root, ".launch__start").click();
-    await settle();
-    const started = invocations.find((entry) => entry.command === "hub_start_agent");
-    expect(
-      (started?.args.input as { branch?: string } | undefined)?.branch,
-    ).toBe("agent/pairing");
+    expect(root.querySelector(".new-agent .chat__input")).toBe(input);
+    expect(pick(root, ".chat__send").disabled).toBe(true);
+    expect(invocations.map(({ command }) => command)).not.toContain("hub_start_agent");
+    expect(invocations.map(({ command }) => command)).not.toContain("hub_launch_offer");
   });
-
-  it.each(["unchanged", "branch", "worktree"] as const)(
-    "retries an uncertain launch with the correct identity after %s edits",
-    async (change) => {
-      hubRows = [hubRow()];
-      const root = await launch();
-      pick(root, ".work-foot__add").click();
-      await settle();
-      pick(root, ".add-sheet__row").click();
-      await settle();
-      await settle();
-      const branch = root.querySelector<HTMLInputElement>(".launch-branch");
-      if (!branch) throw new Error("launch branch input is missing");
-      branch.value = "agent/first";
-      branch.dispatchEvent(new Event("input"));
-      rejectNextHubStart = true;
-      pick(root, ".launch__start").click();
-      await settle();
-      expect(root.querySelector(".toast--destructive")?.textContent).toContain("response lost");
-      if (change === "branch") {
-        const next = root.querySelector<HTMLInputElement>(".launch-branch");
-        if (!next) throw new Error("retry branch input is missing");
-        next.value = "agent/second";
-        next.dispatchEvent(new Event("input"));
-      } else if (change === "worktree") {
-        pick(root, ".launch-switch").click();
-        await settle();
-      }
-      pick(root, ".launch__start").click();
-      const retryBanner = root.querySelector(".toast--destructive");
-      await settle();
-      const calls = invocations.filter((entry) => entry.command === "hub_start_agent");
-      expect(calls).toHaveLength(2);
-      const first = calls[0]?.args.input as { actionId: string };
-      const second = calls[1]?.args.input as {
-        actionId: string;
-        useWorktree: boolean;
-        branch: string | null;
-      };
-      if (change === "unchanged") expect(second.actionId).toBe(first.actionId);
-      else expect(second.actionId).not.toBe(first.actionId);
-      expect(second.useWorktree).toBe(change !== "worktree");
-      expect(second.branch).toBe(
-        change === "worktree" ? null : `agent/${change === "branch" ? "second" : "first"}`,
-      );
-      expect(root.querySelector(".launch-outcome--ok")).not.toBeNull();
-      expect(root.querySelector(".toast--destructive")).toBeNull();
-      expect(retryBanner).toBeNull();
-    },
-  );
-
-  it("다른 폴더를 만들고 고르면 그 경로로 에이전트를 시작한다", async () => {
-    hubRows = [hubRow()];
-    const root = await launch();
-    pick(root, ".work-foot__add").click();
-    await settle();
-    pick(root, ".add-sheet__row").click();
-    await settle();
-    await settle();
-
-    root.querySelectorAll<HTMLButtonElement>(".launch-field__row")[1]?.click();
-    await settle();
-    pick(root, ".launch-menu__add").click();
-    await settle();
-    await settle();
-
-    expect(root.querySelector(".folder-browser")).not.toBeNull();
-    expect(invocations.map((entry) => entry.command)).toContain("hub_browse_folder");
-    pick(root, ".folder-browser__add").click();
-    await settle();
-    const input = root.querySelector<HTMLInputElement>(".folder-create__input");
-    if (!input) throw new Error("new-folder input is missing");
-    input.value = "feature";
-    input.dispatchEvent(new Event("input"));
-    await settle();
-    expect(root.querySelector(".folder-create__input")).toBe(input);
-    pick(root, ".folder-create__button--primary").click();
-    await settle();
-
-    pick(root, ".folder-browser__choose").click();
-    await settle();
-    expect(root.querySelector(".launch-field__meta")?.textContent).toContain(
-      "~/feature",
-    );
-
-    const branch = root.querySelector<HTMLInputElement>(".launch-branch");
-    if (!branch) throw new Error("launch branch input is missing");
-    branch.value = "agent/new-folder";
-    branch.dispatchEvent(new Event("input"));
-    pick(root, ".launch__start").click();
-    await settle();
-    const started = [...invocations].reverse().find((entry) => entry.command === "hub_start_agent");
-    expect((started?.args.input as { folderPath?: string } | undefined)?.folderPath).toBe(
-      "/Users/me/feature",
-    );
-  });
-
-  it.each(["aws", "tailscale"])(
-    "refreshes an initially empty catalog and opens the started %s session on its actual host",
-    async (host) => {
-      hubRows = [hubRow()];
-      hubCatalogSessions = [];
-      const session = {
-        ...remoteSession(),
-        session_id: `started-${host}`,
-        box_id: `host-${host}`,
-        box_label: host,
-      };
-      hubStartedSessionId = session.session_id;
-      hubLaunchOffer = {
-        published: true,
-        targets: [{ id: `target-${host}`, space_label: "Main", folder_label: "remote", box_label: host,
-          path_hint: "/tmp/qa", startable: true, worktree_supported: false, provider_installation: "check_on_start" }],
-        kinds: [{ id: "codex", label: "Codex", installed: false }],
-      };
-      const root = await launch();
-      expect(root.querySelector(".work-row__open")).toBeNull();
-      pick(root, ".work-foot__add").click();
-      await settle();
-      pick(root, ".add-sheet__row").click();
-      await settle();
-      await settle();
-      expect(pick(root, ".launch__start").disabled).toBe(true);
-      pick(root, ".launch-switch").click();
-      await settle();
-      expect(pick(root, ".launch__start").disabled).toBe(false);
-      pick(root, ".launch__start").click();
-      await settle();
-      const started = invocations.find((entry) => entry.command === "hub_start_agent");
-      expect(started?.args.input).toMatchObject({ targetId: `target-${host}`, kindId: "codex", useWorktree: false, branch: null });
-
-      hubCatalogSessions = [session];
-      const beforeOpen = invocations.length;
-      pick(root, ".launch-outcome .pair-button").click();
-      await settle();
-      await settle();
-      const opened = invocations.slice(beforeOpen);
-      const censusIndex = opened.findIndex((entry) => entry.command === "hub_open");
-      const attachIndex = opened.findIndex((entry) => entry.command === "attach_hub_session");
-      expect(censusIndex).toBeGreaterThanOrEqual(0);
-      expect(attachIndex).toBeGreaterThan(censusIndex);
-      expect(opened[attachIndex]?.args).toMatchObject({ hubId: HUB_ID, boxId: session.box_id, session });
-      expect(root.querySelector(".terminal")).not.toBeNull();
-    },
-  );
 
   /**
    * 폼이지 설정 목록이 아니다. 그 줄이 약속하는 것은 "새 연결을 만듭니다" 이고,

@@ -50,6 +50,15 @@ function sent(requestBackend, call) {
 }
 
 describe("dure channel", () => {
+  it("lists unanswered personal messages through the ordinary message-page query", async () => {
+    const io = backend(
+      { answer: { answer: "recent", with: { items: [{ conversation: "conv-dm", with: [{ principal: "prn-agent", kind: "agent", agentId: "agent-1", name: "Worker" }] }] } } },
+      { answer: { answer: "messages", with: { messages: [{ seq: 1, author: "person", body: "Please check" }], receipts: [{ seq: 1, status: "read" }], more: false } } },
+    );
+    expect(await runChannelCommand(["unanswered"], { ...io, environment: {} })).toBe(0);
+    expect(io.output).toHaveBeenCalledWith("Worker: 1 unanswered\n  1  Read  Please check");
+    expect(sent(io.requestBackend, 1).body).toEqual({ schemaVersion: 1, query: { read: "messages", conversation: "conv-dm", range: "latest", limit: 50 } });
+  });
   it("is a command of its own module, with help that asks no backend", async () => {
     expect(backendModuleCommand("channel", ["list"])).toEqual({ name: "channel", args: ["list"] });
     expect(backendModuleCommand("help", ["channel"])).toEqual({ name: "channel", args: ["--help"] });
@@ -415,8 +424,8 @@ describe("channel post message option placement", () => {
     "refuses trailing %s without reaching the backend", async (flag) => {
       const calls = backend();
       const errors = [];
-      for (const separator of [[], ["--"]]) {
-        const command = backendModuleCommand("channel", ["post", "notes", ...separator, "hello", flag]);
+      for (const message of [["--", "hello"], ["hello", "--"]]) {
+        const command = backendModuleCommand("channel", ["post", "notes", ...message, flag]);
         expect(await runBackendModuleCommand(command, calls, (text) => errors.push(text))).toBe(2);
       }
       expect(errors).toEqual(Array(2).fill(`${flag} came after the message; put options before the message or before --`));
@@ -426,8 +435,9 @@ describe("channel post message option placement", () => {
 
   it.each([
     [["--json", "use --json here"], "use --json here"],
+    [["use --json here", "--json"], "use --json here"],
     [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
-  ])("posts literal message text with leading options: %j", async (args, text) => {
+  ])("posts literal message text with parsed options: %j", async (args, text) => {
     const calls = backend(page([[notes, 0]]), { schemaVersion: 1, reply: { reply: "posted", seq: 3 } });
     expect(await runChannelCommand(["post", "notes", ...args], { ...calls, environment: {} })).toBe(0);
     expect(sent(calls.requestBackend, 1).body.command.body).toBe(text);

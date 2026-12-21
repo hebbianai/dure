@@ -76,6 +76,9 @@ export interface CensusModel {
   readonly keyAnswers?: HomeKeyAskAnswers;
   /** What each computer's agents said to the person (`personalInbox.ts`). */
   readonly said?: readonly RecentSource[];
+  /** A conversation the person just started with New (`homeListing.started`):
+   * it leads the Work list's unpinned rows until another New is sent. */
+  readonly firstTalk?: string;
   /** When this phone saw each agent come to rest (`nextHomeRests`). */
   readonly rests?: ReadonlyMap<string, RestSighting>;
   /** Search, while it is open: the words typed and the quick scope. */
@@ -170,7 +173,7 @@ function pullStrip(model: CensusModel, actions: CensusActions): HTMLElement {
 export function renderHomeScreen(model: CensusModel, actions: CensusActions): HTMLElement {
   const screen = element("section", "home work");
   const now = Date.now();
-  const projected = projectWork(model, now);
+  const projected = projectWork(model, now, { first: model.firstTalk });
   const { list } = projected;
   const search = model.search;
   const searching = {
