@@ -198,6 +198,7 @@ export const en: Record<string, string> = {
   "spaces.pane.environmentSsh": "SSH",
   "terminal.input": "Terminal input",
   "terminal.chrome.scrollToBottom": "Scroll to bottom",
+  "terminal.chrome.contentReduced": "This screen has too much detail to show in full, so some colors and links are missing. The terminal is still running.",
   "pairing.error.codeSpent": "This pairing code has expired or was already used. Show a new code on the computer and try again",
   "pairing.error.keyNotSaved": "This phone couldn't save the pairing key. Reset device in Settings, then pair again.",
   "pairing.error.listFull": "This phone's list of computers is full. Remove one in Settings and try again",
