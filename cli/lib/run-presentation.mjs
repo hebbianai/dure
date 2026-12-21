@@ -12,10 +12,12 @@ import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-paren
 export { resolveClientSpaceTarget as resolveRunPresentationTarget } from "./space-selection.mjs";
 import { parseAgentRuntimeInspectionEnvelope, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
 import { validProjectPath } from "./project-contract.mjs";
+import { GENERATION_FIELDS } from "./session-runtime-projection.mjs";
 import { checkoutRegistrationMatches } from "./contracts/agent-spawn-worktree.mjs";
 
 const API_VERSION = "dure.run-presentation/v1";
 const SAFE_TOKEN = /^[A-Za-z0-9._:+-]{1,512}$/;
+const GENERATION_KEYS = GENERATION_FIELDS.map(([key]) => key);
 
 class RunPresentationError extends Error {
   constructor(code, message, options = {}) {
@@ -140,11 +142,7 @@ function presentableRunPlan(report) {
         (launchIdempotencyKey === preparedLaunchIdempotencyKey) ||
       runtimeGeneration?.workspaceId !== plan.workspaceId ||
       runtimeGeneration?.providerId !== request.providerId ||
-      !SAFE_TOKEN.test(runtimeGeneration?.runnerPrincipal ?? "") ||
-      !SAFE_TOKEN.test(runtimeGeneration?.runnerInstance ?? "") ||
-      !SAFE_TOKEN.test(runtimeGeneration?.channelEpoch ?? "") ||
-      !SAFE_TOKEN.test(runtimeGeneration?.hostInstanceId ?? "") ||
-      !SAFE_TOKEN.test(runtimeGeneration?.terminalEpoch ?? "")
+      GENERATION_KEYS.some((key) => !SAFE_TOKEN.test(runtimeGeneration?.[key] ?? ""))
     ) {
       fail(
         "client_run_receipt_invalid",
@@ -195,6 +193,22 @@ function presentableRunPlan(report) {
   };
 }
 
+/** The native runtime the backend selected for an agent now: its Hmux session,
+ * runtime workspace and generation. Both ways of opening a terminal read it here. */
+function currentNativeRuntime(current, agentId) {
+  const source = current?.authority?.authority;
+  const binding = source?.binding;
+  const generation = Object.fromEntries(GENERATION_KEYS.map((key) => [key, source?.[key]]));
+  const launchIdempotencyKey = current?.launchIdempotencyKey ?? undefined;
+  if (binding?.agentId !== agentId || binding.runtimeKindId !== "runtime.hmux" ||
+      ![binding.sessionId, source.runtimeWorkspaceId, current.providerId, ...Object.values(generation)]
+        .every((value) => typeof value === "string" && SAFE_TOKEN.test(value)) ||
+      (launchIdempotencyKey !== undefined && !SAFE_TOKEN.test(launchIdempotencyKey))) {
+    fail("client_run_runtime_invalid", "The current native runtime binding is invalid.");
+  }
+  return { sessionId: binding.sessionId, workspaceId: source.runtimeWorkspaceId, generation, launchIdempotencyKey };
+}
+
 /** A retained spawn receipt locates the Run; current backend selection supplies
  * its runtime. Never attach the predecessor merely because its launch succeeded. */
 export function currentRunPresentationPlan(report, inspection) {
@@ -237,22 +251,14 @@ export function currentRunPresentationPlan(report, inspection) {
     }
     return { ...projected, interactionProfile: selected.interactionProfile, request, binding };
   }
-  const source = selected?.authority;
-  const binding = source?.binding;
-  const sessionId = binding?.sessionId;
-  const launchIdempotencyKey = current.launchIdempotencyKey ??
+  const { sessionId, workspaceId, generation, launchIdempotencyKey: currentKey } =
+    currentNativeRuntime(current, current.agentId);
+  const launchIdempotencyKey = currentKey ??
     (sessionId === projected.runtimeGeneration?.sessionId ? projected.launchIdempotencyKey : undefined);
-  const runtimeGeneration = {
-    sessionId, workspaceId: source?.runtimeWorkspaceId, providerId: current.providerId,
-    ...Object.fromEntries(["runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"]
-      .map((key) => [key, source?.[key]])),
-  };
-  if (binding?.agentId !== current.agentId || binding.runtimeKindId !== "runtime.hmux" ||
-      source.runtimeWorkspaceId !== projected.plan.workspaceId ||
-      !SAFE_TOKEN.test(launchIdempotencyKey ?? "") ||
-      Object.values(runtimeGeneration).some((value) => typeof value !== "string" || !SAFE_TOKEN.test(value))) {
+  if (workspaceId !== projected.plan.workspaceId || !SAFE_TOKEN.test(launchIdempotencyKey ?? "")) {
     fail("client_run_runtime_invalid", "The current native runtime binding is invalid.");
   }
+  const runtimeGeneration = { sessionId, workspaceId, providerId: current.providerId, ...generation };
   return { ...projected, interactionProfile: "native_cli", request, runtimeGeneration, launchIdempotencyKey,
     providerConversationRef: current.providerConversationRef ?? null };
 }
@@ -424,13 +430,7 @@ function managedRunPresentationRequestFromPlan(projected, destination) {
         }),
     workspaceId: plan.workspaceId,
     worktree: workspace,
-    generation: {
-      runnerPrincipal: runtimeGeneration.runnerPrincipal,
-      runnerInstance: runtimeGeneration.runnerInstance,
-      channelEpoch: runtimeGeneration.channelEpoch,
-      hostInstanceId: runtimeGeneration.hostInstanceId,
-      terminalEpoch: runtimeGeneration.terminalEpoch,
-    },
+    generation: Object.fromEntries(GENERATION_KEYS.map((key) => [key, runtimeGeneration[key]])),
     permissionMode: request.permissionMode,
     ...(target.state === "background" ? {} : { spaceId: target.spaceId, windowLabel: target.windowLabel }),
     ...(target.referencePanelId
@@ -522,15 +522,8 @@ export function agentRuntimePresentationRequest({ agent, currentRuntime, ...dest
     fail("agent_runtime_presentation_unsupported",
       "Only Terminal Agents without a Run record can be opened from the CLI. Open this Chat Agent from the app.");
   }
-  const source = selected.authority;
-  const binding = source?.binding;
-  const generationKeys = ["runnerPrincipal", "runnerInstance", "channelEpoch", "hostInstanceId", "terminalEpoch"];
-  const launchIdempotencyKey = current.launchIdempotencyKey ?? undefined;
-  if (binding?.agentId !== agent.agentId || binding.runtimeKindId !== "runtime.hmux" ||
-      !SAFE_TOKEN.test(binding.sessionId ?? "") || !SAFE_TOKEN.test(source.runtimeWorkspaceId ?? "") ||
-      generationKeys.some((key) => !SAFE_TOKEN.test(source[key] ?? "")) ||
-      (launchIdempotencyKey !== undefined && !SAFE_TOKEN.test(launchIdempotencyKey)) ||
-      !["default", "auto_edit", "plan", "skip_permissions"].includes(current.permissionMode)) {
+  const { sessionId, workspaceId, generation, launchIdempotencyKey } = currentNativeRuntime(current, agent.agentId);
+  if (!["default", "auto_edit", "plan", "skip_permissions"].includes(current.permissionMode)) {
     fail("client_run_runtime_invalid", "The current native runtime binding is invalid.");
   }
   const workspaceRoot = context.workspace.rootPath;
@@ -548,11 +541,11 @@ export function agentRuntimePresentationRequest({ agent, currentRuntime, ...dest
     providerId: current.providerId,
     executionProfile: current.executionProfile,
     providerConversationRef: current.providerConversationRef ?? null,
-    sessionId: binding.sessionId,
+    sessionId,
     ...(launchIdempotencyKey === undefined ? {} : { launchIdempotencyKey }),
-    workspaceId: source.runtimeWorkspaceId,
+    workspaceId,
     workspaceRootPath: workspaceRoot,
-    generation: Object.fromEntries(generationKeys.map((key) => [key, source[key]])),
+    generation,
     permissionMode: current.permissionMode,
     spaceId: target.spaceId,
     windowLabel: target.windowLabel,
