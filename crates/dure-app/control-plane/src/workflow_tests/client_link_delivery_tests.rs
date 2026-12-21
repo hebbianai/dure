@@ -384,7 +384,7 @@ async fn a_relay_steers_once_without_answering_an_open_request() {
 
 async fn steers_without_answering(relay: bool) {
     use dure_app::{
-        AgentNoticeV1, AgentTimelineItemBodyV1, AgentTimelineReadDirectionV1,
+        AgentNoticeKindV1, AgentTimelineItemBodyV1, AgentTimelineReadDirectionV1,
         AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTurnEffectStateV1,
     };
 
@@ -475,11 +475,9 @@ async fn steers_without_answering(relay: bool) {
             .collect();
         assert_eq!(inputs.len(), 1);
         assert!(matches!(
-            inputs[0].item.body,
-            AgentTimelineItemBodyV1::Notice {
-                notice: AgentNoticeV1::RemoteMessage { .. },
-                ..
-            }
+            &inputs[0].item.body,
+            AgentTimelineItemBodyV1::Notice { notice, .. }
+                if notice.kind == AgentNoticeKindV1::RemoteMessage
         ));
     }
 }
