@@ -2,7 +2,7 @@
   "name": "dure",
   "license": "Apache-2.0",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.3.2",
   "packageManager": "pnpm@10.34.5",
   "engines": {
     "node": ">=24.15.0 <25"
@@ -180,6 +180,7 @@
     "test:hmux-schedule": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs schedule_run_uses_real_hmux",
     "test:hmux-runtime-transition": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs runtime_transition_uses_real_hmux",
     "test:hmux-shared-conversations": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_shared_conversation_tests::",
+    "test:hmux-phone-hub-native": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs phone_hub_native_tests::",
     "test:hmux-native-close": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_close_",
     "test:hmux-unanswering-source": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs native_unanswering_source_tests::",
     "test:hmux-pi": "node scripts/run-hmux-tests.mjs -- node scripts/qa/pi-provider-conformance.mjs",

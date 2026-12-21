@@ -27,17 +27,20 @@ import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
 import { useTellChatView } from "@/components/team/useTellChatView";
 import { ToolbarControl } from "@/components/ui/toolbar-control";
+import { useNativeAgentResponseState } from "@/components/agents/useAgentDisplayState";
 import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
 import { WorkSide } from "@/components/work/WorkSide";
+import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import {
 	useAgentProjectName,
 	useBackendAgents,
 	useRowName,
 	type WorkRow,
 } from "@/components/work/useWorkConversations";
+import { nativeConversationViewAvailability } from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
 import { showReceivedFile } from "@/lib/files/receivedFile";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
@@ -54,9 +57,62 @@ import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
  * the agent of the row the list shows, and its work beside it when asked.
- * Until the agent wrote to the person, its work is what shows, with its
- * timeline and its box. */
+ * Until the agent wrote to the person, a local Claude, Codex or Pi terminal
+ * shows its work, with its timeline and its own box; any other agent shows
+ * a box whose first send opens their conversation (#3111). */
 export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
+	const dayStart = useLocalDayTick();
+	const name = useRowName(row);
+	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
+	const agent = row.agent;
+	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} profile={agent.profile} name={name} dayStart={dayStart} />;
+	return <ConversationArea row={row} name={name} />;
+}
+
+/** An agent that has not written to the person: its own box where its
+ * provider shows one here, else the box that writes to it first. */
+function NotWrittenYet({
+	row,
+	agent,
+	profile,
+	name,
+	dayStart,
+}: {
+	row: WorkRow;
+	agent: Agent;
+	profile: string;
+	name: string;
+	dayStart: number;
+}) {
+	const { runtime } = useNativeAgentResponseState(agent);
+	// Judged from what is known at mount, so a moment without the runtime's
+	// state doesn't swap one box for the other.
+	if (nativeConversationViewAvailability(agent, runtime).offered) {
+		return (
+			<div className="flex min-h-0 min-w-0 flex-1">
+				<AgentWork agentId={agent.id} dayStart={dayStart} />
+			</div>
+		);
+	}
+	return (
+		<ConversationArea row={row} name={name}>
+			<WorkWriteFirst profile={profile} agentId={agent.id} name={name} />
+		</ConversationArea>
+	);
+}
+
+/** The conversation's place: its head, the conversation under it (or
+ * `children` before there is one), and the agent's right side beside it when
+ * asked. */
+function ConversationArea({
+	row,
+	name,
+	children,
+}: {
+	row: WorkRow;
+	name: string;
+	children?: ReactNode;
+}) {
 	const sideOpen = useWorkSideStore((state) => state.open);
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
@@ -65,17 +121,7 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 		flushSync(() => closeSide());
 		headRef.current?.querySelector<HTMLButtonElement>('[data-slot="work-show-work"]')?.focus();
 	}, [closeSide]);
-	const dayStart = useLocalDayTick();
-	const name = useRowName(row);
-	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent?.app;
-	if (!row.direct && agent) {
-		return (
-			<div className="flex min-h-0 min-w-0 flex-1">
-				<AgentWork agentId={agent.id} dayStart={dayStart} />
-			</div>
-		);
-	}
 	return (
 		<WorkConversationArea openWork={agent ? () => openSideTab("work") : undefined}>
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -87,13 +133,15 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 					onOpenTeam={agent ? () => openSideTab("team") : undefined}
 					onShowWork={agent && !sideOpen ? () => openSideTab("work") : undefined}
 				/>
-				{row.direct && (
+				{row.direct ? (
 					<DirectConversationBody
 						conversation={row.direct.conversation}
 						name={name}
 						// The right side is read-only, so approvals and questions stay answerable here.
 						asking={agent}
 					/>
+				) : (
+					children
 				)}
 			</section>
 			{agent && sideOpen && (
