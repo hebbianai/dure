@@ -457,3 +457,25 @@ fn a_running_claude_code_on_the_login_is_found() {
     assert!(found);
     assert!(other_clear);
 }
+
+/// The login shell's environment and a running program's hold the person's
+/// secrets: neither shows a value, in a log, a panic or a failed test.
+#[test]
+fn what_the_host_gives_shows_environments_by_name_alone() {
+    let command = LoginShellCommand {
+        executable: PathBuf::from("/opt/claude/bin/claude"),
+        environment: BTreeMap::from([(
+            "ANTHROPIC_API_KEY".to_owned(),
+            "sk-ant-fixture-secret".to_owned(),
+        )]),
+    };
+    let programs = Some(vec![RunningProgram {
+        environment: vec!["CLAUDE_CODE_OAUTH_TOKEN=fixture-oauth-token".into()],
+        ..RunningProgram::default()
+    }]);
+    let shown = format!("{command:?} {command:#?} {programs:?} {programs:#?}");
+    assert!(shown.contains("ANTHROPIC_API_KEY"), "{shown}");
+    assert!(shown.contains("CLAUDE_CODE_OAUTH_TOKEN"), "{shown}");
+    assert!(!shown.contains("sk-ant-fixture-secret"), "{shown}");
+    assert!(!shown.contains("fixture-oauth-token"), "{shown}");
+}

@@ -2,7 +2,8 @@
 //! runs, the arguments it was started with and its environment, read in this
 //! process.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
@@ -10,7 +11,10 @@ use std::path::PathBuf;
 /// does not show is empty: the arguments and environment of a process caught
 /// while it starts a program, or on macOS the file of one whose file was
 /// deleted. Linux names that file by the path it had.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+///
+/// The environment holds this user's secrets, such as API keys and tokens:
+/// it is read and matched in this process only, and shown by name alone.
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct RunningProgram {
     pub pid: u32,
     /// The short name the OS keeps for it.
@@ -19,6 +23,36 @@ pub struct RunningProgram {
     pub arguments: Vec<OsString>,
     /// Each entry as `NAME=value`.
     pub environment: Vec<OsString>,
+}
+
+/// The environment's names, never its values, so that no log, panic or
+/// failed test prints a secret.
+impl fmt::Debug for RunningProgram {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<_> = self
+            .environment
+            .iter()
+            .map(|entry| variable_name(entry))
+            .collect();
+        formatter
+            .debug_struct("RunningProgram")
+            .field("pid", &self.pid)
+            .field("name", &self.name)
+            .field("executable", &self.executable)
+            .field("arguments", &self.arguments)
+            .field("environment", &names)
+            .finish()
+    }
+}
+
+/// The name of an environment entry, `NAME=value`. An entry without one,
+/// such as what a program wrote over its environment, shows as `?`.
+fn variable_name(entry: &OsStr) -> String {
+    let entry = entry.as_encoded_bytes();
+    match entry.iter().position(|byte| *byte == b'=') {
+        Some(end) => String::from_utf8_lossy(&entry[..end]).into_owned(),
+        None => "?".to_owned(),
+    }
 }
 
 /// Every live process this user runs, with what it shows; an error when the
@@ -218,6 +252,31 @@ mod tests {
         assert_eq!(found.arguments, given);
         assert!(found.environment.iter().any(|entry| *entry == *mark));
         assert!(!found.name.is_empty());
+    }
+
+    #[test]
+    fn a_program_shows_its_environment_by_name_alone() {
+        let program = RunningProgram {
+            pid: 7,
+            name: "claude".into(),
+            environment: vec![
+                "ANTHROPIC_API_KEY=sk-ant-fixture-secret".into(),
+                "CLAUDE_CONFIG_DIR=/home/qa/.dure/accounts/claude-work".into(),
+                "fixture-token-without-a-name".into(),
+            ],
+            ..RunningProgram::default()
+        };
+        for shown in [format!("{program:?}"), format!("{program:#?}")] {
+            assert!(shown.contains("ANTHROPIC_API_KEY"), "{shown}");
+            assert!(shown.contains("CLAUDE_CONFIG_DIR"), "{shown}");
+            for value in [
+                "sk-ant-fixture-secret",
+                "/home/qa/.dure/accounts/claude-work",
+                "fixture-token-without-a-name",
+            ] {
+                assert!(!shown.contains(value), "{value} in {shown}");
+            }
+        }
     }
 
     #[test]

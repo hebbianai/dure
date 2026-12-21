@@ -94,10 +94,21 @@ pub enum LoginStoreError {
 }
 
 /// A program found as a launch would find it, with the shell's environment.
-#[derive(Clone, Debug, PartialEq)]
+/// That environment holds the person's secrets, so it is shown by name alone.
+#[derive(Clone, PartialEq)]
 pub struct LoginShellCommand {
     pub executable: PathBuf,
     pub environment: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for LoginShellCommand {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LoginShellCommand")
+            .field("executable", &self.executable)
+            .field("environment", &self.environment.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// Why `claude` could not be found as a launch would find it.

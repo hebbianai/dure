@@ -242,8 +242,8 @@ pub(crate) fn procargs2(bytes: &[u8]) -> Option<StartStrings<'_>> {
 }
 
 /// What a program was started with: its arguments, then its environment.
+/// Not `Debug`: the environment holds this user's secrets.
 #[cfg(any(target_os = "macos", test))]
-#[derive(Debug, Eq, PartialEq)]
 pub(crate) struct StartStrings<'a> {
     pub(crate) arguments: Vec<&'a [u8]>,
     pub(crate) environment: Vec<&'a [u8]>,
@@ -847,7 +847,7 @@ mod tests {
         // Fewer arguments than counted are not read.
         let mut cut = (3_i32).to_ne_bytes().to_vec();
         cut.extend_from_slice(b"/bin/claude\0\0claude\0--resume");
-        assert_eq!(procargs2(&cut), None);
+        assert!(procargs2(&cut).is_none());
     }
 
     #[test]
