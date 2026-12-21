@@ -95,6 +95,10 @@ export interface NewAttempt {
 	hubId: string;
 	input: NewInput;
 	result?: NewResult;
+	/** Set before sending; a later response cannot clear earlier uncertainty. */
+	uncertain?: boolean;
+	/** A terminal response to this exact start, never an offer/status error. */
+	refusal?: NewFailure;
 }
 export interface KeptNew {
 	version: 1;
@@ -143,7 +147,7 @@ export function freezeNew(draft: NewDraft, key: string): NewAttempt {
 	) {
 		throw new Error("new.tooLarge");
 	}
-	return { hubId, input };
+	return { hubId, input, uncertain: false };
 }
 
 export function currentLead(
@@ -187,5 +191,7 @@ export async function recoverNew(
 			!["applying", "ready_to_succeed"].includes(status.result.receipt.state))
 	)
 		return status;
+	if (!status.result.receipt && attempt.uncertain === false && attempt.refusal)
+		return { hub_agent_spawn_version: 1, error: attempt.refusal };
 	return ports.start(attempt.hubId, attempt.input);
 }

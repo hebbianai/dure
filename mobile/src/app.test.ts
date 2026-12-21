@@ -9,9 +9,6 @@ import { currentLanguage, t } from "./i18n";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { ConversationEntry } from "./conversationEntryWire";
 import type { HubProbeSession, SessionResolution } from "./ipc";
-import { ipc } from "./ipc";
-import { personalCommands } from "./personalCommands";
-import { watchCommands } from "./watchCommands";
 import { answered, newOffer, newResult } from "../qa/newAgentFixture";
 import type { RemoteSession } from "./sessions";
 import { HELP_URL, privacyPolicyUrl } from "./openExternal";
@@ -6061,6 +6058,10 @@ describe("추가 시트", () => {
   });
 
   it("opens the returned New conversation with its returned name and never posts its note again", async () => {
+    // Earlier app cases reload modules; spy on the instance this app will use.
+    const [{ ipc }, { personalCommands }, { watchCommands }] = await Promise.all([
+      import("./ipc"), import("./personalCommands"), import("./watchCommands"),
+    ]);
     hubRows = [hubRow()];
     hubNewOffered = true;
     let committed = false;
@@ -6080,7 +6081,9 @@ describe("추가 시트", () => {
       pick(root, ".add-sheet__row").click(); await settle();
       const input = root.querySelector<HTMLTextAreaElement>(".new-agent .chat__input")!;
       input.value = note; input.dispatchEvent(new Event("input"));
+      await vi.waitFor(() => expect(pick(root, ".chat__send").disabled, root.textContent ?? "").toBe(false));
       pick(root, ".chat__send").click();
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
       await vi.waitFor(() => expect(root.querySelector(".session__title")?.textContent).toBe("improve-the-sign-in"));
       expect(start).toHaveBeenCalledOnce();
       expect(start).toHaveBeenCalledWith(HUB_ID, expect.objectContaining({ note }));

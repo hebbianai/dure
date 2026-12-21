@@ -72,6 +72,34 @@ describe("New attempt recovery", () => {
 		expect(await recoverNew(attempt, ports)).toEqual(result(completed));
 		expect(ports.start).not.toHaveBeenCalled();
 	});
+	it("restores a completed terminal start refusal without automatically sending again", async () => {
+		localStorage.clear();
+		const draft = {
+			hubId: "computer",
+			note: "note",
+			place: { kind: "no_project" as const },
+		};
+		const refusal = {
+			code: "agent_spawn_request_invalid",
+			message: "Refused",
+			disposition: "terminal" as const,
+		};
+		keepNew(localStorage, {
+			version: 1,
+			draft,
+			attempt: { ...freezeNew(draft, "same"), refusal },
+		});
+		const restored = readNew(localStorage)!.attempt!;
+		const ports = {
+			status: vi.fn(async () => result(pending)),
+			start: vi.fn(),
+		};
+		expect(await recoverNew(restored, ports)).toEqual({
+			hub_agent_spawn_version: 1,
+			error: refusal,
+		});
+		expect(ports.start).not.toHaveBeenCalled();
+	});
 	it("does not replay a note when its receipt requires recovery", async () => {
 		const blocked = {
 			...completed,

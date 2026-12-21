@@ -28,7 +28,7 @@ function setup(overrides: Partial<NewAgentPorts> = {}) {
 		browse: vi.fn(),
 		createFolder: vi.fn(),
 		opened: vi.fn(),
-		moveToLead: vi.fn(),
+		moveToLead: vi.fn(async () => {}),
 		close: vi.fn(),
 		changed: () => {
 			root.replaceChildren(view.render());
@@ -140,6 +140,84 @@ describe("phone New", () => {
 		expect(
 			root.querySelector('[role="dialog"]')?.getAttribute("aria-label"),
 		).toBe(t("new.run"));
+		vi.mocked(ports.start).mockResolvedValue(answered(newResult));
+		send().click();
+		await settle();
+		const next = vi.mocked(ports.start).mock.calls[1]?.[1];
+		expect(next?.idempotencyKey).not.toBe(attempt?.input.idempotencyKey);
+		expect(next?.note).toBe("Keep this note");
+	});
+	it.each(["transport", "deadline", "legacy"])(
+		"keeps %s uncertainty across restart and a later terminal start response",
+		async (cause) => {
+			const terminal = {
+				hub_agent_spawn_version: 1 as const,
+				error: {
+					code: "agent_spawn_request_invalid",
+					message: "Refused",
+					disposition: "terminal" as const,
+				},
+			};
+			const first = setup({
+				start: vi.fn(async () => {
+					expect(readNew(localStorage)?.attempt?.uncertain).toBe(true);
+					if (cause !== "deadline") throw new Error("lost response");
+					return {
+						...terminal,
+						error: { ...terminal.error, disposition: "retry_same" as const },
+					};
+				}),
+			});
+			await settle();
+			first.write("  Keep the exact request\n");
+			first.send().click();
+			await settle();
+			const attempt = readNew(localStorage)?.attempt;
+			expect(attempt?.uncertain).toBe(true);
+			if (cause === "legacy") {
+				const saved = readNew(localStorage)!;
+				delete saved.attempt!.uncertain;
+				keepNew(localStorage, saved);
+			}
+			const second = setup({ start: vi.fn(async () => terminal) });
+			await settle();
+			expect(second.ports.start).toHaveBeenCalledWith(
+				"computer",
+				attempt?.input,
+			);
+			expect(second.root.textContent).not.toContain(t("new.changeSettings"));
+			expect(second.input().readOnly).toBe(true);
+			expect(readNew(localStorage)?.attempt?.input).toEqual(attempt?.input);
+		},
+	);
+	it("does not treat offer or status errors as a completed start after a lost response", async () => {
+		const first = setup({
+			start: vi.fn(async () => {
+				throw new Error("lost response");
+			}),
+		});
+		await settle();
+		first.write("Keep me");
+		first.send().click();
+		await settle();
+		const attempt = readNew(localStorage)?.attempt;
+		const terminal = {
+			hub_agent_spawn_version: 1 as const,
+			error: {
+				code: "backend_expectation_mismatch",
+				message: "Unavailable",
+				disposition: "terminal" as const,
+			},
+		};
+		const second = setup({
+			offer: async () => terminal,
+			status: vi.fn(async () => terminal),
+		});
+		await settle();
+		expect(second.ports.start).not.toHaveBeenCalled();
+		expect(second.root.textContent).not.toContain(t("new.changeSettings"));
+		expect(second.input().readOnly).toBe(true);
+		expect(readNew(localStorage)?.attempt?.input).toEqual(attempt?.input);
 	});
 	it("keeps a failed receipt and its conversation when the person asks to change settings", async () => {
 		const keptResult = {
@@ -154,9 +232,9 @@ describe("phone New", () => {
 			start: vi.fn(async () => ({
 				hub_agent_spawn_version: 1 as const,
 				error: {
-					code: "deadline_exceeded",
-					message: "Still checking",
-					disposition: "retry_same" as const,
+					code: "agent_spawn_first_note_settlement_failed",
+					message: "Start needs recovery",
+					disposition: "terminal" as const,
 				},
 			})),
 			status: vi.fn(async () => answered(keptResult)),

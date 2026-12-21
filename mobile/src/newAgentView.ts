@@ -22,6 +22,7 @@ import {
 	recoverNew,
 	type KeptNew,
 	type NewAnswer,
+	type NewAttempt,
 	type NewDraft,
 	type NewFailure,
 	type NewInput,
@@ -114,6 +115,8 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	frame.input.placeholder = t("new.placeholder");
 	frame.send.setAttribute("aria-label", t("new.send"));
 	const frozen = () => !!kept.attempt;
+	const canEditRefusal = () =>
+		kept.attempt?.uncertain === false && !!kept.attempt.refusal;
 	const computer = () =>
 		ports.computers().find(({ id }) => id === kept.draft.hubId);
 	const defaulted = <K extends keyof NewOffer["defaults"]>(key: K) =>
@@ -262,6 +265,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		const text =
 			notice ??
 			failure?.message ??
+			kept.attempt?.refusal?.message ??
 			(busy
 				? t("new.checking")
 				: !hub?.reachable
@@ -285,7 +289,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		if (failure && !frozen() && !busy && hub?.reachable) {
 			feedback.append(button(t("new.checkAgain"), () => void refresh()));
 		}
-		if (failure && frozen() && !busy) {
+		if (canEditRefusal() && !busy) {
 			feedback.append(
 				button(t("new.changeSettings"), () => void editAfterRefusal()),
 			);
@@ -294,7 +298,7 @@ export function createNewAgentView(ports: NewAgentPorts) {
 	}
 	async function editAfterRefusal(): Promise<void> {
 		const attempt = kept.attempt;
-		if (!attempt || busy) return;
+		if (!attempt || !canEditRefusal() || busy) return;
 		busy = true;
 		redraw();
 		try {
@@ -391,6 +395,31 @@ export function createNewAgentView(ports: NewAgentPorts) {
 		}
 		await loadOffer();
 	}
+	async function startAttempt(
+		attempt: NewAttempt,
+	): Promise<NewAnswer<NewResult>> {
+		// Older saved attempts without this field may already be in flight.
+		const earlierUncertainty = attempt.uncertain !== false;
+		kept = {
+			...kept,
+			attempt: { ...attempt, uncertain: true, refusal: undefined },
+		};
+		// A crash or lost response from here onward must retain the same request.
+		if (!save()) throw new Error("new.storageFailed");
+		const answer = await ports.start(attempt.hubId, attempt.input);
+		if (
+			"error" in answer &&
+			answer.error.disposition === "terminal" &&
+			!earlierUncertainty
+		) {
+			kept = {
+				...kept,
+				attempt: { ...attempt, uncertain: false, refusal: answer.error },
+			};
+			save();
+		}
+		return answer;
+	}
 	async function send(): Promise<void> {
 		if (busy || unreadable) return;
 		const recovering = !!kept.attempt;
@@ -427,11 +456,21 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			busy = true;
 			redraw();
 			const answer = recovering
-				? await recoverNew(attempt, ports)
-				: await ports.start(attempt.hubId, attempt.input);
+				? await recoverNew(attempt, {
+						status: ports.status,
+						start: () => startAttempt(attempt),
+					})
+				: await startAttempt(attempt);
 			if ("error" in answer) failure = answer.error;
 			else {
-				kept = { ...kept, attempt: { ...attempt, result: answer.result } };
+				kept = {
+					...kept,
+					attempt: {
+						...kept.attempt!,
+						result: answer.result,
+						refusal: undefined,
+					},
+				};
 				if (!save()) return;
 				if (finished(answer.result)) {
 					await ports.opened(attempt.hubId, answer.result);
@@ -454,8 +493,9 @@ export function createNewAgentView(ports: NewAgentPorts) {
 			}
 		} catch (error) {
 			notice =
-				error instanceof Error && error.message === "new.tooLarge"
-					? t("new.tooLarge")
+				error instanceof Error &&
+				["new.tooLarge", "new.storageFailed"].includes(error.message)
+					? t(error.message)
 					: t("new.unknown");
 		} finally {
 			busy = false;
