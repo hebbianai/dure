@@ -1,11 +1,11 @@
 // Holding the quick message shortcut (#3098). The person's choice is saved
 // with the app's settings (`quickMessageShortcut`); the native side holds the
-// key system-wide and is the one that knows what it holds. One window asks
-// it: the window that shows the app's alerts (alertingWindowServices.ts), at
-// start and after each change of the saved key, one ask at a time, so the
-// asks reach it in order. Every full window reads what it holds once and
-// follows what it announces after each ask; Settings and the menu bar row
-// show only that, never an answer of their own call.
+// key system-wide and is the one that knows what it holds. Every full window
+// reads what it holds once and follows what it announces after each ask;
+// Settings and the menu bar row show only that, never an answer of their own
+// call. One window keeps the two equal: the window that shows the app's
+// alerts (alertingWindowServices.ts) asks for the saved key whenever the
+// native side holds another, one ask at a time.
 import { create } from "zustand";
 import { isTauri } from "@/lib/ipc/core";
 import {
@@ -108,50 +108,58 @@ export function chooseQuickMessageShortcut(
 }
 
 interface FollowerDeps extends AskDeps {
-	/** The saved shortcut. */
-	read?: () => string | null;
-	/** Calls `changed` whenever the saved shortcut may have changed, until the
-	 * returned function is called. */
-	follow?: (changed: () => void) => () => void;
+	/** Starts following what the native side holds in this window. */
+	followNative?: () => void;
 }
 
-/** Has the native side hold the saved shortcut now and after each change of
- * it, until the returned function is called. One ask is under way at a time;
- * when it settles, it asks again only if the saved key is no longer the one
- * it asked for, so the last ask is always for the key saved last. Stopping
- * lets nothing go: as with the badge and the menu bar item, the window that
- * alerts next asks for the same key again, and the native side holds it. */
+/** Keeps what the native side holds equal to the saved shortcut until the
+ * returned function is called: whenever the two differ and no ask of its own
+ * is under way, it asks for the saved key. One rule covers start, a change of
+ * the saved key, and asks that settle in any order (a Settings retry that
+ * lands after a clear shows up as a state that differs, and is asked away).
+ * The native side answers with the text it was given, so after one ask the
+ * two are equal and it asks no more; at a reload it already holds the saved
+ * key, and nothing is asked. Stopping lets nothing go: as with the badge and
+ * the menu bar item, the window that alerts next keeps the same key. */
 export function installQuickMessageShortcut({
 	available = isTauri,
-	read = () => useStore.getState().quickMessageShortcut,
-	follow = (changed) =>
-		useStore.subscribe((state, previous) => {
-			if (state.quickMessageShortcut !== previous.quickMessageShortcut) changed();
-		}),
 	set = quickMessageShortcutSet,
+	followNative = followQuickMessageShortcutState,
 }: FollowerDeps = {}): () => void {
 	if (!available()) return () => undefined;
-	/** What was last asked for; nothing yet at first. */
-	let asked: string | null | undefined;
 	let asking = false;
 	let stopped = false;
+	/** How many times the native side has said what it holds. An ask that
+	 * settles before its word arrives waits for that word to compare. */
+	let heard = 0;
 	const sync = () => {
-		if (stopped || asking) return;
-		const accelerator = read();
-		if (accelerator === asked) return;
-		asked = accelerator;
+		const { native } = useQuickMessageShortcutState.getState();
+		const saved = useStore.getState().quickMessageShortcut;
+		// Until the native side says what it holds, there is nothing to compare.
+		if (stopped || asking || !native || native.accelerator === saved) return;
 		asking = true;
-		set(accelerator)
+		const heardBefore = heard;
+		set(saved)
 			.catch((error) => console.warn("[quick-message] could not ask for the shortcut", error))
 			.finally(() => {
 				asking = false;
-				sync();
+				if (heard !== heardBefore) sync();
 			});
 	};
+	const stops = [
+		useQuickMessageShortcutState.subscribe((state, previous) => {
+			if (state.native === previous.native) return;
+			heard += 1;
+			sync();
+		}),
+		useStore.subscribe((state, previous) => {
+			if (state.quickMessageShortcut !== previous.quickMessageShortcut) sync();
+		}),
+	];
+	followNative();
 	sync();
-	const unfollow = follow(sync);
 	return () => {
 		stopped = true;
-		unfollow();
+		for (const stop of stops) stop();
 	};
 }
