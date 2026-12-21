@@ -267,7 +267,11 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 
 	/** What stands under a message: the time, after the last of several said
 	 * together. */
-	function caption(message: TeamMessage, last: boolean): readonly TextPart[] {
+	function caption(
+		message: TeamMessage,
+		last: boolean,
+		next?: TeamMessage,
+	): readonly TextPart[] {
 		const parts: TextPart[] = (message.notDelivered ?? []).map(
 			({ agent: principal, reason }) => ({
 				text: t(DELIVERY_TEXT.get(reason) ?? "talk.delivery.other", {
@@ -277,18 +281,21 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				}),
 			}),
 		);
-		if (!others.has(message.author) && message.deletedAtMs === undefined) {
-			parts.push({ text: t(`talk.receipt.${message.receipt ?? "sent"}`) });
-		}
-		if (last)
-			parts.push({
-				text: formatMomentIn(
-					currentLanguage(),
-					"clock",
-					CLOCK,
-					message.createdAtMs,
-				),
-			});
+		const continues =
+			next?.author === message.author &&
+			next.deletedAtMs === undefined &&
+			(next.receipt ?? "sent") === (message.receipt ?? "sent");
+		const receipt =
+			!others.has(message.author) &&
+			message.deletedAtMs === undefined &&
+			!continues;
+		const stamp = [];
+		if (receipt) stamp.push(t(`talk.receipt.${message.receipt ?? "sent"}`));
+		if (last || receipt)
+			stamp.push(
+				formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs),
+			);
+		if (stamp.length > 0) parts.push({ text: stamp.join(" · ") });
 		return parts;
 	}
 
@@ -305,7 +312,8 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 				return { key: item.key, draw: () => element("p", "talk__line talk__line--new", t("talk.new")) };
 			case "message": {
 				const { message } = item;
-				const meta = caption(message, !(next?.kind === "message" && next.grouped));
+				const meta = caption(message, !(next?.kind === "message" && next.grouped),
+					next?.kind === "message" ? next.message : undefined);
 				return {
 					key: JSON.stringify([message, meta]),
 					draw: () => {

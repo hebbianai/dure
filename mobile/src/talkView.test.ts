@@ -108,6 +108,49 @@ describe("talkView", () => {
 		query.mockReset().mockResolvedValue(page([mine(1, "Fix it."), message(2, "A or B?")]));
 		command.mockReset().mockResolvedValue(DONE);
 		host = document.body.appendChild(document.createElement("div"));
+	});	it("shows one receipt on the last equal-status message and keeps its delivery wait separate", async () => {
+		query.mockResolvedValue({
+			result: {
+				answer: {
+					answer: "messages",
+					with: {
+						messages: [
+							mine(1, "First line"),
+							mine(2, "Second line"),
+							mine(3, "One more", {
+								notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+							}),
+						],
+						more: false,
+						receipts: [
+							{ seq: 1, status: "answered" },
+							{ seq: 2, status: "answered" },
+							{ seq: 3, status: "sent" },
+						],
+					},
+				},
+			},
+		});
+		open();
+		await settle();
+		const captions = [...host.querySelectorAll(".chat__meta-text > span")].map(
+			(each) => each.textContent,
+		);
+		expect(
+			captions.filter((text) =>
+				text?.startsWith(`${t("talk.receipt.answered")} · `),
+			),
+		).toHaveLength(1);
+		expect(
+			captions.some((text) => text?.startsWith(`${t("talk.receipt.sent")} · `)),
+		).toBe(true);
+		expect(
+			captions.some(
+				(text) =>
+					text?.includes("current step ends") &&
+					!text.includes(t("talk.receipt.sent")),
+			),
+		).toBe(true);
 	});
 	afterEach(() => {
 		view?.dispose();
