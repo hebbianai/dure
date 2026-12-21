@@ -12,6 +12,14 @@ export type ChannelsPanel =
 	| { kind: "members"; conversation: ConversationKey }
 	| null;
 
+/** A one-shot request to scroll a conversation's timeline to a message row and
+ * briefly highlight it (shared by Files preview and message replies, #2651). */
+export interface TeamMessageJump {
+	readonly conversation: ConversationKey;
+	readonly seq: number;
+	readonly id: number;
+}
+
 /** What the person chose that the view may not have yet: a new channel, a
  * direct conversation or a workspace just joined is chosen before its
  * host's news lists it. */
@@ -43,6 +51,8 @@ interface ChannelsViewState {
 	 * several the last one counts (`unmoved`). */
 	choices: number;
 	panel: ChannelsPanel;
+	/** Pending scroll-to-message request for a conversation timeline. */
+	messageJump: TeamMessageJump | null;
 	/** Where the new-channel field is open in the sidebar: another one each
 	 * time it is opened. */
 	creatingChannel: NewChannelOpened | null;
@@ -52,6 +62,8 @@ interface ChannelsViewState {
 	 * and still waits gives way to it. */
 	ask(): void;
 	openPanel(panel: ChannelsPanel): void;
+	goToMessage(conversation: ConversationKey, seq: number): void;
+	clearMessageJump(id: number): void;
 	setCreatingChannel(organization: OrganizationId | null): void;
 	/** The channel asked for in `field` is made: it closes, and not one
 	 * opened since. */
@@ -73,18 +85,28 @@ export const useChannelsView = create<ChannelsViewState>((set) => {
 		});
 		setTimeout(() => set((state) => (state.awaited === choice ? { awaited: null } : state)), CHOICE_WAITS_MS);
 	};
+	let nextJumpId = 0;
 	return {
 		shown: null,
 		conversations: new Map(),
 		awaited: null,
 		choices: 0,
 		panel: null,
+		messageJump: null,
 		creatingChannel: null,
 		selectOrganization: (organization) => choose({ organization }),
 		selectConversation: (conversation) =>
 			choose({ organization: conversationOf(conversation).organization, conversation }),
 		ask: () => set((state) => ({ awaited: null, choices: state.choices + 1 })),
 		openPanel: (panel) => set({ panel }),
+		goToMessage: (conversation, seq) => {
+			nextJumpId += 1;
+			set({ messageJump: { conversation, seq, id: nextJumpId } });
+		},
+		clearMessageJump: (id) =>
+			set((state) =>
+				state.messageJump?.id === id ? { messageJump: null } : state,
+			),
 		setCreatingChannel: (organization) => set({ creatingChannel: organization === null ? null : { organization } }),
 		channelMade: (field) => set((state) => (state.creatingChannel === field ? { creatingChannel: null } : state)),
 		stay: (organization, conversation) =>

@@ -83,6 +83,7 @@ export function AgentChatVirtualTimeline({
 	layout = "centered",
 	rowsAtEnd = false,
 	onAtEndChange,
+	showRow,
 }: {
 	items: readonly ChatTimelineContent[];
 	header?: ReactNode;
@@ -93,6 +94,9 @@ export function AgentChatVirtualTimeline({
 	/** Told whether the newest row is on screen, the same test that hides
 	 * the scroll-to-latest button, whenever that changes. */
 	onAtEndChange?: (atEnd: boolean) => void;
+	/** Brings the matching row key into view when its token changes. Does
+	 * nothing when the key is not among the loaded items. */
+	showRow?: { readonly key: string; readonly token: number };
 }) {
 	const [disclosures] = useState(() => new Map<string, Map<string, boolean>>());
 	const [toolViewports] = useState(
@@ -290,6 +294,17 @@ export function AgentChatVirtualTimeline({
 		if (endFollow.following && scrollRef.current?.offsetHeight)
 			virtualizer.scrollToEnd();
 	}, [tailKey, virtualizer, endFollow]);
+
+	const handledShowToken = useRef<number | undefined>(undefined);
+	useLayoutEffect(() => {
+		if (!showRow || handledShowToken.current === showRow.token) return;
+		const index = items.findIndex((item) => item.key === showRow.key);
+		if (index < 0) return;
+		handledShowToken.current = showRow.token;
+		deviation.release();
+		endFollow.unfollow();
+		virtualizer.scrollToIndex(index, { align: "center" });
+	}, [showRow, items, virtualizer, deviation, endFollow]);
 
 	// Measured once the commit's rows are in place, with the layout the next
 	// frame draws from. Measuring during render lays out the whole window once

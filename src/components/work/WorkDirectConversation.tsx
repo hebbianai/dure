@@ -21,6 +21,7 @@ import {
 	useTeamChannels,
 } from "@/components/team/TeamChannelsContext";
 import { TeamAgentNow } from "@/components/team/TeamAgentNow";
+import { TeamAttachmentPreviewProvider } from "@/components/team/TeamAttachments";
 import { TeamComposer } from "@/components/team/TeamComposer";
 import { TeamTimeline } from "@/components/team/TeamTimeline";
 import { useReadingMark } from "@/components/team/useReadingMark";
@@ -58,7 +59,9 @@ import type { Agent } from "@/types";
 export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 	const sideOpen = useWorkSideStore((state) => state.open);
 	const openSideTab = useWorkSideStore((state) => state.openTab);
+	const openFilePreview = useWorkSideStore((state) => state.openFilePreview);
 	const closeSide = useWorkSideStore((state) => state.close);
+	const source = useOptionalTeamChannels();
 	const headRef = useRef<HTMLElement>(null);
 	const closeSideAndFocusTrigger = useCallback(() => {
 		flushSync(() => closeSide());
@@ -66,6 +69,11 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 	}, [closeSide]);
 	const dayStart = useLocalDayTick();
 	const name = useRowName(row);
+	const organization = source?.snapshot.organizations[0]?.id;
+	const activeConversation =
+		organization !== undefined && row?.direct
+			? conversationKey(organization, row.direct.conversation)
+			: undefined;
 	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
 	const agent = row.agent?.app;
 	if (!row.direct && agent) {
@@ -86,16 +94,24 @@ export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
 					onShowWork={agent && !sideOpen ? () => openSideTab("work") : undefined}
 				/>
 				{row.direct && (
-					<DirectConversationBody
-						conversation={row.direct.conversation}
-						name={name}
-						// The right side is read-only, so approvals and questions stay answerable here.
-						asking={agent}
-					/>
+					<TeamAttachmentPreviewProvider
+						onPreview={agent ? openFilePreview : null}
+					>
+						<DirectConversationBody
+							conversation={row.direct.conversation}
+							name={name}
+							// The right side is read-only, so approvals and questions stay answerable here.
+							asking={agent}
+						/>
+					</TeamAttachmentPreviewProvider>
 				)}
 			</section>
 			{agent && sideOpen && (
-				<WorkSide agent={agent} onClose={closeSideAndFocusTrigger} />
+				<WorkSide
+					agent={agent}
+					conversation={activeConversation}
+					onClose={closeSideAndFocusTrigger}
+				/>
 			)}
 		</WorkConversationArea>
 	);

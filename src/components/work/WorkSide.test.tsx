@@ -253,6 +253,7 @@ describe("WorkSide right panel", () => {
 		const tabs = within(aside).getAllByRole("tab");
 		expect(tabs.map((tab) => tab.textContent)).toEqual([
 			t("work.side.tab.work"),
+			t("work.side.tab.files"),
 			t("work.side.tab.about"),
 		]);
 		expect(tabs[0].getAttribute("aria-selected")).toBe("true");
@@ -276,9 +277,12 @@ describe("WorkSide right panel", () => {
 
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		const workTab = within(aside).getByRole("tab", { name: t("work.side.tab.work") });
+		const filesTab = within(aside).getByRole("tab", { name: t("work.side.tab.files") });
 		const aboutTab = within(aside).getByRole("tab", { name: t("work.side.tab.about") });
 
 		fireEvent.keyDown(workTab, { key: "ArrowRight" });
+		expect(filesTab.getAttribute("aria-selected")).toBe("true");
+		fireEvent.keyDown(filesTab, { key: "ArrowRight" });
 		expect(aboutTab.getAttribute("aria-selected")).toBe("true");
 		expect(document.activeElement).toBe(aboutTab);
 		expect(within(aside).getByTestId("account-switcher").textContent).toBe("account:agent-a");

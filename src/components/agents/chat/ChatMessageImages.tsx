@@ -46,12 +46,14 @@ function MessageImageThumbnail<T extends ShownMessageImage>({
 	count,
 	read,
 	onUnavailable,
+	onSelect,
 }: {
 	image: T;
 	read: (image: T) => Promise<InlineImage>;
 	/** How many images its message holds. */
 	count: number;
 	onUnavailable: (key: string) => void;
+	onSelect?: (image: T) => void;
 }) {
 	const targetRef = useRef<HTMLSpanElement>(null);
 	const [source, setSource] = useState<string>();
@@ -114,31 +116,34 @@ function MessageImageThumbnail<T extends ShownMessageImage>({
 			/>
 		);
 	}
+	const thumbnailButton = (
+		<button
+			type="button"
+			aria-label={t("agents.chat.image.open", { name: label })}
+			style={style}
+			onClick={onSelect ? () => onSelect(image) : undefined}
+			className="block max-w-full cursor-zoom-in overflow-hidden rounded-md border border-glass-hairline outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+		>
+			<img
+				src={source}
+				alt={label}
+				draggable={false}
+				onLoad={(event) => {
+					const { naturalWidth: width, naturalHeight: height } =
+						event.currentTarget;
+					if (!image.size && width > 0 && height > 0) {
+						setNatural({ width, height });
+					}
+				}}
+				onError={() => onUnavailable(key)}
+				className="block size-full object-cover"
+			/>
+		</button>
+	);
+	if (onSelect) return thumbnailButton;
 	return (
 		<Dialog>
-			<DialogTrigger asChild>
-				<button
-					type="button"
-					aria-label={t("agents.chat.image.open", { name: label })}
-					style={style}
-					className="block max-w-full cursor-zoom-in overflow-hidden rounded-md border border-glass-hairline outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-				>
-					<img
-						src={source}
-						alt={label}
-						draggable={false}
-						onLoad={(event) => {
-							const { naturalWidth: width, naturalHeight: height } =
-								event.currentTarget;
-							if (!image.size && width > 0 && height > 0) {
-								setNatural({ width, height });
-							}
-						}}
-						onError={() => onUnavailable(key)}
-						className="block size-full object-cover"
-					/>
-				</button>
-			</DialogTrigger>
+			<DialogTrigger asChild>{thumbnailButton}</DialogTrigger>
 			<DialogContent
 				aria-describedby={undefined}
 				className="h-[85vh] w-[90vw] max-w-none gap-0 overflow-hidden p-0 sm:max-w-none"
@@ -158,10 +163,14 @@ export function ChatMessageImages<T extends ShownMessageImage>({
 	images,
 	read,
 	align = "start",
+	onSelect,
 }: {
 	images: readonly T[];
 	read: (image: T) => Promise<InlineImage>;
 	align?: "start" | "end";
+	/** When given, clicking a thumbnail calls this instead of opening the modal
+	 * image viewer (used by Work to preview inside the conversation's right side). */
+	onSelect?: (image: T) => void;
 }) {
 	const [unavailable, setUnavailable] = useState<ReadonlySet<string>>(
 		() => new Set(),
@@ -189,6 +198,7 @@ export function ChatMessageImages<T extends ShownMessageImage>({
 							count={images.length}
 							read={read}
 							onUnavailable={markUnavailable}
+							onSelect={onSelect}
 						/>
 					))}
 				</span>

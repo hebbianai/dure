@@ -45,6 +45,10 @@ export function createScrollEndFollow() {
 		follow() {
 			following = true;
 		},
+		/** An explicit jump away from the end (e.g., jumping to an older message). */
+		unfollow() {
+			following = false;
+		},
 	};
 }
 

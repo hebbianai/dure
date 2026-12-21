@@ -358,6 +358,29 @@ bridge.invoke = (cmd, args) => {
 };
 
 const isTeam = scene === "team";
+const isFiles = scene === "files" || scene === "file-preview";
+
+const RELEASE_NOTES_ATTACHMENT = {
+	id: "att-release-notes",
+	name: "0.2.154-release-notes.md",
+	mediaType: "text/markdown",
+	bytes: 2840,
+};
+
+const AUTH_TRACE_ATTACHMENT = {
+	id: "att-auth-trace",
+	name: "token-refresh-trace.log",
+	mediaType: "text/plain",
+	bytes: 1420,
+};
+
+const RELEASE_NOTES_TEXT = `# Dure 0.2.154
+
+## Sign-in recovery
+- Clear stale refresh cookies when the provider returns \`expired_token\`.
+- Surface a plain notice instead of looping on a silent 401.
+- Regression tests added in \`src/lib/auth/tokens.test.ts\`.
+`;
 
 useStore.setState({
 	projects: [project],
@@ -453,7 +476,22 @@ const principalId = isTeam ? "prn-dure-lead" : "prn-login-fix";
 
 useWorkSideStore.setState({
 	open: true,
-	tab: scene === "about" ? "about" : isTeam ? "team" : "work",
+	tab:
+		scene === "about"
+			? "about"
+			: isTeam
+				? "team"
+				: isFiles
+					? "files"
+					: "work",
+	previewFile:
+		scene === "file-preview"
+			? {
+					conversation: conversationKey(ORG, conversationId),
+					attachment: RELEASE_NOTES_ATTACHMENT,
+					seq: 3,
+				}
+			: null,
 });
 
 publishAgentSessionLaunchSelection("pane-login-fix", {
@@ -496,7 +534,7 @@ const SEEDED: FakeOrganization = {
 	],
 	conversations: [
 		{
-			conversation: { id: conversationId, kind: "dm", visibility: "private", name: shownAgent.name, lastSeq: 2 },
+			conversation: { id: conversationId, kind: "dm", visibility: "private", name: shownAgent.name, lastSeq: isTeam ? 2 : 3 },
 			members: ["prn-me", principalId],
 			messages: isTeam
 				? [
@@ -533,20 +571,21 @@ const SEEDED: FakeOrganization = {
 							conversation: conversationId,
 							seq: 1,
 							author: principalId,
-							createdAtMs: NOW - 2 * 60_000,
-							body: "Two ways to fix the sign-in error after a token expires: keep the old tokens with a migration, or start fresh and sign everyone out once.",
+							createdAtMs: NOW - 15 * 60_000,
+							body: "Two ways to fix https://github.com/hebbianai/dure/issues/412 after a token expires: keep the old tokens with a migration, or start fresh and sign everyone out once.",
 							mentions: [],
 							clientId: "cid-1",
 							replies: 0,
 							verified: "agent",
 							reactions: [],
+							attachments: [AUTH_TRACE_ATTACHMENT],
 						},
 						{
 							id: "m-2",
 							conversation: conversationId,
 							seq: 2,
 							author: "prn-me",
-							createdAtMs: NOW - 60_000,
+							createdAtMs: NOW - 5 * 60_000,
 							body: "Start fresh. Keep the notice short and clear.",
 							mentions: [],
 							clientId: "cid-2",
@@ -554,8 +593,22 @@ const SEEDED: FakeOrganization = {
 							verified: "signed",
 							reactions: [],
 						},
+						{
+							id: "m-3",
+							conversation: conversationId,
+							seq: 3,
+							author: principalId,
+							createdAtMs: NOW - 60_000,
+							body: "Done — opened https://github.com/hebbianai/dure/pull/414 and attached the release notes draft.",
+							mentions: [],
+							clientId: "cid-3",
+							replies: 0,
+							verified: "agent",
+							reactions: [],
+							attachments: [RELEASE_NOTES_ATTACHMENT],
+						},
 					],
-			lastReadSeq: 2,
+			lastReadSeq: isTeam ? 2 : 3,
 			granted: ["conversation.read", "message.post"],
 		},
 	],
@@ -604,7 +657,20 @@ function WorkSideFixture() {
 		(listener) => store.subscribe(listener),
 		() => store.getState(),
 	);
-	const actions = useMemo(() => channelsActions(store, host.client), []);
+	const actions = useMemo(() => {
+		const base = channelsActions(store, host.client);
+		return {
+			...base,
+			readAttachment: async (_key: unknown, attachment: { id: string; mediaType: string }) => ({
+				mime: attachment.mediaType,
+				dataB64: btoa(
+					attachment.id === RELEASE_NOTES_ATTACHMENT.id
+						? RELEASE_NOTES_TEXT
+						: "18:30:12 refresh_token -> 401 expired_token\n18:30:12 session cleared\n",
+				),
+			}),
+		};
+	}, []);
 	const appAgents = useMemo(
 		() => new Map([[shownAgent.id, { provider: shownAgent.provider, title: shownAgent.name }]]),
 		[],
