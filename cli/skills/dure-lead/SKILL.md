@@ -130,6 +130,10 @@ dure run --project PROJECT_ID --provider claude \
   --prompt-file brief-123.md
 ```
 
+For standard input, use `--prompt-file -` or a positional `-`. A worker started
+by another agent appears in Work under its lead without opening a Space pane.
+Pass `--space` to request a pane. Closing a pane never stops its agent.
+
 Remove the label again if `dure run` fails, so a second lead never starts a
 second worker on the same issue.
 

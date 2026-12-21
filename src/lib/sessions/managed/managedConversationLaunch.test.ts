@@ -844,28 +844,52 @@ describe("managed conversation history launch", () => {
 		expect(message).toMatch(/그대로|unchanged/);
 	});
 
-	it("explains a provider CLI that is not installed instead of the preflight internals", () => {
-		const message = managedConversationLaunchFailureMessage(
+	it("explains every provider preflight refusal in the app's language with the native diagnostic beneath", () => {
+		const base = {
+			provider: "codex" as const,
+			command: "codex",
+			ready: false,
+			message: "codex was not found in the login or interactive shell PATH",
+			shell: "/bin/zsh",
+			cwd: "/repo",
+			environmentSource: "login_shell" as const,
+			symlinkChain: [],
+			executable: false,
+			versionTimeoutMs: 10_000,
+			recoveryRequiresUserApproval: true,
+			suggestedRecovery: [],
+		};
+		const missing = managedConversationLaunchFailureMessage(
+			new ProviderPreflightError({ ...base, status: "not_found" }),
+		);
+		expect(missing).toContain("codex");
+		expect(missing).toMatch(/PATH/);
+		expect(missing).toContain(base.message);
+		expect(missing).not.toContain("ProviderPreflightError");
+
+		const slowInteractive = managedConversationLaunchFailureMessage(
 			new ProviderPreflightError({
-				provider: "codex",
-				command: "codex",
-				ready: false,
+				...base,
 				status: "not_found",
-				message: "codex was not found in the login or interactive shell PATH",
-				shell: "/bin/zsh",
-				cwd: "/repo",
-				environmentSource: "login_shell",
-				symlinkChain: [],
-				executable: false,
-				versionTimeoutMs: 10_000,
-				recoveryRequiresUserApproval: true,
-				suggestedRecovery: [],
+				interactiveEnvironment: "timeout",
+				message:
+					"codex was not found; the interactive shell environment did not resolve within 10000 ms",
 			}),
 		);
-		expect(message).toContain("Codex");
-		expect(message).toContain("codex");
-		expect(message).toMatch(/PATH/);
-		expect(message).not.toContain("ProviderPreflightError");
+		expect(slowInteractive).toContain("codex");
+		expect(slowInteractive).toMatch(/interactive shell|대화형 셸/);
+		expect(slowInteractive).toContain("did not resolve within 10000 ms");
+
+		const broken = managedConversationLaunchFailureMessage(
+			new ProviderPreflightError({
+				...base,
+				status: "broken_symlink",
+				commandPath: "/opt/homebrew/bin/codex",
+				message: "/opt/homebrew/bin/codex resolves through a broken symlink",
+			}),
+		);
+		expect(broken).toContain("/opt/homebrew/bin/codex");
+		expect(broken).toContain("resolves through a broken symlink");
 	});
 
 	it("explains where a background-presented conversation remains recoverable", () => {
