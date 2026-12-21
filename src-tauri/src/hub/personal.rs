@@ -8,9 +8,10 @@
 
 use serde::Deserialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter as _, Webview};
+use tauri::{AppHandle, Emitter as _, Manager as _, Webview};
 
 use super::backend_hub::BackendHub;
+use super::commands::HubState;
 use super::server_workspace::Backend;
 use crate::team::commands::{caller, TeamError};
 
@@ -53,8 +54,9 @@ impl PersonalOperation {
 }
 
 /// Sends `body` to the `operation` of `backend` and gives back its answer: a
-/// refusal of the workspace's rules is an answer too. A switch turned tells
-/// every window.
+/// refusal of the workspace's rules is an answer too. Windows that watch
+/// the same server at once are given one answer
+/// ([`HeldWatches`](super::held_watches::HeldWatches)).
 ///
 /// A window names the backend with every request, this computer's as well. One
 /// it forgot to name is refused: taken for this computer's, where every
@@ -68,16 +70,34 @@ pub async fn hub_personal(
     body: Value,
 ) -> Result<Value, TeamError> {
     caller(&webview)?;
+    let Some(place) = place(&backend, operation, &body) else {
+        return ask(&app, &backend, operation, &body).await;
+    };
+    // What this window asks is checked, whether it asks or not.
+    backend.check(operation, &body)?;
+    let (app, backend) = (&app, &backend);
+    let asked = move |body: Value| async move { ask(app, backend, operation, &body).await };
+    let hub = app.state::<HubState>();
+    hub.watches.join(place, body, asked).await
+}
+
+/// What `backend` answers `operation`. A switch turned tells every window.
+async fn ask(
+    app: &AppHandle,
+    backend: &Backend,
+    operation: PersonalOperation,
+    body: &Value,
+) -> Result<Value, TeamError> {
     if !backend.is_this_computer() {
-        return backend.ask_server(&app, operation, &body).await;
+        return backend.ask_server(app, operation, body).await;
     }
     if !body.is_object() {
         return Err(TeamError::not_allowed());
     }
     let turning_off = operation == PersonalOperation::Switch && body["on"] == false;
-    let hub = BackendHub::local(&app).map_err(|_| TeamError::unreachable())?;
+    let hub = BackendHub::local(app).map_err(|_| TeamError::unreachable())?;
     let answer = hub
-        .team(operation.name(), body)
+        .team(operation.name(), body.clone())
         .await
         .map_err(|error| failed(error.wire_code(), turning_off))?;
     if operation == PersonalOperation::Switch {
@@ -86,6 +106,21 @@ pub async fn hub_personal(
         }
     }
     Ok(answer)
+}
+
+/// Where windows' watches of a server meet: the backend, the person, and
+/// what they ask for but from where. `None` for any other operation, and for
+/// this computer's backend, which is reached without signing in: they go on
+/// their own.
+fn place(backend: &Backend, operation: PersonalOperation, body: &Value) -> Option<String> {
+    if operation != PersonalOperation::Watch || backend.is_this_computer() {
+        return None;
+    }
+    let mut asked = body.clone();
+    if let Some(fields) = asked.as_object_mut() {
+        fields.remove("cursor");
+    }
+    Some(backend.asking(&asked))
 }
 
 /// Why the backend did not answer, as a window says it. Off and storage are
@@ -113,6 +148,8 @@ pub(super) fn failed(code: &str, turning_off: bool) -> TeamError {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     /// Each operation reaches the backend under its own name, and each name
@@ -163,5 +200,34 @@ mod tests {
         assert_eq!(because("team_upload_busy"), Some("upload_busy"));
         assert_eq!(because("team_upload_lost"), Some("upload_lost"));
         assert_eq!(failed("team_not_hosted", false), TeamError::unreachable());
+    }
+
+    /// Only a server's watch is shared, and windows meet at it whatever their
+    /// cursors: the same backend, person and limit.
+    #[test]
+    fn windows_meet_at_a_watch_of_one_server_whatever_their_cursors() {
+        let backend = |backend: Value| serde_json::from_value::<Backend>(backend).unwrap();
+        let mine = backend(json!({ "profile": "ssh-build", "person": "prn-me" }));
+        let from = |cursor: &str| json!({ "cursor": cursor, "limit": 100 });
+        let watch = |body: Value| place(&mine, PersonalOperation::Watch, &body);
+        let shared = watch(from("c-1"));
+        assert!(shared.is_some());
+        assert_eq!(watch(from("c-2")), shared);
+        assert_eq!(watch(json!({ "limit": 100 })), shared);
+        assert_ne!(watch(json!({ "cursor": "c-1", "limit": 50 })), shared);
+        let here = backend(json!({ "profile": "local" }));
+        assert_eq!(place(&here, PersonalOperation::Watch, &from("c-1")), None);
+        let theirs = backend(json!({ "profile": "ssh-other", "person": "prn-me" }));
+        assert_ne!(
+            place(&theirs, PersonalOperation::Watch, &from("c-1")),
+            shared
+        );
+        for operation in [
+            PersonalOperation::Query,
+            PersonalOperation::Command,
+            PersonalOperation::Status,
+        ] {
+            assert_eq!(place(&mine, operation, &from("c-1")), None, "{operation:?}");
+        }
     }
 }

@@ -80,9 +80,9 @@ describe("where a view can open", () => {
 	}
 	const pro = { mode: "pro", teamSpace: true, mainWindow: true } as const;
 
-	it("folds Automations in Basic, Dure Tag included nowhere", () => {
+	it("folds Automations in Basic and keeps the views without a tier", () => {
 		expect(railViewOpens(view("automations"), { ...pro, mode: "basic" })).toBe(false);
-		expect(railViewOpens(view("tag"), { ...pro, mode: "basic" })).toBe(true);
+		expect(railViewOpens(view("ssh"), { ...pro, mode: "basic" })).toBe(true);
 		expect(railViewOpens(view("automations"), pro)).toBe(true);
 	});
 
@@ -117,7 +117,7 @@ describe("railViewMarksKeptForContent", () => {
 
 	it("leaves a hidden view hidden and changes nothing already marked", () => {
 		expect(
-			railViewMarksKeptForContent({ ssh: "hidden", tag: "shown" }, ["ssh", "tag"]),
+			railViewMarksKeptForContent({ ssh: "hidden", automations: "shown" }, ["ssh", "automations"]),
 		).toBeUndefined();
 	});
 });

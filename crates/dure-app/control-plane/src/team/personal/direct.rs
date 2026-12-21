@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dure_team::ask::Question;
 use dure_team::conversation::{Message, Range, dm_parties};
+use dure_team::decision::{Decision, MAX_DECISIONS};
 use dure_team::home::{HomeChange, act, outgoing};
 use dure_team::host::{
     Among, Caller, Command, Host, IdSource, Refusal, Reply, Served, serve_command,
@@ -318,6 +319,15 @@ impl Opened {
             Decided::Refused(refusal) => Ok(Decided::Refused(refusal)),
             Decided::RefusedAtHome(refusal) => Ok(Decided::RefusedAtHome(refusal)),
         }
+    }
+
+    /// What the person decided for `project`, oldest first (#2846): this
+    /// backend reads it before an agent's question goes out, also for an
+    /// agent the workspace does not know yet.
+    pub(crate) async fn decisions(&self, project: &str) -> Result<Vec<Decision>, PersonalError> {
+        let project = project.to_string();
+        self.look(move |facts| facts.decisions(&project, MAX_DECISIONS))
+            .await
     }
 
     /// Records the first note with its delivery held by the existing spawn

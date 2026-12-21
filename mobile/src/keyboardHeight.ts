@@ -2,8 +2,7 @@
  * How tall the OS keyboard is on this phone, remembered so a drawer can be
  * exactly that tall.
  *
- * Every drawer in the tray — the keys, the history, the session switcher —
- * stands where the keyboard stands, and each is the keyboard's own height so
+ * Every drawer in the tray — the keys, the history — stands where the keyboard stands, and each is the keyboard's own height so
  * the pill never moves between the keys and a drawer (2026-09-15 승연: "하단
  * 열리는 창 높이가 다 다른데 … 키보드 높이로 맞춰줘"). Only the OS knows that
  * height, and it only says while the keyboard is up: what the keys cover is

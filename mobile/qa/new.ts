@@ -33,7 +33,16 @@ const captureOffer = {
 	...newOffer,
 	defaults: { permissionOverride: "require_approvals" as const },
 };
-keepNew(localStorage, {
+// A fresh New, with nothing chosen yet, on a computer that names every
+// default (fresh), names no provider (no-default) or offers none (no-provider).
+const freshOffers: Record<string, typeof newOffer> = {
+	fresh: newOffer,
+	"no-default": { ...newOffer, defaults: {} },
+	"no-provider": { ...newOffer, providers: [], defaults: {} },
+};
+const fresh = freshOffers[scene];
+const sceneOffer = fresh ?? captureOffer;
+if (!fresh) keepNew(localStorage, {
 	version: 1,
 	draft: {
 		hubId: "demo-computer",
@@ -82,7 +91,7 @@ function conversation(): void {
 	};
 	const talk = createTalkView({
 		row,
-		computer: "MacBook Pro",
+		computer: "Workbench",
 		query: async () => ({
 			result: {
 				answer: {
@@ -111,7 +120,7 @@ function conversation(): void {
 	});
 	host.replaceChildren(
 		renderAgentChatScreen(
-			{ title: row.with[0].name, machine: "Website · MacBook Pro" },
+			{ title: row.with[0].name, machine: "Website · Workbench" },
 			{ back: () => location.reload(), chat: talk.mount },
 		),
 	);
@@ -122,14 +131,14 @@ const view = createNewAgentView({
 	computers: () => [
 		{
 			id: "demo-computer",
-			label: "MacBook Pro",
+			label: "Workbench",
 			reachable: scene !== "offline",
 			offered: scene !== "older",
 		},
 		{ id: "demo-server", label: "Studio", reachable: true, offered: true },
 	],
 	refresh: async () => {},
-	offer: async () => answered(captureOffer),
+	offer: async () => answered(sceneOffer),
 	start: async () => answered(newResult),
 	status: async () => answered(newResult),
 	browse: async () => ({

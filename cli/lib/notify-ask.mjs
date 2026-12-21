@@ -30,8 +30,10 @@ export function askFromValues(values) {
   if (options.length > 0 && fields.length > 0) return { usage: "Ask with --option or with --field, not both." };
   if (values.many && options.length === 0) return { usage: "--many goes with --option." };
   const id = (at) => String(at + 1);
+  // Leave is asked each time: nothing the person decided answers it (#2846).
+  const permission = values.permission ? { permission: true } : {};
   if (options.length > 0) {
-    return { ask: { response: {
+    return { ask: { ...permission, response: {
       kind: "select",
       options: options.map((label, at) => ({ id: id(at), label: label.trim() })),
       minSelections: 1,
@@ -39,7 +41,7 @@ export function askFromValues(values) {
     } } };
   }
   if (fields.length > 0) {
-    return { ask: { response: {
+    return { ask: { ...permission, response: {
       kind: "fields",
       // `Day=` fills in nothing, as `Day` does.
       fields: fields.map((given, at) => {
@@ -50,6 +52,8 @@ export function askFromValues(values) {
       }),
     } } };
   }
+  // Asked in words, which the person answers in theirs: a message, which
+  // nothing holds back, so asking leave changes nothing in it.
   return {};
 }
 
@@ -64,6 +68,7 @@ const NOT_ASKED = Object.freeze({
   invisible_character: "A choice or a field holds a character nobody sees, or one that reorders text.",
   repeated: "Two choices, or two fields, have the same label.",
   asks_for_secret: "A field is not for a password, a key or a token: leave secrets out of messages.",
+  permission_otherwise: "A question that asks leave says nothing of what happens without it.",
   too_many_open: "20 of your questions wait for the person. "
     + "Withdraw one that needs no answer any more first: dure notify --withdraw SEQ.",
 });

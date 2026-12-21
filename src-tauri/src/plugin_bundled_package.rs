@@ -1,7 +1,5 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-mod slack;
-
 use dure_app::{
     AgentIntegrationIdV2, PluginPackageCatalogSnapshotV2, PluginPackageRegistryErrorV2,
     PluginResourcePathV2,
@@ -171,12 +169,11 @@ pub(crate) const BUNDLED_GITHUB_CANDIDATE_ID: &str = "dure.github.bundled";
 pub(crate) fn bundled_package_candidates() -> [(
     &'static str,
     Result<PluginPackageCatalogSnapshotV2, PluginPackageRegistryErrorV2>,
-); 4] {
+); 3] {
     [
         (BUNDLED_BEADS_CANDIDATE_ID, bundled_beads_package_snapshot()),
         (BUNDLED_CORE_CANDIDATE_ID, bundled_core_package_snapshot()),
         (BUNDLED_GITHUB_CANDIDATE_ID, bundled_github_package_snapshot()),
-        ("dure.slack.bundled", slack::snapshot()),
     ]
 }
 

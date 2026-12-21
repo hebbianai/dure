@@ -130,26 +130,59 @@ where
         Ok(Some(frame))
     }
 
-    /// End the session as only its holder can: `close_notify`, then close.
+    /// End the session as only its holder can: `close_notify`, bounded drain,
+    /// write-half shutdown, then close.
+    ///
+    /// Draining unread peer bytes before `Shutdown::Write` keeps a relay pipe
+    /// (`dure-relay`) open while the peer reads the final frame and
+    /// `close_notify` and absorbs any pipelined frames so closing the socket
+    /// does not trigger a TCP reset that discards `revoked` on Windows.
     pub fn close(mut self) {
         self.tls.conn.send_close_notify();
-        let _ = self.tls.flush();
+        if self.tls.flush().is_ok() {
+            drain_after_close_notify(
+                &mut self.tls.sock.0,
+                CLOSE_DRAIN_TIMEOUT,
+                MAX_CLOSE_DRAIN_BYTES,
+            );
+        }
         let _ = self.tls.sock.0.shutdown(Shutdown::Write);
-        // Read on until the other end closes too, or a little while: closing
-        // a socket with unread bytes resets it, and a reset could overtake the
-        // `close_notify` on the way.
-        let _ = self
-            .tls
-            .sock
-            .0
-            .set_read_timeout(Some(Duration::from_secs(1)));
-        let mut sink = [0; 1024];
-        while matches!(self.tls.sock.read(&mut sink), Ok(read) if read > 0) {}
     }
 
     /// End the session as the network would: no `close_notify`.
     pub fn cut(self) {
         let _ = self.tls.sock.0.shutdown(Shutdown::Both);
+    }
+}
+
+/// How long [`Line::close`] drains unread peer bytes after flushing
+/// `close_notify`, matching the real host's `team_gate::end_in_order`.
+const CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Maximum bytes [`Line::close`] drains before shutting down the write half and
+/// closing the socket, so a streaming peer cannot pin the close path.
+const MAX_CLOSE_DRAIN_BYTES: usize = 128 * 1024;
+
+fn drain_after_close_notify(socket: &mut TcpStream, timeout: Duration, max_bytes: usize) {
+    let deadline = Instant::now() + timeout;
+    let mut drained = 0;
+    let mut sink = [0; 1024];
+    while drained < max_bytes {
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if left.is_zero() {
+            break;
+        }
+        if socket.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match socket.read(&mut sink) {
+            Ok(0) => break,
+            Ok(read) => drained = drained.saturating_add(read),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
     }
 }
 
@@ -163,5 +196,45 @@ impl Cutter {
 
     pub fn cut(&self) {
         let _ = self.0.shutdown(Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn drain_stops_within_its_byte_bound_when_a_peer_keeps_writing() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
+        let address = listener.local_addr().expect("bound");
+        let writer = thread::spawn(move || {
+            let mut peer = TcpStream::connect(address).expect("connected");
+            let chunk = [b'x'; 4096];
+            while peer.write_all(&chunk).is_ok() {}
+        });
+        let (mut server, _) = listener.accept().expect("accepted");
+        let started = Instant::now();
+        drain_after_close_notify(&mut server, Duration::from_secs(5), 8 * 1024);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "drain did not stop at its byte bound"
+        );
+        drop(server);
+        writer.join().expect("writer finished");
+    }
+
+    #[test]
+    fn drain_stops_within_its_timeout_when_a_peer_stays_open() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
+        let address = listener.local_addr().expect("bound");
+        let _peer = TcpStream::connect(address).expect("connected");
+        let (mut server, _) = listener.accept().expect("accepted");
+        let started = Instant::now();
+        drain_after_close_notify(&mut server, Duration::from_millis(80), 8 * 1024);
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_millis(60), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
     }
 }

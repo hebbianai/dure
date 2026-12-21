@@ -3,6 +3,10 @@ name: Public repository
 on:
   pull_request:
     branches: [main]
+    # Closing also starts a run: in the pull request's concurrency group below, it
+    # cancels the run still going, which GitHub leaves going otherwise and which
+    # would take its turn for hosted macOS runners (#2866). It skips every job.
+    types: [opened, synchronize, reopened, closed]
   # Each entry of main's merge queue, on the commit the queue then puts on main.
   # The queue waits for this workflow's required result on that commit (#1598).
   merge_group:
@@ -47,7 +51,9 @@ concurrency:
 jobs:
   plan:
     name: Select public checks
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    # A closed pull request's run checks nothing: every job below needs this one.
+    if: ${{ github.event.action != 'closed' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     # Up to 15 minutes of giving way on a pull request, then the plan.
     timeout-minutes: ${{ github.event_name == 'pull_request' && 25 || 5 }}
     # Pull request runs plan in three lanes, by the last digit of their number,
@@ -196,7 +202,7 @@ jobs:
     # A push or dispatch checks whitespace from its push base, so a replaced
     # run's range is checked too.
     needs: plan
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -238,7 +244,7 @@ jobs:
     name: Store steps
     needs: plan
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -344,7 +350,7 @@ jobs:
       fail-fast: false
       matrix:
         project: [scripts, scripts-slow]
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && (matrix.project == 'scripts-slow' && 'dure-queue-light' || 'dure-queue-v3') || 'ubuntu-24.04' }}
     # The test step keeps the 15-minute bound and measures only the tests.
     # Setup steps have their own bounds inside this one.
     timeout-minutes: 40
@@ -411,7 +417,7 @@ jobs:
           - launch and processes
           - app deploy
           - deadlines
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     # Every file has its own limit, which measures only the test. Setup has one,
     # too, so slow provisioning fails setup, never a deadline.
     timeout-minutes: 45
@@ -466,7 +472,8 @@ jobs:
   # release asks for one first (#2866). The matrix's other runners wait with them.
   # A change that needs no hosted macOS job skips the turn, and other runs then
   # know from its result that this one needs none (the name is TURN_JOB_NAME in
-  # scripts/lib/hosted-macos-line.mjs).
+  # scripts/lib/hosted-macos-line.mjs). A run after the merge can stop waiting
+  # without a turn (its `stop` output): its hosted macOS jobs are then skipped.
   macos-turn:
     name: Hosted macOS turn
     needs: plan
@@ -546,7 +553,7 @@ jobs:
     # GitHub would then skip this job as well if the condition had no status
     # function.
     if: >-
-      ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' && !cancelled() &&
+      ${{ needs.plan.outputs.run_shared_protocol_checks == 'true' && !cancelled() && needs.macos-turn.outputs.stop == '' &&
       needs.macos-turn.result == (needs.plan.outputs.run_macos_turn == 'true' && 'success' || 'skipped') }}
     strategy:
       fail-fast: false
@@ -615,7 +622,7 @@ jobs:
     name: Phone Rust checks (${{ matrix.os }})
     needs: [plan, macos-turn]
     if: >-
-      ${{ needs.plan.outputs.run_mobile_rust_checks == 'true' && !cancelled() &&
+      ${{ needs.plan.outputs.run_mobile_rust_checks == 'true' && !cancelled() && needs.macos-turn.outputs.stop == '' &&
       needs.macos-turn.result == (needs.plan.outputs.run_macos_turn == 'true' && 'success' || 'skipped') }}
     strategy:
       fail-fast: false
@@ -766,14 +773,17 @@ jobs:
   hmux:
     name: Hmux checks
     needs: [plan, macos-turn]
-    if: ${{ needs.plan.outputs.run_hmux_checks == 'true' }}
-    # The terminal-state tests link the exact-pin Ghostty core for macOS, which
-    # only a Mac prepares and runs. Its lints also run in `linux-lints`.
+    if: ${{ needs.plan.outputs.run_hmux_checks == 'true' && needs.macos-turn.outputs.stop == '' }}
+    # The runtime and the Host link the exact-pin Ghostty core for macOS, which
+    # only a Mac prepares and runs. This job runs what needs the Mac: the tests
+    # of the crates that link it or start the runtime, the tests of the code
+    # that differs on macOS, and the lints, which also read that code.
+    # `hmux-linux` runs the other crates' tests, and `linux-lints` formats the
+    # workspace and lints it for Linux and Windows (#2866).
     runs-on: macos-15
-    # A green run takes about 20 minutes, at most 31. The merge queue merges
-    # nothing while the entry at its front waits for this job, so a hang stops
-    # here (#1598).
-    timeout-minutes: 45
+    # The merge queue merges nothing while the entry at its front waits for
+    # this job, so a hang stops here (#1598).
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -842,7 +852,48 @@ jobs:
             ${{ runner.temp }}/dure-ghostty-vt/targets
           key: ${{ steps.ghostty-proof.outputs.cache-primary-key }}
       - name: Verify Hmux
-        run: pnpm verify:push:hmux-core
+        run: pnpm hmux:verify:ci
+
+  # Hmux's tests that need no Mac: the crates that neither link the Ghostty core
+  # nor start the runtime. The plan selects it with the Hmux checks.
+  hmux-linux:
+    name: Hmux tests on Linux
+    needs: plan
+    if: ${{ needs.plan.outputs.run_hmux_checks == 'true' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare repository-pinned Rust
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # Persistent runners keep their caches; this action's post step removes
+        # existing cargo/bin files, including the runner's rustup executable.
+        if: runner.environment == 'github-hosted'
+        with:
+          workspaces: hmux -> target
+          # Pull requests restore main's cache without evicting it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Fetch the pinned Node
+        shell: bash
+        run: bash scripts/fetch-pinned-node.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Enable the pinned package manager
+        run: node scripts/ci-prepare-pnpm.mjs
+      - name: Provide the OpenSSH server the route tests start
+        # The SSH transport's tests run private sshds on loopback.
+        run: |
+          if [ ! -x /usr/sbin/sshd ]; then
+            sh scripts/ci-apt-update.sh
+            sudo apt-get install -y --no-install-recommends openssh-server
+          fi
+      - name: Test Hmux
+        run: pnpm hmux:test:workspace
 
   app-lints:
     name: App core checks (lints)
@@ -930,14 +981,14 @@ jobs:
   desktop:
     name: Desktop checks
     needs: [plan, macos-turn]
-    if: ${{ needs.plan.outputs.run_desktop_checks == 'true' }}
-    # The gate stages the product Hmux runtime sidecar the desktop crate
-    # bundles, and that build links the exact-pin Ghostty core, so it runs on
-    # the same host as the Hmux checks.
+    if: ${{ needs.plan.outputs.run_desktop_checks == 'true' && needs.macos-turn.outputs.stop == '' }}
+    # The desktop app's tests, on the Mac it ships for. Other jobs run the rest
+    # of `pnpm verify:push:desktop`: the lints and Windows lints in linux-lints,
+    # the backend client's tests in app, and its two vitest files in the script
+    # and frontend checks (#2866).
     runs-on: macos-15
-    # A green run takes about 14 minutes, at most 23; a hang stops here, as in
-    # the Hmux job.
-    timeout-minutes: 45
+    # A hang stops here, as in the Hmux job.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -965,77 +1016,25 @@ jobs:
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
       - name: Install dependencies
+        # The app's mobile runtime is staged from a package (serve-sim), and
+        # tauri-build copies it into the app.
         run: pnpm install --frozen-lockfile
-      - name: Name the caches only main keeps
-        # Their keys end in a hash of git's copy of their inputs, which the plan
-        # computes the same way to see whether main has a copy (main-caches.mjs).
-        id: main-cache-keys
-        run: node scripts/public-ci.mjs cache-keys
-      - name: Restore the finished Ghostty VT proof
-        # Building it takes two minutes. The key covers the pin, the recipe and
-        # the builder. The script compares every restored file with the proof's
-        # receipt, and Cargo does so again, headers included, before linking it.
-        id: ghostty-proof
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dure-ghostty-vt/artifacts
-            ${{ runner.temp }}/dure-ghostty-vt/targets
-          key: hmux-ghostty-vt-proof-aarch64-apple-darwin-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.ghostty-proof }}
-      - name: Restore the pinned Ghostty VT build inputs
-        # The proof script hash-checks these inputs on every run; the cache only
-        # saves the anonymous release download, which times out under load.
-        if: steps.ghostty-proof.outputs.cache-hit != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/dure-ghostty-vt/inputs/v2
-          key: hmux-ghostty-vt-provenance-v2-${{ runner.os }}-${{ runner.arch }}
-      - name: Prepare the pinned Ghostty VT proof
-        # The proof builder compiles with its reviewed Rust baseline.
-        env:
-          DURE_GHOSTTY_VT_CACHE_ROOT: ${{ runner.temp }}/dure-ghostty-vt
-        run: |
-          rustup toolchain install 1.85.0 --profile minimal
-          proof="$(node scripts/ensure-ghostty-vt-proof.mjs --target aarch64-apple-darwin)"
-          test -d "$proof"
-          printf 'HMUX_GHOSTTY_VT_PROOF_PREFIX=%s\n' "$proof" >> "$GITHUB_ENV"
-      - name: Keep the finished Ghostty VT proof
-        # Only main's caches are visible to every other run; a copy for each
-        # merge queue entry would push the Rust caches out. On main this job runs
-        # after the merge, and for a direct push that changes its code.
-        if: github.ref == 'refs/heads/main' && steps.ghostty-proof.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dure-ghostty-vt/artifacts
-            ${{ runner.temp }}/dure-ghostty-vt/targets
-          key: ${{ steps.ghostty-proof.outputs.cache-primary-key }}
-      - name: Restore the Hmux runtime build's dependencies
-        # stage-hmux-runtime.sh builds in its own folder, which the Rust cache
-        # above leaves out. Only main's runs keep a copy, and a push refills it
-        # when main has none for the current dependencies and toolchain
-        # (scripts/lib/main-caches.mjs). Other runs fall back to main's newest
-        # copy; main builds a new one from scratch, so copies never pile up
-        # what older ones held.
-        id: runtime-build-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: hmux/target/agent-tools-build
-          key: hmux-runtime-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.main-cache-keys.outputs.hmux-runtime-build }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && format('hmux-runtime-build-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - name: Stand in for the Hmux CLI
-        # The checks run the staged hmux-runtime, but only need the CLI's file:
-        # tauri-build copies it. The stand-in leaves a mark and fails, and a
-        # later step fails on a mark. `pnpm verify:push:desktop` stages the CLI.
+      - name: Stand in for the Hmux programs
+        # No check runs them, but tauri-build copies both into the app. Each
+        # stand-in leaves a mark and fails, and a later step fails on a mark.
+        # Hmux's own tests run the runtime (discovery_census_worker included),
+        # and `pnpm verify:push:desktop` stages the real programs.
         id: stand-in
         run: |
           runs="$RUNNER_TEMP/hmux-stand-in-runs"
           triple="$(rustc -vV | sed -n 's/^host: //p')"
           test -n "$triple"
           mkdir -p "$runs" src-tauri/binaries
-          program="src-tauri/binaries/hmux-$triple"
-          printf '#!/bin/sh\n: > "%s/hmux"\nexit 97\n' "$runs" > "$program"
-          chmod 755 "$program"
+          for name in hmux hmux-runtime; do
+            program="src-tauri/binaries/$name-$triple"
+            printf '#!/bin/sh\n: > "%s/%s"\nexit 97\n' "$runs" "$name" > "$program"
+            chmod 755 "$program"
+          done
           printf 'HMUX_STAND_IN_RUNS=%s\n' "$runs" >> "$GITHUB_ENV"
       - name: Verify the desktop app
         run: pnpm desktop:verify:ci
@@ -1046,15 +1045,9 @@ jobs:
           test -d "$HMUX_STAND_IN_RUNS"
           ran="$(ls -A "$HMUX_STAND_IN_RUNS" | paste -sd ' ' -)"
           if [ -n "$ran" ]; then
-            echo "::error::A desktop check ran the stand-in for $ran. Give that check the real program (pnpm hmux:runtime:stage:dev), or keep it from running one."
+            echo "::error::A desktop check ran the stand-in for $ran. Run that check where the real program is built (Hmux's tests), or keep it from running one."
             exit 1
           fi
-      - name: Keep the Hmux runtime build's dependencies
-        if: github.ref == 'refs/heads/main' && steps.runtime-build-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: hmux/target/agent-tools-build
-          key: ${{ steps.runtime-build-cache.outputs.cache-primary-key }}
       - name: Test and lint the process sampler on macOS
         # The sampler checks run on Linux; its census code differs here, and
         # Linux clippy never compiles the macOS code. A step of this job, which
@@ -1106,6 +1099,23 @@ jobs:
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
     uses: ./.github/workflows/dependency-advisories.yml
 
+  # A run after the merge whose turn has waited an hour while a newer push's run
+  # waits behind it ends here, cancelled: the newer one checks every commit since
+  # the last run that passed, these among them, and nothing is reported (#2866).
+  give-way:
+    name: Give way to a newer run after the merge
+    needs: macos-turn
+    if: ${{ inputs.tier == 'after-merge' && needs.macos-turn.outputs.stop == 'gave-way' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write # cancel this run; no code of the change runs here
+    steps:
+      - name: Cancel this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+
   stop-early:
     name: Stop a change that does not compile
     # The jobs that compile, check types and lint. In the merge queue, once one of
@@ -1137,6 +1147,7 @@ jobs:
       - scripts-grouped
       - mobile-web
       - macos-turn
+      - give-way
       - macos-in-queue
       - linux-lints
       - shared-protocol
@@ -1144,6 +1155,7 @@ jobs:
       - windows
       - sampler
       - hmux
+      - hmux-linux
       - app-lints
       - app
       - desktop
@@ -1151,9 +1163,10 @@ jobs:
       - dependency-advisories
     # A cancelled pull request or merge queue run still fails this required
     # check, because GitHub counts a skipped one as passed. A cancelled push or
-    # dispatch run stays cancelled instead of reporting a failure.
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || !cancelled() }}
-    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-v3' || 'ubuntu-24.04' }}
+    # dispatch run stays cancelled instead of reporting a failure. A closed pull
+    # request's run reports nothing: nothing waits for its result.
+    if: ${{ github.event.action != 'closed' && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || !cancelled()) }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && github.event_name == 'merge_group' && 'dure-queue-light' || 'ubuntu-24.04' }}
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1190,6 +1203,7 @@ jobs:
           SCRIPTS_GROUPED_RESULT: ${{ needs.scripts-grouped.result }}
           MOBILE_WEB_RESULT: ${{ needs.mobile-web.result }}
           MACOS_TURN_RESULT: ${{ needs.macos-turn.result }}
+          GIVE_WAY_RESULT: ${{ needs.give-way.result }}
           MACOS_IN_QUEUE_RESULT: ${{ needs.macos-in-queue.result }}
           LINUX_LINTS_RESULT: ${{ needs.linux-lints.result }}
           SHARED_PROTOCOL_RESULT: ${{ needs.shared-protocol.result }}
@@ -1197,6 +1211,7 @@ jobs:
           WINDOWS_RESULT: ${{ needs.windows.result }}
           SAMPLER_RESULT: ${{ needs.sampler.result }}
           HMUX_RESULT: ${{ needs.hmux.result }}
+          HMUX_LINUX_RESULT: ${{ needs.hmux-linux.result }}
           APP_LINTS_RESULT: ${{ needs.app-lints.result }}
           APP_RESULT: ${{ needs.app.result }}
           DESKTOP_RESULT: ${{ needs.desktop.result }}

@@ -8,6 +8,13 @@ mod quit_confirmation;
 #[path = "quit_request.rs"]
 pub(crate) mod quit_request;
 
+/// The label of the quick message box, which `quick_message.rs` builds. It
+/// is named here because the Quit prompt never hangs on that window and the
+/// Dock does not count it as the app's window, and because this file names
+/// no other module of the app: the quit-confirmation example builds it on
+/// its own.
+pub(crate) const QUICK_MESSAGE_LABEL: &str = "quick-message";
+
 /// Why the app process is ending.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(
@@ -113,7 +120,10 @@ pub(crate) fn confirm_quit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
                 .title(copy.title)
                 .buttons(MessageDialogButtons::OkCancelCustom(copy.confirm, copy.cancel));
             let windows = app.webview_windows();
+            // Never the quick message box: a prompt hung on it would be lost
+            // when it hides.
             if let Some(parent) = windows.values()
+                .filter(|window| window.label() != QUICK_MESSAGE_LABEL)
                 .find(|window| window.is_focused().unwrap_or(false))
             {
                 dialog = dialog.parent(parent);
@@ -244,26 +254,58 @@ impl DurableWindowExitCoordinator {
         app: &tauri::AppHandle<R>,
         has_visible_windows: bool,
     ) {
-        if has_visible_windows {
+        // The quick message box floats over other apps: while it is the only
+        // window on screen, the Dock still brings the app's window back.
+        let windows = app.webview_windows();
+        let box_alone = shown_alone(
+            windows
+                .iter()
+                .map(|(label, window)| (label.as_str(), window.is_visible().unwrap_or(false))),
+        );
+        if has_visible_windows && !box_alone {
             return;
         }
-        let Some(config) = app.config().app.windows.iter().find(|window| window.create) else {
-            eprintln!("[durable-window-exit] reopen failed: primary window config is missing");
-            return;
-        };
-        if let Some(window) = app.get_webview_window(&config.label) {
-            reveal_window(&window);
-            return;
+        reopen_main(app);
+    }
+}
+
+/// Whether the quick message box is the only one of `windows` on screen,
+/// each a label and whether it shows.
+#[cfg(any(target_os = "macos", test))]
+fn shown_alone<'a>(windows: impl IntoIterator<Item = (&'a str, bool)>) -> bool {
+    let mut quick = false;
+    for (label, visible) in windows {
+        if !visible {
+            continue;
         }
-        match tauri::WebviewWindowBuilder::from_config(app, config)
-            .and_then(tauri::WebviewWindowBuilder::build)
-        {
-            Ok(window) => reveal_window(&window),
-            Err(error) => eprintln!(
-                "[durable-window-exit] reopen failed: label={} error={error}",
-                config.label
-            ),
+        if label != QUICK_MESSAGE_LABEL {
+            return false;
         }
+        quick = true;
+    }
+    quick
+}
+
+/// Brings the app's window back as a click on the macOS Dock icon does: the
+/// configured window, revealed, or built from the configuration when it is
+/// gone.
+pub(crate) fn reopen_main<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(config) = app.config().app.windows.iter().find(|window| window.create) else {
+        eprintln!("[durable-window-exit] reopen failed: primary window config is missing");
+        return;
+    };
+    if let Some(window) = app.get_webview_window(&config.label) {
+        reveal_window(&window);
+        return;
+    }
+    match tauri::WebviewWindowBuilder::from_config(app, config)
+        .and_then(tauri::WebviewWindowBuilder::build)
+    {
+        Ok(window) => reveal_window(&window),
+        Err(error) => eprintln!(
+            "[durable-window-exit] reopen failed: label={} error={error}",
+            config.label
+        ),
     }
 }
 
@@ -314,6 +356,16 @@ fn macos_default_menu_error(detail: &str) -> tauri::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dock_brings_main_back_while_the_box_alone_shows() {
+        assert!(shown_alone([(QUICK_MESSAGE_LABEL, true)]));
+        assert!(shown_alone([(QUICK_MESSAGE_LABEL, true), ("main", false)]));
+        assert!(!shown_alone([(QUICK_MESSAGE_LABEL, true), ("main", true)]));
+        assert!(!shown_alone([(QUICK_MESSAGE_LABEL, false)]));
+        assert!(!shown_alone([("main", true)]));
+        assert!(!shown_alone([]));
+    }
 
     #[test]
     fn app_exit_closes_state_owning_windows_before_it_is_allowed() {

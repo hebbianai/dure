@@ -2,6 +2,7 @@ mod create_run;
 pub(crate) mod deadlines;
 pub(crate) mod message_progress;
 pub(crate) mod scope;
+mod target_registration_fold;
 pub(crate) mod wake_messages;
 pub(crate) mod wake_retries;
 
@@ -167,6 +168,9 @@ pub(crate) struct OrchestrationDispatchSessionRebindMutationV1 {
     expected_target_dispatch_authority: Option<OrchestrationDispatchRuntimeAuthorityV1>,
     target_launch_idempotency_key: Option<String>,
     rebound_at_ms: i64,
+    /// Set only by a committing runtime transition: the target's own
+    /// registration may be folded in ([`target_registration_fold`]).
+    folds_target_registration: bool,
 }
 
 impl OrchestrationDispatchSessionRebindMutationV1 {
@@ -196,6 +200,7 @@ impl OrchestrationDispatchSessionRebindMutationV1 {
             expected_target_dispatch_authority: None,
             target_launch_idempotency_key,
             rebound_at_ms,
+            folds_target_registration: false,
         })
     }
 
@@ -287,7 +292,15 @@ impl OrchestrationDispatchSessionRebindMutationV1 {
             }),
             target_launch_idempotency_key,
             rebound_at_ms,
+            folds_target_registration: false,
         }))
+    }
+
+    /// Lets this commit fold in the Dispatch its target registered for
+    /// itself, while that Dispatch holds nothing yet.
+    pub(crate) fn folding_target_registration(mut self) -> Self {
+        self.folds_target_registration = true;
+        self
     }
 
     pub(crate) fn source(&self) -> &WorkflowSessionGenerationV1 {
@@ -2361,6 +2374,8 @@ async fn rebind_dispatch_session_on_validated(
         target_active.retain(DispatchSessionMatch::is_current_session_reporting);
         target_drainable.retain(DispatchSessionMatch::is_current_session_reporting);
     }
+    target_registration_fold::forget_parked_registration(connection, request, &mut source_active)
+        .await?;
     if source_active.len() > 1 || target_active.len() > 1 {
         return Err(identity_conflict(
             "orchestration_session_fence",
@@ -2381,11 +2396,13 @@ async fn rebind_dispatch_session_on_validated(
     let source_active = source_active.pop();
     let target_active = target_active.pop();
 
-    if source_active.is_some()
-        && target_active.is_some()
+    if let (Some(source), Some(target)) = (&source_active, &target_active)
         && source_drainable.is_empty()
         && target_drainable.is_empty()
     {
+        if target_registration_fold::fold(connection, request, source, target).await? {
+            return Ok(rebind_receipt(request, Some(source)));
+        }
         return Err(identity_conflict(
             "orchestration_session_fence",
             &request.source.session_id,

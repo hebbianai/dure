@@ -91,6 +91,7 @@ where
             client_id: client_id.to_string(),
             read_through: Some(seq),
             attachments: Vec::new(),
+            answers: None,
         };
         match send(post).await {
             Ok(PersonalOutcome::Result(document)) if document.get("reply").is_some() => {

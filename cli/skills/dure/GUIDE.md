@@ -91,7 +91,10 @@ worktree, or with paths that can name the same file, and exits 3 when there is
 any overlap (0 none, 2 not claimed). The overlap check errs toward reporting:
 a character class or `**` counts as a possible match. A claim stays until its
 holder or anyone else runs `dure claim --release HOLDER`; it does not expire
-with its Session.
+with its Session. Without HOLDER, `dure claim --release` releases this
+Session's claim or, when it holds none, the one claim recorded for this
+checkout, such as one you made in an earlier Session; when there are several,
+it lists each with the command that releases it.
 
 ## Check disk space and reclaim finished worktrees
 
@@ -1718,6 +1721,15 @@ question's message: once it needs no answer any more, withdraw it with
 dure notify --option "Add the column now" --option "Wait for the backfill" "Which migration should I run?"
 dure notify --field "Day=Monday" --field "Time" "When should the release go out?"
 ```
+
+The person can keep an answer as decided for the project, for every agent of
+it. A question asked in a project with decisions you have not read is not
+sent: `dure notify` exits 3 and prints them, with the command that sends your
+question anyway. If one of them answers it, go on as decided and say so where
+you would have asked ("As you decided on Dec 20: start fresh."); otherwise run
+that command. A decision is never a permission: mark a question that asks leave
+to spend money, delete, publish, give access or sign in with `--permission`,
+which always goes out and is answered each time.
 
 Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are

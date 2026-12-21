@@ -42,9 +42,6 @@ describe("mobile message resolution", () => {
 			"home.needsYou.unexpectedExit",
 			"home.needsYou.signInExit",
 			"home.needsYou.signInExitServer",
-			"home.row.manages",
-			"home.row.managedNeedYou",
-			"home.row.managedWorking",
 			"home.row.continuesAt",
 			"chat.copyCode",
 		]) {

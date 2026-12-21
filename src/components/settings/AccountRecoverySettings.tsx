@@ -11,29 +11,13 @@ import { supportsLimitResetContinuation } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import { PROVIDERS, type Provider } from "@/types";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { useState } from "react";
-import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
-export function AccountRecoverySettings({
-	authority,
-}: {
-	authority?: DureBackendRouteAuthorityV1;
-} = {}) {
-	const pro = useInterfaceMode() === "pro";
-	return pro || authority ? (
-		<RecoverySettings key={JSON.stringify(authority)} authority={authority} />
-	) : null;
+export function AccountRecoverySettings() {
+	return useInterfaceMode() === "pro" ? <RecoverySettings /> : null;
 }
 
-function RecoverySettings({
-	authority: initialAuthority,
-}: {
-	authority?: DureBackendRouteAuthorityV1;
-}) {
-	// The parent keys this editor by the complete route. Polling an unchanged
-	// route must not reload the policy and discard unsaved account choices.
-	const [authority] = useState(initialAuthority);
-	const state = useAccountRecoverySettings(authority);
+function RecoverySettings() {
+	const state = useAccountRecoverySettings();
 	const busy = state.loading || state.saving;
 	const options = [...state.options].sort((a, b) => {
 		const position = (id: string) =>
@@ -54,11 +38,6 @@ function RecoverySettings({
 	}
 	return (
 		<div className="space-y-3">
-			{authority && (
-				<p className="text-xs text-muted-foreground">
-					{t("plugins.slack.recoveryScope", { server: authority.profileId })}
-				</p>
-			)}
 			<SettingRow
 				title={t("settings.recovery.title")}
 				desc={t("settings.recovery.description")}
@@ -84,15 +63,13 @@ function RecoverySettings({
 				</SettingRow>
 			)}
 			<div className="flex flex-wrap items-end gap-3">
-				{!authority && (
-					<BackendServerSelect
-						profiles={state.profiles}
-						value={state.backendId}
-						label={t("settings.recovery.server")}
-						onChange={state.setBackendId}
-						disabled={busy}
-					/>
-				)}
+				<BackendServerSelect
+					profiles={state.profiles}
+					value={state.backendId}
+					label={t("settings.recovery.server")}
+					onChange={state.setBackendId}
+					disabled={busy}
+				/>
 				<SelectField
 					value={state.provider}
 					disabled={busy}

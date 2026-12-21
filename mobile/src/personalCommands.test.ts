@@ -36,6 +36,22 @@ describe("personalCommands", () => {
 		});
 	});
 
+	/** What the conversation's card sends (`talkQuestion.ts`). */
+	it("answers a question in the forms a computer takes", () => {
+		const answers: PersonalCommand[] = [
+			{ do: "post", conversation: "cnv-0b", body: "", clientId: "c-ans-4", answers: { seq: 7, value: { kind: "select", optionIds: ["o2"] } } },
+			{
+				do: "post",
+				conversation: "cnv-0b",
+				body: "",
+				clientId: "c-ans-5",
+				answers: { seq: 7, value: { kind: "fields", values: [{ id: "branch", value: "main" }] } },
+			},
+		];
+		for (const command of answers) expect(vector.commands).toContainEqual(command);
+		expect(vector.catalog.personal).toEqual({ version: 1, answers: true });
+	});
+
 	it("reads the computer's document, its refusal, and why there is none", () => {
 		const page = { answer: "recent", with: { organizationId: "org-1", items: [] } };
 		expect(readPersonal({ result: { schemaVersion: 1, answer: page } }, answer)).toEqual({

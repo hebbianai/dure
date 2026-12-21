@@ -370,3 +370,104 @@ fn a_notice_that_is_not_answered_in_time_is_not_read() {
         ask_through_relay,
     );
 }
+
+/// How a fake computer ends a greeting it does not accept, as the real hub's
+/// `end_unaccepted` does (`crates/dure-app/phone-hub/src/listener.rs`).
+#[derive(Clone, Copy)]
+enum Unaccepted {
+    /// A token the hub removed, with a greeting that asked: TLS `close_notify`.
+    Removed,
+    /// Any other token, a lost one included: the connection just ends.
+    Unknown,
+}
+
+/// A hub that ends the one greeting it reads without accepting it.
+struct UnacceptingHub {
+    endpoint: String,
+    fingerprint: String,
+    /// Whether the greeting asked for the removal notice.
+    asked: thread::JoinHandle<Option<bool>>,
+}
+
+fn start_unaccepting_hub(how: Unaccepted) -> UnacceptingHub {
+    let certified =
+        rcgen::generate_simple_self_signed(vec!["hub.invalid".to_string()]).expect("certificate");
+    let certificate_der = CertificateDer::from(certified.cert.der().to_vec());
+    let fingerprint = fingerprint::of_der(&certificate_der);
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+        certified.signing_key.serialize_der(),
+    ));
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("versions")
+    .with_no_client_auth()
+    .with_single_cert(vec![certificate_der], key)
+    .expect("server config");
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let endpoint = listener.local_addr().expect("address").to_string();
+
+    let asked = thread::spawn(move || {
+        let (stream, _) = listener.accept().ok()?;
+        let connection = rustls::ServerConnection::new(Arc::new(config)).ok()?;
+        let mut tls = rustls::StreamOwned::new(connection, stream);
+        let received = hello::read_hello(&mut tls).ok()?;
+        if matches!(how, Unaccepted::Removed) {
+            tls.conn.send_close_notify();
+            tls.flush().ok()?;
+        }
+        Some(received.removal_notice)
+    });
+    UnacceptingHub {
+        endpoint,
+        fingerprint,
+        asked,
+    }
+}
+
+fn greet(hub: &UnacceptingHub) -> Result<hello::HubHelloAck, HubClientError> {
+    let stream = TcpStream::connect(&hub.endpoint).expect("test hub");
+    let mut tls = hub_client::attach_tls(stream, &hub.fingerprint, "127.0.0.1")?;
+    hub_client::handshake(&mut tls, "token-1")
+}
+
+/// The computer removed this phone: its hub ends the greeting with
+/// `close_notify` because the phone asked to be told (#1417). The phone reads
+/// it as `hub_refused`, the one answer that takes back what that computer
+/// granted (`unpair::takes_back_grant`). The hub's side is pinned by
+/// `a_removed_phone_is_told_by_a_clean_close` in its `listener.rs`.
+#[test]
+fn a_computer_that_removed_this_phone_is_heard_as_a_removal() {
+    let hub = start_unaccepting_hub(Unaccepted::Removed);
+
+    let outcome = greet(&hub);
+
+    assert!(
+        matches!(outcome, Err(HubClientError::Refused)),
+        "{outcome:?}"
+    );
+    assert_eq!(HubClientError::Refused.code(), "hub_refused");
+    assert_eq!(
+        hub.asked.join().expect("hub thread"),
+        Some(true),
+        "the phone asks to be told"
+    );
+}
+
+/// A token the computer does not know, such as one from a device list that was
+/// lost, ends without `close_notify`. The phone reads a lost connection and
+/// keeps its pairing. The hub's side is pinned by
+/// `a_token_this_hub_never_removed_hears_a_lost_connection` in its `listener.rs`.
+#[test]
+fn a_computer_that_does_not_know_this_phone_costs_no_pairing() {
+    let hub = start_unaccepting_hub(Unaccepted::Unknown);
+
+    let outcome = greet(&hub);
+
+    assert!(
+        matches!(outcome, Err(HubClientError::Unreachable(_))),
+        "{outcome:?}"
+    );
+    assert_eq!(hub.asked.join().expect("hub thread"), Some(true));
+}

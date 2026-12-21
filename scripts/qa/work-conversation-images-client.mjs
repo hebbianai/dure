@@ -74,8 +74,6 @@ function verifyImages(phase, facts) {
   }
   assert.ok(facts.bubbles.every((text) => !/\[Image #[1-7]\]/u.test(text)),
     `${phase}: a shown image's token is still in the text (${facts.bubbles})`);
-  assert.ok(facts.card && !/\[Image #|Read the attached image/u.test(facts.card),
-    `${phase}: the card's summary shows image tokens or a file reference (${facts.card})`);
 }
 
 function verify(phase, facts) {
@@ -94,7 +92,6 @@ function verify(phase, facts) {
   verifyImages(phase, facts);
   if (phase.startsWith("few")) {
     assert.equal(facts.thumbnails.length, 1, `${phase}: the pasted image does not show`);
-    assert.ok(facts.card.includes("Asked: the fourth bar"), `${phase}: the card asks ${facts.card}`);
   } else if (phase.startsWith("many-top")) {
     const [phone, strip, icon, chart] = facts.thumbnails;
     assert.ok(phone && strip && icon, `${phase}: the three pasted images do not show`);
@@ -107,7 +104,6 @@ function verify(phase, facts) {
     assert.equal(facts.unavailable.length, 1, `${phase}: the images that cannot show are not one line`);
     assert.equal(facts.unavailable[0].text, "2 images unavailable");
     assert.ok(facts.thumbnails.some(({ alt }) => alt === "1-diagram.png"), `${phase}: the composer's file reference does not show`);
-    assert.ok(facts.card.includes("Asked: compare it with the diagram"), `${phase}: the card asks ${facts.card}`);
   }
 }
 

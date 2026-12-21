@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   notifyPrefs: vi.fn(),
   pushAgentNotification: vi.fn(),
   systemNotify: vi.fn(),
-  workPreviewOn: vi.fn(() => true),
   direct: { rows: [] as unknown[], organization: "org-personal" as string | undefined },
   storeState: {
     activeSpaceId: "desktop-a",
@@ -52,7 +51,6 @@ vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
   getDockview: mocks.getDockview,
   mountedDockviewEntries: mocks.mountedDockviewEntries,
 }));
-vi.mock("@/lib/work/workPreview", () => ({ workPreviewOn: mocks.workPreviewOn }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({
   directConversations: () => ({
     getState: () => ({ rows: mocks.direct.rows }),
@@ -103,7 +101,6 @@ beforeEach(() => {
   });
   mocks.systemNotify.mockResolvedValue({ accepted: true });
   mocks.pushAgentNotification.mockResolvedValue(undefined);
-  mocks.workPreviewOn.mockReturnValue(true);
   mocks.direct.rows = [];
   mocks.direct.organization = "org-personal";
 });
@@ -629,18 +626,11 @@ describe("a request Work answers (#3113)", () => {
     });
   });
 
-  it("keeps the pane of an agent Work read no conversation with, and while Work shows the old screen", async () => {
+  it("keeps the pane of an agent Work read no conversation with", async () => {
     mocks.direct.rows = [];
     await notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-4" });
     expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Approval", {
       eventId: "event-4",
-      target: pane,
-    });
-    mocks.direct.rows = [conversation];
-    mocks.workPreviewOn.mockReturnValue(false);
-    await notifyAgentEvent("agent-a", "approval", "Approval", { eventId: "event-5" });
-    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Approval", {
-      eventId: "event-5",
       target: pane,
     });
   });
@@ -705,19 +695,6 @@ describe("agent messages (dure notify)", () => {
     await notifyAgentEvent("agent-a", "exited", "Session ended", { eventId: "exit:w.3" });
     expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Session ended", {
       eventId: "exit:w.3",
-      target: { kind: "pane", desktopId: "desktop-a", panelId: "agent:agent-a", windowLabel: "main" },
-    });
-  });
-
-  it("keeps a kept message on its pane while Work shows the old screen", async () => {
-    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true });
-    mocks.workPreviewOn.mockReturnValue(false);
-    await notifyAgentEvent("agent-a", "message", "Done", {
-      eventId: "notify:w.4",
-      kept: { organization: "org-1", conversation: "cnv-agent" },
-    });
-    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Done", {
-      eventId: "notify:w.4",
       target: { kind: "pane", desktopId: "desktop-a", panelId: "agent:agent-a", windowLabel: "main" },
     });
   });

@@ -27,14 +27,6 @@ async function requireCliServer(
 /** Unified registry for URL-triggered background QA probes loaded from main.tsx. */
 export const QA_URL_PROBES: readonly QaUrlProbeEntry[] = [
 	{
-		param: "qaWorkViewFolds",
-		run: () => import("./workViewFolds").then((p) => p.runWorkViewFoldsProbe()),
-	},
-	{
-		param: "qaWorkViewPicks",
-		run: () => import("./workViewPicks").then((p) => p.runWorkViewPicksProbe()),
-	},
-	{
 		param: "qaProgramStatusSpaces",
 		run: () =>
 			import("./programStatusSpaces").then((p) =>
@@ -61,11 +53,6 @@ export const QA_URL_PROBES: readonly QaUrlProbeEntry[] = [
 			),
 	},
 	{
-		param: "qaWorkDetailLayout",
-		run: () =>
-			import("./workDetailLayout").then((p) => p.runWorkDetailLayoutProbe()),
-	},
-	{
 		param: "qaWorkConversationImages",
 		run: () =>
 			import("./workConversationImages").then((p) =>
@@ -84,11 +71,6 @@ export const QA_URL_PROBES: readonly QaUrlProbeEntry[] = [
 			),
 	},
 	{
-		param: "qaAgentStatusMarks",
-		run: () =>
-			import("./agentStatusMarks").then((p) => p.runAgentStatusMarksProbe()),
-	},
-	{
 		param: "qaBackendReleaseChip",
 		run: () =>
 			import("./backendReleaseChip").then((p) =>
@@ -96,26 +78,9 @@ export const QA_URL_PROBES: readonly QaUrlProbeEntry[] = [
 			),
 	},
 	{
-		param: "qaHeldPromptsWait",
-		run: () =>
-			import("./heldPromptsWait").then((p) => p.runHeldPromptsWaitProbe()),
-	},
-	{
-		param: "qaShellLead",
-		run: () => import("./shellLead").then((p) => p.runShellLeadProbe()),
-	},
-	{
-		param: "qaAgentLead",
-		run: () => import("./agentLead").then((p) => p.runAgentLeadProbe()),
-	},
-	{
 		param: "qaCliRehostWindow",
 		run: () =>
 			import("./cliRehostWindow").then((p) => p.runCliRehostWindowProbe()),
-	},
-	{
-		param: "qaRunNameTitles",
-		run: () => import("./runNameTitles").then((p) => p.runRunNameTitlesProbe()),
 	},
 	{
 		param: "qaHeavyAgentSeed",

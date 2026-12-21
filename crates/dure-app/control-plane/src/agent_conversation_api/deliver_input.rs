@@ -21,10 +21,7 @@ use super::{AgentConversationApi, AgentConversationApiErrorV1, InputState, refus
 // Losing a provider's acknowledgment does not prove it rejected the
 // message. Never submit it again under the fallback queue ID.
 pub(super) fn unconfirmed(receipt: &dure_app::AgentTurnEffectReceiptV1) -> bool {
-    receipt
-        .provider_receipt
-        .as_ref()
-        .is_some_and(|r| r["errorCode"] == "agent_conversation_turn_unconfirmed")
+    dure_app::agent_input_is_unconfirmed(receipt.provider_receipt.as_ref())
 }
 
 /// Where one input stands for [`AgentConversationApi::deliver_client_input`].
