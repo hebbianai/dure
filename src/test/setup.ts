@@ -42,17 +42,14 @@ const locks = {
 			return Promise.resolve().then(() => callback(null));
 		}
 		lockAsks.set(name, (lockAsks.get(name) ?? 0) + 1);
+		const release = () => {
+			lockAsks.set(name, (lockAsks.get(name) ?? 1) - 1);
+		};
 		const predecessor = lockTails.get(name) ?? Promise.resolve();
-		const pending = predecessor
-			.then(() => callback({ name, mode: "exclusive" } as Lock))
-			.finally(() => lockAsks.set(name, (lockAsks.get(name) ?? 1) - 1));
-		lockTails.set(
-			name,
-			pending.then(
-				() => undefined,
-				() => undefined,
-			),
+		const pending = predecessor.then(() =>
+			callback({ name, mode: "exclusive" } as Lock),
 		);
+		lockTails.set(name, pending.then(release, release));
 		return pending;
 	},
 };
