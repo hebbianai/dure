@@ -1,3 +1,4 @@
+import { followDeliveryWait, hasDeliveryWait } from "@/lib/team/deliveryWait";
 /**
  * A conversation with one agent (#2824): what it said to the person with
  * `dure notify`, the person's answers, and what became of each.
@@ -99,6 +100,13 @@ const REFUSED_TEXT: ReadonlyMap<string | undefined, string> = new Map([
 	["invalid_body.too_long", "talk.refused.tooLong"],
 ]);
 
+/** The computer's current delivery hold, without exposing an unknown token. */
+const DELIVERY_TEXT: ReadonlyMap<string, string> = new Map([
+	["agent.step", "talk.delivery.step"],
+	["agent.approval", "talk.delivery.approval"],
+	["agent.question", "talk.delivery.question"],
+]);
+
 /** What was typed after the answer, or `undefined` where it isn't there as it was sent. */
 function after(answer: string, typed: string): string | undefined {
 	if (answer === "") return typed;
@@ -171,6 +179,16 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	let marking = false;
 	let visible = false;
 	let disposed = false;
+	let stopDeliveryWait: (() => void) | undefined;
+	function followWait(): void {
+		const waiting = visible && !disposed && hasDeliveryWait(pages?.messages ?? []);
+		if (!waiting) {
+			stopDeliveryWait?.();
+			stopDeliveryWait = undefined;
+		} else {
+			stopDeliveryWait ??= followDeliveryWait(() => refresh(true), () => document.visibilityState !== "hidden");
+		}
+	}
 
 	const older = element("button", "agent-chat__older", t("agentChat.older"));
 	older.type = "button";
@@ -250,7 +268,25 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** What stands under a message: the time, after the last of several said
 	 * together. */
 	function caption(message: TeamMessage, last: boolean): readonly TextPart[] {
-		return last ? [{ text: formatMomentIn(currentLanguage(), "clock", CLOCK, message.createdAtMs) }] : [];
+		const parts: TextPart[] = (message.notDelivered ?? []).map(
+			({ agent: principal, reason }) => ({
+				text: t(DELIVERY_TEXT.get(reason) ?? "talk.delivery.other", {
+					agent:
+						row.with.find((party) => party.principal === principal)?.name ??
+						agentName,
+				}),
+			}),
+		);
+		if (last)
+			parts.push({
+				text: formatMomentIn(
+					currentLanguage(),
+					"clock",
+					CLOCK,
+					message.createdAtMs,
+				),
+			});
+		return parts;
 	}
 
 	function logRow(item: TimelineRow, next: TimelineRow | undefined): LogRow | undefined {
@@ -358,34 +394,41 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	}
 
 	/** One read at a time; those asked meanwhile are one more after it. */
-	function refresh(): Promise<void> {
+	function refresh(deliveryWait = false): Promise<void> {
 		if (!reading) {
-			reading = readNewest().finally(() => {
+			reading = readNewest(deliveryWait).finally(() => {
 				reading = undefined;
 			});
 			return reading;
 		}
 		next ??= reading.then(() => {
 			next = undefined;
-			return refresh();
+			return refresh(deliveryWait);
 		});
 		return next;
 	}
 
-	async function readNewest(): Promise<void> {
+	async function readNewest(deliveryWait: boolean): Promise<void> {
 		if (disposed) return;
 		const taken = posted;
-		const read = await ask("latest");
+		// An older loaded page can still show a wait after newer messages arrive.
+		// Follow that page, one bounded read at a time.
+		const waiting = deliveryWait && pages?.messages.find((message) => hasDeliveryWait([message]));
+		const range = waiting ? { after: waiting.seq - 1 } : "latest";
+		const read = await ask(range);
 		if (disposed) return;
 		stale = read === undefined;
 		if (read) {
-			pages = withNewest(pages, read.page);
-			posted = posted.filter((one) => !taken.includes(one));
-			readAtMs = now();
-			options.keep({ readAtMs, answer: read.answer });
+			pages = range === "latest" ? withNewest(pages, read.page) : withPage(pages, range, read.page);
+			if (range === "latest") {
+				posted = posted.filter((one) => !taken.includes(one));
+				readAtMs = now();
+				options.keep({ readAtMs, answer: read.answer });
+			}
 			if (!sending && arrived(answer)) settle();
 		}
 		paint();
+		followWait();
 		void markRead();
 	}
 
@@ -599,6 +642,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 			visible = shown;
 			if (visible) void refresh();
 			else frame.release();
+			followWait();
 		},
 		told() {
 			if (visible) void refresh();
@@ -607,6 +651,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		dispose() {
 			if (disposed) return;
 			disposed = true;
+			followWait();
 			files.dispose();
 			images.dispose();
 			keepField();
