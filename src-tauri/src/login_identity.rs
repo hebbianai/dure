@@ -12,6 +12,10 @@ use base64::Engine as _;
 #[cfg(target_os = "macos")]
 pub(crate) use dure_provider_profile::claude_login::claude_keychain_service;
 use dure_provider_profile::claude_login::CLAUDE_CREDENTIAL_FILE;
+pub(crate) use dure_provider_profile::usage_check::{
+    claude_login_present, credential_file_stamp, read_credential_file, StoredLoginStamp,
+    StoredLoginUnreadable,
+};
 use serde::Serialize;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -57,58 +61,6 @@ fn claude_identity_at(config_root: &Path, status: LoginStatus) -> LoginIdentity 
     }
 }
 
-/// How one place a provider keeps a login was last written, read without the
-/// secret. A sign-in, sign-out, account switch or token refresh rewrites it.
-/// It is only compared, never stored or shown.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum StoredLoginStamp {
-    Absent,
-    /// The store could not be looked at, so it says nothing.
-    Unknown,
-    /// A credential file's metadata, never its contents.
-    File {
-        len: u64,
-        modified: Option<std::time::SystemTime>,
-        node: FileNode,
-    },
-    /// A Keychain item's attributes, its modification time included, never
-    /// its secret.
-    #[cfg(target_os = "macos")]
-    KeychainItem(Vec<u8>),
-}
-
-/// The inode and its last status change, which a replace by rename or any
-/// rewrite moves even within one modification-time tick.
-#[cfg(unix)]
-type FileNode = (u64, i64, i64);
-#[cfg(not(unix))]
-type FileNode = ();
-
-/// A credential file's stamp, through a symlink as the provider reads it.
-pub(crate) fn credential_file_stamp(path: &Path) -> StoredLoginStamp {
-    let metadata = match std::fs::metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound => return StoredLoginStamp::Absent,
-        Err(_) => return StoredLoginStamp::Unknown,
-    };
-    #[cfg(unix)]
-    let node = {
-        use std::os::unix::fs::MetadataExt as _;
-        (metadata.ino(), metadata.ctime(), metadata.ctime_nsec())
-    };
-    #[cfg(not(unix))]
-    let node = ();
-    StoredLoginStamp::File {
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
-        node,
-    }
-}
-
-/// A stored Claude login that could not be read, so it says nothing.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) struct StoredLoginUnreadable;
-
 /// The credential Claude Code stored for one config directory: on macOS its
 /// Keychain item (`scoped_config_root` names it for an account profile, `None`
 /// is the default login; `keychain` replaces the search list in tests), else
@@ -130,55 +82,6 @@ pub(crate) fn read_claude_stored_login(
     #[cfg(not(target_os = "macos"))]
     let _ = (scoped_config_root, keychain);
     read_credential_file(&directory.join(CLAUDE_CREDENTIAL_FILE))
-}
-
-fn read_credential_file(path: &Path) -> Result<Option<Vec<u8>>, StoredLoginUnreadable> {
-    use std::io::Read as _;
-    const MAX_CREDENTIAL_BYTES: u64 = 4 * 1024 * 1024;
-    let metadata = match std::fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(StoredLoginUnreadable),
-    };
-    if !metadata.is_file() || metadata.len() > MAX_CREDENTIAL_BYTES {
-        return Err(StoredLoginUnreadable);
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_CREDENTIAL_BYTES).read_to_end(&mut bytes))
-        .map_err(|_| StoredLoginUnreadable)?;
-    Ok(Some(bytes))
-}
-
-/// The Claude login in a stored credential. No `Debug`: it holds the token.
-pub(crate) struct ClaudeOAuthLogin {
-    pub(crate) access_token: String,
-    /// When the access token expires; Claude Code renews it on next use.
-    pub(crate) expires_at_ms: Option<u64>,
-}
-
-/// The `claudeAiOauth` login a stored credential holds, `Ok(None)` when it
-/// holds none. The same store keeps Claude Code's other sign-ins, such as MCP
-/// servers', so a stored item alone is not a Claude login.
-pub(crate) fn claude_oauth_login(
-    credential: &[u8],
-) -> Result<Option<ClaudeOAuthLogin>, StoredLoginUnreadable> {
-    let stored: serde_json::Value =
-        serde_json::from_slice(credential).map_err(|_| StoredLoginUnreadable)?;
-    let Some(oauth) = stored
-        .get("claudeAiOauth")
-        .filter(|oauth| oauth.is_object())
-    else {
-        return Ok(None);
-    };
-    Ok(oauth
-        .get("accessToken")
-        .and_then(serde_json::Value::as_str)
-        .filter(|token| !token.is_empty())
-        .map(|token| ClaudeOAuthLogin {
-            access_token: token.to_owned(),
-            expires_at_ms: oauth.get("expiresAt").and_then(serde_json::Value::as_u64),
-        }))
 }
 
 /// Read only the selected profile's native store for an outbound SSH transfer.
@@ -207,7 +110,7 @@ fn read_claude_keychain_login(
     scoped_config_root: Option<&str>,
     keychain: Option<&Path>,
 ) -> Result<Option<Vec<u8>>, String> {
-    const MAX_CREDENTIAL_BYTES: usize = 4 * 1024 * 1024;
+    use dure_provider_profile::usage_check::MAX_CREDENTIAL_BYTES;
     let output =
         find_claude_keychain_item(scoped_config_root, keychain, &["-w"], MAX_CREDENTIAL_BYTES)
             .map_err(|_| {
@@ -291,9 +194,9 @@ fn claude_login_status(
     let Ok(stored) = read_claude_stored_login(directory, scoped_config_root, keychain) else {
         return LoginStatus::Unknown;
     };
-    match stored.as_deref().map(claude_oauth_login) {
-        None | Some(Ok(None)) => LoginStatus::Unauthenticated,
-        Some(Ok(Some(_))) => LoginStatus::Authenticated,
+    match stored.as_deref().map(claude_login_present) {
+        None | Some(Ok(false)) => LoginStatus::Unauthenticated,
+        Some(Ok(true)) => LoginStatus::Authenticated,
         Some(Err(StoredLoginUnreadable)) => LoginStatus::Unknown,
     }
 }
@@ -608,45 +511,6 @@ mod tests {
         let bytes = read(profile).unwrap().unwrap();
         assert_eq!(String::from_utf8(bytes).unwrap().trim_end(), login);
         assert_eq!(read(other), Ok(None));
-    }
-
-    /// A credential file's stamp holds while the file is untouched and moves
-    /// with every sign-in that rewrites or replaces it.
-    #[test]
-    fn a_credential_file_stamp_moves_with_each_rewrite() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-        assert_eq!(credential_file_stamp(&path), StoredLoginStamp::Absent);
-        std::fs::write(&path, "first-secret").unwrap();
-        let first = credential_file_stamp(&path);
-        assert_eq!(credential_file_stamp(&path), first);
-
-        let rewritten_at = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-        std::fs::write(&path, "other-secret").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(rewritten_at)
-            .unwrap();
-        let rewritten = credential_file_stamp(&path);
-        assert_ne!(rewritten, first);
-
-        let replacement = dir.path().join("auth.json.tmp");
-        std::fs::write(&replacement, "third-secret").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&replacement)
-            .unwrap()
-            .set_modified(rewritten_at)
-            .unwrap();
-        std::fs::rename(&replacement, &path).unwrap();
-        // Same length and modification time: only a Unix inode tells.
-        #[cfg(unix)]
-        assert_ne!(credential_file_stamp(&path), rewritten);
-
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(credential_file_stamp(&path), StoredLoginStamp::Absent);
     }
 
     /// The Keychain item's stamp moves when Claude Code writes the login
