@@ -1,8 +1,10 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { TeamAttachments } from "@/components/team/TeamAttachments";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamMessageContent } from "@/components/team/TeamMessageContent";
+import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
 import {
 	EditBody,
 	MessageActions,
@@ -18,7 +20,10 @@ import { TeamRefusedChanges, TeamUnsentChangeLine } from "@/components/team/Team
 import { useChannelsSelection } from "@/components/team/useChannelsSelection";
 import { InlineConfirmRow } from "@/components/ui/inline-confirm";
 import { t } from "@/lib/i18n";
+import { draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { messageControls, NO_MESSAGE_CONTROLS } from "@/lib/team/grantedControls";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
+import { messageQuote } from "@/lib/team/messageQuote";
 import { principalNames, teamPrincipalLine } from "@/lib/team/principalLine";
 import type { ConversationKey, TeamMessage, TeamNotice, TeamOutcome } from "@/lib/team/teamModel";
 import { settle } from "@/lib/team/teamNotices";
@@ -109,6 +114,11 @@ export function TeamMessageRow({
 	// What was selected when the button of a right-click went down.
 	const pressed = useRef<PressedSelection>(undefined);
 	const author = directory.get(message.author);
+	// Given where the conversation is one agent's, and its files can be read.
+	const fileLinks = useChatFileLinks();
+	// The message this one answers in words, which its quote names.
+	const answered =
+		message.deletedAtMs === undefined && message.answers?.value === undefined ? message.answers?.seq : undefined;
 	const { organization, listed } = useChannelsSelection();
 	const here = listed.find((each) => each.key === conversation);
 	const place = here?.conversation;
@@ -128,6 +138,7 @@ export function TeamMessageRow({
 		organizationGranted: organization?.granted ?? [],
 		closed,
 		keptEdit: unsentChange?.change === "edit",
+		answers: place?.kind === "dm" && organization?.answers === true,
 	});
 	// The confirm names the author and the place as the system's prompt
 	// does, so an owner is asked about one message only once in words.
@@ -202,6 +213,9 @@ export function TeamMessageRow({
 		setNotice(undefined);
 		setMode("edit");
 	};
+	// The box quotes it and takes the focus.
+	const answer = () =>
+		useComposerDrafts.getState().change(draftPlace(conversation), () => ({ answers: { seq } }));
 	const startTakeDown = () => {
 		setNotice(undefined);
 		setMode("confirmTakeDown");
@@ -262,6 +276,15 @@ export function TeamMessageRow({
 				</header>
 			)}
 			<div className="col-start-2 flex min-w-0 flex-col gap-1.5">
+				{/* A reply in words. What was chosen on a question's card shows there. */}
+				{answered !== undefined && (
+					<TeamMessageQuote
+						quote={messageQuote(snapshot.messages.get(conversation), answered)}
+						onGo={() => useChannelsView.getState().goToMessage(conversation, answered)}
+						// As wide as its own words, and no wider than those it stands above.
+						className="w-fit max-w-[min(75ch,100%)]"
+					/>
+				)}
 				{deleted ? (
 					<p className={cn("m-0 text-muted-foreground", ITALIC_CLASS)}>{t("team.message.deleted")}</p>
 				) : mode === "edit" ? (
@@ -285,6 +308,9 @@ export function TeamMessageRow({
 						body={message.body}
 						mentions={mentioned}
 						viewer={viewer}
+						// An agent names files in its own folder; a person's words may
+						// mean any.
+						files={author?.kind === "agent" ? fileLinks : undefined}
 						// A reading line length, whatever the column's width.
 						className="max-w-[75ch]"
 					/>
@@ -347,6 +373,7 @@ export function TeamMessageRow({
 						);
 						void request(() => actions.react(conversation, seq, emoji, !given));
 					}}
+					onAnswer={answer}
 					onReply={(opener) => onOpenThread(seq, opener)}
 					onEdit={startEdit}
 					onRemove={() => setMode("confirmDelete")}
@@ -359,6 +386,7 @@ export function TeamMessageRow({
 		<MessageMenu
 			controls={offered}
 			body={message.body}
+			onAnswer={answer}
 			onReply={() => rowRef.current && onOpenThread(seq, rowRef.current)}
 			onEdit={startEdit}
 			onRemove={() => setMode("confirmDelete")}

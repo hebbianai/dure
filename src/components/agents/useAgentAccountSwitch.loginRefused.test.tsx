@@ -103,8 +103,10 @@ describe("a switch whose new account's login the backend refused (#2662)", () =>
 	});
 	afterEach(cleanup);
 
-	it("says why and that nothing changed in the menu", async () => {
-		const code = "provider_credential_profile_unavailable";
+	it.each([
+		"provider_credential_profile_unavailable",
+		"provider_credential_profile_stale_generation",
+	])("says why and that nothing changed in the menu (%s)", async (code) => {
 		switchRuntime.mockRejectedValue(
 			new DureAgentRuntimeChangeRefusal(
 				new DureBackendRequestError(code, code, {

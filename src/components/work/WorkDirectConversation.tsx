@@ -8,6 +8,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
@@ -43,12 +44,13 @@ import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSou
 import type { TeamClient } from "@/lib/team/client/teamClient";
 import { createTeamClientStore } from "@/lib/team/client/teamClientStore";
 import type { WorkspaceFiles } from "@/lib/team/client/workspaceFiles";
+import { followDeliveryWait, hasDeliveryWait } from "@/lib/team/deliveryWait";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { shareReadMarks } from "@/lib/team/readMarkSharing";
-import { conversationKey, conversationOf, type TeamListedConversation } from "@/lib/team/teamModel";
+import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { cn } from "@/lib/utils";
-import { grantedBetweenTwo, withAppAgents } from "@/lib/work/directConversationView";
+import { grantedBetweenTwo, withAnswers, withAppAgents, withParties } from "@/lib/work/directConversationView";
 import type { Agent } from "@/types";
 
 /** The new Work screen's main area (#2651): the person's conversation with
@@ -56,10 +58,17 @@ import type { Agent } from "@/types";
  * Until the agent wrote to the person, a local Claude, Codex or Pi terminal
  * shows its work, with its timeline and its own box; any other agent shows
  * a box whose first send opens their conversation (#3111). */
-export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
+export function WorkDirectConversation({
+	row,
+	reading = false,
+}: {
+	row: WorkRow | undefined;
+	/** The conversation asked for is still read. */
+	reading?: boolean;
+}) {
 	const dayStart = useLocalDayTick();
 	const name = useRowName(row);
-	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
+	if (!row) return <PaneEmptyState title={t(reading ? "work.conversation.reading" : "work.list.empty")} />;
 	const agent = row.agent;
 	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} profile={agent.profile} name={name} dayStart={dayStart} />;
 	return <ConversationArea row={row} name={name} dayStart={dayStart} />;
@@ -123,12 +132,15 @@ function ConversationArea({
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
 				/>
 				{row.direct ? (
-					<DirectConversationBody
-						conversation={row.direct.conversation}
-						name={name}
-						// Its work beside shows what it asks: the conversation keeps the line.
-						asking={workShown ? undefined : agent}
-					/>
+					// What the agent wrote opens the files it names, as its Chat does.
+					<ChatFileLinks agent={agent}>
+						<DirectConversationBody
+							conversation={row.direct.conversation}
+							name={name}
+							// Its work beside shows what it asks: the conversation keeps the line.
+							asking={workShown ? undefined : agent}
+						/>
+					</ChatFileLinks>
 				) : (
 					children
 				)}
@@ -199,14 +211,17 @@ function WorkConversationHead({
 export function WorkConversationSource({ profile, children }: { profile?: string; children: ReactNode }) {
 	const list = directConversations();
 	// The workspace is known once the list reached that backend.
-	useSyncExternalStore(list.subscribe, list.getState);
+	const { rows } = useSyncExternalStore(list.subscribe, list.getState);
+	const parties = useMemo(() => rows.flatMap((row) => (row.source.profile === profile ? row.with : [])), [rows, profile]);
 	const there = profile === undefined ? undefined : list.workspaceOf(profile);
 	return there && profile !== undefined ? (
 		<ClientSource
 			client={there.client}
 			organization={there.organization}
 			profile={profile}
+			parties={parties}
 			files={there.files}
+			answers={there.answers === true}
 		>
 			{children}
 		</ClientSource>
@@ -219,14 +234,20 @@ function ClientSource({
 	client,
 	organization,
 	profile,
+	parties,
 	files,
+	answers,
 	children,
 }: {
 	client: TeamClient;
 	organization: string;
 	profile: string;
+	/** Whom that backend's conversations are with, as the list read them. */
+	parties: readonly TeamParty[];
 	/** Absent while that backend keeps no files. */
 	files?: WorkspaceFiles;
+	/** That backend keeps which message a message answers. */
+	answers: boolean;
 	children: ReactNode;
 }) {
 	const agents = useBackendAgents(profile);
@@ -253,10 +274,11 @@ function ClientSource({
 		() => channelsActions(store, client, files && { files, show: (file, bytes) => showReceivedFile(file.name, bytes) }),
 		[store, client, files],
 	);
-	const snapshot = useMemo(
-		() => withAppAgents(channelsSnapshot(state, organization, files !== undefined), agents),
-		[state, organization, agents, files],
-	);
+	const read = useMemo(() => channelsSnapshot(state, organization, files !== undefined), [state, organization, files]);
+	// The same snapshot while the people hold every party: the list changes
+	// more often than who is in.
+	const named = useMemo(() => withParties(read, parties), [read, parties]);
+	const snapshot = useMemo(() => withAnswers(withAppAgents(named, agents), answers), [named, agents, answers]);
 	const source = useMemo(() => ({ snapshot, actions }), [snapshot, actions]);
 	return <TeamChannelsProvider source={source}>{children}</TeamChannelsProvider>;
 }
@@ -308,6 +330,11 @@ function DirectTimeline({
 	const readMark = useReadingMark(listed, told);
 	useEffect(() => actions.show(key), [actions, key]);
 	const messages = snapshot.messages.get(key);
+	const waiting = hasDeliveryWait(messages ?? []);
+	useEffect(() => {
+		if (!waiting || !actions.refreshMessages) return;
+		return followDeliveryWait(() => actions.refreshMessages!(key), () => document.visibilityState !== "hidden");
+	}, [actions, key, waiting]);
 	const milestones = snapshot.milestones.get(key);
 	const missing = snapshot.missing?.get(key)?.find((each) => each.thread === undefined)?.seq;
 	const rows = useMemo(
@@ -322,7 +349,7 @@ function DirectTimeline({
 	);
 	const granted = useMemo(() => grantedBetweenTwo(listed.granted), [listed.granted]);
 	const steps = useWorkAgentStepsRow(listed);
-	// Threads come with replies to one message (#2651), not before.
+	// No thread between two: one message is replied to in the box (#2651).
 	const noThread = useCallback(() => {}, []);
 	// A file dropped anywhere on the conversation goes to its box.
 	return (

@@ -5,6 +5,7 @@ import {
 import type { DureAgentRuntimeObservationClient } from "@/lib/ipc/dureAgentRuntimeObservationClient";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import { ownLoginFailure } from "../../../cli/lib/contracts/agent-login-failures.mjs";
 import type {
 	AgentRuntimeChange,
 	AgentRuntimeChangeOutcome,
@@ -97,3 +98,14 @@ export async function observeRuntimeChange(
 	}
 	throw failure;
 }
+
+/** Sends a change that names a login, and once more when the backend refused
+ * that login as added again since the change read it, and nothing changed:
+ * #2877's "changed since I looked". Sent anew, it reads the login anew (#2662). */
+export const sendOnceMoreForANewLogin = <T>(send: () => Promise<T>) =>
+	send().catch((error: unknown) =>
+		error instanceof DureAgentRuntimeChangeRefusal &&
+		ownLoginFailure(error.code) === "managed_provider_credential_stale"
+			? send()
+			: Promise.reject(error),
+	);

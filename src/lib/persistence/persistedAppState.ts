@@ -15,8 +15,7 @@ import type { KeyChord, ShortcutOverride } from "@/lib/settings/shortcutBindings
 import { normalizeSessionsViewOptions } from "@/lib/sessions/sessionsViewOptions";
 import { normalizeQuickCommands } from "@/lib/workspace/pane/quickCommands";
 import {
-  DEFAULT_NOTIFY_PREFS,
-  normalizedNotificationSoundPreference,
+  normalizedNotifyPrefs,
   type AppStats,
   type NotifyPrefs,
 } from "@/lib/settings/notifyPrefs";
@@ -312,11 +311,7 @@ function normalizeCanonicalPersistedState(
       : DEFAULT_TERMINAL_FONT_SIZE,
     terminalPrefs: normalizeTerminalPrefs(raw.terminalPrefs),
     uiPrefs: { ...DEFAULT_UI_PREFS, ...uiPrefs } as UiPrefs,
-    notifyPrefs: {
-      ...DEFAULT_NOTIFY_PREFS,
-      ...recordValue(raw.notifyPrefs),
-      sound: normalizedNotificationSoundPreference(recordValue(raw.notifyPrefs).sound),
-    } as NotifyPrefs,
+    notifyPrefs: normalizedNotifyPrefs(recordValue(raw.notifyPrefs)),
     stats: {
       agentsStarted: 0,
       prsCreated: 0,

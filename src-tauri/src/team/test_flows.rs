@@ -273,6 +273,8 @@ pub(super) fn reply(
         mentions: Vec::new(),
         attachments: Vec::new(),
         client_id: fresh_client_id().unwrap(),
+        ask: None,
+        answers: None,
         signed: None,
     };
     let root = thread.map(|root| Target {
