@@ -156,6 +156,7 @@ function actions(): TeamChannelsActions {
 		tryAllAgain: vi.fn(async () => TAKEN),
 		closeRefused: vi.fn(),
 		showMoreMembers: vi.fn(async () => TAKEN),
+		showEarlier: vi.fn(async () => ({ taken: true as const, came: false })),
 		writeAnyway: vi.fn(),
 		takeDown: vi.fn(async () => TAKEN),
 	};
