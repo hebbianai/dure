@@ -799,11 +799,15 @@ body {
   list-style: none;
 }
 
+/* A name too long to stand beside its state takes the line, and the state
+   goes under it, at the end. */
 .computers-sheet__computer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 2px 10px;
   min-height: 40px;
+  padding-block: 9px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -824,12 +828,11 @@ body {
   padding-inline-start: 17px;
 }
 
-/* A name is never cut: a long one wraps beside its state, breaking inside
-   itself only when it is longer than its room. */
+/* A name is never cut: it breaks inside itself only when it is longer than
+   the whole line. */
 .computers-sheet__label {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
-  padding-block: 9px;
   color: var(--foreground);
   font-size: calc(14 * var(--type));
   font-weight: 500;
@@ -838,6 +841,7 @@ body {
 
 .computers-sheet__state {
   flex: none;
+  margin-inline-start: auto;
   color: var(--muted-foreground);
   font-size: calc(13 * var(--type));
 }
