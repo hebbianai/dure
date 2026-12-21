@@ -15,15 +15,10 @@ import { openWorkConversation } from "@/lib/work/openWorkConversation";
 import { workPreviewOn } from "@/lib/work/workPreview";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
+import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 import { useStore } from "@/store";
 
 type CurrentWindow = ReturnType<typeof getCurrentWindow>;
-
-async function bringForward(window: CurrentWindow): Promise<void> {
-	await window.show().catch(() => {});
-	await window.unminimize().catch(() => {});
-	await window.setFocus().catch(() => {});
-}
 
 /** The pane's window brings forward the agent's Work conversation that the
  * alert's message is kept in, while its Work shows conversations (#3105);
@@ -34,8 +29,7 @@ async function openPane(
 ): Promise<boolean> {
 	if (target.windowLabel && target.windowLabel !== window.label) return false;
 	if (target.work && workPreviewOn()) {
-		await bringForward(window);
-		openWorkConversation(target.work);
+		await openWorkConversation(target.work);
 		return true;
 	}
 	const state = useStore.getState();
@@ -46,7 +40,7 @@ async function openPane(
 		mountedDockviewEntries(),
 	);
 	if (!resolved) return false;
-	await bringForward(window);
+	await bringWindowForward(window);
 	navigateToPanel(resolved.desktopId, resolved.panelId);
 	return true;
 }
@@ -56,19 +50,14 @@ async function openConversation(
 	target: NotificationConversationTarget,
 	window: CurrentWindow,
 ): Promise<boolean> {
-	await bringForward(window);
+	await bringWindowForward(window);
 	openTeamConversation(target);
 	return true;
 }
 
-/** An agent's message with no pane: this window shows its conversation in
- * Work. */
-async function openWork(
-	target: NotificationWorkTarget,
-	window: CurrentWindow,
-): Promise<boolean> {
-	await bringForward(window);
-	openWorkConversation(target);
+/** An agent's message with no pane: this window shows its conversation. */
+async function openWork(target: NotificationWorkTarget): Promise<boolean> {
+	await openWorkConversation(target);
 	return true;
 }
 

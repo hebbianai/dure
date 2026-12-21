@@ -205,7 +205,6 @@ describe("focusNotificationActivation", () => {
 			await expect(
 				focusNotificationActivation({ activationId: "notify:1", target: kept }),
 			).resolves.toBe(true);
-			expect(setFocus).toHaveBeenCalledTimes(1);
 			expect(openWorkConversation).toHaveBeenCalledWith(work);
 			expect(navigateToPanel).not.toHaveBeenCalled();
 		});
@@ -240,8 +239,7 @@ describe("focusNotificationActivation", () => {
 					target: { kind: "work", ...work },
 				}),
 			).resolves.toBe(true);
-			expect(setFocus).toHaveBeenCalledTimes(1);
-			expect(openWorkConversation).toHaveBeenCalledWith({ kind: "work", ...work });
+			expect(openWorkConversation).toHaveBeenCalledWith(expect.objectContaining(work));
 		});
 	});
 
