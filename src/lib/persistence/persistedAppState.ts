@@ -27,6 +27,7 @@ import {
   type TerminalPrefs,
 } from "@/lib/terminal/terminalPrefs";
 import { DEFAULT_UI_PREFS, type UiPrefs } from "@/lib/settings/uiPrefs";
+import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { normalizeSpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { parseThemeDefinition, type ThemeDefinition } from "@/lib/theme/themeDefinition";
 import { normalizePersistedThemeScheme } from "@/lib/theme/themeIdCompatibility";
@@ -247,6 +248,8 @@ function normalizeCanonicalPersistedState(
       })
     : [];
   const uiPrefs = { ...recordValue(raw.uiPrefs) };
+  const savedBeforeRailMarks = owns(raw, "uiPrefs") && !owns(uiPrefs, "railViews");
+  uiPrefs.railViews = normalizeRailViewMarks(uiPrefs.railViews, savedBeforeRailMarks);
   delete uiPrefs.surfaceOpacity;
   if (!isDureBackendProfileIdV1(uiPrefs.slackTeamProfileId)) delete uiPrefs.slackTeamProfileId;
   if (typeof uiPrefs.agentUpdateNotNow !== "string") delete uiPrefs.agentUpdateNotNow;

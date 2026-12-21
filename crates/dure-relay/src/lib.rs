@@ -43,8 +43,8 @@ use ring::rand::{SecureRandom as _, SystemRandom};
 use sources::Source;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -216,6 +216,9 @@ pub struct Relay {
     /// 등록마다 하나씩 나가는 번호. 아래 `LiveHub::generation` 참조.
     generations: AtomicUsize,
     limits: RelayLimits,
+    /// [`Relay::close`] was called. Set while `live` is held, so a registration
+    /// either sees it or is in `live` for the close to end.
+    closed: AtomicBool,
 }
 
 impl Default for Relay {
@@ -303,6 +306,7 @@ impl Relay {
             connections: AtomicUsize::default(),
             generations: AtomicUsize::default(),
             limits,
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -327,9 +331,94 @@ impl Relay {
             .ok()
             .and_then(|pins| pins.get(server_id).cloned())
     }
+
+    /// Stop: [`serve`] takes no connection after its next one, and every hub
+    /// registered here is let go, as when its connection drops. A pair already
+    /// joined runs until one of its ends closes. The deployed relay never
+    /// stops; a test's does ([`OnLoopback`]).
+    pub fn close(&self) {
+        let live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        self.closed.store(true, Ordering::Release);
+        for hub in live.values() {
+            hub.control.close();
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
 }
 
-/// 받는다. 끝나지 않는다.
+/// A relay served on a loopback port of its own until this is dropped, which
+/// closes it ([`Relay::close`]), wakes [`serve`] and waits until it has
+/// returned. So a test that ends takes its relay's port, thread and hubs with it.
+pub struct OnLoopback {
+    endpoint: String,
+    relay: Arc<Relay>,
+    serving: Option<JoinHandle<()>>,
+}
+
+impl OnLoopback {
+    /// # Errors
+    ///
+    /// When no loopback port or thread is free.
+    pub fn serve(relay: Relay) -> std::io::Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let endpoint = listener.local_addr()?.to_string();
+        let relay = Arc::new(relay);
+        let served = Arc::clone(&relay);
+        let serving = Builder::new()
+            .name("relay-on-loopback".to_string())
+            .spawn(move || serve(&listener, &served))?;
+        Ok(Self {
+            endpoint,
+            relay,
+            serving: Some(serving),
+        })
+    }
+
+    /// The `host:port` a hub and its phones dial.
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    #[must_use]
+    pub fn relay(&self) -> &Arc<Relay> {
+        &self.relay
+    }
+
+    /// Keep serving until the calling thread ends, and give its endpoint and
+    /// relay. A test runs on a thread of its own, so its relay ends with it,
+    /// whichever helper asked for the relay.
+    #[must_use]
+    pub fn for_this_thread(self) -> (String, Arc<Relay>) {
+        thread_local! {
+            static KEPT: std::cell::RefCell<Vec<OnLoopback>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let handles = (self.endpoint.clone(), Arc::clone(&self.relay));
+        KEPT.with_borrow_mut(|kept| kept.push(self));
+        handles
+    }
+}
+
+impl Drop for OnLoopback {
+    fn drop(&mut self) {
+        self.relay.close();
+        // `accept` wakes only for a connection. When none can be made (no file
+        // or port left), `serve` goes on waiting, and is not waited for.
+        let woken = TcpStream::connect(&self.endpoint).is_ok();
+        if let Some(serving) = self.serving.take()
+            && woken
+        {
+            let _ = serving.join();
+        }
+    }
+}
+
+/// Accept and serve each connection, until the relay is closed
+/// ([`Relay::close`]).
 pub fn serve(listener: &TcpListener, relay: &Arc<Relay>) {
     let counting = Arc::downgrade(relay);
     let forgetting = Builder::new()
@@ -340,6 +429,9 @@ pub fn serve(listener: &TcpListener, relay: &Arc<Relay>) {
     }
 
     for incoming in listener.incoming() {
+        if relay.is_closed() {
+            return;
+        }
         let Ok(stream) = incoming else { continue };
 
         let Some(slot) = ConnectionSlot::take(relay) else {
@@ -549,6 +641,11 @@ fn register(
     if let Some(replaced) = replaced {
         replaced.control.close();
     }
+    // Registered after the relay closed: let go at once, as the close let go of
+    // the others.
+    if relay.is_closed() {
+        control.close();
+    }
     Ok(generation)
 }
 
@@ -737,6 +834,24 @@ mod tests {
         }
 
         assert_eq!(relay.dial_rates.len(), 0);
+    }
+
+    /// A hub whose registration lands after the close is let go as the close
+    /// let go of the others.
+    #[test]
+    fn a_hub_registered_after_the_close_is_let_go() {
+        let relay = Relay::new();
+        relay.close();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("binds");
+        let mut hub = TcpStream::connect(listener.local_addr().expect("address")).expect("dials");
+        let (stream, _) = listener.accept().expect("accepts");
+        let control = Arc::new(Control::new(&stream).expect("a control"));
+
+        register(&relay, "server", "fingerprint".to_string(), &control).expect("registered");
+
+        hub.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("deadline");
+        assert_eq!(hub.read(&mut [0u8; 1]).expect("the end"), 0);
     }
 
     #[test]
