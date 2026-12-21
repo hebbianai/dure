@@ -1,10 +1,10 @@
 use super::*;
+use hmux_client::local_process_generation_retained;
 use hmux_client::recovery_journal::{
     ManagedRehostResolutionLookup, PreparedRecoveryIdentity, RecoveryCompletion,
     RecoveryReservation, RecoveryReservationState, existing_operation::reopen_prepared,
     managed_create_ledger, reserve_prepared, resolve_managed_rehost_current,
 };
-use hmux_client::local_process_generation_retained;
 #[cfg(feature = "terminal-state-stream")]
 use hmux_client::{TerminalSurfaceAccess, TerminalSurfaceAttachment};
 use hmux_host::local_discovery::DiscoveryError;
