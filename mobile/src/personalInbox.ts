@@ -68,6 +68,14 @@ interface Entry {
 	landed?: () => void;
 }
 
+/** Whether a place answers, and when what is kept of it was read, if ever. */
+export interface PlaceReach {
+	readonly id: string;
+	readonly label: string;
+	readonly reachable: boolean;
+	readonly readAtMs?: number;
+}
+
 export interface PersonalInbox {
 	/** These are the places of the paired computers. Those computers that
 	 * listed said this, and these could not be read, with why. */
@@ -83,6 +91,9 @@ export interface PersonalInbox {
 	read(hubId: string): Promise<void>;
 	/** What each computer said last (`recentList` makes one list of it). */
 	sources(): readonly RecentSource[];
+	/** Each place it asks, also one never read, and not one set aside as
+	 *  having nothing: the computers sheet's (#2824). */
+	reach(): readonly PlaceReach[];
 	dispose(): void;
 }
 
@@ -263,8 +274,12 @@ export function createPersonalInbox(options: {
 	function hear(id: string, entry: Entry, heard: Heard): void {
 		if (entry.heard === heard) return;
 		entry.heard = heard;
-		// It answers again: watch now, and not after the wait that grew meanwhile.
-		if (heard === "listed") entry.watch.hold(undefined);
+		// It answers again: watch now, and not after the wait that grew meanwhile;
+		// one not watched is read now too, not up to a minute later.
+		if (heard === "listed") {
+			entry.watch.hold(undefined);
+			entry.askedAt = undefined;
+		}
 		if (heard !== "lost" || entry.away) return;
 		entry.away = true;
 		// Not within the caller's own update.
@@ -349,6 +364,12 @@ export function createPersonalInbox(options: {
 								rows: entry.rows,
 							},
 						]
+					: [],
+			),
+		reach: () =>
+			[...entries].flatMap(([id, entry]) =>
+				entry.none === undefined
+					? [{ id, label: entry.label, reachable: !entry.away, ...(entry.kept ? { readAtMs: entry.kept.readAtMs } : {}) }]
 					: [],
 			),
 		dispose() {

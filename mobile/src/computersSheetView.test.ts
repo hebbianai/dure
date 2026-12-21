@@ -1,9 +1,9 @@
-import type { RecentSource } from "@/lib/team/recentConversations";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import { describe, expect, it } from "vitest";
 import { type ComputersState, footComputers, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { currentLanguage, t } from "./i18n";
 import type { HubRow, ServerRow } from "./ipc";
+import type { PlaceReach } from "./personalInbox";
 import { placeId } from "./personalPlaces";
 
 const NOW = Date.UTC(2026, 11, 22, 9, 0);
@@ -24,7 +24,7 @@ const host = (id: string, label: string): ServerRow => ({
 	has_list_key: true,
 });
 
-const source = (id: string, label: string, reachable: boolean): RecentSource => ({ id, label, reachable, readAtMs: READ, rows: [] });
+const place = (id: string, label: string, reachable: boolean): PlaceReach => ({ id, label, reachable, readAtMs: READ });
 
 const state = (overrides: Partial<ComputersState>): ComputersState => ({
 	hubs: [hub("h1", "MacBook")],
@@ -39,15 +39,15 @@ const rows = (computers: ReturnType<typeof sheetComputers>) =>
 
 describe("the computers sheet", () => {
 	it("lists the servers whose agents a computer brings under it, each answering while its computer does", () => {
-		const said = [
-			source(placeId("h1", "gpu"), "gpu-01", false),
-			source("h1", "MacBook", true),
-			source(placeId("h1", "build"), "build-01", true),
-			source(placeId("h2", "eval"), "eval-01", true),
+		const places = [
+			place(placeId("h1", "gpu"), "gpu-01", false),
+			place("h1", "MacBook", true),
+			place(placeId("h1", "build"), "build-01", true),
+			place(placeId("h2", "eval"), "eval-01", true),
 		];
 		const hubs = [hub("h1", "MacBook"), hub("h2", "Studio")];
 		expect(
-			rows(sheetComputers(state({ hubs, hubSessions: { h1: { reachable: true }, h2: { reachable: false } }, servers: [host("lab", "Lab")], said }))),
+			rows(sheetComputers(state({ hubs, hubSessions: { h1: { reachable: true }, h2: { reachable: false } }, servers: [host("lab", "Lab")], places }))),
 		).toEqual([
 			["MacBook", true, undefined, undefined],
 			["build-01", true, "h1", undefined],
@@ -59,7 +59,7 @@ describe("the computers sheet", () => {
 	});
 
 	it("gives how old a computer's messages are once it can't be reached", () => {
-		const computers = sheetComputers(state({ hubSessions: { h1: { reachable: false } }, said: [source("h1", "MacBook", false)] }));
+		const computers = sheetComputers(state({ hubSessions: { h1: { reachable: false } }, places: [place("h1", "MacBook", false)] }));
 		expect(rows(computers)).toEqual([["MacBook", false, undefined, READ]]);
 		const sheet = renderComputersSheet(computers, { dismiss: () => {}, pair: () => {}, addHost: () => {} }, NOW);
 		expect(sheet.querySelector(".computers-sheet__state")?.textContent).toBe(
@@ -67,15 +67,12 @@ describe("the computers sheet", () => {
 		);
 	});
 
-	it("says a server stands under its computer, and one never read only that it isn't connected", () => {
-		const said = [source(placeId("h1", "gpu"), "gpu-01", false)];
-		const sheet = renderComputersSheet(
-			[...sheetComputers(state({ said })), { id: "lab", label: "Lab", connected: false }],
-			{ dismiss: () => {}, pair: () => {}, addHost: () => {} },
-			NOW,
-		);
+	it("says a server stands under its computer, and of one never read only that it isn't connected", () => {
+		const places = [place(placeId("h1", "gpu"), "gpu-01", false), { id: placeId("h1", "new"), label: "new-01", reachable: false }];
+		const sheet = renderComputersSheet(sheetComputers(state({ places })), { dismiss: () => {}, pair: () => {}, addHost: () => {} }, NOW);
 		const items = [...sheet.querySelectorAll(".computers-sheet__computer")];
-		expect(items.map((item) => item.classList.contains("computers-sheet__computer--server"))).toEqual([false, true, false]);
+		expect(items.map((item) => item.querySelector(".computers-sheet__label")?.textContent)).toEqual(["MacBook", "gpu-01", "new-01"]);
+		expect(items.map((item) => item.classList.contains("computers-sheet__computer--server"))).toEqual([false, true, true]);
 		expect(items.map((item) => item.querySelector(".computers-sheet__state")?.textContent)).toEqual([
 			t("연결됨"),
 			t("computers.asOf", { time: momentLabelIn(currentLanguage(), READ, NOW) }),
@@ -103,6 +100,13 @@ describe("the foot's count of the sheet", () => {
 			computer("Studio", true),
 		];
 		expect(footComputers(laptopDown)).toEqual({ paired: 4, connected: 1, away: "MacBook" });
+	});
+
+	it("doesn't name what a row that answers is also called, as a computer paired twice", () => {
+		expect(footComputers([computer("Studio", true), { id: "old", label: "Studio", connected: false }])).toEqual({
+			paired: 2,
+			connected: 1,
+		});
 	});
 
 	it("counts when a server of a computer that answers is out besides a computer that is", () => {

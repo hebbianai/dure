@@ -70,9 +70,9 @@ const sheet = sheetComputers({
 	hubSessions: { laptop: { reachable: query.get("down") !== "laptop" }, studio: { reachable: true } },
 	servers: [],
 	hostChecks: {},
-	said: [
-		servers[0],
-		{ ...onServer("gpu", query.get("away") ?? "gpu-01", "train", 70, ""), reachable: false, readAtMs: now - 64 * MINUTE },
+	places: [
+		{ id: servers[0].id, label: servers[0].label, reachable: true, readAtMs: now },
+		{ id: placeId("laptop", "gpu"), label: query.get("away") ?? "gpu-01", reachable: false, readAtMs: now - 64 * MINUTE },
 	],
 });
 /** The conversation the list stands over. */

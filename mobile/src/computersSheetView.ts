@@ -5,13 +5,13 @@
 import iconChevronRight from "./assets/icon-chevron-right.svg";
 import iconScan from "./assets/icon-scan.svg";
 import iconServer from "./assets/icon-server.svg";
-import type { RecentSource } from "@/lib/team/recentConversations";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
 import type { ServerReport } from "./census";
 import { element, glyph, sheetShell } from "./dom";
 import { hubListLabel, sortHubs } from "./hubs";
 import { currentLanguage, t } from "./i18n";
 import type { HubRow, ServerRow } from "./ipc";
+import type { PlaceReach } from "./personalInbox";
 import { isServer, placeOf } from "./personalPlaces";
 
 /** A computer this phone paired with, a server one of them brings, or one of
@@ -34,28 +34,28 @@ export interface ComputersState {
   readonly servers: readonly ServerRow[];
   readonly hostChecks: Readonly<Record<string, { readonly reachable: boolean } | undefined>>;
   readonly reports?: readonly ServerReport[];
-  /** What the agents of each computer and server said, as the Work list has it. */
-  readonly said?: readonly RecentSource[];
+  /** Whether each place the phone asks for what agents said answers (`PersonalInbox.reach`). */
+  readonly places?: readonly PlaceReach[];
 }
 
 /** The paired computers, each followed by the servers whose agents it brings,
  * then this phone's SSH hosts, and whether each answers now. A server answers
  * while its computer does and its last read did. */
 export function sheetComputers(state: ComputersState): SheetComputer[] {
-  const said = state.said ?? [];
-  const asOf = (connected: boolean, source: RecentSource | undefined) =>
-    !connected && source ? { asOfMs: source.readAtMs } : {};
+  const places = state.places ?? [];
+  const asOf = (connected: boolean, place: PlaceReach | undefined) =>
+    !connected && place?.readAtMs !== undefined ? { asOfMs: place.readAtMs } : {};
   return [
     ...sortHubs(state.hubs).flatMap((hub): SheetComputer[] => {
       const connected = !!state.hubSessions[hub.id]?.reachable;
-      const servers = said
-        .filter((source) => isServer(source.id) && placeOf(source.id).hubId === hub.id)
-        .sort((a, b) => a.label.localeCompare(b.label))
-        .map((source): SheetComputer => {
-          const answers = connected && source.reachable;
-          return { id: source.id, label: source.label, connected: answers, via: hub.id, ...asOf(answers, source) };
+      const servers = places
+        .filter((place) => isServer(place.id) && placeOf(place.id).hubId === hub.id)
+        .sort((a, b) => a.label.localeCompare(b.label, "ko") || a.id.localeCompare(b.id))
+        .map((place): SheetComputer => {
+          const answers = connected && place.reachable;
+          return { id: place.id, label: place.label, connected: answers, via: hub.id, ...asOf(answers, place) };
         });
-      const own = said.find((source) => source.id === hub.id);
+      const own = places.find((place) => place.id === hub.id);
       return [{ id: hub.id, label: hubListLabel(hub), connected, ...asOf(connected, own) }, ...servers];
     }),
     ...state.servers.map((server) => ({ id: server.id, label: server.label, connected: !hostDown(state, server.id) })),
@@ -65,7 +65,8 @@ export function sheetComputers(state: ComputersState): SheetComputer[] {
 /** What the foot's computers entry says of the sheet's rows: how many answer,
  * and the name of what doesn't when it is one thing. A computer that can't be
  * reached takes its servers with it, so what is out counts by its root: a
- * computer or SSH host, or a server whose own computer answers. */
+ * computer or SSH host, or a server whose own computer answers. A name that a
+ * row which answers also has (a computer paired twice) is not named. */
 export function footComputers(computers: readonly SheetComputer[]): {
   readonly paired: number;
   readonly connected: number;
@@ -75,10 +76,11 @@ export function footComputers(computers: readonly SheetComputer[]): {
   const downIds = new Set(down.filter((computer) => computer.via === undefined).map((computer) => computer.id));
   const roots = down.filter((computer) => computer.via === undefined || !downIds.has(computer.via));
   const connected = computers.length - down.length;
+  const named = roots.length === 1 && !computers.some((computer) => computer.connected && computer.label === roots[0].label);
   return {
     paired: computers.length,
     connected,
-    ...(connected > 0 && roots.length === 1 ? { away: roots[0].label } : {}),
+    ...(connected > 0 && named ? { away: roots[0].label } : {}),
   };
 }
 

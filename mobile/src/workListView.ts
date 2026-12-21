@@ -412,7 +412,7 @@ export function renderSearchResults(
 
 export interface WorkFootModel {
 	/** The computers sheet's rows, how many of them answer now, and the name
-	 *  of the one that doesn't when it is the only one (`footComputers`). */
+	 *  of what doesn't when it is one thing (`footComputers`). */
 	readonly computers: { readonly paired: number; readonly connected: number; readonly away?: string };
 }
 

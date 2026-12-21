@@ -83,8 +83,8 @@ export interface CensusModel {
   /** Search, while it is open: the words typed and the quick scope. */
   readonly search?: WorkSearch;
   /** The computers this phone paired with, how many of them answer now, and
-   * the one that doesn't (`footComputers`). Without it, those that listed
-   * their sessions. */
+   * the name of what doesn't when it is one thing (`footComputers`). Without
+   * it, those that listed their sessions. */
   readonly computers?: WorkFootModel["computers"];
 }
 

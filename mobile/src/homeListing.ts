@@ -137,6 +137,8 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 		},
 		/** Every row home lists, as it is now. */
 		rows: () => homeRows(current()).rows,
+		/** Whether each place answers (`PersonalInbox.reach`). */
+		reach: () => inbox.reach(),
 		/** The way from a conversation to its agent (`agentWay`). */
 		agentWay: (agentId: string, open: (source: UnifiedSource) => void) =>
 			agentWay(homeRows(current()).rows, agentId, open),
