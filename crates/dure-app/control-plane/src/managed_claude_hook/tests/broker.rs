@@ -35,6 +35,7 @@ async fn report(runtime: PathBuf, event: &Value) -> Result<(), HookFailure> {
     let environment = environment();
     report_to_broker(
         runtime,
+        None,
         session_fence(&environment).unwrap(),
         report_headers(&environment, 17, Some(4242)).unwrap(),
         17,
