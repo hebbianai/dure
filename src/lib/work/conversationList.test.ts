@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
-import { type ListAgent, RESTING_SHOWN, workConversationList } from "@/lib/work/conversationList";
+import {
+	type ListAgent,
+	RESTING_SHOWN,
+	findWorkConversations,
+	workConversationList,
+} from "@/lib/work/conversationList";
 
 const agent = (id: string, more: Partial<ListAgent> = {}): ListAgent => ({
 	id,
@@ -171,5 +176,55 @@ describe("workConversationList", () => {
 		expect(list.rows).toHaveLength(RESTING_SHOWN + 7);
 		expect(list.shown).toBe(RESTING_SHOWN + 2);
 		expect(workConversationList([agent("only")], []).shown).toBe(1);
+	});
+});
+
+describe("search over the Work list", () => {
+	const agents = [
+		agent("lead", { leads: true }),
+		agent("worker", { managed: true }),
+		agent("gone", { session: "ended" }),
+		agent("spoke"),
+	];
+	const directs = [direct("spoke", 300, { newest: { seq: 1, atMs: 300, author: "p-spoke", text: "The migration passed.", files: 0 } })];
+	const list = workConversationList(agents, directs);
+	const names: Record<string, { name: string; project: string }> = {
+		lead: { name: "Release lead", project: "dure" },
+		worker: { name: "QA runner", project: "dure" },
+		gone: { name: "Old bench", project: "bench" },
+		spoke: { name: "Token migration", project: "auth" },
+	};
+	const found = (query: string) =>
+		findWorkConversations(list.every, query, (row) => names[row.agent?.id ?? ""] ?? {}).map((row) => row.agent?.id);
+
+	it("keeps managed and ended agents out of the list and within reach of search", () => {
+		expect(keys(list)).toEqual(["local\nspoke", "local\nlead"]);
+		expect(list.every.map((row) => row.key)).toEqual(["local\nspoke", "local\nlead", "local\nworker", "local\ngone"]);
+		expect(found("qa run")).toEqual(["worker"]);
+		expect(found("old")).toEqual(["gone"]);
+	});
+
+	it("finds by name, by project and by the newest words, whatever the case", () => {
+		expect(found("RELEASE")).toEqual(["lead"]);
+		expect(found("dure")).toEqual(["lead", "worker"]);
+		expect(found("migration passed")).toEqual(["spoke"]);
+		expect(found("nothing like it")).toEqual([]);
+	});
+
+	it("finds every row while there is nothing to search for", () => {
+		expect(found("  ")).toHaveLength(4);
+	});
+
+	it("finds a conversation whose agent the app doesn't list by the name it has there", () => {
+		const elsewhere = workConversationList(
+			[],
+			[direct("far", 10, { with: [{ principal: "p-far", kind: "agent", agentId: "far", name: "Staging deploy" }] })],
+		);
+		expect(findWorkConversations(elsewhere.every, "staging", () => ({}))).toHaveLength(1);
+	});
+
+	it("is the list itself when it leaves nobody out", () => {
+		const whole = workConversationList([agent("a")], []);
+		expect(whole.every).toBe(whole.rows);
 	});
 });

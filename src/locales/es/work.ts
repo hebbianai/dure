@@ -40,6 +40,8 @@ export const work: Record<string, string> = {
 	"work.backgroundWork.readOnly": "Solo lectura. Para trabajo en paralelo que puedas seguir y dirigir, pide al agente que lo inicie con dure run.",
 	"work.preview.on": "La nueva pantalla de Trabajo está activada.",
 	"work.preview.off": "La nueva pantalla de Trabajo está desactivada.",
+	"work.conversations.search": "Buscar agentes",
+	"work.conversations.noMatches": "No hay agentes coincidentes",
 	"work.conversations.showAll": "Mostrar todo · {count}",
 	"work.conversations.yours": "Tú: {text}",
 	"work.conversations.files": "Tiene archivos",

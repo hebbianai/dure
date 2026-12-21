@@ -6,13 +6,19 @@ interface WorkConversationSelection {
 	selected: string | null;
 	/** Everything shows, not only what waits and a few more. */
 	all: boolean;
+	/** What the person searches the list for; null while search is closed. */
+	query: string | null;
 	select(key: string): void;
 	showAll(): void;
+	/** Searches for `query`; null closes search. */
+	search(query: string | null): void;
 }
 
 export const useWorkConversationStore = create<WorkConversationSelection>()((set) => ({
 	selected: null,
 	all: false,
+	query: null,
 	select: (selected) => set({ selected }),
 	showAll: () => set({ all: true }),
+	search: (query) => set({ query }),
 }));

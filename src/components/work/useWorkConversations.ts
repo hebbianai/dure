@@ -65,7 +65,9 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 			),
 		[agents, relations, needsPerson, displayStates, activityTimes, direct.rows],
 	);
-	const selected = list.rows.find((row) => row.key === chosen) ?? list.rows[0];
+	// One that search found stays the one that shows, though the list
+	// leaves it out.
+	const selected = list.every.find((row) => row.key === chosen) ?? list.rows[0];
 	return { ...list, selected };
 }
 

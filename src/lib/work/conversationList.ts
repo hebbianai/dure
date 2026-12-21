@@ -1,6 +1,7 @@
 // The new Work screen's one list (#2651): one row per conversation with an
 // agent, in the order the person works through them.
 import { compareRecentActivity } from "@/lib/agents/agentIdle";
+import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { waitsForPerson } from "@/lib/team/recentConversations";
 
@@ -40,6 +41,10 @@ export interface WorkConversationList<A extends ListAgent = ListAgent> {
 	rows: readonly WorkConversationRow<A>[];
 	/** How many of `rows` show before "Show all". */
 	shown: number;
+	/** `rows`, and the agents the list leaves out: managed ones that said
+	 * nothing and ended ones. Search finds among these, and the one that
+	 * shows is one of them. In the same order. */
+	every: readonly WorkConversationRow<A>[];
 }
 
 /** How many rows that don't wait show before "Show all". */
@@ -74,11 +79,12 @@ export function workConversationList<A extends ListAgent>(
 		else unmatched.push(direct);
 	}
 	const rows: WorkConversationRow<A>[] = [];
+	const leftOut: WorkConversationRow<A>[] = [];
 	for (const agent of agents) {
 		const direct = byAgent.get(agentKey(agent.profile, agent.id));
 		const listed = (!agent.managed || agent.leads) && agent.session !== "ended";
-		if (!listed && !direct && !agent.needsPerson) continue;
-		rows.push(row(agentKey(agent.profile, agent.id), agent, direct));
+		const into = listed || direct || agent.needsPerson ? rows : leftOut;
+		into.push(row(agentKey(agent.profile, agent.id), agent, direct));
 	}
 	// The same key as when the app lists its agent: a row stays the one
 	// chosen when the agent comes or goes.
@@ -88,7 +94,35 @@ export function workConversationList<A extends ListAgent>(
 	}
 	rows.sort(compareRows);
 	const waiting = rows.filter((each) => each.waits).length;
-	return { rows, shown: Math.min(rows.length, waiting + RESTING_SHOWN) };
+	return {
+		rows,
+		shown: Math.min(rows.length, waiting + RESTING_SHOWN),
+		every: leftOut.length === 0 ? rows : [...rows, ...leftOut].sort(compareRows),
+	};
+}
+
+/** What the app shows of a row's agent, for search to read. */
+export interface RowAgentWords {
+	name?: string;
+	project?: string;
+}
+
+/** The rows that hold `query`, in their order: in the agent's name or
+ * project, the name its conversation gives it, or the newest words said.
+ * It matches as Spaces search does (`spacesSearch.ts`). Nothing to search
+ * for finds every row. */
+export function findWorkConversations<A extends ListAgent>(
+	every: readonly WorkConversationRow<A>[],
+	query: string,
+	wordsOf: (row: WorkConversationRow<A>) => RowAgentWords,
+): readonly WorkConversationRow<A>[] {
+	const normalized = normalizeSpacesQuery(query);
+	if (!normalized) return every;
+	return every.filter((each) => {
+		const { name, project } = wordsOf(each);
+		const party = each.direct?.with.find((one) => one.kind === "agent");
+		return matchesSpacesQuery(normalized, [name, project, party?.name, each.direct?.newest.text]);
+	});
 }
 
 /** What waits comes first, then the newest words. Among those that said
