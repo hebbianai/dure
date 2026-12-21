@@ -68,7 +68,6 @@ export const usage: Record<string, string> = {
 	"usage.reset.passedStandalone": "{time}にリセット済み",
 	"usage.reset.limitsAt": "上限 {time}にリセット済み",
 	"usage.reset.weeklyLimitsAt": "週間上限 {time}にリセット済み",
-	"usage.reset.rowValue": "{reset}後にリセット",
 	"usage.reset.standalone": "{reset}後にリセット",
 	"usage.resources.disk": "ディスク",
 	"usage.resources.memory": "メモリ",

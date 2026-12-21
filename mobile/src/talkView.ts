@@ -55,6 +55,9 @@ export interface TalkViewOptions {
 	readonly row: TeamRecentConversation;
 	/** What the person calls the computer that keeps it. */
 	readonly computer: string;
+	/** Whether files go with an answer, and open from a message: not yet on a
+	 *  server's conversation. */
+	readonly files?: boolean;
 	readonly query: (query: PersonalQuery) => Promise<PersonalOutcome>;
 	readonly command: (command: PersonalCommand) => Promise<PersonalOutcome>;
 	/** What was read of it last, from before. */
@@ -206,7 +209,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 	/** Stands for the composer where the agent takes no more messages. */
 	const closed = agent?.here === false ? element("div", "chat__closed talk__closed") : undefined;
 	const picker = createComposerPictures({
-		offered: true,
+		offered: options.files !== false,
 		files: { most: MOST_FILES, maxBytes: MAX_FILE_BYTES },
 		changed: () => edited(),
 		refused: (added) => {

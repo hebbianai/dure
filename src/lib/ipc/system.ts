@@ -193,23 +193,6 @@ export interface AccountLoginUsage {
 	usage: unknown;
 }
 
-/** One quota an Antigravity account reported: a window over one group of
- * agy's models, by agy's names for the group and the window (`5h`,
- * `weekly`). */
-export interface AntigravityUsageBucket {
-	id: string;
-	name: string;
-	group: string;
-	window: string;
-	usedPercent: number;
-	/** Epoch seconds; null when agy reports no reset. */
-	resetsAt: number | null;
-}
-
-export interface AntigravityUsageSnapshot extends AccountUsageCheck {
-	buckets: AntigravityUsageBucket[];
-}
-
 /** 등록된 Claude·Codex credential catalog를 backend 수집기에 동기화한다. 토큰이나
  * auth 내용은 넘기지 않으며, backend가 profile 경로를 다시 검증한다. */
 export const accountUsageProfilesSync = (
@@ -226,8 +209,12 @@ export interface UsageRecentReport {
 	codex: import("@/lib/usage/usageMeter").ProviderUsage;
 	/** 계정별 Codex 사용량 + 미분류 묶음. */
 	codexAccounts: import("@/lib/usage/usageAccounts").CodexAccountUsage[];
-	/** 사용 여부와 무관하게 주기 수집한 credential별 마지막 성공 snapshot. */
+	/** Each Codex account's latest account usage check, used or not: how
+	 * its last attempt went. `codexLogins` has the limits. */
 	codexAccountSnapshots?: CodexUsageSnapshot[];
+	/** Each Codex account's limits from its account usage check, read as
+	 * the backend reads them; its session logs' are in `codexAccounts`. */
+	codexLogins?: AccountLoginUsage[];
 	/** Each Claude account's latest account usage check, used or not: how
 	 * its last attempt went. */
 	claudeAccountSnapshots?: ClaudeUsageSnapshot[];
@@ -236,8 +223,13 @@ export interface UsageRecentReport {
 	 * limits: Claude's accounts share one transcript store, so tokens cannot
 	 * be told apart by account. */
 	claudeLogins?: AccountLoginUsage[];
-	/** Each Dure Antigravity account's latest account usage check. */
-	antigravityAccountSnapshots?: AntigravityUsageSnapshot[];
+	/** Each Dure Antigravity account's latest account usage check: how its
+	 * last attempt went. `antigravityLogins` has the quotas. */
+	antigravityAccountSnapshots?: AccountUsageCheck[];
+	/** Each Dure Antigravity account's quotas from its account usage check,
+	 * read as the backend reads them: a window over one group of models
+	 * each (`groupWindows`). */
+	antigravityLogins?: AccountLoginUsage[];
 }
 
 interface UsageScanTelemetry {

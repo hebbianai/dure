@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UsageRecentReport } from "@/lib/ipc";
-import { claudeLogin } from "@/test/claudeLoginUsageFixture";
+import { servedLogin, withCodexLogins } from "@/test/loginUsageFixture";
 
 const {
 	addPanel,
@@ -151,7 +151,6 @@ const emptyUsage = () => ({
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 });
 
@@ -267,7 +266,7 @@ describe("AccountsPage", () => {
 			activeAccounts: { codex: "acc-hebbian98" },
 		});
 		useRecentUsageMock.mockReturnValue({
-			u5: {
+			u5: withCodexLogins({
 				claude: emptyUsage(),
 				codex: emptyUsage(),
 				codexAccounts: [],
@@ -305,7 +304,7 @@ describe("AccountsPage", () => {
 						],
 					},
 				],
-			},
+			}),
 			u24: null,
 			collector: null,
 			setCollector: vi.fn(),
@@ -321,9 +320,7 @@ describe("AccountsPage", () => {
 
 	it("shows each Antigravity account's groups of models, and no usage line for the person's own login", () => {
 		const nowSec = Math.floor(Date.now() / 1000);
-		const bucket = (group: string, window: string, usedPercent: number) => ({
-			id: `${group}-${window}`,
-			name: "Quota",
+		const quota = (group: string, window: string, usedPercent: number) => ({
 			group,
 			window,
 			usedPercent,
@@ -344,17 +341,14 @@ describe("AccountsPage", () => {
 				claude: emptyUsage(),
 				codex: emptyUsage(),
 				codexAccounts: [],
-				antigravityAccountSnapshots: [
-					{
-						credentialId: "acc-agy",
+				antigravityLogins: [
+					servedLogin("acc-agy", {
 						capturedAt: nowSec,
-						attemptedAt: nowSec,
-						error: null,
-						buckets: [
-							bucket("Gemini Models", "5h", 23),
-							bucket("Claude and GPT models", "5h", 0),
+						groupWindows: [
+							quota("Gemini Models", "5h", 23),
+							quota("Claude and GPT models", "5h", 0),
 						],
-					},
+					}),
 				],
 			},
 			u24: null,
@@ -432,7 +426,7 @@ describe("AccountsPage", () => {
 					},
 				],
 				claudeLogins: [
-					claudeLogin("acc-work", {
+					servedLogin("acc-work", {
 						capturedAt: nowSec - 60,
 						weekly: { usedPercent: 31, resetsAt: nowSec + 3 * 86_400 },
 						modelWeekly: [
@@ -490,7 +484,7 @@ describe("AccountsPage", () => {
 					},
 				],
 				claudeLogins: [
-					claudeLogin("acc-idle", {
+					servedLogin("acc-idle", {
 						capturedAt,
 						resetWindows: [
 							{ kind: "weekly", resetAt },

@@ -8,6 +8,7 @@ import {
 	type ResetWindow,
 	type UncheckedUsage,
 } from "@/lib/usage/accountUsageSnapshots";
+import type { LoginCredits } from "@/lib/usage/registeredLoginUsage";
 import {
 	type NamedLimitMeter,
 	separateLimitReading,
@@ -29,19 +30,17 @@ export function codexResetCreditsLabel(
 		: label;
 }
 
-/** The account's workspace credit balance. `limitReached` says its plan
- * limit is used up: with a balance left, Codex keeps running on the credits,
- * so the label says so instead of leaving a bare 100% that reads as blocked. */
+/** The account's workspace credit balance, as its account usage check last
+ * read it (`credits`). `limitReached` says its plan limit is used up: with
+ * a balance left, Codex keeps running on the credits, so the label says so
+ * instead of leaving a bare 100% that reads as blocked. */
 export function codexCreditsLabel(
 	snapshot: CodexUsageSnapshot | undefined,
+	credits: LoginCredits | null,
 	nowSec: number,
 	limitReached = false,
 ): string {
-	const credits = snapshot?.capturedAt
-		? snapshot.rateLimits.find((limit) => limit.limitId === "codex")?.credits
-		: null;
-	const raw = credits?.balance?.trim();
-	const balance = raw ? Number(raw) : Number.NaN;
+	const balance = credits?.balance ?? Number.NaN;
 	const shown = Number.isFinite(balance)
 		? balance.toLocaleString(undefined, { maximumFractionDigits: 20 })
 		: "";

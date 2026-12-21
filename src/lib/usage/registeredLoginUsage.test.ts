@@ -20,6 +20,8 @@ describe("registeredLoginReadings", () => {
 						modelWeekly: [{ model: "Opus", usedPercent: 70, resetsAtMs: null }],
 						otherWindows: [{ name: "seven_day_cowork", usedPercent: 5 }],
 						groupWindows: [],
+						// Only names: anything else is left out.
+						quotaGroups: ["Gemini Models", 3, ""],
 						resetWindows: [{ kind: "weekly", resetAtMs: inHours(-3) }],
 					},
 				},
@@ -40,6 +42,9 @@ describe("registeredLoginReadings", () => {
 				modelWeekly: [{ model: "Opus", usedPercent: 70, resetsAtMs: null }],
 				otherWindows: [{ usedPercent: 5, resetsAtMs: null }],
 				groupWindows: [],
+				quotaGroups: ["Gemini Models"],
+				separateLimits: [],
+				credits: null,
 				resetWindows: [{ kind: "weekly", name: null, resetAtMs: inHours(-3) }],
 			},
 		});
@@ -73,6 +78,9 @@ describe("registeredLoginMeter", () => {
 				],
 				otherWindows: [],
 				groupWindows: [],
+				quotaGroups: [],
+				separateLimits: [],
+				credits: null,
 				resetWindows: [],
 			},
 			NOW_SEC,
@@ -86,7 +94,7 @@ describe("registeredLoginMeter", () => {
 		});
 	});
 
-	it("keeps every group quota as the login's own limit, also at 0%", () => {
+	it("keeps every group quota as the login's own limit, also at 0%, each group's five hours first", () => {
 		const meter = registeredLoginMeter(
 			{
 				capturedAtMs: null,
@@ -95,18 +103,26 @@ describe("registeredLoginMeter", () => {
 				modelWeekly: [],
 				otherWindows: [],
 				groupWindows: [
-					{ group: "Gemini Models", window: "5h", usedPercent: 0, resetsAtMs: null },
 					{ group: "Gemini Models", window: "weekly", usedPercent: 30, resetsAtMs: null },
+					{ group: "Claude and GPT models", window: "5h", usedPercent: 50, resetsAtMs: null },
+					{ group: "Gemini Models", window: "5h", usedPercent: 0, resetsAtMs: null },
+					// A window Dure does not know, and one that reset since.
 					{ group: "Gemini Models", window: "1d", usedPercent: 90, resetsAtMs: null },
+					{ group: "Old Models", window: "5h", usedPercent: 90, resetsAtMs: inHours(-1) },
 				],
+				quotaGroups: [],
+				separateLimits: [],
+				credits: null,
 				resetWindows: [],
 			},
 			NOW_SEC,
 		);
 		expect(meter?.pct).toBe(null);
+		// A group's full five hours stops it however much of its week is left.
 		expect(meter?.separate.map(({ limitId, pct }) => [limitId, pct])).toEqual([
 			["Gemini Models/5h", 0],
 			["Gemini Models/weekly", 30],
+			["Claude and GPT models/5h", 50],
 		]);
 	});
 
@@ -119,6 +135,9 @@ describe("registeredLoginMeter", () => {
 				modelWeekly: [],
 				otherWindows: [],
 				groupWindows: [],
+				quotaGroups: [],
+				separateLimits: [],
+				credits: null,
 				resetWindows: [{ kind: "fiveHour", name: null, resetAtMs: inHours(-1) }],
 			},
 			NOW_SEC,

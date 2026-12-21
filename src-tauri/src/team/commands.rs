@@ -629,7 +629,7 @@ fn shown_message(shown: Shown) -> Value {
     written
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamError {
     /// The name a window branches on.
@@ -1358,6 +1358,7 @@ fn person_reads(query: &Query) -> bool {
         | Query::Watch { .. }
         | Query::Audit { .. }
         | Query::Recent { .. }
+        | Query::Decisions { .. }
         | Query::Unsupported => false,
     }
 }
@@ -2994,6 +2995,10 @@ fn person_requires(command: &Command) -> Option<Vec<&'static str>> {
         | Command::SetNotifications { .. }
         | Command::MutePerson { .. }
         | Command::FollowThread { .. }
+        // What the person decided for a project: only their own
+        // workspace keeps it, through its backend (#2846).
+        | Command::KeepDecision { .. }
+        | Command::RemoveDecision { .. }
         // An agent's backend's, the host's adapter's, a moderator's and an
         // owner's: never what a window sends for its person.
         | Command::RegisterAgent { .. }

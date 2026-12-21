@@ -1,5 +1,6 @@
-import { AtSign, Paperclip, Reply, X } from "lucide-react";
+import { AtSign, FileText, Paperclip, Reply, X } from "lucide-react";
 import { useAreaFileDrops } from "@/components/files/FileDropArea";
+import { useWorkFileMentions } from "@/components/work/useWorkFileMentions";
 import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNotice";
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
@@ -21,6 +22,7 @@ import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
+import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { type ComposerDraft, draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { sendComposerDraft } from "@/lib/team/composerSend";
@@ -42,6 +44,7 @@ import {
 	type TeamRefusedChange,
 } from "@/lib/team/teamModel";
 import { draftWarnings, settle } from "@/lib/team/teamNotices";
+import { type WorkFileMentionCandidate, insertFileMention } from "@/lib/work/workFileMention";
 
 /** A post this device keeps until the host answers it. */
 const NOT_SENT = "not_sent";
@@ -64,6 +67,7 @@ export function TeamComposer({
 	to,
 	focusRequested,
 	onFocusRequestHandled,
+	fileContext,
 }: {
 	conversation: ConversationKey;
 	granted: readonly string[];
@@ -73,6 +77,9 @@ export function TeamComposer({
 	/** An explicit action asked for this box; ordinary navigation never does. */
 	focusRequested?: boolean;
 	onFocusRequestHandled?: () => void;
+	/** Explicit checkout context for `@` project-file search in a Work direct
+	 * conversation (#3326). Absent in group channels, where `@` lists people. */
+	fileContext?: NativeSearchFileContext;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const controls = composerControls(granted, threadRoot !== undefined);
@@ -86,6 +93,7 @@ export function TeamComposer({
 	const setNotice = (said: TeamNotice | undefined) => changeDraft({ notice: said });
 	useEffect(() => () => leave(here), [leave, here]);
 	const [caret, setCaret] = useState(0);
+	const [composing, setComposing] = useState(false);
 	// A field that came back starts at its first letter: the person goes on
 	// where the words end. A click says where itself, after this. Each field
 	// once: another one stands here after the composer was closed.
@@ -143,6 +151,17 @@ export function TeamComposer({
 	);
 	const query = mentionQueryAt(draft, caret);
 	const matches = query ? matchMentionCandidates(candidates, query.query) : [];
+	const filePickerEnabled =
+		fileContext !== undefined &&
+		!controls.mentionPeople &&
+		!controls.mentionAgents;
+	const fileMentions = useWorkFileMentions({
+		context: fileContext,
+		text: draft,
+		caret,
+		composing,
+		enabled: filePickerEnabled,
+	});
 	const choose = (principal: TeamPrincipal) => {
 		if (!query) return;
 		const next = insertMention(draft, query, principal.handle);
@@ -150,11 +169,23 @@ export function TeamComposer({
 		pendingCaret.current = next.caret;
 		change(here, ({ chosen }) => (chosen.includes(principal) ? {} : { chosen: [...chosen, principal] }));
 	};
-	const palette = useComposerPalette({
+	const chooseFile = (file: WorkFileMentionCandidate) => {
+		if (!fileMentions.query) return;
+		const next = insertFileMention(draft, fileMentions.query, file.relativePath);
+		setDraft(next.text);
+		pendingCaret.current = next.caret;
+	};
+	const mentionPalette = useComposerPalette({
 		items: matches,
 		draft,
 		onChoose: (principal) => choose(principal),
 	});
+	const filePalette = useComposerPalette({
+		items: fileMentions.items,
+		draft,
+		onChoose: (file) => chooseFile(file),
+	});
+	const activePalette = filePickerEnabled ? filePalette : mentionPalette;
 	const mentions = draftMentions(draft, chosen);
 	const warnings = draftWarnings(snapshot, mentions);
 	// The message replied to, while it is still there to be quoted.
@@ -326,27 +357,45 @@ export function TeamComposer({
 				</>
 			}
 			popover={
-				palette.open && (
-					<ChatComposerPalette
-						{...palette.list}
-						label={t("team.composer.mentionsLabel")}
-						itemKey={(principal) => principal.id}
-						onChoose={choose}
-						renderItem={(principal) => {
-							const line = teamPrincipalLine(snapshot, principal, organization);
-							return (
-								<span className="flex min-w-0 flex-1 items-center gap-2">
-									<TeamAvatar principal={principal} size={16} />
-									<span className="shrink-0 text-foreground">{principal.name}</span>
-									<span className="shrink-0 text-muted-foreground">
-										@{principal.handle}
+				filePickerEnabled
+					? filePalette.open && (
+							<ChatComposerPalette
+								{...filePalette.list}
+								label={t("team.composer.filesLabel")}
+								itemKey={(file) => file.id}
+								onChoose={chooseFile}
+								renderItem={(file) => (
+									<span className="flex min-w-0 flex-1 items-center gap-2">
+										<FileText aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+										<span className="shrink-0 text-foreground">{file.basename}</span>
+										<span className="min-w-0 truncate font-mono text-muted-foreground">
+											{file.relativePath}
+										</span>
 									</span>
-									{line && <span className="min-w-0 truncate text-muted-foreground">{line}</span>}
-								</span>
-							);
-						}}
-					/>
-				)
+								)}
+							/>
+						)
+					: mentionPalette.open && (
+							<ChatComposerPalette
+								{...mentionPalette.list}
+								label={t("team.composer.mentionsLabel")}
+								itemKey={(principal) => principal.id}
+								onChoose={choose}
+								renderItem={(principal) => {
+									const line = teamPrincipalLine(snapshot, principal, organization);
+									return (
+										<span className="flex min-w-0 flex-1 items-center gap-2">
+											<TeamAvatar principal={principal} size={16} />
+											<span className="shrink-0 text-foreground">{principal.name}</span>
+											<span className="shrink-0 text-muted-foreground">
+												@{principal.handle}
+											</span>
+											{line && <span className="min-w-0 truncate text-muted-foreground">{line}</span>}
+										</span>
+									);
+								}}
+							/>
+						)
 			}
 			header={
 				<>
@@ -393,12 +442,18 @@ export function TeamComposer({
 				"aria-busy": sending || undefined,
 				onValueChange: (value) => {
 					setDraft(value);
-					palette.restart();
+					setCaret(inputRef.current?.selectionStart ?? value.length);
+					activePalette.restart();
 				},
 				onFocus: (event) => enter(event.currentTarget),
 				onSelect: (event) => setCaret(event.currentTarget.selectionStart),
+				onCompositionStart: () => setComposing(true),
+				onCompositionEnd: (event) => {
+					setComposing(false);
+					setCaret(event.currentTarget.selectionStart);
+				},
 				onKeyDown: (event) => {
-					palette.onKeyDown(event);
+					activePalette.onKeyDown(event);
 					if (event.defaultPrevented || event.nativeEvent.isComposing || !replies) return;
 					// As chat apps do: Up in an empty box picks the newest message,
 					// and Esc lets the quote go.
@@ -415,7 +470,7 @@ export function TeamComposer({
 					}
 				},
 				...attachments.inputProps,
-				...palette.inputAria,
+				...activePalette.inputAria,
 			}}
 			controls={
 				<>

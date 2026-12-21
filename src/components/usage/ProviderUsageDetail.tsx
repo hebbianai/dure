@@ -16,10 +16,11 @@ import type { UsageRecentReport } from "@/lib/ipc";
 import { useLoginIdentity } from "@/lib/agents/loginIdentity";
 import { openProviderSignIn } from "@/lib/agents/providerSignIn";
 import { activeAccount, agentAccount } from "@/lib/agents/providers";
+import { withCodexCheck } from "@/lib/usage/accountUsageMeter";
 import {
+	accountLoginUsage,
 	accountSnapshotForCredential,
 	accountSnapshotFreshness,
-	applyCodexSnapshot,
 } from "@/lib/usage/accountUsageSnapshots";
 import type { UsageRefreshProvider } from "@/lib/usage/recentUsageClient";
 import { codexAccountUsage } from "@/lib/usage/usageAccounts";
@@ -216,10 +217,13 @@ function codexCredentialUsageSummary(
 		usedPercentWeekly: null,
 		resetsAt: null,
 		weeklyResetsAt: null,
-		usedPercentCapturedAt: null,
 		rateLimits: [],
 	};
-	const usage = applyCodexSnapshot(logged, snapshot);
+	const usage = withCodexCheck(
+		logged,
+		accountLoginUsage(u5.codexLogins, id),
+		nowSec,
+	);
 	const shortReset = usageDurationLabel(fmtReset(usage.resetsAt, nowSec));
 	const weeklyReset = usageDurationLabel(fmtReset(usage.weeklyResetsAt, nowSec));
 	const limits = [

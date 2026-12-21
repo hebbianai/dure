@@ -1,0 +1,226 @@
+//! What agents on a server say to the person, for the phones of this computer's
+//! hub (`dure_phone_hub::screen_link::server_messages`, #2824).
+//!
+//! A phone asks as a window of this app does: the same list says what may go to
+//! a server, and what comes back is read and made fit to show in the same way
+//! ([`server_workspace`](super::server_workspace)). Before either, the server
+//! says whether it keeps any messages. One that keeps none is asked nothing
+//! more: a question would make it a place to keep them in.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use dure_phone_hub::agent_chat::{BackendFailure, ChatChanges};
+use dure_phone_hub::layout::LayoutState;
+use dure_phone_hub::permission::{Asks, PhonePermission};
+use dure_phone_hub::personal::not_served;
+use dure_phone_hub::screen_link::server_messages::ServerMessages;
+use dure_team::frame::Cursor;
+use dure_team::host::{Answer, MAX_PAGE_ITEMS};
+use dure_team::id::PrincipalId;
+use serde_json::{json, Value};
+use tauri::AppHandle;
+
+use super::backend_hub::{PhoneHubRequests, ProfileBackend};
+use super::desktop_host::wait_for;
+use super::personal::PersonalOperation;
+use super::server_workspace::Backend;
+use crate::dure_backend_transport::now_ms;
+use crate::team::commands::TeamError;
+
+/// What a backend offers that keeps what its agents say to the person, and lists
+/// it, by the names in its status: what this computer's own has to offer too.
+const NEEDED: [&str; 2] = ["kept_notices.v1", "conversations.recent.v1"];
+
+/// The servers this app reaches.
+pub struct AppServers {
+    pub app: AppHandle,
+    /// What the main window published: each server, and the profile that
+    /// reaches its backend.
+    pub layout: Arc<LayoutState>,
+}
+
+impl AppServers {
+    fn server(
+        &self,
+        host_id: &str,
+        permission: Option<PhonePermission>,
+    ) -> Result<Server<ProfileBackend>, BackendFailure> {
+        let profile = self.layout.backend_of(host_id).ok_or_else(not_served)?;
+        let requests = ProfileBackend::new(&self.app, &profile).permitted_by(permission);
+        Ok(Server { profile, requests })
+    }
+}
+
+impl ServerMessages for AppServers {
+    fn request(
+        &self,
+        host_id: &str,
+        operation: &str,
+        body: Value,
+        within: Duration,
+        asks: Asks<'_>,
+    ) -> Result<Value, BackendFailure> {
+        let operation = asked(operation)?;
+        let server = self.server(host_id, asks.permission())?;
+        wait_for(within, async move { server.ask(operation, body).await })
+    }
+
+    fn changes(&self, host_id: &str, within: Duration) -> Result<ChatChanges, BackendFailure> {
+        let server = self.server(host_id, None)?;
+        let (server, from) = wait_for(within, async move {
+            let from = server.beginning().await?;
+            Ok((server, from))
+        })?;
+        Ok(ChatChanges::told(|tell| {
+            Following(tauri::async_runtime::spawn(async move {
+                server.follow(from, || tell.changed()).await;
+            }))
+        }))
+    }
+}
+
+/// A watch on a server, which ends with the phone's.
+struct Following(tauri::async_runtime::JoinHandle<()>);
+
+impl Drop for Following {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The operations a phone asks of a server.
+fn asked(operation: &str) -> Result<PersonalOperation, BackendFailure> {
+    [
+        PersonalOperation::Query,
+        PersonalOperation::Command,
+        PersonalOperation::Open,
+    ]
+    .into_iter()
+    .find(|known| known.name() == operation)
+    .ok_or_else(not_served)
+}
+
+/// One server's backend, which `requests` reaches.
+struct Server<R> {
+    profile: String,
+    requests: R,
+}
+
+impl<R: PhoneHubRequests> Server<R> {
+    /// The answer to `operation`, as a window of this app would be given it.
+    async fn ask(
+        &self,
+        operation: PersonalOperation,
+        mut body: Value,
+    ) -> Result<Value, BackendFailure> {
+        // Each request says it itself.
+        if let Some(body) = body.as_object_mut() {
+            body.remove("schemaVersion");
+        }
+        let backend = self.backend().await?;
+        backend
+            .ask(&self.requests, operation, &body, now)
+            .await
+            .map_err(why)
+    }
+
+    /// Its backend, with who the person is there, once it says that it keeps
+    /// what its agents say.
+    async fn backend(&self) -> Result<Backend, BackendFailure> {
+        let unasked = Backend::server(&self.profile, None);
+        let status = unasked
+            .ask(&self.requests, PersonalOperation::Status, &json!({}), now)
+            .await
+            .map_err(why)?;
+        let person = keeps(&status["personal"])?;
+        Ok(Backend::server(&self.profile, Some(person)))
+    }
+
+    /// From where on a watch that begins now follows what happens there.
+    async fn beginning(&self) -> Result<Cursor, BackendFailure> {
+        let backend = self.backend().await?;
+        self.look(&backend, None).await.map(|(cursor, _)| cursor)
+    }
+
+    /// Tells of everything after `from` until nobody listens or the server can't
+    /// be asked any more. The phone then watches again.
+    async fn follow(&self, mut from: Cursor, tell: impl Fn() -> bool) {
+        let backend = Backend::server(&self.profile, None);
+        while let Ok((next, happened)) = self.look(&backend, Some(from)).await {
+            if happened && !tell() {
+                return;
+            }
+            from = next;
+        }
+    }
+
+    /// What happened since `from`, which the server waits for a few seconds, and
+    /// where to go on.
+    async fn look(
+        &self,
+        backend: &Backend,
+        from: Option<Cursor>,
+    ) -> Result<(Cursor, bool), BackendFailure> {
+        let mut body = json!({ "limit": MAX_PAGE_ITEMS });
+        if let Some(from) = from {
+            body["cursor"] = json!(from);
+        }
+        let mut looked = backend
+            .ask(&self.requests, PersonalOperation::Watch, &body, now)
+            .await
+            .map_err(why)?;
+        match serde_json::from_value(looked["answer"].take()) {
+            Ok(Answer::Watched(watched)) => {
+                let happened = watched.gap || !watched.events.is_empty();
+                Ok((watched.cursor, happened))
+            }
+            // It refused: nothing there can be followed.
+            _ => Err(unreachable()),
+        }
+    }
+}
+
+fn now() -> Result<i64, TeamError> {
+    now_ms().map_err(|_| TeamError::unreachable())
+}
+
+/// Who the person is on a server that keeps what its agents say, by its status.
+fn keeps(personal: &Value) -> Result<PrincipalId, BackendFailure> {
+    if personal.get("unavailable").is_some() {
+        return Err(unreachable());
+    }
+    let offers = |name: &str| {
+        let features = personal["features"].as_array();
+        features.is_some_and(|features| features.iter().any(|feature| feature == name))
+    };
+    if !NEEDED.into_iter().all(offers) {
+        return Err(not_served());
+    }
+    // Until something was kept there it names nobody.
+    serde_json::from_value(personal["person"].clone()).map_err(|_| not_served())
+}
+
+/// What a phone hears of a server that can't be asked now.
+fn unreachable() -> BackendFailure {
+    BackendFailure::screen_unreachable()
+}
+
+/// Why a server did not answer, as the hub words it for a phone. A release from
+/// before the messages has none to show.
+fn why(error: TeamError) -> BackendFailure {
+    let code = match error.because {
+        Some("server_update") => return not_served(),
+        Some("server_agent_unknown") => "team_agent_unknown",
+        _ if error == TeamError::not_allowed() => "team_request_invalid",
+        _ => return unreachable(),
+    };
+    BackendFailure {
+        code: code.to_string(),
+        message: "The server did not do it".to_string(),
+    }
+}
+
+#[cfg(test)]
+#[path = "server_messages_tests.rs"]
+mod tests;

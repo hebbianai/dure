@@ -14,7 +14,6 @@ import {
   agentStatusMarkData,
 } from "@/lib/agents/agentStatusMark";
 import { DURE_LOADER_DOT_COUNT, dureLoaderGeometry } from "@/lib/ui/dureLoader";
-import { type AgentKind, lifecycleDisplayState } from "./sessionRows";
 
 /** Gives a node that holds a message's own words their language where the
  * phone's would wrap them wrong (`messageLang`), and none otherwise, so a
@@ -91,11 +90,6 @@ export function agentDot(
   return dot;
 }
 
-/** A session the phone knows only by its lifecycle, as a status mark. */
-export function lifecycleDot(lifecycle: string): HTMLElement {
-  return agentDot(lifecycleDisplayState(lifecycle));
-}
-
 /**
  * Desktop and mobile share the loader's geometry and animation stylesheet.
  * This DOM adapter keeps the mobile connection announcement.
@@ -117,18 +111,6 @@ export function loader(size: 8 | 12 | 16 | 20 = 12): HTMLElement {
 }
 
 /**
- * What stands at the head of a session row: its state, or the loader while this
- * phone is attaching to it.
- *
- * One helper rather than the same conditional in four views — the row is the
- * only place a person can see that their tap was received, and every list that
- * opens a session owes them that.
- */
-export function rowLead(lifecycle: string, opening: boolean): HTMLElement {
-  return opening ? loader(8) : lifecycleDot(lifecycle);
-}
-
-/**
  * The colour the host node is already painted, or `undefined` if it is not.
  *
  * A terminal surface must not paint a second background inside a node that has
@@ -144,28 +126,6 @@ export function paintedBackground(host: HTMLElement): string | undefined {
   const painted = getComputedStyle(host).backgroundColor;
   if (!painted || painted === "transparent" || painted === "rgba(0, 0, 0, 0)") return undefined;
   return painted;
-}
-
-/**
- * 제공자 뱃지.
- *
- * 제공자 이름은 서버가 준 문자열을 그대로 쓴다. 색만 알려진 에이전트에 붙고,
- * 모르는 제공자는 회색으로 남는다 — 이름을 바꿔 부르거나 색으로 사칭하게
- * 만들지 않는다.
- */
-export function agentBadge(agent: AgentKind, providerName: string): HTMLElement {
-  const badge = element("span", `agent-badge agent-badge--${agent}`);
-  badge.append(element("span", "agent-badge__dot"), element("span", undefined, providerName));
-  return badge;
-}
-
-/** 필터 칩 하나. 눌린 상태는 `aria-pressed`로, CSS가 그걸 보고 칠한다. */
-export function chip(label: string, pressed: boolean, onPress: () => void): HTMLElement {
-  const button = element("button", "chip", label);
-  button.type = "button";
-  button.setAttribute("aria-pressed", String(pressed));
-  button.addEventListener("click", onPress);
-  return button;
 }
 
 /**

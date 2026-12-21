@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { UsageRecentReport } from "@/lib/ipc";
 import { accountUsageObservations } from "@/lib/usage/accountUsageObservations";
-import { claudeLogin } from "@/test/claudeLoginUsageFixture";
+import { servedLogin, withCodexLogins } from "@/test/loginUsageFixture";
 import type { AccountProfile } from "@/types";
 
 const NOW = 1_800_000_000;
@@ -19,8 +19,8 @@ const codexPool: AccountProfile[] = [
 ];
 
 describe("accountUsageObservations", () => {
-	it("keys Codex readings by credential id and trusts only fresh snapshots", () => {
-		const report: UsageRecentReport = {
+	it("keys Codex readings by credential id and trusts only fresh checks", () => {
+		const report: UsageRecentReport = withCodexLogins({
 			...empty,
 			codexAccountSnapshots: [
 				{
@@ -40,7 +40,7 @@ describe("accountUsageObservations", () => {
 					rateLimits: [{ limitId: "codex", usedPercent: 5 } as never],
 				},
 			],
-		};
+		});
 		expect(accountUsageObservations("codex", report, codexPool, NOW)).toEqual([
 			{ credentialId: "acc-a", usedPercent: 42, usedPercentWeekly: null, resetsAtSec: NOW + 900, observedAtSec: NOW - 60 },
 			{ credentialId: "acc-b", usedPercent: 5, usedPercentWeekly: null, resetsAtSec: null, observedAtSec: null },
@@ -48,7 +48,7 @@ describe("accountUsageObservations", () => {
 	});
 
 	it("marks a failed Codex probe as unobserved even when old readings remain", () => {
-		const report: UsageRecentReport = {
+		const report: UsageRecentReport = withCodexLogins({
 			...empty,
 			codexAccountSnapshots: [
 				{
@@ -59,7 +59,7 @@ describe("accountUsageObservations", () => {
 					rateLimits: [{ limitId: "codex", usedPercent: 10 } as never],
 				},
 			],
-		};
+		});
 		expect(accountUsageObservations("codex", report, [codexPool[0]!], NOW)).toEqual([
 			{ credentialId: "acc-a", usedPercent: 10, usedPercentWeekly: null, resetsAtSec: null, observedAtSec: null },
 		]);
@@ -74,13 +74,13 @@ describe("accountUsageObservations", () => {
 		const report: UsageRecentReport = {
 			...empty,
 			claudeLogins: [
-				claudeLogin("acc-c", {
+				servedLogin("acc-c", {
 					capturedAt: NOW - 60,
 					fiveHour: { usedPercent: 4, resetsAt: NOW + 18_000 },
 					weekly: { usedPercent: 31, resetsAt: NOW + 10_000 },
 				}),
 				// An inactive account no statusLine has seen is observed too.
-				claudeLogin("acc-d", {
+				servedLogin("acc-d", {
 					capturedAt: NOW - 30,
 					weekly: { usedPercent: 12, resetsAt: NOW + 20_000 },
 				}),
@@ -100,7 +100,7 @@ describe("accountUsageObservations", () => {
 	it("reads a remote backend's login only as that backend observed it, never by a local ID it shares", () => {
 		const nowSec = NOW;
 		// This computer read its own acc-a and acc-b: other logins.
-		const report: UsageRecentReport = {
+		const report: UsageRecentReport = withCodexLogins({
 			...empty,
 			codexAccountSnapshots: ["acc-a", "acc-b"].map((credentialId) => ({
 				credentialId,
@@ -109,7 +109,7 @@ describe("accountUsageObservations", () => {
 				error: null,
 				rateLimits: [{ limitId: "codex", usedPercent: 99 } as never],
 			})),
-		};
+		});
 		const [observed, unread] = accountUsageObservations(
 			"codex",
 			report,
@@ -125,6 +125,9 @@ describe("accountUsageObservations", () => {
 							modelWeekly: [],
 							otherWindows: [],
 							groupWindows: [],
+							quotaGroups: [],
+							separateLimits: [],
+							credits: null,
 							resetWindows: [],
 						},
 					},

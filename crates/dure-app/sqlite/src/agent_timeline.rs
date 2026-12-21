@@ -3276,7 +3276,9 @@ async fn complete_turn_effect_on(
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("complete_agent_turn_effect", error))?;
-    if completion.state == AgentTurnEffectStateV1::Failed {
+    if completion.state == AgentTurnEffectStateV1::Failed
+        && !dure_app::agent_input_is_unconfirmed(completion.provider_receipt.as_ref())
+    {
         crate::agent_queued_steer::requeue_refused_on(
             connection,
             &binding,
