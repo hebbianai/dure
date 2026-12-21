@@ -10,7 +10,7 @@ import { nativeTargetExited, readSourceSession } from "./managed-rehost-source-h
 import { readRegisteredAccountProfiles, registeredAccountLabel, registeredAccountUnavailableMessage,
   selectRegisteredAccount } from "./registered-account-profiles.mjs";
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
-import { runRecoverySteps } from "./run-recovery.mjs";
+import { conversationHolderSteps, runRecoverySteps } from "./run-recovery.mjs";
 import { serversStaying, serversStayingLine } from "./servers-staying.mjs";
 import { agentExecutionProfile, agentRuntimeRestartableClosedSource, agentRuntimeSelectionChange,
   agentRuntimeSourceUnavailableReason, sameAgentExecutionProfile } from "./contracts/agent-runtime.mjs";
@@ -342,7 +342,7 @@ export async function collectRunAccountSwitch({
     : restart.error;
   return { ...completed, ok: restart.ok && !exitedAgain, targetExited: true, restart,
     ...(restart.ok && !exitedAgain ? {} : { state: restart.state === "running" ? "running" : "exited", error,
-      continuation: { ...completed.continuation, resume: resumeCommand(run.agentId, backend) } }) };
+      continuation: { ...completed.continuation, ...(restart.writer ? {} : { resume: resumeCommand(run.agentId, backend) }) } }) };
 }
 
 /** The one Agent that runs here, on this computer, the conversation another
@@ -440,7 +440,10 @@ const NEXT_STEPS = {
     ...scheduledUntold(report.result?.receipt)],
   exited: (report, reference) => [
     ...(report.restart ? ["The provider exited as it started on the new account, and nothing is running now."] : []),
-    `Resume: ${runCommandLine(reference, "resume", "--confirm-restart")}`,
+    // Its restart was refused because the conversation went on in another
+    // session: only that session's Agent continues it (#2958).
+    ...(report.restart?.writer ? conversationHolderSteps(report.restart.heldBy, reference.backendId)
+      : [`Resume: ${runCommandLine(reference, "resume", "--confirm-restart")}`]),
     ...scheduledUntold(report.result?.receipt),
   ],
   completed: (report, reference) => [
