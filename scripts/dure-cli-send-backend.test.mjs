@@ -106,7 +106,7 @@ describe("dure send --backend", () => {
     expect(c.sendTracked).toHaveBeenCalledWith(WORKER, "hello", expect.objectContaining({
       messageTitle: "[dure send · unregistered]" }), c.named);
     expect(c.sendExactSession).not.toHaveBeenCalled();
-    expect(c.printed).toContain("Message accepted: message.1");
+    expect(c.printed).toContain("Message accepted.\n");
   });
 
   it("sends a Chat agent tracked input through its conversation there, reading its Run's delivery there", async () => {
@@ -140,7 +140,7 @@ describe("dure send --backend", () => {
   });
 
   it("reports that refusal with --json as a failure that sent nothing", async () => {
-    const c = await command(["--backend", "nowhere", "worker", "hello", "--json"], {
+    const c = await command(["--backend", "nowhere", "--json", "worker", "hello"], {
       named: { error: Object.assign(new Error("No backend profile nowhere"), { code: "backend_profile_not_found" }) },
     });
     expect(JSON.parse(c.printed)).toMatchObject({ apiVersion: "dure.send/v1", ok: false,
@@ -236,7 +236,7 @@ describe("dure send --backend from an agent of this computer to a remote backend
     });
 
   it("refuses --backend without a profile ID", async () => {
-    for (const args of [["worker", "hello", "--backend"], ["--backend", "--json", "worker", "hello"]]) {
+    for (const args of [["worker", "--backend"], ["--backend", "--json", "worker", "hello"]]) {
       const c = await command(args);
       expect(c.failures).toEqual(["--backend requires a backend profile ID. Nothing was sent."]);
       expect(c.namedBackend).not.toHaveBeenCalled();
@@ -286,7 +286,7 @@ describe("dure send --backend from an agent of this computer to a remote backend
     expect(c.introduce).toHaveBeenCalledTimes(1);
     expect(c.warned).toContain("Sent, but this computer's backend didn't record that agent-coordinator wrote to " +
       "build-box: answers from there reach it only while consent there has scope any (dure profiles messages).");
-    expect(c.printed).toContain("Message accepted: message.1");
+    expect(c.printed).toContain("Message accepted.\n");
   });
 
   it("carries no Session of this computer in the request the remote backend gets", async () => {
@@ -473,7 +473,7 @@ describe("a message from an agent of this computer to an agent on a remote backe
     expect(tracked.sendTracked.mock.calls[0][1]).toBe("hello");
     expect(tracked.sendTracked.mock.calls[0][2].messageTitle).toBe(FROM_CLIENT);
     expect(tracked.warned).toBe(`${OFF}\n`);
-    expect(tracked.printed).toContain("Message accepted: message.1");
+    expect(tracked.printed).toContain("Message accepted.\n");
     // Introduced all the same, so that turning messages on with scope introduced lets its answers through.
     expect(tracked.introduce).toHaveBeenCalledWith({ profileId: "build-box", caller: { agentId: "agent-coordinator" } });
 

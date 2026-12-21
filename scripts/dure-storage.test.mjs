@@ -83,7 +83,7 @@ function cutOff() {
 }
 
 function backend(result = inspected, { capabilities = ["storage.v1", "storage.time_limit.v1", "projects.list"], deadlineMs = 185_000 } = {}) {
-  const profile = { id: "local", deadlineMs, expected: { capabilities } };
+  const profile = { id: "local", transport: { kind: "local" }, deadlineMs, expected: { capabilities } };
   const transportOptions = { resolveSshReferences: () => [] };
   const requests = [];
   // Projects as projects.list gives them, for a --project given by name.
@@ -581,7 +581,7 @@ describe("dure storage refusals", () => {
     const { status, errors } = await run([], fake);
     expect(status).toBe(2);
     expect(errors).toBe(
-      "This backend is too old for this dure storage (storage.v1). Update Dure on that host, then run `dure backend activate` there (its agents keep running; a Chat reply in progress can be lost).",
+      "This backend is too old for this dure storage (storage.v1). Update Dure on that host, then run `dure backend activate` there (its agents keep running, and Chats keep their turn and the commands they started).",
     );
   });
 

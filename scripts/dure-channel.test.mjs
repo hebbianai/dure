@@ -69,10 +69,10 @@ describe("dure channel", () => {
     [["list", "notes"], /takes no channel/u],
     [["post"], /Name the channel/u],
     [["post", "notes", "  "], /Write what to post/u],
-    [["post", "notes", "hi", "--reply-to", "0"], /--reply-to needs the number/u],
-    [["post", "notes", "hi", "--reply-to", "2x"], /--reply-to needs the number/u],
-    [["post", "notes", "hi", "--request-id", "-bad"], /--request-id takes/u],
-    [["post", "notes", "hi", "--json", "--json"], /--json was given twice/u],
+    [["post", "notes", "--reply-to", "0", "hi"], /--reply-to needs the number/u],
+    [["post", "notes", "--reply-to", "2x", "hi"], /--reply-to needs the number/u],
+    [["post", "notes", "--request-id", "-bad", "hi"], /--request-id takes/u],
+    [["post", "notes", "--json", "--json", "hi"], /--json was given twice/u],
     [["list", "--reply-to", "1"], /Unknown option --reply-to/u],
     [["mark"], /Unknown dure channel command: mark/u],
     [["read"], /Name the channel to read in/u],
@@ -80,7 +80,7 @@ describe("dure channel", () => {
     [["read", "notes", "0"], /needs the number of one message/u],
     [["read", "notes", "1", "2"], /needs the number of one message/u],
     [["read", "notes", "1", "--reply-to", "1"], /Unknown option --reply-to/u],
-    [["post", "notes", "hi", "--mention", " "], /--mention needs an agent's name/u],
+    [["post", "notes", "--mention", " ", "hi"], /--mention needs an agent's name/u],
   ])("refuses %j before reaching a backend", (args, message) => {
     expect(() => parseChannelCommand(args)).toThrow(message);
   });
@@ -120,7 +120,7 @@ describe("dure channel", () => {
   ])("posts from %s as that agent", async (_, environment, agent) => {
     const posted = { schemaVersion: 1, reply: { reply: "posted", seq: 3 } };
     const answers = backend(page([[notes, 0]]), posted);
-    const args = ["post", "#notes", "the", "tests", "pass", "--reply-to", "1"];
+    const args = ["post", "#notes", "--reply-to", "1", "the", "tests", "pass"];
     expect(await runChannelCommand(args, { ...answers, environment })).toBe(0);
     expect(sent(answers.requestBackend, 0).body.agent).toEqual(agent);
     expect(sent(answers.requestBackend, 1)).toEqual({
@@ -144,7 +144,7 @@ describe("dure channel", () => {
   it("posts as the person anywhere else, by the channel's id, once per request id", async () => {
     const posted = { schemaVersion: 1, reply: { reply: "posted", seq: 4 } };
     const answers = backend(page([[notes, 0]]), posted);
-    const args = ["post", "conv-notes", "thanks", "--request-id", "retry-1", "--json"];
+    const args = ["post", "conv-notes", "--request-id", "retry-1", "--json", "thanks"];
     expect(await runChannelCommand(args, { ...answers, environment: {} })).toBe(0);
     const command = sent(answers.requestBackend, 1).body;
     expect(command.agent).toBeUndefined();
@@ -172,7 +172,7 @@ describe("dure channel", () => {
 
   it("says a request id was spent on another channel", async () => {
     const answers = backend(page([[notes, 0]]), { schemaVersion: 1, refused: { refused: "client_id_reused" } });
-    const args = ["post", "notes", "hi", "--request-id", "retry-1"];
+    const args = ["post", "notes", "--request-id", "retry-1", "hi"];
     expect(await runChannelCommand(args, { ...answers, environment: {} })).toBe(2);
     expect(answers.errorOutput.mock.calls[0][0]).toMatch(/^That --request-id was already used/u);
   });
@@ -180,7 +180,7 @@ describe("dure channel", () => {
   it("names what the workspace refused", async () => {
     const refused = { schemaVersion: 1, refused: { refused: "feature_missing", why: { feature: "x.v1" } } };
     const answers = backend(page([[notes, 0]]), refused);
-    expect(await runChannelCommand(["post", "notes", "hi", "--json"], { ...answers, environment: {} })).toBe(2);
+    expect(await runChannelCommand(["post", "notes", "--json", "hi"], { ...answers, environment: {} })).toBe(2);
     expect(JSON.parse(answers.output.mock.calls[0][0]).error).toEqual({
       code: "feature_missing",
       message: 'Your personal workspace refused it (feature_missing: {"feature":"x.v1"}).',
@@ -210,10 +210,10 @@ describe("dure channel", () => {
     expect(answers.errorOutput.mock.calls[0][0]).toMatch(/^This backend is too old for dure channel \(team\.v1\)\./u);
   });
 
-  it("posts what follows a lone -- as text, even what looks like an option", async () => {
+  it("posts unrelated dashes and an option quoted inside text after --", async () => {
     const posted = { schemaVersion: 1, reply: { reply: "posted", seq: 5 } };
     const answers = backend(page([[notes, 0]]), posted);
-    const args = ["post", "notes", "--", "--force", "broke", "it", "--help"];
+    const args = ["post", "notes", "--", "--force", "broke", "it --help"];
     expect(await runChannelCommand(args, { ...answers, environment: {} })).toBe(0);
     expect(sent(answers.requestBackend, 1).body.command.body).toBe("--force broke it --help");
     expect(() => parseChannelCommand(["post", "notes", "--force"])).toThrow(/^Unknown option --force\./u);
@@ -234,12 +234,12 @@ describe("dure channel", () => {
     expect(refused.errorOutput.mock.calls[0][0]).not.toMatch(/may have been posted/u);
 
     const json = backend(page([[notes, 0]]), lost());
-    expect(await runChannelCommand(["post", "notes", "hi", "--json"], { ...json, environment: {} })).toBe(2);
+    expect(await runChannelCommand(["post", "notes", "--json", "hi"], { ...json, environment: {} })).toBe(2);
     const { error } = JSON.parse(json.output.mock.calls[0][0]);
     expect(error).toMatchObject({ code: "backend_transport_timeout", requestId: "cli-request-1" });
 
     const unlisted = backend(lost());
-    expect(await runChannelCommand(["post", "notes", "hi", "--json"], { ...unlisted, environment: {} })).toBe(2);
+    expect(await runChannelCommand(["post", "notes", "--json", "hi"], { ...unlisted, environment: {} })).toBe(2);
     expect(JSON.parse(unlisted.output.mock.calls[0][0]).error.requestId).toBeUndefined();
   });
 
@@ -256,7 +256,7 @@ describe("dure channel", () => {
     );
 
     const json = backend(page([[notes, 0]]), posted);
-    expect(await runChannelCommand(["post", "notes", "@all", "--json"], { ...json, environment: {} })).toBe(0);
+    expect(await runChannelCommand(["post", "notes", "--json", "@all"], { ...json, environment: {} })).toBe(0);
     expect(JSON.parse(json.output.mock.calls[0][0]).notDelivered).toEqual(notDelivered);
   });
 
@@ -305,7 +305,7 @@ describe("dure channel", () => {
     it("names agents by the names every dure command knows them by", async () => {
       const posted = { schemaVersion: 1, reply: { reply: "posted", seq: 7 } };
       const answers = backend(page([[notes, 0]]), agents(["agent-rev", "prn-rev"], ["agent-docs", "prn-docs"]), posted);
-      const args = ["post", "notes", "please", "look", "--mention", "reviewer", "--mention", "dure/docs", "--mention", "agent-rev"];
+      const args = ["post", "notes", "--mention", "reviewer", "--mention", "dure/docs", "--mention", "agent-rev", "please", "look"];
       const environment = { DURE_AGENT_ID: "agent-lead" };
       expect(await runChannelCommand(args, { ...answers, environment, loadRegistry })).toBe(0);
       // Which agents are in is the person's own question: it names no speaker.
@@ -325,7 +325,7 @@ describe("dure channel", () => {
       [["--mention", "away"], /^away is not in your personal workspace\. Add it/u, 2],
     ])("posts nothing when %j finds no one agent that is in", async (mention, message, calls) => {
       const answers = backend(page([[notes, 0]]), agents());
-      const args = ["post", "notes", "hi", ...mention];
+      const args = ["post", "notes", ...mention, "hi"];
       expect(await runChannelCommand(args, { ...answers, environment: {}, loadRegistry })).toBe(2);
       expect(answers.requestBackend).toHaveBeenCalledTimes(calls);
       expect(answers.errorOutput.mock.calls[0][0]).toMatch(message);
@@ -388,11 +388,48 @@ describe("dure channel", () => {
       expect(sent(answers.requestBackend, 3).body.command).toEqual({ do: "mark_read", conversation: "conv-notes", seq: 3 });
     });
 
+    it("names an agent the app doesn't list by its short ID, and --json by its whole ID (#2924)", async () => {
+      const unlisted = `agent-${"970661a0".repeat(4)}`;
+      const read = async (json) => {
+        const answers = backend(page([[notes, 0]]), messages(message(3, "prn-away", "anyone?")),
+          agents([unlisted, "prn-away"]), done);
+        expect(await runChannelCommand(["read", "notes", "3", ...json], { ...answers, environment: {}, loadRegistry })).toBe(0);
+        return answers.output.mock.calls[0][0];
+      };
+      expect((await read([])).split("\n").at(-1)).toBe("→ 3  970661a0: anyone?");
+      expect(JSON.parse(await read(["--json"])).messages[0].author).toMatchObject({ name: unlisted });
+    });
+
     it("says there is no such message, and marks nothing", async () => {
       const answers = backend(page([[notes, 0]]), messages(message(10, "prn-person", "later")));
       expect(await runChannelCommand(["read", "notes", "9"], { ...answers, environment: {}, loadRegistry })).toBe(2);
       expect(answers.requestBackend).toHaveBeenCalledTimes(2);
       expect(answers.errorOutput.mock.calls[0][0]).toBe("There is no message 9 in #notes.");
     });
+  });
+});
+
+
+describe("channel post message option placement", () => {
+  it.each(["--json", "--reply-to", "--mention", "--request-id", "--backend", "--help", "-h"])(
+    "refuses trailing %s without reaching the backend", async (flag) => {
+      const calls = backend();
+      const errors = [];
+      for (const separator of [[], ["--"]]) {
+        const command = backendModuleCommand("channel", ["post", "notes", ...separator, "hello", flag]);
+        expect(await runBackendModuleCommand(command, calls, (text) => errors.push(text))).toBe(2);
+      }
+      expect(errors).toEqual(Array(2).fill(`${flag} came after the message; put options before the message or before --`));
+      expect(calls.resolveBackend).not.toHaveBeenCalled();
+      expect(calls.requestBackend).not.toHaveBeenCalled();
+    });
+
+  it.each([
+    [["--json", "use --json here"], "use --json here"],
+    [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
+  ])("posts literal message text with leading options: %j", async (args, text) => {
+    const calls = backend(page([[notes, 0]]), { schemaVersion: 1, reply: { reply: "posted", seq: 3 } });
+    expect(await runChannelCommand(["post", "notes", ...args], { ...calls, environment: {} })).toBe(0);
+    expect(sent(calls.requestBackend, 1).body.command.body).toBe(text);
   });
 });

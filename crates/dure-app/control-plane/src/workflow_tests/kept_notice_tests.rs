@@ -581,3 +581,85 @@ async fn an_agents_notice_carries_the_files_it_uploaded() {
     let messages = timeline(&state, &conversation).await;
     assert_eq!(messages.len(), 3, "nothing more is kept");
 }
+
+/// An agent's notice asks its person with choices (#2843): its message is
+/// the question, open, in the agent's words. A question the host refuses is
+/// kept nowhere and shown nowhere, and the receipt says why. Only an agent's
+/// notice, which is kept, asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+    let choice = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Start fresh" }, { "id": "2", "label": "Keep going" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+    });
+    let mut asking = from(LEAD, "Which way?");
+    asking["ask"] = choice.clone();
+    let answer = notify(&state, asking).await;
+    let kept = &answer["result"]["kept"];
+    assert_ne!(*kept, Value::Null, "{answer}");
+    let messages = timeline(&state, &kept["conversation"]).await;
+    let asked = messages
+        .iter()
+        .find(|message| message["seq"] == kept["seq"]);
+    let asked = asked.expect("the question is kept");
+    assert_eq!(asked["body"], "Which way?");
+    assert_eq!(asked["ask"]["state"], "open", "{asked}");
+    assert_eq!(asked["ask"]["response"], choice["response"]);
+    // A receipt names a refusal only when the host refused the message.
+    assert_eq!(answer["result"].get("refusal"), None, "{answer}");
+    let plain = notify(&state, from(LEAD, "Plain words")).await;
+    assert_ne!(plain["result"]["kept"], Value::Null, "{plain}");
+    assert_eq!(plain["result"].get("refusal"), None, "{plain}");
+    let messages = timeline(&state, &kept["conversation"]).await;
+
+    // The host's own rules for a question decide: a single choice, and a
+    // secret, which no client draws a card for yet.
+    let single = json!({
+        "response": {
+            "kind": "select",
+            "options": [{ "id": "1", "label": "Only this" }],
+            "minSelections": 1,
+            "maxSelections": 1,
+        },
+    });
+    let secret = json!({
+        "response": {
+            "kind": "secret",
+            "label": "Deploy key",
+            "name": "DEPLOY_KEY",
+            "command": "./deploy.sh --key \"$DEPLOY_KEY\"",
+            "folder": "/work/site",
+        },
+    });
+    for (ask, why) in [
+        (single, "not_2_to_6_options"),
+        (secret, "no_secret_card_yet"),
+    ] {
+        let mut asking = from(LEAD, "Which way?");
+        asking["ask"] = ask;
+        let refused = notify(&state, asking).await;
+        let result = &refused["result"];
+        assert_eq!(result["kept"], Value::Null, "{refused}");
+        assert_eq!(result["notKept"], "refused");
+        let refusal = json!({ "refused": "invalid_ask", "why": why });
+        assert_eq!(result["refusal"], refusal);
+        assert_eq!(result["desktop"]["reason"], "not_kept");
+        assert_eq!(result["phone"]["reason"], "not_kept");
+        let after = timeline(&state, &kept["conversation"]).await;
+        assert_eq!(after.len(), messages.len(), "nothing more is kept");
+    }
+
+    let mut command = json!({ "schemaVersion": 1, "text": "Which way?" });
+    command["ask"] = choice;
+    let not_an_agent = notify(&state, command).await;
+    assert_eq!(
+        not_an_agent["error"]["details"]["reason"], "ask",
+        "{not_an_agent}"
+    );
+}

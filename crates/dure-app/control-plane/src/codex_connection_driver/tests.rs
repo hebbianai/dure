@@ -296,6 +296,131 @@ async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
     server.abort();
 }
 
+/// A message from Codex larger than a client reads ended the driver and its
+/// Codex, cutting the turn in it (#3099: a whole history in one reply). The
+/// driver refuses such a reply to its request, refuses such a request of
+/// Codex's to Codex, drops such a notification, tells the backend of each,
+/// and runs on.
+#[tokio::test]
+async fn a_message_from_codex_too_large_to_pass_on_is_refused_and_the_driver_runs_on() {
+    use crate::json_rpc_socket_client::JsonRpcSocketClient;
+
+    let directory = tempfile::tempdir().unwrap();
+    let upstream_path = directory.path().join("upstream.sock");
+    let endpoint = directory.path().join("app.sock");
+    let listener = bind_endpoint(&upstream_path).unwrap();
+    let (refused, mut refusal) = tokio::sync::mpsc::unbounded_channel();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
+            .await
+            .unwrap();
+        let large = "x".repeat(MAX_MESSAGE_BYTES + 1);
+        while let Some(Ok(message)) = socket.next().await {
+            let message = message_json(message).unwrap();
+            if message["id"] == 900 {
+                refused.send(message).unwrap();
+                continue;
+            }
+            let Some(id) = message.get("id") else {
+                continue;
+            };
+            let reply = match message["method"].as_str() {
+                Some("fixture/large") => {
+                    for asked in [
+                        json!({"method": "item/completed", "params": {"text": large}}),
+                        json!({"id": 900, "method": "item/tool/call", "params": {"text": large}}),
+                    ] {
+                        socket
+                            .send(Message::Text(asked.to_string().into()))
+                            .await
+                            .unwrap();
+                    }
+                    json!({"id": id, "result": {"text": large}})
+                }
+                _ => json!({"id": id, "result": {"userAgent": "structured-driver-fixture"}}),
+            };
+            socket
+                .send(Message::Text(reply.to_string().into()))
+                .await
+                .unwrap();
+        }
+    });
+    let mut child = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let options = DriverOptions {
+        endpoint: endpoint.clone(),
+        upstream: upstream_path,
+        executable: PathBuf::from("/bin/cat"),
+        arguments: Vec::new(),
+    };
+    let driver = tokio::spawn(async move { run_driver(&options, &mut child).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !endpoint.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (client, mut incoming) = JsonRpcSocketClient::connect(&endpoint, Default::default())
+        .await
+        .unwrap();
+    client.request("initialize", json!({})).await.unwrap();
+    client.notify("initialized", json!({})).await.unwrap();
+
+    let error = client
+        .request("fixture/large", json!({}))
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.code, "request_failed_-32603", "{error:?}");
+    assert_eq!(error.detail, TOO_LARGE);
+    let answered = tokio::time::timeout(Duration::from_secs(10), refusal.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(answered["error"]["message"], TOO_LARGE, "{answered}");
+    // The backend is told what was refused, by kind, method and size, and
+    // is passed on nothing it held.
+    let mut told = Vec::new();
+    while let Ok(Some(event)) =
+        tokio::time::timeout(Duration::from_millis(500), incoming.recv()).await
+    {
+        told.push((
+            event.method,
+            event.params["kind"].clone(),
+            event.params["method"].clone(),
+            event.params["bytes"].as_u64() > Some(MAX_MESSAGE_BYTES as u64),
+        ));
+    }
+    let refused = |kind: &str, method: Value| {
+        (
+            UPSTREAM_REFUSED_METHOD.to_owned(),
+            json!(kind),
+            method,
+            true,
+        )
+    };
+    assert_eq!(
+        told,
+        vec![
+            refused("notification", json!("item/completed")),
+            refused("request", json!("item/tool/call")),
+            refused("reply", Value::Null),
+        ],
+    );
+    client.request("fixture/next", json!({})).await.unwrap();
+    assert!(!driver.is_finished());
+    drop((client, incoming, input));
+    driver.abort();
+    server.abort();
+}
+
 /// A backend update reattaches a Chat whose Codex started its thread. The
 /// backend reopens the thread with its history left to pages, which Codex
 /// answers for a thread it runs. The driver's attach refreshed such a thread

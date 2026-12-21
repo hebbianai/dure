@@ -225,6 +225,8 @@ pub(crate) fn message(row: &Row<'_>) -> Result<Message, StoreError> {
         // Read from their own rows, by whoever reads the message
         // ([`crate::upload::with_files`]).
         attachments: Vec::new(),
+        ask: maybe_decoded(row, "ask")?,
+        answers: maybe_decoded(row, "answers")?,
         device: maybe_token(row, "device")?,
         sent_at_ms: maybe_decoded(row, "sent_at_ms")?,
         signed: maybe_decoded(row, "signed")?,

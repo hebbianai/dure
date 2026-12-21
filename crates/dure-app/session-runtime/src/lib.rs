@@ -41,6 +41,7 @@ pub mod host_command;
 mod replacement;
 pub use handoff::recovery_checkout_binding;
 mod namespace;
+pub use namespace::canonical_namespace_path;
 use namespace::runtime_namespace;
 mod standalone;
 mod standalone_handoff;

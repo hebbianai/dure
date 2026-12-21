@@ -150,6 +150,8 @@ fn carrying(conversation: &ResourceId, file: &AttachmentId, id: &str) -> Command
         mentions: Vec::new(),
         attachments: vec![file.clone()],
         client_id: client(id),
+        ask: None,
+        answers: None,
         signed: None,
     }
 }

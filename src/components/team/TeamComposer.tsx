@@ -4,7 +4,7 @@ import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNot
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
@@ -21,6 +21,7 @@ import { TeamMessageQuote } from "@/components/team/TeamMessageQuote";
 import { TeamNoticeText } from "@/components/team/TeamNotice";
 import { IconButton } from "@/components/ui/icon-button";
 import { t } from "@/lib/i18n";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { type ComposerDraft, draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { composerControls } from "@/lib/team/grantedControls";
 import {
@@ -59,11 +60,13 @@ export function TeamComposer({
 	granted,
 	threadRoot,
 	placeholder,
+	to,
 }: {
 	conversation: ConversationKey;
 	granted: readonly string[];
 	threadRoot?: number;
 	placeholder: string;
+	to?: ReactNode;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const controls = composerControls(granted, threadRoot !== undefined);
@@ -260,6 +263,7 @@ export function TeamComposer({
 
 	return (
 		<ChatComposerShell
+			to={to}
 			layout="start"
 			onSubmit={() => void submit()}
 			notices={
@@ -355,7 +359,15 @@ export function TeamComposer({
 								aria-label={t("team.message.answer")}
 								className="size-3.5 shrink-0 text-muted-foreground"
 							/>
-							<TeamMessageQuote quote={replyTo} className="flex-1 border-l-0 pl-0" />
+							<TeamMessageQuote
+								quote={replyTo}
+								// The person is writing: the focus and the caret stay in the box.
+								onGo={() => {
+									useChannelsView.getState().goToMessage(conversation, replyTo.seq, { focusStays: true });
+									inputRef.current?.focus();
+								}}
+								className="flex-1 border-l-0 pl-0"
+							/>
 							<IconButton
 								title={t("team.composer.replyDrop")}
 								className="size-5 shrink-0"

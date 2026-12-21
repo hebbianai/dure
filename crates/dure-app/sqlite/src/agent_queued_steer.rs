@@ -13,7 +13,7 @@ use crate::agent_queue::{receipt_on, record_state_on};
 use crate::agent_timeline::{
     active_turn_for_session, record_steer_intent_on, validate_current_runtime,
 };
-use crate::error::{map_sqlx, serialization};
+use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
 pub(crate) const NEXT_INPUT: &str = "SELECT queued.record_json FROM agent_queued_turns AS queued \
     WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' \
@@ -90,9 +90,11 @@ pub(crate) async fn prepare(
 fn requeued(intent: &AgentStartTurnIntentV1) -> Result<AgentStartTurnIntentV1, DomainStoreErrorV1> {
     let id = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(
         intent.client_message_id.as_str(),
-    ))?;
+    ))
+    .map_err(|error| corrupt_identifier("requeued client_message_id", error))?;
     Ok(AgentStartTurnIntentV1 {
-        turn_id: AgentTurnIdV1::new(id.as_str())?,
+        turn_id: AgentTurnIdV1::new(id.as_str())
+            .map_err(|error| corrupt_identifier("requeued turn_id", error))?,
         client_message_id: id,
         ..intent.clone()
     })

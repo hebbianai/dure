@@ -174,6 +174,27 @@ pub fn redact(text: &str) -> Redacted {
     redacted
 }
 
+/// Whether `text` holds a secret of a known format: a key block, a token or
+/// key by its prefix, a credential behind `Bearer` or `Authorization`, an
+/// address with a password. What a name that says it holds a secret is given
+/// is not asked: it may as well be a path or a commit, which is no reason to
+/// stop anyone (#2877). Nor is a variable that stands where a secret would:
+/// `Bearer $TOKEN`, `https://me:$PASSWORD@host`.
+pub fn holds_known_key(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let known = PATTERNS
+        .iter()
+        .filter(|pattern| !matches!(pattern.find, Find::Assigned));
+    (0..bytes.len())
+        .filter(|at| text.is_char_boundary(*at) && may_begin(bytes, *at))
+        .any(|at| {
+            known.clone().any(|pattern| {
+                let found = pattern.find.at(text, at);
+                found.is_some_and(|(from, _)| bytes[from] != b'$')
+            })
+        })
+}
+
 /// Writes `text` redacted, for a serialized field whose words can quote a
 /// secret the code did not write, such as a command's own error output:
 /// `#[serde(serialize_with = "dure_team::redact::serialize_redacted")]`.
@@ -714,6 +735,31 @@ mod tests {
         assert!(!json.contains("hunter2"), "{json}");
         assert!(json.contains(REDACTED), "{json}");
         assert!(json.contains("qwen --version exited"), "{json}");
+    }
+
+    /// A command a card shows is refused only for a key of a known form:
+    /// one that names a variable, or holds a long random word, runs.
+    #[test]
+    fn a_known_key_is_found_and_a_variable_or_a_hash_is_none() {
+        let keys = [
+            "./deploy --token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            "curl -H 'Authorization: Bearer abcdefghijklmnop0123456789' x",
+            "git clone https://me:hunter2hunter2@example.com/site.git",
+            "AWS_ACCESS_KEY_ID=AKIAABCDEFGHIJKLMNOP ./sync",
+        ];
+        for command in keys {
+            assert!(holds_known_key(command), "{command}");
+        }
+        let none = [
+            "./deploy --token \"$TOKEN\"",
+            "curl -H \"Authorization: Bearer $TOKEN\" x",
+            "git clone https://me:$PASSWORD@example.com/site.git",
+            "git checkout 3f2a9c1b7e4d5a6f8091a2b3c4d5e6f708192a3b",
+            "PASSWORD=$DEPLOY_KEY ./run",
+        ];
+        for command in none {
+            assert!(!holds_known_key(command), "{command}");
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
 
 // Every ID Dure prints as text is short (#2924). The real CLI, answered by a
@@ -63,11 +64,11 @@ afterEach(() => {
 
 const cli = resolve(import.meta.dirname, "../cli/dure.mjs");
 
-function run(root, args) {
+function run(root, args, environment) {
   return new Promise((done, reject) => {
     const child = spawn(process.execPath, [cli, ...args], {
       env: { PATH: process.env.PATH, HOME: root, DURE_HOME: root, DURE_APP_CHANNEL: "stable",
-        HMUX_DISCOVERY_ROOT: join(root, "discovery") },
+        HMUX_DISCOVERY_ROOT: join(root, "discovery"), ...environment },
     });
     let stdout = "";
     let stderr = "";
@@ -78,24 +79,23 @@ function run(root, args) {
   });
 }
 
-/** Runs each command against the backend and returns what it printed, as
- * `{ status, text }`. */
-async function withBackend(projects, commands) {
+/** Runs each command, in `environment`, against a backend with
+ * `capabilities` that answers each request with `resultOf(request)`, and
+ * returns what each printed, as `{ args, status, text }`, and the requests. */
+async function withAnswers({ capabilities, resultOf, environment = {} }, commands) {
   const root = mkdtempSync(join(tmpdir(), "dure-long-ids-"));
   roots.push(root);
-  const { profile, socketPath } = managedLocalCatalog(root, ["projects.list", "projects.show", "storage.v1", "storage.time_limit.v1"],
-    { backendId: "fixture" });
-  const backend = localBackendServer(profile, ({ operation, body }) => {
-    if (operation === "projects.list") return { schemaVersion: 1, complete: true, projects };
-    if (operation === "projects.show") return { schemaVersion: 1, project: projects.find(({ id }) => id === body.projectId) };
-    if (operation === "storage.inspect") return inspected(body.projectId, projects);
-    throw new Error(`unexpected ${operation}`);
+  const { profile, socketPath } = managedLocalCatalog(root, capabilities, { backendId: "fixture" });
+  const backend = localBackendServer(profile, (request) => {
+    const result = resultOf(request);
+    if (result === undefined) throw new Error(`unexpected ${request.operation}`);
+    return result;
   });
   await listen(backend.server, socketPath);
   try {
     const printed = [];
     for (const args of commands) {
-      const { status, stdout, stderr } = await run(root, args);
+      const { status, stdout, stderr } = await run(root, args, environment);
       printed.push({ args, status, text: `${stdout}${stderr}` });
     }
     return { printed, requests: backend.requests };
@@ -103,6 +103,17 @@ async function withBackend(projects, commands) {
     await new Promise((done) => backend.server.close(done));
   }
 }
+
+/** The commands' text against a backend that registers `projects`. */
+const withBackend = (projects, commands) => withAnswers({
+  capabilities: ["projects.list", "projects.show", "storage.v1", "storage.time_limit.v1"],
+  resultOf: ({ operation, body }) => {
+    if (operation === "projects.list") return { schemaVersion: 1, complete: true, projects };
+    if (operation === "projects.show") return { schemaVersion: 1, project: projects.find(({ id }) => id === body.projectId) };
+    if (operation === "storage.inspect") return inspected(body.projectId, projects);
+    return undefined;
+  },
+}, commands);
 
 const longRuns = (text) => WHOLE_ON_PURPOSE.reduce((rest, pattern) => rest.replace(pattern, ""), text)
   .split("\n").filter((line) => LONG_RUN.test(line));
@@ -119,22 +130,27 @@ describe("text names every ID by its beginning, and --json keeps it whole", () =
     ["storage", "reclaim", "--project", "711e9f4d"],
     ["storage", "--project", "4cce08"],
     ["projects", "show", "4cce08"],
+    // The catalog's backend generation is local-v1- and 32 hex characters.
+    ["profiles", "show", "local"],
+    ["backend", "reconcile"],
   ];
 
   it("prints no long run of hex or of letters and digits", async () => {
     const { printed } = await withBackend(PROJECTS, TEXT);
     for (const { args, status, text } of printed) {
-      // The last two are refusals that name each project that fits.
+      // Those with 4cce08 are refusals that name each project that fits.
       expect(status === 0 || args.includes("4cce08"), `${args.join(" ")}\n${text}`).toBe(true);
       expect(longRuns(text), `dure ${args.join(" ")}`).toEqual([]);
     }
   });
 
   it("says the same in --json with the whole IDs", async () => {
-    const { printed } = await withBackend(PROJECTS, [["projects", "list", "--json"], ["storage", "--json"]]);
+    const { printed } = await withBackend(PROJECTS, [["projects", "list", "--json"], ["storage", "--json"],
+      ["profiles", "show", "local", "--json"]]);
     expect(JSON.parse(printed[0].text).projects.map(({ id }) => id)).toEqual(PROJECTS.map(({ id }) => id));
     expect(printed[1].text).toContain(APP);
     expect(printed[1].text).toContain(STOPPED);
+    expect(printed[2].text).toContain(`local-v1-${"1".repeat(32)}`);
   });
 });
 
@@ -179,5 +195,51 @@ describe("--project takes a project's name or the beginning of its ID", () => {
     const { requests } = await withBackend(PROJECTS, [["storage", "--project", "gone"]]);
     expect(requests.map(({ operation, body }) => [operation, body.projectId])).toEqual([
       ["projects.list", undefined], ["storage.inspect", "gone"]]);
+  });
+});
+
+describe("dure send --to-client names computers, entries and agents by their beginnings", () => {
+  const [DESK, LAPTOP, TOWER] = ["4cce086b", "4cce08ff", "711e9f4d"].map((seed) => hex(seed, 32));
+  const ENTRY = hex("e1e1e1e1", 32);
+  const SENDER = `agent-${hex("970661a0", 32)}`;
+  const CLIENTS = [{ clientId: DESK, label: "desk" }, { clientId: LAPTOP, label: "laptop" }, { clientId: TOWER, label: "tower" }];
+  /** A backend whose outbox `CLIENTS` read, which refuses a send that names
+   * no computer or one it doesn't know, and the commands run inside the
+   * agent SENDER. */
+  const sent = (commands) => withAnswers({
+    capabilities: ["client_outbox.v1"],
+    environment: { DURE_AGENT_ID: SENDER },
+    resultOf: ({ operation, body }) => {
+      if (operation === "client_outbox.clients") return { schemaVersion: 1, clients: CLIENTS };
+      if (operation !== "client_outbox.send") return undefined;
+      const refused = (code) => new BackendTransportError("backend_transport_remote_error",
+        { details: { code, disposition: "terminal" } });
+      if (body.clientId === undefined) throw refused("client_outbox_client_ambiguous");
+      if (!CLIENTS.some(({ clientId }) => clientId === body.clientId)) throw refused("client_outbox_client_unknown");
+      return { schemaVersion: 1, entryId: ENTRY, clientId: body.clientId, state: "queued" };
+    },
+  }, commands);
+
+  it("prints no long run of hex or of letters and digits", async () => {
+    const { printed, requests } = await sent([
+      ["send", "--to-client", SENDER, "--client", "711e9f", "hi"],
+      ["send", "--to-client", "--via", "gpu-box", SENDER, "--client", TOWER, "hi"],
+      ["send", "--to-client", "lead", "hi"],
+      ["send", "--to-client", "lead", "--client", "4cce08", "hi"],
+    ]);
+    for (const { args, text } of printed) expect(longRuns(text), `dure ${args.join(" ")}`).toEqual([]);
+    expect(printed[0].text).toMatch(/^Left for 970661a0 on computer 711e9f4d: entry e1e1e1e1, queued\./u);
+    expect(printed[1].text).toMatch(/^Left for 970661a0 on gpu-box, through computer 711e9f4d: entry e1e1e1e1, queued\./u);
+    expect(printed[2].text).toContain('4cce086b ("desk"), 4cce08ff ("laptop"), 711e9f4d ("tower"). Name one with --client ID.');
+    expect(printed[3].text).toContain("2 computers that take messages from this backend have IDs that begin with 4cce08: " +
+      '4cce086b ("desk"), 4cce08ff ("laptop").');
+    // The backend gets the whole ID of the computer a beginning selects, and nothing for one that fits several.
+    expect(requests.filter(({ operation }) => operation === "client_outbox.send").map(({ body }) => body.clientId))
+      .toEqual([TOWER, TOWER, undefined]);
+  });
+
+  it("says the same in --json with the whole IDs", async () => {
+    const { printed: [report] } = await sent([["send", "--to-client", "lead", "--client", "711e9f", "--json", "hi"]]);
+    expect(JSON.parse(report.text).receipt).toEqual({ schemaVersion: 1, entryId: ENTRY, clientId: TOWER, state: "queued" });
   });
 });

@@ -63,7 +63,7 @@ describe("wholeProjectId", () => {
   const listing = (capabilities) => {
     const requestBackend = vi.fn(async () => ({ result: { schemaVersion: 1, complete: true,
       projects: [...PROJECTS].sort((one, other) => one.id.localeCompare(other.id)) } }));
-    return { backend: { profile: { id: "local", expected: { capabilities } } }, requestBackend };
+    return { backend: { profile: { id: "local", transport: { kind: "local" }, expected: { capabilities } } }, requestBackend };
   };
 
   it("reads the backend's projects once to select one by name", async () => {
