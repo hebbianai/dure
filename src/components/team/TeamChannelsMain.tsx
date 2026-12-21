@@ -51,6 +51,8 @@ function ConversationHeader({
 	const { conversation } = listed;
 	const partner = dmPartner(snapshot, conversation);
 	const partnerState = useAgentState(partner);
+	// In the person's own workspace a conversation of two is with an agent.
+	const unnamed = organization?.personal ? "agent" : "someone";
 	// The members the list shows, and "+" while there are more: "50+". No
 	// number until they and the people who say their names are read.
 	const shown = membersShown(snapshot, listed.key);
@@ -65,12 +67,12 @@ function ConversationHeader({
 	return (
 		<header className="flex h-10 shrink-0 items-center gap-1.5 pr-2 pl-4">
 			{conversation.kind === "dm" ? (
-				<TeamAvatar principal={partner} size={16} />
+				<TeamAvatar principal={partner} unnamed={unnamed} size={16} />
 			) : (
 				<Glyph aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			)}
 			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
-				<TeamName name={conversationTitle(snapshot, conversation)} />
+				<TeamName name={conversationTitle(snapshot, conversation)} unnamed={unnamed} />
 			</h1>
 			{detail && <span className="min-w-0 truncate text-meta text-muted-foreground">{detail}</span>}
 			{conversation.kind === "channel" && (
