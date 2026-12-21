@@ -1,0 +1,1375 @@
+{
+  "phase": "before",
+  "cases": [
+    {
+      "name": "main: initial arrows",
+      "expected": {
+        "backDisabled": true,
+        "forwardDisabled": true
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "work",
+        "selected": "local\nagent-a",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation A",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: A then B, Back",
+      "expected": {
+        "heading": "Conversation A"
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Forward returns to B",
+      "expected": {
+        "heading": "Conversation B"
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: New, Back returns to B",
+      "expected": {
+        "heading": "Conversation B",
+        "newOpen": false
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Forward returns to New",
+      "expected": {
+        "newOpen": true
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Cedar project, Back returns to Desk",
+      "expected": {
+        "tab": "spaces",
+        "space": "qa-desk"
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Desk, Back returns to New",
+      "expected": {
+        "tab": "work",
+        "newOpen": true
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: New, Back returns to B across Spaces",
+      "expected": {
+        "heading": "Conversation B",
+        "newOpen": false
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: B, Back returns to A across Spaces",
+      "expected": {
+        "heading": "Conversation A",
+        "backDisabled": true
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Forward through full journey",
+      "expected": {
+        "heading": "Conversation B"
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Forward through full journey",
+      "expected": {
+        "newOpen": true
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Forward through full journey",
+      "expected": {
+        "tab": "spaces",
+        "space": "qa-desk"
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Forward through full journey",
+      "expected": {
+        "tab": "spaces",
+        "space": "qa-cedar"
+      },
+      "actual": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "124e7855-f482-45a7-bd58-a774fbb3d343",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Sending stays in B",
+      "expected": {
+        "heading": "Conversation B"
+      },
+      "actual": {
+        "instance": "2b4effd2-524e-40d5-8742-66acf235f7ee",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": true
+    },
+    {
+      "name": "main: Back after sending goes to A",
+      "expected": {
+        "heading": "Conversation A"
+      },
+      "actual": {
+        "instance": "2b4effd2-524e-40d5-8742-66acf235f7ee",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "2b4effd2-524e-40d5-8742-66acf235f7ee",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Back after New sends returns to New",
+      "expected": {
+        "tab": "work",
+        "newOpen": true
+      },
+      "actual": {
+        "instance": "e5b4591f-431d-464a-938d-3d68382ad299",
+        "tab": "work",
+        "selected": "local\nagent-c",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation C",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "e5b4591f-431d-464a-938d-3d68382ad299",
+        "tab": "work",
+        "selected": "local\nagent-c",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation C",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Forward after New sends restores C without sending again",
+      "expected": {
+        "tab": "work",
+        "heading": "Conversation C",
+        "newOpen": false
+      },
+      "actual": {
+        "instance": "e5b4591f-431d-464a-938d-3d68382ad299",
+        "tab": "work",
+        "selected": "local\nagent-c",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation C",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "e5b4591f-431d-464a-938d-3d68382ad299",
+        "tab": "work",
+        "selected": "local\nagent-c",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation C",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: List reorder keeps B selected",
+      "expected": {
+        "heading": "Conversation B"
+      },
+      "actual": {
+        "instance": "b2070108-87a3-402f-bc1a-106f1e0b4947",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": true
+    },
+    {
+      "name": "main: Back after reorder follows visit order",
+      "expected": {
+        "heading": "Conversation A"
+      },
+      "actual": {
+        "instance": "b2070108-87a3-402f-bc1a-106f1e0b4947",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "b2070108-87a3-402f-bc1a-106f1e0b4947",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Back skips removed conversation B",
+      "expected": {
+        "heading": "Conversation A",
+        "newOpen": false
+      },
+      "actual": {
+        "instance": "28360819-bcc5-4223-9573-a15a73256bdd",
+        "tab": "work",
+        "selected": "local\nagent-a",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "28360819-bcc5-4223-9573-a15a73256bdd",
+        "tab": "work",
+        "selected": "local\nagent-a",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Cmd+[ returns to A",
+      "expected": {
+        "heading": "Conversation A"
+      },
+      "actual": {
+        "instance": "df84c8eb-b8d2-430d-8493-d271336f59d5",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "df84c8eb-b8d2-430d-8493-d271336f59d5",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Cmd+] returns to B",
+      "expected": {
+        "heading": "Conversation B"
+      },
+      "actual": {
+        "instance": "df84c8eb-b8d2-430d-8493-d271336f59d5",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "df84c8eb-b8d2-430d-8493-d271336f59d5",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Mouse back returns to A without reloading",
+      "expected": {
+        "heading": "Conversation A",
+        "instance": "df84c8eb-b8d2-430d-8493-d271336f59d5"
+      },
+      "actual": {
+        "url": "about:blank"
+      },
+      "from": {
+        "instance": "df84c8eb-b8d2-430d-8493-d271336f59d5",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "main: Back after closing the active pane skips it and returns to Work",
+      "expected": {
+        "tab": "work",
+        "heading": "Conversation A"
+      },
+      "actual": {
+        "instance": "9f0dc728-cd42-4841-8203-8481fe7119bf",
+        "tab": "spaces",
+        "selected": "local\nagent-a",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "first.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "9f0dc728-cd42-4841-8203-8481fe7119bf",
+        "tab": "spaces",
+        "selected": "local\nagent-a",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "first.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: initial arrows",
+      "expected": {
+        "backDisabled": true,
+        "forwardDisabled": true
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "work",
+        "selected": "local\nagent-a",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation A",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: A then B, Back",
+      "expected": {
+        "heading": "Conversation A"
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Forward returns to B",
+      "expected": {
+        "heading": "Conversation B"
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: New, Back returns to B",
+      "expected": {
+        "heading": "Conversation B",
+        "newOpen": false
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Forward returns to New",
+      "expected": {
+        "newOpen": true
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Cedar project, Back returns to Desk",
+      "expected": {
+        "tab": "spaces",
+        "space": "qa-desk"
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Desk, Back returns to New",
+      "expected": {
+        "tab": "work",
+        "newOpen": true
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: New, Back returns to B across Spaces",
+      "expected": {
+        "heading": "Conversation B",
+        "newOpen": false
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: B, Back returns to A across Spaces",
+      "expected": {
+        "heading": "Conversation A",
+        "backDisabled": true
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Forward through full journey",
+      "expected": {
+        "heading": "Conversation B"
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Forward through full journey",
+      "expected": {
+        "newOpen": true
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Forward through full journey",
+      "expected": {
+        "tab": "spaces",
+        "space": "qa-desk"
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Forward through full journey",
+      "expected": {
+        "tab": "spaces",
+        "space": "qa-cedar"
+      },
+      "actual": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "147cf8e7-548b-415d-ac5b-7497b7bb12dc",
+        "tab": "spaces",
+        "selected": "local\nagent-b",
+        "newOpen": true,
+        "space": "qa-cedar",
+        "panel": "README.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Sending stays in B",
+      "expected": {
+        "heading": "Conversation B"
+      },
+      "actual": {
+        "instance": "c1b5579d-28c9-44ac-9017-adfca9790ffc",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": true
+    },
+    {
+      "name": "second full window: Back after sending goes to A",
+      "expected": {
+        "heading": "Conversation A"
+      },
+      "actual": {
+        "instance": "c1b5579d-28c9-44ac-9017-adfca9790ffc",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "c1b5579d-28c9-44ac-9017-adfca9790ffc",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Back after New sends returns to New",
+      "expected": {
+        "tab": "work",
+        "newOpen": true
+      },
+      "actual": {
+        "instance": "384658fc-0548-4cfd-8c3b-b3e75ae15c46",
+        "tab": "work",
+        "selected": "local\nagent-c",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation C",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "384658fc-0548-4cfd-8c3b-b3e75ae15c46",
+        "tab": "work",
+        "selected": "local\nagent-c",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation C",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Forward after New sends restores C without sending again",
+      "expected": {
+        "tab": "work",
+        "heading": "Conversation C",
+        "newOpen": false
+      },
+      "actual": {
+        "instance": "384658fc-0548-4cfd-8c3b-b3e75ae15c46",
+        "tab": "work",
+        "selected": "local\nagent-c",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation C",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "384658fc-0548-4cfd-8c3b-b3e75ae15c46",
+        "tab": "work",
+        "selected": "local\nagent-c",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation C",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: List reorder keeps B selected",
+      "expected": {
+        "heading": "Conversation B"
+      },
+      "actual": {
+        "instance": "228da2cc-23be-4b8f-858e-cbcf86d8304a",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": true
+    },
+    {
+      "name": "second full window: Back after reorder follows visit order",
+      "expected": {
+        "heading": "Conversation A"
+      },
+      "actual": {
+        "instance": "228da2cc-23be-4b8f-858e-cbcf86d8304a",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "228da2cc-23be-4b8f-858e-cbcf86d8304a",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Back skips removed conversation B",
+      "expected": {
+        "heading": "Conversation A",
+        "newOpen": false
+      },
+      "actual": {
+        "instance": "5471e766-477b-4a18-a424-c42546a36016",
+        "tab": "work",
+        "selected": "local\nagent-a",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "5471e766-477b-4a18-a424-c42546a36016",
+        "tab": "work",
+        "selected": "local\nagent-a",
+        "newOpen": true,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "New",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Cmd+[ returns to A",
+      "expected": {
+        "heading": "Conversation A"
+      },
+      "actual": {
+        "instance": "6cf6fe97-f4a1-46b5-a323-8bab34869d8c",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "6cf6fe97-f4a1-46b5-a323-8bab34869d8c",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Cmd+] returns to B",
+      "expected": {
+        "heading": "Conversation B"
+      },
+      "actual": {
+        "instance": "6cf6fe97-f4a1-46b5-a323-8bab34869d8c",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "6cf6fe97-f4a1-46b5-a323-8bab34869d8c",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Mouse back returns to A without reloading",
+      "expected": {
+        "heading": "Conversation A",
+        "instance": "6cf6fe97-f4a1-46b5-a323-8bab34869d8c"
+      },
+      "actual": {
+        "url": "about:blank"
+      },
+      "from": {
+        "instance": "6cf6fe97-f4a1-46b5-a323-8bab34869d8c",
+        "tab": "work",
+        "selected": "local\nagent-b",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "second.md",
+        "heading": "Conversation B",
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: Back after closing the active pane skips it and returns to Work",
+      "expected": {
+        "tab": "work",
+        "heading": "Conversation A"
+      },
+      "actual": {
+        "instance": "533b1b54-a22e-4f1a-be1e-bda3ee497aab",
+        "tab": "spaces",
+        "selected": "local\nagent-a",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "first.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "from": {
+        "instance": "533b1b54-a22e-4f1a-be1e-bda3ee497aab",
+        "tab": "spaces",
+        "selected": "local\nagent-a",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "first.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": false
+    },
+    {
+      "name": "second full window: does not change first window",
+      "expected": {
+        "instance": "9f0dc728-cd42-4841-8203-8481fe7119bf",
+        "tab": "spaces",
+        "selected": "local\nagent-a",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "first.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "actual": {
+        "instance": "9f0dc728-cd42-4841-8203-8481fe7119bf",
+        "tab": "spaces",
+        "selected": "local\nagent-a",
+        "newOpen": false,
+        "space": "qa-desk",
+        "panel": "first.md",
+        "heading": null,
+        "backDisabled": false,
+        "forwardDisabled": false
+      },
+      "passed": true
+    }
+  ],
+  "errors": [],
+  "captures": [
+    "/home/s-gate0/dure-work/work-new-box-review/output/playwright/work-place-history/before-a2QEOH/work-back.png",
+    "/home/s-gate0/dure-work/work-new-box-review/output/playwright/work-place-history/before-a2QEOH/space-back.png"
+  ],
+  "run": "/home/s-gate0/dure-work/work-new-box-review/output/playwright/work-place-history/before-a2QEOH"
+}
