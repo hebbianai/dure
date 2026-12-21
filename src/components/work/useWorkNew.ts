@@ -138,7 +138,6 @@ export function useWorkNew(observe = true) {
 					choices.provider,
 					usageReport,
 					choices.accountId ?? undefined,
-					account?.dir,
 					now / 1000,
 				) ?? -1)
 			: -1;

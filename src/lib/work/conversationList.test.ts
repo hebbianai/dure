@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
-import { type ListAgent, RESTING_SHOWN, workConversationList } from "@/lib/work/conversationList";
+import { type ListAgent, RESTING_SHOWN, rowMarkState, workConversationList } from "@/lib/work/conversationList";
 
 const agent = (id: string, more: Partial<ListAgent> = {}): ListAgent => ({
 	id,
@@ -176,5 +176,25 @@ describe("workConversationList", () => {
 		expect(list.rows).toHaveLength(RESTING_SHOWN + 7);
 		expect(list.shown).toBe(RESTING_SHOWN + 2);
 		expect(workConversationList([agent("only")], []).shown).toBe(1);
+	});
+});
+
+describe("rowMarkState", () => {
+	it("is the session's own state while nothing waits for the person", () => {
+		for (const state of ["working", "waiting", "exited", "unknown", undefined] as const) {
+			expect(rowMarkState(false, state)).toBe(state);
+		}
+	});
+
+	it("asks for the person while the row waits, whatever its session does", () => {
+		for (const state of ["working", "waiting", "connecting", "exited", "unknown", undefined] as const) {
+			expect(rowMarkState(true, state)).toBe("input");
+		}
+	});
+
+	it("keeps the sign of a session that asks itself or failed", () => {
+		for (const state of ["input", "blocked", "signedOut", "error"] as const) {
+			expect(rowMarkState(true, state)).toBe(state);
+		}
 	});
 });

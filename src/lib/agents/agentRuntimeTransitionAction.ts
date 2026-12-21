@@ -1,6 +1,6 @@
 import {
+	observeRuntimeChange,
 	observeRuntimeConvergence,
-	runtimeObservationMatchesTarget,
 } from "@/lib/agents/agentRuntimeConvergence";
 import {
 	type AgentRuntimeCredentialAction,
@@ -62,6 +62,7 @@ import { adoptCurrentManagedAgentCheckpoint } from "@/lib/sessions/managed/manag
 import { convergeManagedAgentRehost } from "@/lib/sessions/managed/managedAgentRehostConvergence";
 import { hmuxPaneConversationId } from "@/lib/terminal/terminalBinding";
 import { useStore } from "@/store";
+import { agentRuntimeSelectionChange } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 export interface AgentRuntimeTransitionRequest {
 	agentId: string;
@@ -316,13 +317,6 @@ export async function transitionAgentRuntime(
 		executionProfile = await prepareCredential();
 	}
 	checkpoint();
-	const convergenceTarget = {
-		interactionProfile: resolvedTargetInteractionProfile,
-		...(executionProfile ? { executionProfile } : {}),
-		...(resolvedTargetLaunchSelection
-			? { launchSelection: resolvedTargetLaunchSelection }
-			: {}),
-	};
 	if (repairIntent) {
 		const plan = await prepareReplacementTarget(repairIntent);
 		return commit(
@@ -369,27 +363,20 @@ export async function transitionAgentRuntime(
 				sourceRevision,
 			);
 		}
-		const converged = await observeRuntimeConvergence(
-			{
-				inspect: () => client.inspectExact(agentId, observation.routeAuthority),
-			},
-			agentId,
-			{ maxInspections: EXPLICIT_RUNTIME_INSPECTION_LIMIT },
-		).catch(() => undefined);
-		if (
-			converged?.state === "stable" &&
-			converged.backendProfileId === observation.backendProfileId &&
-			converged.selectionRevision > sourceRevision &&
-			sameDureBackendRouteAuthority(
-				converged.routeAuthority,
-				observation.routeAuthority,
-			) &&
-			runtimeObservationMatchesTarget(converged, convergenceTarget)
-		) {
-			validateAgentRuntimeProjection(agentId, converged);
-			return commit(converged);
-		}
-		throw error;
+		const converged = await observeRuntimeChange(
+			client,
+			{ agentId, routeAuthority: observation.routeAuthority },
+			agentRuntimeSelectionChange({
+				sourceRevision,
+				interactionProfile: resolvedTargetInteractionProfile,
+				executionProfile,
+				launchSelection: resolvedTargetLaunchSelection,
+			}),
+			error,
+			EXPLICIT_RUNTIME_INSPECTION_LIMIT,
+		);
+		validateAgentRuntimeProjection(agentId, converged);
+		return commit(converged);
 	}
 }
 
