@@ -292,6 +292,15 @@ fn continue_state(
     .map_err(map_journal_error)?;
 
     refuse_if_source_stop_was_refused(&source_discovery_root, &prepared, &mut reservation)?;
+    // Before any stop is reconciled: a source that a crash or reboot left
+    // Ready or without discovery gets its stop receipt below without a stop.
+    if reservation
+        .operation_checkpoint()
+        .and_then(|checkpoint| checkpoint.replacement_receipt.as_deref())
+        .is_none()
+    {
+        refuse_if_conversation_went_on(discovery_root, &prepared)?;
+    }
 
     let mut source_checkpointed = reservation
         .operation_checkpoint()
@@ -323,7 +332,6 @@ fn continue_state(
         validate_live_source(&source_discovery_root, &prepared)?;
         validate_socket_owner_recovery(&source_discovery_root, &prepared.request)?;
         ensure_replacement_host_capabilities(&prepared.replacement)?;
-        refuse_if_conversation_went_on(discovery_root, &prepared)?;
         let receipt =
             match stop_managed_provider_at(&source_discovery_root, prepared.request.source()) {
                 Ok(receipt) => receipt,
@@ -1877,11 +1885,11 @@ fn map_abandoned_replacement_retirement_error(
 }
 
 /// A rehost continues its source's conversation. When another session wrote
-/// that conversation last, live or not, it went on there and the source is an
-/// older record of it: replacing the source would take the conversation back
-/// into that record once the other writer is gone (#2958). The refusal comes
-/// before the source stops, so nothing is stopped and the reservation records
-/// no progress.
+/// that conversation after the source did, live or not, it went on there and
+/// the source is an older record of it: replacing the source would take the
+/// conversation back into that record once the other writer is gone (#2958).
+/// The refusal comes before any stop, and before a replacement exists, so it
+/// stops and starts nothing.
 fn refuse_if_conversation_went_on(
     discovery_root: &Path,
     prepared: &PreparedManagedRehost,
@@ -1889,25 +1897,20 @@ fn refuse_if_conversation_went_on(
     let Some(conversation) = prepared.replacement.conversation_identity() else {
         return Ok(());
     };
-    let writer = managed_create_ledger::conversation_last_writer(discovery_root, conversation)
-        .map_err(|error| {
-            ManagedRehostError::refused("hmux_managed_rehost_target_conflict", error)
-        })?;
-    let Some(writer) = writer else {
-        return Ok(());
-    };
     let source = prepared.request.source();
-    let is = |workspace_id: &str, session_id: &str| {
-        writer.workspace_id() == workspace_id && writer.session_id() == session_id
-    };
-    if is(source.workspace_id(), source.session_id())
-        || is(
-            prepared.replacement.workspace_id(),
-            prepared.replacement.session_id(),
-        )
-    {
+    let writer = managed_create_ledger::conversation_writer_after(
+        discovery_root,
+        conversation,
+        source.workspace_id(),
+        source.session_id(),
+    )
+    .map_err(|error| ManagedRehostError::refused("hmux_managed_rehost_target_conflict", error))?;
+    let Some(writer) = writer.filter(|writer| {
+        writer.workspace_id() != prepared.replacement.workspace_id()
+            || writer.session_id() != prepared.replacement.session_id()
+    }) else {
         return Ok(());
-    }
+    };
     Err(ManagedRehostError::refused(
         "hmux_managed_rehost_target_conflict",
         managed_create_ledger::ManagedCreateAdmissionError::ConversationWriterConflict {
