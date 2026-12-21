@@ -321,6 +321,7 @@ function preflight() {
     const { published } = admission(workflowSha, versionsAt(workflowSha)[0]);
     sourceSha = newestBetaSource(firstParents(workflowSha, BETA_SOURCE_DEPTH), {
       since: (sha) => `v${published ?? versionsAt(sha)[0]}`,
+      log: (line) => console.error(line),
     });
   } else {
     sourceSha = workflowSha;

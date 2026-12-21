@@ -87,15 +87,22 @@ export function ciEvidenceGaps(listing) {
 }
 
 // Files a release runs from its workflow commit, or that set how they run,
-// besides every workflow and every script but tests: the toolchain and package
-// pins, and what the release workflows' scripts import from outside scripts/
-// (release-gate.test.mjs keeps that list whole).
+// besides every workflow, every script but tests and Cargo's configuration
+// (the source is checked out below the workflow checkout, and Cargo reads the
+// configuration of every folder above it): the toolchain and package pins,
+// what the launch check reads from the workflow checkout, and what the release
+// workflows' scripts import from outside scripts/ (release-gate.test.mjs keeps
+// that list whole).
 const RELEASE_TOOLING_FILES = new Set([
   ".node-version",
+  "Cargo.lock",
+  "Cargo.toml",
   "package.json",
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
   "rust-toolchain.toml",
+  "src-tauri/macos-release.entitlements",
+  "src-tauri/tauri.beta.conf.json",
   "cli/lib/agent-registry-file.mjs",
   "cli/lib/fd-verified-read.mjs",
   "cli/lib/older-readers.mjs",
@@ -109,7 +116,7 @@ const RELEASE_TOOLING_FILES = new Set([
  * the programs scripts start are no imports a scan could follow.
  */
 export function isReleaseTooling(path) {
-  if (RELEASE_TOOLING_FILES.has(path) || path.startsWith(".github/")) return true;
+  if (RELEASE_TOOLING_FILES.has(path) || path.startsWith(".github/") || path.startsWith(".cargo/")) return true;
   return path.startsWith("scripts/") && !/\.test\.[cm]?[jt]sx?$/.test(path);
 }
 
@@ -185,8 +192,9 @@ export function releaseCiEvidence({ gh, api, repository, checksReach, checkFiles
     }
   }
 
-  // The CI a staged or published version's commits need. A Beta's source and
-  // workflow commits passed betaCi in the release run's source job, which
+  // The CI a staged or published version's commits need. A Beta's source
+  // passed betaCi, and its workflow commit betaWorkflowCi, in the release run's
+  // source job, which
   // publication requires to have succeeded; the lists of recent runs it read
   // reach back about a day, so it is not repeated. Its tag commit differs from
   // its source only in the version files, which checkVersionCommit has just
@@ -199,16 +207,20 @@ export function releaseCiEvidence({ gh, api, repository, checksReach, checkFiles
   // The commit a Beta of main builds (#2866): the newest of `history`, main's
   // first-parent commits newest first, that betaCi admits, each against the
   // tag `since(sha)` names. A Beta never waits for a commit that isn't checked
-  // yet, or whose check failed: it builds the one below it that is.
-  function newestBetaSource(history, { since = () => undefined } = {}) {
+  // yet, or whose check failed: it builds the one below it that is. `log`
+  // hears why each commit above it was passed over.
+  function newestBetaSource(history, { since = () => undefined, log = () => {} } = {}) {
     let newest;
     for (const sha of history) {
       try {
         betaCi(sha, { since: since(sha) });
         return sha;
       } catch (error) {
-        // Only a missing check moves on; a GitHub read that failed stops.
+        // betaCi's refusal moves on, also when one commit's runs couldn't be
+        // read: the Beta then builds an older checked commit, never an
+        // unchecked one. A failure to read main's checked commits stops.
         if (!String(error?.message).startsWith("release_beta_ci_required")) throw error;
+        log(`Not building ${sha}: ${error.message}`);
         newest ??= error.message;
       }
     }

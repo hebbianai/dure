@@ -1011,8 +1011,10 @@ describe("a Beta builds main's newest commit its checks reached, not one with a 
     value.change({ routes: checks({ main: [green], queue: [[first, green], [head, first]] }) });
     const result = value.run(script, "preflight");
     expect(result.status).toBe(1);
+    // It builds green, below the change, and the head that runs it needs a run of every suite.
     expect(result.stderr).toContain(
-      `release_beta_ci_required: ${head} (the checks changed since v0.2.28: scripts/public-ci.mjs); release_exact_ci_required: ${head}`,
+      `release_beta_workflow_ci_required: ${head} (the release tooling differs from ${green}: scripts/public-ci.mjs); ` +
+        `release_beta_ci_required: ${head} (the checks changed since v0.2.28: scripts/public-ci.mjs); release_exact_ci_required: ${head}`,
     );
     expect(writes(value)).toEqual([]);
     value.change({ ciConclusions: { [head]: "success" } });

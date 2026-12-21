@@ -215,7 +215,7 @@ describe("release CI job evidence", () => {
 });
 
 describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
-  test("is every workflow, every script but tests and the toolchain and package pins", () => {
+  test("is every workflow, every script but tests, Cargo's configuration, the pins and what the launch check reads", () => {
     for (const path of [
       ".github/workflows/release.yml",
       ".github/workflows/linux-desktop-build.yml",
@@ -227,6 +227,10 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
       "pnpm-lock.yaml",
       ".node-version",
       "rust-toolchain.toml",
+      ".cargo/config.toml",
+      "Cargo.toml",
+      "src-tauri/macos-release.entitlements",
+      "src-tauri/tauri.beta.conf.json",
       "cli/lib/older-readers.mjs",
     ]) {
       expect(isReleaseTooling(path), path).toBe(true);
@@ -239,7 +243,8 @@ describe("release tooling: what a Beta's workflow commit runs (#2866)", () => {
       "hmux/Cargo.toml",
       "cli/lib/accounts-command.mjs",
       "docs/release.md",
-      "src-tauri/tauri.beta.conf.json",
+      "src-tauri/tauri.conf.json",
+      "hmux/.cargo/config.toml",
     ]) {
       expect(isReleaseTooling(path), path).toBe(false);
     }
