@@ -2031,14 +2031,15 @@ describe("dure run and spawn CLI", () => {
     const root = temporaryRoot();
     const remote = installRunRemoteFixture(root);
     const environment = { DURE_AGENT_SPAWN_LOG: remote.log, PATH: `${remote.bin}:${process.env.PATH}` };
-    for (const separator of [[], ["--"]]) {
-      const result = runCli(root, [command, ...separator, "hello", "--json"], environment);
+    for (const message of [["--", "hello"], ["hello", "--"]]) {
+      const result = runCli(root, [command, ...message, "--json"], environment);
       expect(result.status).toBe(2);
       expect(result.stderr).toBe("--json came after the message; put options before the message or before --\n");
       expect(existsSync(remote.log)).toBe(false);
     }
     for (const [args, text] of [
       [["use --json here"], "use --json here"],
+      [["hello", "--name", "after-text", "--json"], "hello"],
       [["--", "-dash", "--unknown"], "-dash --unknown"],
     ]) {
       const result = runCli(root, [command, "--project", "dure", "--provider", "codex", "--backend", "remote-a",
