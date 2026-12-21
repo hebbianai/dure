@@ -112,7 +112,7 @@ describe("isolated script test user", () => {
 
   // The helper's own lines, with stand-ins for the system commands and with a
   // folder of this test as the user's repository copy.
-  function runAsUser(args, { ps = "exit 1", sudo = "exit 0" } = {}) {
+  function runAsUser(args, { ps = "exit 1", sudo = "exit 0", environment = {} } = {}) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "ci-script-test-user-"));
     temporaryDirectories.push(directory);
     const home = path.join(directory, "home");
@@ -130,7 +130,7 @@ describe("isolated script test user", () => {
     command("sleep", "exit 0");
     const result = spawnSync("sh", [path.join(directory, "helper.sh"), ...args], {
       encoding: "utf8",
-      env: { PATH: `${directory}${path.delimiter}${process.env.PATH}`, HOME: home, GITHUB_ACTIONS: "true" },
+      env: { PATH: `${directory}${path.delimiter}${process.env.PATH}`, HOME: home, GITHUB_ACTIONS: "true", ...environment },
     });
     const calls = path.join(directory, "sudo-calls");
     return { ...result, home, directory, repository, sudoCalls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [] };
@@ -150,6 +150,15 @@ describe("isolated script test user", () => {
     expect(toolchain).toBe("1.97.1-x86_64-unknown-linux-gnu");
     expect(fs.realpathSync(where)).toBe(fs.realpathSync(result.repository));
     expect(entries).toBe("0");
+  });
+
+  // sudo hands on the runner's XDG_CONFIG_HOME, which this user can't read.
+  test.each(["run-as-user", "run-fresh-as-user"])("%s leaves out the runner's configuration folder", (action) => {
+    const result = runAsUser([action, "sh", "-c", 'echo "${XDG_CONFIG_HOME-unset}"'], {
+      environment: { XDG_CONFIG_HOME: "/home/runner/.config" },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("unset\n");
   });
 
   test("ends nothing when nothing is left", () => {

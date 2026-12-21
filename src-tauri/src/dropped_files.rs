@@ -588,6 +588,24 @@ fn save_under_a_free_name(folder: &Path, file: DecodedDroppedFile) -> Result<Str
     Err(format!("dropped_file_destination_exists: {file_name}"))
 }
 
+/// Saves a file a conversation carries at the path the person picked in the
+/// save dialog (#3114), whole or not at all. The dialog has already asked
+/// before replacing a file there, so one there is replaced.
+#[tauri::command(async)]
+pub(crate) fn save_file_as(path: String, data_b64: String) -> Result<(), String> {
+    let file_name = Path::new(&path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or_else(|| "dropped_files_destination_invalid: the path names no file".to_string())?;
+    let file = decode_payloads(vec![DroppedFilePayload {
+        data_b64,
+        file_name,
+    }])?
+    .pop()
+    .ok_or_else(|| "dropped_files_empty: at least one file is required".to_string())?;
+    crate::files::write_local_bytes(&path, &file.data).map(|_| ())
+}
+
 #[tauri::command(async)]
 pub(crate) fn save_temp_file(data_b64: String, file_name: String) -> Result<String, String> {
     let mut paths = save_temp_files(vec![DroppedFilePayload {
@@ -945,6 +963,33 @@ mod tests {
         assert!(decode_payloads_with_limits(oversized, 5, 4)
             .unwrap_err()
             .starts_with("dropped_files_total_limit:"));
+    }
+
+    #[test]
+    fn save_file_as_writes_the_same_bytes_and_replaces_a_file_there() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("board.png");
+        fs::write(&path, b"older").unwrap();
+        let bytes = [0x89, b'P', b'N', b'G', 0, 1, 2, 255];
+
+        save_file_as(
+            path.to_string_lossy().into_owned(),
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let names: Vec<_> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("board.png")]);
+        let missing = root.path().join("missing/board.png");
+        assert!(
+            save_file_as(missing.to_string_lossy().into_owned(), "AA==".into())
+                .unwrap_err()
+                .contains("directory does not exist")
+        );
     }
 
     #[test]
