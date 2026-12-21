@@ -3,7 +3,7 @@
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { allowShown } from "./approvalUnshown";
 import { type ApprovalAnswer, approvalAnswerProblem } from "./chat";
-import { needsYouKey } from "./homeNeedsYou";
+import { needsYouKey } from "./workWaits";
 import type { NeedsYouCard } from "./homeProjection";
 import type { ipc } from "./ipc";
 

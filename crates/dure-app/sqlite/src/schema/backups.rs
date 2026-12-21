@@ -110,6 +110,29 @@ pub(super) fn prune_backups(database_path: &Path) {
     }
 }
 
+/// Space used by one store's schema-upgrade backup files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreBackupsSummary {
+    pub count: usize,
+    pub bytes: u64,
+}
+
+/// Lists the backup files of `database_path` and sums their sizes on disk.
+pub fn migration_backups_summary(database_path: &Path) -> StoreBackupsSummary {
+    let mut count = 0;
+    let mut bytes = 0_u64;
+    for backup in store_backups(database_path) {
+        if let Ok(metadata) = std::fs::metadata(&backup.path)
+            && metadata.is_file()
+        {
+            count += 1;
+            bytes = bytes.saturating_add(metadata.len());
+        }
+    }
+    StoreBackupsSummary { count, bytes }
+}
+
 /// A backup file of one store, ordered by when it was taken.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct StoreBackup {

@@ -1,5 +1,66 @@
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, relative } from "node:path";
 import { spawnSync } from "./program-launch.mjs";
 import { CALLER_AGENT_ID_ENVIRONMENT } from "./contracts/caller-agent-environment.mjs";
+
+function isInsideDirectory(candidate, directory) {
+  const offset = relative(directory, candidate);
+  return offset === "" || (!offset.startsWith("..") && !isAbsolute(offset));
+}
+
+function isExistingDirectory(path) {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function resolvedOrSelf(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/** A safe working directory for a detached local backend when this process is
+ * running inside a Linux AppImage mount (`APPDIR` with `AppRun`): uses the
+ * folder the person launched from (`OWD`) when it still exists outside the
+ * image, else `HOME`. Returns `undefined` when outside an AppImage so callers
+ * keep their own working directory. */
+export function localBackendServiceWorkingDirectory(
+  environment = process.env,
+  currentWorkingDirectory = process.cwd(),
+  platform = process.platform,
+) {
+  if (platform === "win32") return undefined;
+  const appDir = environment.APPDIR;
+  if (!appDir || !isAbsolute(appDir) || !existsSync(join(appDir, "AppRun"))) {
+    return undefined;
+  }
+  const imageFolders = [appDir];
+  const resolvedAppDir = resolvedOrSelf(appDir);
+  if (resolvedAppDir !== appDir) imageFolders.push(resolvedAppDir);
+  const insideImage = (candidate) => {
+    const resolved = resolvedOrSelf(candidate);
+    return imageFolders.some(
+      (folder) => isInsideDirectory(candidate, folder) || isInsideDirectory(resolved, folder),
+    );
+  };
+  if (!insideImage(currentWorkingDirectory)) return undefined;
+  for (const candidate of [environment.OWD, environment.HOME]) {
+    if (
+      candidate &&
+      isAbsolute(candidate) &&
+      isExistingDirectory(candidate) &&
+      !insideImage(candidate)
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
 
 /** Environment for a new local backend generation. Runtime identities travel
  * in validated arguments, never inherited Hmux selector variables, and the

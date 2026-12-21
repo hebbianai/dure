@@ -482,3 +482,37 @@ async fn a_multi_step_additive_upgrade_takes_no_copy() {
         "upgrading through purely additive steps (86 -> 90) must take no copy"
     );
 }
+
+#[test]
+fn migration_backups_summary_counts_only_this_stores_backups() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.join(STORE);
+    assert_eq!(
+        super::migration_backups_summary(&path),
+        super::StoreBackupsSummary { count: 0, bytes: 0 }
+    );
+    std::fs::write(
+        root.join(format!("{STORE}.schema-51-to-52.1000.7.0.0.bak")),
+        vec![1_u8; 100],
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(format!("{STORE}.schema-52-to-53.2000.7.1.0.bak")),
+        vec![2_u8; 250],
+    )
+    .unwrap();
+    std::fs::write(root.join(format!("{STORE}.manual.bak")), vec![3_u8; 999]).unwrap();
+    std::fs::write(
+        root.join("other.sqlite.schema-1-to-2.1000.7.0.0.bak"),
+        vec![4_u8; 999],
+    )
+    .unwrap();
+    assert_eq!(
+        super::migration_backups_summary(&path),
+        super::StoreBackupsSummary {
+            count: 2,
+            bytes: 350,
+        }
+    );
+}

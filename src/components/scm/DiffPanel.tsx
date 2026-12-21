@@ -334,7 +334,7 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
         readFailure === null ? (
           <LoadingStatus className="min-h-0 flex-1" />
         ) : (
-          <GitFailureScreen failure={readFailure} onRefresh={refresh} busy={busy} />
+          <GitFailureScreen failure={readFailure} hostId={sshHostId} onRefresh={refresh} busy={busy} />
         )
       ) : (
       <div className="flex min-h-0 flex-1">

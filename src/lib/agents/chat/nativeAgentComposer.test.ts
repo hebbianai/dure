@@ -98,20 +98,42 @@ describe("native conversation composer", () => {
 			kind: "ready",
 			whileWorking: true,
 		});
-		// Only the program's own word that it is working opens Send: a
+		// Only the program's own word opens Send during a working turn: a
 		// program that reports nothing may be showing a dialog.
+		expect(
+			nativeAgentChatComposerState({
+				...working,
+				runtime: busy,
+				pending: [],
+			}),
+		).toEqual({ kind: "disabled", reason: "unreported" });
+		// After an Escape interrupt, the Host keeps activity at working while
+		// the program reports itself at rest; Send opens as a new prompt (#1727).
 		for (const programStatus of [
-			undefined,
 			{ state: "idle" },
 			{ state: "done" },
+			{ state: "error" },
 		] as const) {
+			for (const inputWhileWorking of [
+				"accepted",
+				"host_predates",
+				"idle_only",
+			] as const) {
+				expect(
+					nativeAgentChatComposerState({
+						...working,
+						runtime: { ...busy, programStatus },
+						inputWhileWorking,
+						pending: [],
+					}),
+				).toEqual({ kind: "ready" });
+			}
 			expect(
-				nativeAgentChatComposerState({
-					...working,
-					runtime: { ...busy, ...(programStatus ? { programStatus } : {}) },
-					pending: [],
+				nativeAgentChatRest({
+					runtime: { ...busy, programStatus, turnCompletedCount: "4" },
+					state: "working",
 				}),
-			).toEqual({ kind: "disabled", reason: "unreported" });
+			).toEqual({ idle: true, turnCompletedCount: "4" });
 		}
 		// The provider queues each message after the ones before it, so
 		// messages the agent has not taken up hold nothing: not one sent at the
@@ -138,8 +160,16 @@ describe("native conversation composer", () => {
 		});
 		expect(held).toEqual({ kind: "disabled", reason: "unconfirmed" });
 		expect(nativeAgentChatComposerReason(held)).toBeNull();
-		// The Host reports the turn over while the provider still holds what
-		// was queued into it: that holds nothing either.
+		// The Host owns queued turns (#2362): while the queued turn runs, the
+		// Host keeps activity at working so the composer stays in whileWorking
+		// mode and rest stays false; once the Host reports waiting, rest is
+		// true and a new message is no longer queued.
+		expect(
+			nativeAgentChatRest({
+				runtime: { ...working.runtime, turnCompletedCount: "4" },
+				state: "working",
+			}),
+		).toEqual({ idle: false, turnCompletedCount: "4" });
 		const over = { ...working, runtime: idle, state: "waiting" } as const;
 		expect(
 			nativeAgentChatComposerState({
@@ -153,24 +183,28 @@ describe("native conversation composer", () => {
 				pending: [{ whileWorking: true }, {}],
 			}),
 		).toEqual({ kind: "disabled", reason: "pending" });
-		// Told of no begin, it also does while the queued messages run as a
-		// turn of their own, which the program itself says: a message sent then
-		// is queued into that turn.
-		const unannounced = {
-			...over,
-			runtime: { ...idle, programStatus: { state: "working" } },
-			pending: [{}],
-		} as const;
-		expect(nativeAgentChatComposerState(unannounced)).toEqual({
-			kind: "ready",
-			whileWorking: true,
-		});
-		expect(
-			nativeAgentChatComposerState({
-				...unannounced,
-				inputWhileWorking: "idle_only",
-			}),
-		).toEqual({ kind: "disabled", reason: "pending" });
+		// Even if the program briefly reports working after the Host settled
+		// the turn, the Host's published state decides: no duplicate queue
+		// state machine overrides it (#2362).
+		for (const program of ["working", "done", "idle", "error"] as const) {
+			expect(
+				nativeAgentChatComposerState({
+					...over,
+					runtime: { ...idle, programStatus: { state: program } },
+					pending: [],
+				}),
+			).toEqual({ kind: "ready" });
+			expect(
+				nativeAgentChatRest({
+					runtime: {
+						...idle,
+						programStatus: { state: program },
+						turnCompletedCount: "4",
+					},
+					state: "waiting",
+				}),
+			).toEqual({ idle: true, turnCompletedCount: "4" });
+		}
 		// Typed text and Enter would answer an approval: the card answers it.
 		expect(
 			nativeAgentChatComposerState({
@@ -189,27 +223,7 @@ describe("native conversation composer", () => {
 				pending: [],
 			}),
 		).toEqual({ kind: "disabled", reason: "attention" });
-		// The working turn is never an idle prompt for idle-only rules, nor is
-		// one the program still works past: its Stop hooks run, or the messages
-		// queued into it do.
 		expect(idles({ runtime: busy, state: "working" })).toBe(false);
-		for (const [program, rests] of [
-			["working", false],
-			["done", true],
-			["idle", true],
-			["error", true],
-		] as const) {
-			expect(
-				nativeAgentChatRest({
-					runtime: {
-						...idle,
-						programStatus: { state: program },
-						turnCompletedCount: "4",
-					},
-					state: "waiting",
-				}),
-			).toEqual({ idle: rests, queueEmpty: rests, turnCompletedCount: "4" });
-		}
 	});
 
 	/** A lead whose turn ended with child agents, shells, monitors or a
@@ -243,21 +257,16 @@ describe("native conversation composer", () => {
 				).toEqual({ kind: "ready" });
 			}
 		}
-		// Whether something is queued is the program's word: it may say it works
-		// for the background work, or for its Stop hooks.
-		for (const [program, queueEmpty] of [
-			["working", false],
-			["done", true],
-		] as const) {
+		// With only background work running after the turn ended, the Host
+		// reports the turn over regardless of programStatus (#2362).
+		for (const program of ["working", "done"] as const) {
 			expect(
 				nativeAgentChatRest({
 					...background,
 					runtime: { ...background.runtime, programStatus: { state: program } },
 				}),
-			).toMatchObject({ idle: true, queueEmpty });
+			).toMatchObject({ idle: true });
 		}
-		// Messages queued into the turn may still wait for its Stop hooks, and
-		// the provider takes this one after them.
 		expect(
 			nativeAgentChatComposerState({
 				...background,
@@ -268,7 +277,7 @@ describe("native conversation composer", () => {
 				pending: [{ whileWorking: true }],
 				inputWhileWorking: "accepted",
 			}),
-		).toEqual({ kind: "ready", whileWorking: true });
+		).toEqual({ kind: "ready" });
 		// A dialog or a wait for the person still holds it.
 		expect(
 			nativeAgentChatComposerState({

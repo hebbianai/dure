@@ -7,6 +7,7 @@ pub(crate) enum IdleRetirementDecision {
     Preserve(SessionRetirementReceiptReason),
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct IdleRetirementInput<'a> {
     /// A configured lifetime policy or an explicit manual sweep authorizes
     /// evaluation. Ordinary detach/EOF never reaches this function.
@@ -85,10 +86,39 @@ pub(crate) fn evaluate_idle_retirement(input: IdleRetirementInput<'_>) -> IdleRe
     IdleRetirementDecision::Eligible
 }
 
+/// Evaluates idle retirement against a coalesced snapshot, reconfirming once
+/// with a fresh snapshot when the exact provider generation still matches but
+/// the cached snapshot reports `ProviderIdentityChanged`.
+///
+/// A cached census can retain a transient startup/re-exec or stuck fallback
+/// command line such as `(sh)` or `[sh]` even though the expected provider
+/// process is running normally.
+pub(crate) fn evaluate_idle_retirement_with_fresh_recheck(
+    input: IdleRetirementInput<'_>,
+    fresh_snapshot: impl FnOnce() -> Option<ProcessSnapshot>,
+) -> IdleRetirementDecision {
+    let decision = evaluate_idle_retirement(input);
+    if input.provider_identity_matches
+        && decision
+            == IdleRetirementDecision::Preserve(
+                SessionRetirementReceiptReason::ProviderIdentityChanged,
+            )
+    {
+        if let Some(fresh) = fresh_snapshot() {
+            return evaluate_idle_retirement(IdleRetirementInput {
+                snapshot: Some(&fresh),
+                ..input
+            });
+        }
+    }
+    decision
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hebbian_process_sampler::ProcessRecord;
+    use std::cell::Cell;
 
     fn snapshot(processes: Vec<ProcessRecord>) -> ProcessSnapshot {
         ProcessSnapshot {
@@ -161,5 +191,53 @@ mod tests {
                 SessionRetirementReceiptReason::ProviderIdentityChanged
             )
         );
+    }
+
+    #[test]
+    fn stale_fallback_command_rechecks_with_a_fresh_snapshot() {
+        for stale_command in ["(zsh)", "[zsh]"] {
+            let stale = snapshot(vec![process(42, 1, 42, stale_command)]);
+            let fresh = snapshot(vec![process(42, 1, 42, "/bin/zsh")]);
+            let calls = Cell::new(0);
+            let decision =
+                evaluate_idle_retirement_with_fresh_recheck(input(Some(&stale)), || {
+                    calls.set(calls.get() + 1);
+                    Some(fresh.clone())
+                });
+            assert_eq!(decision, IdleRetirementDecision::Eligible);
+            assert_eq!(calls.get(), 1);
+        }
+    }
+
+    #[test]
+    fn fresh_recheck_still_preserves_when_program_changed_or_fresh_read_unavailable() {
+        let stale = snapshot(vec![process(42, 1, 42, "sleep")]);
+        let fresh = snapshot(vec![process(42, 1, 42, "sleep")]);
+        assert_eq!(
+            evaluate_idle_retirement_with_fresh_recheck(input(Some(&stale)), || Some(fresh)),
+            IdleRetirementDecision::Preserve(
+                SessionRetirementReceiptReason::ProviderIdentityChanged
+            )
+        );
+        assert_eq!(
+            evaluate_idle_retirement_with_fresh_recheck(input(Some(&stale)), || None),
+            IdleRetirementDecision::Preserve(
+                SessionRetirementReceiptReason::ProviderIdentityChanged
+            )
+        );
+
+        let calls = Cell::new(0);
+        let mut mismatched_start = input(Some(&stale));
+        mismatched_start.provider_identity_matches = false;
+        assert_eq!(
+            evaluate_idle_retirement_with_fresh_recheck(mismatched_start, || {
+                calls.set(calls.get() + 1);
+                Some(snapshot(vec![process(42, 1, 42, "/bin/zsh")]))
+            }),
+            IdleRetirementDecision::Preserve(
+                SessionRetirementReceiptReason::ProviderIdentityChanged
+            )
+        );
+        assert_eq!(calls.get(), 0);
     }
 }
