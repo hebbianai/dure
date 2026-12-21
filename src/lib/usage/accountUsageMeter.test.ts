@@ -28,7 +28,6 @@ const usage = (input: number): ProviderUsage => ({
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 });
 
@@ -354,7 +353,6 @@ describe("account usage meters", () => {
 			usedPercentWeekly: 55,
 			resetsAt: 300,
 			weeklyResetsAt: 400,
-			usedPercentCapturedAt: 100,
 		});
 		// Without a check, or once every window it read has reset, the
 		// session logs' reading is the account's.

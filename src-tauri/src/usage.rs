@@ -98,9 +98,6 @@ pub struct ProviderUsage {
     pub resets_at: Option<u64>,
     /// Codex만: 주간 한도 리셋 시각(epoch seconds)
     pub weekly_resets_at: Option<u64>,
-    /// 한도 실측 수집 시각(epoch seconds). Claude는 statusLine 하한,
-    /// Codex는 App Server의 마지막 성공 snapshot이다.
-    pub used_percent_captured_at: Option<u64>,
     /// Codex만: limit_id별 최신 한도. 일반/모델별 예산을 합치지 않는다.
     pub rate_limits: Vec<CodexRateLimitUsage>,
 }
@@ -194,7 +191,6 @@ pub struct ProviderStats {
     pub used_percent_weekly: Option<f64>,
     pub resets_at: Option<u64>,
     pub weekly_resets_at: Option<u64>,
-    pub used_percent_captured_at: Option<u64>,
     pub rate_limits: Vec<CodexRateLimitUsage>,
     /// 날짜별 토큰 합계 (오래된→최신)
     pub daily: Vec<DayTokens>,
@@ -218,7 +214,6 @@ impl From<ProviderStats> for ProviderUsage {
             used_percent_weekly: s.used_percent_weekly,
             resets_at: s.resets_at,
             weekly_resets_at: s.weekly_resets_at,
-            used_percent_captured_at: s.used_percent_captured_at,
             rate_limits: s.rate_limits,
         }
     }
@@ -374,7 +369,7 @@ impl ClaudeAccumulator {
         }
     }
 
-    fn finish(self, app_root: &Path, now: u64) -> ProviderStats {
+    fn finish(self) -> ProviderStats {
         let mut report = ProviderStats { sessions: self.sessions, ..Default::default() };
         let mut daily: BTreeMap<String, u64> = BTreeMap::new();
         let mut fold = |record: TokenCounts, date: String, report: &mut ProviderStats| {
@@ -393,13 +388,6 @@ impl ClaudeAccumulator {
         }
         report.total = report.input + report.output + report.cache_read + report.cache_write;
         report.daily = daily_vec(daily);
-
-        let latest = crate::claude_collector::latest_reading_path(app_root);
-        if let Ok(content) = fs::read_to_string(latest) {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&content) {
-                apply_claude_cached_rate_limits(&value, now, &mut report);
-            }
-        }
         report
     }
 }
@@ -416,37 +404,7 @@ fn claude_stats(
     visit_claude_files(home, since_iso, since, cache, None, |mtime, records| {
         accumulator.absorb_file(mtime, records, since_iso, since_epoch);
     });
-    accumulator.finish(&locations.app_root, now_secs())
-}
-
-/// statusLine 수집기 캐시(`{captured_at, rate_limits:{five_hour,seven_day}}`) →
-/// Claude의 실측 5h/주간 %. 창이 이미 리셋됐으면(now >= resets_at) 그 창 값은
-/// 버린다 — 스냅샷이 더 이상 현재 창을 설명하지 않는다. 살아 있는 창의 %는
-/// 수집 시각 이후 사용이 빠졌을 수 있는 "하한"이며, captured_at을 같이 넘겨
-/// 프론트가 수집 시점을 표시하게 한다.
-fn apply_claude_cached_rate_limits(v: &serde_json::Value, now: u64, r: &mut ProviderStats) {
-    let Some(rl) = v.get("rate_limits") else { return };
-    let captured = v.get("captured_at").and_then(|x| x.as_u64());
-    let window = |key: &str| -> Option<(f64, u64)> {
-        let b = rl.get(key)?;
-        let pct = b.get("used_percentage").and_then(|x| x.as_f64())?;
-        let resets = b.get("resets_at").and_then(|x| x.as_u64())?;
-        (resets > now).then_some((pct, resets))
-    };
-    let mut applied = false;
-    if let Some((pct, resets)) = window("five_hour") {
-        r.used_percent = Some(pct);
-        r.resets_at = Some(resets);
-        applied = true;
-    }
-    if let Some((pct, resets)) = window("seven_day") {
-        r.used_percent_weekly = Some(pct);
-        r.weekly_resets_at = Some(resets);
-        applied = true;
-    }
-    if applied {
-        r.used_percent_captured_at = captured;
-    }
+    accumulator.finish()
 }
 
 /// Codex rate_limits 객체 → ProviderStats의 5h/weekly 사용률·리셋 시각.
@@ -996,10 +954,6 @@ fn epoch_seconds(time: SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
-fn now_secs() -> u64 {
-    epoch_seconds(SystemTime::now())
-}
-
 fn recent_window(now: SystemTime, hours: u64) -> (String, SystemTime, u64) {
     let since = now - std::time::Duration::from_secs(hours * 3600);
     let epoch = epoch_seconds(since);
@@ -1064,7 +1018,6 @@ fn usage_recent_snapshot_at(
     bindings: &HashMap<String, ConversationCredential>,
 ) -> UsageRecentSnapshot {
     let started = Instant::now();
-    let now_epoch = epoch_seconds(now);
     let (since_5_iso, _, since_5_epoch) = recent_window(now, 5);
     let (since_24_iso, since_24, since_24_epoch) = recent_window(now, 24);
     // Exact 24h windows need raw timestamps only near the moving boundary;
@@ -1121,8 +1074,8 @@ fn usage_recent_snapshot_at(
                 );
             },
         );
-        let five_claude = five_claude.finish(app_root, now_epoch);
-        let day_claude = day_claude.finish(app_root, now_epoch);
+        let five_claude = five_claude.finish();
+        let day_claude = day_claude.finish();
         let (five_codex, five_accounts) = finish_codex_recent(five_total, five_per);
         let (day_codex, day_accounts) = finish_codex_recent(day_total, day_per);
 
@@ -1232,71 +1185,6 @@ mod tests {
         assert_eq!(r.resets_at, None);
         assert_eq!(r.used_percent_weekly, Some(38.0));
         assert_eq!(r.weekly_resets_at, Some(999));
-    }
-
-    #[test]
-    fn claude_cache_applies_live_windows() {
-        let v = json!({
-            "captured_at": 1000,
-            "rate_limits": {
-                "five_hour": {"used_percentage": 23.5, "resets_at": 5000},
-                "seven_day": {"used_percentage": 41.2, "resets_at": 9000},
-            },
-        });
-        let mut r = ProviderStats::default();
-        apply_claude_cached_rate_limits(&v, 2000, &mut r);
-        assert_eq!(r.used_percent, Some(23.5));
-        assert_eq!(r.resets_at, Some(5000));
-        assert_eq!(r.used_percent_weekly, Some(41.2));
-        assert_eq!(r.weekly_resets_at, Some(9000));
-        assert_eq!(r.used_percent_captured_at, Some(1000));
-    }
-
-    #[test]
-    fn claude_cache_drops_reset_window_keeps_live_one() {
-        // 5h 창은 이미 리셋됨(now >= resets_at) — 주간만 살아 있다.
-        let v = json!({
-            "captured_at": 1000,
-            "rate_limits": {
-                "five_hour": {"used_percentage": 90.0, "resets_at": 1500},
-                "seven_day": {"used_percentage": 41.2, "resets_at": 9000},
-            },
-        });
-        let mut r = ProviderStats::default();
-        apply_claude_cached_rate_limits(&v, 2000, &mut r);
-        assert_eq!(r.used_percent, None);
-        assert_eq!(r.resets_at, None);
-        assert_eq!(r.used_percent_weekly, Some(41.2));
-        assert_eq!(r.used_percent_captured_at, Some(1000));
-    }
-
-    #[test]
-    fn claude_cache_fully_expired_leaves_stats_untouched() {
-        let v = json!({
-            "captured_at": 1000,
-            "rate_limits": {
-                "five_hour": {"used_percentage": 90.0, "resets_at": 1500},
-            },
-        });
-        let mut r = ProviderStats::default();
-        apply_claude_cached_rate_limits(&v, 9999, &mut r);
-        assert_eq!(r.used_percent, None);
-        assert_eq!(r.used_percent_captured_at, None);
-    }
-
-    #[test]
-    fn claude_cache_ignores_malformed_windows() {
-        let v = json!({
-            "rate_limits": {
-                "five_hour": {"used_percentage": "many"},
-                "seven_day": {"resets_at": 9000},
-            },
-        });
-        let mut r = ProviderStats::default();
-        apply_claude_cached_rate_limits(&v, 2000, &mut r);
-        assert_eq!(r.used_percent, None);
-        assert_eq!(r.used_percent_weekly, None);
-        assert_eq!(r.used_percent_captured_at, None);
     }
 
     #[test]

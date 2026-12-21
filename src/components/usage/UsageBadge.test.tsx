@@ -101,14 +101,45 @@ function provider(over: Partial<ProviderUsage> = {}): ProviderUsage {
 		usedPercentWeekly: null,
 		resetsAt: null,
 		weeklyResetsAt: null,
-		usedPercentCapturedAt: null,
 		rateLimits: [],
 		...over,
 	};
 }
 
+/** The default Claude login's 5-hour and weekly windows as its statusLine
+ * read them, `capturedAt` seconds ago by default now: the report serves
+ * Claude's limits per login, never on the provider's usage. */
+interface ClaudeReading {
+	usedPercent?: number;
+	resetsAt?: number;
+	usedPercentWeekly?: number;
+	weeklyResetsAt?: number;
+	capturedAt?: number;
+}
+
+function defaultClaudeLogin(reading: ClaudeReading): AccountLoginUsage[] {
+	const { usedPercent, usedPercentWeekly } = reading;
+	if (usedPercent == null && usedPercentWeekly == null) return [];
+	return [
+		servedLogin(null, {
+			capturedAt: reading.capturedAt ?? Math.floor(Date.now() / 1000),
+			fiveHour:
+				usedPercent == null
+					? null
+					: { usedPercent, resetsAt: reading.resetsAt ?? null },
+			weekly:
+				usedPercentWeekly == null
+					? null
+					: {
+							usedPercent: usedPercentWeekly,
+							resetsAt: reading.weeklyResetsAt ?? null,
+						},
+		}),
+	];
+}
+
 function mockUsage(
-	claude: Partial<ProviderUsage>,
+	claude: ClaudeReading,
 	codex: Partial<ProviderUsage> = {},
 	accounts: {
 		claudeLogins?: AccountLoginUsage[];
@@ -119,9 +150,9 @@ function mockUsage(
 	} = {},
 ) {
 	usageRecentMock.mockResolvedValue({
-		claude: provider(claude),
+		claude: provider(),
 		codex: provider(codex),
-		claudeLogins: accounts.claudeLogins ?? [],
+		claudeLogins: accounts.claudeLogins ?? defaultClaudeLogin(claude),
 		codexAccounts: accounts.codexAccounts ?? [],
 		codexAccountSnapshots: accounts.codexSnapshots ?? [],
 		codexLogins: (accounts.codexSnapshots ?? []).map(codexLogin),
@@ -326,8 +357,9 @@ describe("UsageBadge", () => {
 			);
 			expect((refresh as HTMLButtonElement).disabled).toBe(false);
 			const updated = {
-				claude: provider({ usedPercent: 33 }),
+				claude: provider(),
 				codex: provider({ usedPercent: 44 }),
+				claudeLogins: defaultClaudeLogin({ usedPercent: 33 }),
 			};
 			usageRefreshMock.mockResolvedValueOnce({
 				fiveHours: updated,
@@ -369,8 +401,9 @@ describe("UsageBadge", () => {
 			const refresh = screen.getByRole("button", { name: "새로고침" });
 			expect(refresh.getAttribute("aria-busy")).toBe("true");
 			const updated = {
-				claude: provider({ usedPercent: 33 }),
+				claude: provider(),
 				codex: provider({ usedPercent: 44 }),
+				claudeLogins: defaultClaudeLogin({ usedPercent: 33 }),
 			};
 			finish({ fiveHours: updated, twentyFourHours: updated });
 			await waitFor(() =>
@@ -408,7 +441,7 @@ describe("UsageBadge", () => {
 		mockUsage({
 			usedPercent: 23.4,
 			resetsAt: now + 3600,
-			usedPercentCapturedAt: now - 120,
+			capturedAt: now - 120,
 		});
 		render(<UsageBadge />);
 		await screen.findByLabelText(CLAUDE_METER);
@@ -702,7 +735,7 @@ describe("UsageBadge", () => {
 		mockUsage({
 			usedPercentWeekly: 42,
 			weeklyResetsAt: now + 5 * 86400,
-			usedPercentCapturedAt: now - 300,
+			capturedAt: now - 300,
 		});
 		render(<UsageBadge />);
 		fireEvent.click(await screen.findByLabelText(CLAUDE_METER));
@@ -1357,7 +1390,7 @@ describe("UsageBadge", () => {
 	it("활성 Claude 계정을 바꾸면 그 계정의 실측 한도가 표시된다", async () => {
 		const now = Math.floor(Date.now() / 1000);
 		mockUsage(
-			{ usedPercent: 63 },
+			{},
 			{},
 			{
 				claudeLogins: [
@@ -1394,7 +1427,7 @@ describe("UsageBadge", () => {
 	it("수집 이력이 없는 Claude 계정은 다른 계정 %를 빌려오지 않는다", async () => {
 		const now = Math.floor(Date.now() / 1000);
 		mockUsage(
-			{ usedPercent: 63 },
+			{},
 			{},
 			{
 				claudeLogins: [
