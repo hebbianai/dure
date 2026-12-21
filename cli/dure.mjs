@@ -3481,8 +3481,6 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       Uncertain app-independent delivery is checked in Chat, never sent twice
   dure notify [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--json] <message...>
                                       Send the person a message, and an agent's files or question; --withdraw SEQ takes one back
-  dure secret run NAME=LABEL [--] <command> [arguments...]
-                                      Run a command with a password, key or code the person gives; the agent never reads it
   dure enter <name> [--draft-wait SECONDS] [--ignore-draft]
                                       Send Enter to submit the current prompt; waits like dure send
                                       while the user has a draft or the agent shows a question or dialog

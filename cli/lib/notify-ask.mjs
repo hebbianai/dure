@@ -63,7 +63,7 @@ const NOT_ASKED = Object.freeze({
   control_character: "A choice or a field holds a control character.",
   invisible_character: "A choice or a field holds a character nobody sees, or one that reorders text.",
   repeated: "Two choices, or two fields, have the same label.",
-  asks_for_secret: "A field is not for a password, a key or a token: a command that needs one gets it with dure secret run.",
+  asks_for_secret: "A field is not for a password, a key or a token: leave secrets out of messages.",
   too_many_open: "20 of your questions wait for the person. "
     + "Withdraw one that needs no answer any more first: dure notify --withdraw SEQ.",
 });

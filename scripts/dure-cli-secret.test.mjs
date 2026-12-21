@@ -147,7 +147,7 @@ describe("dure secret run (#2843)", () => {
     const refused = { notKept: "refused", refusal: { refused: "invalid_ask", why: "key_in_command" } };
     const key = secretRun({ answer: () => ({ result: { notAsked: refused } }) });
     expect(await key.call(["run", "KEY=deploy key", "./deploy.sh"])).toBe(1);
-    expect(key.output.stderr).toContain('Write "$NAME" in its place');
+    expect(key.output.stderr).toContain("looks like a key: take it out");
     const long = secretRun({ answer: () => ({ result: { notAsked: { ...refused, refusal: { refused: "invalid_ask", why: "command_too_long" } } } }) });
     await long.call(["run", "KEY=deploy key", "./deploy.sh"]);
     expect(long.output.stderr).toContain("put it in a script");
@@ -214,7 +214,7 @@ describe("the command's text, as a shell reads it back", () => {
     [["npm", "publish"], "npm publish"],
     [["psql", "-c", "select 1"], "psql -c 'select 1'"],
     [["echo", "it's"], "echo 'it'\\''s'"],
-    [["./deploy.sh", "--key", "$KEY"], "./deploy.sh --key '$KEY'"],
+    [["echo", "a$b"], "echo 'a$b'"],
     [["printf", ""], "printf ''"],
   ])("%j", (words, line) => {
     expect(commandLine(words)).toBe(line);

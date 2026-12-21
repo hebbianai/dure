@@ -144,7 +144,6 @@
       "orchestration.dispatch.deadline_v1",
       "phone_hub.v1",
       "team.v1",
-      "team.personal_secret.v1",
       "plugin.slack",
       "slack.connector.v1",
       "backend.scope.v1",

@@ -37,14 +37,18 @@ environment variable NAME. The agent never reads it.
   stops. A command that fails may run again with it within that hour.
 
   What the command prints comes back with the value as [NAME]. Only the
-  value as it is: encoded, or printed in pieces, it passes. Write the
-  command with "$NAME" where the value goes, never the value itself.
+  value as it is: encoded, or printed in pieces, it passes.
+
+  The command runs as written, without a shell, and gets the value in
+  NAME only: use a variable the program reads itself, such as NPM_TOKEN
+  or PGPASSWORD, or a script that reads it. Never write the value, or
+  "$NAME", in its arguments: your own shell expands "$NAME" first.
 
 Only an agent in a terminal pane runs it, from its own shell.`;
 
 /** What a refusal of the card's question means, by the host's reason. */
 const NOT_ASKED = {
-  key_in_command: 'The command holds what looks like a key. Write "$NAME" in its place, and the value comes from the person.',
+  key_in_command: "The command holds what looks like a key: take it out. The command gets the value in NAME, from the person.",
   command_too_long: "The command is over 1 KiB: put it in a script, and run the script.",
   not_one_line: "The command, its folder and LABEL are each one line, without tabs.",
   invisible_character: "The command or its folder has a character the person could not see on the card.",

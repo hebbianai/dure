@@ -15,18 +15,25 @@
 //! this computer's socket, as its user, whose parents include the root
 //! process of the named agent's own terminal session as Hmux started it,
 //! and that names the same name, command and folder the card showed. A
-//! process outside that session is refused whatever agent it names. The
-//! operation is served nowhere else: a phone's requests and a server's
-//! never reach it, and nothing logs its body.
+//! process outside that session is refused whatever agent it names, and so
+//! is one given the same process ID after the one that connected. The
+//! operation is served only on this computer's socket, never through the
+//! phone hub, and nothing logs its body. Its other requests are the
+//! person's, which any process of the person's may send over that socket
+//! as it may `team.personal_command`; the SSH gateway relays bytes to it
+//! too, so the app sends no give to a server's backend (#2843 PR 2b).
 //!
 //! A value goes when the command succeeded, when the person takes it back,
-//! an hour after the give, or when this backend stops. Nothing runs to
-//! drop it: what is past its time is dropped the next time it is looked at.
+//! an hour after the give, or when this backend stops: a timer per value
+//! ends it at its time, and nothing fetches it past that time meanwhile.
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hmux_client::ProcessDescriptor;
+use tokio::net::UnixStream;
 
 use dure_team::ask::{AskResponse, Question};
 use dure_team::id::{AgentRef, ClientId, ResourceId};
@@ -129,6 +136,8 @@ struct Given {
     given_at_ms: i64,
     until_ms: i64,
     value: Option<Secret>,
+    /// Whether the card says it was given: until then, nobody fetches it.
+    said: bool,
     ended: Option<(Ended, i64)>,
 }
 
@@ -162,25 +171,51 @@ impl Given {
     }
 }
 
-/// A test's computer: its clock, each agent's session root and each
-/// process's parent. Tests never read this computer's processes.
+/// What a test puts in place of this computer: its clock, each agent's
+/// session root, and each process's parent. A test that gives parents
+/// names made-up processes, whose starts are not read.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestComputer {
     pub(crate) now_ms: Option<i64>,
     pub(crate) roots: HashMap<String, u32>,
-    pub(crate) parents: HashMap<u32, u32>,
+    pub(crate) parents: Option<HashMap<u32, u32>>,
+}
+
+/// The process at the other end of this computer's socket as it connected:
+/// its ID and its start, so that a process given the same ID later is not
+/// taken for it.
+#[derive(Clone)]
+pub(crate) struct Peer(pub(crate) ProcessDescriptor);
+
+/// The process that connected over `stream`, read as it connects.
+pub(crate) fn peer_of(stream: &UnixStream) -> Option<Peer> {
+    let process = u32::try_from(stream.peer_cred().ok()?.pid()?).ok()?;
+    hmux_client::exact_local_process_generation(process)
+        .ok()
+        .map(Peer)
+}
+
+/// Whether this build serves [`OPERATION`]: it advertises it once Dure's
+/// Work screen draws the card (#2843).
+pub(crate) fn served() -> bool {
+    crate::control_plane_capabilities()
+        .iter()
+        .any(|capability| capability == CAPABILITY)
 }
 
 /// The values this backend holds, and what became of each card given.
 #[derive(Default)]
-pub(crate) struct Secrets {
+pub(crate) struct Secrets(Arc<Held>);
+
+#[derive(Default)]
+struct Held {
     kept: Mutex<Vec<Given>>,
     #[cfg(test)]
-    pub(crate) test: Mutex<TestComputer>,
+    test: Mutex<TestComputer>,
 }
 
-impl Secrets {
+impl Held {
     fn now_ms(&self) -> i64 {
         #[cfg(test)]
         if let Some(now_ms) = lock(&self.test).now_ms {
@@ -189,7 +224,7 @@ impl Secrets {
         (crate::team::system_clock())()
     }
 
-    /// The cards remembered, with what is past its time dropped.
+    /// The cards remembered, with what is past its time ended.
     fn kept(&self) -> (std::sync::MutexGuard<'_, Vec<Given>>, i64) {
         let now_ms = self.now_ms();
         let mut kept = lock(&self.kept);
@@ -199,11 +234,42 @@ impl Secrets {
         }
         (kept, now_ms)
     }
+}
+
+/// How often a held value's timer looks at the clock: the wall clock goes
+/// on while the computer sleeps, and a timer's does not.
+const TIME_UP_STEP: Duration = Duration::from_secs(60);
+
+/// Ends one card's value at its time, though nothing asks for it then. It
+/// ends with the value, used or taken back sooner.
+async fn time_up(held: Arc<Held>, conversation: ResourceId, seq: u64) {
+    loop {
+        let left_ms = {
+            let (kept, now_ms) = held.kept();
+            let Some(given) = kept.iter().find(|it| it.is(&conversation, seq)) else {
+                return;
+            };
+            if given.ended.is_some() {
+                return;
+            }
+            given.until_ms.saturating_sub(now_ms)
+        };
+        let left = Duration::from_millis(u64::try_from(left_ms).unwrap_or(0));
+        tokio::time::sleep(left.min(TIME_UP_STEP)).await;
+    }
+}
+
+impl Secrets {
+    #[cfg(test)]
+    pub(crate) fn test(&self) -> std::sync::MutexGuard<'_, TestComputer> {
+        lock(&self.0.test)
+    }
 
     /// Holds a value for its card, unless the card has one already: the
-    /// first give counts. Whether it held this one.
+    /// first give counts. Whether it held this one. Nobody fetches it until
+    /// [`Self::said`].
     fn hold(&self, mut given: Given) -> Result<bool, &'static str> {
-        let (mut kept, now_ms) = self.kept();
+        let (mut kept, now_ms) = self.0.kept();
         if kept.iter().any(|it| it.is(&given.conversation, given.seq)) {
             return Ok(false);
         }
@@ -213,17 +279,28 @@ impl Secrets {
         }
         given.given_at_ms = now_ms;
         given.until_ms = now_ms.saturating_add(LASTS_MS);
+        given.said = false;
+        let (conversation, seq) = (given.conversation.clone(), given.seq);
         kept.push(given);
+        tokio::spawn(time_up(Arc::clone(&self.0), conversation, seq));
         Ok(true)
+    }
+
+    /// The card says it was given: its value may be fetched now.
+    fn said(&self, conversation: &ResourceId, seq: u64) {
+        let (mut kept, _) = self.0.kept();
+        if let Some(given) = kept.iter_mut().find(|it| it.is(conversation, seq)) {
+            given.said = true;
+        }
     }
 
     /// Forgets a card whose give the host refused.
     fn forget(&self, conversation: &ResourceId, seq: u64) {
-        lock(&self.kept).retain(|it| !it.is(conversation, seq));
+        lock(&self.0.kept).retain(|it| !it.is(conversation, seq));
     }
 
     fn holds(&self, conversation: &ResourceId, seq: u64) -> Option<Value> {
-        let (kept, _) = self.kept();
+        let (kept, _) = self.0.kept();
         kept.iter()
             .find(|it| it.is(conversation, seq))
             .map(Given::json)
@@ -232,9 +309,10 @@ impl Secrets {
     /// The value held for exactly this agent, name, command and folder, and
     /// its card.
     fn value_for(&self, run: &Run, agent: &AgentRef) -> Option<(Value, Value)> {
-        let (kept, _) = self.kept();
+        let (kept, _) = self.0.kept();
         kept.iter().find_map(|it| {
-            let same = &it.agent == agent
+            let same = it.said
+                && &it.agent == agent
                 && it.name == run.name
                 && it.command == run.command
                 && it.folder == run.folder;
@@ -251,7 +329,7 @@ impl Secrets {
         agent: Option<&AgentRef>,
         how: Ended,
     ) -> bool {
-        let (mut kept, now_ms) = self.kept();
+        let (mut kept, now_ms) = self.0.kept();
         let given = kept
             .iter_mut()
             .find(|it| it.is(conversation, seq) && agent.is_none_or(|agent| &it.agent == agent));
@@ -265,26 +343,44 @@ impl Secrets {
     }
 
     fn cards_in(&self, conversation: &ResourceId) -> Vec<Value> {
-        let (kept, _) = self.kept();
+        let (kept, _) = self.0.kept();
         kept.iter()
             .filter(|it| &it.conversation == conversation)
             .map(Given::json)
             .collect()
     }
 
-    /// Whether `process` belongs to `agent`'s own session: its root process,
-    /// as Hmux started it in the agent's pane, is the process or one of its
-    /// parents.
-    #[cfg(not(test))]
+    /// Whether `peer` runs in `agent`'s own session: it is still the
+    /// process that connected, and the session's root process, as Hmux
+    /// started it in the agent's pane, is it or one of its parents.
     async fn of_the_agent(
         &self,
         state: &ServiceState,
         agent: &Sender,
-        process: Option<u32>,
+        peer: Option<&Peer>,
     ) -> Result<(), &'static str> {
-        let process = process.ok_or("not_the_agent")?;
-        let root = session_root(state, agent).await?;
+        let peer = peer.ok_or("not_the_agent")?.0.clone();
+        #[cfg(test)]
+        let given = self.test().roots.get(agent.agent_id.as_str()).copied();
+        #[cfg(not(test))]
+        let given = None;
+        let root = match given {
+            Some(root) => root,
+            None => session_root(state, agent).await?,
+        };
+        #[cfg(test)]
+        let parents = self.test().parents.clone();
+        #[cfg(test)]
+        if let Some(parents) = parents {
+            let descended = descends(peer.process_id, root, &parents);
+            return descended.then_some(()).ok_or("not_the_agent");
+        }
         let descended = tokio::task::spawn_blocking(move || {
+            // The process that connected, not one given its ID since.
+            let now = hmux_client::exact_local_process_generation(peer.process_id);
+            if !now.is_ok_and(|now| now.start_marker == peer.start_marker) {
+                return Ok(false);
+            }
             let sampler = hebbian_process_sampler::SharedProcessSampler::host_default();
             let snapshot = sampler.and_then(|sampler| sampler.fresh_process_snapshot());
             let snapshot = snapshot.map_err(|_| "processes_unreadable")?;
@@ -293,29 +389,11 @@ impl Secrets {
                 .iter()
                 .map(|it| (it.pid, it.parent_pid))
                 .collect();
-            Ok::<_, &'static str>(descends(process, root, &parents))
+            Ok::<_, &'static str>(descends(peer.process_id, root, &parents))
         })
         .await
         .map_err(|_| "processes_unreadable")??;
         descended.then_some(()).ok_or("not_the_agent")
-    }
-
-    /// [`Self::of_the_agent`] on the test's computer.
-    #[cfg(test)]
-    #[allow(clippy::unused_async)]
-    async fn of_the_agent(
-        &self,
-        _state: &ServiceState,
-        agent: &Sender,
-        process: Option<u32>,
-    ) -> Result<(), &'static str> {
-        let process = process.ok_or("not_the_agent")?;
-        let computer = lock(&self.test);
-        let root = computer.roots.get(agent.agent_id.as_str());
-        let root = root.ok_or("not_in_a_terminal")?;
-        descends(process, *root, &computer.parents)
-            .then_some(())
-            .ok_or("not_the_agent")
     }
 }
 
@@ -341,8 +419,7 @@ fn descends(process: u32, root: u32, parents: &HashMap<u32, u32>) -> bool {
 }
 
 /// The root process of the agent's own terminal session, as Hmux started
-/// it there and still runs it: the same process, not one that took its id.
-#[cfg(not(test))]
+/// it there and still runs it: the same process, not one given its ID.
 async fn session_root(state: &ServiceState, agent: &Sender) -> Result<u32, &'static str> {
     use hmux_client::{LocalSessionCatalog, SessionSelector, exact_local_process_generation};
     let CurrentBinding::Terminal(session) = current_binding(state, &agent.agent_id).await else {
@@ -425,11 +502,11 @@ struct HeldIn {
     conversation: ResourceId,
 }
 
-/// Serves one request that came over this computer's socket from
-/// `process`. A body that can't be read is refused without a word of it.
+/// Serves one request that came over this computer's socket from `peer`.
+/// A body that can't be read is refused without a word of it.
 pub(crate) async fn dispatch(
     state: &ServiceState,
-    process: Option<u32>,
+    peer: Option<&Peer>,
     body: &Value,
 ) -> Result<Value, BackendDispatchError> {
     let request = Request::deserialize(body).map_err(|_| invalid("request"))?;
@@ -444,7 +521,7 @@ pub(crate) async fn dispatch(
             take_back: None,
             held: None,
             ..
-        } => run_command(state, process, run).await,
+        } => run_command(state, peer, run).await,
         Request {
             used: Some(used),
             run: None,
@@ -453,7 +530,7 @@ pub(crate) async fn dispatch(
             held: None,
             ..
         } => {
-            let agent = the_agent(state, process, &used.agent).await?;
+            let agent = the_agent(state, peer, &used.agent).await?;
             let agent = agent_ref(&agent)?;
             let ended = secrets(state).end(&used.conversation, used.seq, Some(&agent), Ended::Used);
             Ok(json!({ "schemaVersion": 1, "used": ended }))
@@ -514,7 +591,7 @@ fn agent_ref(agent: &Sender) -> Result<AgentRef, BackendDispatchError> {
 /// in that agent's own session.
 async fn the_agent(
     state: &ServiceState,
-    process: Option<u32>,
+    peer: Option<&Peer>,
     claim: &CallerAgentClaimV1,
 ) -> Result<Sender, BackendDispatchError> {
     if !claim.is_valid() {
@@ -524,7 +601,7 @@ async fn the_agent(
         .await
         .ok_or_else(|| refused("not_an_agent"))?;
     secrets(state)
-        .of_the_agent(state, &agent, process)
+        .of_the_agent(state, &agent, peer)
         .await
         .map_err(refused)?;
     Ok(agent)
@@ -533,11 +610,11 @@ async fn the_agent(
 /// The agent's run: the value held for it, or its card asked for.
 async fn run_command(
     state: &ServiceState,
-    process: Option<u32>,
+    peer: Option<&Peer>,
     run: Run,
 ) -> Result<Value, BackendDispatchError> {
     let started = Instant::now();
-    let agent = the_agent(state, process, &run.agent).await?;
+    let agent = the_agent(state, peer, &run.agent).await?;
     let resolve_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let agent_ref = agent_ref(&agent)?;
     if let Some((value, card)) = secrets(state).value_for(&run, &agent_ref) {
@@ -598,6 +675,13 @@ async fn give_value(state: &ServiceState, give: Give) -> Result<Value, BackendDi
         seq,
         value,
     } = give;
+    // The same give sent again, after a dropped connection: the first counts.
+    if let Some(held) = secrets.holds(&conversation, seq) {
+        return Ok(json!({ "schemaVersion": 1, "given": held }));
+    }
+    if !card.open {
+        return Err(refused("settled"));
+    }
     let given = Given {
         conversation: conversation.clone(),
         seq,
@@ -608,16 +692,13 @@ async fn give_value(state: &ServiceState, give: Give) -> Result<Value, BackendDi
         given_at_ms: 0,
         until_ms: 0,
         value: Some(value),
+        said: false,
         ended: None,
     };
-    // The same give sent again, or a second one: the first counts.
+    // Another give of the same card got here first: it counts.
     if !secrets.hold(given).map_err(refused)? {
         let held = secrets.holds(&conversation, seq);
         return Ok(json!({ "schemaVersion": 1, "given": held }));
-    }
-    if !card.open {
-        secrets.forget(&conversation, seq);
-        return Err(refused("settled"));
     }
     let client_id = given_client_id(&conversation, seq)?;
     let said = opened
@@ -625,6 +706,7 @@ async fn give_value(state: &ServiceState, give: Give) -> Result<Value, BackendDi
         .await;
     match said {
         Ok(Decided::Done(_)) => {
+            secrets.said(&conversation, seq);
             let held = secrets.holds(&conversation, seq);
             Ok(json!({ "schemaVersion": 1, "given": held }))
         }
@@ -652,6 +734,16 @@ fn given_client_id(conversation: &ResourceId, seq: u64) -> Result<ClientId, Back
         .map(|byte| format!("{byte:02x}"))
         .collect();
     ClientId::new(format!("s-{hex}")).map_err(|_| invalid("card"))
+}
+
+/// A request's body that may hold a value: zeroed when it goes, also when
+/// the request is cancelled.
+pub(crate) struct Wiped(pub(crate) Value);
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        wipe_json(&mut self.0);
+    }
 }
 
 /// Zeroes bytes that may have held a value, in a way the compiler keeps.
@@ -733,6 +825,69 @@ mod tests {
         assert!(!descends(own, theirs, &parents));
         child.kill().expect("stopped");
         child.wait().expect("reaped");
+    }
+
+    fn given(seq: u64) -> Given {
+        Given {
+            conversation: ResourceId::new("cnv-secret").unwrap(),
+            seq,
+            agent: AgentRef::new("bot").unwrap(),
+            name: "KEY".into(),
+            command: "./deploy.sh".into(),
+            folder: "/work".into(),
+            given_at_ms: 0,
+            until_ms: 0,
+            value: Some(Secret::new("tok-3141-marker")),
+            said: false,
+            ended: None,
+        }
+    }
+
+    fn its_run() -> Run {
+        serde_json::from_value(json!({
+            "agent": { "agentId": "bot" }, "name": "KEY", "label": "Key",
+            "command": "./deploy.sh", "folder": "/work",
+        }))
+        .unwrap()
+    }
+
+    /// The socket names the process at its other end as it connected:
+    /// here, this test.
+    #[tokio::test]
+    async fn the_socket_names_the_process_that_connected_and_its_start() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let peer = peer_of(&ours).expect("a peer");
+        let own = hmux_client::exact_local_process_generation(std::process::id()).unwrap();
+        assert_eq!(peer.0, own);
+    }
+
+    /// A given value is fetched only once the host took the give and the
+    /// card says so.
+    #[tokio::test]
+    async fn a_value_is_fetched_only_once_its_card_says_it_was_given() {
+        let secrets = Secrets::default();
+        let agent = AgentRef::new("bot").unwrap();
+        assert!(secrets.hold(given(4)).unwrap());
+        assert!(secrets.value_for(&its_run(), &agent).is_none());
+        secrets.said(&ResourceId::new("cnv-secret").unwrap(), 4);
+        let (value, card) = secrets.value_for(&its_run(), &agent).unwrap();
+        assert_eq!(value, "tok-3141-marker");
+        assert_eq!(card["seq"], 4);
+        assert!(!secrets.hold(given(4)).unwrap(), "the first give counts");
+    }
+
+    /// A value ends at its time though nothing asks for it then.
+    #[tokio::test(start_paused = true)]
+    async fn a_value_ends_at_its_time_though_nothing_asks_for_it() {
+        let secrets = Secrets::default();
+        secrets.test().now_ms = Some(1_000);
+        assert!(secrets.hold(given(4)).unwrap());
+        tokio::task::yield_now().await;
+        secrets.test().now_ms = Some(1_000 + LASTS_MS);
+        tokio::time::sleep(TIME_UP_STEP + Duration::from_secs(1)).await;
+        let kept = lock(&secrets.0.kept);
+        assert!(kept[0].value.is_none());
+        assert_eq!(kept[0].ended, Some((Ended::TimeUp, 1_000 + LASTS_MS)));
     }
 
     /// What drops a value zeroes it first.

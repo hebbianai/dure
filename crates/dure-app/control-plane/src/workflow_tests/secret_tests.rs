@@ -7,41 +7,46 @@ use std::collections::HashMap;
 use super::kept_notice_tests::{hosting, personal, timeline};
 use super::native_session_lookup_tests::seed_native_owner;
 use super::*;
-use crate::phone_hub::personal_secret::{self, CAPABILITY, OPERATION};
+use crate::phone_hub::personal_secret::{self, OPERATION, Peer};
 use crate::phone_hub::test_support::personal_phones;
 use dure_phone_hub::permission::Asks;
 use dure_phone_hub::personal::PersonalBackend;
 use dure_team::host::Refusal;
+use hmux_client::{ProcessDescriptor, exact_local_process_generation};
 
 const LEAD: &str = "lead-agent";
 const OTHER: &str = "other-agent";
 const MARKER: &str = "mk-2843-a1b2c3d4e5";
 const NOW_MS: i64 = 1_800_000_000_000;
 
-/// Each agent's session root, and the processes below them: 300 is a
-/// command the lead's shell 200 started, 400 runs outside every session,
+/// Each agent's session root, and the made-up processes below them: 300 is
+/// a command the lead's shell 200 started, 400 runs outside every session,
 /// and 600 is the other agent's.
 fn computer(state: &ServiceState) {
-    let mut computer = personal_secret::TestComputer {
+    *state.phone_hub.secrets.test() = personal_secret::TestComputer {
         now_ms: Some(NOW_MS),
         roots: HashMap::from([(LEAD.to_string(), 100), (OTHER.to_string(), 500)]),
-        parents: HashMap::from([
+        parents: Some(HashMap::from([
             (300, 200),
             (200, 100),
             (100, 1),
             (400, 1),
             (600, 500),
             (500, 1),
-        ]),
+        ])),
     };
-    std::mem::swap(
-        &mut *state.phone_hub.secrets.test.lock().unwrap(),
-        &mut computer,
-    );
 }
 
 fn later(state: &ServiceState, by_ms: i64) {
-    state.phone_hub.secrets.test.lock().unwrap().now_ms = Some(NOW_MS + by_ms);
+    state.phone_hub.secrets.test().now_ms = Some(NOW_MS + by_ms);
+}
+
+/// A made-up process, as the socket would name it.
+fn made_up(process: u32) -> Peer {
+    Peer(ProcessDescriptor {
+        process_id: process,
+        start_marker: format!("made-up-{process}"),
+    })
 }
 
 async fn secret(
@@ -49,7 +54,8 @@ async fn secret(
     process: Option<u32>,
     body: Value,
 ) -> Result<Value, BackendDispatchError> {
-    personal_secret::dispatch(state, process, &body).await
+    let peer = process.map(made_up);
+    personal_secret::dispatch(state, peer.as_ref(), &body).await
 }
 
 fn run(agent: &str, name: &str, command: &str, folder: &str) -> Value {
@@ -349,26 +355,82 @@ async fn a_phone_reads_a_secrets_message_without_its_card() {
     assert_eq!(message["ask"]["response"]["kind"], "secret");
 }
 
-/// Over this computer's socket the caller's process is the one on its other
-/// end: here, this test.
+/// This computer's own processes: the caller must still be the process
+/// that connected, and the agent's session root one of its parents. An
+/// agent without a terminal session of Hmux's has none.
 #[tokio::test(flavor = "multi_thread")]
-async fn over_the_socket_the_caller_is_the_process_at_its_other_end() {
+async fn the_caller_is_the_process_that_connected_and_its_session_root_a_parent() {
     let (_root, state) = setup().await;
-    let over = |state: &Arc<ServiceState>| {
-        request_over_test_connection(Arc::clone(state), OPERATION, CAPABILITY, lead_run())
+    state.phone_hub.secrets.test().parents = None;
+    let own = exact_local_process_generation(std::process::id()).unwrap();
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let not_a_parent = child.id();
+    let refused = (
+        "team_secret_refused".to_string(),
+        "not_the_agent".to_string(),
+    );
+    let ask = |peer: Peer| {
+        let state = Arc::clone(&state);
+        async move { personal_secret::dispatch(&state, Some(&peer), &lead_run()).await }
     };
-    let refused = over(&state).await;
-    assert_eq!(refused["error"]["code"], "team_secret_refused", "{refused}");
-    assert_eq!(refused["error"]["details"]["reasonCode"], "not_the_agent");
-    let own = std::process::id();
+
     state
         .phone_hub
         .secrets
-        .test
-        .lock()
-        .unwrap()
+        .test()
         .roots
-        .insert(LEAD.into(), own);
-    let asked = over(&state).await;
-    assert!(asked["result"]["asked"]["seq"].is_u64(), "{asked}");
+        .insert(LEAD.into(), not_a_parent);
+    assert_eq!(reason(ask(Peer(own.clone())).await), refused);
+    state
+        .phone_hub
+        .secrets
+        .test()
+        .roots
+        .insert(LEAD.into(), own.process_id);
+    let asked = ask(Peer(own.clone())).await.unwrap();
+    assert!(asked["asked"]["seq"].is_u64(), "{asked}");
+    // Another process given the same ID later is not the one that connected.
+    let reused = Peer(ProcessDescriptor {
+        process_id: own.process_id,
+        start_marker: format!("{}-earlier", own.start_marker),
+    });
+    assert_eq!(reason(ask(reused).await), refused);
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    // Without a root a test gives, Hmux's catalog is asked: the agent has no
+    // session there.
+    state.phone_hub.secrets.test().roots.clear();
+    let none = (
+        "team_secret_refused".to_string(),
+        "not_in_a_terminal".to_string(),
+    );
+    assert_eq!(reason(ask(Peer(own)).await), none);
+}
+
+/// Until Dure's Work screen draws the card (#2843 PR 2b), this build
+/// advertises no `team.personal_secret` and serves none over its socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_that_draws_no_card_serves_no_secret() {
+    let (_root, state) = setup().await;
+    let request = test_request(&state, OPERATION, &[], lead_run());
+    let answer = exchange_over_test_connection(Arc::clone(&state), &request).await;
+    let answer: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(
+        answer["error"]["code"], "backend_operation_unsupported",
+        "{answer}"
+    );
+    assert_eq!(recent_dms(&state).await, json!([]), "nothing was asked");
+}
+
+async fn recent_dms(state: &ServiceState) -> Value {
+    let body = json!({
+        "schemaVersion": 1,
+        "query": { "read": "recent", "kinds": ["dm"], "limit": 50 },
+    });
+    let answered = personal(state, "team.personal_query", body).await.unwrap();
+    answered["answer"]["with"]["items"].clone()
 }
