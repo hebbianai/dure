@@ -6,6 +6,7 @@ import { markOnboardingDismissed } from "@/lib/onboarding/onboardingEntry";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { readNewAgentAttempt } from "@/lib/work/newAgentAttempt";
 import { WorkNewRecovery } from "./WorkNewRecovery";
+import { WorkNewGreeting } from "./WorkNewGreeting";
 import {
 	type ReactNode,
 	useRef,
@@ -251,6 +252,7 @@ function NewComposer({
 	};
 	return (
 		<>
+			{!shown.body.trim() && shown.files.length === 0 && !state.attempt && <WorkNewGreeting />}
 			<ChatComposerShell
 				onSubmit={() => void submit()}
 				notices={

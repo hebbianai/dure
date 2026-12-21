@@ -66,6 +66,7 @@ export const work: Record<string, string> = {
 	"work.conversation.unreachable": "{server} に接続できません。",
 	"work.conversation.notRead": "この会話を読み込めませんでした。",
 	"work.conversation.copySessionId": "セッションID をコピー",
+	"work.new.greeting": "何に取り組みましょうか？",
 	"work.new.title": "新規",
 	"work.new.draft": "下書き",
 	"work.new.agent": "新しいエージェント",

@@ -66,6 +66,7 @@ export const work: Record<string, string> = {
 	"work.conversation.unreachable": "无法连接 {server}。",
 	"work.conversation.notRead": "无法读取此对话。",
 	"work.conversation.copySessionId": "复制会话 ID",
+	"work.new.greeting": "我们来做些什么？",
 	"work.new.title": "新建",
 	"work.new.draft": "草稿",
 	"work.new.agent": "新智能体",

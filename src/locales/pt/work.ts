@@ -66,6 +66,7 @@ export const work: Record<string, string> = {
 	"work.conversation.unreachable": "Não foi possível conectar a {server}.",
 	"work.conversation.notRead": "Não foi possível ler esta conversa.",
 	"work.conversation.copySessionId": "Copiar ID da sessão",
+	"work.new.greeting": "Em que vamos trabalhar?",
 	"work.new.title": "Novo",
 	"work.new.draft": "Rascunho",
 	"work.new.agent": "Novo agente",
