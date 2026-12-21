@@ -49,6 +49,23 @@ fn conflict(id: &AgentClientMessageIdV1, reason: &str) -> DomainStoreErrorV1 {
     }
 }
 
+impl SqliteDomainStore {
+    /// The effect behind an input, including one taken from the queue.
+    /// The queue receipt alone proves admission, not provider acceptance.
+    pub async fn agent_input_effect(
+        &self,
+        session: &AgentInteractionSessionIdV1,
+        message: &AgentClientMessageIdV1,
+    ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|error| map_sqlx("read_agent_input_effect", error))?;
+        turn_effect_on(&mut connection, session, message).await
+    }
+}
+
 async fn receipt_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,

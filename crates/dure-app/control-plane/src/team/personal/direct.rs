@@ -31,9 +31,24 @@ impl Opened {
     ) -> Result<Option<Message>, PersonalError> {
         let person = self.person.clone();
         self.look(move |facts| {
-            facts
+            let message = facts
                 .message(&conversation, seq)
-                .filter(|message| message.author == person && message.deleted_at_ms.is_none())
+                .filter(|message| message.author == person && message.deleted_at_ms.is_none())?;
+            if let Some(parties) = facts
+                .conversation(&conversation)
+                .and_then(|row| row.parties)
+                && let Some(agent) = parties.iter().find(|party| *party != &person)
+                && facts.agent_home(agent).is_some()
+                && facts
+                    .messages(&conversation, Among::All, Range::Latest, 200)
+                    .iter()
+                    .any(|reply| {
+                        reply.author == *agent && super::replies::answered_through(reply) >= seq
+                    })
+            {
+                return None;
+            }
+            Some(message)
         })
         .await
     }

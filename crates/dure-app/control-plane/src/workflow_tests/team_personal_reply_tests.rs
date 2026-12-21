@@ -1,0 +1,294 @@
+//! Automatic replies use real personal stores; completed provider turns
+//! are fixtures here. Provider execution is covered by the runtime smoke.
+use super::*;
+use crate::agent_final_response::turn::{Completed, Input};
+use crate::phone_hub::personal_replies::answer;
+use dure_app::{
+    AgentClientMessageIdV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
+    AgentTimelineMutationV1, AgentTurnIdV1,
+};
+use dure_provider_profile::transcript::final_turn::InputOrigin;
+use dure_team::conversation::Range;
+use dure_team::host::Query;
+
+async fn direct(mentioned: &Mentioned) -> ResourceId {
+    let reply = command(
+        &mentioned.state,
+        None,
+        &Command::OpenDm {
+            with: mentioned.agent.clone(),
+            via: None,
+        },
+    )
+    .await
+    .unwrap();
+    serde_json::from_value(reply["reply"]["id"].clone()).unwrap()
+}
+
+async fn post(
+    mentioned: &Mentioned,
+    conversation: &ResourceId,
+    agent: Option<&str>,
+    id: &str,
+    body: &str,
+) -> u64 {
+    command(
+        &mentioned.state,
+        agent,
+        &Command::Post {
+            conversation: conversation.clone(),
+            thread: None,
+            body: body.to_owned(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            client_id: client(id),
+            signed: None,
+        },
+    )
+    .await
+    .unwrap()["reply"]["seq"]
+        .as_u64()
+        .unwrap()
+}
+
+async fn completed(
+    mentioned: &Mentioned,
+    conversation: &ResourceId,
+    seqs: Vec<u64>,
+    key: &str,
+) -> Completed {
+    let opened = mentioned.opened().await;
+    let deliveries = opened
+        .message_deliveries(conversation.clone(), seqs)
+        .await
+        .unwrap();
+    let inputs = deliveries
+        .into_iter()
+        .map(|delivery| Input {
+            taken: true,
+            client_message_id: Some(mention_ids(&opened.organization, &delivery.id).input_id),
+            origin: InputOrigin::Unattributed,
+        })
+        .collect();
+    Completed {
+        key: key.into(),
+        started_at_ms: Some(0),
+        finished_at_ms: None,
+        inputs,
+        inputs_complete: true,
+        response: Some("The final answer".into()),
+        chat_turn_id: Some(dure_app::AgentTurnIdV1::new(key).unwrap()),
+    }
+}
+
+async fn reply(mentioned: &Mentioned, turn: &Completed) -> bool {
+    answer(
+        &mentioned.state,
+        &mentioned.opened().await,
+        &mentioned.home(),
+        &AgentIdV1::new(AGENT).unwrap(),
+        turn,
+    )
+    .await
+    .unwrap()
+}
+
+async fn messages(mentioned: &Mentioned, conversation: &ResourceId) -> Value {
+    super::super::team_personal_tests::query(
+        &mentioned.state,
+        None,
+        &Query::Messages {
+            conversation: conversation.clone(),
+            range: Range::Latest,
+            limit: 200,
+        },
+    )
+    .await
+    .unwrap()["answer"]["with"]["messages"]
+        .clone()
+}
+
+#[tokio::test]
+async fn a_restarted_turn_answers_its_received_stretch_once_and_leaves_a_late_message() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let first = post(&mentioned, &conversation, None, "first", "One thought").await;
+    let second = post(&mentioned, &conversation, None, "second", "Its second line").await;
+    let turn = completed(
+        &mentioned,
+        &conversation,
+        vec![first, second],
+        "provider-turn-1",
+    )
+    .await;
+    let late = post(&mentioned, &conversation, None, "late", "A later thought").await;
+    // Hosting is restarted while the same provider turn is still in flight.
+    mentioned.restart().await;
+    assert!(reply(&mentioned, &turn).await);
+    mentioned.restart().await;
+    assert!(!reply(&mentioned, &turn).await);
+    let kept = messages(&mentioned, &conversation).await;
+    let kept = kept.as_array().expect("a message page");
+    assert_eq!(kept.len(), 4);
+    assert_eq!(kept[3]["body"], "The final answer");
+    assert!(
+        kept[3]["clientId"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("-{second}"))
+    );
+    let waiting = mentioned
+        .opened()
+        .await
+        .reply_candidates(mentioned.home(), AgentRef::new(AGENT).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        waiting
+            .iter()
+            .map(|message| message.seq)
+            .collect::<Vec<_>>(),
+        [late]
+    );
+    let opened = mentioned.opened().await;
+    assert!(opened.person_message(conversation.clone(), first).await.unwrap().is_none());
+    assert!(opened.person_message(conversation, late).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn an_agents_own_word_during_the_turn_suppresses_its_automatic_reply() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let first = post(&mentioned, &conversation, None, "first", "A question").await;
+    let mut turn = completed(&mentioned, &conversation, vec![first], "provider-turn-1").await;
+    post(
+        &mentioned,
+        &conversation,
+        Some(AGENT),
+        "said",
+        "I have answered",
+    )
+    .await;
+    let later = post(&mentioned, &conversation, None, "later", "One more part").await;
+    let later_turn = completed(&mentioned, &conversation, vec![later], "provider-turn-1").await;
+    turn.inputs.extend(later_turn.inputs);
+    assert!(!reply(&mentioned, &turn).await);
+    assert_eq!(
+        messages(&mentioned, &conversation)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn an_empty_final_response_posts_nothing() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "first", "A question").await;
+    let mut turn = completed(&mentioned, &conversation, vec![seq], "provider-turn-1").await;
+    turn.response = Some(String::new());
+    assert!(!reply(&mentioned, &turn).await);
+    assert_eq!(
+        messages(&mentioned, &conversation)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_chat_input_the_provider_did_not_take_does_not_get_an_answer() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "refused", "A queued question").await;
+    let mut turn = completed(&mentioned, &conversation, vec![seq], "provider-turn-1").await;
+    turn.inputs[0].taken = false;
+    assert!(!reply(&mentioned, &turn).await);
+    assert_eq!(messages(&mentioned, &conversation).await.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn chat_reads_the_completed_turns_start_and_steered_inputs_across_a_new_turn() {
+    let (_root, state, _, _) = fixture(Vec::new()).await;
+    let (mut chat, _) = chat_coordinator(&state).await;
+    let identify = |mut row: AgentTimelineMutationV1, turn: &str, input: &str| {
+        if let AgentTimelineMutationV1::Append { item } = &mut row {
+            item.turn_id = Some(AgentTurnIdV1::new(turn).unwrap());
+            item.client_message_id = Some(AgentClientMessageIdV1::new(input).unwrap());
+        }
+        row
+    };
+    chat.commit(
+        &state,
+        vec![
+            identify(
+                chat.lifecycle("start-1", AgentTimelineLifecycleStateV1::TurnStarted),
+                "turn-1",
+                "team-mention-one",
+            ),
+            identify(
+                chat.message(
+                    "input-1",
+                    AgentTimelineMessageRoleV1::User,
+                    "The first question",
+                ),
+                "turn-1",
+                "team-mention-one",
+            ),
+            identify(
+                chat.message("steer-1", AgentTimelineMessageRoleV1::User, "A second line"),
+                "turn-1",
+                "team-mention-two",
+            ),
+            identify(
+                chat.message(
+                    "answer-1",
+                    AgentTimelineMessageRoleV1::Assistant,
+                    "The first answer",
+                ),
+                "turn-1",
+                "team-mention-one",
+            ),
+            identify(
+                chat.lifecycle("done-1", AgentTimelineLifecycleStateV1::TurnCompleted),
+                "turn-1",
+                "team-mention-one",
+            ),
+            identify(
+                chat.lifecycle("start-2", AgentTimelineLifecycleStateV1::TurnStarted),
+                "turn-2",
+                "team-mention-three",
+            ),
+            identify(
+                chat.message(
+                    "input-2",
+                    AgentTimelineMessageRoleV1::User,
+                    "Still working on this",
+                ),
+                "turn-2",
+                "team-mention-three",
+            ),
+        ],
+    )
+    .await;
+    let turn = crate::agent_final_response::turn::read(&state, &chat.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(turn.chat_turn_id.unwrap().as_str(), "turn-1");
+    assert!(turn.inputs_complete);
+    assert!(turn.inputs.iter().all(|input| !input.taken), "timeline rows alone do not prove acceptance");
+    assert_eq!(turn.response.as_deref(), Some("The first answer"));
+    assert_eq!(
+        turn.inputs
+            .iter()
+            .filter_map(|input| input.client_message_id.as_deref())
+            .collect::<Vec<_>>(),
+        ["team-mention-one", "team-mention-two"]
+    );
+}

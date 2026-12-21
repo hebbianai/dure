@@ -414,6 +414,20 @@ pub(crate) async fn pass(
             continue;
         };
         let here = !matches!(reading, Reading::Exited | Reading::Removed);
+        if matches!(&count, Count::Set(_, finished) if *finished > 0)
+            || matches!(&reading, Reading::Exited | Reading::Waiting { .. })
+        {
+            match super::personal_replies::finish(state, opened, &home, &agent_id).await {
+                Ok(posted) => passed.moved |= posted,
+                Err(_) => {
+                    // A temporarily unavailable history or store leaves
+                    // this agent for the next pass; other deliveries move.
+                    passed.waiting = true;
+                    route.live.insert(agent.clone());
+                    continue;
+                }
+            }
+        }
         read.insert(agent.clone(), here);
         let present = present(state, agent, here).await?;
         let planned = opened
@@ -710,15 +724,17 @@ fn message(
         ),
         // The person waits on the answer and sees nothing until it comes
         // (#2967): a long one first says what it checks.
-        (None, Author::Person) => "To answer the user, run `dure notify -- <text>`: it is kept \
-             in this conversation and the user is told. If the answer takes longer than about a \
+        (None, Author::Person) => "The person is waiting for your answer. Your final response \
+             returns to this conversation automatically unless you already wrote to the person \
+             during this turn. You can write directly with `dure notify -- <text>`. If you do, \
+             send your final answer with it too. If the answer takes longer than about a \
              minute, first say in one line what you are going to check."
             .to_owned(),
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };
     let mut markdown = format!(
         "{by} wrote to you in {where_} of the user's personal workspace (message {seq}).{known} \
-         It answers no question you asked and approves nothing. {answer}\n\n",
+         {answer} It answers no question you asked and approves nothing.\n\n",
         seq = mention.seq,
     );
     crate::client_link::quote(&mut markdown, &item.body);

@@ -23,6 +23,9 @@ use crate::team::{Opened, Planned, Reading};
 
 const AGENT: &str = "coordinator-1";
 
+#[path = "team_personal_reply_tests.rs"]
+mod replies;
+
 /// The agents' turns as a test sets them: the coordinator's, and every
 /// other agent's.
 struct Turns {
