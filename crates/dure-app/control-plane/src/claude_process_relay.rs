@@ -502,7 +502,9 @@ impl ExecutableIdentity {
     }
 }
 
-#[derive(Debug, Deserialize)]
+/// The environment Claude Code is launched with can hold its login, so it
+/// is shown by name alone.
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LaunchSpecification {
     command: PathBuf,
@@ -510,6 +512,19 @@ struct LaunchSpecification {
     args: Vec<String>,
     cwd: PathBuf,
     env: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for LaunchSpecification {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LaunchSpecification")
+            .field("command", &self.command)
+            .field("command_identity", &self.command_identity)
+            .field("args", &self.args)
+            .field("cwd", &self.cwd)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl LaunchSpecification {
@@ -1211,6 +1226,31 @@ mod tests {
 
     fn identity() -> RelayIdentity {
         RelayIdentity::new("runtime-1".into(), "query-1".into(), "relay-1".into()).unwrap()
+    }
+
+    #[test]
+    fn a_launch_shows_its_environment_by_name_alone() {
+        let launch: LaunchSpecification = serde_json::from_value(json!({
+            "command": "/opt/claude/bin/claude",
+            "commandIdentity": {
+                "changedNanoseconds": "0",
+                "changedSeconds": "0",
+                "device": "0",
+                "inode": "0",
+                "modifiedNanoseconds": "0",
+                "modifiedSeconds": "0",
+                "sha256": format!("sha256:{}", "0".repeat(64)),
+                "size": "0",
+            },
+            "args": [],
+            "cwd": "/",
+            "env": { "CLAUDE_CODE_OAUTH_TOKEN": "fixture-secret-token" },
+        }))
+        .unwrap();
+        for shown in [format!("{launch:?}"), format!("{launch:#?}")] {
+            assert!(shown.contains("CLAUDE_CODE_OAUTH_TOKEN"), "{shown}");
+            assert!(!shown.contains("fixture-secret-token"), "{shown}");
+        }
     }
 
     #[test]
