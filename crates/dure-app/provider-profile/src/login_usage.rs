@@ -312,9 +312,16 @@ pub fn read_login_usage(
         "codex" => cache(CODEX_USAGE_CHECK)
             .map(|cache| codex_check(&cache, location, observed_at_ms))
             .unwrap_or_default(),
-        "antigravity" if location.profile_directory.is_some() => cache(ANTIGRAVITY_USAGE_CHECK)
-            .map(|cache| antigravity_check(&cache, location, observed_at_ms))
-            .unwrap_or_default(),
+        // The person's own agy login, with no account IDs and no folder, is
+        // never read. A registered login whose folder is not known is read
+        // by its IDs, as its check records a failed attempt for it.
+        "antigravity"
+            if location.profile_directory.is_some() || !location.reference_ids.is_empty() =>
+        {
+            cache(ANTIGRAVITY_USAGE_CHECK)
+                .map(|cache| antigravity_check(&cache, location, observed_at_ms))
+                .unwrap_or_default()
+        }
         _ => LoginUsageReading::default(),
     }
 }

@@ -161,6 +161,46 @@ fn the_default_login_reads_its_own_entries_and_an_unknown_provider_nothing() {
     );
 }
 
+/// An Antigravity login whose folder is not known is read by its IDs: its
+/// check records the failed attempt there, and the app says the check
+/// failed rather than that nothing was observed.
+#[test]
+fn antigravity_reads_a_login_whose_folder_is_unknown_by_its_ids() {
+    const NOW_S: i64 = NOW_MS / 1000;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    fs::write(
+        home.join(ANTIGRAVITY_USAGE_CHECK),
+        serde_json::to_vec(&serde_json::json!({"schemaVersion": 1, "snapshots": [
+            {"credentialId": "acc-g", "capturedAt": NOW_S - 600, "attemptedAt": NOW_S - 60,
+                "error": "antigravity_usage_credential_unavailable", "buckets": []},
+        ]}))
+        .unwrap(),
+    )
+    .unwrap();
+    let ids = ["acc-g".to_owned()];
+    let usage = read_login_usage(
+        "antigravity",
+        &LoginUsageLocation {
+            application_home: home,
+            profile_directory: None,
+            reference_ids: &ids,
+        },
+        NOW_MS,
+    )
+    .usage;
+    assert_eq!(usage.captured_at_ms, Some((NOW_S - 600) * 1000));
+    assert_eq!(usage.source, Some(UsageSourceV1::Check));
+    assert_eq!(
+        usage.last_check,
+        Some(UsageCheckV1 {
+            checked_at_ms: (NOW_S - 60) * 1000,
+            error: Some("antigravity_usage_credential_unavailable".into()),
+        })
+    );
+    assert!(!usage.is_unknown());
+}
+
 #[test]
 fn codex_serves_each_limit_beside_its_general_one_by_its_identifier() {
     const NOW_S: i64 = NOW_MS / 1000;

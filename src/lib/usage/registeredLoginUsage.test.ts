@@ -85,6 +85,11 @@ describe("registeredLoginReadings", () => {
 				lastCheck: { error: "codex_usage_timeout" },
 			}),
 		).toMatchObject({ source: null, usageResetsAvailable: null, lastCheck: null });
+		for (const count of [1.5, Number.NaN, Infinity, "3"]) {
+			expect(parseLoginUsage({ usageResetsAvailable: count })?.usageResetsAvailable).toBe(
+				null,
+			);
+		}
 		expect(
 			parseLoginUsage({ lastCheck: { checkedAtMs: inHours(-1), error: "" } })
 				?.lastCheck,
