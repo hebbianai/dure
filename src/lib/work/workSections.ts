@@ -178,6 +178,25 @@ export function groupDropChange<R extends WorkConversationRow>(
 	return section !== undefined && group.key === projectGroupKey(projectOf(row)) ? { operation: "ungroup" } : undefined;
 }
 
+/** The key of a project's group; of the last group without one. */
+function projectGroupKey(project: WorkRowProject | undefined): string {
+	return project ? `project:${project.id}` : OTHER_GROUP;
+}
+
+/** What a row dropped on a group changes: on a section it isn't in, it
+ * joins it; on its own project's group, it leaves its section. Nothing on
+ * another project's group: a row's project is a fact, not a choice. */
+export function groupDropChange<R extends WorkConversationRow>(
+	row: R,
+	choices: WorkListChoices,
+	group: Pick<WorkGroup<R>, "key" | "name" | "section">,
+	projectOf: (row: R) => WorkRowProject | undefined = () => undefined,
+): WorkListChange | undefined {
+	const { section } = rowChoices(row, choices);
+	if (group.section) return group.name === undefined || group.name === section ? undefined : { operation: "move", section: group.name };
+	return section !== undefined && group.key === projectGroupKey(projectOf(row)) ? { operation: "ungroup" } : undefined;
+}
+
 /** Where a row stands in the list, for a surface that says the list in
  * words: at the top since it waits, under a group's heading, or not in the
  * list (hidden, or left to search). `key` is the group's own (the one its
