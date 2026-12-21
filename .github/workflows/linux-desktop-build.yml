@@ -44,7 +44,8 @@ jobs:
     name: Hmux for Linux
     # The Hmux sidecars, the Linux SSH host runtimes and the checkout helper
     # compile C code with the pinned Ghostty Zig toolchain, a macOS ARM64
-    # executable. Build them here for both Linux architectures.
+    # executable. Build them here for both Linux architectures. A release's
+    # macOS build takes the SSH host runtimes and the helper from here too.
     runs-on: macos-15
     timeout-minutes: 150
     permissions:
@@ -237,6 +238,10 @@ jobs:
       # `dure backend install` sends to a Linux host.
       - name: Finish the AppImage and Debian packages
         run: node scripts/linux-release-packages.mjs finish src-tauri/target/release/bundle "${{ matrix.arch }}"
+      # Finishing checked that both packages hold the exact bytes of
+      # src-tauri/resources; the release's macOS build runs the same check.
+      - name: Check the Linux SSH host programs against the supply
+        run: node scripts/linux-desktop-supply.mjs check "$RUNNER_TEMP/linux-supply" src-tauri/resources
       - name: Collect the packages
         run: node scripts/linux-release-packages.mjs collect src-tauri/target/release/bundle "${{ matrix.arch }}" "$RUNNER_TEMP/linux-packages"
       # Uploaded before the smoke so a failed smoke still leaves the packages

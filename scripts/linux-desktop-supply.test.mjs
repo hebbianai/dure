@@ -4,7 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { withoutLocalGitOverrides } from "./lib/git-environment.mjs";
-import { stageLinuxDesktop, supplyLinuxDesktop } from "./linux-desktop-supply.mjs";
+import {
+  checkLinuxSshPrograms,
+  stageLinuxDesktop,
+  stageLinuxSshPrograms,
+  stageSshPrograms,
+  supplyLinuxDesktop,
+  takeRunSupply,
+} from "./linux-desktop-supply.mjs";
 
 const roots = [];
 afterEach(() => {
@@ -96,13 +103,9 @@ test("supply builds every Linux binary on the macOS host and records the source 
     // Ghostty's proof builder is a host tool: it never sees a cross target.
     ...targets.map((target) => ({ command: `node scripts/ensure-ghostty-vt-proof.mjs --target ${target}`, target: null, triples: null })),
     ...targets.map((target) => ({ command: "sh scripts/stage-hmux-runtime.sh release", target, triples: null })),
-    // The SSH host runtimes carry their own id beside the macOS app's `.dure` trees.
-    {
-      command: "sh scripts/stage-hmux-remote-resources.sh release",
-      target: null,
-      triples: targets.join(" "),
-      buildId: `0.2.63+${git(root, "rev-parse", "HEAD").slice(0, 12)}.dure-linux`,
-    },
+    // The SSH host runtimes take a clean release build's own id: the macOS app
+    // ships these same bytes, so it sets none of its own.
+    { command: "sh scripts/stage-hmux-remote-resources.sh release", target: null, triples: targets.join(" ") },
   ]);
   const receipt = JSON.parse(fs.readFileSync(path.join(output, "receipt.json"), "utf8"));
   expect(receipt.sourceCommit).toBe(git(root, "rev-parse", "HEAD"));
@@ -176,4 +179,182 @@ test("stage runs only on Linux x86_64 or arm64", () => {
   supply(root, output);
   for (const [platform, arch] of [["darwin", "arm64"], ["linux", "riscv64"]])
     expect(() => stageLinuxDesktop({ root, supply: output, platform, arch })).toThrow("Linux x86_64 or arm64");
+});
+
+/** The macOS half: the helper's own staging copies its checked target trees. */
+function stageSsh(root, output, calls = []) {
+  return stageLinuxSshPrograms({
+    root,
+    supply: output,
+    stageHelper(repository, directory) {
+      calls.push(["helper", directory]);
+      for (const target of targets) {
+        const file = path.join(target, "dure-git-checkout-helper");
+        write(path.join(repository, "src-tauri/resources/remote-git-checkout-helper", file), fs.readFileSync(path.join(directory, file)));
+      }
+    },
+  });
+}
+
+test("the macOS build stages only the SSH host programs, and both apps' trees check against the receipt", () => {
+  const { parent, root } = repository();
+  const output = path.join(parent, "supply");
+  supply(root, output);
+  const calls = [];
+  stageSsh(root, output, calls);
+  expect(calls).toEqual([["helper", path.join(output, "remote-git-checkout-helper")]]);
+  // The Mac app's own sidecars are none of the supply's business.
+  expect(fs.existsSync(path.join(root, "src-tauri/binaries"))).toBe(false);
+  const resources = path.join(root, "src-tauri/resources");
+  expect(checkLinuxSshPrograms(output, resources)).toEqual(
+    targets.flatMap((target) => [`hmux-remote/${target}`, `remote-git-checkout-helper/${target}`]),
+  );
+  // The macOS tree beside them and the helper's receipt are not Linux trees.
+  write(path.join(resources, "hmux-remote/aarch64-apple-darwin/bin/hmux"), "macOS");
+  write(path.join(resources, "remote-git-checkout-helper/artifact/checkout-helper.json"), "{}");
+  expect(() => checkLinuxSshPrograms(output, resources)).not.toThrow();
+});
+
+test.each([
+  ["a changed byte", (resources) => fs.appendFileSync(path.join(resources, `hmux-remote/${targets[1]}/bin/hmux`), "x"), `hmux-remote/${targets[1]}/bin/hmux differs`],
+  ["an extra file", (resources) => write(path.join(resources, `remote-git-checkout-helper/${targets[0]}/extra`), "x"), `remote-git-checkout-helper/${targets[0]} holds other files`],
+  ["a missing tree", (resources) => fs.rmSync(path.join(resources, `hmux-remote/${targets[0]}`), { recursive: true }), `hmux-remote/${targets[0]} holds other files`],
+  ["a receipt without the tree", (_resources, output) => {
+    const file = path.join(output, "receipt.json");
+    const receipt = JSON.parse(fs.readFileSync(file, "utf8"));
+    for (const name of Object.keys(receipt.files)) if (name.startsWith(`hmux-remote/${targets[1]}/`)) delete receipt.files[name];
+    fs.writeFileSync(file, JSON.stringify(receipt));
+  }, `lists nothing in hmux-remote/${targets[1]}`],
+])("the check refuses %s", (_name, change, message) => {
+  const { parent, root } = repository();
+  const output = path.join(parent, "supply");
+  supply(root, output);
+  stageSsh(root, output);
+  const resources = path.join(root, "src-tauri/resources");
+  change(resources, output);
+  expect(() => checkLinuxSshPrograms(output, resources)).toThrow(message);
+});
+
+test("the macOS build refuses a supply that fails its receipt before staging anything", () => {
+  const { parent, root } = repository();
+  const output = path.join(parent, "supply");
+  supply(root, output);
+  fs.appendFileSync(path.join(output, `hmux-remote/${targets[0]}/install.json`), "changed");
+  const earlier = path.join(root, "src-tauri/resources/hmux-remote", targets[0], "install.json");
+  write(earlier, "earlier");
+  const calls = [];
+  expect(() => stageSsh(root, output, calls)).toThrow("digest changed");
+  expect(calls).toEqual([]);
+  expect(fs.readFileSync(earlier, "utf8")).toBe("earlier");
+});
+
+/** A run whose artifact list and jobs answer in turn, and a clock the waits move. */
+function runSupply({ artifacts, jobs = [], timeoutMs } = {}) {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), "dure-linux-take-"));
+  roots.push(parent);
+  let clock = 0;
+  const routes = [];
+  const downloads = [];
+  const logs = [];
+  const take = takeRunSupply({
+    name: "linux-packages-v1.2.3-supply",
+    directory: path.join(parent, "linux-supply"),
+    environment: { GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "42" },
+    api(route) {
+      routes.push(route);
+      if (route.includes("/artifacts?")) return { artifacts: artifacts.shift() ?? [] };
+      return { jobs: jobs.shift() ?? [] };
+    },
+    download(request) {
+      downloads.push(request);
+      write(path.join(request.directory, "linux-supply.tar.gz"), "archive");
+    },
+    unpack: (archive, directory) => write(path.join(directory, "unpacked"), fs.readFileSync(archive, "utf8")),
+    wait: async (milliseconds) => { clock += milliseconds; },
+    now: () => clock,
+    ...(timeoutMs ? { timeoutMs } : {}),
+    log: (line) => logs.push(line),
+  });
+  return { parent, take, routes, downloads, logs };
+}
+
+const supplyJob = (status, conclusion = null) => [{ name: "linux-packages / Hmux for Linux", status, conclusion }];
+const kept = [{ name: "linux-packages-v1.2.3-supply", expired: false }];
+
+test("the build waits for this run's supply artifact, then unpacks it into the new directory", async () => {
+  const { parent, take, routes, downloads, logs } = runSupply({
+    artifacts: [[], [{ name: "linux-packages-v1.2.3-supply", expired: true }], kept],
+    jobs: [supplyJob("queued"), supplyJob("in_progress")],
+  });
+  expect(await take).toBe(path.join(parent, "linux-supply"));
+  expect(routes).toEqual([
+    "repos/owner/repo/actions/runs/42/artifacts?name=linux-packages-v1.2.3-supply",
+    "repos/owner/repo/actions/runs/42/jobs?filter=latest&per_page=100",
+    "repos/owner/repo/actions/runs/42/artifacts?name=linux-packages-v1.2.3-supply",
+    "repos/owner/repo/actions/runs/42/jobs?filter=latest&per_page=100",
+    "repos/owner/repo/actions/runs/42/artifacts?name=linux-packages-v1.2.3-supply",
+  ]);
+  expect(downloads).toEqual([expect.objectContaining({
+    repository: "owner/repo", run: "42", name: "linux-packages-v1.2.3-supply", directory: path.join(parent, "linux-supply-archive"),
+  })]);
+  expect(fs.readFileSync(path.join(parent, "linux-supply/unpacked"), "utf8")).toBe("archive");
+  expect(logs).toEqual(["Taking linux-packages-v1.2.3-supply after 40 s"]);
+});
+
+test.each([["failure"], ["cancelled"], ["skipped"]])("a supply job that ended %s fails the build at once", async (conclusion) => {
+  const { take, downloads } = runSupply({ artifacts: [[]], jobs: [supplyJob("completed", conclusion)] });
+  await expect(take).rejects.toThrow(`linux-packages / Hmux for Linux ended ${conclusion} without keeping linux-packages-v1.2.3-supply`);
+  expect(downloads).toEqual([]);
+});
+
+test("a supply job that passed gets a moment for its artifact to show; a missing one times out", async () => {
+  const listed = runSupply({ artifacts: [[], kept], jobs: [supplyJob("completed", "success")] });
+  await expect(listed.take).resolves.toBe(path.join(listed.parent, "linux-supply"));
+  const missing = runSupply({ artifacts: [], timeoutMs: 60_000 });
+  await expect(missing.take).rejects.toThrow("linux-packages-v1.2.3-supply did not appear in this run within 1 min");
+  expect(missing.downloads).toEqual([]);
+});
+
+test("taking the supply needs this run's repository and id", async () => {
+  for (const environment of [{}, { GITHUB_REPOSITORY: "owner/repo" }, { GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "4 2" }]) {
+    await expect(takeRunSupply({ name: "x", directory: "/unused", environment, api: () => { throw new Error("asked"); } }))
+      .rejects.toThrow("needs this run's GITHUB_REPOSITORY and GITHUB_RUN_ID");
+  }
+});
+
+test("the SSH lane builds the Linux programs itself only when no supply artifact is named", async () => {
+  const calls = [];
+  const lane = (environment) => stageSshPrograms({
+    root: "/source",
+    environment,
+    execute: (command, args, options) => calls.push(["build", [command, ...args].join(" "), options.cwd]),
+    take: async (request) => calls.push(["take", request]),
+    stage: (request) => calls.push(["stage", request]),
+  });
+  expect(await lane({ PATH: "/bin" })).toBe("built");
+  expect(calls.splice(0)).toEqual([
+    ["build", "sh scripts/stage-hmux-remote-resources.sh release", "/source"],
+    ["build", "sh scripts/stage-remote-git-checkout-helper.sh", "/source"],
+  ]);
+  const environment = { DURE_LINUX_SUPPLY_ARTIFACT: "linux-packages-v1.2.3-supply", DURE_LINUX_SUPPLY_DIR: "/runner/temp/linux-supply" };
+  expect(await lane(environment)).toBe("taken");
+  expect(calls.splice(0)).toEqual([
+    ["take", { name: "linux-packages-v1.2.3-supply", directory: "/runner/temp/linux-supply", environment }],
+    ["stage", { root: "/source", supply: "/runner/temp/linux-supply" }],
+  ]);
+  for (const directory of [undefined, "", "linux-supply"])
+    await expect(lane({ DURE_LINUX_SUPPLY_ARTIFACT: "x", DURE_LINUX_SUPPLY_DIR: directory })).rejects.toThrow("DURE_LINUX_SUPPLY_DIR must name");
+  expect(calls).toEqual([]);
+});
+
+test("a supply that cannot be taken fails the lane without a build of its own", async () => {
+  const calls = [];
+  await expect(stageSshPrograms({
+    root: "/source",
+    environment: { DURE_LINUX_SUPPLY_ARTIFACT: "x", DURE_LINUX_SUPPLY_DIR: "/runner/temp/linux-supply" },
+    execute: (command) => calls.push(command),
+    take: async () => { throw new Error("Hmux for Linux ended failure without keeping x"); },
+    stage: () => calls.push("stage"),
+  })).rejects.toThrow("ended failure");
+  expect(calls).toEqual([]);
 });

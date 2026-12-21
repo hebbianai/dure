@@ -316,7 +316,8 @@ jobs:
     timeout-minutes: 480
     permissions:
       contents: read
-      # To read the compiled dependencies the last release run kept.
+      # To read the compiled dependencies the last release run kept, and this
+      # run's Linux supply.
       actions: read
     outputs:
       entitled: ${{ steps.provisioning.outputs.entitled }}
@@ -437,6 +438,13 @@ jobs:
           ENTITLED: ${{ steps.provisioning.outputs.entitled }}
           ENTITLEMENTS: ${{ steps.provisioning.outputs.entitlements }}
           PROFILE: ${{ steps.provisioning.outputs.profile }}
+          # When this run builds the Linux packages, the SSH lane builds only the
+          # macOS SSH host programs and then takes the Linux ones from the Linux
+          # supply's artifact of this run, which it waits for with this job's
+          # read-only token. Both apps then ship one build under one id.
+          DURE_LINUX_SUPPLY_ARTIFACT: ${{ vars.DURE_RELEASE_LINUX == 'true' && format('linux-packages-{0}-supply', needs.version.outputs.tag) || '' }}
+          DURE_LINUX_SUPPLY_DIR: ${{ runner.temp }}/linux-supply
+          GH_TOKEN: ${{ vars.DURE_RELEASE_LINUX == 'true' && github.token || '' }}
         run: |
           test "$(uname -m)" = arm64
           node ../scripts/check-macos-signing.mjs
@@ -467,6 +475,11 @@ jobs:
           if [ "$ENTITLED" = true ]; then
             node ../scripts/entitle-macos-release.mjs src-tauri/target/release/bundle/macos/Dure.app "$PROFILE" "$ENTITLEMENTS"
           fi
+      - name: Check the app's Linux SSH host programs against the Linux supply
+        # The Linux packages run the same check, so both apps ship the bytes the
+        # supply's receipt lists.
+        if: vars.DURE_RELEASE_LINUX == 'true'
+        run: node ../scripts/linux-desktop-supply.mjs check "$RUNNER_TEMP/linux-supply" src-tauri/target/release/bundle/macos/Dure.app/Contents/Resources/resources
       # The bundler can only rebuild the DMG together with the app (re-signing
       # and re-notarizing it), so the image is packaged here from the unchanged
       # app. Finder layout attempts retry under a deadline, then a plain image
