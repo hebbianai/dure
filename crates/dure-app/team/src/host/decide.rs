@@ -40,6 +40,29 @@ pub(super) fn decide_framed(
     command: &Command,
     frame: &[String],
 ) -> Result<Outcome, Refusal> {
+    decide_as(host, ids, caller, command, frame, false)
+}
+
+/// Decides a command of the backend that holds its agents' secrets (#2843):
+/// it alone may ask for one and say one was given, since it holds the value.
+/// No client names it: it has no form in any request.
+pub(super) fn decide_held(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+) -> Result<Outcome, Refusal> {
+    decide_as(host, ids, caller, command, &[], true)
+}
+
+fn decide_as(
+    host: &Host<'_>,
+    ids: &mut dyn IdSource,
+    caller: &Caller,
+    command: &Command,
+    frame: &[String],
+    held: bool,
+) -> Result<Outcome, Refusal> {
     // Whoever waits to be let in sends two commands, which ask for themselves
     // who sends them: sealing what they founded, and what a join still needs.
     match (host.place(caller)?, command) {
@@ -54,6 +77,7 @@ pub(super) fn decide_framed(
     host.offers(caller, command.requires())?;
     host.speaks(frame)?;
     let mut draft = Draft::new(host, ids, caller);
+    draft.held = held;
     let reply = draft.carry_out(command)?;
     draft.admit_change(command)?;
     draft.admit_write(command)?;
@@ -149,6 +173,9 @@ pub(super) struct Draft<'a> {
     pub(super) counts: BTreeMap<CounterKey, Counter>,
     pub(super) changes: Vec<Change>,
     pub(super) effects: Vec<Effect>,
+    /// Whether the backend that holds its agents' secrets sent it
+    /// ([`decide_held`]).
+    pub(super) held: bool,
 }
 
 impl<'a> Draft<'a> {
@@ -161,6 +188,7 @@ impl<'a> Draft<'a> {
             counts: BTreeMap::new(),
             changes: Vec::new(),
             effects: Vec::new(),
+            held: false,
         }
     }
 

@@ -6,7 +6,7 @@ use hmux_session_protocol::{
     AgentStateReportOutcome, FrameBody, FrameLimits, LEGACY_INITIAL_AGENT_PROMPT_CAPABILITY,
     MANAGED_PROVIDER_CONVERSATION_FENCED_STOP_CAPABILITY,
     MANAGED_PROVIDER_QUIESCENT_STOP_CAPABILITY, MANAGED_PROVIDER_STOP_CAPABILITY,
-    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, PROTOCOL_V1, SessionFence, WireFrame,
+    PROCESS_OBSERVED_AGENT_PROMPT_CAPABILITY, PROTOCOL_V1, ProcessProof, SessionFence, WireFrame,
 };
 use serde::de::DeserializeOwned;
 use serde::ser::SerializeMap;
@@ -2457,6 +2457,13 @@ pub struct ManagedCreateReceipt {
     outcome: ManagedCreateOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generation_fence: Option<ManagedCreateGenerationFence>,
+    /// The Host this broker started, as the OS named it when it spawned the
+    /// process. Written only into the answer of the broker that spawned it,
+    /// and never read back: a receipt read from a ledger, a checkpoint or
+    /// any other file names no Host, whatever the file says. The client
+    /// takes it from the live answer itself ([`spawned_host_in_answer`]).
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    spawned_host: Option<ProcessProof>,
 }
 
 impl ManagedCreateReceipt {
@@ -2481,9 +2488,31 @@ impl ManagedCreateReceipt {
             discovery_root: discovery_root.into(),
             outcome,
             generation_fence: None,
+            spawned_host: None,
         };
         receipt.validate()?;
         Ok(receipt)
+    }
+
+    /// The receipt as the broker that spawned `host` answers with it.
+    #[must_use]
+    pub fn with_spawned_host(mut self, host: ProcessProof) -> Self {
+        self.spawned_host = Some(host);
+        self
+    }
+
+    #[must_use]
+    pub fn spawned_host(&self) -> Option<&ProcessProof> {
+        self.spawned_host.as_ref()
+    }
+
+    /// The receipt as a ledger or checkpoint keeps it: without the Host.
+    #[must_use]
+    pub fn without_spawned_host(&self) -> Self {
+        Self {
+            spawned_host: None,
+            ..self.clone()
+        }
     }
 
     #[must_use]
@@ -2600,6 +2629,15 @@ pub enum ManagedCreateFailureDisposition {
     /// must be reconciled by replaying the same idempotency key.
     #[default]
     Retryable,
+}
+
+/// The Host a managed-create broker's answer names (#2843), read from the
+/// answer line itself: a create or advance answer carries it in its
+/// receipt's payload, and only the broker that spawned the Host writes it.
+/// [`ManagedCreateReceipt`] never reads it back, so only this reads it.
+pub fn spawned_host_in_answer(answer: &serde_json::Value) -> Option<ProcessProof> {
+    let host = answer.get("payload")?.get("spawnedHost")?;
+    ProcessProof::deserialize(host).ok()
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -6270,6 +6308,50 @@ pub fn read_json_frame<T: DeserializeOwned>(
 mod tests {
     use super::*;
 
+    /// The Host a broker spawned goes only into its live answer (#2843):
+    /// the client reads it there, and a receipt read back from a file, as
+    /// every ledger and checkpoint is, names none whatever the file says.
+    #[test]
+    fn only_the_live_answer_names_the_host_the_broker_spawned() {
+        let receipt = ManagedCreateReceipt::new(
+            "spawn_host",
+            "session_host",
+            "workspace_1",
+            "codex",
+            PermissionMode::Default,
+            "/tmp/discovery",
+            ManagedCreateOutcome::Created,
+        )
+        .unwrap();
+        let host = ProcessProof {
+            process_id: 4242,
+            start_marker: "linux-boot:1:start:99".into(),
+        };
+        let answered = receipt.clone().with_spawned_host(host.clone());
+        let answer = serde_json::to_value(ManagedCreateBrokerResponse::Completed(Box::new(
+            answered.clone(),
+        )))
+        .unwrap();
+        assert_eq!(spawned_host_in_answer(&answer), Some(host));
+        let advanced = serde_json::to_value(ManagedCreateAdvanceBrokerResponse::Advanced(
+            Box::new(answered.clone()),
+        ))
+        .unwrap();
+        assert!(spawned_host_in_answer(&advanced).is_some());
+
+        let kept: ManagedCreateReceipt =
+            serde_json::from_str(&serde_json::to_string(&answered).unwrap()).unwrap();
+        assert_eq!(kept.spawned_host(), None);
+        assert_eq!(kept, receipt);
+        assert_eq!(answered.without_spawned_host(), receipt);
+        let plain = serde_json::to_value(ManagedCreateBrokerResponse::Completed(Box::new(receipt)))
+            .unwrap();
+        assert_eq!(spawned_host_in_answer(&plain), None);
+        assert!(!plain.to_string().contains("spawnedHost"));
+        let refused =
+            serde_json::to_value(ManagedCreateBrokerResponse::refused("code", "no")).unwrap();
+        assert_eq!(spawned_host_in_answer(&refused), None);
+    }
     #[test]
     fn a_terminal_environment_and_its_policy_show_their_names_alone() {
         let environment = TerminalEnvironment(BTreeMap::from([

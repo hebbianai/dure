@@ -126,6 +126,7 @@ mod runtime_transition_noop_tests;
 mod runtime_transition_repair_tests;
 mod runtime_transition_resume_tests;
 mod schedule_runtime_tests;
+mod secret_tests;
 mod spawn_children_tests;
 mod spawn_destination_tests;
 mod spawn_parent_agent_tests;

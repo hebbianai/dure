@@ -6,6 +6,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
 import { noteUserInput } from "@/lib/scheduling/interactionSignals";
 import { CHAT_GLASS_SURFACE } from "@/lib/ui/chatGlassSurface";
+import { composingKey } from "@/lib/ui/imeComposition";
+import { FLOATING_DARK_EDGE_CLASS, OPAQUE_SURFACE_CLASS } from "@/lib/ui/menuSurface";
 import { cn } from "@/lib/utils";
 
 type ChatComposerInputProps = Omit<
@@ -32,6 +34,10 @@ type ChatComposerInputProps = Omit<
  * composer's place wears them too. */
 export const CHAT_COMPOSER_INSET = "px-2 pt-0.5 pb-2 @2xl/chat:px-3 @2xl/chat:pb-3";
 export const CHAT_COMPOSER_BOX = `flex flex-col gap-0.5 rounded-xl px-2 py-1.5 backdrop-blur-xl @2xl/chat:rounded-2xl @2xl/chat:px-2.5 ${CHAT_GLASS_SURFACE}`;
+/** The same box on its own over any app (the quick message box, #3098):
+ * nothing of the app is behind it to show through, so it is the pane's
+ * opaque surface, lifted as a menu is, with a lighter edge in dark. */
+const CHAT_COMPOSER_FLOATING_BOX = `flex flex-col gap-0.5 rounded-2xl border border-glass-hairline px-2.5 py-1.5 shadow-menu ${FLOATING_DARK_EDGE_CLASS} ${OPAQUE_SURFACE_CLASS}`;
 
 export function ChatComposerShell({
 	onSubmit,
@@ -43,6 +49,7 @@ export function ChatComposerShell({
 	controls,
 	action,
 	layout = "centered",
+	floating = false,
 }: {
 	onSubmit(): void;
 	/** The same column as the timeline above it. */
@@ -57,10 +64,12 @@ export function ChatComposerShell({
 	input: ChatComposerInputProps;
 	controls?: ReactNode;
 	action: ReactNode;
+	/** The box alone in a window of its own, with no chat around it. */
+	floating?: boolean;
 }) {
 	const { value, onValueChange, onKeyDown, ...textarea } = input;
 	return (
-		<div className={CHAT_COMPOSER_INSET}>
+		<div className={floating ? undefined : CHAT_COMPOSER_INSET}>
 			<div className={layout === "centered" ? "mx-auto max-w-3xl" : undefined}>
 				{/* Above the form: a notice may hold a form of its own, such as a
 				    question card's answers. */}
@@ -79,7 +88,11 @@ export function ChatComposerShell({
 						</div>
 					)}
 					<div
-						className={cn(CHAT_COMPOSER_BOX, "transition-shadow duration-150 focus-within:shadow-menu")}
+						className={
+							floating
+								? CHAT_COMPOSER_FLOATING_BOX
+								: cn(CHAT_COMPOSER_BOX, "transition-shadow duration-150 focus-within:shadow-menu")
+						}
 					>
 						{to}
 						{header}
@@ -102,12 +115,7 @@ export function ChatComposerShell({
 								onKeyDown={(event) => {
 									onKeyDown?.(event);
 									if (event.defaultPrevented) return;
-									if (
-										event.key === "Enter" &&
-										!event.shiftKey &&
-										!event.nativeEvent.isComposing &&
-										event.nativeEvent.keyCode !== 229
-									) {
+									if (event.key === "Enter" && !event.shiftKey && !composingKey(event.nativeEvent)) {
 										event.preventDefault();
 										onSubmit();
 									}

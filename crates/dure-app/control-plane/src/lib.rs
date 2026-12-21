@@ -4919,6 +4919,9 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
     if peer_uid(&stream)? != unsafe { libc::geteuid() } {
         return Ok(());
     }
+    // Which process connected, and when it started: an agent's secret goes
+    // only to its own session (#2843).
+    let peer = phone_hub::personal_secret::peer_of(&stream);
     let mut reader = BufReader::new(stream);
     let mut persistent = false;
     loop {
@@ -4940,10 +4943,22 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         if source.len() as u64 > MAX_REQUEST_BYTES || !source.ends_with(b"\n") {
             return Ok(());
         }
-        let request: BackendRequest = match serde_json::from_slice(&source) {
+        let mut request: BackendRequest = match serde_json::from_slice(&source) {
             Ok(request) => request,
             Err(_) => return Ok(()),
         };
+        // What may hold a secret's value is zeroed once read, and its body
+        // when it goes, however the request ends (#2843). It is served once
+        // this build advertises it, one request a connection.
+        let secret = request.operation == phone_hub::personal_secret::OPERATION;
+        let secret_body = secret.then(|| {
+            phone_hub::personal_secret::wipe_bytes(&mut source);
+            phone_hub::personal_secret::Wiped(std::mem::take(&mut request.body))
+        });
+        let serve_secret = secret
+            && phone_hub::personal_secret::served()
+            && !persistent
+            && !requests_persistent_connection(&request);
         if request.operation == agent_conversation_api::SUBSCRIBE_OPERATION {
             return agent_conversation_api::handle_subscription(state, reader, request).await;
         }
@@ -4990,8 +5005,22 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                         let dispatch_state = Arc::clone(&state);
                         let gone = request_execution::client_gone(reader.get_ref());
                         let started = std::time::Instant::now();
+                        let peer = if serve_secret { peer.clone() } else { None };
                         let outcome =
                             request_execution::execute(policy, permit, gone, async move {
+                                // Served on this socket alone, where the
+                                // caller's process is known.
+                                if let Some(body) = secret_body {
+                                    if !serve_secret {
+                                        return Err("backend_operation_unsupported".into());
+                                    }
+                                    return phone_hub::personal_secret::dispatch(
+                                        &dispatch_state,
+                                        peer.as_ref(),
+                                        &body.0,
+                                    )
+                                    .await;
+                                }
                                 dispatch_authorized(&dispatch_state, authority, &request).await
                             })
                             .await;
@@ -5011,12 +5040,16 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
         };
         let should_shutdown =
             request_operation == "backend.shutdown" && response["kind"] == BACKEND_RESPONSE_KIND;
-        let mut response = serde_json::to_vec(&response)?;
+        let mut answered = response;
+        let mut response = serde_json::to_vec(&answered)?;
+        if secret {
+            phone_hub::personal_secret::wipe_json(&mut answered);
+        }
         if request_persistent {
             response.push(b'\n');
         }
         let stream = reader.get_mut();
-        timeout(REQUEST_IO_TIMEOUT, async {
+        let written = timeout(REQUEST_IO_TIMEOUT, async {
             stream.write_all(&response).await?;
             if request_persistent {
                 stream.flush().await
@@ -5024,8 +5057,12 @@ async fn handle_connection(state: Arc<ServiceState>, stream: UnixStream) -> io::
                 stream.shutdown().await
             }
         })
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend response timed out"))??;
+        .await;
+        if secret {
+            phone_hub::personal_secret::wipe_bytes(&mut response);
+        }
+        written
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "backend response timed out"))??;
         if should_shutdown {
             state.shutdown.notify_one();
             return Ok(());

@@ -1,0 +1,104 @@
+import { describe, expect, it } from "vitest";
+import {
+	type QuickMessageIntent,
+	type QuickMessageState,
+	readQuickMessageIntent,
+	readQuickMessageState,
+} from "@/lib/quickMessage/quickMessageProtocol";
+
+const state: QuickMessageState = {
+	host: "host-1",
+	rev: 3,
+	recipients: [
+		{ id: "local\nlead", name: "Lead", detail: "This computer", provider: "claude", waits: true, kind: "message", files: true },
+		{ id: "local\nray", name: "Ray", waits: false, kind: "opensInDure", files: false },
+	],
+	chosen: "local\nlead",
+	draft: {
+		body: "Ship it",
+		files: [{ id: "file-1", fileName: "a.txt", mediaType: "text/plain", bytes: 4 }],
+		sending: false,
+		notice: { reason: "rate_limited", untilMs: 10 },
+		quote: { is: "words", name: "Lead", words: "Shall I?" },
+	},
+	applied: { from: "box-1", seq: 7 },
+};
+
+describe("readQuickMessageState", () => {
+	it("reads a state as it was sent", () => {
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(state)))).toEqual(state);
+		expect(readQuickMessageState({ ...state, chosen: null, draft: null })).toEqual({
+			...state,
+			chosen: null,
+			draft: null,
+		});
+	});
+
+	it("leaves out a provider it does not know, and drops what does not read", () => {
+		const unknown = { ...state, recipients: [{ ...state.recipients[0], provider: "made-up" }] };
+		expect(readQuickMessageState(unknown)?.recipients[0]?.provider).toBeUndefined();
+		for (const bad of [
+			null,
+			[],
+			{ ...state, rev: -1 },
+			{ ...state, recipients: [{ ...state.recipients[0], kind: "other" }] },
+			{ ...state, draft: { ...state.draft, files: [{ id: "file-1" }] } },
+			{ ...state, draft: { ...state.draft, quote: { is: "words" } } },
+			{ ...state, applied: {} },
+			{ ...state, chosen: 3 },
+		]) {
+			expect(readQuickMessageState(bad)).toBeUndefined();
+		}
+	});
+});
+
+describe("readQuickMessageIntent", () => {
+	it.each<QuickMessageIntent>([
+		{ from: "box-1", kind: "opened" },
+		{ from: "box-1", kind: "closed" },
+		{ from: "box-1", kind: "choose", seq: 1, id: "local\nlead" },
+		{ from: "box-1", kind: "write", seq: 2, to: "local\nlead", body: "Ship" },
+		{ from: "box-1", kind: "send", seq: 3, to: "local\nlead", body: "Ship it" },
+		{
+			from: "box-1",
+			kind: "attach",
+			seq: 4,
+			to: "local\nlead",
+			files: [{ id: "box-1:4:0", fileName: "a.txt", mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" }],
+		},
+		{ from: "box-1", kind: "detach", to: "local\nlead", id: "file-1" },
+		{ from: "box-1", kind: "unquote", to: "local\nlead" },
+		{ from: "box-1", kind: "dismiss", to: "local\nlead" },
+		{ from: "box-1", kind: "openInDure", id: "local\nray" },
+		{ from: "box-1", kind: "newAgent" },
+	])("reads $kind as it was sent", (intent) => {
+		expect(readQuickMessageIntent(JSON.parse(JSON.stringify(intent)))).toEqual(intent);
+	});
+
+	it("drops what does not read", () => {
+		for (const bad of [
+			undefined,
+			{ kind: "opened" },
+			{ from: "box-1", kind: "send", seq: 1, to: "local\nlead" },
+			{ from: "box-1", kind: "write", seq: 1.5, to: "local\nlead", body: "" },
+			{ from: "box-1", kind: "attach", to: "local\nlead", files: [{ fileName: "a.txt" }] },
+			// A file the box names no id for, or an attach it did not number.
+			{
+				from: "box-1",
+				kind: "attach",
+				seq: 4,
+				to: "local\nlead",
+				files: [{ fileName: "a.txt", mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" }],
+			},
+			{
+				from: "box-1",
+				kind: "attach",
+				to: "local\nlead",
+				files: [{ id: "box-1:4:0", fileName: "a.txt", mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" }],
+			},
+			{ from: "box-1", kind: "post" },
+		]) {
+			expect(readQuickMessageIntent(bad)).toBeUndefined();
+		}
+	});
+});
