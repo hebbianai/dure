@@ -408,6 +408,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.requestDetails": "Detalhes da solicitação",
 	"agents.chat.editUncertainSend": "Editar mensagem original",
 	"agents.chat.providerExited": "Esta sessão terminou. O que você escrever fica aqui como rascunho até você retomá-la.",
+	"agents.chat.sessionStartsFailed": "Esta sessão não conseguiu iniciar três vezes seguidas, então o Dure parou de tentar até {time}.",
 	"agents.chat.runtimeRepair.account": "A troca de conta não iniciou esta sessão, então nada está em execução.",
 	"agents.chat.runtimeRepair.view": "A troca de Visualização não iniciou esta sessão, então nada está em execução.",
 	"agents.chat.runtimeRepair.settings": "A mudança de modelo ou de esforço não iniciou esta sessão, então nada está em execução.",

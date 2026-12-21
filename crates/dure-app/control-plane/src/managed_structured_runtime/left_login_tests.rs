@@ -51,6 +51,9 @@ pub(super) struct Fixture {
     /// The method the fake app-server doesn't answer for as long as it is
     /// set, as one that is busy or hangs.
     pub(super) held: tokio::sync::watch::Sender<Option<&'static str>>,
+    /// The method the fake app-server refuses for as long as it is set, as
+    /// a Codex that cannot serve it.
+    pub(super) refused: tokio::sync::watch::Sender<Option<&'static str>>,
 }
 
 impl Fixture {
@@ -347,6 +350,7 @@ pub(super) async fn fixture(
 
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let held = tokio::sync::watch::Sender::new(None);
+    let refused = tokio::sync::watch::Sender::new(None);
     app_server(
         &files.endpoint,
         &exact_directory(&base.join("workspace-0")).unwrap(),
@@ -354,7 +358,7 @@ pub(super) async fn fixture(
         failed,
         status,
         Arc::clone(&asked),
-        held.subscribe(),
+        (held.subscribe(), refused.subscribe()),
     );
     Fixture {
         _root: root,
@@ -366,14 +370,15 @@ pub(super) async fn fixture(
         descriptor,
         asked,
         held,
+        refused,
     }
 }
 
 /// A Codex app-server on `socket` running thread `thread-left` in `cwd` on
 /// the login in `home`, which fails there as `failed` says. Its newest turn
 /// has `status`. It notes each method it is asked in `asked`, and answers
-/// the one in `held` only once it no longer is. It leaves the thread's turns
-/// to pages when those are held.
+/// the one in `held` only once it no longer is, and refuses the one in
+/// `refused`. It leaves the thread's turns to pages when those are held.
 fn app_server(
     socket: &Path,
     cwd: &Path,
@@ -381,7 +386,10 @@ fn app_server(
     failed: Option<FailedLogin>,
     status: &'static str,
     asked: Arc<std::sync::Mutex<Vec<String>>>,
-    held: tokio::sync::watch::Receiver<Option<&'static str>>,
+    (held, refused): (
+        tokio::sync::watch::Receiver<Option<&'static str>>,
+        tokio::sync::watch::Receiver<Option<&'static str>>,
+    ),
 ) {
     let listener = UnixListener::bind(socket).unwrap();
     let cwd = cwd.to_string_lossy().into_owned();
@@ -389,7 +397,7 @@ fn app_server(
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let (cwd, home, asked) = (cwd.clone(), home.clone(), Arc::clone(&asked));
-            let mut held = held.clone();
+            let (mut held, refused) = (held.clone(), refused.clone());
             tokio::spawn(async move {
                 asked.lock().unwrap().push(HANDSHAKE.into());
                 let _ = held.wait_for(|held| *held != Some(HANDSHAKE)).await;
@@ -404,6 +412,9 @@ fn app_server(
                     let paged = *held.borrow() == Some("thread/turns/list");
                     let _ = held.wait_for(|held| *held != Some(method.as_str())).await;
                     let reply = match method.as_str() {
+                        method if *refused.borrow() == Some(method) => {
+                            json!({ "id": id, "error": { "code": -32600, "message": "refused" } })
+                        }
                         "initialize" => json!({ "id": id, "result": { "codexHome": home } }),
                         "account/read" if failed == Some(FailedLogin::SignedOut) => {
                             json!({ "id": id, "result": {

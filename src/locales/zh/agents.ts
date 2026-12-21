@@ -409,6 +409,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.requestDetails": "请求详情",
 	"agents.chat.editUncertainSend": "编辑原始消息",
 	"agents.chat.providerExited": "此会话已结束。在你恢复它之前，你输入的内容会作为草稿保留在这里。",
+	"agents.chat.sessionStartsFailed": "此会话连续三次未能启动，Dure 已暂停尝试，直到 {time}。",
 	"agents.chat.runtimeRepair.account": "账户切换未能启动此会话，因此当前没有任何内容在运行。",
 	"agents.chat.runtimeRepair.view": "视图切换未能启动此会话，因此当前没有任何内容在运行。",
 	"agents.chat.runtimeRepair.settings": "模型或推理强度的更改未能启动此会话，因此当前没有任何内容在运行。",

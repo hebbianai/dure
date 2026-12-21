@@ -409,6 +409,7 @@ export const agents: Record<string, string> = {
 	"agents.chat.requestDetails": "リクエストの詳細",
 	"agents.chat.editUncertainSend": "元のメッセージを編集",
 	"agents.chat.providerExited": "このセッションは終了しました。再開するまで、入力した内容は下書きとしてここに残ります。",
+	"agents.chat.sessionStartsFailed": "このセッションは3回続けて起動できなかったため、Dureは{time}まで再試行を止めています。",
 	"agents.chat.runtimeRepair.account": "アカウントの切り替えでこのセッションを開始できなかったため、現在は何も実行されていません。",
 	"agents.chat.runtimeRepair.view": "表示の切り替えでこのセッションを開始できなかったため、現在は何も実行されていません。",
 	"agents.chat.runtimeRepair.settings": "モデルまたは推論の強さの変更でこのセッションを開始できなかったため、現在は何も実行されていません。",

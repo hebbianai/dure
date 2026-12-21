@@ -1,3 +1,5 @@
+import { currentLang, t } from "@/lib/i18n";
+import { clockTimeLabel } from "@/lib/ui/clockTime";
 import { sessionExitReason } from "../../../../cli/lib/contracts/agent-session-exit.mjs";
 
 /** Presentation policy for standalone lifecycle rows. The quiet-normal rule:
@@ -18,6 +20,36 @@ const HIDDEN_STATES = new Set([
 	"turn_completed",
 	"turn_canceled",
 ]);
+
+/** How long a backend starts nothing for a session whose new runtimes
+ * kept failing to start (the control plane's `FAILED_STARTS_HOLD`). Its
+ * `session_exited` row is written as the hold begins. */
+const STARTS_FAILED_HOLD_MS = 30 * 60 * 1000;
+
+/** Until when the backend starts nothing for a session that ended at
+ * `atMs` for `reason`, or undefined when it holds nothing (#3099). */
+export function sessionHeldUntil(
+	reason: string | null,
+	atMs: number,
+): number | undefined {
+	return reason === "runtime_start_failed"
+		? atMs + STARTS_FAILED_HOLD_MS
+		: undefined;
+}
+
+/** How a session ended, as the transcript and the composer's exit strip
+ * both say it: a held session says until when, and any other reason stays
+ * verbatim so an operator never loses the one fact they need. */
+export function sessionExitDetail(
+	reason: string,
+	heldUntilMs: number | undefined,
+): string {
+	return heldUntilMs === undefined
+		? reason
+		: t("agents.chat.sessionStartsFailed", {
+				time: clockTimeLabel(heldUntilMs, currentLang()),
+			});
+}
 
 export function presentLifecycleRow(
 	state: string,
