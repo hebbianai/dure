@@ -12,7 +12,7 @@ import { useChannelsView } from "@/lib/team/channelsViewStore";
 import { TeamChannelsQaRoot } from "@/qa/teamChannels";
 import { useStore } from "@/store";
 
-vi.mock("@/lib/team/chatViews", () => ({ sayChatView: vi.fn() }));
+vi.mock("@/lib/team/chatViews", () => ({ chatViewTeller: () => vi.fn() }));
 vi.mock("@/components/common/useElementShown", () => ({ useElementShown: () => true }));
 vi.mock("@/lib/workspace/window/currentWindowFocus", () => ({
 	currentWindowIsFocused: () => true,
