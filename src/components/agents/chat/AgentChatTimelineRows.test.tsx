@@ -1179,6 +1179,41 @@ describe("TranscriptContents", () => {
 		).toBe("sent");
 	});
 
+	it("sets a person's message in a flex row, so a selection stays in its bubble", () => {
+		// WebKit paints the space beside selected lines out to the nearest box
+		// that bounds a selection. A flex item does; a block pushed right by its
+		// margin does not, and the selection ran to the conversation's left
+		// edge (#2858).
+		const source = page();
+		source.rows = [
+			{
+				cursor: { epoch: "timeline-1", sequence: 1 },
+				item: {
+					itemId: "sent",
+					turnId: "turn-1",
+					clientMessageId: null,
+					providerMessageId: null,
+					body: {
+						type: "message",
+						role: "user",
+						markdown: "first line\nsecond line",
+					},
+					createdAtMs: 1,
+				},
+			},
+		];
+		const view = render(
+			<TranscriptContents
+				page={source}
+				loadingOlder={false}
+				onLoadOlder={async () => {}}
+			/>,
+		);
+		const bubble = view.getByText(/first line/).closest("article") as HTMLElement;
+		expect(bubble.parentElement?.classList.contains("flex")).toBe(true);
+		expect(bubble.classList.contains("ml-auto")).toBe(false);
+	});
+
 	it("shows a message its agent holds as queued until the agent takes it up", () => {
 		const source = page();
 		const turn = { turnId: "turn-held", clientMessageId: "client-held" };

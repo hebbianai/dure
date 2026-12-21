@@ -52,6 +52,7 @@ import {
   buildSshCommandArgv,
   exchangeSshBackendRequest,
   performBackendProfileRequest,
+  BACKEND_WORKFLOW_DEADLINE_MS,
 } from "./backend-transport.mjs";
 import { readOwnerFile } from "./owner-file-read.mjs";
 import { isSshHostWord } from "./ssh-config-address.mjs";
@@ -67,7 +68,6 @@ const KEY_BLOB = /^[A-Za-z0-9+/]{16,16384}={0,2}$/;
 const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 const MAX_REMOTE_DESCRIPTOR_BYTES = 64 * 1024;
 const PROBE_DEADLINE_MS = 15_000;
-const PROFILE_DEADLINE_MS = 185_000;
 const SSH_CONNECT_TIMEOUT_MS = 5_000;
 const SUPPORTED_PROTOCOL = Object.freeze({
   minimum: Object.freeze({ major: 1, minor: 0 }),
@@ -236,7 +236,7 @@ function sshProfile(profileId, host, auth, endpoint, expected) {
     auth,
     trust: { kind: "known_hosts", reference: `known-hosts-profile:${profileId}` },
     expected,
-    deadlineMs: PROFILE_DEADLINE_MS,
+    deadlineMs: BACKEND_WORKFLOW_DEADLINE_MS,
   };
 }
 
