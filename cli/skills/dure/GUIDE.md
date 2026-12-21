@@ -1647,9 +1647,10 @@ host's Dure backend, which keeps an agent's message for the person as a direct
 message in their personal workspace, where they can read and answer it. Their
 answer reaches you as a message after your turn; answer it with `dure notify`
 again. The Dure app also shows it as a desktop notification titled with your
-name and project (clicking it opens your pane, on macOS), and the person's
-paired phone gets it too when its notifications are set to All. Run outside an
-agent's pane, it is titled "Message from a command" and is shown but not kept.
+name and project (clicking it opens your conversation with them in Work, on
+macOS), and the person's paired phone gets it too when its notifications are
+set to All. Run outside an agent's pane, it is titled "Message from a command"
+and is shown but not kept.
 
 ```sh
 dure notify "Release v1.4 is published"

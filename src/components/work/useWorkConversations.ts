@@ -13,9 +13,10 @@ import {
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import { useDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import {
 	type ListAgent,
+	shownWorkRow,
 	type WorkConversationList,
 	type WorkConversationRow,
 	workConversationList,
@@ -34,9 +35,12 @@ export type WorkRow = WorkConversationRow<WorkListAgent>;
 
 /** The new Work screen's one list (#2651), over the person's conversations
  * with their agents on every backend and the agents this app runs, and the
- * row it shows. */
+ * row it shows (`shownWorkRow`). */
 export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 	selected: WorkRow | undefined;
+	/** A conversation asked for is not in the list yet while a backend is
+	 * still read. */
+	waiting: boolean;
 } {
 	const direct = useDirectConversations();
 	const agents = useStore((state) => state.agents);
@@ -45,6 +49,7 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 	const displayStates = useAgentAttention((state) => state.displayStates);
 	const activityTimes = useAgentsActivityAt(agents);
 	const chosen = useWorkConversationStore((state) => state.selected);
+	const opening = useWorkConversationStore((state) => state.opening);
 	const list = useMemo(
 		() =>
 			workConversationList(
@@ -65,8 +70,13 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 			),
 		[agents, relations, needsPerson, displayStates, activityTimes, direct.rows],
 	);
-	const selected = list.rows.find((row) => row.key === chosen) ?? list.rows[0];
-	return { ...list, selected };
+	const { row: selected, waiting } = shownWorkRow(list.rows, {
+		chosen,
+		opening,
+		organizationOf: (profile) => directConversations().workspaceOf(profile)?.organization,
+		reading: direct.sources.length === 0 || direct.sources.some(({ state }) => state === "reading"),
+	});
+	return { ...list, selected, waiting };
 }
 
 /** The backend that runs an agent, as a direct conversation's source names

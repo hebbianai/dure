@@ -56,10 +56,17 @@ import type { Agent } from "@/types";
  * Until the agent wrote to the person, a local Claude, Codex or Pi terminal
  * shows its work, with its timeline and its own box; any other agent shows
  * a box whose first send opens their conversation (#3111). */
-export function WorkDirectConversation({ row }: { row: WorkRow | undefined }) {
+export function WorkDirectConversation({
+	row,
+	reading = false,
+}: {
+	row: WorkRow | undefined;
+	/** The conversation asked for is still read. */
+	reading?: boolean;
+}) {
 	const dayStart = useLocalDayTick();
 	const name = useRowName(row);
-	if (!row) return <PaneEmptyState title={t("work.list.empty")} />;
+	if (!row) return <PaneEmptyState title={t(reading ? "work.conversation.reading" : "work.list.empty")} />;
 	const agent = row.agent;
 	if (!row.direct && agent) return <NotWrittenYet row={row} agent={agent.app} profile={agent.profile} name={name} dayStart={dayStart} />;
 	return <ConversationArea row={row} name={name} dayStart={dayStart} />;

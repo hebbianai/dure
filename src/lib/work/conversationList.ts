@@ -5,6 +5,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { waitsForPerson } from "@/lib/team/recentConversations";
+import type { WorkOpening } from "@/lib/work/workConversationStore";
 
 /** What the list needs of one of the app's agents. */
 export interface ListAgent {
@@ -134,4 +135,45 @@ function row<A extends ListAgent>(
 		waits,
 		...(atMs === undefined ? {} : { atMs }),
 	};
+}
+
+/** What the screen shows of the list. */
+export interface ShownWorkRow<R extends WorkConversationRow> {
+	row?: R;
+	/** A conversation asked for is not in the list yet and may still come,
+	 * so nothing is chosen in its place meanwhile. */
+	waiting: boolean;
+}
+
+/** The row the screen shows: a conversation asked for by place (a click on
+ * an agent's alert, #3105) once the list has it, and none while it doesn't
+ * and may still come: a backend is still `reading`, or it was asked just
+ * now (`fresh`). Otherwise the row chosen, or the first. `organizationOf`
+ * names the workspace a backend keeps its conversations in. */
+export function shownWorkRow<R extends WorkConversationRow>(
+	rows: readonly R[],
+	{
+		chosen,
+		opening,
+		organizationOf,
+		reading,
+	}: {
+		chosen: string | null;
+		opening: WorkOpening | null;
+		organizationOf: (profile: string) => string | undefined;
+		reading: boolean;
+	},
+): ShownWorkRow<R> {
+	if (opening) {
+		const asked = rows.find(
+			({ direct }) =>
+				direct !== undefined &&
+				direct.conversation === opening.conversation &&
+				organizationOf(direct.source.profile) === opening.organization,
+		);
+		if (asked) return { row: asked, waiting: false };
+		if (reading || opening.fresh) return { waiting: true };
+	}
+	const row = rows.find((each) => each.key === chosen) ?? rows[0];
+	return { ...(row ? { row } : {}), waiting: false };
 }

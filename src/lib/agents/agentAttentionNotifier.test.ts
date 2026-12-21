@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   notifyPrefs: vi.fn(),
   pushAgentNotification: vi.fn(),
   systemNotify: vi.fn(),
+  workPreviewOn: vi.fn(() => true),
   storeState: {
     activeSpaceId: "desktop-a",
     agents: [{ id: "agent-a", name: "Codex", projectId: "project-a" }] as Array<
@@ -50,6 +51,7 @@ vi.mock("@/lib/workspace/dock/dockRegistry", async (importOriginal) => ({
   getDockview: mocks.getDockview,
   mountedDockviewEntries: mocks.mountedDockviewEntries,
 }));
+vi.mock("@/lib/work/workPreview", () => ({ workPreviewOn: mocks.workPreviewOn }));
 vi.mock("@/lib/workspace/window/alertingWindow", () => ({
   isAlertingWindow: mocks.isAlertingWindow,
 }));
@@ -94,6 +96,7 @@ beforeEach(() => {
   });
   mocks.systemNotify.mockResolvedValue({ accepted: true });
   mocks.pushAgentNotification.mockResolvedValue(undefined);
+  mocks.workPreviewOn.mockReturnValue(true);
 });
 
 describe("phone push delivery", () => {
@@ -638,6 +641,51 @@ describe("agent messages (dure notify)", () => {
       agent: { id: "agent-a", name: "Codex", project: "Workspace" },
       desktop: { status: "shown" },
       phone: { status: "not_sent", reason: "unsupported" },
+    });
+  });
+
+  it("names the Work conversation a message is kept in beside its pane, or alone without one (#3105)", async () => {
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true, suppressWhenVisible: true });
+    const kept = { organization: "org-1", conversation: "cnv-agent" };
+    await notifyAgentEvent("agent-a", "message", "Build is green", { eventId: "notify:w.1", kept });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Build is green", {
+      eventId: "notify:w.1",
+      target: {
+        kind: "pane",
+        desktopId: "desktop-a",
+        panelId: "agent:agent-a",
+        windowLabel: "main",
+        work: kept,
+      },
+    });
+    // An agent with no pane: the conversation alone.
+    mocks.mountedDockviewEntries.mockReturnValue([]);
+    mocks.getDockview.mockReturnValue(undefined);
+    await notifyAgentEvent("agent-a", "message", "Build is green", { eventId: "notify:w.2", kept });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Build is green", {
+      eventId: "notify:w.2",
+      target: { kind: "work", ...kept, windowLabel: "main" },
+    });
+    // A turn that finished keeps its pane's route alone.
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentDone: true, suppressWhenVisible: false });
+    mocks.mountedDockviewEntries.mockReturnValue([["desktop-a", mountedPane("agent:agent-a")]]);
+    await notifyAgentEvent("agent-a", "done", "Turn finished", { eventId: "turn:w.3" });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Turn finished", {
+      eventId: "turn:w.3",
+      target: { kind: "pane", desktopId: "desktop-a", panelId: "agent:agent-a", windowLabel: "main" },
+    });
+  });
+
+  it("keeps a kept message on its pane while Work shows the old screen", async () => {
+    mocks.notifyPrefs.mockReturnValue({ enabled: true, agentMessage: true });
+    mocks.workPreviewOn.mockReturnValue(false);
+    await notifyAgentEvent("agent-a", "message", "Done", {
+      eventId: "notify:w.4",
+      kept: { organization: "org-1", conversation: "cnv-agent" },
+    });
+    expect(mocks.systemNotify).toHaveBeenLastCalledWith("Codex · Workspace", "Done", {
+      eventId: "notify:w.4",
+      target: { kind: "pane", desktopId: "desktop-a", panelId: "agent:agent-a", windowLabel: "main" },
     });
   });
 
