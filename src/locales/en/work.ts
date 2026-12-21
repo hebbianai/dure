@@ -9,6 +9,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.list.idle": "Idle",
 	"work.row.section": "Section",
 	"work.row.ungrouped": "Ungrouped",
+	"work.row.other": "Other",
 	"work.row.create": "Create section",
 	"work.row.sectionName": "Section name",
 	"work.row.move": "Move",

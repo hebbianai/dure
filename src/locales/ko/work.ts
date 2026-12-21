@@ -8,6 +8,7 @@ export const work: Record<string, string> = {
 	"work.list.idle": "유휴",
 	"work.row.section": "섹션",
 	"work.row.ungrouped": "섹션 없음",
+	"work.row.other": "기타",
 	"work.row.create": "새 섹션 만들기",
 	"work.row.sectionName": "섹션 이름",
 	"work.row.move": "옮기기",

@@ -23,9 +23,11 @@ export function workListAgents(
 		const { id } = app;
 		const state = displayStates[id];
 		const activityAt = activityTimes?.get(id);
+		const manager = relations.managerOf(id);
 		return {
 			id, app, profile: backendProfileOf(app),
-			managed: relations.managerOf(id) !== undefined,
+			managed: manager !== undefined,
+			...(manager === undefined ? {} : { manager }),
 			leads: relations.managedBy(id).length > 0,
 			needsPerson: needsPerson.has(id),
 			session: state === "exited" ? "ended" : !state || state === "unknown" ? "unreached" : "live",

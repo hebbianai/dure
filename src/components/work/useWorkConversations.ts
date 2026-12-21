@@ -54,7 +54,18 @@ export function useWorkConversations() {
 		[agents, relations, needsPerson, displayStates, activityTimes, direct.rows],
 	);
 	const choices = useWorkListChoices();
-	const list = useMemo(() => ({ ...base, ...organizeWorkRows(base, choices) }), [base, choices]);
+	const projects = useStore((state) => state.projects);
+	const list = useMemo(() => {
+		const names = new Map(projects.map((project) => [project.id, project.name]));
+		return {
+			...base,
+			...organizeWorkRows(base, choices, (row) => {
+				const id = row.agent?.app.projectId;
+				const name = id === undefined ? undefined : names.get(id);
+				return id === undefined || name === undefined ? undefined : { id, name };
+			}),
+		};
+	}, [base, choices, projects]);
 	// One that search found stays the one that shows, though the list
 	// leaves it out.
 	const { row: selected, waiting } = shownWorkRow(list, {

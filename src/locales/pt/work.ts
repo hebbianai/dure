@@ -8,6 +8,7 @@ export const work: Record<string, string> = {
 	"work.list.idle": "Ociosos",
 	"work.row.section": "Seção",
 	"work.row.ungrouped": "Sem seção",
+	"work.row.other": "Outros",
 	"work.row.create": "Criar seção",
 	"work.row.sectionName": "Nome da seção",
 	"work.row.move": "Mover",
