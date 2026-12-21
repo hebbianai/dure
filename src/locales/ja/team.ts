@@ -329,6 +329,7 @@ export const team: Record<string, string> = {
 	"team.notice.uploadLost": "ファイルが完全に届きませんでした。もう一度送信してください。",
 	"team.attachment.opening": "開いています…",
 	"team.attachment.notOpened": "開けませんでした",
+	"team.attachment.showMore": "さらに表示",
 	"team.notice.fileGone": "このメッセージのファイルはもうありません。",
 	"team.notice.noRoom": "保存先の空き容量が足りません。",
 	"team.notice.tooManyFiles": "1つのメッセージに添付できるファイルは10個までです。",

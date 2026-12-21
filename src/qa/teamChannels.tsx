@@ -28,6 +28,8 @@ import {
 	type TeamMessage,
 } from "@/lib/team/teamModel";
 import { TeamClientSource } from "@/components/team/TeamClientSource";
+import { bytesToBase64 } from "@/lib/platform/base64";
+import { fixtureText } from "@/qa/teamChannelsTexts";
 import { currentLocalAgents } from "@/components/team/usePersonalAgents";
 import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
 import { useStore } from "@/store";
@@ -304,12 +306,23 @@ export function fixtureActions(
 			return TAKEN;
 		},
 		readAttachment: async (_conversation, attachment) => {
+			const text = fixtureText(attachment.name);
+			if (text !== undefined) {
+				return { mime: attachment.mediaType, dataB64: bytesToBase64(new TextEncoder().encode(text)) };
+			}
 			let image = images.get(attachment.id);
 			if (!image) {
 				image = fixtureImage(attachment.name);
 				images.set(attachment.id, image);
 			}
 			return { mime: attachment.mediaType, dataB64: await image };
+		},
+		readAttachmentHead: async (_conversation, attachment, _seq, limit) => {
+			const text = fixtureText(attachment.name);
+			if (text === undefined) throw new Error("team_files_unsupported");
+			const all = new TextEncoder().encode(text);
+			const bytes = all.slice(0, limit);
+			return { bytes, whole: bytes.length === all.length };
 		},
 		openAttachment: async () => {},
 		createChannel: async (organization, channel) => {

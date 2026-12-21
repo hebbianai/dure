@@ -4,6 +4,7 @@
 // team contract can stand in for this file without touching the view.
 import type { FakeOrganization } from "@/lib/team/client/fakeTeamClient";
 import { atlasAsks } from "@/qa/teamChannelsAsks";
+import { fixtureTextAttachment } from "@/qa/teamChannelsTexts";
 import { withRestore } from "@/qa/teamRestoreFixture";
 import type { TeamChannelsApp, Written, WrittenListed } from "@/qa/teamChannelsWritten";
 import { personalChannelFixture, personalFixture } from "@/qa/teamPersonalFixture";
@@ -294,7 +295,13 @@ function designTimeline(conversation: string): {
 			threadRoot: 4,
 			onBehalfOf: ["p-ray"],
 		}),
-		message(c, 9, "p-theo", at(10, 5), "Rules for message text, for anyone writing fixtures:\n\n```md\n**bold**, _emphasis_, `code`, [links](https://example.com)\n```\n\n> Raw HTML never renders, it shows as text.", {}),
+		message(c, 9, "p-theo", at(10, 5), "Rules for message text, for anyone writing fixtures:\n\n```md\n**bold**, _emphasis_, `code`, [links](https://example.com)\n```\n\n> Raw HTML never renders, it shows as text.", {
+			attachments: [
+				fixtureTextAttachment("rules-md", "message-rules.md"),
+				fixtureTextAttachment("render-ts", "renderMessage.ts"),
+				fixtureTextAttachment("build-log", "build.log"),
+			],
+		}),
 		message(c, 10, "p-ray", at(10, 18), "@quill and @juno, could you both review the copy for the empty states?", {
 			mentions: ["a-quill", "a-juno"],
 			notDelivered: [

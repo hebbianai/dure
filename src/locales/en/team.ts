@@ -330,6 +330,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notice.uploadLost": "The file didn't arrive whole. Send it again.",
 	"team.attachment.opening": "Opening…",
 	"team.attachment.notOpened": "Couldn't open it",
+	"team.attachment.showMore": "Show more",
 	"team.notice.fileGone": "A file of this message isn't there anymore.",
 	"team.notice.noRoom": "There isn't enough room left there.",
 	"team.notice.tooManyFiles": "A message can carry up to 10 files.",

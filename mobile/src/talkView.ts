@@ -219,6 +219,7 @@ export function createTalkView(options: TalkViewOptions): TalkController {
 		query: options.query,
 		show: options.showFile,
 		changed: () => frame.followEnd(),
+		copyText: options.copyText,
 	});
 	const images = createChatImages({
 		ask: files.ask,
