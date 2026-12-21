@@ -37,7 +37,7 @@ import {
   selectBackendProfile,
 } from "./backend-profiles.mjs";
 import { ensureAppRoot } from "./app-control-location.mjs";
-import { readPastAdmission } from "./backend-admission.mjs";
+import { requestPastAdmission } from "./backend-admission.mjs";
 import {
   BackendTransportError,
   performBackendProfileRequest,
@@ -1003,7 +1003,7 @@ async function joinCompatibleService(descriptor, root, environment, required = [
     fail("cli_update_required");
   }
   const { hmuxIdentity } = observeRecordedInstallation(descriptor, environment);
-  const response = await readPastAdmission(() => performBackendProfileRequest(
+  const response = await requestPastAdmission(() => performBackendProfileRequest(
     profileForDescriptor(descriptor, required), { body: { schemaVersion: 1 }, operation: "backend.ping" }));
   if (response.result?.schemaVersion !== 1 || response.result.status !== "ready") {
     fail("local_backend_unavailable");

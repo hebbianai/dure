@@ -207,6 +207,7 @@ function withBackend({ answer, app, capabilities = ["phone_hub.v1"], loadBackend
   const backendRequests = [];
   const backendOptions = [];
   const appRequests = [];
+  const pauses = [];
   const output = { stdout: "", stderr: "" };
   const run = (args, environment = {}) => runNotifyCommand(args, {
     loadDescriptor: () => app?.descriptor ?? null,
@@ -223,9 +224,17 @@ function withBackend({ answer, app, capabilities = ["phone_hub.v1"], loadBackend
       backendOptions.push(options);
       return answer(request);
     },
+    pause: async (ms) => { pauses.push(ms); },
   });
-  return { run, output, backendRequests, backendOptions, appRequests };
+  return { run, output, backendRequests, backendOptions, appRequests, pauses };
 }
+
+/** An answer that refuses the first `times` requests with `code`, then is
+ *  `then`'s. */
+const refusedFirst = (times, code, then) => {
+  let refusals = times;
+  return (request) => (refusals-- > 0 ? refusedBy(code)() : then(request));
+};
 
 const refusedBy = (code) => () => {
   throw new BackendTransportError("backend_transport_remote_error", { details: { code } });
@@ -259,7 +268,7 @@ describe("dure notify through this host's backend", () => {
   it("says why this host's backend did not take the message when no app can show it either", async () => {
     for (const [answer, says] of [
       [refusedBy("backend_operation_unsupported"), "this host's Dure backend does not take messages"],
-      [refusedBy("recovering"), "this host's Dure backend is busy (recovering)"],
+      [refusedBy("recovering"), "this host's Dure backend stayed busy (recovering)"],
       [() => { throw new BackendTransportError("backend_transport_unavailable"); },
         "this host's Dure backend did not answer (backend_transport_unavailable)"],
     ]) {
@@ -297,16 +306,17 @@ describe("dure notify through this host's backend", () => {
     expect(command.backendRequests[0].body).toEqual({ schemaVersion: 1, text: "hi" });
   });
 
-  it("takes the app's path when the backend does not take notices, is busy or out of reach", async () => {
-    for (const answer of [
-      refusedBy("backend_operation_unsupported"),
-      refusedBy("recovering"),
-      refusedBy("backend_busy"),
-      () => { throw new BackendTransportError("backend_transport_unavailable"); },
+  it("takes the app's path when the backend does not take notices, stays busy or is out of reach", async () => {
+    // A refusal at admission ran nothing, so the backend is asked again first.
+    for (const [answer, asked] of [
+      [refusedBy("backend_operation_unsupported"), 1],
+      [refusedBy("recovering"), 4],
+      [refusedBy("backend_busy"), 4],
+      [() => { throw new BackendTransportError("backend_transport_unavailable"); }, 1],
     ]) {
       const { run, backendRequests, appRequests } = withBackend({ answer, app: APP });
       expect(await run(["hi"])).toBe(0);
-      expect(backendRequests).toHaveLength(1);
+      expect(backendRequests).toHaveLength(asked);
       expect(appRequests.map((request) => request.body)).toEqual([{ message: "hi" }]);
     }
     const older = withBackend({ answer: () => { throw new Error("not asked"); }, app: APP, capabilities: [] });
@@ -490,6 +500,35 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(appOnly.appRequests).toEqual([]);
   });
 
+  it("asks a busy backend again, so it still keeps an agent's long message (#3152)", async () => {
+    const long = "word ".repeat(100).trim();
+    const answered = { status: "kept", kept, agent: builder, desktop: notSent("no_app"), phone: notSent("no_phone") };
+    const busy = withBackend({ answer: refusedFirst(2, "backend_busy", () => ({ result: answered })), app: APP });
+    expect(await busy.run([long], { DURE_AGENT_ID: "agent-1" })).toBe(0);
+    expect(busy.backendRequests.map((request) => request.body.text)).toEqual([long, long, long]);
+    expect(busy.pauses).toEqual([250, 1_000]);
+    expect(busy.appRequests).toEqual([]);
+    expect(busy.output.stdout).toContain("Kept for the person from Builder");
+
+    // Still busy: the message is fine and was not kept, so the same command
+    // is the next step, not a shorter message.
+    const stays = withBackend({ answer: refusedBy("backend_busy"), app: APP });
+    expect(await stays.run([long, "--json"], { DURE_AGENT_ID: "agent-1" })).toBe(1);
+    const refused = JSON.parse(stays.output.stderr).error;
+    expect(refused.code).toBe("backend_busy");
+    expect(refused).not.toHaveProperty("reason");
+    expect(refused.message).toBe("The message is longer than 280 characters. Only this host's Dure backend keeps "
+      + "a longer one, and this host's Dure backend stayed busy (backend_busy). Nothing was shown. "
+      + "Run the same command again shortly.");
+    expect(stays.backendRequests).toHaveLength(4);
+    expect(stays.pauses).toEqual([250, 1_000, 3_000]);
+    expect(stays.appRequests).toEqual([]);
+
+    const noApp = withBackend({ answer: refusedBy("backend_busy") });
+    expect(await noApp.run(["hi"], { DURE_AGENT_ID: "agent-1" })).toBe(1);
+    expect(noApp.output.stderr).toContain("stayed busy (backend_busy), so nothing was shown. Run the same command again shortly.");
+  });
+
   it("reads an agent's files itself and sends each in parts before the message that names them", async () => {
     const root = mkdtempSync(join(tmpdir(), "dure-notify-files-"));
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -576,6 +615,18 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     const waits = withBackend({ capabilities: both, answer: uploads({ begin: refusedBy("team_upload_rate_limited") }) });
     expect(await waits.run(["The plan", "--file", plan], agent)).toBe(1);
     expect(waits.output.stderr).toContain("Rate limited");
+
+    // A busy backend is asked again for each step, as for the message.
+    const answered = { status: "kept", kept, agent: builder, desktop: notSent("no_app"), phone: notSent("no_phone") };
+    const busy = withBackend({ capabilities: both, answer: refusedFirst(1, "backend_busy", uploads({
+      part: refusedFirst(1, "recovering", (request) => ({ received: request.body.offset })),
+      notify: refusedFirst(1, "backend_busy", () => ({ result: answered })),
+    })) });
+    expect(await busy.run(["The plan", "--file", plan], agent)).toBe(0);
+    expect(busy.backendRequests.map((request) => request.body.do ?? request.operation))
+      .toEqual(["begin", "begin", "part", "part", "end", "phone_hub.notify", "phone_hub.notify"]);
+    expect(busy.pauses).toEqual([250, 250, 250]);
+    expect(busy.backendRequests.at(-1).body.attachments).toEqual(["file-1"]);
 
     // An upload that fails partway is let go of, not left to take room.
     const broken = withBackend({ capabilities: both, answer: uploads({ part: refusedBy("team_request_invalid") }) });
