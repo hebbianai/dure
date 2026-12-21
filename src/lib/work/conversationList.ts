@@ -44,9 +44,9 @@ export interface WorkConversationList<A extends ListAgent = ListAgent> {
 	rows: readonly WorkConversationRow<A>[];
 	/** How many of `rows` show before "Show all". */
 	shown: number;
-	/** `rows`, and the agents the list leaves out: managed ones that said
-	 * nothing and ended ones. Search finds among these, and the one that
-	 * shows is one of them. In the same order. */
+	/** `rows`, and the agents the list leaves out: ended ones that said
+	 * nothing. Search finds among these, and the one that shows is one of
+	 * them. In the same order. */
 	every: readonly WorkConversationRow<A>[];
 }
 
@@ -64,10 +64,11 @@ function partyAgentId(direct: DirectConversation): string | undefined {
 	return direct.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
 }
 
-/** Every agent whose session didn't end that has no manager or leads
- * agents of its own, and any agent, on this computer or a server, that spoke
- * to the person or waits for them. A conversation whose agent this app
- * doesn't list stays in the list. In `compareRows`' order. */
+/** Every agent whose session didn't end: the person can talk to it. Nothing
+ * else decides, not who started it, its folder or whether it spoke yet. An
+ * ended one stays while it has words for the person or waits for them. A
+ * conversation whose agent this app doesn't list stays in the list. In
+ * `compareRows`' order. */
 export function workConversationList<A extends ListAgent>(
 	agents: readonly A[],
 	directs: readonly DirectConversation[],
@@ -85,8 +86,7 @@ export function workConversationList<A extends ListAgent>(
 	const leftOut: WorkConversationRow<A>[] = [];
 	for (const agent of agents) {
 		const direct = byAgent.get(agentKey(agent.profile, agent.id));
-		const listed = (!agent.managed || agent.leads) && agent.session !== "ended";
-		const into = listed || direct || agent.needsPerson ? rows : leftOut;
+		const into = agent.session !== "ended" || direct || agent.needsPerson ? rows : leftOut;
 		into.push(row(agentKey(agent.profile, agent.id), agent, direct));
 	}
 	// The same key as when the app lists its agent: a row stays the one
