@@ -1,4 +1,4 @@
-import { PanelRight } from "lucide-react";
+import { LayoutGrid, PanelRight } from "lucide-react";
 import {
 	type ReactNode,
 	type RefObject,
@@ -41,6 +41,7 @@ import {
 } from "@/components/work/useWorkConversations";
 import { nativeConversationViewAvailability } from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { showReceivedFile } from "@/lib/files/receivedFile";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
 import type { TeamClient } from "@/lib/team/client/teamClient";
@@ -175,7 +176,7 @@ function WorkConversationHead({
 	return (
 		<header
 			ref={headRef}
-			className="flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4"
+			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4"
 		>
 			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
 				{onOpenAbout ? (
@@ -191,13 +192,24 @@ function WorkConversationHead({
 				)}
 			</h1>
 			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
+			{agent && (
+				<ToolbarControl
+					label={t("work.conversation.openPane")}
+					icon={<LayoutGrid aria-hidden="true" className="size-3.5" />}
+					reveal={0}
+					className="ml-auto text-meta"
+					onClick={() => revealAgent(agent.id)}
+				>
+					{t("work.conversation.openPane")}
+				</ToolbarControl>
+			)}
 			{onShowWork && (
 				<ToolbarControl
 					data-slot="work-show-work"
 					label={t("work.conversation.showWork")}
 					icon={<PanelRight aria-hidden="true" className="size-3.5" />}
 					status={t("work.conversation.showWork")}
-					className="ml-auto text-meta"
+					className="text-meta"
 					onClick={onShowWork}
 				/>
 			)}

@@ -1,5 +1,3 @@
-import { buildsGhosttyProof } from "../ensure-ghostty-vt-proof.mjs";
-
 export const PUSH_GATE_ORDER = Object.freeze([
   // The all-JS gate substitution in scriptForPushGateScope assumes frontend
   // is the first scope; keep frontend first.
@@ -56,7 +54,7 @@ export const PUSH_GATE_SCRIPTS = Object.freeze({
 // What each suite needs besides Node and the installed dependencies, so that
 // `pnpm gate:scope` can say where it runs. `host` names the computers it is
 // limited to: "unix" (macOS or Linux) or "apple-silicon" (it builds the pinned
-// Ghostty terminal core, which only a Mac with Apple silicon can prepare); null
+// Ghostty terminal core for macOS, which only a Mac with Apple silicon builds); null
 // is no known limit. `rust` lists the toolchains it runs, "pinned" being the
 // one rust-toolchain.toml names. `onLinux` is the script that runs the part of
 // an Apple-silicon suite that Linux can check.
@@ -102,7 +100,7 @@ const HOSTS = Object.freeze([null, "unix", "apple-silicon"]);
 
 /** Whether a computer with this Node `platform` and `arch` meets these needs. */
 export function pushGateRunsOn({ host }, { platform, arch }) {
-  if (host === "apple-silicon") return buildsGhosttyProof({ platform, arch });
+  if (host === "apple-silicon") return platform === "darwin" && arch === "arm64";
   if (host === "unix") return platform !== "win32";
   return true;
 }

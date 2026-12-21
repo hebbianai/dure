@@ -46,6 +46,7 @@ export const work: Record<string, string> = {
 	"work.conversations.unread": "{count} sin leer",
 	"work.conversations.notSent": "Una respuesta tuya no se envió",
 	"work.conversation.showWork": "Ver su trabajo",
+	"work.conversation.openPane": "Abrir panel del agente",
 	"work.conversation.nothingYet": "Aún no hay nada. Lo que este agente te diga aparece aquí.",
 	"work.conversation.reading": "Leyendo…",
 	"work.side.label": "Trabajo y detalles del agente",
