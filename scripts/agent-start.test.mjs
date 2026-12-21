@@ -1,0 +1,79 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, expect, it } from "vitest";
+import { canonicalNativeReceipt, request, succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { listen, localBackendServer, managedLocalCatalog } from "./fixtures/local-backend.mjs";
+
+const roots = [];
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+const cli = fileURLToPath(new URL("../cli/dure.mjs", import.meta.url));
+function run(root, args) {
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    !key.startsWith("DURE_") && !key.startsWith("HMUX_") && !key.startsWith("HEBBIAN_")));
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [cli, ...args], { cwd: root,
+      env: { ...environment, HOME: root, DURE_HOME: join(root, "dure"), HMUX_DISCOVERY_ROOT: join(root, "discovery") },
+      stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (data) => { stdout += data; });
+    child.stderr.on("data", (data) => { stderr += data; });
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+it("starts outside any registered project through the shared operation with a backend-generated name", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dn-"))); roots.push(root);
+  const home = join(root, "dure"); mkdirSync(home, { mode: 0o700 });
+  const { profile, socketPath } = managedLocalCatalog(home, ["agent_spawn.start.v1", "agent_spawn.apply", "agent_spawn.status"], { backendId: "new-agent-fixture" });
+  const prompt = "Write release notes";
+  const intent = request({ idempotencyKey: "start-outside", projectId: "agent-0123456789abcdef0123456789abcdef",
+    agentName: "write-release-notes", agentNameSupplied: true, worktree: { kind: "project_root" },
+    executionProfile: { kind: "provider_default" }, interactionPreference: "native_cli",
+    promptDigest: `sha256:${createHash("sha256").update(prompt).digest("hex")}` });
+  const planned = canonicalNativeReceipt(intent);
+  planned.plan.authority.projectId = intent.projectId;
+  const succeeded = succeededNativeReceipt();
+  succeeded.plan = planned.plan;
+  succeeded.completed[0].inputs.policy = intent.worktree;
+  succeeded.completed[0].evidence = { stage: "worktree", workspace_id: planned.plan.workspaceId, disposition: "adopted_existing" };
+  succeeded.completed[2].inputs.prompt_digest = intent.promptDigest;
+  const backend = localBackendServer(profile, ({ operation, body }) => {
+    if (operation === "agent_spawn.start") {
+      return { schemaVersion: 1, receipt: planned, place: { kind: "no_project", path: join(root, "Dure/Agents", planned.plan.agentId) },
+        conversation: { conversation: "conversation-new-agent", seq: 1 } };
+    }
+    expect(operation).toBe("agent_spawn.apply");
+    expect(body.prompt).toBe(prompt);
+    return { schemaVersion: 1, receipt: succeeded };
+  });
+  await listen(backend.server, socketPath);
+  try {
+    const result = await run(root, ["run", prompt, "--provider", "codex", "--runtime", "terminal", "--no-parent", "--idempotency-key", "start-outside", "--json"]);
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report.receipt.plan.request.agentName).toBe("write-release-notes");
+    expect(report.place.kind).toBe("no_project");
+    expect(backend.requests[0].body).toMatchObject({ schemaVersion: 1, idempotencyKey: "start-outside", note: prompt,
+      place: { kind: "current_directory", path: root }, prepareOnly: true });
+    expect(backend.requests[0].body.name).toBeUndefined();
+    expect(backend.requests.map(({ operation }) => operation)).toEqual(["agent_spawn.start", "agent_spawn.apply"]);
+  } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+});
+
+it("refuses an older backend with an update instruction before sending a launch request", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "do-"))); roots.push(root);
+  const home = join(root, "dure"); mkdirSync(home, { mode: 0o700 });
+  const { profile, socketPath } = managedLocalCatalog(home, ["agent_spawn.preview.v2", "agent_spawn.apply"], { backendId: "new-agent-fixture" });
+  const backend = localBackendServer(profile, () => { throw new Error("an older backend must not receive a start"); });
+  await listen(backend.server, socketPath);
+  try {
+    const result = await run(root, ["run", "Write notes", "--provider", "codex", "--runtime", "terminal", "--no-parent", "--json"]);
+    expect(result.status).toBe(2);
+    expect(JSON.parse(result.stdout).error.message).toContain("Update the backend");
+    expect(backend.requests).toEqual([]);
+  } finally { await new Promise((resolve) => backend.server.close(resolve)); }
+});

@@ -1183,6 +1183,26 @@ function backendPayload(value, action, expectedRequest) {
   };
 }
 
+function startPayload(value, expected, nameSupplied) {
+  if (!exactKeysWithOptional(value, ["schemaVersion", "receipt", "place", "conversation"], ["presentationProject"]) ||
+      !validReceipt(value.receipt) || !validProjectPath(value.place?.path) ||
+      !["project", "no_project"].includes(value.place.kind) ||
+      !isDureDomainIdV1(value.conversation?.conversation) || !Number.isSafeInteger(value.conversation?.seq) || value.conversation.seq < 1) {
+    return { error: "backend_agent_spawn_payload_invalid" };
+  }
+  const actual = value.receipt.plan.request;
+  const wanted = { ...expected, agentNameSupplied: true,
+    ...(!nameSupplied ? { agentName: actual.agentName } : {}),
+    includePresentationProject: value.presentationProject !== undefined,
+  };
+  if (wanted.projectId === undefined) wanted.projectId = actual.projectId;
+  delete wanted.projectPath;
+  const parsed = backendPayload({ schemaVersion: value.schemaVersion, receipt: value.receipt,
+    ...(value.presentationProject ? { presentationProject: value.presentationProject } : {}),
+  }, "preview", wanted);
+  return { ...parsed, place: value.place, conversation: value.conversation };
+}
+
 /** The error report shape every agent spawn client prints and exits 2 on. */
 export { errorReport as agentSpawnErrorReport };
 
@@ -1313,6 +1333,8 @@ function previewRequest(options) {
 
 export async function collectAgentSpawnQuery({
   action,
+  newAgent = false,
+  implicitProject = false,
   projectId,
   projectPath,
   providerId,
@@ -1356,8 +1378,8 @@ export async function collectAgentSpawnQuery({
           projectId,
           projectPath,
           providerId,
-          agentName,
-          agentNameSupplied: nameSuppliedRecorded,
+          agentName: agentName ?? "agent",
+          agentNameSupplied: newAgent || nameSuppliedRecorded,
           worktree,
           permissionOverride,
           model,
@@ -1423,13 +1445,32 @@ export async function collectAgentSpawnQuery({
       request,
     );
   }
+  const starts = newAgent && action === "preview";
+  if (starts && !profile.expected?.capabilities?.includes("agent_spawn.start.v1")) {
+    return errorReport(action, "agent_spawn_start_unsupported", Date.now(), Date.now() - startedAt, {
+      message: "Update the backend to start a new agent from this note.",
+      disposition: "terminal", profileId: profile.id,
+    });
+  }
+  let startRequest;
+  if (starts) {
+    startRequest = { ...request, note: prompt, prepareOnly: true,
+      place: projectId !== undefined ? { kind: "project", projectId }
+        : projectPath !== undefined ? { kind: implicitProject ? "current_directory" : "registered_path", path: projectPath }
+          : { kind: "no_project" },
+      ...(agentNameSupplied ? { name: agentName } : {}),
+    };
+    for (const field of ["projectId", "projectPath", "agentName", "agentNameSupplied", "promptDigest", "includePresentationProject"]) {
+      delete startRequest[field];
+    }
+  }
   let response;
   try {
     response = await requestBackend(
       profile,
       {
-        operation: `agent_spawn.${action}`,
-        requiredCapabilities: action === "preview"
+        operation: starts ? "agent_spawn.start" : `agent_spawn.${action}`,
+        requiredCapabilities: starts ? ["agent_spawn.start.v1"] : action === "preview"
           ? [
               "agent_spawn.preview.v2",
               ...(request.includePresentationProject
@@ -1446,7 +1487,7 @@ export async function collectAgentSpawnQuery({
                 : []),
             ]
           : [`agent_spawn.${action}`],
-        body: action === "preview"
+        body: starts ? startRequest : action === "preview"
           ? request
           : action === "apply"
             ? request
@@ -1471,7 +1512,7 @@ export async function collectAgentSpawnQuery({
       request,
     );
   }
-  const parsed = backendPayload(response.result, action, request);
+  const parsed = starts ? startPayload(response.result, request, agentNameSupplied) : backendPayload(response.result, action, request);
   const observedAtMs = Date.now();
   const durationMs = Math.max(0, observedAtMs - startedAt);
   if (parsed.error) {
@@ -1501,6 +1542,7 @@ export async function collectAgentSpawnQuery({
       maxOutputBytes: MAX_AGENT_SPAWN_OUTPUT_BYTES,
     },
     receipt: parsed.receipt,
+    ...(parsed.place ? { place: parsed.place, conversation: parsed.conversation } : {}),
     ...(parsed.presentationProject
       ? { presentationProject: parsed.presentationProject }
       : {}),
