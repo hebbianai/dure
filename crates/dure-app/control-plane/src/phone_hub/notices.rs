@@ -29,10 +29,9 @@
 //!   whatever this computer's pace and day stand at, and spends neither
 //!   (#3151): they asked, and wait for it. A server's answer relayed for the
 //!   phones is not marked so, and this computer charges it as any relay. It
-//!   may be as long as a message,
-//!   and what alerts and the feed carry is its beginning, with what looks
-//!   like a secret taken out. A command's notice is shown as before and not
-//!   kept.
+//!   may be as long as a message, and what alerts and the feed carry is its
+//!   beginning, with what looks like a secret taken out. A command's notice
+//!   is shown as before and not kept.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
