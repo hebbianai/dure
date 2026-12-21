@@ -891,6 +891,7 @@ fn a_resumed_threads_old_limit_is_not_this_sessions() {
             1,
             &json!({"id": 1, "result": {"thread": {
                 "id": "thread-main",
+                "path": durable_thread_path(),
                 "status": {"type": "idle"},
                 "turns": [{"id": "turn-old", "status": "failed",
                     "error": {"message": "m", "codexErrorInfo": "usageLimitExceeded"}}]
