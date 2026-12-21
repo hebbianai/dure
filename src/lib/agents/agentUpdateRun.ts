@@ -46,9 +46,8 @@ export interface AgentUpdateRunState {
 	dialogOpen: boolean;
 	/** The card was answered in this app session. */
 	cardAnswered: boolean;
-	/** The release the run updates agents to by itself, once it took one in
-	 * this app session. */
-	automaticVersion: string | null;
+	/** The run took agents by itself in this app session. */
+	automatic: boolean;
 }
 
 /** Whether a message went to the agent; if not, over unsent text, or for
@@ -117,7 +116,7 @@ const IDLE: AgentUpdateRunState = {
 	stoppedAt: null,
 	dialogOpen: false,
 	cardAnswered: false,
-	automaticVersion: null,
+	automatic: false,
 };
 
 let state: AgentUpdateRunState = IDLE;
@@ -557,8 +556,8 @@ export function startAutomaticAgentUpdate(
 	);
 	if (fresh.length === 0 && Object.keys(asks).length === 0) return;
 	for (const candidate of fresh) takenByItself.add(takenKey(candidate));
-	if (all && fresh.length > 0)
-		setState({ ...state, automaticVersion: fresh[0]?.toVersion ?? null });
+	if (all && fresh.length > 0 && !state.automatic)
+		setState({ ...state, automatic: true });
 	take(
 		fresh.map((candidate) => ({
 			...candidate,
