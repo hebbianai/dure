@@ -44,7 +44,7 @@ use dure_hub_protocol::hello::{HubHelloAck, HubRequest};
 use dure_hub_protocol::session_file::{self, SessionFile};
 use dure_mobile_lib::catalog::RemoteSession;
 use dure_mobile_lib::hub_client::{
-    attach_tls, dial_relay, fetch_catalog, handshake_for, open_transport,
+    attach_tls, dial_relay, fetch_catalog, handshake_timed, open_transport,
 };
 use dure_mobile_lib::relay::open_relayed_terminal_surface;
 use hmux_client::{TerminalSurfaceAccess, TerminalSurfaceEvent};
@@ -170,10 +170,9 @@ fn ask(hub: &Hub, step: Step) -> Value {
     let answered = (|| -> Result<HubHelloAck, String> {
         let transport = dial_relay(&hub.relay, &hub.server_id, DIAL_BUDGET)
             .map_err(|error| error.to_string())?;
-        let mut tls = attach_tls(transport, &hub.fingerprint, "localhost")
-            .map_err(|error| error.to_string())?;
-        let ack =
-            handshake_for(&mut tls, &hub.token, step.request).map_err(|error| error.to_string())?;
+        let tls = attach_tls(transport, &hub.fingerprint).map_err(|error| error.to_string())?;
+        let (ack, mut tls) =
+            handshake_timed(tls, &hub.token, step.request).map_err(|error| error.to_string())?;
         if let Some(file) = &step.file {
             session_file::write_file(&mut tls, file)?;
         }

@@ -29,12 +29,50 @@ pub fn handshake(
     Ok((ack, StreamOwned::new(conn, sock.opened())))
 }
 
+/// Like [`handshake`], using the phone app's greeting
+/// (`hello::encode_phone_hello_for`), which opts into removal notices and
+/// declares that the phone reports its held Hosts.
+///
+/// # Errors
+/// [`HubClientError::Silent`] when the hub closed on this caller,
+/// [`HubClientError::ConnectionLost`] when the connection ended any other way.
+pub fn handshake_phone(
+    mut stream: TimedStream,
+    token: &str,
+    request: HubRequest,
+) -> Result<(HubHelloAck, HubStream), HubClientError> {
+    let ack = greet_phone(&mut stream, token, request)?;
+    let StreamOwned { conn, sock } = stream;
+    Ok((ack, StreamOwned::new(conn, sock.opened())))
+}
+
+/// Send the phone app's greeting on an already-open TLS stream and read the
+/// hub's acknowledgement.
+///
+/// # Errors
+/// [`HubClientError::Silent`] when the hub closed cleanly before any
+/// acknowledgement, [`HubClientError::ConnectionLost`] when the connection
+/// ended any other way.
+pub fn greet_phone(
+    stream: &mut (impl Read + Write),
+    token: &str,
+    request: HubRequest,
+) -> Result<HubHelloAck, HubClientError> {
+    send_greeting(stream, hello::encode_phone_hello_for(token, request)?)
+}
+
 pub(crate) fn greet(
     stream: &mut (impl Read + Write),
     credential: &str,
     request: HubRequest,
 ) -> Result<HubHelloAck, HubClientError> {
-    let greeting = hello::encode_hello_for(credential, request)?;
+    send_greeting(stream, hello::encode_hello_for(credential, request)?)
+}
+
+fn send_greeting(
+    stream: &mut (impl Read + Write),
+    greeting: Vec<u8>,
+) -> Result<HubHelloAck, HubClientError> {
     stream
         .write_all(&greeting)
         .and_then(|()| stream.flush())
@@ -158,6 +196,18 @@ mod tests {
         let received = hello::read_hello(&mut hub.received.as_slice()).expect("a hello");
         assert_eq!(received.token, "credential-1");
         assert_eq!(received.request, HubRequest::LaunchOffer);
+        assert!(!received.removal_notice && !received.tells_held_hosts);
+    }
+
+    #[test]
+    fn the_phone_greeting_declares_removal_notice_and_held_hosts() {
+        let mut hub = ScriptedHub::answering(ack(), None);
+        let answered = greet_phone(&mut hub, "token-1", HubRequest::Catalog).expect("acknowledged");
+        assert_eq!(answered.device_id, "device-1");
+        let received = hello::read_hello(&mut hub.received.as_slice()).expect("a hello");
+        assert_eq!(received.token, "token-1");
+        assert_eq!(received.request, HubRequest::Catalog);
+        assert!(received.removal_notice && received.tells_held_hosts);
     }
 
     /// However else it ends, and however much of the answer came.

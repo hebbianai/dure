@@ -305,7 +305,7 @@ fn pictures_prompt_on_stream<S: Read + Write>(
 }
 
 /// The pinned TLS stream [`hub_client::dial_tls`] opens.
-pub(crate) type HubStream = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
+pub(crate) type HubStream = dure_hub_client::HubStream;
 
 /// Dial the computer behind `id` on a blocking thread and hand `run` the
 /// stream, with the device token to greet it with.

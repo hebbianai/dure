@@ -102,8 +102,10 @@ fn fetch_from_fake_hub(
     token: &str,
 ) -> Result<(hello::HubHelloAck, HubCatalog), HubClientError> {
     let stream = TcpStream::connect(endpoint).expect("시험 허브 연결");
-    let mut tls = hub_client::attach_tls(stream, fingerprint, "127.0.0.1")?;
-    let ack = hub_client::handshake(&mut tls, token)?;
+    let socket =
+        hub_client::TimedSocket::new(stream, std::time::Instant::now() + hub_client::OPEN_BUDGET);
+    let tls = hub_client::attach_tls(socket, fingerprint)?;
+    let (ack, mut tls) = hub_client::handshake_timed(tls, token, hello::HubRequest::Catalog)?;
     let catalog = hub_client::read_catalog(&mut tls)?;
     Ok((ack, catalog))
 }

@@ -28,7 +28,10 @@ pub struct TimedSocket {
 }
 
 impl TimedSocket {
-    pub(crate) fn new(stream: TcpStream, deadline: Instant) -> Self {
+    /// Wrap an already-connected socket so every read and write must finish
+    /// before `deadline`.
+    #[must_use]
+    pub fn new(stream: TcpStream, deadline: Instant) -> Self {
         Self { stream, deadline }
     }
 
@@ -49,7 +52,8 @@ impl TimedSocket {
 
     /// The plain socket: no deadline, and the protocol's wait for each read and
     /// write.
-    pub(crate) fn opened(self) -> TcpStream {
+    #[must_use]
+    pub fn opened(self) -> TcpStream {
         set_timeouts(&self.stream, IO_TIMEOUT);
         self.stream
     }
