@@ -60,6 +60,9 @@ function inlines(nodes: readonly ContentInline[]): Node[] {
         return withInlines(element("em"), node.children);
       case "strike":
         return withInlines(element("del"), node.children);
+      default:
+        // Every node has its case: one added later fails the type check here.
+        return node satisfies never;
     }
   });
 }
