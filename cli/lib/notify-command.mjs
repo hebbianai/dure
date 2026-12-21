@@ -7,6 +7,7 @@ import { BACKEND_ADMISSION_REFUSALS, requestPastAdmission } from "./backend-admi
 import { recordedLocalBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { BackendTransportError, backendRefusalCode } from "./backend-transport-error.mjs";
+import { TEAM_CAPABILITY } from "./channel-command.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
 import { ASK_HELP, askFromValues, notAskedWords, withdrawQuestion } from "./notify-ask.mjs";
@@ -42,9 +43,6 @@ const MAX_SESSION_ID_LENGTH = 512;
  *  crates/dure-app/team/src/file.rs). */
 const MAX_FILES = 10;
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
-/** The personal workspace's operations, where an agent's files go
- *  (crates/dure-app/control-plane/src/phone_hub/personal_files.rs). */
-const TEAM_CAPABILITY = "team.v1";
 /** The most bytes one part of an upload brings (`MAX_PART_BYTES` in
  *  crates/dure-app/team/src/file.rs). */
 const UPLOAD_PART_BYTES = 128 * 1024;
@@ -407,14 +405,16 @@ async function noticeFromBackend({ loadBackend, message, attachments, ask, envir
 /**
  * What this host's backend refusing the message means. One from before
  * keeps nothing and takes 280 characters, one from before Dure kept files
- * takes none, and one from before questions refuses a request that asks:
- * the text was checked here first, so that is what a refused question is.
+ * takes none, and one from before questions refuses a request that asks.
+ * A question this backend takes from no agent it runs is refused the same
+ * way, and the reason it names does not reach this command.
  */
 function refusedWords({ code, message, attachments, ask }) {
   if (code !== "phone_hub_notice_invalid") return `This host's backend could not take the message (${code}). Nothing was shown.`;
   if (ask) {
-    return "This host's Dure backend refused the question: one from before Dure took questions takes none. "
-      + "Update Dure on this host, or ask in words, without --option and --field. Nothing was shown.";
+    return "This host's Dure backend refused the question: it takes one only from an agent it runs, "
+      + "and one from before Dure took questions takes none. Ask from an agent's pane, update Dure on this host, "
+      + "or ask in words, without --option and --field. Nothing was shown.";
   }
   if ([...message].length > MAX_CODE_POINTS) {
     return `This host's backend refused the message: one from before Dure kept messages takes at most ${MAX_CODE_POINTS} characters. Nothing was shown.`;

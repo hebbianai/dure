@@ -730,9 +730,11 @@ describe("dure notify asks the person (#2843)", () => {
     expect(many.backendRequests[0].body.ask.response).toMatchObject({ minSelections: 1, maxSelections: 3 });
 
     const fields = withBackend({ answer: () => ({ result: asked }) });
-    expect(await fields.run(["When?", "--field", "Day=Monday", "--field", "Time", "--json"], agent)).toBe(0);
+    expect(await fields.run(["When?", "--field", "Day=Monday", "--field", "Time", "--field", " Room =",
+      "--field", "Note=a=b", "--json"], agent)).toBe(0);
     expect(fields.backendRequests[0].body.ask).toEqual({ response: { kind: "fields", fields: [
-      { id: "1", label: "Day", value: "Monday" }, { id: "2", label: "Time" }] } });
+      { id: "1", label: "Day", value: "Monday" }, { id: "2", label: "Time" }, { id: "3", label: "Room" },
+      { id: "4", label: "Note", value: "a=b" }] } });
     expect(JSON.parse(fields.output.stdout)).toEqual({ ok: true, ...asked });
   });
 
@@ -777,7 +779,8 @@ describe("dure notify asks the person (#2843)", () => {
     expect(none.appRequests).toEqual([]);
     const before = withBackend({ answer: refusedBy("phone_hub_notice_invalid"), app: APP });
     expect(await before.run(["Which?", "--option", "a", "--option", "b"], agent)).toBe(2);
-    expect(before.output.stderr).toContain("one from before Dure took questions takes none");
+    expect(before.output.stderr).toContain("it takes one only from an agent it runs, "
+      + "and one from before Dure took questions takes none");
     expect(before.appRequests).toEqual([]);
   });
 
@@ -799,6 +802,21 @@ describe("dure notify asks the person (#2843)", () => {
         command: { do: "set_ask", conversation: "cnv-1", seq: 9, to: { state: "withdrawn" } }, agent: { agentId: "agent-1" } } },
     ]);
     expect(done.output.stdout).toBe("Withdrew the question of message 9: the person no longer sees it waiting.\n");
+
+    // The conversation with the person on a later page of direct messages.
+    const later = { schemaVersion: 1, answer: { answer: "recent", with: { items: [
+      { conversation: "cnv-3", kind: "dm", with: [{ principal: "prn-agent", kind: "agent", agentId: "agent-2" }],
+        unread: 0, lastReadSeq: 0 }], next: { at: 5, conversation: "cnv-3" } } } };
+    const queries = [];
+    const paged = withBackend({ capabilities, answer: (request) => {
+      if (request.operation !== "team.personal_query") return { result: { schemaVersion: 1, reply: { reply: "done" } } };
+      queries.push(request.body.query);
+      return { result: queries.length === 1 ? later : conversations };
+    } });
+    expect(await paged.run(["--withdraw", "9"], agent)).toBe(0);
+    expect(queries).toEqual([{ read: "recent", kinds: ["dm"], limit: 50 },
+      { read: "recent", kinds: ["dm"], limit: 50, after: { at: 5, conversation: "cnv-3" } }]);
+    expect(paged.backendRequests.at(-1).body.command.conversation).toBe("cnv-1");
 
     const settled = withBackend({ capabilities,
       answer: answers({ schemaVersion: 1, refused: { refused: "invalid_ask", why: "settled" } }) });
