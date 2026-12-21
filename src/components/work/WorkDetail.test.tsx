@@ -1882,6 +1882,54 @@ describe("Work detail", () => {
 		expect(mocks.terminal).not.toHaveBeenCalled();
 	});
 
+	it("shows where to stop a Claude cloud session and waits for a GitHub result", () => {
+		const running = chattySession();
+		const page = running.page!;
+		page.place = { kind: "cloud" };
+		page.binding.providerConversationRef = "session_fixture";
+		page.activeTurn = { turnId: "turn-1", clientMessageId: "message-1" };
+		running.activeTurn = page.activeTurn;
+		mocks.chatSession.mockReturnValue(running);
+		useWorkViewStore.getState().select("chatty");
+		const mounted = render(<WorkMain />);
+		expect(screen.getByText(t("work.cloud.claudeWorking"))).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: t("work.cloud.claudeOpen") }),
+		).toBeTruthy();
+		expect(screen.getByText(t("work.cloud.claudeStop"))).toBeTruthy();
+		expect(
+			screen.queryByRole("button", { name: t("agents.chat.interrupt") }),
+		).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: t("work.cloud.claudeResult") }),
+		).toBeNull();
+		mounted.unmount();
+
+		const result = {
+			...page.rows[0].item,
+			...page.activeTurn,
+			body: {
+				type: "message",
+				role: "assistant",
+				markdown: "<https://github.com/sample/repo/pull/8>",
+			},
+		} as const;
+		mocks.chatSession.mockReturnValue(
+			chattySession({
+				page: {
+					...page,
+					activeTurn: null,
+					rows: [{ cursor: page.rows[0].cursor, item: result }],
+				},
+			}),
+		);
+		render(<WorkMain />);
+		expect(screen.queryByText(t("work.cloud.claudeWorking"))).toBeNull();
+		expect(
+			screen.getByRole("button", { name: t("work.cloud.claudeResult") }),
+		).toBeTruthy();
+	});
+
 	it("sends to a Chat agent whether or not a turn runs", () => {
 		const idle = chattySession();
 		mocks.chatSession.mockReturnValue(idle);
