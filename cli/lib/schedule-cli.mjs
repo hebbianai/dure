@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
 
+export const SCHEDULE_MESSAGE_OPTIONS = {
+  "--id": 1, "--name": 1, "--project": 1, "-p": 1, "--path": 1, "--provider": 1,
+  "--cron": 1, "--timezone": 1, "--model": 1, "--effort": 1, "--no-worktree": 0,
+  "--base-commit": 1, "--credential-reference": 1, "--credential-generation": 1,
+  "--expected-revision": 1, "--disabled": 0, "--idempotency-key": 1, "--prompt": 1,
+  "--skip-permissions": 0, "--backend": 1, "--json": 0, "--help": 0, "-h": 0,
+};
+
 const SCHEDULE_HELP = `dure schedule — detached automation runs
 
 Usage:
@@ -20,6 +28,8 @@ Usage:
   dure schedule prune <id> [--yes]
 
 All commands support --backend ID and --json. Runs use an isolated Git worktree by default.
+Put options before the prompt or before --. A separate own option after the
+prompt is refused even after --; quote it inside the prompt to send it as text.
 A scheduled agent hibernates after 30 minutes of confirmed idle. Once it has stopped, its
 worktree is removed only if it is clean and every commit is on the default branch.
 Runs start on the provider's chat runtime when the host has one, like a new agent in the app;

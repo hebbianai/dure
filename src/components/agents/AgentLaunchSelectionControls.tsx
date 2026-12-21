@@ -29,6 +29,11 @@ import {
 	DropdownMenuItem,
 	DropdownMenuLabel,
 	DropdownMenuTrigger,
+	DropdownMenuSub,
+	DropdownMenuSubTrigger,
+	DropdownMenuSubContent,
+	DropdownMenuRadioGroup,
+	DropdownMenuRadioItem,
 } from "@/components/ui/dropdown-menu";
 import { ErrorText } from "@/components/ui/error-text";
 import { IconButton } from "@/components/ui/icon-button";
@@ -64,7 +69,8 @@ import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { AccountProfile, Provider } from "@/types";
 
-function SelectionPill({
+export function AgentLaunchSelectionPicker({
+	submenu = false,
 	label,
 	display,
 	icon,
@@ -82,6 +88,7 @@ function SelectionPill({
 	warning,
 	waiting,
 }: {
+	submenu?: boolean;
 	label: string;
 	display: string;
 	icon: ReactElement;
@@ -116,27 +123,8 @@ function SelectionPill({
 }) {
 	const title = display === label ? label : `${label}: ${display}`;
 	const note = warning ?? waiting;
-	return (
-		<SelectField
-			aria-label={note ? `${label}: ${note}` : label}
-			title={note ? `${title} · ${note}` : title}
-			value={checkedValue ?? ""}
-			onValueChange={(next) => onSelect(next || null)}
-			open={open}
-			onOpenChange={onOpenChange}
-			disabled={disabled}
-			leadingIcon={
-				warning ? (
-					<TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-status-warn" />
-				) : waiting ? (
-					<Clock3 aria-hidden="true" className="size-3.5 shrink-0" />
-				) : (
-					icon
-				)
-			}
-			display={display}
-			toolbar={{ label, reveal, tone }}
-		>
+	const content = (
+		<>
 			{warning && (
 				<p role="note" className="px-2 py-1 text-xs text-status-warn">
 					{warning}
@@ -159,32 +147,101 @@ function SelectionPill({
 					{effect}
 				</p>
 			)}
-			{options.map((option) => (
-				<SelectOption
-					key={
-						option.value === null
-							? "selection:null"
-							: `selection:${option.value}`
-					}
-					value={option.value ?? ""}
-					className={option.tone === "danger" ? "text-destructive" : undefined}
-					disabled={option.unavailableReason !== undefined}
-					description={option.unavailableReason}
-					title={
-						option.restarts && option.unavailableReason === undefined
-							? option.restartsBecause
-							: undefined
-					}
-					trailing={
-						option.restarts && option.unavailableReason === undefined
-							? t("agents.runtime.optionRestarts")
-							: undefined
-					}
-				>
-					{option.label}
-				</SelectOption>
-			))}
+			{options.map((option) =>
+				submenu ? (
+					<DropdownMenuRadioItem
+						key={option.value ?? ""}
+						value={option.value ?? ""}
+						disabled={option.unavailableReason !== undefined}
+						title={option.unavailableReason ?? option.restartsBecause}
+						className={
+							option.tone === "danger" ? "text-destructive" : undefined
+						}
+					>
+						<span className="flex flex-col">
+							<span>{option.label}</span>
+							{option.unavailableReason && (
+								<span className="text-meta text-muted-foreground">
+									{option.unavailableReason}
+								</span>
+							)}
+						</span>
+					</DropdownMenuRadioItem>
+				) : (
+					<SelectOption
+						key={
+							option.value === null
+								? "selection:null"
+								: `selection:${option.value}`
+						}
+						value={option.value ?? ""}
+						className={
+							option.tone === "danger" ? "text-destructive" : undefined
+						}
+						disabled={option.unavailableReason !== undefined}
+						description={option.unavailableReason}
+						title={
+							option.restarts && option.unavailableReason === undefined
+								? option.restartsBecause
+								: undefined
+						}
+						trailing={
+							option.restarts && option.unavailableReason === undefined
+								? t("agents.runtime.optionRestarts")
+								: undefined
+						}
+					>
+						{option.label}
+					</SelectOption>
+				),
+			)}
 			{footer}
+		</>
+	);
+	if (submenu)
+		return (
+			<DropdownMenuSub open={open} onOpenChange={onOpenChange}>
+				<DropdownMenuSubTrigger disabled={disabled}>
+					<span className="flex-1">{label}</span>
+					<span className="ml-3 max-w-40 truncate text-muted-foreground">
+						{display}
+					</span>
+				</DropdownMenuSubTrigger>
+				<DropdownMenuSubContent className="w-max min-w-44 max-w-80">
+					<DropdownMenuRadioGroup
+						value={checkedValue ?? ""}
+						onValueChange={(next) => onSelect(next || null)}
+					>
+						{content}
+					</DropdownMenuRadioGroup>
+				</DropdownMenuSubContent>
+			</DropdownMenuSub>
+		);
+	return (
+		<SelectField
+			aria-label={note ? `${label}: ${note}` : label}
+			title={note ? `${title} · ${note}` : title}
+			value={checkedValue ?? ""}
+			onValueChange={(next) => onSelect(next || null)}
+			open={open}
+			onOpenChange={onOpenChange}
+			disabled={disabled}
+			leadingIcon={
+				warning ? (
+					<TriangleAlert
+						aria-hidden="true"
+						className="size-3.5 shrink-0 text-status-warn"
+					/>
+				) : waiting ? (
+					<Clock3 aria-hidden="true" className="size-3.5 shrink-0" />
+				) : (
+					icon
+				)
+			}
+			display={display}
+			toolbar={{ label, reveal, tone }}
+		>
+			{content}
 		</SelectField>
 	);
 }
@@ -545,7 +602,7 @@ export function AgentLaunchSelectionSurfaceControls({
 				observedModel !== null) &&
 				pill(
 					"launch-model",
-					<SelectionPill
+					<AgentLaunchSelectionPicker
 						icon={<Cpu aria-hidden="true" className="size-3.5 shrink-0" />}
 						reveal={0}
 						label={t("agents.chat.modelLabel")}
@@ -598,7 +655,7 @@ export function AgentLaunchSelectionSurfaceControls({
 				launch.catalog.offered) &&
 				pill(
 					"launch-effort",
-					<SelectionPill
+					<AgentLaunchSelectionPicker
 						icon={<Gauge aria-hidden="true" className="size-3.5 shrink-0" />}
 						reveal={1}
 						label={t("agents.chat.effortLabel")}
@@ -632,7 +689,7 @@ export function AgentLaunchSelectionSurfaceControls({
 				)}
 			{pill(
 				"launch-permissions",
-				<SelectionPill
+				<AgentLaunchSelectionPicker
 					icon={<Shield aria-hidden="true" className="size-3.5 shrink-0" />}
 					reveal={2}
 					label={t("agents.chat.permissionLabel")}

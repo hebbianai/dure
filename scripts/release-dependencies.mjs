@@ -544,8 +544,9 @@ function selectionReader(repository) {
  * Why the release run `run` may not hand on its compiled dependencies, or
  * null. It must be a release.yml dispatch on protected main (see
  * mainReleaseRunRefusal) whose release-selection record, which its source job
- * wrote before anything compiled, says it built its own workflow commit: a
- * release of main itself, not of another source.
+ * wrote before anything compiled, says it built main's own code: its workflow
+ * commit, or a commit in that commit's history, as a Beta builds main's newest
+ * checked commit (#2866); not another source.
  */
 function producerRefusal(run, { read, readSelection, repository, workflowSha }) {
   const why = mainReleaseRunRefusal(run, { read, repository, workflowSha });
@@ -556,8 +557,10 @@ function producerRefusal(run, { read, readSelection, repository, workflowSha }) 
   } catch {
     return "its release-selection record cannot be read";
   }
-  if (String(record?.runId) !== String(run.id) || record.workflowSha !== run.head_sha || record.sourceSha !== run.head_sha)
+  if (String(record?.runId) !== String(run.id) || record.workflowSha !== run.head_sha || !COMMIT.test(record.sourceSha ?? ""))
     return "its release-selection record is not of a release of its own workflow commit";
+  if (record.sourceSha !== run.head_sha && read(`repos/${repository}/compare/${record.sourceSha}...${run.head_sha}`)?.status !== "ahead")
+    return "its source is not in its workflow commit's history";
   return null;
 }
 
