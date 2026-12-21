@@ -1,5 +1,4 @@
 import { OverflowRevealText } from "@/components/ui/overflow-reveal-text";
-import { Plus } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { lazy, Suspense, useState } from "react";
 import { AutomationEditor } from "@/components/automations/AutomationEditor";
@@ -9,12 +8,10 @@ import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { LoadingStatus } from "@/components/common/PanelStatus";
 import { LoadingRow } from "@/components/common/StatusBlocks";
 import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
-import { Button } from "@/components/ui/button";
-import { IconButton } from "@/components/ui/icon-button";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import type { AutomationSchedule } from "@/lib/automations/scheduleContract";
-import { t } from "@/lib/i18n";
+import { t, tAround } from "@/lib/i18n";
 import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
 
 const GraphEditor = lazy(() =>
@@ -23,7 +20,7 @@ const GraphEditor = lazy(() =>
 	})),
 );
 
-/** The open editor: a saved schedule, or a graph (a new one has no id). */
+/** The open editor: a saved schedule or a saved graph. */
 type AutomationEditing =
 	| {
 			kind: "schedule";
@@ -32,9 +29,22 @@ type AutomationEditing =
 	  }
 	| {
 			kind: "graph";
-			workflowId?: string;
+			workflowId: string;
 			authority: DureBackendRouteAuthorityV1;
 	  };
+
+/** What the pane is for and how a schedule is made, with the command kept
+ * whole. */
+function AutomationsIntro() {
+	const [before, after] = tAround("automations.intro", "command");
+	return (
+		<>
+			{before}
+			<code className="whitespace-nowrap font-mono">dure schedule create</code>
+			{after}
+		</>
+	);
+}
 
 export function AutomationsPane() {
 	const {
@@ -49,13 +59,8 @@ export function AutomationsPane() {
 		refresh,
 	} = useAutomations();
 	const [editing, setEditing] = useState<AutomationEditing>();
-	const editable =
-		pro && !!snapshot && !!graphs && !loading && !error && !graphError;
 	const count =
 		(snapshot?.schedules.length ?? 0) + (graphs?.workflows.length ?? 0);
-	function openNewGraph() {
-		if (snapshot) setEditing({ kind: "graph", authority: snapshot.authority });
-	}
 	return (
 		<section
 			className="flex min-h-0 min-w-0 flex-1 flex-col pt-1.5"
@@ -65,32 +70,20 @@ export function AutomationsPane() {
 				as="h2"
 				label={t("automations.title")}
 				actions={
-					<>
-						<RefreshButton
-							busy={loading}
-							disabled={loading || !!editing}
-							onClick={refresh}
-						/>
-						{pro && (
-							<IconButton
-								title={t("automations.new")}
-								disabled={!editable}
-								onClick={openNewGraph}
-							>
-								<Plus />
-							</IconButton>
-						)}
-					</>
+					<RefreshButton
+						busy={loading}
+						disabled={loading || !!editing}
+						onClick={refresh}
+					/>
 				}
 			/>
 			{/* The empty pane is the house empty state (PaneEmptyState): the
-			    notice, the intro sentence as its explanation and the one action
-			    full width under it — the same block, and the same glass button,
-			    as the SSH tab's "Add SSH host" (owner call 2026-09-10). Before
-			    it was a glyph over a hint over a smaller button, the one tab
-			    that drew its own. The first load centres its indicator in the
-			    pane like every other tab; a refresh with a list on screen shows
-			    on the header's refresh button instead of a row above the list. */}
+			    notice and the intro sentence, which names how schedules are
+			    made. The pane has no create action: its only one made graphs,
+			    and graphs go (#2837). The first load centres its indicator in
+			    the pane like every other tab; a refresh with a list on screen
+			    shows on the header's refresh button instead of a row above the
+			    list. */}
 			{!snapshot && loading ? (
 				<LoadingStatus className="min-h-0 flex-1" />
 			) : !loading && !error && !graphError && snapshot && count === 0 ? (
@@ -98,26 +91,13 @@ export function AutomationsPane() {
 					role="status"
 					compact
 					title={t("automations.empty")}
-					description={t("automations.intro")}
-					action={
-						pro ? (
-							<Button
-								variant="glass"
-								className="w-full"
-								disabled={!editable}
-								onClick={openNewGraph}
-							>
-								<Plus aria-hidden />
-								{t("automations.new")}
-							</Button>
-						) : undefined
-					}
+					description={<AutomationsIntro />}
 				/>
 			) : (
 			<SidebarScrollArea className="min-h-0 flex-1">
 				<div className="space-y-3 px-3 py-3">
 					<p className="text-xs leading-5 text-muted-foreground">
-						{t("automations.intro")}
+						<AutomationsIntro />
 					</p>
 					{snapshot && (
 						<OverflowRevealText text={t("automations.runtime", { name: snapshot.authority.profileId })}
@@ -125,6 +105,11 @@ export function AutomationsPane() {
 					)}
 					{error && <Alert>{error}</Alert>}
 					{graphError && <Alert>{graphError}</Alert>}
+					{!!graphs?.workflows.length && (
+						<p className="text-xs leading-5 text-muted-foreground">
+							{t("automations.graph.retiring")}
+						</p>
+					)}
 					{graphs?.workflows.map((workflow) => (
 						<AutomationListItem
 							key={workflow.workflowId}

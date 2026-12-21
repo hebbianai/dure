@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { bytesToBase64 } from "@/lib/platform/base64";
 import { type ChannelsFiles, channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
 import type { TeamCommand, TeamRefused, TeamReply } from "@/lib/team/client/contract";
 import { createFakeTeamHost, type FakeOrganization } from "@/lib/team/client/fakeTeamClient";
@@ -37,7 +38,7 @@ const sentAs = (name: string, id = `att-${name}`): TeamAttachment => ({
 
 function fileOf(name: string, text: string): TeamDraftFile {
 	const bytes = new TextEncoder().encode(text);
-	return { fileName: name, mediaType: "text/markdown", bytes: bytes.length, source: new Blob([bytes]) };
+	return { fileName: name, mediaType: "text/markdown", bytes: bytes.length, dataB64: bytesToBase64(bytes) };
 }
 
 /** The person's workspace, whose posts are kept as they are sent, and a way

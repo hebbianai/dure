@@ -463,6 +463,10 @@ async fn replace_runtime_on(
         && current.runtime == replacement.target
         && current.execution_profile == replacement.target_execution_profile
         && current.provider_conversation_ref == replacement.provider_conversation_ref
+        && replacement
+            .target_provider_id
+            .as_ref()
+            .is_none_or(|provider| provider == &current.provider_id)
     {
         let retired_source = sqlx::query_scalar::<_, i64>(
             r#"
@@ -593,6 +597,9 @@ async fn replace_runtime_on(
         "agent_execution_profile",
         &replacement.target_execution_profile,
     )?;
+    // Another provider's runtime starts a new conversation with no history
+    // of its own: the earlier provider's rows stay in this epoch, and
+    // nothing is seeded after them (#2857).
     sqlx::query(
         r#"
         UPDATE agent_interaction_sessions SET
@@ -603,7 +610,12 @@ async fn replace_runtime_on(
             updated_at_ms = ?6,
             execution_profile_json = ?7,
             timeline_epoch = ?8,
-            history_complete = CASE WHEN ?9 THEN 0 ELSE history_complete END
+            history_complete = CASE
+                WHEN ?9 THEN 0
+                WHEN ?10 IS NOT NULL THEN 1
+                ELSE history_complete
+            END,
+            provider_id = COALESCE(?10, provider_id)
         WHERE interaction_session_id = ?1
         "#,
     )
@@ -616,6 +628,12 @@ async fn replace_runtime_on(
     .bind(target_execution_profile)
     .bind(target_timeline_epoch.as_str())
     .bind(opens_timeline)
+    .bind(
+        replacement
+            .target_provider_id
+            .as_ref()
+            .map(dure_app::ProviderIdV1::as_str),
+    )
     .execute(&mut *connection)
     .await
     .map_err(|error| map_sqlx("replace_agent_interaction_runtime", error))?;
@@ -983,6 +1001,9 @@ async fn apply_provider_event_on(
             }
             AgentTimelineMutationV1::StartSession { item } => {
                 timeline_changed |= start_session_on(connection, &binding, item).await?;
+            }
+            AgentTimelineMutationV1::StartTurn { item } => {
+                timeline_changed |= start_turn_on(connection, &binding, item).await?;
             }
             AgentTimelineMutationV1::RecordChange { item, unsaid } => {
                 timeline_changed |= record_change_on(connection, &binding, item, unsaid).await?;
@@ -1949,6 +1970,24 @@ async fn start_session_on(
     .map_err(|error| map_sqlx("read_agent_session_lifecycle", error))?;
     if newest.as_deref() == Some("session_ready")
         || has_timeline_item(connection, binding, &item.item_id).await?
+    {
+        return Ok(false);
+    }
+    append_item_on(connection, binding, item).await
+}
+
+/// Starts a turn the provider began by itself unless a turn is active
+/// ([`AgentTimelineMutationV1::StartTurn`]). The check and the row share the
+/// write transaction with every prompt's admission, so of a prompt's turn
+/// and the provider's, whichever the store saw first is the running turn.
+async fn start_turn_on(
+    connection: &mut SqliteConnection,
+    binding: &AgentInteractionBindingV1,
+    item: &AgentTimelineItemDraftV1,
+) -> Result<bool, DomainStoreErrorV1> {
+    if active_turn_for_session(connection, binding)
+        .await?
+        .is_some()
     {
         return Ok(false);
     }

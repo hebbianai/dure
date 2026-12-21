@@ -22,7 +22,6 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.busy": "別のエージェント操作が進行中です。",
 	"usage.cleanup.notStable": "観測可能な安定したランタイムがありません。",
 	"usage.cleanup.noConversation": "再開に必要な会話が確認されていません。",
-	"usage.cleanup.capacity": "観測の追跡上限に達しました。",
 	"usage.cleanup.unavailable": "必要なランタイムの情報を取得できません。",
 	"usage.cleanup.otherReason": "このバージョンでは説明できない理由が返されました。診断コードを確認してください。",
 	"usage.cleanup.reasonCode": "診断コード",

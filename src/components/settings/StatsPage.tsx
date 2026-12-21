@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { BarChart3, Bot, CalendarDays, Clock, Database, GitPullRequestArrow, Recycle, Sparkles } from "lucide-react";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { Titled } from "@/components/ui/tooltip";
-import { PageTitle } from "@/components/settings/PageTitle";
 import { SettingsSection } from "@/components/settings/SettingsSection";
 import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { ProviderUsageCard, type ProvStats } from "@/components/usage/ProviderUsageCard";
@@ -270,9 +269,7 @@ export function StatsPage() {
   const offProviders = SCANNABLE_PROVIDERS.filter((p) => !isScanning(savedScan, p));
 
   return (
-    <>
-      <PageTitle title={t("settings.stats.title")} desc={t("settings.stats.description")} />
-      <div className="flex w-full flex-col">
+    <div className="flex w-full flex-col">
         {/* 상단 누적 통계 */}
         <SettingsSection first>
           <div className="flex flex-col gap-3">
@@ -507,7 +504,6 @@ export function StatsPage() {
           </div>
         </SettingsSection>
       </div>
-    </>
   );
 }
 

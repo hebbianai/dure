@@ -310,6 +310,7 @@ where
                     binding,
                     &request,
                     &target_runtime,
+                    transition.intent.target_provider_id(),
                     transition.intent.requested_at_ms,
                 ) {
                     existing
@@ -410,6 +411,14 @@ where
         target: AgentProviderRuntimeFenceV1,
     ) -> Result<AgentInteractionBindingV1, Error> {
         let replaced_at_ms = now_ms()?.max(source.updated_at_ms);
+        // A Chat of another provider goes on here in a conversation of this
+        // one (#2857).
+        let provider = self.configuration.provider.kind.id();
+        let target_provider_id = if source.provider_id.as_str() == provider {
+            None
+        } else {
+            Some(ProviderIdV1::new(provider).map_err(|_| invalid())?)
+        };
         let replacement = AgentRuntimeReplacementV1 {
             schema_version: AGENT_TIMELINE_SCHEMA_VERSION_V1,
             interaction_session_id: source.interaction_session_id.clone(),
@@ -420,6 +429,7 @@ where
             target_execution_profile: request.execution_profile.clone(),
             provider_conversation_ref: request.provider_conversation_ref.clone(),
             replaced_at_ms,
+            target_provider_id,
         };
         self.conversation_service
             .replace_runtime(&replacement)
@@ -910,6 +920,7 @@ where
                 target_execution_profile: source.execution_profile.clone(),
                 provider_conversation_ref: source.provider_conversation_ref.clone(),
                 replaced_at_ms: now_ms()?.max(source.updated_at_ms),
+                target_provider_id: None,
             })
             .await
             .map_err(|_| unavailable())
@@ -1659,7 +1670,7 @@ fn transition_failed_structured_binding<'a>(
                 && binding.provider_id.as_str() == provider_id
                 && transition
                     .intent
-                    .provider_conversation_ref
+                    .target_conversation_plan()
                     .as_option()
                     .is_none_or(|expected| {
                         binding.provider_conversation_ref.as_deref() == Some(expected)

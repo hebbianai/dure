@@ -32,6 +32,7 @@ function notice(sender: DureAgentNoticeV1["sender"]): DureAgentNoticeV1 {
 		text: "Tests pass",
 		subscriber: SUBSCRIBER,
 		sender,
+		kept: null,
 	};
 }
 
@@ -352,6 +353,57 @@ describe("showBackendNotice", () => {
 			subscriber: reopened,
 			status: "shown",
 		});
+	});
+
+	it("tells the notifier where a kept notice is, and answers what it did with it", async () => {
+		withAgents([
+			{ id: "agent-1", sessionId: "session-1" },
+			{ id: "agent-there", sessionId: "session-there", server: SERVER },
+		]);
+		const place = {
+			organization: "org-1",
+			conversation: `cnv-${"a".repeat(32)}`,
+		};
+		const kept = {
+			...notice({ agentId: "agent-1", key: "session-1", name: "Builder" }),
+			id: `${place.conversation}:3`,
+			kept: place,
+		};
+		const inView = async () => ({
+			agent: null,
+			desktop: { status: "not_sent" as const, reason: "visible" as const },
+			phone: { status: "not_sent" as const, reason: "unsupported" as const },
+		});
+		const looking = { ...dependencies(), notify: vi.fn(inView) };
+		await showBackendNotice("local", kept, looking);
+		expect(looking.notify).toHaveBeenCalledWith(
+			"agent-1",
+			"message",
+			"Tests pass",
+			{ eventId: `notify:${kept.id}`, kept: place },
+		);
+		expect(looking.answer).toHaveBeenCalledWith("local", {
+			notice: kept.id,
+			subscriber: SUBSCRIBER,
+			status: "not_sent",
+			reason: "visible",
+		});
+
+		// A server's still goes to this computer's phones.
+		const there = { ...dependencies("build box"), notify: vi.fn(inView) };
+		await showBackendNotice(
+			SERVER,
+			{
+				...kept,
+				sender: { agentId: "agent-there", key: "session-there", name: "Builder" },
+			},
+			there,
+		);
+		expect(there.relay).toHaveBeenCalledTimes(1);
+		expect(there.answer).toHaveBeenCalledWith(
+			SERVER,
+			expect.objectContaining({ status: "not_sent", reason: "visible" }),
+		);
 	});
 
 	it("answers a server's notice to that server and hands an agent's to this computer's phones", async () => {
@@ -684,13 +736,18 @@ describe("installAgentNoticeFeed", () => {
 		);
 		const seen: [string, DureAgentNoticeV1][] = [];
 		const servers = { opened: vi.fn(), withdraw: vi.fn() };
+		const stopViews = vi.fn();
+		const followViews = vi.fn(() => stopViews);
 		const stop = installAgentNoticeFeed(
 			servers,
 			subscribe,
 			async (profileId, next) => {
 				seen.push([profileId, next]);
 			},
+			followViews,
 		);
+		// It hears what each window shows while it runs.
+		expect(followViews).toHaveBeenCalledTimes(1);
 		await vi.waitFor(() => expect(deliver.size).toBe(2));
 		expect([...deliver.keys()].sort()).toEqual(["local", SERVER]);
 		deliver.get("local")?.(notice(null));
@@ -704,7 +761,9 @@ describe("installAgentNoticeFeed", () => {
 		// computer's.
 		expect(servers.opened.mock.calls).toEqual([[SERVER]]);
 		expect(servers.withdraw).not.toHaveBeenCalled();
+		expect(stopViews).not.toHaveBeenCalled();
 		stop();
 		expect(servers.withdraw.mock.calls).toEqual([[SERVER]]);
+		expect(stopViews).toHaveBeenCalledTimes(1);
 	});
 });

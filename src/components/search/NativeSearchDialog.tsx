@@ -54,6 +54,9 @@ import {
 	searchNativeFiles,
 } from "@/lib/search/nativeSearchSources";
 import { appCommandSearchItems } from "@/lib/search/nativeSearchAppCommands";
+import { useChannelsTabShown } from "@/components/team/TeamSpaceRoot";
+import { usePluginViewCatalog } from "@/components/plugins/usePluginViewCatalog";
+import { usePluginViewsShown } from "@/components/sidebar/useRailViews";
 import {
 	readAppCommandContext,
 	runAppCommand,
@@ -123,6 +126,8 @@ const NO_APP_COMMAND_CONTEXT: AppCommandContext = {
 	hasNextUp: false,
 	devBuild: false,
 	proInterface: false,
+	views: [],
+	shownView: null,
 };
 
 interface NativeSearchDialogRequest {
@@ -152,6 +157,8 @@ export function NativeSearchDialog({
 		})),
 	);
 	const shortcutOverrides = useStore((current) => current.shortcutOverrides);
+	const teamSpace = useChannelsTabShown();
+	const pluginViews = usePluginViewsShown(usePluginViewCatalog().containers);
 	const agentDisplayStates = useAgentAttention(
 		(current) => current.displayStates,
 	);
@@ -188,7 +195,9 @@ export function NativeSearchDialog({
 	const catalog = useMemo(
 		() => [
 			...appCommandSearchItems(
-				open ? readAppCommandContext() : NO_APP_COMMAND_CONTEXT,
+				open
+					? readAppCommandContext({ teamSpace, pluginViews })
+					: NO_APP_COMMAND_CONTEXT,
 				shortcutOverrides,
 			),
 			...buildNativeSearchCatalog({
@@ -197,7 +206,7 @@ export function NativeSearchDialog({
 				livePanels: open ? snapshotLivePanels() : [],
 			}),
 		],
-		[agentDisplayStates, open, shortcutOverrides, state],
+		[agentDisplayStates, open, pluginViews, shortcutOverrides, state, teamSpace],
 	);
 	const fileContexts = useMemo(
 		() => nativeSearchFileContexts(state),

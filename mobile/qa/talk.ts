@@ -2,8 +2,7 @@
  * A conversation with one agent, for design captures (#2824): `&lang=en|ko`
  * as the other pages, and `?case=`
  * - `question` (default): an agent asks, and the person has not answered;
- * - `answered`: answers it took, one that waits for its turn and one it did
- *   not get;
+ * - `answered`: the person's answers after the question;
  * - `long`: two days of them, with a list, code and files;
  * - `files`: pictures and other files, from both; `files-opening`: one is being
  *   read; `files-failed`: each reason why one did not open;
@@ -39,8 +38,8 @@ const said = (author: string, minutesAgo: number, body: string, more: object = {
 	return { id: `m-${seq}`, conversation: "cnv", seq, author, body, createdAtMs, ...more };
 };
 const agent = (minutesAgo: number, body: string, more?: object) => said("agent", minutesAgo, body, more);
-const me = (minutesAgo: number, body: string, state = "taken", reason?: string, attachments?: object[]) =>
-	said("me", minutesAgo, body, { deliveries: [{ agent: "agent", state, reason }], ...(attachments ? { attachments } : {}) });
+const me = (minutesAgo: number, body: string, attachments?: object[]) =>
+	said("me", minutesAgo, body, attachments ? { attachments } : {});
 
 /** The files the computer keeps, by their id. */
 const kept = new Map<string, Uint8Array<ArrayBuffer>>();
@@ -64,11 +63,11 @@ const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 	answered: () => [
 		...question,
 		me(2, "B, please."),
-		me(1, "And add a line to the release notes.", "held"),
-		me(0, "Also tell docs-search about it.", "dropped", "inbox_full"),
+		me(1, "And add a line to the release notes."),
+		me(0, "Also tell docs-search about it."),
 	],
 	files: async () => [
-		me(52, "The sign-in button sits too low on small phones.", "taken", undefined, [await shot(0, "sign-in.png", 390, 844)]),
+		me(52, "The sign-in button sits too low on small phones.", [await shot(0, "sign-in.png", 390, 844)]),
 		agent(31, "Fixed. Before and after, and the numbers for every size I checked:", {
 			attachments: [
 				await shot(1, "before.png", 1200, 800),
