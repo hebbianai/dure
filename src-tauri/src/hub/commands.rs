@@ -9,7 +9,6 @@ use super::host;
 use super::host_state::HostStateCell;
 use super::phones::{self, Cut, Hubs, PairingOffer};
 use super::removed_phones::{self, Asks, Removal, RemovedPhone, RemovedPhones, Tried};
-use super::screen;
 use dure_hub_protocol::agent_setting::{AgentSettingRefusal, HubAgentSettingResult};
 use dure_hub_protocol::git_status::BranchFacts;
 use dure_hub_protocol::session_account::{
