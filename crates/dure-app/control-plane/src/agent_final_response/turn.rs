@@ -87,7 +87,7 @@ pub(crate) async fn read(
                 ),
                 started_at_ms: millis(turn.started_at.as_deref()),
                 finished_at_ms: millis(turn.finished_at.as_deref()),
-                inputs_complete: turn.started_at.is_some(),
+                inputs_complete: turn.inputs_complete && turn.started_at.is_some(),
                 inputs: turn
                     .inputs
                     .into_iter()
