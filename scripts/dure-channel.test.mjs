@@ -463,8 +463,8 @@ describe("channel post message option placement", () => {
     "refuses trailing %s without reaching the backend", async (flag) => {
       const calls = backend();
       const errors = [];
-      for (const separator of [[], ["--"]]) {
-        const command = backendModuleCommand("channel", ["post", "notes", ...separator, "hello", flag]);
+      for (const message of [["--", "hello"], ["hello", "--"]]) {
+        const command = backendModuleCommand("channel", ["post", "notes", ...message, flag]);
         expect(await runBackendModuleCommand(command, calls, (text) => errors.push(text))).toBe(2);
       }
       expect(errors).toEqual(Array(2).fill(`${flag} came after the message; put options before the message or before --`));
@@ -474,8 +474,9 @@ describe("channel post message option placement", () => {
 
   it.each([
     [["--json", "use --json here"], "use --json here"],
+    [["use --json here", "--json"], "use --json here"],
     [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
-  ])("posts literal message text with leading options: %j", async (args, text) => {
+  ])("posts literal message text with parsed options: %j", async (args, text) => {
     const calls = backend(page([[notes, 0]]), { schemaVersion: 1, reply: { reply: "posted", seq: 3 } });
     expect(await runChannelCommand(["post", "notes", ...args], { ...calls, environment: {} })).toBe(0);
     expect(sent(calls.requestBackend, 1).body.command.body).toBe(text);
