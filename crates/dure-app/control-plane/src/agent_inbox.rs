@@ -69,11 +69,12 @@ pub(crate) struct InboxMessage {
     /// claimed sender (#1799). Never a request's claim.
     pub(crate) from: Option<InteractionSender>,
     pub(crate) hearing: Hearing,
-    /// Whether a Chat shows it as Dure's notice of who it is from: a
-    /// Message from an agent on another backend (#1799). A child Run's
-    /// result from there is not one yet, since that notice would say what
+    /// The notice a Chat shows it as: who a Message from an agent on another
+    /// backend is from ([`remote_notice`], #1799), or the move to another
+    /// account a switch's continuation is (#2790). A child Run's result from
+    /// another backend is not one yet, since that notice would say what
     /// became of the Run; it reads as its framed text.
-    pub(crate) chat_notice: bool,
+    pub(crate) chat_notice: Option<dure_app::AgentNoticeV1>,
 }
 
 /// When a conversation's agent hears a Message.
@@ -181,12 +182,7 @@ impl AgentInbox {
                     message.ids.input_id,
                     message.markdown,
                     message.hearing,
-                    message
-                        .from
-                        .as_ref()
-                        .filter(|_| message.chat_notice)
-                        .and_then(notice_sender)
-                        .as_ref(),
+                    message.chat_notice.as_ref(),
                 )
                 .await
             }
@@ -291,34 +287,28 @@ async fn open_message(
 
 /// Gives the conversation's agent one Message, heard at its next step
 /// ([`crate::agent_conversation_api::AgentConversationApi::deliver_input`])
-/// or in the queue when no running turn takes it.
-/// One `from` someone waits as Dure's notice of who it is from (#1799);
-/// the agent's input is `input`, as this backend framed it.
+/// or in the queue when no running turn takes it. Input that is Dure's
+/// `notice` is kept as it, in the turn that takes it or while it waits; the
+/// agent's input is `input`, as this backend framed it.
 async fn give_input(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
     id: String,
     input: String,
     hearing: Hearing,
-    from: Option<&dure_app::AgentNoticeSenderV1>,
+    notice: Option<&dure_app::AgentNoticeV1>,
 ) -> Result<(), BackendDispatchError> {
     let intent = input_intent(binding, id, input)?;
+    let conversations = &state.agent_conversations;
     let given = match hearing {
-        Hearing::NextStep => state.agent_conversations.deliver_input(&intent).await,
-        Hearing::OwnTurn => {
-            state
-                .agent_conversations
-                .deliver_input_from(&intent, from)
-                .await
-        }
+        Hearing::NextStep | Hearing::OwnTurn => conversations.deliver_input(&intent, notice).await,
         // The person's words reach the running turn as their typing does;
         // only what no turn takes waits for one of its own (#3132).
         Hearing::PersonsTurn => {
             let person = Some(dure_app::AgentInputOriginV1::Person);
-            let conversations = &state.agent_conversations;
             match conversations.steer_input(&intent, person).await {
                 Ok(steered) => conversations
-                    .queue_unsteered(&intent, steered, person)
+                    .queue_unsteered(&intent, steered, person, notice)
                     .await
                     .map(|_| ()),
                 Err(error) => Err(error),
@@ -328,10 +318,11 @@ async fn give_input(
     given.map_err(|error| error.code().into())
 }
 
-/// Who a Message is from, as a Chat shows Dure's notice of it: the label, and
-/// the agent on another backend a link read, when it read one.
-fn notice_sender(sender: &InteractionSender) -> Option<dure_app::AgentNoticeSenderV1> {
-    Some(dure_app::AgentNoticeSenderV1 {
+/// Dure's notice of who a Message from an agent on another backend is from,
+/// as a Chat shows it: the label, and the agent there a link read, when it
+/// read one.
+pub(crate) fn remote_notice(sender: &InteractionSender) -> Option<dure_app::AgentNoticeV1> {
+    let sender = dure_app::AgentNoticeSenderV1 {
         label: sender.label.clone()?,
         remote: sender
             .remote
@@ -341,7 +332,8 @@ fn notice_sender(sender: &InteractionSender) -> Option<dure_app::AgentNoticeSend
                 agent_id: remote.agent_id.clone(),
                 name: remote.name.clone(),
             }),
-    })
+    };
+    Some(dure_app::AgentNoticeV1::remote_message(sender))
 }
 
 /// The turn one piece of Dure's input starts in the conversation, or joins

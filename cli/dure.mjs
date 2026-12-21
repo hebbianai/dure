@@ -1321,7 +1321,7 @@ async function cmdTranscript(query, opts) {
   const { agent, error } = listedTranscriptAgent(
     loadRegistryOptional() ?? { agents: [] },
     query,
-    { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined },
+    { workspaceId: opts.workspace, backendId: opts.backendSpecified ? opts.backend : undefined, short: !opts.json },
   );
   if (error) fail(error);
   const profile =
@@ -1344,7 +1344,7 @@ async function cmdTranscript(query, opts) {
             agentId: agent.id,
             expectedInteractionSessionId: profile.interactionSessionId,
           }
-        : { selector: query, registry: loadClientProjection(), workspaceId: opts.workspace }),
+        : { selector: query, registry: loadClientProjection(), workspaceId: opts.workspace, short: !opts.json }),
       backend,
       deadlineMs:
         opts.deadlineMs === undefined ? undefined : Number(opts.deadlineMs),
@@ -2992,7 +2992,7 @@ async function cmdIntegration(sub, opts) {
   const action = sub || "status";
   if (action === "launch") return runIntegrationLaunchCommand(opts, { cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL, fail });
   if (!new Set(["install", "update", "refresh", "uninstall", "status"]).has(action)) {
-    fail("Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]\n       dure integration launch --provider antigravity");
+    fail("Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]\n       dure integration launch --provider antigravity|cursor");
   }
   if (opts.rest.length > 1) {
     fail("Too many integration arguments.");
@@ -4021,7 +4021,7 @@ async function main() {
       requestId: opts.idempotencyKey,
       operationId: opts.operationId,
       conversationId: opts.conversationId, provider: opts.provider,
-      account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional,
+      account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional, loadAgentList: loadClientProjection,
       expectedOperationId: opts.expectedOperationId,
       credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
       ...(opts.expectedRevision === undefined ? {} : { expectedRevision: Number(opts.expectedRevision) }),

@@ -5,6 +5,9 @@ pub(super) enum TargetActivation {
     Immediate,
     /// Hibernation: the target waits for a wake.
     Deferred,
+    /// Account recovery prepares an ended conversation for its next start;
+    /// neither this change nor a later wake resends its old failed turn.
+    OnNextStart,
     /// A hibernation whose recorded stop also wakes it, as one request asked.
     /// With `scheduled_work_holds`, the prompts the provider scheduled to run
     /// later hold it as running work does: the Agent waits for its person.
@@ -31,7 +34,7 @@ impl TargetActivation {
     fn may_end_scheduled_prompts(self) -> bool {
         match self {
             Self::Immediate => true,
-            Self::Deferred => false,
+            Self::Deferred | Self::OnNextStart => false,
             Self::WakeAfterStop {
                 scheduled_work_holds,
             } => !scheduled_work_holds,
@@ -43,24 +46,6 @@ impl TargetActivation {
             scheduled_work_holds: true,
         }
     }
-}
-
-pub(super) async fn load_or_admit(
-    state: &ServiceState,
-    body: &AgentRuntimeTransitionApplyBodyV1,
-    operation_id: OperationIdV1,
-    idempotency_key: String,
-    fingerprint: &str,
-) -> Result<AdmissionOutcome, crate::BackendDispatchError> {
-    load_or_admit_with_activation(
-        state,
-        body,
-        operation_id,
-        idempotency_key,
-        fingerprint,
-        TargetActivation::Immediate,
-    )
-    .await
 }
 
 pub(super) async fn load_or_admit_with_activation(
@@ -604,13 +589,17 @@ pub(super) async fn load_or_admit_with_activation(
         requested_at_ms,
         target_provider_id: target_provider,
     }
-    .continuing_turn_stopped_by(stopped_turn);
+    .continuing_turn_stopped_by(if activation == TargetActivation::OnNextStart {
+        None
+    } else {
+        stopped_turn
+    });
     if in_place {
         return commit_in_place(state, &intent).await;
     }
     let admitted = match activation {
         TargetActivation::Immediate => state.store.admit_agent_runtime_transition(&intent).await,
-        TargetActivation::Deferred => {
+        TargetActivation::Deferred | TargetActivation::OnNextStart => {
             state
                 .store
                 .admit_deferred_agent_runtime_transition(&intent)
@@ -945,8 +934,8 @@ async fn validate_replay_source_fences(
 
 /// Why a Chat conversation's last turn stopped, as its timeline keeps it
 /// until a later turn: also while its runtime is stopped. A store that cannot
-/// say gives nothing, so the switch goes on untold and its person is shown
-/// the command that continues the turn.
+/// say gives nothing, so the switch goes on untold: its receipt names no
+/// continued turn, and the failed turn keeps its actions.
 async fn chat_stopped_turn(
     state: &ServiceState,
     binding: &dure_app::AgentInteractionBindingV1,

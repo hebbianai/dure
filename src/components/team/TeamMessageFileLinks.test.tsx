@@ -15,6 +15,8 @@ import {
 	type TeamPrincipal,
 } from "@/lib/team/teamModel";
 import { useStore } from "@/store";
+import { readHostAnswer } from "@/lib/team/client/contract";
+import { t } from "@/lib/i18n";
 import type { Agent, Project } from "@/types";
 
 vi.mock("@/lib/files/localFilePresentation", () => ({ presentLocalFile: vi.fn(async () => ({})) }));
@@ -81,6 +83,16 @@ const message = (extra: Partial<TeamMessage>): TeamMessage => ({
 	createdAtMs: 0,
 	replies: 0,
 	...extra,
+});
+
+it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }] }])("renders a personal message from an old or newer page: %j", ({ receipts }) => {
+	const result = readHostAnswer({ answer: "messages", with: {
+		messages: [message({ author: "mina", body: "My question" })], more: false, ...(receipts ? { receipts } : {}),
+	} }, () => "local");
+	if (!("answer" in result) || result.answer !== "messages") throw new Error("Expected a message page");
+	show(result.messages[0]);
+	expect(screen.getByText("My question")).toBeTruthy();
+	expect(screen.getByText(t("team.message.receipt.sent"))).toBeTruthy();
 });
 
 /** One message of the conversation between Mina and Theo, as Work shows it

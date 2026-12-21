@@ -100,6 +100,7 @@ vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 	revealAgent: mocks.revealAgent,
 }));
 
+import { WorkConversationList } from "@/components/work/WorkConversationList";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkList } from "@/components/work/WorkList";
 import { WorkMain } from "@/components/work/WorkMain";
@@ -2472,6 +2473,25 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		// Its work is what shows: no second head with a way to show it.
 		expect(screen.queryByRole("button", { name: t("work.conversation.showWork") })).toBeNull();
 		expect(screen.queryByText(t("work.conversation.nothingYet"))).toBeNull();
+	});
+
+	it("shares the title menu pin with the agent and its Work list row", () => {
+		const agy = agent("agy", { provider: "antigravity" });
+		useStore.setState({ agents: [...useStore.getState().agents, agy], pinnedPanes: {} });
+		useWorkConversationStore.setState({ selected: "local\nagy", all: true });
+		render(
+			<>
+				<WorkConversationList />
+				<WorkMain />
+			</>,
+		);
+		const title = within(screen.getByRole("heading", { name: "Agent agy" })).getByRole("button");
+		fireEvent.keyDown(title, { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.pin") }));
+		expect(screen.getByLabelText(t("spaces.pane.pinned")).closest("button")?.textContent).toContain("Agent agy");
+		fireEvent.keyDown(title, { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("workspace.pane.unpin") }));
+		expect(screen.queryByLabelText(t("spaces.pane.pinned"))).toBeNull();
 	});
 
 	it("gives an agent whose provider shows no box here a box to write to it first (#3111)", () => {

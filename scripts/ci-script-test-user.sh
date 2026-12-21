@@ -20,7 +20,12 @@ set -eu
 
 user=${DURE_CI_TEST_USER:-dure-source-checks}
 case "$user" in
-  dure-source-checks | queue-test-[123]) ;;
+  dure-source-checks) ;;
+  queue-test-[1-9]*)
+    case "${user#queue-test-}" in
+      *[!0-9]*) echo "ci script test user: invalid isolated user" >&2; exit 1 ;;
+    esac
+    ;;
   *) echo "ci script test user: invalid isolated user" >&2; exit 1 ;;
 esac
 repository=/home/$user/source

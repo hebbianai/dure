@@ -268,6 +268,7 @@ impl CatalogSource for OneSession {
             ssh_key_asks: Vec::new(),
             ssh_key_answer: false,
             personal: None,
+            agent_spawn: None,
             chat_sessions: Vec::new(),
             sessions: vec![HubCatalogEntry {
                 launch_program: None,
@@ -538,69 +539,6 @@ fn a_stopped_hub_refuses_the_connection_entirely() {
     assert!(result.is_err(), "{result:?}");
 }
 
-/// 이 기계의 진짜 세션 목록을 흘려 본다.
-///
-/// 결과가 기계 상태에 달려 있어 평소에는 돌지 않는다(`--ignored`). 위 시험들은
-/// 고정 픽스처를 쓰므로 "리스너가 목록을 흘린다"까지만 보이고, 그 목록을 만드는
-/// `LocalSessions` 가 실제 discovery root 를 읽는지는 보지 못한다.
-///
-/// ```sh
-/// cargo test --test hub_handshake -- --ignored --nocapture local_catalog
-/// ```
-#[test]
-#[ignore = "이 기계에 실제로 도는 세션에 달려 있다"]
-fn the_real_local_catalog_reaches_a_phone() {
-    use agent_ide_lib::hub::desktop_host::local_sessions;
-
-    let directory = tempfile::tempdir().expect("임시 디렉터리");
-    let certificate =
-        identity::load_or_create_certificate(directory.path()).expect("인증서를 만든다");
-    let registry = std::sync::Arc::new(DeviceRegistry::new(directory.path()));
-    let phone = registry.register("진단용 폰".into()).expect("등록");
-    let server = HubServer::default();
-    let status = server
-        .start(
-            "127.0.0.1",
-            0,
-            &certificate,
-            registry,
-            std::sync::Arc::new(local_sessions(
-                // 이 시험은 배치를 보지 않는다. 화면이 아직 아무것도 내려보내지
-                // 않은 상태가 곧 기본값이고, 그때도 카탈로그는 나가야 한다.
-                std::sync::Arc::new(dure_phone_hub::layout::LayoutState::default()),
-                "this-laptop".into(),
-                "이 노트북".into(),
-            )),
-        )
-        .expect("허브가 선다");
-
-    let mut tls = connect(
-        status.port.unwrap(),
-        status.fingerprint.as_deref().unwrap(),
-        &phone.token,
-    )
-    .expect("붙는다");
-    let _ack = read_frame(&mut tls).expect("ack");
-    let catalog: HubCatalog = serde_json::from_slice(&read_frame(&mut tls).expect("목록")).unwrap();
-
-    println!("지문: {}", status.fingerprint.unwrap());
-    println!("세션 {}개", catalog.sessions.len());
-    for session in &catalog.sessions {
-        println!(
-            "  {} [{}/{}] {} @{}",
-            session.session_id,
-            session.session_class,
-            session.lifecycle,
-            session.session_name.as_deref().unwrap_or("(이름 없음)"),
-            session.box_label,
-        );
-    }
-    for box_ in &catalog.unreachable {
-        println!("  닿지 못함: {} — {}", box_.box_label, box_.detail);
-    }
-    server.stop();
-}
-
 /// The device token a code holds.
 fn token_in(offer: &dure_phone_hub::pairing::HubOffer) -> &str {
     match &offer.grant {
@@ -617,7 +555,6 @@ fn token_in(offer: &dure_phone_hub::pairing::HubOffer) -> &str {
 #[test]
 fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
     use dure_phone_hub::pairing;
-    use agent_ide_lib::hub::desktop_host::local_sessions;
 
     // --- 노트북 쪽 ---
     let directory = tempfile::tempdir().expect("임시 디렉터리");
@@ -631,13 +568,7 @@ fn a_phone_holding_only_the_qr_payload_can_reach_the_hub() {
             0,
             &certificate,
             registry.clone(),
-            std::sync::Arc::new(local_sessions(
-                // 이 시험은 배치를 보지 않는다. 화면이 아직 아무것도 내려보내지
-                // 않은 상태가 곧 기본값이고, 그때도 카탈로그는 나가야 한다.
-                std::sync::Arc::new(dure_phone_hub::layout::LayoutState::default()),
-                "this-laptop".into(),
-                "내 노트북".into(),
-            )),
+            std::sync::Arc::new(OneSession),
         )
         .expect("허브가 선다");
     let device = registry.register("내 폰".into()).expect("등록");

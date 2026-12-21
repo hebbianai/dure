@@ -462,25 +462,32 @@ async function installRelease(
   if (assessed.refusal) fail(assessed.refusal.code, { detail: assessed.refusal.detail });
   const directory = mkdtempSync(join(temporaryRoot, "dure-backend-install-"));
   try {
-    const { format, asset, contents } = await withReleaseFormat(
+    const { format, asset, downloadMs, contents } = await withReleaseFormat(
       assessed.arch,
       packageVersion,
       async (format, name) => {
-        onProgress({ stage: "download", name });
+        // The download line names the package's size, and the install line
+        // says how long it took to download and verify (#3099).
+        let began;
         const asset = await downloadVerifiedReleaseAsset({
           version: packageVersion,
           name,
           directory,
+          onStart: ({ size }) => {
+            began = performance.now();
+            onProgress({ stage: "download", name, bytes: size });
+          },
           ...(fetchImpl === undefined ? {} : { fetchImpl }),
           ...(publicKey === undefined ? {} : { publicKey }),
         });
-        return { format, asset, contents: await format.read(asset.file) };
+        const downloadMs = Math.round(performance.now() - began);
+        return { format, asset, downloadMs, contents: await format.read(asset.file) };
       },
     );
     const { refusal: noRoom } = installSpace(assessed.freeKiB, contents.size);
     if (noRoom) fail(noRoom.code, { detail: noRoom.detail });
     await keepBackendAfterLogout(host.run, assessed);
-    onProgress({ stage: "install", name: asset.name });
+    onProgress({ stage: "install", name: asset.name, bytes: asset.size, downloadMs });
     // Names this run on the host, so its rollback and checks act on its own
     // backup only.
     const token = randomBytes(16).toString("hex");

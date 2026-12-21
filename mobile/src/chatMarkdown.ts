@@ -1,16 +1,20 @@
 /**
  * The light markdown an agent's message is drawn with in the chat (#361).
  *
- * Paragraphs, fenced code blocks and lists, with inline code and bold inside
- * them. Nothing else: no HTML, no links, no images. The result is data, and the
- * view writes it with `textContent`, so a message can never become markup.
- * Anything this does not recognise reads as the paragraph text it is.
+ * Paragraphs, fenced code blocks and lists, with inline code, bold, emphasis
+ * and links to the web inside them (#3114). Nothing else: no HTML, no images,
+ * and a link only to an http(s) address, which the system browser opens. The
+ * result is data, and the view writes it with `textContent`, so a message can
+ * never become markup. Anything this does not recognise reads as the
+ * paragraph text it is.
  */
 
 export type ChatInline =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "code"; readonly text: string }
-  | { readonly kind: "strong"; readonly text: string };
+  | { readonly kind: "strong"; readonly text: string }
+  | { readonly kind: "em"; readonly text: string }
+  | { readonly kind: "link"; readonly text: string; readonly url: string };
 
 export type ChatBlock =
   | { readonly kind: "paragraph"; readonly inline: readonly ChatInline[] }
@@ -32,6 +36,11 @@ const FENCE = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 const UNORDERED = /^\s{0,3}[-*+]\s+(.*)$/;
 const ORDERED = /^\s{0,3}(\d{1,9})[.)]\s+(.*)$/;
 const HEADING = /^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/;
+/** `[words](https://…)`: only the web, as the phone's opener is scoped. */
+const LINK = /^\[([^\]\n]+)\]\((https?:\/\/[^\s()]+)\)/i;
+/** `_words_` or `*words*`, not inside a word: `snake_case_name` stays text. */
+const EMPHASIS = /^([*_])(?![\s*_])([^*_\n]*?[^\s*_])\1(?![\p{L}\p{N}_*])/u;
+const WORD = /[\p{L}\p{N}_]/u;
 
 interface ListMarker {
   readonly ordered: boolean;
@@ -178,6 +187,24 @@ export function chatInline(source: string): ChatInline[] {
         pushText();
         spans.push({ kind: "strong", text: source.slice(index + 2, close) });
         index = close + 2;
+        continue;
+      }
+    }
+    if (source[index] === "[") {
+      const link = LINK.exec(source.slice(index));
+      if (link) {
+        pushText();
+        spans.push({ kind: "link", text: link[1], url: link[2] });
+        index += link[0].length;
+        continue;
+      }
+    }
+    if ((source[index] === "_" || source[index] === "*") && !WORD.test(source[index - 1] ?? "")) {
+      const emphasis = EMPHASIS.exec(source.slice(index));
+      if (emphasis) {
+        pushText();
+        spans.push({ kind: "em", text: emphasis[2] });
+        index += emphasis[0].length;
         continue;
       }
     }
