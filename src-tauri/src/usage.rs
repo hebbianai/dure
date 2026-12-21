@@ -9,7 +9,6 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub use dure_provider_profile::usage_check::collector::AccountLoginUsage;
-pub use dure_provider_profile::usage_check::ClaudeUsageReading;
 
 use crate::session_credentials::{AttributionConfidence, ConversationCredential};
 use crate::usage_cache::{self, ClaudeRecord, FileStamp, ResumePlan, UsageScanCache};
