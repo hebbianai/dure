@@ -94,6 +94,17 @@ impl SshExecDialer {
         config: SshExecConfig,
         deadline: Instant,
     ) -> Result<SshTransportHalves, SshTransportError> {
+        Self::open_halves_with_connection_before(config, deadline).map(|(halves, _)| halves)
+    }
+
+    /// Like [`Self::open_halves_before`], also returning the exact shared SSH
+    /// connection that owns the opened exec channel so per-connection state
+    /// (such as negotiated listing version) stays scoped to that connection's
+    /// lifetime.
+    pub(crate) fn open_halves_with_connection_before(
+        config: SshExecConfig,
+        deadline: Instant,
+    ) -> Result<(SshTransportHalves, Arc<SharedConnection>), SshTransportError> {
         let now = Instant::now();
         let budget = config
             .connect_timeout
@@ -104,21 +115,24 @@ impl SshExecDialer {
         };
         deadline.remaining("opening the SSH transport")?;
         let shared = Arc::new(SessionShared::new(config.write_admission_timeout));
-        let finished = on_shared_connection(&config, deadline, |connection| {
-            connection.submit(deadline, "opening the SSH exec channel", |report| {
-                ChannelKind::Exec(Box::new(ExecRequest {
-                    config: config.clone(),
-                    shared: Arc::clone(&shared),
-                    report,
-                }))
-            })
+        let (finished, connection) = on_shared_connection(&config, deadline, |connection| {
+            let finished =
+                connection.submit(deadline, "opening the SSH exec channel", |report| {
+                    ChannelKind::Exec(Box::new(ExecRequest {
+                        config: config.clone(),
+                        shared: Arc::clone(&shared),
+                        report,
+                    }))
+                })?;
+            Ok((finished, Arc::clone(connection)))
         })?;
         let session = SessionLifetime::owned_by(shared, PumpOwner::Task(finished));
-        Ok(SshTransportHalves {
+        let halves = SshTransportHalves {
             reader: SshFrameReader::new(Arc::clone(&session)),
             writer: SshFrameWriter::new(Arc::clone(&session)),
             interrupt: Arc::new(SshInterrupt::new(Arc::clone(&session))),
-        })
+        };
+        Ok((halves, connection))
     }
 }
 
@@ -162,7 +176,7 @@ pub(crate) fn splice_over_shared_connection(
 fn on_shared_connection<T>(
     config: &SshExecConfig,
     deadline: OpenDeadline,
-    mut open: impl FnMut(&SharedConnection) -> Result<T, OpenFailure>,
+    mut open: impl FnMut(&Arc<SharedConnection>) -> Result<T, OpenFailure>,
 ) -> Result<T, SshTransportError> {
     let slot = registry().slot(&ConnectionKey::of(config));
     let mut fresh = false;
@@ -471,8 +485,12 @@ impl Live {
 }
 
 /// One authenticated SSH connection and the thread that drives it.
-struct SharedConnection {
+pub(crate) struct SharedConnection {
     requests: UnboundedSender<ChannelRequest>,
+    /// Newest facts-listing request version this SSH connection served, keyed
+    /// by the exec command so distinct gateway binaries on one connection stay
+    /// isolated. Drops automatically when this connection ends.
+    listing_versions: Mutex<HashMap<String, u16>>,
 }
 
 impl SharedConnection {
@@ -489,12 +507,40 @@ impl SharedConnection {
             .spawn(move || run_connection(config, inbox, &report, deadline))
             .map_err(SshTransportError::Runtime)?;
         match outcome.recv_timeout(remaining) {
-            Ok(Ok(())) => Ok(Self { requests }),
+            Ok(Ok(())) => Ok(Self {
+                requests,
+                listing_versions: Mutex::new(HashMap::new()),
+            }),
             Ok(Err(error)) => Err(error),
             Err(RecvTimeoutError::Timeout) => Err(deadline.expired(SSH_HANDSHAKE)),
             Err(RecvTimeoutError::Disconnected) => Err(SshTransportError::Runtime(
                 io::Error::other("the Hmux SSH transport thread stopped before reporting"),
             )),
+        }
+    }
+
+    pub(crate) fn remembered_listing(&self, command: &str) -> Option<u16> {
+        self.listing_versions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(command)
+            .copied()
+    }
+
+    pub(crate) fn remember_listing(&self, command: &str, request_version: u16) {
+        self.listing_versions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(command.to_string(), request_version);
+    }
+
+    pub(crate) fn clear_remembered_listing(&self, command: &str, refused_version: u16) {
+        let mut versions = self
+            .listing_versions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if versions.get(command).copied() == Some(refused_version) {
+            versions.remove(command);
         }
     }
 
