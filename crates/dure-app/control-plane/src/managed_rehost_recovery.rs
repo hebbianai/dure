@@ -629,26 +629,31 @@ pub(crate) async fn sweep(
     } else {
         Ok(Vec::new())
     };
-    let created_by = edges.as_deref().map(replacements);
+    // Without the edges every source counts only itself, as before they were
+    // read: a predecessor's binding then reads as another session's, which
+    // can end an operation that would have run, but never runs one whose
+    // conversation went on.
+    let created_by = match edges.as_deref() {
+        Ok(edges) => replacements(edges),
+        Err(error) => {
+            eprintln!(
+                "dure-control-plane: could not read which sessions managed rehosts came from: {error}"
+            );
+            HashMap::new()
+        }
+    };
     for operation in operations.pending {
         if operation.age(now_unix_ms) < minimum_age {
             report.deferred += 1;
             continue;
         }
-        // Without its lineage the store can't tell a predecessor's binding
-        // from another session's: the runtime alone decides then.
-        let went_on = match &created_by {
-            Ok(created_by) => {
-                let predecessors = predecessors(created_by, &operation);
-                records
-                    .went_on(RehostSource {
-                        predecessors: &predecessors,
-                        ..RehostSource::from(&operation)
-                    })
-                    .await
-            }
-            Err(error) => Err(format!("its lineage is unreadable: {error}")),
-        };
+        let predecessors = predecessors(&created_by, &operation);
+        let went_on = records
+            .went_on(RehostSource {
+                predecessors: &predecessors,
+                ..RehostSource::from(&operation)
+            })
+            .await;
         match went_on {
             Ok(false) => {}
             Ok(true) => {

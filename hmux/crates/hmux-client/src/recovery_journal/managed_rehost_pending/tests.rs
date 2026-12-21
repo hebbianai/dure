@@ -410,11 +410,13 @@ fn completed_and_unknown_operations_are_not_pending() {
         .unwrap();
     drop(reservation);
 
-    // A refused precondition replaced nothing: it is not a completed rehost.
+    // A refused precondition replaced nothing: it is not a completed rehost,
+    // and no session came from its source.
     assert_eq!(
         managed_rehost_operations(root.path()).unwrap(),
         ManagedRehostOperations::default()
     );
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
     assert_eq!(
         expire_at(root.path(), u64::MAX / 2),
         ManagedRehostExpiry::NotPending

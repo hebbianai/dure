@@ -248,6 +248,41 @@ async fn a_reservation_for_an_older_record_never_runs_once_the_writer_is_gone() 
 }
 
 #[tokio::test]
+async fn a_source_counts_only_itself_when_hmux_cannot_say_where_sessions_came_from() {
+    let (_root, state, launcher, _prompt_deliverer) = fixture(Vec::new()).await;
+    bind(&state, "agent-older", OLDER, 10).await;
+    bind(&state, "agent-current", CURRENT, 20).await;
+    let journal = state.hmux_identity.discovery_root.clone();
+    strand(&journal, OLDER);
+    strand(&journal, CURRENT);
+    // A successor index Hmux can't read.
+    std::fs::write(
+        journal.join(".managed-rehost-successors-v1"),
+        "not a directory",
+    )
+    .unwrap();
+    let resumer = Arc::new(WriterGone::default());
+    let publisher: &ServiceState = &state;
+
+    let report = sweep(
+        journal.clone(),
+        Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
+        state.store.as_ref(),
+        publisher,
+        &mut CompletedRehosts::default(),
+        Duration::ZERO,
+    )
+    .await
+    .unwrap();
+
+    // The store still answers for the source alone: the older record's
+    // rehost never runs.
+    assert_eq!(*resumer.resumed.lock().unwrap(), [CURRENT.0]);
+    assert_eq!((report.resumed, report.ended), (1, 1));
+    assert!(launcher.requests().is_empty());
+}
+
+#[tokio::test]
 async fn a_rehost_of_a_session_an_unpublished_rehost_created_runs_for_the_agent_bound_before_it() {
     // Also once journal GC retired that completed rehost: the successor index
     // keeps its edge.
