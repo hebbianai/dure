@@ -480,6 +480,11 @@ export function requirePublicCiSuccess(environment) {
       throw new Error(`${key} must be ${expected}; received ${environment[key] ?? "missing"}`);
     }
   }
+  // A run after the merge that gave way to a newer one is cancelled before this
+  // result (#2866). One that reaches it all the same ran none of its hosted macOS jobs.
+  if (environment.GIVE_WAY_RESULT !== "skipped") {
+    throw new Error(`GIVE_WAY_RESULT must be skipped; received ${environment.GIVE_WAY_RESULT || "missing"}`);
+  }
 }
 
 /**

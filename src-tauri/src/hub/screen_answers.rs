@@ -11,6 +11,7 @@ use dure_phone_hub::agent_chat::ChatBackend;
 use dure_phone_hub::host::{ListedBox, RemoteBoxes};
 use dure_phone_hub::layout::{LayoutState, RemoteHost};
 use dure_phone_hub::screen_link::screen::Answers;
+use dure_phone_hub::screen_link::server_messages::{self, ServerMessages};
 use dure_phone_hub::screen_link::{chats, key_asks, remote_boxes, wire};
 use dure_phone_hub::ssh_key_asks::KeyAnswers;
 use dure_phone_hub::terminal_width::Snapshot;
@@ -24,6 +25,8 @@ pub struct ScreenAnswers {
     pub layout: Arc<LayoutState>,
     /// The backends this app reaches.
     pub chats: Arc<dyn ChatBackend>,
+    /// What agents on those servers say to the person.
+    pub servers: Box<dyn ServerMessages>,
     /// Shows the phones' terminal widths.
     pub widths: Box<dyn Fn(Snapshot) + Send + Sync>,
     /// Answers a phone's answer to a server key that waits on the person.
@@ -46,6 +49,8 @@ impl Answers for ScreenAnswers {
             wire::REMOTE_PASTE,
             wire::CHAT_REQUEST,
             wire::CHAT_WATCH,
+            wire::SERVER_MESSAGES,
+            wire::SERVER_MESSAGES_WATCH,
             wire::SSH_KEY_ANSWER,
         ]
         .map(String::from)
@@ -76,6 +81,12 @@ impl Answers for ScreenAnswers {
             }
             wire::CHAT_REQUEST => chats::answer_request(stream, self.chats.as_ref()),
             wire::CHAT_WATCH => chats::answer_watch(stream, self.chats.as_ref()),
+            wire::SERVER_MESSAGES => {
+                server_messages::answer_request(stream, self.servers.as_ref());
+            }
+            wire::SERVER_MESSAGES_WATCH => {
+                server_messages::answer_watch(stream, self.servers.as_ref());
+            }
             wire::SSH_KEY_ANSWER => {
                 key_asks::answer_key(stream, |answer, permission| {
                     self.key_answers.answer(answer, permission)
@@ -119,6 +130,25 @@ mod tests {
         }
     }
 
+    struct NoServers;
+
+    impl ServerMessages for NoServers {
+        fn request(
+            &self,
+            _: &str,
+            _: &str,
+            _: Value,
+            _: Duration,
+            _: dure_phone_hub::permission::Asks<'_>,
+        ) -> Result<Value, BackendFailure> {
+            unreachable!("no server is asked")
+        }
+
+        fn changes(&self, _: &str, _: Duration) -> Result<ChatChanges, BackendFailure> {
+            unreachable!("no server is watched")
+        }
+    }
+
     struct NoChats;
 
     impl ChatBackend for NoChats {
@@ -150,6 +180,7 @@ mod tests {
         let screen = ScreenAnswers {
             layout: Arc::new(LayoutState::default()),
             chats: Arc::new(NoChats),
+            servers: Box::new(NoServers),
             widths: Box::new(|_| {}),
             key_answers: Box::new(NoKeyAnswers),
         };
@@ -245,6 +276,7 @@ mod tests {
         let screen = ScreenAnswers {
             layout: Arc::new(layout),
             chats: Arc::new(NoChats),
+            servers: Box::new(NoServers),
             widths: Box::new(|_| {}),
             key_answers: Box::new(NoKeyAnswers),
         };

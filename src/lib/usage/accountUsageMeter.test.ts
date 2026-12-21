@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type {
 	AccountLoginUsage,
-	AntigravityUsageSnapshot,
 	ClaudeUsageSnapshot,
 	CodexUsageSnapshot,
 	UsageRecentReport,
@@ -29,7 +28,6 @@ const usage = (input: number): ProviderUsage => ({
 	usedPercentWeekly: null,
 	resetsAt: null,
 	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
 	rateLimits: [],
 });
 
@@ -355,7 +353,6 @@ describe("account usage meters", () => {
 			usedPercentWeekly: 55,
 			resetsAt: 300,
 			weeklyResetsAt: 400,
-			usedPercentCapturedAt: 100,
 		});
 		// Without a check, or once every window it read has reset, the
 		// session logs' reading is the account's.
@@ -411,33 +408,30 @@ describe("account usage meters", () => {
 	});
 
 	describe("Antigravity", () => {
-		const bucket = (
+		const quota = (
 			group: string,
 			window: string,
 			usedPercent: number,
 			resetsAt: number | null,
-		) => ({ id: `${group}-${window}`, name: "Quota", group, window, usedPercent, resetsAt });
-		const report = (snapshots: AntigravityUsageSnapshot[]) => ({
+		) => ({ group, window, usedPercent, resetsAt });
+		const report = (logins: AccountLoginUsage[]) => ({
 			claude: usage(0),
 			codex: usage(0),
 			codexAccounts: [],
-			antigravityAccountSnapshots: snapshots,
+			antigravityLogins: logins,
 		});
-		const snapshot: AntigravityUsageSnapshot = {
-			credentialId: "acc-g",
+		const snapshot = servedLogin("acc-g", {
 			capturedAt: nowSec - 60,
-			attemptedAt: nowSec - 60,
-			error: null,
-			buckets: [
-				bucket("Gemini Models", "weekly", 40, nowSec + 3 * 86_400),
-				bucket("Gemini Models", "5h", 20, nowSec + 3_600),
-				bucket("Claude and GPT models", "weekly", 0, null),
-				bucket("Claude and GPT models", "5h", 0, null),
+			groupWindows: [
+				quota("Gemini Models", "weekly", 40, nowSec + 3 * 86_400),
+				quota("Gemini Models", "5h", 20, nowSec + 3_600),
+				quota("Claude and GPT models", "weekly", 0, null),
+				quota("Claude and GPT models", "5h", 0, null),
 				// Reset since the reading, and a window Dure does not know.
-				bucket("Old Models", "5h", 90, nowSec - 1),
-				bucket("Other Models", "monthly", 50, nowSec + 3_600),
+				quota("Old Models", "5h", 90, nowSec - 1),
+				quota("Other Models", "monthly", 50, nowSec + 3_600),
 			],
-		};
+		});
 
 		it("shows each quota of each group of models as its own limit, at 0% too", () => {
 			expect(supportsProviderAccountMeter("antigravity")).toBe(true);

@@ -1135,8 +1135,14 @@ describe("네이티브 플러그인 흉내", () => {
 
 let disposeApp: (() => void) | undefined;
 afterEach(() => {
+  // A terminal's field polls its caret while it is focused, and a poll left
+  // running past the last test fires after the file's document is gone. Leave
+  // the field, as a person would, and say the selection changed: a field the
+  // screen has already re-rendered away lets go of its poll on that.
+  (document.activeElement as HTMLElement | null)?.blur();
   disposeApp?.();
   disposeApp = undefined;
+  document.dispatchEvent(new Event("selectionchange"));
 });
 
 async function launch(): Promise<HTMLElement> {
@@ -6100,10 +6106,13 @@ describe("the foot's + and computers entry", () => {
     expect(plus.getAttribute("aria-label")).toBe(t("새로 만들기"));
 
     plus.click();
+    // Within the tap itself: iOS raises the keyboard only for a focus the tap caused.
+    expect(document.activeElement).toBe(root.querySelector(".new-agent .chat__input"));
     await settle();
 
     expect(root.querySelector(".sheet")).toBeNull();
     expect(root.querySelector(".new-agent .chat__input")).not.toBeNull();
+    expect(document.activeElement).toBe(root.querySelector(".new-agent .chat__input"));
   });
 
   /** The list stays in sight under the sheet: it is what the computers serve. */

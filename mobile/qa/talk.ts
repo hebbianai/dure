@@ -55,7 +55,14 @@ document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
 const scene = query.get("case") ?? "question";
-const computer = scene === "receipts" ? "Work computer" : ["delivery", "unconfirmed"].includes(scene) ? "Laptop" : "MacBook Pro";
+/** Where the conversation is, by scene: a server's, or a computer's own. */
+const places: Record<string, string> = {
+	server: "build-01",
+	receipts: "Work computer",
+	delivery: "Laptop",
+	unconfirmed: "Laptop",
+};
+const computer = places[scene] ?? "MacBook Pro";
 const agentName = scene === "receipts" ? "phone-layout" : "login-fix";
 const now = Date.now();
 let seq = 0;
@@ -341,6 +348,7 @@ const view = createTalkView({
 	row,
 	...(asks ? { asks } : {}),
 	computer,
+	...(scene === "server" ? { files: false } : {}),
 	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
 	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),

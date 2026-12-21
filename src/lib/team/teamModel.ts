@@ -310,6 +310,12 @@ export interface TeamAsk {
 	/** What the agent goes on with when no answer came by `byMs`. */
 	otherwise?: string;
 	byMs?: number;
+	/** It asks leave: the person gives it each time, so it is never kept as
+	 * decided for its project (#2846). */
+	permission?: true;
+	/** The project it was asked for, as the agent's backend names it: what
+	 * the person decides from its answer holds for that project. */
+	project?: string;
 }
 
 /** The message this one answers: a question, or any other one before it in

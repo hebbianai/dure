@@ -1,7 +1,9 @@
 /** Canonical English copy. New messages use semantic IDs; legacy source keys remain supported. */
 export const en: Record<string, string> = {
   "new.runBlocked": "The note is saved, but the run needs attention. Check its recovery on the computer, then check again here.",
-  "new.chooseProvider": "Choose a provider in Run to send this note.",
+  "new.chooseProvider": "Choose a provider…",
+  "new.defaultSettings": "default settings",
+  "new.reportsTo": "reports to {name}",
   "new.project": "Project",
   "new.providerDefault": "Provider default",
   "new.account.signed_out": "Signed out",
@@ -9,7 +11,7 @@ export const en: Record<string, string> = {
   "new.chooseThisFolder": "Choose {folder}",
   "new.chooseAFolder": "Choose folder",
   "new.title": "New",
-  "new.placeholder": "Write a note to start a new agent…",
+  "new.placeholder": "Message a new agent",
   "new.send": "Send",
   "new.to": "To New agent · {place}",
   "new.named": "named {name}",
@@ -279,14 +281,6 @@ export const en: Record<string, string> = {
   "{computer}의 세션이 이 폰의 목록에서 사라집니다. 이 컴퓨터가 넣어 준 SSH 호스트와 노트북의 기기 목록은 그대로입니다.":
     "{computer}'s sessions leave this phone's list. The SSH hosts it installed and the laptop's device list are untouched.",
 
-  // 세션 목록
-  "조회 중…": "Listing…",
-  "서버의 `hmux mobile-gateway`에 세션 목록을 요청해 찾습니다.":
-    "Asks the server's `hmux mobile-gateway` for its session catalog.",
-  "이 서버에 세션이 없습니다": "This server is running no sessions",
-  "읽기 전용으로 연결": "Attach read-only",
-  "연결할 수 없음": "Not attachable",
-
   // 터미널
   "읽기 전용({role}) — 입력은 전달되지 않습니다":
     "Read-only ({role}) — keystrokes are not sent",
@@ -366,13 +360,6 @@ export const en: Record<string, string> = {
   "링크를 열지 못했습니다: {message}": "Could not open the link: {message}",
   "세션 없음": "No sessions",
   "뒤로": "Back",
-  "다시 조회": "Look again",
-  "아직 조회하지 않았습니다": "Not looked up yet",
-  "전체": "All",
-  "활성": "Live",
-  "종료": "Ended",
-  "{filter}에 해당하는 세션이 없습니다": "No sessions match {filter}",
-  "전체 {total}개 중 0개": "0 of {total}",
 
   // 컴퓨터(허브)
   컴퓨터: "Computers",
@@ -733,6 +720,7 @@ export const en: Record<string, string> = {
   "talk.file.update": "Update Dure on {computer} to open files here.",
   "talk.file.gone": "This file is no longer there.",
   "talk.file.noApp": "No app on this phone opens this file.",
+  "talk.file.server": "Files from {computer} don't open on this phone yet.",
   "talk.file.notOpened": "Couldn't open this file. Tap to try again.",
   "talk.file.showMore": "Show more",
   "talk.gone": "{agent} was removed and takes no messages.",

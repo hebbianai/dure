@@ -1394,6 +1394,16 @@ pub struct AgentTurnEffectReceiptV1 {
     pub updated_at_ms: i64,
 }
 
+/// A provider may have taken the input before its acknowledgement was lost.
+/// This receipt never authorizes an automatic retry, regardless of provider.
+pub const AGENT_INPUT_UNCONFIRMED_ERROR_CODE: &str = "agent_conversation_turn_unconfirmed";
+
+pub fn agent_input_is_unconfirmed(provider_receipt: Option<&Value>) -> bool {
+    provider_receipt.is_some_and(|receipt| {
+        receipt.get("errorCode").and_then(Value::as_str) == Some(AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentCompleteTurnEffectV1 {
@@ -1837,6 +1847,25 @@ fn invalid<T>(field: &'static str, reason: &'static str) -> Result<T, DomainStor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lost_acknowledgements_are_classified_by_error_code_only() {
+        for receipt in [
+            serde_json::json!({"errorCode": "agent_conversation_turn_unconfirmed"}),
+            serde_json::json!({"errorCode": "agent_conversation_turn_unconfirmed", "provider": "terminal"}),
+            serde_json::json!({"errorCode": "agent_conversation_turn_unconfirmed", "provider": "cloud"}),
+        ] {
+            assert!(agent_input_is_unconfirmed(Some(&receipt)));
+        }
+        for receipt in [
+            serde_json::json!({"errorCode": "turn_not_running"}),
+            serde_json::json!({"message": "agent_conversation_turn_unconfirmed"}),
+            serde_json::json!({"errorCode": null}),
+        ] {
+            assert!(!agent_input_is_unconfirmed(Some(&receipt)));
+        }
+        assert!(!agent_input_is_unconfirmed(None));
+    }
 
     /// A provider that says no more than the HTTP status: 402 is the
     /// account out of credits and 429 its rate limit, both limits another

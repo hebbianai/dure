@@ -281,7 +281,6 @@ it("shares the pane menu in the title row, including account usage and account m
 		usedPercentWeekly: null,
 		resetsAt: null,
 		weeklyResetsAt: null,
-		usedPercentCapturedAt: null,
 		rateLimits: [],
 	};
 	mocks.usage.mockResolvedValue(withCodexLogins({

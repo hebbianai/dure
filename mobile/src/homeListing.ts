@@ -1,15 +1,14 @@
 /**
  * What home lists, from every computer and server this phone asked, and what
- * the phone remembers of it across reads: when each agent came to rest, how a
- * computer's sidebar arranged a full Host's agents (#2247), and what each
- * computer's agents said to the person (#2824).
+ * the phone remembers of it across reads: how a computer's sidebar arranged a
+ * full Host's agents (#2247), and what each computer's agents said to the
+ * person (#2824).
  */
 
-import type { RestSighting } from "@/lib/agents/agentIdle";
 import { type RecentSource, recentAgent, recentKey, recentList } from "@/lib/team/recentConversations";
 import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
 import { mergeSessions } from "./census";
-import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId, nextHomeRests } from "./homeProjection";
+import { type HomeRow, homeRowDisplayState, homeRows, markedAgentId } from "./homeProjection";
 import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
@@ -17,6 +16,7 @@ import type { HubLayout, HubRow, ServerRow } from "./ipc";
 import { type LastConversation, sameConversation } from "./lastConversation";
 import { personalCommands } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
+import { personalPlaces } from "./personalPlaces";
 import { watchCommands } from "./watchCommands";
 
 /** The way from a conversation to its agent: its project, and its session,
@@ -110,14 +110,6 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 		storage: localStorage,
 		changed: said,
 	});
-	/**
-	 * When this phone saw each listed agent come to rest, for the app's whole
-	 * life (`nextHomeRests`). In memory only: a rest is timed from what this
-	 * phone read, and a sighting kept across launches would date a rest nobody
-	 * watched.
-	 */
-	let rests: ReadonlyMap<string, RestSighting> = new Map();
-
 	const current = () => {
 		const { reports, serverListings, hubs, servers, hubSessions, hubLayouts, lastConversation } = state();
 		const listings = Object.values(hubSessions);
@@ -132,7 +124,6 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 			held,
 			layout: mergeLayouts(hubLayouts),
 			arranged: arrangements.current(),
-			rests,
 			firstTalk: first?.key,
 			said,
 		};
@@ -145,10 +136,10 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 			first = startedTalk(recentKey(hubId, conversation), state().lastConversation, inbox.sources());
 		},
 		/** Every row home lists, as it is now. */
-		rows: () => homeRows(current(), Date.now()).rows,
+		rows: () => homeRows(current()).rows,
 		/** The way from a conversation to its agent (`agentWay`). */
 		agentWay: (agentId: string, open: (source: UnifiedSource) => void) =>
-			agentWay(homeRows(current(), Date.now(), true).rows, agentId, open),
+			agentWay(homeRows(current()).rows, agentId, open),
 		/** The key of an agent on a full Host's account, by the hub and session
 		 * its screen came from (`heldAgentKey`). */
 		heldAgent: (hubId: string, sessionId: string) => heldAgentKey(current(), hubId, sessionId),
@@ -156,9 +147,9 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 		 * only reads it. */
 		landed(): void {
 			arrangements.keep(arrangementsOf(current()), state().hubs);
-			rests = nextHomeRests(rests, current(), Date.now());
 			const { hubs, hubSessions, hubErrors } = state();
-			inbox.observe(hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) })), hubSessions, hubErrors);
+			const paired = hubs.map((hub) => ({ id: hub.id, label: hubTitle(hub) }));
+			inbox.observe(personalPlaces(paired, hubSessions, current().held.boxes), hubSessions, hubErrors);
 		},
 		/** A conversation as this computer lists it. One that isn't listed yet, such
 		 * as one whose alert just came, is looked for in a fresh read. */

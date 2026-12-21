@@ -46,7 +46,12 @@ beforeEach(() => {
   localStorage.clear();
   vi.clearAllMocks();
 });
-afterEach(() => dispose?.());
+afterEach(() => {
+  // Let go of the terminal fields' caret polls, as app.test.ts does.
+  (document.activeElement as HTMLElement | null)?.blur();
+  dispose?.();
+  document.dispatchEvent(new Event("selectionchange"));
+});
 
 function pick<T extends HTMLElement>(selector: string): T {
   const found = document.querySelector<T>(selector);

@@ -131,6 +131,40 @@ describe("parseAgentApprovalRequest", () => {
 		).not.toHaveProperty("alwaysRule");
 	});
 
+	it("says why the agent asks only beside its dialog, as one line", () => {
+		const asked = {
+			toolName: "Bash",
+			summary: "cd build && rm -f *",
+			choices: ["approve", "deny"],
+			dialogName: "approve Bash: cd build && rm -f *",
+		};
+		const reason =
+			"Dangerous rm operation on '*': Claude Code can't follow the directory changes in this command";
+		expect(parseAgentApprovalRequest({ ...asked, reason })).toEqual({
+			...asked,
+			reason,
+		});
+		// Formatting characters are no part of what it says.
+		expect(
+			parseAgentApprovalRequest({
+				...asked,
+				reason: " Rule\u202e says to ask. ",
+			}),
+		).toEqual({ ...asked, reason: "Rule says to ask." });
+		for (const reason of ["", " ", "two\nlines", "x".repeat(2049), 7]) {
+			expect(
+				parseAgentApprovalRequest({ ...asked, reason }),
+			).not.toHaveProperty("reason");
+		}
+		expect(
+			parseAgentApprovalRequest({
+				...asked,
+				dialogName: undefined,
+				reason,
+			}),
+		).not.toHaveProperty("reason");
+	});
+
 	it("reads a newer Host's request with what Always allow saves, and its choices as before", () => {
 		const parsed = parseAgentApprovalRequest(alwaysVector.approvalRequest);
 		expect(parsed).toEqual(alwaysVector.approvalRequest);

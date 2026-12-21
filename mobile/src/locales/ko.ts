@@ -1,7 +1,9 @@
 /** Korean translations for semantic message IDs. */
 export const ko: Record<string, string> = {
   "new.runBlocked": "내용을 저장했지만 실행에 조치가 필요합니다. 컴퓨터에서 복구 상태를 확인한 뒤 여기서 다시 확인하세요.",
-  "new.chooseProvider": "보내려면 실행 설정에서 제공자를 선택하세요.",
+  "new.chooseProvider": "제공자 선택…",
+  "new.defaultSettings": "기본 설정",
+  "new.reportsTo": "{name}에게 보고",
   "new.project": "프로젝트",
   "new.providerDefault": "제공자 기본 계정",
   "new.account.signed_out": "로그아웃됨",
@@ -9,7 +11,7 @@ export const ko: Record<string, string> = {
   "new.chooseThisFolder": "{folder} 선택",
   "new.chooseAFolder": "폴더 선택",
   "new.title": "새 대화",
-  "new.placeholder": "새 에이전트에게 보낼 내용을 적으세요…",
+  "new.placeholder": "새 에이전트에게 메시지",
   "new.send": "보내기",
   "new.to": "받는 사람 새 에이전트 · {place}",
   "new.named": "이름 {name}",
@@ -387,6 +389,7 @@ export const ko: Record<string, string> = {
   "talk.file.update": "여기서 파일을 열려면 {computer}의 Dure를 업데이트하세요.",
   "talk.file.gone": "파일이 더 이상 없습니다.",
   "talk.file.noApp": "이 휴대폰에 이 파일을 여는 앱이 없습니다.",
+  "talk.file.server": "{computer}의 파일은 아직 이 휴대폰에서 열 수 없습니다.",
   "talk.file.notOpened": "파일을 열지 못했습니다. 다시 열려면 누르세요.",
   "talk.file.showMore": "더 보기",
   "talk.gone": "{agent} 에이전트가 삭제되어 메시지를 받지 않습니다.",

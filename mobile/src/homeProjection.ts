@@ -1,12 +1,5 @@
-import {
-	type AgentRestFacts,
-	isIdle,
-	nextRestSightings,
-	type RestSighting,
-	restingSince,
-} from "@/lib/agents/agentIdle";
 import { isRecoveryHold } from "@/lib/agents/accountRecoveryContract";
-import { compareWaitStart, hasResult } from "@/lib/agents/agentResult";
+import { compareWaitStart } from "@/lib/agents/agentResult";
 import { type AgentRowModel, agentRowModel } from "@/lib/agents/agentRowModel";
 import {
 	type AgentDisplayState,
@@ -25,7 +18,7 @@ import {
 import { presentedDisplayState } from "@/lib/hub/catalogDisplayState";
 import type { SessionPresentation } from "@/lib/hub/sessionPresentation";
 import type { SpacesFacetSource } from "@/lib/spaces/spacesViewProjection";
-import { spacesLocalDayStart, spacesRowFacets } from "@/lib/spaces/spacesViewProjection";
+import { spacesRowFacets } from "@/lib/spaces/spacesViewProjection";
 import {
 	buildUnifiedListing,
 	flattenRows,
@@ -34,7 +27,7 @@ import {
 } from "./allSessions";
 import type { NeedsPersonStatus } from "./agentRowText";
 import type { CensusModel } from "./censusView";
-import { homeNodeOf, homeRelations, type HomeRowFold } from "./homeRelations";
+import { homeRelations } from "./homeRelations";
 import { hostGroupId } from "./hostAccounts";
 import { type Arrangement, type Arrangements, arrangementsOf } from "./hostArrangement";
 import { hostListing } from "./hostListing";
@@ -85,12 +78,6 @@ export interface HomeRow extends SpacesFacetSource {
 	 * what it manages. Every row `homeRows` returns has one.
 	 */
 	readonly agent?: AgentRowModel;
-	/**
-	 * The fold its whole tree goes in, Idle or Ended: the shared fold rule
-	 * (`@/lib/agents/relations/endedFold`), decided over every row before any
-	 * filter, as who manages whom is. Absent while the tree stays open.
-	 */
-	readonly fold?: HomeRowFold;
 	/** The computer whose hub lists this session while it answers: the one
 	 * that would send its state, whichever way the row opens. */
 	readonly listedBy?: HubComputer;
@@ -239,36 +226,6 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
 }
 
 /**
- * Whether the row's agent has a result since `sinceMs`. "Has a result" is the
- * shared predicate (`agentResult.ts`) over the desktop's display state: an
- * idle agent with nothing raised (`waiting`) finished the turn it ran. The
- * phone sees that only while the agent still waits: a session its computer
- * lists as ended has no result here, whatever the desktop last said. An
- * agent a person is needed for has none: it is in Needs you.
- */
-function hasResultSince(
-	view: Pick<
-		HomeRow,
-		"row" | "need" | "displayState" | "activityAt" | "provider" | "listedBy" | "continuesAtMs"
-	>,
-	sinceMs: number,
-): boolean {
-	return (
-		!view.need &&
-		view.continuesAtMs === undefined &&
-		hasResult(
-			{
-				state: view.displayState,
-				turnFinished:
-					view.displayState === "waiting" && homeRowDisplayState(view) === "waiting",
-				...(view.activityAt === undefined ? {} : { resultAtMs: view.activityAt }),
-			},
-			{ sinceMs },
-		)
-	);
-}
-
-/**
  * The Host's record of this session's unexpected exit, if it describes the
  * process running now. The shared authority makes that call
  * (`currentEpochFailure`); the session and workspace are the row's own, since
@@ -382,44 +339,6 @@ type PresentedSession = Omit<SessionPresentation, "displayState"> & {
 	readonly displayState?: AgentDisplayState;
 };
 
-/** What the rest rule reads of a row (`@/lib/agents/agentIdle`): only the
- * state its computer reported (`reportedDisplayState`). A row with none
- * makes no sighting: its lifecycle alone reads a running session's quiet
- * prompt as a rest, while the person may be typing into that shell. The
- * Host's starting or restoring stands for the client's lifecycle, which
- * decides only while the mark is unknown. */
-function restFacts(view: HomeRow): AgentRestFacts {
-	const source = view.row.source;
-	return {
-		key: homeNodeOf(view),
-		state: reportedDisplayState(view),
-		...(lifecycleDisplayState(source.session.lifecycle) === "connecting"
-			? { lifecycle: "connecting" as const }
-			: {}),
-		...(view.activityAt === undefined ? {} : { activityAt: view.activityAt }),
-	};
-}
-
-/**
- * This phone's rest sightings after it reads `model` at `nowMs`
- * (`nextRestSightings`), keyed as the relation forest keys its rows. The app
- * calls it each time what home lists changes, on any screen, and keeps the
- * result for its whole life. An agent listed twice is read from its first
- * row, as the forest reads it.
- */
-export function nextHomeRests(
-	previous: ReadonlyMap<string, RestSighting>,
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged">,
-	nowMs: number,
-): ReadonlyMap<string, RestSighting> {
-	const facts = new Map<string, AgentRestFacts>();
-	for (const view of homeViews(model).views) {
-		const entry = restFacts(view);
-		if (!facts.has(entry.key)) facts.set(entry.key, entry);
-	}
-	return nextRestSightings(previous, [...facts.values()], nowMs);
-}
-
 /** The pin and project a row on a full Host's account keeps from a computer's
  * sidebar (`hostArrangement.ts`). */
 function lentTo(row: UnifiedRow, arranged: Arrangements): Omit<Arrangement, "from"> {
@@ -428,21 +347,16 @@ function lentTo(row: UnifiedRow, arranged: Arrangements): Omit<Arrangement, "fro
 }
 
 /**
- * Every row home lists, with what the answering computers say about it. A
- * computer's sidebar seats them in its Spaces, and a row it seats nowhere is
- * `hidden`; with `everyRow`, as the Work list asks (#3089), it follows those
- * the sidebar seats.
+ * Every row home lists, with what the answering computers say about it: those
+ * a computer's sidebar seats in its Spaces, in their order, then every other.
+ * The Work list stands every agent whatever its Space (#3089), and so does
+ * all that reads these rows: an alert's answer finds its card here.
  */
-function homeViews(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged">,
-	everyRow = false,
-): { views: HomeRow[]; hidden: number } {
-	const listing = buildUnifiedListing(model);
+function homeViews(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged">): HomeRow[] {
 	const placed = model.layout.desktop_order.length > 0;
-	const seated = placed ? listing.groups.flatMap((group) => group.rows) : flattenRows(model);
+	const seated = placed ? buildUnifiedListing(model).groups.flatMap((group) => group.rows) : [];
 	const keys = new Set(seated.map((row) => row.key));
-	const rows =
-		placed && everyRow ? [...seated, ...flattenRows(model).filter((row) => !keys.has(row.key))] : seated;
+	const rows = [...seated, ...flattenRows(model).filter((row) => !keys.has(row.key))];
 	// What the answering computers say about each session, the first that
 	// says it winning: a row that came by SSH still has the laptop's words.
 	// Kept by row key (`rowKey`): a full Host's own hub speaks only of its
@@ -535,48 +449,20 @@ function homeViews(
 			row,
 		};
 	});
-	return { views, hidden: placed && !everyRow ? listing.hidden : 0 };
+	return views;
 }
 
-/**
- * Every row home lists, as it draws them at `now`. `rests` are this phone's
- * rest sightings (`nextHomeRests`); without them nothing is idle.
- */
-export function homeRows(
-	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "rests">,
-	now: number,
-	everyRow = false,
-): { rows: HomeRow[]; hidden: number } {
-	const { views, hidden } = homeViews(model, everyRow);
-	// A result keeps its tree open for the rest of the local day, as on the
-	// desktop's Work list, so both fold the same trees.
-	const today = spacesLocalDayStart(now);
+/** Every row home lists. */
+export function homeRows(model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged">): {
+	rows: HomeRow[];
+} {
+	const views = homeViews(model);
 	// Over every row, before any filter: a filter changes what is shown, not
-	// who manages whom, nor which trees ended or rest. Only a computer that
-	// answers can say a row ended or rests.
-	const relations = homeRelations(
-		views.map((view) => {
-			const facts = restFacts(view);
-			const since = restingSince(facts, model.rests?.get(facts.key));
-			return {
-				...view,
-				ended: facts.state === "exited",
-				...(isIdle(since, now) ? { idleSince: since } : {}),
-				// A row its computer answers for but reports no state for, and
-				// that nothing is starting: as idle as the agents it started.
-				stateless:
-					view.row.source.reachable &&
-					facts.state === undefined &&
-					facts.lifecycle === undefined,
-				hasResult: hasResultSince(view, today),
-			};
-		}),
-	);
+	// who manages whom.
+	const relations = homeRelations(views);
 	const silent = silentHubs(views);
 	return {
-		hidden,
 		rows: views.map((view) => {
-			const fold = relations.fold(view);
 			return {
 				...view,
 				...(view.listedBy && silent.has(view.listedBy.hubId) && unreported(view)
@@ -597,7 +483,6 @@ export function homeRows(
 						: {}),
 					switchingAccount: view.switchingAccount,
 				}),
-				...(fold ? { fold } : {}),
 			};
 		}),
 	};

@@ -73,6 +73,7 @@ fn awaiting_approval() -> (SessionHost, String) {
                     }),
                     dialog_name: None,
                     always: None,
+                    reason: None,
                 }),
                 causality: Some(AgentStateReportCausality {
                     sequence: 2,

@@ -99,7 +99,7 @@ export function createAlertTaps(app: AlertTapsApp): (activation: PushActivation)
 	async function answer(activation: PushActivation, press: NonNullable<PushActivation["answer"]>): Promise<void> {
 		const card = await look(() => {
 			const listing = app.listing();
-			return activatedApproval(needsYou(homeRows(listing, Date.now()).rows), activation, listing);
+			return activatedApproval(needsYou(homeRows(listing).rows), activation, listing);
 		});
 		if (card === undefined) return;
 		if (!card?.approval) app.say(t("notifications.push.answer.gone"));

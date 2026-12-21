@@ -103,7 +103,6 @@ import {
   type NotificationPermission,
   createNotificationObserver,
 } from "./notificationPolicy";
-import { renderSessionList } from "./sessionListView";
 import { type SshHostForm, EMPTY_SSH_HOST_FORM, sshHostFields } from "./sshHostDraft";
 import { renderSshHostAddScreen } from "./sshHostAddView";
 import {
@@ -139,7 +138,6 @@ import { answerHomeApproval, type HomeApprovalAnswers } from "./homeApprovalAnsw
 import type { NeedsYouCard } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
-import type { RowFilter } from "./sessionRows";
 import { attachPullToRefresh } from "./pullToRefresh";
 import { hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
@@ -382,14 +380,6 @@ type Screen =
       copied?: boolean;
       drafts: HostKeysDraft;
       returnTo?: Screen;
-    }
-  | {
-      kind: "server-sessions";
-      server: ServerRow;
-      sessions?: RemoteSession[];
-      /** 목록 위 칩. 화면 상태라서 여기 둔다 — 서버를 다시 열면 전체로 돌아간다. */
-      filter: RowFilter;
-      busy: boolean;
     }
   | {
       kind: "terminal";
@@ -896,7 +886,7 @@ export function startApp(root: HTMLElement): () => void {
   });
   const homeListing = home.current;
   /** A message from another conversation, over the one open (`incomingBanner.ts`). */
-  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing(), Date.now()).list),
+  const incoming = createIncomingBanner({ root: view, items: () => workItems(projectWork(homeListing()).list),
     open: () => conversationOf(state.screen), over: () => (listBeside() ? undefined : shownConversation(state.screen)), openTalk: (talk) => openTalk(talk) });
   /** The results the person saw on their agent's screen, or dismissed: Has a result leaves them out, and their computer hears (#2056). */
   const seenResults = createSharedSeenResults(home.rows, home.heldAgent);
@@ -911,7 +901,7 @@ export function startApp(root: HTMLElement): () => void {
   function writeState(next: Partial<State>): void {
     state = { ...state, ...next };
     // Every write of what home lists or of the screen passes here, with or without a redraw,
-    // so this is where the phone notes who came to rest and which result the person sees.
+    // so this is where the phone notes which result the person sees.
     const listed = HOME_LISTING_KEYS.some((key) => key in next);
     if (listed) home.landed();
     if (listed || "screen" in next || "opening" in next) seenResults.look(state.screen, state.opening);
@@ -1496,9 +1486,6 @@ export function startApp(root: HTMLElement): () => void {
         }
         break;
       }
-      case "server-sessions":
-        view.append(renderServerSessions(state.screen));
-        break;
       case "terminal":
         detail.append(renderTerminal(state.screen));
         break;
@@ -2049,7 +2036,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** A back to the Work list counts what waits besides the conversation `open`; a swipe right opens it unless the list shows beside or a drawer is open. */
   const toList = (to: Screen) => to.kind === "home" || to.kind === "sessions";
-  const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing(), Date.now()).list, conversationOf(open)) : 0);
+  const listWaiting = (open: Screen) => ("returnTo" in open && open.returnTo && toList(open.returnTo) ? waitingElsewhere(projectWork(homeListing()).list, conversationOf(open)) : 0);
   const swipeToList = (to: Screen, back: () => void) => (toList(to) ? () => { if (!listBeside() && (state.screen.kind !== "terminal" || state.panel === "none")) back(); } : undefined);
 
   /** Every session on the home list, as the list derives them, remembered listings folded in (as `currentBranch`):
@@ -3869,81 +3856,6 @@ export function startApp(root: HTMLElement): () => void {
     );
   }
 
-
-  /**
-   * 서버 한 대의 세션 목록. 그림은 `sessionListView`가 그리고 여기는 배선만 한다.
-   *
-   * 홈에서 서버를 누르면 조사에서 받아 둔 목록을 들고 들어오므로, 보통 이 화면은
-   * 이미 채워진 상태로 열린다. 조회 버튼은 그것을 갱신하는 용도로 남는다.
-   */
-  function renderServerSessions(
-    screenState: Extract<Screen, { kind: "server-sessions" }>,
-  ): HTMLElement {
-    const { server, sessions, filter, busy } = screenState;
-
-    async function discover(): Promise<void> {
-      setState({
-        screen: {
-          kind: "server-sessions",
-          server,
-          sessions,
-          filter,
-          busy: true,
-        },
-        banner: undefined,
-      });
-      try {
-        const discovered = await ipc.discoverSessions(server.id);
-        setState({
-          screen: {
-            kind: "server-sessions",
-            server,
-            sessions: discovered,
-            filter,
-            busy: false,
-          },
-        });
-      } catch (error) {
-        // 이전 목록을 그대로 남긴다. 갱신에 실패한 것을 목록이 사라지는 것으로
-        // 표현하면, 사용자는 세션이 죽었다고 읽는다 — 무엇이 실패했는지는
-        // 배너가 말한다.
-        setState({
-          screen: {
-            kind: "server-sessions",
-            server,
-            sessions,
-            filter,
-            busy: false,
-          },
-          banner: describeError(error),
-        });
-      }
-    }
-
-    return renderSessionList(
-      { server, sessions, filter, busy, opening: state.opening },
-      {
-        back: nativeBack.bind(() => setState({ screen: { kind: "home" } })),
-        refresh: () => void discover(),
-        setFilter: (next) =>
-          setState({
-            screen: {
-              kind: "server-sessions",
-              server,
-              sessions,
-              filter: next,
-              busy,
-            },
-          }),
-        open: (session) =>
-          void openSession(
-            { kind: "ssh", id: server.id, label: server.label },
-            session,
-            screenState,
-          ),
-      },
-    );
-  }
 
   // ----------------------------------------------------------------- 터미널
 

@@ -27,9 +27,22 @@ pub enum HubClientError {
     /// The hub closed the session in order, with TLS's closing alert, before it
     /// wrote anything: it does not serve this caller, and says no more.
     ///
-    /// The alert comes from the pinned hub and nobody on the way can make one.
-    /// It is still no refusal. A hub that was reset or went back to an older
-    /// copy does the same, so nothing may be deleted because of it.
+    /// The alert comes from the pinned hub and nobody on the way can make one,
+    /// so it is an answer, and what it allows is the greeting's contract's:
+    ///
+    /// - On a **phone's** greeting it is the hub's removal notice (#1417). A
+    ///   phone hub sends it only for a token it removed, and only when the
+    ///   greeting asked for `removal_notice` (`end_unaccepted` in
+    ///   `crates/dure-app/phone-hub/src/listener.rs`). The phone drops what that
+    ///   computer granted it on it (`mobile/src-tauri/src/unpair.rs`).
+    /// - Every other unaccepted greeting, an unknown or lost token included,
+    ///   ends without the alert and reads as [`Self::ConnectionLost`]. A reset
+    ///   computer has a new identity and fails the pin first
+    ///   ([`Self::NotThisHub`]). Neither may cost a pairing.
+    /// - On a team hello it is the host's silence ([`crate::team`]).
+    ///
+    /// A refusal frame ([`Self::Refused`]) comes only after the
+    /// acknowledgement, never on the greeting.
     Silent,
     /// The caller's signer gave no token for the hello. Nothing was sent.
     NotSigned(String),

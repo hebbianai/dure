@@ -223,29 +223,13 @@ fn last_turn(rows: &[AgentTimelineRowV1]) -> LastTurn {
     };
     for row in &rows[start..] {
         match &row.item.body {
-            AgentTimelineItemBodyV1::Tool {
-                name,
-                state,
-                input,
-                output,
-                ..
-            } => {
-                turn.steps.push(Step {
-                    status: match state {
-                        AgentTimelineToolStateV1::Completed => "done",
-                        AgentTimelineToolStateV1::Failed => "failed",
-                        AgentTimelineToolStateV1::Canceled => "canceled",
-                        AgentTimelineToolStateV1::Running => "no result",
-                    },
-                    summary: cut(
-                        &format!(
-                            "{name}: {}",
-                            input.as_ref().map_or_else(String::new, step_input)
-                        ),
-                        STEP_CHARS,
-                        CutAt::End,
-                    ),
-                });
+            body @ AgentTimelineItemBodyV1::Tool { output, .. } => {
+                if let Some((status, summary)) = step_summary(body) {
+                    turn.steps.push(Step {
+                        status,
+                        summary: cut(&summary, STEP_CHARS, CutAt::End),
+                    });
+                }
                 turn.last_result = output
                     .as_ref()
                     .map(text_of)
@@ -266,6 +250,30 @@ fn last_turn(rows: &[AgentTimelineRowV1]) -> LastTurn {
         }
     }
     turn
+}
+
+/// A step as a transcript names it, on one line: how it ended, and its tool
+/// with what it ran (`Bash: cargo test`). `None` for a row that is no step.
+pub(crate) fn step_summary(body: &AgentTimelineItemBodyV1) -> Option<(&'static str, String)> {
+    let AgentTimelineItemBodyV1::Tool {
+        name, state, input, ..
+    } = body
+    else {
+        return None;
+    };
+    let status = match state {
+        AgentTimelineToolStateV1::Completed => "done",
+        AgentTimelineToolStateV1::Failed => "failed",
+        AgentTimelineToolStateV1::Canceled => "canceled",
+        AgentTimelineToolStateV1::Running => "no result",
+    };
+    Some((
+        status,
+        format!(
+            "{name}: {}",
+            input.as_ref().map_or_else(String::new, step_input)
+        ),
+    ))
 }
 
 /// The part of a step's input that says what it did: the first field a

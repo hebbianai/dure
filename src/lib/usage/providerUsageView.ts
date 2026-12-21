@@ -77,7 +77,6 @@ export interface UsageLimitRow {
 export interface UsageMetricRow {
 	label: string;
 	value?: string | null;
-	mutedValue?: boolean;
 }
 
 export interface ProviderUsageView {
@@ -192,6 +191,8 @@ interface ClaudeFacts {
 	 * account's own. A check's attempt alone reads none. */
 	scoped: boolean;
 	snapshot: ClaudeUsageSnapshot | undefined;
+	/** When the account's limits were read, in epoch seconds. */
+	capturedAt: number | null;
 	/** The limits came from the account usage check, not the statusLine. */
 	fromCheck: boolean;
 	/** The check reads the account again only once its login is renewed. */
@@ -212,9 +213,7 @@ function claudeFacts(
 	nowSec: number,
 ): ClaudeFacts {
 	// Limits are the active account's, as the backend reads them; tokens are
-	// the shared store's total. Before any account's limits were read, the
-	// collector's latest reading, of whichever account reported last, is all
-	// there is.
+	// the shared store's total.
 	const login = accountLoginUsage(u5.claudeLogins, account?.id);
 	const scoped =
 		u5.claudeLogins?.some(
@@ -224,23 +223,24 @@ function claudeFacts(
 		u5.claudeAccountSnapshots,
 		account?.id,
 	);
-	const usage: ProviderUsage = scoped
-		? {
-				...u5.claude,
-				...NO_RATE_LIMIT,
-				...(login && loginGeneralLimits(login, nowSec)),
-			}
-		: u5.claude;
+	const usage: ProviderUsage = {
+		...u5.claude,
+		...NO_RATE_LIMIT,
+		...(login && loginGeneralLimits(login, nowSec)),
+	};
+	const capturedAt =
+		login?.capturedAtMs == null ? null : login.capturedAtMs / 1000;
 	const meter = claudeMeter(usage, nowSec);
 	return {
 		scoped,
 		snapshot,
+		capturedAt,
 		// The newer reading wins and a tie goes to the check, so a reading
 		// captured when the check's last success was is the check's.
 		fromCheck:
 			snapshot?.capturedAt != null &&
 			login?.capturedAtMs === snapshot.capturedAt * 1000,
-		unchecked: uncheckedUsage(snapshot, usage.usedPercentCapturedAt),
+		unchecked: uncheckedUsage(snapshot, capturedAt),
 		usage,
 		usedTokens: claudeUsedTokens(usage),
 		meter,
@@ -341,7 +341,7 @@ function claudeLimits(
 }
 
 /** Before any limit is measured, tokens are all there is, so the rows stay
- * short and carry the reset; beside limits, they break the tokens down. */
+ * short; beside limits, they break the tokens down. */
 function claudeMetrics(
 	facts: ClaudeFacts,
 	limitsShown: boolean,
@@ -355,7 +355,6 @@ function claudeMetrics(
 	};
 	const dailyTotal = fmtTokens(u24?.claude.total ?? 0);
 	if (!limitsShown) {
-		const reset = usageDurationLabel(facts.reset);
 		return [
 			fiveHour,
 			{
@@ -363,8 +362,6 @@ function claudeMetrics(
 					total: dailyTotal,
 					n: working,
 				}),
-				value: reset ? t("usage.reset.rowValue", { reset }) : null,
-				mutedValue: true,
 			},
 		];
 	}
@@ -409,7 +406,7 @@ function claudeSourceSentence(
 	if (checked) return checked;
 	if (meter.pct != null) {
 		const ago = usageDurationLabel(
-			fmtAgo(facts.usage.usedPercentCapturedAt, nowSec),
+			fmtAgo(facts.capturedAt, nowSec),
 		);
 		return ago
 			? t("usage.source.statusLineCapturedDetail", { ago })
