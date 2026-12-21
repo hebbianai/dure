@@ -18,7 +18,6 @@ import { ChatDraftMoveNotice } from "@/components/workspace/ChatDraftMoveNotice"
 import { PaneChrome } from "@/components/workspace/PaneChrome";
 import { DesktopWatermark } from "@/components/workspace/DesktopWatermark";
 import { PaneLauncher } from "@/components/workspace/PaneLauncher";
-import { maybeAutoOpenOnboarding } from "@/lib/onboarding/onboardingEntry";
 import { syncOnboardingPaneHeaders } from "@/lib/onboarding/onboardingPaneHeader";
 import { WorkspaceRuntimeProvider } from "@/components/workspace/WorkspaceRuntimeContext";
 import {
@@ -409,11 +408,6 @@ export const Workspace = memo(function Workspace({
         }
       }
 
-      // 첫 실행 가이드 — 폴더가 하나도 없을 때만, 활성 데스크탑에서 한 번.
-      // 백그라운드 데스크탑에 조용히 열어두면 사용자가 못 본 채로 닫힘 표시가
-      // 남을 수 있어 활성일 때만 띄운다.
-      if (activeRef.current) maybeAutoOpenOnboarding(desktopId);
-
       installPaneGroupDropRules(api);
 
       // Same-slot content replacement emits a layout change, not add/remove.
@@ -492,7 +486,6 @@ export const Workspace = memo(function Workspace({
       ) {
         openInitialTerminal(desktopId, api, layoutProjection);
 		}
-		if (!createInitial) maybeAutoOpenOnboarding(desktopId);
     }
     const panel = api?.activePanel;
     updateForegroundPanel(panel ?? undefined);

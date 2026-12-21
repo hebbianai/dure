@@ -54,6 +54,8 @@ export interface UiPrefs {
    *  이다 — 단계별 완료를 저장하면 실제 상태(폴더·CLI 유무)와 어긋나 화면이
    *  거짓말을 한다. 각 단계는 열릴 때마다 라이브로 판정한다. */
   onboardingDismissed: boolean;
+  /** First-start cards already seen or skipped, kept after their work is removed. */
+  firstStartHintsSeen?: import("@/lib/onboarding/firstStartHistory").FirstStartHint[];
   /** What the "agents still run an older Dure" card offered on each backend
    *  when the person answered "Not now". The card comes back once a backend
    *  offers a newer release. */
@@ -180,6 +182,7 @@ export const UI_PREFS_KEYS = [
   "hiddenUsageProviders",
   "shortcutTerminalFirst",
   "onboardingDismissed",
+  "firstStartHintsSeen",
   "agentUpdateNotNow",
   "agentUpdateAutomatic",
   "agentUpdateAsks",

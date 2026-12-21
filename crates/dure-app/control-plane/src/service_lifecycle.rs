@@ -861,6 +861,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             .join("Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
+        wake_watch: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),

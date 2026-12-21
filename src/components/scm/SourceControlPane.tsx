@@ -377,7 +377,7 @@ function RepoCard({
           })}
         </div>
       )}
-      {note && <GitFailureNote failure={note} className="px-4 pb-1" />}
+      {note && <GitFailureNote failure={note} hostId={project.sshHostId} className="px-4 pb-1" />}
       </>
       )}
     </div>
@@ -612,7 +612,7 @@ export function SourceControlPane({
         // Once the card shows, a refresh that can't reach the Host says so
         // under it instead, so the commit draft stays.
         rootErr ? (
-          <GitFailureScreen failure={rootErr} onRefresh={() => setReloadKey((k) => k + 1)} />
+          <GitFailureScreen failure={rootErr} hostId={focus.hostId} onRefresh={() => setReloadKey((k) => k + 1)} />
         ) : (
           <PanelStatus size="xs" className="min-h-0 flex-1 px-4 pt-8 pb-24 text-center">
             {t("common.loading")}

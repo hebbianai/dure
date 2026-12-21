@@ -747,6 +747,19 @@ pub(super) async fn preflight_transition_target(
     source_already_stopped: bool,
     provider_conversation_ref: &AgentProviderConversationPlanV1,
 ) -> Result<(), crate::BackendDispatchError> {
+    // A local replacement would give a cloud thread ID to a different
+    // runtime or login. Refuse before admitting a stop or preparing a profile.
+    if state
+        .store
+        .agent_runs_in_cloud(&source.agent_id)
+        .await
+        .map_err(store_error)?
+    {
+        return Err(
+            crate::BackendDispatchError::terminal("cloud_runtime_unsupported")
+                .with_message("This cloud agent needs its original runtime and login."),
+        );
+    }
     let effective_permission = effective_launch
         .permission_mode
         .as_ref()

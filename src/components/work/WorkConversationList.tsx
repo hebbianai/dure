@@ -7,19 +7,23 @@ import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
 import { WorkNewRow } from "@/components/work/WorkNewRow";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
+import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
+import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
 import { useWorkFound } from "@/components/work/useWorkFound";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { t } from "@/lib/i18n";
 import { dayLabel } from "@/lib/team/teamTime";
+import { showErrorToast } from "@/lib/toast";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workShortIds } from "@/lib/work/workIdentity";
-import { clearWorkReminder } from "@/lib/work/workListActions";
+import { changeWorkRow, clearWorkReminder } from "@/lib/work/workListActions";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { rowChoices } from "@/lib/work/workSections";
+import { groupDropChange, rowChoices, type WorkGroup } from "@/lib/work/workSections";
 
 /** The new Work screen's list (#2651): one row for each agent the person
  * works with, what waits for them first, the rest in groups: the person's
@@ -40,6 +44,15 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const hasHidden = !found && list.hidden.length > 0;
 	// One project and no section of the person's is a plain list.
 	const headed = list.groups.length > 1 || list.groups.some((group) => group.section);
+	// A row dropped on a group: into a section, or out of one on its own
+	// project's group.
+	const dropOn = (group: WorkGroup<WorkRow>) => (key: string) => {
+		const row = list.every.find((each) => each.key === key);
+		const change = row && groupDropChange(row, list.choices, group, list.projectOf);
+		return row && change
+			? () => void changeWorkRow(row, change).catch(() => showErrorToast(t("work.row.saveFailed")))
+			: undefined;
+	};
 	const renderRow = (row: WorkRow, under = false) => {
 		return (
 			<li key={row.key}>
@@ -85,6 +98,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 									all={all}
 									showAll={showAll}
 									renderRow={renderRow}
+									dropOf={dropOn(group)}
 								/>
 							))}
 						</>
@@ -117,6 +131,20 @@ function rowWords(row: WorkRow): string | undefined {
 	return mine ? t("work.conversations.yours", { text: newest.text }) : newest.text;
 }
 
+/** In place of the newest words while the row's agent works and nothing
+ * waits for the person: what the line under its conversation says of it
+ * (`useAppAgentNow`), in whole minutes. */
+function useWorkingWords(row: WorkRow): string | undefined {
+	const newest = row.direct?.newest;
+	const mine = newest && row.direct?.with.some((each) => each.kind === "person" && each.principal === newest.author);
+	const now = useAppAgentNow(row.waits ? undefined : row.agent?.id, mine ? newest.atMs : undefined);
+	const working = now?.kind === "responding" ? now : undefined;
+	const time = useWorkedFor(working?.sinceMs);
+	if (!working) return undefined;
+	const word = t(working.unconfirmed ? "agents.progress.unconfirmed" : AGENT_STATUS_MARK[working.display].labelKey);
+	return time ? `${word} · ${time}` : word;
+}
+
 /** Today's time, else the day. */
 function rowTime(atMs: number, nowMs: number): string {
 	return daysBefore(atMs, nowMs) === 0 ? clockTime(atMs) : dayLabel(atMs, nowMs);
@@ -137,8 +165,9 @@ function WorkConversationRow({
 	onSelect(): void;
 }) {
 	const name = useRowName(row);
+	const opens = useOpenBesideRow(row, onSelect);
 	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
-	const words = rowWords(row);
+	const words = useWorkingWords(row) ?? rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
 	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
 	const waits = row.waits || markedUnread;
@@ -152,7 +181,7 @@ function WorkConversationRow({
 				under ? "pl-6" : "pl-2",
 				selected ? "bg-glass-tint-selected" : "hover:bg-glass-tint-hover",
 			)}
-			onClick={onSelect}
+			{...opens}
 		>
 			{/* An agent this app doesn't list has no provider to show, and
 			    the same dot while it waits. */}

@@ -637,13 +637,14 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
 }
 
 function formatRun(report, reference, nowMs) {
-  const { run, runtime, parentSelector } = report;
+  const { run, runtime, parentSelector, manager } = report;
   const source = runtime.receipt?.authority?.authority;
   // Sessions and workspaces are taken by their short IDs (short-id.mjs); the
   // Agent's ID is shown as its reference says, and the operation whole, as
   // --operation-id takes it.
   const show = shortIds([reference.agentId, source?.binding.sessionId, source?.runtimeWorkspaceId,
-    run?.parent?.sessionId, run?.parent?.workspaceId].filter((id) => id !== undefined));
+    run?.parent?.sessionId, run?.parent?.workspaceId, manager?.sessionId, manager?.workspaceId]
+    .filter((id) => id !== undefined));
   // Open, switch-account and resume act on the recorded runtime and are refused
   // without one. Its provider may still run, when only recording it failed.
   const hasRuntime = runtime.state !== "unmanaged";
@@ -661,7 +662,7 @@ function formatRun(report, reference, nowMs) {
       ...(run.parent ? [`Parent session: ${show(run.parent.sessionId)} --workspace ${show(run.parent.workspaceId)}`] : []),
       ...(run.sendDelivery ? [`Send delivery: ${run.sendDelivery} (dure send uses only its durable inbox)`] : []),
     ] : ["No Run record: launched, resumed or imported by the app."]),
-    ...formatAgentManager(report),
+    ...formatAgentManager(report, show),
     ...(hasRuntime ? [
       `Open: ${runCommandLine(reference, "open")} --space <space-id>`,
       `Switch account: ${runCommandLine(reference, "switch-account")} --account <account>`,

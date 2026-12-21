@@ -155,6 +155,7 @@ export function ChatComposer({
 	const [attachmentError, setAttachmentError] =
 		useState<ActionErrorPresentation | null>(null);
 	const rows = session.page?.rows;
+	const canInterrupt = session.page?.place?.kind !== "cloud" || session.page.binding.providerId !== "claude";
 	const historyFacts = useMemo(() => {
 		const page = rows ? { rows } : undefined;
 		return { commands: observedProviderCommands(page) };
@@ -684,7 +685,7 @@ export function ChatComposer({
 											{queuedHint}
 										</span>
 									</Titled>
-									{"activeTurn" in session && session.activeTurn && (
+									{canInterrupt && session.activeTurn && (
 										<ToolbarControl
 											label={t("agents.chat.queuedInterruptSend")}
 											icon={
@@ -790,7 +791,7 @@ export function ChatComposer({
 				</>
 			}
 			action={
-				session.activeTurn ? (
+				canInterrupt && session.activeTurn ? (
 					<Button
 						type="button"
 						size="icon-sm"

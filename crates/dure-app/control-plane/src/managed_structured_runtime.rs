@@ -45,6 +45,8 @@ use crate::managed_provider_connection::{
     AttachLogin, AttachedProviderConnection, ManagedProviderConnection, running_provider_answered,
 };
 
+pub(crate) mod cloud;
+mod codex_cloud;
 mod configuration;
 mod provider;
 mod runtime;
@@ -197,7 +199,25 @@ where
         request: StructuredProviderOpenRequestV1,
     ) -> Result<AgentInteractionBindingV1, Error> {
         self.configuration.new_session_availability()?;
-        validate_request(&request)?;
+        let binding = self.ensure_binding(&request).await?;
+        let settings =
+            ProviderTurnSettings::new(request.permission_mode, request.model, request.effort);
+        self.open_binding(
+            binding,
+            settings,
+            ManagedLaunchMode::Ensure,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    async fn ensure_binding(
+        &self,
+        request: &StructuredProviderOpenRequestV1,
+    ) -> Result<AgentInteractionBindingV1, Error> {
+        validate_request(request)?;
         let agent = self
             .store
             .agent(&request.agent_id)
@@ -217,30 +237,20 @@ where
                 validate_existing_binding(
                     self.configuration.provider.kind.id(),
                     &binding,
-                    &request,
+                    request,
                 )?;
                 binding
             }
             None => {
                 let binding =
-                    initial_binding(&agent, &request, &self.configuration.backend_generation)?;
+                    initial_binding(&agent, request, &self.configuration.backend_generation)?;
                 self.conversation_service
                     .create(&binding)
                     .await
                     .map_err(|_| unavailable())?
             }
         };
-        let settings =
-            ProviderTurnSettings::new(request.permission_mode, request.model, request.effort);
-        self.open_binding(
-            binding,
-            settings,
-            ManagedLaunchMode::Ensure,
-            None,
-            None,
-            None,
-        )
-        .await
+        Ok(binding)
     }
 
     async fn attach_existing_runtime(
@@ -1054,6 +1064,31 @@ where
             .ok_or_else(conflict)?;
         if current != *binding {
             return Err(conflict());
+        }
+        // Validate a Codex account switch's target login before stopping the
+        // running Chat, so switching to a signed-out login retains the source
+        // instead of parking the agent in repair_required (#2816).
+        if self.configuration.provider.kind == ManagedProviderKind::Codex
+            && transition.intent.target_interaction_profile
+                == dure_app::AgentInteractionProfileV1::StructuredProtocol
+            && transition.intent.target_provider_id() == &binding.provider_id
+            && transition.intent.target_execution_profile != binding.execution_profile
+        {
+            let prepared = self
+                .prepare_credential(
+                    &binding.provider_id,
+                    &transition.intent.target_execution_profile,
+                )
+                .await
+                .map_err(Error::retaining_source)?;
+            if let Ok(executable) = self.configuration.provider.current() {
+                crate::codex_structured_connection::confirm_target_login(
+                    &executable,
+                    &prepared.environment,
+                    prepared.expected_home.as_deref(),
+                )
+                .await?;
+            }
         }
         let mut target_binding = binding.clone();
         target_binding.runtime = transition_runtime(transition);

@@ -2,6 +2,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
@@ -367,7 +368,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		Boolean(getDockview(useStore.getState().activeSpaceId)),
 	);
 	useWindowSidebarStore.setState({ open: true });
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	report("ready");
 
 	for (const scene of SCENES) {
