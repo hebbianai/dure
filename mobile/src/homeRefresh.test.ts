@@ -82,8 +82,11 @@ beforeEach(() => {
   document.body.replaceChildren(root);
 });
 afterEach(() => {
+  // Let go of the terminal fields' caret polls, as app.test.ts does.
+  (document.activeElement as HTMLElement | null)?.blur();
   dispose?.();
   dispose = undefined;
+  document.dispatchEvent(new Event("selectionchange"));
   root.remove();
   vi.useRealTimers();
 });
@@ -167,12 +170,12 @@ it("reflects working and waiting transitions within two seconds on visible Home"
 
 it.each(["local", "ssh-tail"])("shows a desktop-created %s agent on visible Home without a gesture", async (box) => {
   await launch();
-  expect(root.querySelectorAll(".list__open")).toHaveLength(1);
+  expect(root.querySelectorAll(".work-row__open")).toHaveLength(1);
   native.hubOpen.mockResolvedValue(probe([session("existing"), session("desktop-created", box)]));
 
   await vi.advanceTimersByTimeAsync(2_000);
 
-  expect(root.querySelectorAll(".list__open")).toHaveLength(2);
+  expect(root.querySelectorAll(".work-row__open")).toHaveLength(2);
   expect(root.textContent).toContain("desktop-created");
   expect(native.takeSessionCensus).toHaveBeenCalledTimes(1);
   expect(root.querySelector(".home__pull--busy")).toBeNull();
@@ -180,36 +183,33 @@ it.each(["local", "ssh-tail"])("shows a desktop-created %s agent on visible Home
 
 it("keeps unchanged Home nodes and focus, and preserves row identity when another row is inserted", async () => {
   await launch();
-  const row = button(".list__open");
+  const row = button(".work-row__open");
   row.focus();
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(button(".list__open")).toBe(row);
+  expect(button(".work-row__open")).toBe(row);
   expect(document.activeElement).toBe(row);
   root.querySelector<HTMLElement>(".home__body")!.scrollTop = 240;
-  const tabs = root.querySelector(".tabs");
-  if (tabs) tabs.scrollLeft = 100;
   native.hubOpen.mockResolvedValue(probe([session("inserted-first"), session("existing")]));
   await vi.advanceTimersByTimeAsync(2_000);
   expect(document.activeElement?.textContent).toContain("existing");
-  expect(root.querySelectorAll(".list__open")).toHaveLength(2);
+  expect(root.querySelectorAll(".work-row__open")).toHaveLength(2);
   expect(root.querySelector(".home__body")?.scrollTop).toBe(240);
-  expect(root.querySelector(".tabs")?.scrollLeft).toBe(100);
 });
 
 it("pauses while hidden, caches an in-flight result without redrawing, and reads again at once on return", async () => {
   await launch();
   const release = holdHub();
   await vi.advanceTimersByTimeAsync(2_000);
-  const row = button(".list__open");
+  const row = button(".work-row__open");
   hidden(true);
   release();
   await settle();
-  expect(button(".list__open")).toBe(row);
-  expect(root.querySelectorAll(".list__open")).toHaveLength(1);
+  expect(button(".work-row__open")).toBe(row);
+  expect(root.querySelectorAll(".work-row__open")).toHaveLength(1);
   await vi.advanceTimersByTimeAsync(60_000);
   expect(native.hubOpen).toHaveBeenCalledTimes(2);
   hidden(false);
-  expect(root.querySelectorAll(".list__open")).toHaveLength(2);
+  expect(root.querySelectorAll(".work-row__open")).toHaveLength(2);
   expect(native.hubOpen).toHaveBeenCalledTimes(3);
   await settle();
   await vi.advanceTimersByTimeAsync(1_999);
@@ -232,7 +232,7 @@ it("does not refresh settings or replace its focused control when an earlier Hom
   await launch();
   const release = holdHub();
   await vi.advanceTimersByTimeAsync(2_000);
-  button(".home__settings").click();
+  button(".work-foot__settings").click();
   await settle();
   await vi.advanceTimersByTimeAsync(0);
   const settings = root.querySelector(".settings");
@@ -250,8 +250,8 @@ it("preserves a typed SSH form, its caret and focus across an earlier automatic 
   await launch();
   const release = holdHub();
   await vi.advanceTimersByTimeAsync(2_000);
-  button(".fab").click();
-  button(".add-sheet__row:nth-child(2)").click();
+  button(".work-foot__computers").click();
+  button(".computers-sheet__row:nth-child(2)").click();
   const input = root.querySelector<HTMLInputElement>(".ssh-add__input");
   expect(input).not.toBeNull();
   if (!input) return;
@@ -276,8 +276,8 @@ it("clears a queued full refresh in state without replacing the form the person 
   const release = holdHub();
   await vi.advanceTimersByTimeAsync(2_000);
   button(".home__refresh").click();
-  button(".fab").click();
-  button(".add-sheet__row:nth-child(2)").click();
+  button(".work-foot__computers").click();
+  button(".computers-sheet__row:nth-child(2)").click();
   const input = root.querySelector<HTMLInputElement>(".ssh-add__input");
   expect(input).not.toBeNull();
   if (!input) return;
@@ -294,13 +294,13 @@ it("clears a queued full refresh in state without replacing the form the person 
   expect(button(".home__refresh").disabled).toBe(false);
 });
 
-it("does not refresh while an Add sheet covers Home", async () => {
+it("does not refresh while the computers sheet covers Home", async () => {
   await launch();
-  button(".fab").click();
-  const sheet = root.querySelector(".sheet--add");
+  button(".work-foot__computers").click();
+  const sheet = root.querySelector(".sheet--computers");
   expect(sheet).not.toBeNull();
   await vi.advanceTimersByTimeAsync(60_000);
-  expect(root.querySelector(".sheet--add")).toBe(sheet);
+  expect(root.querySelector(".sheet--computers")).toBe(sheet);
   expect(native.hubOpen).toHaveBeenCalledTimes(1);
 });
 
@@ -308,14 +308,14 @@ it("keeps polling disabled offline rows and re-enables them after recovery", asy
   await launch();
   native.hubOpen.mockRejectedValue(new Error("offline"));
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(button(".list__open").disabled).toBe(true);
-  button(".list__open").click();
+  expect(button(".work-row__open").disabled).toBe(true);
+  button(".work-row__open").click();
   expect(root.querySelector(".toast")).toBeNull();
   await vi.advanceTimersByTimeAsync(2_000);
   expect(native.hubOpen).toHaveBeenCalledTimes(3);
   native.hubOpen.mockResolvedValue(probe([session("existing")]));
   await vi.advanceTimersByTimeAsync(2_000);
-  expect(button(".list__open").disabled).toBe(false);
+  expect(button(".work-row__open").disabled).toBe(false);
 });
 
 it("stops startup after teardown instead of launching a census for a retired app", async () => {
@@ -431,7 +431,7 @@ it("does not redraw a suspended page from an in-flight reply before pageshow", a
   await settle();
   expect(root.innerHTML).toBe(before);
   window.dispatchEvent(new Event("pageshow"));
-  expect(root.querySelectorAll(".list__open")).toHaveLength(2);
+  expect(root.querySelectorAll(".work-row__open")).toHaveLength(2);
 });
 
 it("tears down timers/listeners and ignores in-flight replies after disposal", async () => {
@@ -460,6 +460,6 @@ it("retires a replaced root so only the new app polls", async () => {
   native.hubOpen.mockResolvedValue(probe([session("existing"), session("desktop-created")]));
   await vi.advanceTimersByTimeAsync(2_000);
   expect(native.hubOpen).toHaveBeenCalledTimes(3);
-  expect(root.querySelectorAll(".list__open")).toHaveLength(2);
+  expect(root.querySelectorAll(".work-row__open")).toHaveLength(2);
   expect(old.innerHTML).toBe(before);
 });

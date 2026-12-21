@@ -2,6 +2,7 @@ mod create_run;
 pub(crate) mod deadlines;
 pub(crate) mod message_progress;
 pub(crate) mod scope;
+mod target_registration_fold;
 pub(crate) mod wake_messages;
 pub(crate) mod wake_retries;
 
@@ -10,16 +11,17 @@ use std::time::Duration;
 
 use agent_orchestration::contract::{
     AnswerDecisionReceipt, AnswerDecisionRequest, CompleteDispatchReceipt, CompleteDispatchRequest,
-    CreateRunReceipt, CreateRunRequest, DispatchContextReceipt, Event, EventKind,
-    GetInteractionRequest, InspectEventsRequest, OpenInteractionReceipt, OpenInteractionRequest,
-    ReadEventsReceipt, ReadEventsRequest, TransitionDeliveryWakeReceipt,
-    TransitionDeliveryWakeRequest,
+    CreateRunReceipt, CreateRunRequest, DeliveryState, DeliveryWakeReceipt, DeliveryWakeState,
+    DispatchContextReceipt, Event, EventKind, GetInteractionRequest, InspectEventsRequest,
+    OpenInteractionReceipt, OpenInteractionRequest, ReadEventsReceipt, ReadEventsRequest,
+    TransitionDeliveryWakeReceipt, TransitionDeliveryWakeRequest, UNREAD_WAKE_REASON,
 };
 use agent_orchestration::domain::{
-    AudienceGrant, AuthorityScope, CapabilityRef, DispatchId, DispatchRecord, DispatchState,
-    Generation, IntegrationCapabilityReceipt, InteractionId, InteractionRecord, InteractionTarget,
-    MessagePurpose, Revision, RunId, RuntimeRef, SessionIdentityRef, TaskId, TenantRef,
-    WorkerEndpoint, WorkerEndpointFence, WorkspaceId, validate_idempotency_key, validate_timestamp,
+    AudienceGrant, AuthorityScope, CapabilityRef, DeliveryReceiptId, DispatchId, DispatchRecord,
+    DispatchState, Generation, IntegrationCapabilityReceipt, InteractionId, InteractionRecord,
+    InteractionTarget, MessagePurpose, Revision, RunId, RuntimeRef, SessionIdentityRef, TaskId,
+    TenantRef, WakeReasonCode, WorkerEndpoint, WorkerEndpointFence, WorkspaceId,
+    validate_idempotency_key, validate_timestamp,
 };
 use agent_orchestration::ports::state::{DeliveryEntry, IdempotencyEntry, RecordIndex, StoreState};
 use agent_orchestration::ports::{
@@ -47,6 +49,12 @@ use crate::{
 use scope::{HistoryQuery, Rows, Scope};
 
 pub const MAX_ORCHESTRATION_CONTEXT_BATCH_ITEMS: usize = 32;
+
+/// The wake reason of an unread delivery whose inbox moved to a new Session
+/// (a restart, an account switch, a live switch at idle, or
+/// `runs resume --conversation`), so the new Session is woken once for the
+/// unread backlog (#2429).
+pub const SESSION_REBOUND_WAKE_REASON: &str = "session_rebound";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -160,6 +168,9 @@ pub(crate) struct OrchestrationDispatchSessionRebindMutationV1 {
     expected_target_dispatch_authority: Option<OrchestrationDispatchRuntimeAuthorityV1>,
     target_launch_idempotency_key: Option<String>,
     rebound_at_ms: i64,
+    /// Set only by a committing runtime transition: the target's own
+    /// registration may be folded in ([`target_registration_fold`]).
+    folds_target_registration: bool,
 }
 
 impl OrchestrationDispatchSessionRebindMutationV1 {
@@ -189,6 +200,7 @@ impl OrchestrationDispatchSessionRebindMutationV1 {
             expected_target_dispatch_authority: None,
             target_launch_idempotency_key,
             rebound_at_ms,
+            folds_target_registration: false,
         })
     }
 
@@ -280,7 +292,15 @@ impl OrchestrationDispatchSessionRebindMutationV1 {
             }),
             target_launch_idempotency_key,
             rebound_at_ms,
+            folds_target_registration: false,
         }))
+    }
+
+    /// Lets this commit fold in the Dispatch its target registered for
+    /// itself, while that Dispatch holds nothing yet.
+    pub(crate) fn folding_target_registration(mut self) -> Self {
+        self.folds_target_registration = true;
+        self
     }
 
     pub(crate) fn source(&self) -> &WorkflowSessionGenerationV1 {
@@ -2049,7 +2069,8 @@ fn rebind_worker_session_state(
     state: &mut StoreState,
     target: &InteractionTarget,
     session_identity: SessionIdentityRef,
-) -> Result<(), StoreError> {
+    rebound_at_ms: i64,
+) -> Result<Option<DeliveryReceiptId>, StoreError> {
     state.validate()?;
     let dispatch = state
         .dispatches
@@ -2058,10 +2079,12 @@ fn rebind_worker_session_state(
         .ok_or(StoreError::NotFound {
             resource: "dispatch",
         })?;
+    let moved_session = dispatch.worker_endpoint.session_identity != session_identity;
     dispatch.worker_endpoint.session_identity = session_identity;
     let endpoint = dispatch.worker_endpoint.clone();
 
-    for delivery in &mut state.deliveries {
+    let mut matched = Vec::new();
+    for (index, delivery) in state.deliveries.iter_mut().enumerate() {
         let belongs_to_target = state
             .events
             .iter()
@@ -2081,9 +2104,65 @@ fn rebind_worker_session_state(
             receipt_endpoint.endpoint_ref = endpoint.endpoint_ref.clone();
             receipt_endpoint.session_identity = endpoint.session_identity.clone();
             receipt_endpoint.generation = endpoint.generation;
+            matched.push(index);
         }
     }
-    state.validate()
+
+    let mut reannounced = None;
+    if moved_session && endpoint.wake_capability.is_some() {
+        let mut has_primary_wake = matched.iter().any(|&index| {
+            let receipt = &state.deliveries[index].receipt;
+            receipt.state == DeliveryState::Queued
+                && receipt.wake.as_ref().is_some_and(|wake| {
+                    wake.state == DeliveryWakeState::QueuedUntilNextTurn
+                        && !wake.superseded()
+                        && !wake.rides_with_earlier_wake()
+                })
+        });
+        let rebound_reason = WakeReasonCode::new(SESSION_REBOUND_WAKE_REASON)
+            .expect("static session rebound wake reason is valid");
+        let unread_reason =
+            WakeReasonCode::new(UNREAD_WAKE_REASON).expect("static unread wake reason is valid");
+        matched.sort_by_key(|&index| state.deliveries[index].receipt.event_cursor);
+        for index in matched {
+            let receipt = &mut state.deliveries[index].receipt;
+            if receipt.state != DeliveryState::Queued {
+                continue;
+            }
+            let Some(wake) = receipt.wake.as_mut() else {
+                continue;
+            };
+            if !matches!(
+                wake.state,
+                DeliveryWakeState::Triggered
+                    | DeliveryWakeState::Uncertain
+                    | DeliveryWakeState::Pending
+            ) {
+                continue;
+            }
+            let updated_at_ms = rebound_at_ms.max(wake.updated_at_ms);
+            if !has_primary_wake {
+                *wake = DeliveryWakeReceipt {
+                    state: DeliveryWakeState::QueuedUntilNextTurn,
+                    effect_ref: None,
+                    reason_code: Some(rebound_reason.clone()),
+                    updated_at_ms,
+                };
+                reannounced = Some(receipt.receipt_id.clone());
+                has_primary_wake = true;
+            } else {
+                *wake = DeliveryWakeReceipt {
+                    state: DeliveryWakeState::QueuedUntilNextTurn,
+                    effect_ref: None,
+                    reason_code: Some(unread_reason.clone()),
+                    updated_at_ms,
+                };
+            }
+        }
+    }
+
+    state.validate()?;
+    Ok(reannounced)
 }
 
 async fn move_dispatch_session(
@@ -2201,15 +2280,31 @@ async fn move_dispatch_session(
         let mut snapshot = load_state(connection, &source.target.authority, Scope::Authority)
             .await
             .map_err(|error| map_orchestration_store("load rebind state", error))?;
-        rebind_worker_session_state(
+        let reannounced = rebind_worker_session_state(
             &mut snapshot.state,
             &source.target,
             session_identity(&request.target)?,
+            request.rebound_at_ms,
         )
         .map_err(|error| map_orchestration_store("rebind worker Session", error))?;
         persist_state(connection, &source.target.authority, &snapshot)
             .await
             .map_err(|error| map_orchestration_store("persist rebind state", error))?;
+        if let Some(receipt_id) = reannounced {
+            let key = authority_key(&source.target.authority)
+                .map_err(|error| map_orchestration_store("reopen rebound wake window", error))?;
+            sqlx::query(
+                "UPDATE workflow_interaction_deliveries
+                 SET wake_held_at_ms = MAX(COALESCE(wake_held_at_ms, 0), ?1)
+                 WHERE authority_key = ?2 AND receipt_id = ?3",
+            )
+            .bind(request.rebound_at_ms)
+            .bind(key)
+            .bind(receipt_id.as_str())
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| map_sqlx("reopen_rebound_orchestration_wake", error))?;
+        }
         let digest = negotiation_evidence(
             &source.target,
             &request.target,
@@ -2279,6 +2374,8 @@ async fn rebind_dispatch_session_on_validated(
         target_active.retain(DispatchSessionMatch::is_current_session_reporting);
         target_drainable.retain(DispatchSessionMatch::is_current_session_reporting);
     }
+    target_registration_fold::forget_parked_registration(connection, request, &mut source_active)
+        .await?;
     if source_active.len() > 1 || target_active.len() > 1 {
         return Err(identity_conflict(
             "orchestration_session_fence",
@@ -2299,11 +2396,13 @@ async fn rebind_dispatch_session_on_validated(
     let source_active = source_active.pop();
     let target_active = target_active.pop();
 
-    if source_active.is_some()
-        && target_active.is_some()
+    if let (Some(source), Some(target)) = (&source_active, &target_active)
         && source_drainable.is_empty()
         && target_drainable.is_empty()
     {
+        if target_registration_fold::fold(connection, request, source, target).await? {
+            return Ok(rebind_receipt(request, Some(source)));
+        }
         return Err(identity_conflict(
             "orchestration_session_fence",
             &request.source.session_id,

@@ -3,26 +3,33 @@ import { useMemo, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
+import { WorkListGroup } from "@/components/work/WorkListGroup";
 import { WorkListHead } from "@/components/work/WorkListHead";
-import { WorkNewRow } from "@/components/work/WorkNewRow";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
+import { WorkStarts } from "@/components/work/WorkStarts";
+import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
+import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
 import { useWorkFound } from "@/components/work/useWorkFound";
+import { useWorkStarts } from "@/components/work/useWorkStarts";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { t } from "@/lib/i18n";
 import { dayLabel } from "@/lib/team/teamTime";
+import { showErrorToast } from "@/lib/toast";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
 import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { workShortIds } from "@/lib/work/workIdentity";
-import { clearWorkReminder } from "@/lib/work/workListActions";
+import { changeWorkRow, clearWorkReminder } from "@/lib/work/workListActions";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { rowChoices } from "@/lib/work/workSections";
+import { groupDropChange, rowChoices, type WorkGroup } from "@/lib/work/workSections";
 
 /** The new Work screen's list (#2651): one row for each agent the person
- * works with, including pinned conversations. While they search, every agent
- * and conversation that matches, with nothing folded away. */
+ * works with, what waits for them first, the rest in groups: the person's
+ * sections, then each project. While they search, every agent and
+ * conversation that matches, with nothing folded away. */
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
 	const newOpen = useWorkNewStore((state) => state.open);
@@ -31,23 +38,32 @@ export function WorkConversationList({ className }: { className?: string }) {
 	const select = useWorkConversationStore((state) => state.select);
 	// Times say "Yesterday" from midnight on.
 	useLocalDayTick();
+	const starts = useWorkStarts();
 	const found = useWorkFound(list);
 	const [showHidden, setShowHidden] = useState(false);
 	const shortId = useMemo(() => workShortIds(list.every), [list.every]);
-	const rows = found ?? (all ? list.rows : list.rows.slice(0, list.shown));
+	const rows = found ?? list.rows;
 	const hasHidden = !found && list.hidden.length > 0;
-	const renderRow = (row: WorkRow) => {
-		const heading = !found ? list.headings.get(row.key) : undefined;
+	// One project and no section of the person's is a plain list.
+	const headed = list.groups.length > 1 || list.groups.some((group) => group.section);
+	// A row dropped on a group: into a section, or out of one on its own
+	// project's group.
+	const dropOn = (group: WorkGroup<WorkRow>) => (key: string) => {
+		const row = list.every.find((each) => each.key === key);
+		const change = row && groupDropChange(row, list.choices, group, list.projectOf);
+		return row && change
+			? () => void changeWorkRow(row, change).catch(() => showErrorToast(t("work.row.saveFailed")))
+			: undefined;
+	};
+	// `headedPinned`: it stands under the heading that says it is pinned.
+	const renderRow = (row: WorkRow, under = false, headedPinned = false) => {
 		return (
 			<li key={row.key}>
-				{heading !== undefined && (
-					<h3 className="truncate px-2 pt-3 pb-1 text-meta font-medium text-muted-foreground" title={heading ?? undefined}>
-						{heading ?? t("work.row.ungrouped")}
-					</h3>
-				)}
 				<WorkRowMenu row={row} names={list.names} choices={list.choices} shortId={shortId}>
 					<WorkConversationRow
 						row={row}
+						under={under}
+						pinMark={!headedPinned}
 						markedUnread={rowChoices(row, list.choices).markedUnread}
 						selected={!newOpen && row.key === list.selected?.key}
 						onSelect={() => {
@@ -63,24 +79,35 @@ export function WorkConversationList({ className }: { className?: string }) {
 	return (
 		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
 			<WorkListHead />
-			<WorkNewRow />
+			{!found && <WorkStarts starts={starts} />}
 			{rows.length === 0 && !hasHidden ? (
-				<p className="px-3 py-2 text-meta text-muted-foreground">
-					{t(found ? "work.conversations.noMatches" : "work.list.empty")}
-				</p>
+				starts.length === 0 || found ? (
+					<p className="px-3 py-2 text-meta text-muted-foreground">
+						{t(found ? "work.conversations.noMatches" : "work.list.empty")}
+					</p>
+				) : null
 			) : (
-				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pb-3">
-					<ul className="flex flex-col gap-px px-1.5">
-						{rows.map(renderRow)}
-					</ul>
-					{!found && !all && list.shown < list.rows.length && (
-						<button
-							type="button"
-							className="mx-1.5 mt-1 rounded-md px-2 py-1 text-left text-meta text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground"
-							onClick={showAll}
-						>
-							{t("work.conversations.showAll", { count: list.rows.length })}
-						</button>
+				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pt-1.5 pb-3">
+					{found ? (
+						<ul className="flex flex-col gap-px px-1.5">{found.map((row) => renderRow(row))}</ul>
+					) : (
+						<>
+							{list.urgent.length > 0 && (
+								<ul className="flex flex-col gap-px px-1.5">{list.urgent.map((row) => renderRow(row))}</ul>
+							)}
+							{list.groups.map((group) => (
+								<WorkListGroup
+									key={group.key}
+									group={group}
+									headed={headed}
+									folded={headed && list.choices.folded[group.key] !== undefined}
+									all={all}
+									showAll={showAll}
+									renderRow={(row, under) => renderRow(row, under, headed && group.pinned === true)}
+									dropOf={dropOn(group)}
+								/>
+							))}
+						</>
 					)}
 					{hasHidden && (
 						<>
@@ -93,7 +120,7 @@ export function WorkConversationList({ className }: { className?: string }) {
 								<ChevronRight aria-hidden className={cn("size-3", showHidden && "rotate-90")} />
 								{t("work.row.hidden", { count: list.hidden.length })}
 							</button>
-							{showHidden && <ul className="flex flex-col gap-px px-1.5">{list.hidden.map(renderRow)}</ul>}
+							{showHidden && <ul className="flex flex-col gap-px px-1.5">{list.hidden.map((row) => renderRow(row))}</ul>}
 						</>
 					)}
 				</SidebarScrollArea>
@@ -110,6 +137,20 @@ function rowWords(row: WorkRow): string | undefined {
 	return mine ? t("work.conversations.yours", { text: newest.text }) : newest.text;
 }
 
+/** In place of the newest words while the row's agent works and nothing
+ * waits for the person: what the line under its conversation says of it
+ * (`useAppAgentNow`), in whole minutes. */
+function useWorkingWords(row: WorkRow): string | undefined {
+	const newest = row.direct?.newest;
+	const mine = newest && row.direct?.with.some((each) => each.kind === "person" && each.principal === newest.author);
+	const now = useAppAgentNow(row.waits ? undefined : row.agent?.id, mine ? newest.atMs : undefined);
+	const working = now?.kind === "responding" ? now : undefined;
+	const time = useWorkedFor(working?.sinceMs);
+	if (!working) return undefined;
+	const word = t(working.unconfirmed ? "agents.progress.unconfirmed" : AGENT_STATUS_MARK[working.display].labelKey);
+	return time ? `${word} · ${time}` : word;
+}
+
 /** Today's time, else the day. */
 function rowTime(atMs: number, nowMs: number): string {
 	return daysBefore(atMs, nowMs) === 0 ? clockTime(atMs) : dayLabel(atMs, nowMs);
@@ -117,18 +158,25 @@ function rowTime(atMs: number, nowMs: number): string {
 
 function WorkConversationRow({
 	row,
+	under,
+	pinMark,
 	markedUnread,
 	selected,
 	onSelect,
 }: {
 	row: WorkRow;
+	/** It stands under its lead, the row before it. */
+	under: boolean;
+	/** A pinned one shows its pin: not under the heading that says so. */
+	pinMark: boolean;
 	markedUnread: boolean;
 	selected: boolean;
 	onSelect(): void;
 }) {
 	const name = useRowName(row);
+	const opens = useOpenBesideRow(row, onSelect);
 	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
-	const words = rowWords(row);
+	const words = useWorkingWords(row) ?? rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
 	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
 	const waits = row.waits || markedUnread;
@@ -136,11 +184,13 @@ function WorkConversationRow({
 		<button
 			type="button"
 			aria-current={selected || undefined}
+			data-under={under || undefined}
 			className={cn(
-				"flex w-full min-w-0 items-start gap-2 rounded-md px-2 py-1.5 text-left",
+				"flex w-full min-w-0 items-start gap-2 rounded-md py-1.5 pr-2 text-left",
+				under ? "pl-6" : "pl-2",
 				selected ? "bg-glass-tint-selected" : "hover:bg-glass-tint-hover",
 			)}
-			onClick={onSelect}
+			{...opens}
 		>
 			{/* An agent this app doesn't list has no provider to show, and
 			    the same dot while it waits. */}
@@ -156,7 +206,7 @@ function WorkConversationRow({
 					<span className={cn("min-w-0 flex-1 truncate text-xs", waits ? "font-medium text-foreground" : "text-foreground/90")}>
 						{name}
 					</span>
-					{row.agent?.pinned && (
+					{pinMark && row.agent?.pinned !== undefined && (
 						<Pin aria-label={t("spaces.pane.pinned")} className="size-3 shrink-0 text-muted-foreground" />
 					)}
 					{row.direct?.notSent && (

@@ -10,7 +10,6 @@ use base64::engine::general_purpose::STANDARD;
 use dure_hub_protocol::personal::{PersonalCommand, PersonalOutcome, PersonalQuery};
 use dure_hub_protocol::watch::{Change, Changes as _};
 use dure_phone_hub::agent_chat::BackendFailure;
-use dure_phone_hub::conversation::BoxRoute;
 use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::personal::{PersonalBackend, answer_command, answer_query};
 use dure_team::host::{Command, Query};
@@ -306,13 +305,12 @@ async fn everything_a_phone_may_ask_is_answered_here() {
         }
         let (phones, asked) = (Arc::clone(&backend.phones), document.clone());
         let answered = tokio::task::spawn_blocking(move || {
-            let here = BoxRoute::Local;
             if writes {
                 let command = serde_json::from_value(asked).unwrap();
-                answer_command(&*phones, here, Ok(command), &PhonePermission::always())
+                answer_command(Ok(&*phones), Ok(command), &PhonePermission::always())
             } else {
                 let query = serde_json::from_value(asked).unwrap();
-                answer_query(&*phones, here, Ok(query))
+                answer_query(Ok(&*phones), Ok(query))
             }
         });
         let PersonalOutcome::Result(result) = answered.await.unwrap().outcome else {
@@ -345,7 +343,7 @@ async fn a_phone_reads_a_file_whole_in_one_answer() {
             offset: offset as u64,
             limit: u32::MAX,
         };
-        let asking = move || answer_query(&*phones, BoxRoute::Local, Ok(query));
+        let asking = move || answer_query(Ok(&*phones), Ok(query));
         let answered = tokio::task::spawn_blocking(asking).await.unwrap();
         let PersonalOutcome::Result(answer) = answered.outcome else {
             panic!("{answered:?}");
@@ -377,14 +375,7 @@ async fn a_phone_sends_a_file_though_an_answer_is_lost() {
     let conversation = backend.conversation.as_str().to_string();
     let send = async |command: PersonalCommand| {
         let phones = Arc::clone(&backend.phones);
-        let sending = move || {
-            answer_command(
-                &*phones,
-                BoxRoute::Local,
-                Ok(command),
-                &PhonePermission::always(),
-            )
-        };
+        let sending = move || answer_command(Ok(&*phones), Ok(command), &PhonePermission::always());
         let answered = tokio::task::spawn_blocking(sending).await.unwrap();
         let PersonalOutcome::Result(answer) = answered.outcome else {
             panic!("{answered:?}");

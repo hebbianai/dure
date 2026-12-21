@@ -40,6 +40,17 @@ On a pull request, the selected jobs that run on macOS wait for its merge queue
 entry unless it has the label `ci: macos`, as
 [macOS checks on a pull request](#macos-checks-on-a-pull-request) says.
 
+A maintainer's pull request, from a branch of this repository and not opened by
+Dependabot, runs only the quick checks: documentation, the store steps, types and
+lint, and the frontend, script and mobile web suites. Its Rust jobs, on every
+system, run on its merge queue entry and on `main`, and its run's summary says
+so. The label `ci: macos` brings all of them back to the pull request. A fork's
+pull request runs every job its change selects, because nobody else runs its
+code before a maintainer queues it, and so does Dependabot's
+([plan](../../scripts/public-ci.mjs)). The Dure lead decided this on 2026-12-21
+(#2866): maintainers' pull request runs held about 29,600 hosted job-minutes that
+day, and the merge queue's runs waited behind them for a machine.
+
 ## What runs after the merge
 
 The app core, Hmux and desktop jobs take longer than every change should wait
@@ -62,9 +73,17 @@ together then shows in the run after the merge.
 [after-merge.yml](../../.github/workflows/after-merge.yml) runs the three jobs on
 `main`, for everything since its last successful run, whether or not the queue ran
 them. One run goes on while a newer push replaces the one waiting behind it. Its
-macOS jobs stand in the line for hosted runners, behind the merge queue and a
-release. Neither of those waits for it, and its result is no release evidence: a
-dispatch of `public-repository.yml` on `main` or on a release's tag leaves these jobs
+macOS jobs wait for hosted runners in a line of their own, by the
+[same rule](#the-line-for-hosted-macos-runners), but not behind other runs in the
+line. While they wait, the run watches itself. Once one of its own jobs has
+failed, timed out or was cancelled, its macOS jobs don't run, so it reports at
+once. To check that commit again, re-run all its jobs: a rerun of the failed jobs
+alone leaves the macOS jobs skipped. After an hour, if a newer push's run waits
+behind it, it is cancelled and reports nothing, and the newer run checks the same
+commits. It keeps its place while no run here has passed for 3 hours, and a
+dispatch or a rerun never gives way. Neither the queue nor a release waits for
+it, and its result is no release evidence: a dispatch of `public-repository.yml`
+on `main` or on a release's tag leaves these jobs
 out as well. A release with `verification=full` runs their suites itself before it
 makes its tag. A run that doesn't pass opens an issue, or adds a comment to the open
 one, with the changes it covered. To run the three jobs without a new commit on
@@ -151,7 +170,7 @@ repository has the label `ci: macos on every pull request`
 either, the Hmux and desktop jobs (with the desktop job's tests of the process
 sampler) and the macOS parts of the shared-protocol and
 phone Rust jobs run on its merge queue entry, on the commit the queue then puts on `main`, and
-the pull request shows the check `macOS checks run in the merge queue`
+a fork's or Dependabot's pull request shows the check `macOS checks run in the merge queue`
 ([decision](../../scripts/lib/pull-request-macos-checks.mjs)). When its labels
 can't be read, or the change can't be compared, it runs them. A manual dispatch on a branch,
 `gh workflow run public-repository.yml --ref <branch>`, runs the complete checks
@@ -219,7 +238,8 @@ number of jobs the account may run at once is limited. It starts its macOS jobs
 when no release still has to get the runners for its builds, when neither `main`
 nor its merge queue has a hosted macOS job waiting for a runner, and when the
 run that had its turn before has its runners. So at most one run's jobs stand in
-front of the merge queue's.
+front of the merge queue's, and one run's [after the merge](#what-runs-after-the-merge),
+which waits by the same rule in a line of its own.
 
 A new version goes out as soon as it is built, so the release comes first. An
 entry of the merge queue starts its hosted macOS jobs at once, unless a hosted
@@ -326,7 +346,11 @@ passes.
 ## Cancelled and rebuilt runs
 
 Every workflow that pull requests run keeps one run in flight per pull request:
-a newer update cancels the older run. Runs for pushes,
+a newer update cancels the older run. Merging or closing the pull request also
+starts a run of the three that can wait for hosted macOS runners (public
+repository checks, Windows and Linux desktop): it runs no job and only cancels
+the run still going, which GitHub would leave going and in the line for those
+runners. Runs for pushes,
 dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the

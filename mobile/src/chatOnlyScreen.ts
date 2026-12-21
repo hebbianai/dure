@@ -18,7 +18,9 @@ import { t } from "./i18n";
 import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
+import { isServer } from "./personalPlaces";
 import { type RemoteSession, sessionTitle } from "./sessions";
+import { type TalkAskApp, talkAskCard } from "./talkAsk";
 import { seenPictures } from "./talkFiles";
 import { createTalkView } from "./talkView";
 
@@ -40,15 +42,22 @@ interface ChatOnlyController {
   setVisible(visible: boolean): void;
   /** Its computer told of a change in what agents said to the person. */
   told?(): void;
+  /** What its agent asks the person may have changed. */
+  asked?(): void;
+  /** Whether the agent of its conversation works now. */
+  agentWorks?(works: boolean): void;
   /** Settles once what it sends went, or didn't. None: nothing is on its way. */
   sent?(): Promise<void> | undefined;
   dispose(): void;
 }
 
-function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+  const { source, row } = talk;
+  const asks = deps.asks;
   return createTalkView({
     row,
     computer: source.label,
+    files: !isServer(source.id),
     query: (query) => personalCommands.hubPersonalQuery(source.id, query),
     command: (command) => personalCommands.hubPersonalCommand(source.id, command),
     kept: keptTalk(localStorage, source.id, row.conversation),
@@ -61,6 +70,7 @@ function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyCon
     showFile: personalCommands.showReceivedFile,
     pictures: seenPictures,
     holdBack: deps.holdBack,
+    ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
   });
 }
 
@@ -96,9 +106,14 @@ interface ChatOnlyDeps {
   readonly holdBack: (close: () => void) => () => void;
   /** The way to the session of the agent a conversation is with, and its
    * project, as home lists it. */
-  readonly agent: (agentId: string) => { readonly project?: string; readonly open?: () => void };
+  readonly agent: (
+    agentId: string,
+  ) => { readonly project?: string; readonly open?: () => void; readonly works?: true };
   /** A conversation with an agent of this computer is open, or none. */
   readonly talking: (hubId: string | undefined) => void;
+  /** What the card above a conversation's box reads and acts through: what
+   * its agent asks the person now (`talkAsk.ts`). */
+  readonly asks?: TalkAskApp;
 }
 
 /**
@@ -134,7 +149,8 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     chat.dispose();
   };
   return {
-    render(screen: ChatOnlyScreen, back: () => void): HTMLElement {
+    /** `waiting`: what waits on the Work list `back` opens (`waitingElsewhere`). */
+    render(screen: ChatOnlyScreen, back: () => void, waiting = 0): HTMLElement {
       const key = keyOf(screen);
       if (kept?.key !== key) {
         letGo();
@@ -147,17 +163,19 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       const mount = (container: HTMLElement) => chat.mount(container);
       if (!("talk" in screen)) {
         return renderAgentChatScreen(
-          { title: sessionTitle(screen.session), machine: screen.source.label },
+          { title: sessionTitle(screen.session), machine: screen.source.label, waiting },
           { back, chat: mount },
         );
       }
       const { source, row } = screen.talk;
       const party = recentAgent(row);
       const agent = party?.agentId ? deps.agent(party.agentId) : undefined;
+      chat.agentWorks?.(agent?.works === true);
       return renderAgentChatScreen(
         {
           title: party?.name ?? t("talk.agent"),
           machine: [agent?.project, source.label].filter(Boolean).join(" · "),
+          waiting,
         },
         { back, chat: mount, ...(agent?.open ? { work: agent.open } : {}) },
       );
@@ -176,10 +194,14 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       if (kept?.hubId === hubId) kept.chat.told?.();
     },
     /** After a render: the chat-only screen now up, or none. Its chat is
-     * shown; any other is let go. */
-    sync(screen: ChatOnlyScreen | undefined): void {
+     * shown, or kept unseen under the Work list (`visible` false), where it
+     * neither reads nor marks anything read; any other is let go. */
+    sync(screen: ChatOnlyScreen | undefined, visible = true): void {
       if (!screen || kept?.key !== keyOf(screen)) letGo();
-      kept?.chat.setVisible(true);
+      kept?.chat.setVisible(visible);
+      // A render follows each listing its computers send and each answer
+      // given: what the agent asks is drawn from them.
+      kept?.chat.asked?.();
     },
     dispose(): void {
       letGo();

@@ -1,0 +1,381 @@
+/**
+ * The phone's Work list (#3089): one row per conversation with an agent, in
+ * the desktop Work list's order and groups (`@/lib/work/conversationList`,
+ * `@/lib/work/workSections`). What waits for the person is on top, then the
+ * person's pins, then each project's agents, a lead before its workers.
+ *
+ * Its rows are the agents home lists (`homeRows`) and the conversations their
+ * computers keep (`personalInbox.ts`, #2824). An agent only a person can move
+ * forward carries its Needs you card (`needsYou`), whose approval the row
+ * answers in place. Only a card whose agent is still there waits
+ * (`cardWaits`): an exit only says what happened. Agents the desktop's list
+ * leaves out, ended ones that said nothing, are found by Search, and none of
+ * them waits. This file decides and draws nothing on screen.
+ */
+
+import {
+	type RecentListRow,
+	type RecentSource,
+	recentAgent,
+	recentList,
+} from "@/lib/team/recentConversations";
+import {
+	agentKey,
+	type ListAgent,
+	type ListDirect,
+	type WorkConversationRow,
+	workConversationList,
+} from "@/lib/work/conversationList";
+import { noChoices, organizeWorkRows, type WorkRowProject } from "@/lib/work/workSections";
+import type { UnifiedSource } from "./allSessions";
+import { opensChatOnly } from "./chat";
+import type { CensusModel } from "./censusView";
+import { type KeyAskCard, keyAskCards } from "./homeKeyAsk";
+import { homeNodeOf, managerNodeOf } from "./homeRelations";
+import {
+	cardWaits,
+	type HomeRow,
+	homeRowDisplayState,
+	homeRows,
+	markedAgentId,
+	type NeedsYouCard,
+	needsYou,
+} from "./homeProjection";
+
+/** One row of the list. */
+export interface WorkItem {
+	/** Names the row while its agent comes or goes. */
+	readonly key: string;
+	/** Its agent as home lists it, when it does. */
+	readonly view?: HomeRow;
+	/** Its conversation with the person, when the agent said something. */
+	readonly talk?: RecentListRow;
+	/** What its agent asks the person, or why it stopped, when its computer
+	 * says. */
+	readonly card?: NeedsYouCard;
+	/** Something waits for the person: words not read, a question with no
+	 * answer, or a wait only they can end. */
+	readonly waits: boolean;
+	/** When its newest word came, else when its agent was last active. */
+	readonly atMs?: number;
+	readonly pinned: boolean;
+}
+
+/** The rows under one heading: the ones the person pinned, one project's,
+ * or the rows whose project no computer names. */
+export interface WorkItemGroup {
+	/** Names it among the list's groups: its fold is kept by it. */
+	readonly key: string;
+	/** A project's name; absent for the pinned ones and where no project is
+	 * known. */
+	readonly name?: string;
+	/** The rows the person pinned, as the list orders them. */
+	readonly pinned?: true;
+	readonly items: readonly WorkItem[];
+	/** The rows that stand under their lead, the row before them, by
+	 * `WorkItem.key`. */
+	readonly under: ReadonlySet<string>;
+}
+
+export interface WorkList {
+	/** The rows on top, under no heading: the conversation the person just
+	 * started, then what waits for them. */
+	readonly top: readonly WorkItem[];
+	/** Every other row of the desktop's list, in its groups: the pinned
+	 * ones, each project by name, then the rows of no known project. A
+	 * project is its name: one repository on several computers is one group. */
+	readonly groups: readonly WorkItemGroup[];
+	/** The agents that list leaves out, newest activity first: reached by
+	 * Search only. */
+	readonly others: readonly WorkItem[];
+	/** How many rows wait for the person. */
+	readonly waiting: number;
+}
+
+interface WorkAgent extends ListAgent {
+	readonly view: HomeRow;
+}
+
+/** An agent this phone can't reach, or hasn't yet, is not called ended. One
+ * whose computer lists it ended is, and so is one whose provider the Host
+ * recorded exiting on its own: that terminal has no agent left in it. */
+function sessionOf(view: HomeRow): ListAgent["session"] {
+	const state = homeRowDisplayState(view);
+	if (state === "exited" || view.need?.reason === "unexpected_exit") return "ended";
+	return !view.row.source.reachable || state === "unknown" ? "unreached" : "live";
+}
+
+/** A row key's own spelling, kept apart from the conversations'. */
+const rowKey = (view: HomeRow): string => `row\n${view.row.key}`;
+
+export interface WorkListOptions {
+	/** A conversation to put on top of all but the pinned ones, by its key
+	 * (`recentKey`): one the person just started (#3125), for as long as it
+	 * leads (`leadingTalk` in `homeListing.ts`). */
+	readonly first?: string;
+}
+
+type WorkRow = WorkConversationRow<WorkAgent, ListDirect>;
+
+function workList(
+	rows: readonly HomeRow[],
+	said: readonly RecentSource[],
+	cards: readonly NeedsYouCard[],
+	{ first }: WorkListOptions = {},
+): WorkList {
+	const cardOf = new Map(cards.map((card) => [card.view.row.key, card]));
+	// A conversation names its agent by its id alone, as home matched them
+	// (`homeTalks`): one agent is listed once among every computer.
+	const ids = new Set<string>();
+	const listed = rows.map((view) => {
+		const marked = markedAgentId(view);
+		const id = marked !== undefined && !ids.has(marked) ? marked : rowKey(view);
+		ids.add(id);
+		return { view, id };
+	});
+	// Who manages whom, as home's forest reads it: by the Agent a computer
+	// names, else by the row.
+	const idOfNode = new Map<string, string>();
+	for (const { view, id } of listed) if (!idOfNode.has(homeNodeOf(view))) idOfNode.set(homeNodeOf(view), id);
+	const projectOfAgent = new Map<string, string>();
+	const agents = listed.map(({ view, id }): WorkAgent => {
+		const manager = managerNodeOf(view);
+		const lead = manager === undefined ? undefined : idOfNode.get(manager);
+		const card = cardOf.get(view.row.key);
+		if (view.projectName) projectOfAgent.set(id, view.projectName);
+		return {
+			id,
+			profile: "",
+			// The phone isn't told the order of the pins: with one place for
+			// all, they keep the list's order.
+			...(view.pinned === true ? { pinned: 0 } : {}),
+			managed: (view.agent?.path?.length ?? 0) > 0,
+			...(lead === undefined || lead === id ? {} : { lead: agentKey("", lead) }),
+			leads: view.agent?.managed !== undefined,
+			needsPerson: card !== undefined && cardWaits(card),
+			session: sessionOf(view),
+			...(view.activityAt === undefined ? {} : { activityAt: view.activityAt }),
+			view,
+		};
+	});
+	const talks = new Map<string, RecentListRow>();
+	const directs = recentList(said).map((talk): ListDirect => {
+		talks.set(talk.key, talk);
+		return { ...talk.row, key: talk.key, source: { profile: "" } };
+	});
+	const list = workConversationList(agents, directs);
+	const shown = new Set<string>();
+	const keys = new Set<string>();
+	const itemOf = new Map<WorkRow, WorkItem>();
+	for (const row of list.rows) {
+		const view = row.agent?.view;
+		if (view) shown.add(view.row.key);
+		// Two conversations with one agent, from two computers, keep a row
+		// each.
+		const key = keys.has(row.key) && row.direct ? row.direct.key : row.key;
+		keys.add(key);
+		itemOf.set(
+			row,
+			item(key, view, row.direct && talks.get(row.direct.key), view && cardOf.get(view.row.key), row.waits, row.atMs),
+		);
+	}
+	const items = (group: readonly WorkRow[]) => group.flatMap((row) => itemOf.get(row) ?? []);
+	// A conversation with an agent whose row stands elsewhere, such as a
+	// second computer's with it, is of that agent's project too.
+	const projectOf = (row: WorkRow): WorkRowProject | undefined => {
+		const talkedTo = row.direct && recentAgent(row.direct)?.agentId;
+		const name = row.agent?.view.projectName ?? (talkedTo === undefined ? undefined : projectOfAgent.get(talkedTo));
+		return name ? { id: name, name } : undefined;
+	};
+	const organized = organizeWorkRows(list, noChoices, projectOf);
+	let top = items(organized.urgent);
+	let groups = organized.groups.map(
+		(group): WorkItemGroup => ({
+			key: group.key,
+			...(group.name === undefined ? {} : { name: group.name }),
+			...(group.pinned ? { pinned: true } : {}),
+			items: items(group.rows),
+			under: new Set(items(group.rows.filter((row) => row.agent && group.under.has(row.key))).map((each) => each.key)),
+		}),
+	);
+	// The conversation just started stands on top, out of its group: a group
+	// may be far down the list, or folded.
+	const started = first === undefined ? undefined : [...itemOf.values()].find((each) => each.talk?.key === first);
+	if (started && !started.pinned) {
+		top = [started, ...top.filter((each) => each !== started)];
+		groups = groups.flatMap((group) => {
+			if (!group.items.includes(started)) return [group];
+			const kept = group.items.filter((each) => each !== started);
+			return kept.length ? [{ ...group, items: kept }] : [];
+		});
+	}
+	const others = rows
+		.filter((view) => !shown.has(view.row.key))
+		.map((view) => item(rowKey(view), view, undefined, cardOf.get(view.row.key), false, undefined))
+		.sort((a, b) => (b.atMs ?? 0) - (a.atMs ?? 0));
+	return { top, groups, others, waiting: [...itemOf.values()].filter((each) => each.waits).length };
+}
+
+function item(
+	key: string,
+	view: HomeRow | undefined,
+	talk: RecentListRow | undefined,
+	card: NeedsYouCard | undefined,
+	waits: boolean,
+	atMs: number | undefined,
+): WorkItem {
+	const at = atMs ?? view?.activityAt;
+	return {
+		key,
+		...(view ? { view } : {}),
+		...(talk ? { talk } : {}),
+		...(card ? { card } : {}),
+		waits,
+		...(at === undefined ? {} : { atMs: at }),
+		pinned: view?.pinned === true,
+	};
+}
+
+/** What a row calls its agent: home's title for it, else the name its
+ * conversation gives it. Undefined when neither says. */
+export function workItemName(item: WorkItem): string | undefined {
+	if (item.view) return item.view.row.title;
+	const party = item.talk && recentAgent(item.talk.row);
+	return party?.name ?? party?.agentId;
+}
+
+/** The newest words of the row's conversation, as one paragraph. */
+export function workItemWords(item: WorkItem): string | undefined {
+	const text = item.talk?.row.newest.text.replace(/\s+/g, " ").trim();
+	return text || undefined;
+}
+
+/** The paired computer whose list or conversations hold the row. */
+export function workItemComputer(item: WorkItem): string | undefined {
+	const view = item.view;
+	if (view) {
+		const source = view.row.source;
+		return view.listedBy?.label ?? (source.kind === "hub" ? source.hubLabel : source.serverLabel);
+	}
+	return item.talk?.source.label;
+}
+
+/** The way a row opens: its conversation, else its agent's session where it
+ * opens, as home's rows did: a session ready to attach, or an agent whose
+ * computer serves its chat. Undefined for a row that opens nothing now. */
+export function workItemOpens(
+	item: WorkItem,
+): { readonly talk: RecentListRow } | { readonly source: UnifiedSource } | undefined {
+	if (item.talk) return { talk: item.talk };
+	const source = item.view?.row.source;
+	return source?.reachable && (source.session.ready || opensChatOnly(source.session))
+		? { source }
+		: undefined;
+}
+
+/** A quick scope of Search. */
+export type WorkScope =
+	| { readonly kind: "waiting" }
+	| { readonly kind: "working" }
+	| { readonly kind: "pinned" }
+	| { readonly kind: "computer"; readonly label: string };
+
+export interface WorkSearch {
+	readonly query: string;
+	readonly scope?: WorkScope;
+}
+
+/** Every row Search reaches, in the list's order. */
+export function workItems(list: WorkList): readonly WorkItem[] {
+	return [...list.top, ...list.groups.flatMap((group) => group.items), ...list.others];
+}
+
+/** The names rows on more than one computer share: such a row says which
+ * computer it is on, or two would look the same. */
+export function namesOnSeveralComputers(list: WorkList): ReadonlySet<string> {
+	const computers = new Map<string, Set<string | undefined>>();
+	for (const item of workItems(list)) {
+		const name = workItemName(item);
+		if (name === undefined) continue;
+		const seen = computers.get(name) ?? new Set();
+		seen.add(workItemComputer(item));
+		computers.set(name, seen);
+	}
+	return new Set([...computers].filter(([, seen]) => seen.size > 1).map(([name]) => name));
+}
+
+const working = (item: WorkItem): boolean =>
+	item.view !== undefined && homeRowDisplayState(item.view) === "working";
+
+/** Whether the row's agent works now and nothing waits for the person: its
+ * conversation's row then says so, in place of its newest words. */
+export function workItemWorks(item: WorkItem): boolean {
+	return !item.waits && working(item);
+}
+
+function inScope(item: WorkItem, scope: WorkScope | undefined): boolean {
+	switch (scope?.kind) {
+		case undefined:
+			return true;
+		case "waiting":
+			return item.waits;
+		case "working":
+			return working(item);
+		case "pinned":
+			return item.pinned;
+		case "computer":
+			return workItemComputer(item) === scope.label;
+	}
+}
+
+/** The rows whose agent's name, newest words or project hold every word of
+ * the query, in the scope, in the list's order. */
+export function searchWork(list: WorkList, search: WorkSearch): readonly WorkItem[] {
+	const words = search.query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+	return workItems(list).filter((item) => {
+		if (!inScope(item, search.scope)) return false;
+		if (words.length === 0) return true;
+		const haystack = [workItemName(item), workItemWords(item), item.view?.projectName]
+			.filter(Boolean)
+			.join("\n")
+			.toLocaleLowerCase();
+		return words.every((word) => haystack.includes(word));
+	});
+}
+
+/** How many rows each quick scope holds, and the computers to scope by, in
+ * the order the list first names them. */
+export function workScopes(list: WorkList): {
+	readonly waiting: number;
+	readonly working: number;
+	readonly pinned: number;
+	readonly computers: readonly string[];
+} {
+	const items = workItems(list);
+	const computers = new Set<string>();
+	for (const each of items) {
+		const computer = workItemComputer(each);
+		if (computer) computers.add(computer);
+	}
+	return {
+		waiting: items.filter((each) => each.waits).length,
+		working: items.filter(working).length,
+		pinned: items.filter((each) => each.pinned).length,
+		computers: [...computers],
+	};
+}
+
+/** Home as the Work list draws it: every row its computers list,
+ * whatever Space a computer seats it in, the agents that wait on the person,
+ * and the server keys that do. */
+export function projectWork(
+	model: Pick<CensusModel, "census" | "hubs" | "layout" | "held" | "arranged" | "said">,
+	options: WorkListOptions = {},
+): { readonly rows: readonly HomeRow[]; readonly list: WorkList; readonly keys: readonly KeyAskCard[] } {
+	const { rows } = homeRows(model);
+	return {
+		rows,
+		list: workList(rows, model.said ?? [], needsYou(rows), options),
+		keys: keyAskCards(model.hubs),
+	};
+}

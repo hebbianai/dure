@@ -130,15 +130,6 @@ export function opensChatOnly(
   return session.agent_chat === true || (session.last_conversation === true && !session.ready);
 }
 
-/**
- * Whether a computer answers for what this row's agent last said: from the
- * transcript it serves (`conversation`), or from a chat-owned agent's own
- * timeline. `finalResponses.ts` reads either.
- */
-export function servesLastAnswer(session: Pick<HubProbeSession, "conversation" | "agent_chat">): boolean {
-  return session.conversation === true || session.agent_chat === true;
-}
-
 /** How often an open chat asks again while nothing else has told it to. */
 export const CHAT_POLL_INTERVAL_MS = 15_000;
 

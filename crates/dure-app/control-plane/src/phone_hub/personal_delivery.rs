@@ -78,13 +78,18 @@ pub(crate) async fn read_chat_input(
 ) -> Result<ChatInputProgress, BackendDispatchError> {
     let session = &binding.interaction_session_id;
     let original = AgentClientMessageIdV1::new(input_id).map_err(unreadable)?;
+    let original_effect = state
+        .store
+        .agent_input_effect(session, &original)
+        .await
+        .map_err(unreadable)?;
     // A refused steer keeps its journal and queues one second ID. Read that
     // first, so a refused attempt never hides the input that still waits.
     let mut ids = Vec::new();
     if let Ok(queued) = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(input_id)) {
         ids.push(queued);
     }
-    ids.push(original);
+    ids.push(original.clone());
     for id in ids {
         let input = state
             .store
@@ -92,11 +97,35 @@ pub(crate) async fn read_chat_input(
             .await
             .map_err(unreadable)?;
         if input.is_some() {
-            let effect = state
-                .store
-                .agent_input_effect(session, &id)
-                .await
-                .map_err(unreadable)?;
+            // A previous backend may have queued a retry after losing the
+            // acknowledgement. That waiting copy is not a confirmed refusal.
+            // Keep actual delivery or withdrawal of a fallback authoritative.
+            if id != original
+                && matches!(&input, Some(AgentInputReceiptV1::Queued { receipt })
+                    if receipt.state == AgentQueuedTurnStateV1::Queued)
+                && original_effect.as_ref().is_some_and(|effect| {
+                    dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
+                })
+            {
+                let input = state
+                    .store
+                    .inspect_agent_input(session, &original)
+                    .await
+                    .map_err(unreadable)?;
+                return Ok(ChatInputProgress {
+                    input,
+                    effect: original_effect,
+                });
+            }
+            let effect = if id == original {
+                original_effect
+            } else {
+                state
+                    .store
+                    .agent_input_effect(session, &id)
+                    .await
+                    .map_err(unreadable)?
+            };
             return Ok(ChatInputProgress { input, effect });
         }
     }
@@ -149,6 +178,16 @@ impl Recipient {
         match self {
             Self::Chat(page) => {
                 let progress = read_chat_input(state, &page.binding, &ids.input_id).await?;
+                // A recorded input is not provider acceptance. Keep the
+                // delivery notice after a crash leaves its effect uncertain.
+                if progress.effect.as_ref().is_some_and(|effect| {
+                    matches!(
+                        effect.state,
+                        AgentTurnEffectStateV1::Prepared | AgentTurnEffectStateV1::Uncertain
+                    ) || dure_app::agent_input_is_unconfirmed(effect.provider_receipt.as_ref())
+                }) {
+                    return Ok(Some("delivery.unconfirmed"));
+                }
                 let waiting = match &progress.input {
                     Some(AgentInputReceiptV1::Queued { receipt }) => {
                         receipt.state == AgentQueuedTurnStateV1::Queued

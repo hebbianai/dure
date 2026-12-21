@@ -1,7 +1,7 @@
 [package]
 name = "dure"
 license = "Apache-2.0"
-version = "0.3.4"
+version = "0.3.5"
 description = "Multi-agent AI workspace IDE"
 authors = ["kattpish"]
 edition = "2021"
@@ -116,6 +116,21 @@ memchr = "2.8.2"
 # Windows app saves pastes and drops with it too.
 dure-private-files = { path = "../crates/dure-app/private-files" }
 
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# The menu bar item, or tray icon, the frontend draws (`src/menu_bar.rs`). It
+# stays off the common `tauri` line above, the macos-private-api allowlist
+# contract that tauri-build and scripts/linux-desktop-contract.test.mjs read;
+# tauri-build leaves `tray-icon` out of that check (tauri-build 2.7.4
+# src/manifest.rs), and the tray exists on desktops alone. `tauri build`
+# writes the configuration's allowlist features into every `tauri` line,
+# this one too, so it names macos-private-api as well: otherwise each app
+# build changes this file and the Dure CLI staging refuses the checkout.
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
+# The quick message box's system-wide shortcut (`src/quick_message.rs`). Only
+# that module's commands hold a shortcut: no capability grants a page the
+# plugin's own commands.
+tauri-plugin-global-shortcut = "2"
+
 [target.'cfg(unix)'.dependencies]
 # The phone hub this app hosts (`src/hub`), and the transcript reads and
 # follows its conversation views and the hub share (`src/conv`). The app
@@ -177,6 +192,11 @@ objc2-app-kit = { version = "0.3", features = [
   "NSPasteboardItem",
   "NSImageRep",
   "NSBitmapImageRep",
+  # The app the quick message box comes forward over gets the front back
+  # when the box hides (quick_message/front.rs).
+  "NSRunningApplication",
+  "NSWorkspace",
+  "libc",
 ] }
 objc2-foundation = { version = "0.3", features = [
   "NSArray",

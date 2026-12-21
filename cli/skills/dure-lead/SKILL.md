@@ -118,16 +118,21 @@ letter or digit). The branch becomes `agent/work-<issue>` and the worktree
 `<project>/.worktrees/work-<issue>`.
 
 Fill the brief in §7 (`<REPO>`, `<N>`, `<BASE>`, `<CHECKS>`, `<MERGE>`) into a
-file such as `brief-123.md`, keep the whole prompt under 16 KiB, label the issue
-`lead:claimed`, then start the worker:
+local UTF-8 file such as `brief-123.md` under 16 KiB. Pass the file directly so
+the brief stays out of process listings. Label the issue `lead:claimed` and
+start the worker.
 
 ```sh
 gh issue edit 123 --repo OWNER/REPO --add-label lead:claimed
 dure run --project PROJECT_ID --provider claude \
   --name work-123 --worktree work-123 \
   --permission-override bypass_approvals --json \
-  "$(cat brief-123.md)"
+  --prompt-file brief-123.md
 ```
+
+For standard input, use `--prompt-file -` or a positional `-`. A worker started
+by another agent appears in Work under its lead without opening a Space pane.
+Pass `--space` to request a pane. Closing a pane never stops its agent.
 
 Remove the label again if `dure run` fails, so a second lead never starts a
 second worker on the same issue.

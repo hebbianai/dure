@@ -576,8 +576,11 @@ async fn a_widening_reader_reads_every_open_native_agent_and_recovery_still_read
         hosts.show(name, usage_limit("attention-3"));
     }
     let (wake, mut wakes) = tokio::sync::mpsc::unbounded_channel();
-    let mut recovery =
-        crate::agent_recovery::NativeFailures::new(wake, hosts.state.native_limits.clone());
+    let mut recovery = crate::agent_recovery::NativeFailures::new(
+        wake,
+        hosts.state.native_limits.clone(),
+        Arc::clone(&hosts.state.native_recovery_watches),
+    );
     let mut recorder = Recorder::widening();
     let mut pass = HostPass::default();
     pass.read(
@@ -604,8 +607,11 @@ async fn an_unreadable_authority_of_an_agent_only_the_widening_lists_skips_only_
     }
     hosts.corrupt_authority("b").await;
     let (wake, mut wakes) = tokio::sync::mpsc::unbounded_channel();
-    let mut recovery =
-        crate::agent_recovery::NativeFailures::new(wake, hosts.state.native_limits.clone());
+    let mut recovery = crate::agent_recovery::NativeFailures::new(
+        wake,
+        hosts.state.native_limits.clone(),
+        Arc::clone(&hosts.state.native_recovery_watches),
+    );
     let mut recorder = Recorder::widening();
     let mut pass = HostPass::default();
     pass.read(
@@ -1227,4 +1233,299 @@ async fn a_healthy_reading_drops_an_absence() {
         .unwrap();
     assert_eq!(hosts.probes(), vec![names(&["a"])]);
     assert_eq!(recorder.last(), (true, names(&["a"])));
+}
+
+/// The Host of `name` healthy, reporting `conversation` for `provider` on the
+/// exact generation its checkpoint names.
+fn healthy_with_conversation(
+    name: &str,
+    provider: &str,
+    conversation: &str,
+    runtime: Value,
+) -> Value {
+    let mut result = healthy(name, runtime);
+    result["providerConversationIdentity"] = json!({
+        "session_id": format!("{name}-session"),
+        "workspace_id": format!("{name}-workspace"),
+        "runner_principal": format!("{name}-runner"),
+        "runner_instance": format!("{name}-instance"),
+        "channel_epoch": "1",
+        "host_instance_id": format!("{name}-host"),
+        "terminal_epoch": format!("{name}-terminal"),
+        "revision": "2",
+        "observed_through_output_seq": "9",
+        "provider_id": provider,
+        "conversation_id": conversation,
+        "source": "provider_event",
+    });
+    result
+}
+
+/// A terminal Agent that moves to another conversation in the same process
+/// (such as Claude's `/clear`) and later exits on its own keeps the newer
+/// conversation on its checkpoint binding (#2366), even with no recovery
+/// policy and no paired phone.
+#[tokio::test]
+async fn host_pass_follows_provider_conversation_changes_across_clear_and_self_exit() {
+    let mut hosts = FakeHosts::new().await;
+    let agent_id = hosts.add("a", OTHER).await;
+    hosts.answer(
+        "a",
+        healthy_with_conversation("a", OTHER, "conv-before-clear", resting(1)),
+    );
+    let mut pass = HostPass::default();
+    let mut conversations = ProviderConversations;
+    pass.read(
+        &hosts.state,
+        &mut [&mut conversations as &mut dyn HostReader],
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosts.probes(), vec![names(&["a"])]);
+    let authority = hosts
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        authority.binding.provider_conversation_id.as_deref(),
+        Some("conv-before-clear")
+    );
+    assert_eq!(authority.binding.binding_generation, 1);
+
+    // The same Host generation switches to a new conversation in process.
+    hosts.answer(
+        "a",
+        healthy_with_conversation("a", OTHER, "conv-after-clear", resting(2)),
+    );
+    pass.read(
+        &hosts.state,
+        &mut [&mut conversations as &mut dyn HostReader],
+    )
+    .await
+    .unwrap();
+    let authority = hosts
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        authority.binding.provider_conversation_id.as_deref(),
+        Some("conv-after-clear")
+    );
+    assert_eq!(authority.binding.binding_generation, 1);
+
+    // The Agent exits on its own without a Dure stop: the Host is archived,
+    // and the binding still names the conversation from after /clear.
+    hosts.answer("a", probed("a", "exited"));
+    pass.read(
+        &hosts.state,
+        &mut [&mut conversations as &mut dyn HostReader],
+    )
+    .await
+    .unwrap();
+    assert_eq!(hosts.archived(), names(&["a"]));
+    let authority = hosts
+        .state
+        .store
+        .agent_checkpoint_binding_authority(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        authority.binding.provider_conversation_id.as_deref(),
+        Some("conv-after-clear")
+    );
+}
+
+#[tokio::test]
+async fn host_pass_ignores_mismatched_or_malformed_provider_conversation_identity() {
+    let mut hosts = FakeHosts::new().await;
+    let agent_id = hosts.add("a", OTHER).await;
+    hosts.answer(
+        "a",
+        healthy_with_conversation("a", OTHER, "conv-initial", resting(1)),
+    );
+    let mut pass = HostPass::default();
+    let mut recorder = Recorder::widening();
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(
+        hosts
+            .state
+            .store
+            .agent_checkpoint_binding_authority(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .binding
+            .provider_conversation_id
+            .as_deref(),
+        Some("conv-initial")
+    );
+
+    // Mismatched terminal_epoch inside providerConversationIdentity.
+    let mut stale_epoch = healthy_with_conversation("a", OTHER, "conv-stale-epoch", resting(2));
+    stale_epoch["providerConversationIdentity"]["terminal_epoch"] = "other-terminal".into();
+    hosts.answer("a", stale_epoch);
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+    assert_eq!(
+        hosts
+            .state
+            .store
+            .agent_checkpoint_binding_authority(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .binding
+            .provider_conversation_id
+            .as_deref(),
+        Some("conv-initial")
+    );
+
+    // Mismatched provider_id.
+    hosts.answer(
+        "a",
+        healthy_with_conversation("a", RECOVERING, "conv-wrong-provider", resting(3)),
+    );
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+    assert_eq!(
+        hosts
+            .state
+            .store
+            .agent_checkpoint_binding_authority(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .binding
+            .provider_conversation_id
+            .as_deref(),
+        Some("conv-initial")
+    );
+
+    // Malformed conversation identity does not fail the batch or hide readings.
+    let mut malformed = healthy("a", resting(4));
+    malformed["providerConversationIdentity"] = json!({ "conversation_id": "" });
+    hosts.answer("a", malformed);
+    pass.read(&hosts.state, &mut [&mut recorder as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(recorder.last(), (true, names(&["a"])));
+    assert_eq!(
+        hosts
+            .state
+            .store
+            .agent_checkpoint_binding_authority(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .binding
+            .provider_conversation_id
+            .as_deref(),
+        Some("conv-initial")
+    );
+}
+
+#[tokio::test]
+async fn host_pass_skips_conversation_write_while_agent_operation_lock_is_held() {
+    let mut hosts = FakeHosts::new().await;
+    let agent_id = hosts.add("a", OTHER).await;
+    hosts.answer(
+        "a",
+        healthy_with_conversation("a", OTHER, "conv-while-locked", resting(1)),
+    );
+    let mut pass = HostPass::default();
+    let mut conversations = ProviderConversations;
+
+    let guard = hosts.state.agent_operations.try_acquire(&agent_id).unwrap();
+    pass.read(
+        &hosts.state,
+        &mut [&mut conversations as &mut dyn HostReader],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hosts
+            .state
+            .store
+            .agent_checkpoint_binding_authority(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .binding
+            .provider_conversation_id,
+        None
+    );
+
+    drop(guard);
+    pass.read(
+        &hosts.state,
+        &mut [&mut conversations as &mut dyn HostReader],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        hosts
+            .state
+            .store
+            .agent_checkpoint_binding_authority(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .binding
+            .provider_conversation_id
+            .as_deref(),
+        Some("conv-while-locked")
+    );
+}
+
+#[tokio::test]
+async fn host_pass_hands_converged_conversation_to_readers_in_the_same_pass() {
+    struct ConversationCapture(Vec<Option<String>>);
+
+    impl HostReader for ConversationCapture {
+        fn widens(&mut self, _: &ServiceState) -> bool {
+            true
+        }
+
+        fn wants(
+            &mut self,
+            _: &ServiceState,
+            _: &NativeTerminalAgentV1,
+            authority: Option<&AgentCheckpointBindingAuthorityV1>,
+        ) -> bool {
+            authority.is_some()
+        }
+
+        fn read(&mut self, _: &ServiceState, reading: &HostReading) {
+            self.0
+                .push(reading.authority.binding.provider_conversation_id.clone());
+        }
+
+        fn finish(&mut self, _: bool) {}
+    }
+
+    let mut hosts = FakeHosts::new().await;
+    hosts.add("a", OTHER).await;
+    hosts.answer(
+        "a",
+        healthy_with_conversation("a", OTHER, "conv-fresh", resting(1)),
+    );
+    let mut capture = ConversationCapture(Vec::new());
+    HostPass::default()
+        .read(&hosts.state, &mut [&mut capture as &mut dyn HostReader])
+        .await
+        .unwrap();
+    assert_eq!(capture.0, vec![Some("conv-fresh".into())]);
 }

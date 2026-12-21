@@ -91,7 +91,10 @@ worktree, or with paths that can name the same file, and exits 3 when there is
 any overlap (0 none, 2 not claimed). The overlap check errs toward reporting:
 a character class or `**` counts as a possible match. A claim stays until its
 holder or anyone else runs `dure claim --release HOLDER`; it does not expire
-with its Session.
+with its Session. Without HOLDER, `dure claim --release` releases this
+Session's claim or, when it holds none, the one claim recorded for this
+checkout, such as one you made in an earlier Session; when there are several,
+it lists each with the command that releases it.
 
 ## Check disk space and reclaim finished worktrees
 
@@ -168,6 +171,11 @@ Stopping an Agent does not submit a completion report for its assigned work.
 ```sh
 # Uses the project containing the current directory.
 dure run "implement user authentication"
+
+# Keep a brief out of process listings. The CLI reads local UTF-8 input,
+# even when the agent runs on another computer.
+dure run --prompt-file brief.md
+dure run --prompt-file - < brief.md
 
 # Select a registered project by stable ID or a directory within its root.
 dure run --project project-id --provider codex "implement feature X"
@@ -410,19 +418,21 @@ Generated worktrees inside a checkout are excluded through Git's local
 `info/exclude`, shared by interactive and scheduled Runs. This preserves tracked
 ignore files and the index; files already tracked before the fix stay tracked.
 
-Pane placement is a separate client-only result. Inside an exact Hmux pane,
-omitting `--space` opens the new Agent in the same Space. The client prefers
+Pane placement is a separate client-only result. When a person runs the command
+in a plain Hmux terminal pane, omitting `--space` opens the Agent in the same Space. The client prefers
 splitting the invoking pane right or below, targeting at least 480×300 px per
 pane. If neither split fits, it chooses another fitting pane. A full Space uses
 the best available split; this does not create another Space or rearrange the
 existing layout. Explicit split directions and drop positions are respected.
-A worker started from its lead's pane joins the lead's worker column, a grid
+A worker explicitly placed in its lead's Space joins the lead's worker column, a grid
 beside the lead. Once one more worker would make those cells smaller than
 about 220×160 px, `dure run` gives the new worker no pane: it exits 0 with
 `presentation.state: background` and `reason: worker_column_full`, the worker
 keeps running, and the lead's pane header counts it as "+N workers", which
 opens the lead's workers in Work. `dure runs open` still places it.
-Outside a provable pane, the Run remains headless. A headless Run uses the
+An agent started by another agent opens no Space pane by default and appears in
+Work under its lead. Pass `--space` to open a pane. Closing a pane never stops
+its agent. Outside a provable pane, the Run remains headless. A headless Run uses the
 provider's chat runtime when the host has one and has no Session; read it with
 `dure transcript <agent-id>`, inspect it with `dure runs show <agent-id>` and
 wait for its next finished turn with `dure wait <agent-id>`, not `dure read`. A local Run the connected app adopts stays a terminal
@@ -1712,6 +1722,15 @@ dure notify --option "Add the column now" --option "Wait for the backfill" "Whic
 dure notify --field "Day=Monday" --field "Time" "When should the release go out?"
 ```
 
+The person can keep an answer as decided for the project, for every agent of
+it. A question asked in a project with decisions you have not read is not
+sent: `dure notify` exits 3 and prints them, with the command that sends your
+question anyway. If one of them answers it, go on as decided and say so where
+you would have asked ("As you decided on Dec 20: start fresh."); otherwise run
+that command. A decision is never a permission: mark a question that asks leave
+to spend money, delete, publish, give access or sign in with `--permission`,
+which always goes out and is answered each time.
+
 Notify when the person has to act or would want to know now: a decision only
 they can make, a blocker you cannot clear, or the end of long work they are
 waiting on. Do not notify:
@@ -1728,10 +1747,13 @@ refused with exit 2. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour, and while 256 senders have each sent within the hour, a
 new sender waits; past that the message is neither kept nor shown, and its
 receipt carries `retryAfterMs`. A computer shows at most 6 at once, then 1 a
-minute, and 100 a UTC day, for all its senders together; past that, an agent's
-message is still kept, without a notification, and its receipt's
-`computerLimit` names the limit (`pace` or `day`), its `most` and
-`againInMs` until notifications go again: do not send it again. Your first 3
+minute, and 100 a UTC day, for all its senders together. Past either limit,
+your message is still kept. A burst over the pace limit stays quiet. After
+the daily limit, Dure sends a count of new messages in Work at most once
+every 10 minutes. The receipt's `summary` gives the count, time (`atMs` in
+Unix milliseconds) and whether the summary is still `pending`. The receipt's
+`computerLimit` names the limit (`pace` or `day`), its `most` and `againInMs`
+until individual notifications resume. Do not send it again. Your first 3
 messages after the person wrote to you answer them, and the limits of the
 computer that runs you do not hold back their notifications; on a server, the
 phone part still counts against the person's computer's limits. A message from a muted agent, or while

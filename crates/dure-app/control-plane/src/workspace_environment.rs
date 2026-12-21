@@ -49,8 +49,22 @@ pub(crate) async fn invoke(
         .projects_catalog_path
         .parent()
         .ok_or("environment_store_unavailable")?;
-    dispatch(root, &state.scope_id, &state.descriptor.generation, body)
-        .map_err(BackendDispatchError::terminal)
+    dispatch(root, &state.scope_id, &state.descriptor.generation, body).map_err(dispatch_error)
+}
+
+fn dispatch_error(error: recipe::RecipeError) -> BackendDispatchError {
+    let mut failure = BackendDispatchError::terminal(error.code);
+    if error.recipe.is_some() || error.field.is_some() {
+        let mut details = serde_json::Map::new();
+        if let Some(recipe) = error.recipe {
+            details.insert("recipe".into(), json!(recipe));
+        }
+        if let Some(field) = error.field {
+            details.insert("field".into(), json!(field));
+        }
+        failure = failure.with_details(Value::Object(details));
+    }
+    failure
 }
 
 fn dispatch(
@@ -58,16 +72,16 @@ fn dispatch(
     scope: &str,
     generation: &str,
     body: &Value,
-) -> Result<Value, &'static str> {
+) -> Result<Value, recipe::RecipeError> {
     let mut fields = body
         .as_object()
         .cloned()
         .ok_or("environment_request_invalid")?;
     if fields.remove("schemaVersion") != Some(json!(1)) {
-        return Err("environment_request_invalid");
+        return Err("environment_request_invalid".into());
     }
-    let action: Action =
-        serde_json::from_value(Value::Object(fields)).map_err(|_| "environment_request_invalid")?;
+    let action: Action = serde_json::from_value(Value::Object(fields))
+        .map_err(|_| recipe::RecipeError::code("environment_request_invalid"))?;
     let store = Store::open(root)?;
     match action {
         Action::Recipes { project_path } => {
@@ -105,7 +119,7 @@ fn dispatch(
                             }
                         }
                         Err("environment_busy") => {}
-                        Err(error) => return Err(error),
+                        Err(error) => return Err(error.into()),
                     }
                 }
             }
@@ -120,7 +134,7 @@ fn dispatch(
             idempotency_key,
         } => {
             if !recipe::label(&name) || !recipe::token(&idempotency_key) {
-                return Err("environment_request_invalid");
+                return Err("environment_request_invalid".into());
             }
             let project_path = recipe::project_root(&project_path)?;
             let mut identity = Sha256::new();
@@ -135,19 +149,19 @@ fn dispatch(
                     || record.recipe.digest != recipe_digest
                     || record.name != name
                 {
-                    return Err("environment_idempotency_conflict");
+                    return Err("environment_idempotency_conflict".into());
                 }
                 return Ok(json!({ "schemaVersion": 1, "environment": projection(&record) }));
             }
             if store.list()?.len() >= 512 {
-                return Err("environment_store_full");
+                return Err("environment_store_full".into());
             }
             let captured = recipe::catalog(&project_path)?
                 .into_iter()
                 .find(|recipe| recipe.id == recipe_id)
                 .ok_or("environment_recipe_not_found")?;
             if captured.digest != recipe_digest {
-                return Err("environment_recipe_changed");
+                return Err("environment_recipe_changed".into());
             }
             let lock = store.lock(&id)?;
             let time = now_ms().map_err(|_| "environment_clock_unavailable")?;
@@ -188,22 +202,22 @@ fn dispatch(
                 || !recipe::token(&idempotency_key)
                 || !["suspend", "resume", "destroy"].contains(&operation.as_str())
             {
-                return Err("environment_request_invalid");
+                return Err("environment_request_invalid".into());
             }
             let existing = store.read(&id)?.ok_or("environment_not_found")?;
             if existing.last_action_key == idempotency_key {
                 if existing.last_action != operation {
-                    return Err("environment_idempotency_conflict");
+                    return Err("environment_idempotency_conflict".into());
                 }
                 return Ok(json!({ "schemaVersion": 1, "environment": projection(&existing) }));
             }
             let lock = store.lock(&id)?;
             let mut record = store.read(&id)?.ok_or("environment_not_found")?;
             if record.revision != expected_revision {
-                return Err("environment_revision_changed");
+                return Err("environment_revision_changed".into());
             }
             if record.status.pending() {
-                return Err("environment_operation_interrupted");
+                return Err("environment_operation_interrupted".into());
             }
             match operation.as_str() {
                 "suspend"
@@ -221,7 +235,7 @@ fn dispatch(
                 "destroy" if record.status != Status::Destroyed => {
                     record.status = Status::Destroying
                 }
-                _ => return Err("environment_action_unavailable"),
+                _ => return Err("environment_action_unavailable".into()),
             }
             record.last_action_key = idempotency_key;
             record.last_action = operation.clone();

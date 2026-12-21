@@ -16,7 +16,7 @@ export const BACKEND_ADMISSION_REFUSALS = new Set(Object.keys(STILL_REFUSED));
 /** The pauses before each repeat of a refused request, about four seconds in
  * all: a busy backend frees a slot sooner, and one switching generations
  * hands over in that time. */
-export const ADMISSION_RETRY_PAUSES_MS = [250, 1_000, 3_000];
+const ADMISSION_RETRY_PAUSES_MS = [250, 1_000, 3_000];
 
 /** The last refusal, saying how long it lasted. The request never ran, so the
  * same command can be run again. One that names an older backend it waits for
@@ -43,5 +43,147 @@ export async function requestPastAdmission(request, { pauses = ADMISSION_RETRY_P
       if (attempt === pauses.length) throw stillRefused(error, refusal, pauses);
     }
     await pause(pauses[attempt]);
+  }
+}
+
+/** The refusals that say how the backend is, not what the request is: it is
+ * busy, switching generations, or ran past its own deadline, as while it
+ * starts. A backend marks most other refusals `retry_same` as well (any
+ * control-plane `BackendDispatchError` built from a string), so the
+ * disposition alone would ask again for a request that can never succeed. */
+const FOR_NOW = new Set([...BACKEND_ADMISSION_REFUSALS, "backend_request_deadline_exceeded"]);
+
+/** Whether the backend refused `error`'s request for now: one of FOR_NOW,
+ * which it says the same request should succeed later (`retry_same`, #3099). */
+export function refusedForNow(error) {
+  return error instanceof BackendTransportError && error.code === "backend_transport_remote_error" &&
+    error.details?.disposition === "retry_same" && FOR_NOW.has(error.details?.code);
+}
+
+/** How the requests of one send are asked again within its deadline,
+ * `deadlineMs` from now (#3099). `remainingMs()` is what is left of it, or
+ * undefined with none. `nextPauseMs(attempt, untilDeadline)` is the pause
+ * before try `attempt + 1`, or null when there is none: those of
+ * ADMISSION_RETRY_PAUSES_MS, and with `untilDeadline`, for a refusal for
+ * now, its last again for as long as the next try still starts within the
+ * deadline, by the clock and by the pauses alone. A send waits no longer
+ * than one request of it may. */
+export function askingAgain({ deadlineMs, clock = Date.now }) {
+  const bounded = Number.isFinite(deadlineMs) && deadlineMs > 0;
+  const startedAt = clock();
+  let paused = 0;
+  const remainingMs = () => (bounded ? Math.max(0, deadlineMs - (clock() - startedAt)) : undefined);
+  return {
+    remainingMs,
+    nextPauseMs(attempt, untilDeadline = false) {
+      if (attempt >= ADMISSION_RETRY_PAUSES_MS.length && !(untilDeadline && bounded)) return null;
+      const waitMs = ADMISSION_RETRY_PAUSES_MS[Math.min(attempt, ADMISSION_RETRY_PAUSES_MS.length - 1)];
+      if (bounded && (remainingMs() <= waitMs || paused + waitMs >= deadlineMs)) return null;
+      paused += waitMs;
+      return waitMs;
+    },
+  };
+}
+
+const GENERATION_REPLACED_ERRORS = new Set([
+  "backend_transport_unavailable",
+  "backend_transport_generation_mismatch",
+]);
+
+function admissionRefusalOf(error) {
+  const code =
+    backendRefusalCode(error) ??
+    (error?.code === "backend_transport_remote_error" ? error?.remoteCode : undefined);
+  return BACKEND_ADMISSION_REFUSALS.has(code) ? code : undefined;
+}
+
+function isGenerationReplaced(error) {
+  return GENERATION_REPLACED_ERRORS.has(error?.code) || admissionRefusalOf(error) === "recovering";
+}
+
+function sameBackendGeneration(left, right) {
+  return (
+    left?.profile?.id === right?.profile?.id &&
+    left?.profile?.expected?.generation === right?.profile?.expected?.generation &&
+    left?.profile?.transport?.endpoint?.path === right?.profile?.transport?.endpoint?.path
+  );
+}
+
+/**
+ * The result of a read-only `read(backend)` lookup, repeated when the backend
+ * is busy or switching generations. When `pickBackend` is provided and a read
+ * fails because its chosen backend generation was replaced (`recovering`,
+ * `backend_transport_unavailable`, or `backend_transport_generation_mismatch`),
+ * this re-picks the current backend and repeats ONLY the read-only lookup
+ * (bounded by `pauses`). Never use this for a mutating request that may have
+ * reached a backend.
+ */
+export async function readPastBackendSwitch(
+  read,
+  { backend, pickBackend, onBackend, pauses = ADMISSION_RETRY_PAUSES_MS, pause = sleep } = {},
+) {
+  let current = backend;
+  let needsPick = false;
+  let lastError = null;
+  let lastRefusal;
+  let pauseIndex = 0;
+
+  for (let attempt = 0; ; attempt += 1) {
+    if (needsPick) {
+      let next;
+      try {
+        next = await pickBackend();
+      } catch (pickError) {
+        if (pickError?.code === "recovering" || pickError?.retryable === true) {
+          if (attempt === pauses.length) throw pickError;
+          await pause(pauses[Math.min(pauseIndex, pauses.length - 1)]);
+          pauseIndex += 1;
+          continue;
+        }
+        throw pickError;
+      }
+      if (next?.error && (next.error.code === "recovering" || next.error.retryable === true)) {
+        if (attempt === pauses.length) {
+          return await read(next);
+        }
+        await pause(pauses[Math.min(pauseIndex, pauses.length - 1)]);
+        pauseIndex += 1;
+        continue;
+      }
+      needsPick = false;
+      if (!next?.error && next?.profile && sameBackendGeneration(current, next)) {
+        if (lastRefusal !== "recovering") throw lastError;
+      } else {
+        current = next;
+        onBackend?.(next);
+      }
+    }
+
+    try {
+      return await read(current);
+    } catch (error) {
+      const cause = error?.code === "dure_send_target_unreadable" ? error.cause : error;
+      const refusal = admissionRefusalOf(cause);
+      const replaced = Boolean(pickBackend) && isGenerationReplaced(cause);
+      if (!refusal && !replaced) throw error;
+      if (attempt === pauses.length) {
+        if (refusal && error instanceof BackendTransportError) {
+          throw stillRefused(error, refusal, pauses);
+        }
+        throw error;
+      }
+      lastError = error;
+      lastRefusal = refusal;
+      if (replaced) {
+        needsPick = true;
+        if (refusal === "recovering") {
+          await pause(pauses[Math.min(pauseIndex, pauses.length - 1)]);
+          pauseIndex += 1;
+        }
+      } else {
+        await pause(pauses[Math.min(pauseIndex, pauses.length - 1)]);
+        pauseIndex += 1;
+      }
+    }
   }
 }

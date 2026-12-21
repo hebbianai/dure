@@ -2,13 +2,14 @@
 //! delivery keeps an exact inspection of.
 //!
 //! A terminal child's outcome lives in its Hmux Host. Delivery inspects that
-//! Host exactly once and keeps the inspection. The Host pass
-//! ([`crate::host_pass`]) already reads the same Hosts in batches: every 15 s,
-//! and every 5 s while they work. So delivery doesn't inspect a child again
-//! until the pass reads its Host showing another outcome than the kept
-//! inspection, by delivery's own rules ([`super::shown_outcome`]), or a
-//! complete pass reads nothing of it, for example because its Host exited.
-//! Then the child's next inspection is due, and delivery is woken at once.
+//! Host exactly once and keeps the inspection in the Host pass's shared
+//! [`KeptInspections`] record (#2172). The Host pass ([`crate::host_pass`])
+//! already reads the same Hosts in batches: every 15 s, and every 5 s while
+//! they work. So delivery doesn't inspect a child again until the pass reads
+//! its Host showing another outcome than the kept inspection, by delivery's
+//! own rules ([`super::shown_outcome`]), or a complete pass reads nothing of
+//! it, for example because its Host exited or its record disappeared. Then
+//! the child's next inspection is due, and delivery is woken at once.
 //! Progress a working agent makes changes the Host's state, but not its
 //! outcome, so it costs no inspection.
 //!
@@ -21,72 +22,70 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use dure_app::{AgentCheckpointBindingAuthorityV1, AgentIdV1};
 use dure_app_sqlite::NativeTerminalAgentV1;
-use tokio::sync::Notify;
-use tokio::time::{Duration, Instant};
+#[cfg(test)]
+use tokio::time::Duration;
 
 use crate::ServiceState;
 use crate::hmux_session_inspection::HmuxSessionInspection;
-use crate::host_pass::{Between, HostReader, HostReading, PASS_INTERVAL};
-
-/// How long a complete pass vouches for the inspections it read unchanged.
-const VOUCHES_FOR: Duration = Duration::from_secs(PASS_INTERVAL.as_secs() * 3);
-
-/// The inspections that are due.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Due {
-    /// No pass vouches for any inspection now.
-    Every,
-    These(BTreeSet<AgentIdV1>),
-}
+pub(crate) use crate::host_pass::Due;
+#[cfg(test)]
+use crate::host_pass::VOUCHES_FOR;
+use crate::host_pass::{Between, HostReader, HostReading, KeptInspections};
 
 /// The record delivery and the pass's reader share.
 #[derive(Default)]
 pub(crate) struct ChildHosts {
-    known: Mutex<Known>,
-    due: Notify,
+    kept: KeptInspections<HmuxSessionInspection>,
+    /// Unfinished terminal children whose exact inspection failed before a
+    /// first reading was kept (for example, a Host record already gone on
+    /// startup): the pass probes them so [`crate::host_pass::HostAbsences`]
+    /// can record a missing Host record (#2180).
+    uninspected: Mutex<Uninspected>,
 }
 
 #[derive(Default)]
-struct Known {
-    /// The inspections delivery keeps.
-    held: BTreeMap<AgentIdV1, HmuxSessionInspection>,
-    /// The held children whose next inspection is due.
+struct Uninspected {
+    watched: BTreeSet<AgentIdV1>,
     due: BTreeSet<AgentIdV1>,
-    /// When the last complete pass ended.
-    vouched_at: Option<Instant>,
 }
 
 impl ChildHosts {
-    fn known(&self) -> MutexGuard<'_, Known> {
-        self.known
+    fn uninspected(&self) -> MutexGuard<'_, Uninspected> {
+        self.uninspected
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The inspections delivery keeps now, which replace those it kept.
     pub(crate) fn hold(&self, held: BTreeMap<AgentIdV1, HmuxSessionInspection>) {
-        let mut known = self.known();
-        known.due.retain(|agent_id| held.contains_key(agent_id));
-        known.held = held;
+        self.kept.replace_all(held);
+    }
+
+    /// Uninspected terminal children whose Host failed exact inspection, so
+    /// the pass still probes them to detect a missing Host record (#2180).
+    pub(crate) fn watch_uninspected(&self, watched: BTreeSet<AgentIdV1>) {
+        let mut uninspected = self.uninspected();
+        uninspected
+            .due
+            .retain(|agent_id| watched.contains(agent_id));
+        uninspected.watched = watched;
     }
 
     /// Takes the inspections that are due.
     pub(crate) fn take_due(&self) -> Due {
-        let mut known = self.known();
-        let due = std::mem::take(&mut known.due);
-        if known
-            .vouched_at
-            .is_some_and(|at| at.elapsed() < VOUCHES_FOR)
-        {
-            Due::These(due)
-        } else {
-            Due::Every
+        let uninspected_due = std::mem::take(&mut self.uninspected().due);
+        match self.kept.take_due() {
+            Due::Every => Due::Every,
+            Due::These(mut due) => {
+                due.extend(uninspected_due);
+                Due::These(due)
+            }
         }
     }
 
     /// Once an inspection is due after [`Self::take_due`].
     pub(crate) async fn became_due(&self) {
-        self.due.notified().await;
+        self.kept.became_due().await;
     }
 
     pub(crate) fn reader(self: &Arc<Self>) -> ChildHostReader {
@@ -97,43 +96,34 @@ impl ChildHosts {
     }
 
     fn holds_any(&self) -> bool {
-        !self.known().held.is_empty()
+        self.kept.holds_any() || !self.uninspected().watched.is_empty()
     }
 
-    fn holds(&self, agent_id: &AgentIdV1) -> bool {
-        self.known().held.contains_key(agent_id)
+    fn wants(&self, agent_id: &AgentIdV1) -> bool {
+        self.kept.holds(agent_id) || self.uninspected().watched.contains(agent_id)
     }
 
-    /// Whether `reading` shows the outcome of the inspection delivery keeps.
-    /// When it shows another, that inspection is due.
     fn unchanged(&self, reading: &HostReading) -> bool {
-        let mut known = self.known();
-        let Some(kept) = known.held.get(&reading.agent_id) else {
-            return false;
-        };
-        if shows_the_kept_outcome(kept, reading) {
-            return true;
+        if self.kept.holds(&reading.agent_id) {
+            return self.kept.read(reading, shows_the_kept_outcome);
         }
-        known.due.insert(reading.agent_id.clone());
+        let mut uninspected = self.uninspected();
+        if uninspected.watched.contains(&reading.agent_id) {
+            uninspected.due.insert(reading.agent_id.clone());
+            self.kept.notify_due();
+        }
         false
     }
 
-    /// A read ended. A complete pass makes due every inspection it did not
-    /// read `unchanged`, and vouches for the rest.
     fn end(&self, unchanged: &BTreeSet<AgentIdV1>, complete: bool) {
-        let mut known = self.known();
+        self.kept.finish(unchanged, complete);
         if complete {
-            let unread = known
-                .held
-                .keys()
-                .filter(|agent_id| !unchanged.contains(*agent_id))
-                .cloned()
-                .collect::<Vec<_>>();
-            known.due.extend(unread);
-            known.vouched_at = Some(Instant::now());
-        }
-        if !known.due.is_empty() {
-            self.due.notify_one();
+            let mut uninspected = self.uninspected();
+            if !uninspected.watched.is_empty() {
+                let watched: Vec<_> = uninspected.watched.iter().cloned().collect();
+                uninspected.due.extend(watched);
+                self.kept.notify_due();
+            }
         }
     }
 }
@@ -172,7 +162,7 @@ impl HostReader for ChildHostReader {
         agent: &NativeTerminalAgentV1,
         _: Option<&AgentCheckpointBindingAuthorityV1>,
     ) -> bool {
-        self.hosts.holds(&agent.agent_id)
+        self.hosts.wants(&agent.agent_id)
     }
 
     fn read(&mut self, _: &ServiceState, reading: &HostReading) {
@@ -190,11 +180,11 @@ impl HostReader for ChildHostReader {
     /// as they work. A nudged read is the phone hub's: delivery leaves it to
     /// the watch, which may still be busy with its last read.
     fn reads_between(&mut self, _: &ServiceState, between: Between) -> bool {
-        between == Between::Quick && self.hosts.holds_any()
+        between == Between::Quick && self.hosts.kept.holds_any()
     }
 
     fn reads_working(&self) -> bool {
-        self.hosts.holds_any()
+        self.hosts.kept.holds_any()
     }
 }
 

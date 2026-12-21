@@ -1,4 +1,4 @@
-import { Bell, BellOff, ChevronDown, Copy, Eye, EyeOff, Info, type LucideIcon, Mail, MailOpen, Pin, PinOff, SquareArrowOutUpRight, Trash2 } from "lucide-react";
+import { Bell, BellOff, ChevronDown, Columns2, Copy, Eye, EyeOff, Info, type LucideIcon, Mail, MailOpen, Pin, PinOff, SquareArrowOutUpRight, Trash2 } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { AgentContextMenu } from "@/components/agents/AgentContextMenu";
 import { AgentManagerMenuItems } from "@/components/agents/AgentManagerMenu";
@@ -19,6 +19,8 @@ import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { showErrorToast } from "@/lib/toast";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
+import { hasRoomBeside } from "@/lib/work/openConversations";
+import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { changeWorkRow } from "@/lib/work/workListActions";
 import { type WorkRowMenuAction, workRowMenuEntries } from "@/lib/work/workRowMenu";
@@ -30,6 +32,7 @@ const ICONS: Readonly<Record<WorkRowMenuAction, LucideIcon>> = {
 	pin: Pin,
 	unpin: PinOff,
 	copySessionId: Copy,
+	openBeside: Columns2,
 	mute: BellOff,
 	unmute: Bell,
 	read: MailOpen,
@@ -90,12 +93,14 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 	const move = (name: string) => change(name ? { operation: "move", section: name } : { operation: "ungroup" });
 	const notifications = useAgentNotificationsMute(agent?.id);
 	const select = useWorkConversationStore((state) => state.select);
+	const roomBeside = useWorkConversationStore((state) => hasRoomBeside(state, row.key, state.room));
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
 		pin: () => setWorkRowPinned(row, true),
 		unpin: () => setWorkRowPinned(row, false),
 		copySessionId: () => {
 			if (sessionId) void copyTextToClipboard(sessionId);
 		},
+		openBeside: () => openWorkRowBeside(row),
 		mute: notifications.toggle,
 		unmute: notifications.toggle,
 		openWindow: () => {
@@ -116,18 +121,19 @@ export function WorkRowMenu({ row, children, ...place }: WorkRowMenuProps) {
 		appAgent: agent !== undefined,
 		inHeader: dropdown,
 		hasSessionId: Boolean(sessionId),
-		pinned: row.agent?.pinned,
+		pinned: row.agent?.pinned !== undefined,
 		notificationsMuted: notifications.muted,
 		hasWindow: !!agent && !!agentSessionWindowTarget(agent),
 		unread: row.direct && (row.direct.unread > 0 || markedUnread),
 		hidden,
 		canHide,
-	}).map(({ action, label }) => {
+		roomBeside,
+	}).map(({ action, label, disabled }) => {
 		const Icon = ICONS[action];
 		return (
 			<Fragment key={action}>
 				{(action === "copy" || action === "delete") && <ContextMenuSeparator />}
-				<Item onSelect={run[action]} variant={action === "delete" ? "destructive" : "default"}>
+				<Item onSelect={run[action]} disabled={disabled} variant={action === "delete" ? "destructive" : "default"}>
 					<Icon /> {label}
 				</Item>
 			</Fragment>

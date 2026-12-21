@@ -3,8 +3,10 @@
 //! 세션 JSONL은 "그 계정을 사용한 뒤"에만 갱신된다. 이 reader는 공식 Codex
 //! App Server의 `account/rateLimits/read`를 각 CODEX_HOME에서 호출해, pane이나
 //! turn을 만들지 않고 비활성 계정도 갱신한다. The schedule, the account
-//! catalog and the owner-only cache are `account_usage_collector`'s.
+//! catalog and the owner-only cache are the shared check's
+//! (`dure_provider_profile::usage_check::collector`).
 
+use dure_provider_profile::usage_check::collector::{AccountUsageReader, UsageAccount};
 use hmux_client::TerminalEnvironment;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,7 +14,6 @@ use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-use crate::account_usage_collector::{AccountUsageReader, UsageAccount};
 use crate::login_identity::{credential_file_stamp, StoredLoginStamp};
 use crate::usage::{CodexRateLimitUsage as CodexPolledRateLimit, CodexUsageReading};
 
@@ -438,9 +439,10 @@ async fn stop_probe(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account_usage_collector::apply_check as apply_probe_result;
-    use crate::usage::CodexUsageSnapshot;
-    use std::io::Write as _;
+    use dure_provider_profile::usage_check::collector::apply_check as apply_probe_result;
+
+    type CodexUsageSnapshot =
+        dure_provider_profile::usage_check::AccountUsageSnapshot<CodexUsageReading>;
 
     /// A profile with a login, read by a stand-in `codex` whose App Server
     /// answers the initialize, then runs `answers`, a shell script that reads
@@ -451,20 +453,15 @@ mod tests {
         answers: &str,
     ) -> (Result<CodexUsageReading, &'static str>, Vec<serde_json::Value>) {
         use std::collections::BTreeMap;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::PermissionsExt;
 
         let directory = tempfile::tempdir().unwrap();
         let codex_home = directory.path().join("codex-home");
         std::fs::create_dir(&codex_home).unwrap();
         std::fs::write(codex_home.join("auth.json"), b"{}\n").unwrap();
         let executable = directory.path().join("codex");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true).mode(0o700);
-        let mut script = options.open(&executable).unwrap();
-        script
-            .write_all(
-                format!(
-                    r#"#!/bin/sh
+        let script = format!(
+            r#"#!/bin/sh
 [ "$#" -eq 3 ] && [ "$1" = "app-server" ] && [ "$2" = "-c" ] && [ "$3" = "features.plugins=false" ] || exit 64
 read_request() {{ IFS= read -r request && printf '%s\n' "$request" >> "$0.requests"; }}
 read_request || exit 65
@@ -473,13 +470,17 @@ read_request || exit 66
 read_request || exit 67
 {answers}
 "#
-                )
-                .as_bytes(),
-            )
+        );
+        // Write through a short-lived child process so no sibling test thread's
+        // fork can inherit a writable descriptor and fail execve with ETXTBSY.
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"umask 077 && printf '%s' "$1" > "$2""#, "sh"])
+            .arg(&script)
+            .arg(&executable)
+            .status()
             .unwrap();
-        script.sync_all().unwrap();
-        // Linux refuses to execute a file still open for writing.
-        drop(script);
+        assert!(status.success(), "write codex probe fixture: {status}");
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         let resolved = crate::provider_preflight::ResolvedLoginCommandEnvironment {
             executable: executable.clone(),

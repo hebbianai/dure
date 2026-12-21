@@ -310,6 +310,12 @@ export interface TeamAsk {
 	/** What the agent goes on with when no answer came by `byMs`. */
 	otherwise?: string;
 	byMs?: number;
+	/** It asks leave: the person gives it each time, so it is never kept as
+	 * decided for its project (#2846). */
+	permission?: true;
+	/** The project it was asked for, as the agent's backend names it: what
+	 * the person decides from its answer holds for that project. */
+	project?: string;
 }
 
 /** The message this one answers: a question, or any other one before it in
@@ -624,6 +630,27 @@ export interface TeamChannelsActions {
 export interface TeamChannelsSource {
 	snapshot: TeamChannelsSnapshot;
 	actions: TeamChannelsActions;
+}
+
+/** Whether the people were read: they always name the viewer. Until then a
+ * name that is not held is on its way; after it, the people don't say it. */
+export function peopleRead(snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">): boolean {
+	return snapshot.directory.has(snapshot.viewer);
+}
+
+/** Who a sender nobody names is, as far as its place says: the viewer
+ * themself; an agent, where the host vouches for its message or only agents
+ * write besides the person; else someone. */
+export type UnnamedSender = "you" | "agent" | "someone";
+
+/** Who wrote `message`, for when nobody names them. */
+export function unnamedAuthor(
+	message: Pick<TeamMessage, "author" | "shownAs">,
+	viewer: PrincipalId,
+	organization: { personal?: boolean } | undefined,
+): UnnamedSender {
+	if (message.author === viewer) return "you";
+	return message.shownAs === "agent" || organization?.personal ? "agent" : "someone";
 }
 
 /** The name of `id`; none until the people who say it are read, and never

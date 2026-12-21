@@ -1,7 +1,6 @@
 {
   "schemaVersion": 1,
   "directTauriInvoke": {
-    "src/qa.ts": 7,
     "src/lib/persistence/registry.ts": 1,
     "src/lib/platform/share.ts": 1
   },
@@ -80,10 +79,9 @@
   },
   "barrelReexportExcess": {},
   "koreanTestTitles": {
-    "mobile/src/allSessions.test.ts": 22,
-    "mobile/src/app.test.ts": 185,
+    "mobile/src/allSessions.test.ts": 20,
+    "mobile/src/app.test.ts": 178,
     "mobile/src/census.test.ts": 11,
-    "mobile/src/censusView.test.ts": 5,
     "mobile/src/commandHistory.test.ts": 2,
     "mobile/src/dom.test.ts": 2,
     "mobile/src/hostKeys.test.ts": 6,
@@ -97,8 +95,8 @@
     "mobile/src/servers.test.ts": 24,
     "mobile/src/sessionRowMenu.test.ts": 14,
     "mobile/src/sessionRowMenuPlacement.test.ts": 7,
-    "mobile/src/sessionRows.test.ts": 16,
-    "mobile/src/sessions.test.ts": 6,
+    "mobile/src/sessionRows.test.ts": 5,
+    "mobile/src/sessions.test.ts": 3,
     "mobile/src/sourceControlView.test.ts": 27,
     "mobile/src/sshHostDraft.test.ts": 6,
     "mobile/src/terminalKeys.test.ts": 6,
@@ -179,7 +177,6 @@
     "src/lib/i18n.test.ts": 2,
     "src/lib/ipc/github.test.ts": 10,
     "src/lib/onboarding/onboardingImportJournal.test.ts": 1,
-    "src/lib/onboarding/onboardingSteps.test.ts": 17,
     "src/lib/persistence/persistedAppState.test.ts": 29,
     "src/lib/platform/backendCompatibilityStore.test.ts": 1,
     "src/lib/platform/hash.test.ts": 2,

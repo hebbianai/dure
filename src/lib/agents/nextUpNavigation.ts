@@ -9,7 +9,6 @@ import {
 } from "@/lib/agents/nextUp";
 import { workOpensAgent } from "@/lib/work/agentInWork";
 import { openAgentInWork } from "@/lib/work/openWorkConversation";
-import { workPreviewOn } from "@/lib/work/workPreview";
 import { openAgentPanelOnDesktop } from "@/lib/workspace/dock";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
@@ -118,7 +117,6 @@ export function openWaitingAgent(agentId: string): boolean {
 	const agent = state.agents.find((candidate) => candidate.id === agentId);
 	if (
 		agent &&
-		workPreviewOn() &&
 		workOpensAgent(agent, state.sessionAgentRuntimeState[agent.sessionId])
 	) {
 		void openAgentInWork(agent);

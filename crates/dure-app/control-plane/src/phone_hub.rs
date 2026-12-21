@@ -75,6 +75,7 @@ pub(crate) mod notices;
 pub(crate) mod personal_delivery;
 mod personal_direct;
 mod personal_files;
+pub(crate) mod personal_nudges;
 pub(crate) mod personal_ops;
 mod personal_phones;
 mod personal_receipts;
@@ -1633,7 +1634,9 @@ impl PhoneHubService {
         };
         // Dark until this backend keeps what its agents say to the person.
         let services = if personal_phones::kept() {
-            services.serving_personal(personal)
+            services
+                .serving_personal(personal)
+                .serving_server_messages(&screen.link)
         } else {
             services
         };

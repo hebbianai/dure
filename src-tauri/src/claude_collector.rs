@@ -19,20 +19,17 @@ use serde::Serialize;
 const COLLECTOR_MARKER: &str = "/claude-statusline-collector";
 /// The script's file in the app root.
 const SCRIPT_FILE: &str = "claude-statusline-collector.py";
-/// The script keeps each profile's latest reading, by profile key, where
-/// the usage reader reads it
-/// (`dure_provider_profile::login_usage::CLAUDE_STATUS_LINE_READINGS`), and
-/// names that folder itself.
-/// The latest reading of whichever profile reported last, in the app root.
-/// The script names the same file.
-const LATEST_READING_FILE: &str = "claude-rate-limits.json";
 /// How the second line of every script the app generated begins. A version
 /// follows it from version 2 on; raise the version with every change to
 /// [`COLLECTOR_SCRIPT`], so an install of an older one moves to it.
 const GENERATED_HEADER: &str = "# Dure Claude rate-limit collector";
 
+/// The script keeps each profile's latest reading, by profile key, where
+/// the usage reader reads it
+/// (`dure_provider_profile::login_usage::CLAUDE_STATUS_LINE_READINGS`), and
+/// names that folder itself.
 const COLLECTOR_SCRIPT: &str = r#"#!/usr/bin/env python3
-# Dure Claude rate-limit collector, version 2 (auto-generated — hand edits are overwritten).
+# Dure Claude rate-limit collector, version 3 (auto-generated — hand edits are overwritten).
 # Claude Code statusLine stdin JSON의 rate_limits를 캐시로 남긴다. 출력은 없어
 # 상태줄에는 아무것도 표시되지 않는다.
 #
@@ -93,8 +90,6 @@ if not isinstance(rl, dict) or not rl:
     sys.exit(0)
 payload = {"captured_at": int(time.time()), "rate_limits": rl}
 write_json(os.path.join(DURE_HOME, "usage", "claude-rate-limits", profile_key() + ".json"), payload)
-# 레거시 전역 캐시도 계속 쓴다 — 구버전 리더와의 호환.
-write_json(os.path.join(DURE_HOME, "claude-rate-limits.json"), payload)
 "#;
 
 #[derive(Serialize, Clone, PartialEq, Debug)]
@@ -124,11 +119,6 @@ fn settings_path(home: &Path) -> PathBuf {
 
 fn script_path(app_root: &Path) -> PathBuf {
     app_root.join(SCRIPT_FILE)
-}
-
-/// The latest reading of whichever profile reported last.
-pub(crate) fn latest_reading_path(app_root: &Path) -> PathBuf {
-    app_root.join(LATEST_READING_FILE)
 }
 
 fn read_settings(path: &Path) -> Result<serde_json::Value, String> {
@@ -522,7 +512,7 @@ mod tests {
 
     #[test]
     fn generated_scripts_carry_their_version() {
-        assert_eq!(generated_version(COLLECTOR_SCRIPT), Some(2));
+        assert_eq!(generated_version(COLLECTOR_SCRIPT), Some(3));
         assert_eq!(generated_version(FIRST_VERSION), Some(1));
         assert_eq!(generated_version("#!/bin/sh\necho mine\n"), None);
     }
@@ -540,8 +530,8 @@ mod tests {
                 format!("{:x}", Sha256::digest(COLLECTOR_SCRIPT)),
             ),
             (
-                Some(2),
-                "cd143f1770b070ee5c85408c2ace9e03914953f67cc22ff62867e6df34b5ad33".to_string(),
+                Some(3),
+                "3e17a13cae374326fd357f3a906739008f190f6a68e285c468b248a549b594c2".to_string(),
             ),
         );
     }
@@ -594,7 +584,7 @@ mod tests {
         collector_status(&home, &app_root).unwrap();
         assert_eq!(command_in(&settings), ours);
 
-        let newer = COLLECTOR_SCRIPT.replacen(", version 2 ", ", version 3 ", 1);
+        let newer = COLLECTOR_SCRIPT.replacen(", version 3 ", ", version 4 ", 1);
         for kept in [
             collector_command(&script_in("other", COLLECTOR_SCRIPT)),
             collector_command(&script_in("newer", &newer)),
@@ -640,7 +630,8 @@ mod tests {
     }
 
     /// The script finds the Dure folder by where it is kept, so its readings
-    /// land where the app reads them, not under `$HOME/.dure`.
+    /// land where the app reads them, not under `$HOME/.dure`. Each profile's
+    /// reading is its own: no file holds whichever reported last.
     #[cfg(unix)]
     #[test]
     fn the_script_keeps_its_readings_in_its_own_app_root() {
@@ -660,7 +651,6 @@ mod tests {
         for reading in [
             readings.join("default.json"),
             readings.join("claude-work.json"),
-            latest_reading_path(&app_root),
         ] {
             let value: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(&reading).unwrap()).unwrap();
@@ -670,5 +660,6 @@ mod tests {
             );
         }
         assert!(!home.join(".dure").exists());
+        assert!(!app_root.join("claude-rate-limits.json").exists());
     }
 }

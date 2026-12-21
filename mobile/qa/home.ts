@@ -1,16 +1,13 @@
 import "../src/styles.css";
-import { withKey, withoutKey } from "@/lib/state/orderedKeys";
 import {
 	renderHomeScreen,
 	type CensusActions,
 	type CensusModel,
 } from "../src/censusView";
 import { keyAskKey } from "../src/homeKeyAsk";
-import { TALKS_FOLD } from "../src/homeTalks";
-import { needsYouKey } from "../src/homeNeedsYou";
+import { needsYouKey } from "../src/workWaits";
 import type { HubKeyAsk } from "../src/keyAskWire";
-import { homeRows, markedAgentId, nextHomeRests } from "../src/homeProjection";
-import { saveHomeViewOptions } from "../src/homeViewPreferences";
+import { homeRows, markedAgentId } from "../src/homeProjection";
 import { savePhoneUpdateDismissal } from "../src/phoneUpdate";
 import { preserveHomeScroll } from "../src/homeScroll";
 import { attachPullToRefresh } from "../src/pullToRefresh";
@@ -25,9 +22,7 @@ import {
 	createCatchtypeFixture,
 	createHomeFixture,
 	type EndedScenario,
-	type FinishedScenario,
 	type HeldScenario,
-	HOST_TAB,
 	type HostScenario,
 	type IdleScenario,
 	type RecoveryScenario,
@@ -42,9 +37,7 @@ import { type TalksScenario, talksFixture } from "./talkFixture";
 // how many rest for over an hour (many is the founder's catchtype case) and
 // `&held=none|few|many` how many have unsent text holding their messages and
 // `&recovery=none|few|many` how many wait for a limit on their own account.
-// `&open` opens every fold of the first group and `&open=idle` one of them;
-// `&at=fold`, `&at=end`, `&at=finished` (Has a result, or where it would
-// stand) or `&at=<session id>` scrolls there for a capture, and
+// `&at=end` or `&at=<session id>` scrolls there for a capture, and
 // `&menu=<session id>` opens that row's long-press menu over it. `&lang=en|ko`
 // sets the phone's language first. `&screen=none` serves it from a hub with no
 // screen attached, which keeps no row's state; `&live` has that hub read its
@@ -59,31 +52,25 @@ import { type TalksScenario, talksFixture } from "./talkFixture";
 // `&unreadable=one|two|many` adds one, two or three paired computers whose
 // lists this version can't read, and `&unreadable=only` makes the served one
 // such a computer, so nothing is listed.
-// `&finished=founder` is the founder's Has a result case (#1958), and
-// `&finished=chat` has chat-owned agents' results beside a terminal one's;
-// `&swipe=<px>` holds the first result card that far into a swipe,
-// `&dismiss=all` closes every card with its close button, and `&demo` plays
-// a swipe back, a swipe out and a close for a recording.
 // `&keys=one|twice|both|unnamed|problem` has server keys wait on the person
 // (#1787): one to accept here, one the computer checks twice, both on two
 // computers, one with no label or asker, or one whose answer was refused.
 // `&talks=one|few|many|old` has agents that said something to the person
 // (#2824): one, three, 40 of which 12 wait, or some of a computer that can't
-// be reached. `&open=talks` shows all of them.
+// be reached. `&search[=<words>]` opens Search with those words, and
+// `&scope=waiting|working|pinned` takes that quick scope.
 // `&host=on|off|down|computer` pairs a full Host's own hub beside the computer
 // (#2247), which lists that Host's agents too: both answering, the computer
 // off, or the Host's hub out of reach and that account's rows from the phone's
-// own SSH server or from the computer; `&desktop=host` opens the tab of the
-// Host's own group, `&dismissed=host` has the person dismiss the Host's
-// result by the computer's card, and `&renamed` has them rename the Host's
-// first agent on the computer.
+// own SSH server or from the computer; `&renamed` has the person rename the
+// Host's first agent on the computer.
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
 await applyQaStore(query);
 watchTextSize();
 const idle = (query.get("idle") ?? "none") as IdleScenario;
 const agents = query.get("agents");
-const servedRows = asServed(
+const served = asServed(
 	idle === "many"
 		? createCatchtypeFixture()
 		: createHomeFixture(
@@ -91,7 +78,6 @@ const servedRows = asServed(
 				idle,
 				(query.get("held") ?? "none") as HeldScenario,
 				(query.get("recovery") ?? "none") as RecoveryScenario,
-				(query.get("finished") ?? "few") as FinishedScenario,
 			),
 	query.get("screen") !== "none",
 	agents === null ? undefined : Number(agents),
@@ -101,10 +87,6 @@ const servedRows = asServed(
 		silent: query.has("silent") ? Number(query.get("silent")) : undefined,
 	},
 );
-// `&answers=none`: no agent's last answer could be read, so no result card
-// stands, as for an agent that reported no conversation.
-const served: CensusModel =
-	query.get("answers") === "none" ? { ...servedRows, finishedAnswers: {} } : servedRows;
 const ahead = ({ one: 1, two: 2, many: 3 } as Record<string, number>)[query.get("update") ?? ""] ?? 0;
 const feature = Number(query.get("feature") ?? 2);
 const listing: CensusModel = withHost(ahead
@@ -118,7 +100,7 @@ const listing: CensusModel = withHost(ahead
 				.slice(0, ahead)
 				.map((hub) => ({ ...hub, newerPhoneFeature: feature })),
 		}
-	: served, query.get("host") as HostScenario | null, query.get("dismissed") === "host", query.has("renamed"));
+	: served, query.get("host") as HostScenario | null, query.has("renamed"));
 const keyScene = query.get("keys");
 const keyAsk = (patch: Partial<HubKeyAsk> = {}): HubKeyAsk => ({
 	host_id: "host-db",
@@ -175,11 +157,15 @@ const outdated =
 				{ hubId: "build-old", hubLabel: "build-server-seoul-02.internal" },
 				{ hubId: "qa-old", hubLabel: "QA Mac" },
 			].slice(0, ({ one: 1, two: 2, many: 3 } as Record<string, number>)[unreadable ?? ""] ?? 0);
-const group = listing.layout.desktop_order[0];
-const opened = query.get("open");
+const scope = query.get("scope");
 let model: CensusModel = {
 	...listing,
-	...(query.get("desktop") === "host" && { desktop: HOST_TAB }),
+	...(query.has("search") && {
+		search: {
+			query: query.get("search") ?? "",
+			...(scope === "waiting" || scope === "working" || scope === "pinned" ? { scope: { kind: scope } } : {}),
+		},
+	}),
 	hubs: keyHubs,
 	keyAnswers:
 		keyScene === "problem"
@@ -194,16 +180,8 @@ let model: CensusModel = {
 	unread: { awaiting: [], outdated },
 	said: talksFixture(
 		(query.get("talks") ?? "none") as TalksScenario,
-		homeRows(listing, Date.now()).rows.flatMap((row) => markedAgentId(row) ?? []),
+		homeRows(listing).rows.flatMap((row) => markedAgentId(row) ?? []),
 	),
-	// As a phone that has just read this listing once.
-	rests: nextHomeRests(new Map(), listing, Date.now()),
-	foldsOpen:
-		opened === null
-			? []
-			: (opened ? opened.split(",") : ["idle", "ended"]).map((kind) =>
-					kind === TALKS_FOLD ? kind : `${kind}:${group}`,
-				),
 };
 const root = document.getElementById("home-qa")!;
 function draw(): void {
@@ -219,22 +197,6 @@ function draw(): void {
 const actions: CensusActions = {
 	open: (source) => {
 		model = { ...model, opening: source.session.session_id };
-		preserveHomeScroll(root, draw);
-	},
-	setFoldOpen: (fold, open) => {
-		model = { ...model, foldsOpen: (open ? withKey : withoutKey)(model.foldsOpen ?? [], fold) };
-		preserveHomeScroll(root, draw);
-	},
-	selectDesktop: (desktop) => {
-		model = { ...model, desktop };
-		draw();
-	},
-	// As the app's record: the card stays away until the agent's next turn.
-	dismissFinished: (card) => {
-		model = {
-			...model,
-			seenResults: new Map(model.seenResults).set(card.key, card.view.activityAt ?? 0),
-		};
 		preserveHomeScroll(root, draw);
 	},
 	pair: () => {},
@@ -270,88 +232,20 @@ const actions: CensusActions = {
 		model = { ...model, busy: !model.busy };
 		preserveHomeScroll(root, draw);
 	},
-	viewMenu: (viewMenu) => {
-		model = { ...model, viewMenu };
-		preserveHomeScroll(root, draw);
+	search: (search) => {
+		model = { ...model, search };
+		draw();
 	},
-	changeView: (viewOptions) => {
-		saveHomeViewOptions(viewOptions);
-		model = {
-			...model,
-			viewOptions,
-			desktop:
-				model.viewOptions?.groupBy === viewOptions.groupBy
-					? model.desktop
-					: undefined,
-		};
-		preserveHomeScroll(root, draw);
+	typed: (search) => {
+		model = { ...model, search };
 	},
 };
 draw();
 const at = query.get("at");
 if (at)
 	root
-		.querySelector(
-			at === "fold"
-				? ".home__fold"
-				: at === "end"
-					? ".home__list > li:last-child"
-					: at === "finished"
-						? root.querySelector(".finished")
-							? ".finished"
-							: ".needs-you .home-cards__list > li:last-child"
-						: `[data-session-id="${CSS.escape(at)}"]`,
-		)
+		.querySelector(at === "end" ? ".work-rows:last-of-type > li:last-child" : `[data-session-id="${CSS.escape(at)}"]`)
 		?.scrollIntoView({ block: at === "end" ? "end" : "center" });
-
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** A finger on the first result card, through the card's own touch
- * listeners: it travels `px` to the left in ten steps, `stepMs` apart, and
- * lifts when `lift` is set. */
-async function swipeFirstCard(px: number, stepMs: number, lift: boolean): Promise<void> {
-	const card = root.querySelector<HTMLElement>(".finished__card");
-	if (!card) return;
-	const finger = (type: string, x: number) => {
-		const event = new Event(type, { bubbles: true, cancelable: true });
-		const touches = type === "touchend" ? [] : [{ identifier: 0, clientX: x, clientY: 40 }];
-		Object.defineProperty(event, "touches", { value: touches });
-		Object.defineProperty(event, "timeStamp", { value: performance.now() });
-		card.dispatchEvent(event);
-	};
-	finger("touchstart", 300);
-	for (let step = 1; step <= 10; step += 1) {
-		if (stepMs > 0) await pause(stepMs);
-		finger("touchmove", 300 - (px * step) / 10);
-	}
-	if (lift) finger("touchend", 300 - px);
-}
-
-/** Every result card closed with its close button, one after another. */
-async function dismissAll(): Promise<void> {
-	let button = root.querySelector<HTMLButtonElement>(".finished__dismiss");
-	while (button) {
-		button.click();
-		await pause(900);
-		button = root.querySelector<HTMLButtonElement>(".finished__dismiss");
-	}
-}
-
-/** For a recording: a short swipe that springs back, a slow one past the
- * threshold that leaves, then the close button on the card left. */
-async function demo(): Promise<void> {
-	await pause(2_000);
-	await swipeFirstCard(70, 40, true);
-	await pause(1_200);
-	await swipeFirstCard(200, 40, true);
-	await pause(1_500);
-	await dismissAll();
-}
-
-const swipe = Number(query.get("swipe"));
-if (swipe > 0) void swipeFirstCard(swipe, 0, false);
-if (query.get("dismiss") === "all") void dismissAll();
-if (query.has("demo")) void demo();
 
 /** The long-press menu over one row, with the items `app.ts` builds for an
  * agent: open, switch account, its settings, then its info. */
@@ -365,7 +259,7 @@ if (menu && held) {
 		renderSessionRowMenu(
 			{
 				anchor: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
-				title: held.querySelector(".session-row__title")?.textContent ?? menu,
+				title: held.querySelector(".work-row__name")?.textContent ?? menu,
 				items: [
 					item("open", t("세션 열기"), iconArrowUpRight),
 					item("account", t("account.action"), iconKey),

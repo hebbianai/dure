@@ -256,7 +256,12 @@ describe("structured terminal input intents", () => {
 			).toBe(true);
 			expect(
 				shouldSendTerminalKey(
-					keyEvent({ key: "Insert", code: "Insert", ctrlKey: true, shiftKey: true }),
+					keyEvent({
+						key: "Insert",
+						code: "Insert",
+						ctrlKey: true,
+						shiftKey: true,
+					}),
 					platform,
 				),
 			).toBe(true);
@@ -270,10 +275,7 @@ describe("structured terminal input intents", () => {
 
 		// macOS pastes with Cmd+V; Ctrl+Shift+V and Shift+Insert stay terminal keys.
 		expect(
-			shouldSendTerminalKey(
-				keyEvent({ key: "v", metaKey: true }),
-				"macos",
-			),
+			shouldSendTerminalKey(keyEvent({ key: "v", metaKey: true }), "macos"),
 		).toBe(false);
 		expect(
 			shouldSendTerminalKey(

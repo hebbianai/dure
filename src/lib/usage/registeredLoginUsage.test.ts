@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { registeredLoginMeter } from "@/lib/usage/accountUsageMeter";
-import { registeredLoginReadings } from "@/lib/usage/registeredLoginUsage";
+import {
+	parseLoginUsage,
+	registeredLoginReadings,
+} from "@/lib/usage/registeredLoginUsage";
 
 const NOW_SEC = 1_800_000_000;
 const inHours = (hours: number) => (NOW_SEC + hours * 3600) * 1000;
@@ -15,12 +18,17 @@ describe("registeredLoginReadings", () => {
 					signedIn: true,
 					usage: {
 						capturedAtMs: inHours(-1),
+						source: "statusLine",
 						fiveHour: { usedPercent: 40, resetsAtMs: inHours(2), capturedAtMs: 1 },
 						weekly: null,
 						modelWeekly: [{ model: "Opus", usedPercent: 70, resetsAtMs: null }],
 						otherWindows: [{ name: "seven_day_cowork", usedPercent: 5 }],
 						groupWindows: [],
+						// Only names: anything else is left out.
+						quotaGroups: ["Gemini Models", 3, ""],
 						resetWindows: [{ kind: "weekly", resetAtMs: inHours(-3) }],
+						usageResetsAvailable: 2,
+						lastCheck: { checkedAtMs: inHours(-2), error: "codex_usage_timeout" },
 					},
 				},
 				{ credentialGeneration: "generation-home", signedIn: null, usage: null },
@@ -35,14 +43,57 @@ describe("registeredLoginReadings", () => {
 			signedIn: true,
 			usage: {
 				capturedAtMs: inHours(-1),
+				source: "statusLine",
 				fiveHour: { usedPercent: 40, resetsAtMs: inHours(2) },
 				weekly: null,
 				modelWeekly: [{ model: "Opus", usedPercent: 70, resetsAtMs: null }],
 				otherWindows: [{ usedPercent: 5, resetsAtMs: null }],
 				groupWindows: [],
+				quotaGroups: ["Gemini Models"],
+				separateLimits: [],
+				credits: null,
 				resetWindows: [{ kind: "weekly", name: null, resetAtMs: inHours(-3) }],
+				usageResetsAvailable: 2,
+				lastCheck: { checkedAtMs: inHours(-2), error: "codex_usage_timeout" },
 			},
 		});
+	});
+
+	it("reads which reading the limits are and the latest check only when well formed", () => {
+		expect(
+			parseLoginUsage({
+				capturedAtMs: inHours(-1),
+				source: "check",
+				usageResetsAvailable: 0,
+				lastCheck: { checkedAtMs: inHours(-1), error: null },
+			}),
+		).toMatchObject({
+			source: "check",
+			usageResetsAvailable: 0,
+			lastCheck: { checkedAtMs: inHours(-1), error: null },
+		});
+		// A backend from before these were served leaves them out.
+		expect(parseLoginUsage({ capturedAtMs: inHours(-1) })).toMatchObject({
+			source: null,
+			usageResetsAvailable: null,
+			lastCheck: null,
+		});
+		expect(
+			parseLoginUsage({
+				source: "guess",
+				usageResetsAvailable: -1,
+				lastCheck: { error: "codex_usage_timeout" },
+			}),
+		).toMatchObject({ source: null, usageResetsAvailable: null, lastCheck: null });
+		for (const count of [1.5, Number.NaN, Infinity, "3"]) {
+			expect(parseLoginUsage({ usageResetsAvailable: count })?.usageResetsAvailable).toBe(
+				null,
+			);
+		}
+		expect(
+			parseLoginUsage({ lastCheck: { checkedAtMs: inHours(-1), error: "" } })
+				?.lastCheck,
+		).toEqual({ checkedAtMs: inHours(-1), error: null });
 	});
 
 	it("reads a login an agent found signed out since as signed out", () => {
@@ -73,7 +124,13 @@ describe("registeredLoginMeter", () => {
 				],
 				otherWindows: [],
 				groupWindows: [],
+				quotaGroups: [],
+				separateLimits: [],
+				credits: null,
 				resetWindows: [],
+				source: null,
+				usageResetsAvailable: null,
+				lastCheck: null,
 			},
 			NOW_SEC,
 		);
@@ -86,7 +143,7 @@ describe("registeredLoginMeter", () => {
 		});
 	});
 
-	it("keeps every group quota as the login's own limit, also at 0%", () => {
+	it("keeps every group quota as the login's own limit, also at 0%, each group's five hours first", () => {
 		const meter = registeredLoginMeter(
 			{
 				capturedAtMs: null,
@@ -95,18 +152,29 @@ describe("registeredLoginMeter", () => {
 				modelWeekly: [],
 				otherWindows: [],
 				groupWindows: [
-					{ group: "Gemini Models", window: "5h", usedPercent: 0, resetsAtMs: null },
 					{ group: "Gemini Models", window: "weekly", usedPercent: 30, resetsAtMs: null },
+					{ group: "Claude and GPT models", window: "5h", usedPercent: 50, resetsAtMs: null },
+					{ group: "Gemini Models", window: "5h", usedPercent: 0, resetsAtMs: null },
+					// A window Dure does not know, and one that reset since.
 					{ group: "Gemini Models", window: "1d", usedPercent: 90, resetsAtMs: null },
+					{ group: "Old Models", window: "5h", usedPercent: 90, resetsAtMs: inHours(-1) },
 				],
+				quotaGroups: [],
+				separateLimits: [],
+				credits: null,
 				resetWindows: [],
+				source: null,
+				usageResetsAvailable: null,
+				lastCheck: null,
 			},
 			NOW_SEC,
 		);
 		expect(meter?.pct).toBe(null);
+		// A group's full five hours stops it however much of its week is left.
 		expect(meter?.separate.map(({ limitId, pct }) => [limitId, pct])).toEqual([
 			["Gemini Models/5h", 0],
 			["Gemini Models/weekly", 30],
+			["Claude and GPT models/5h", 50],
 		]);
 	});
 
@@ -119,7 +187,13 @@ describe("registeredLoginMeter", () => {
 				modelWeekly: [],
 				otherWindows: [],
 				groupWindows: [],
+				quotaGroups: [],
+				separateLimits: [],
+				credits: null,
 				resetWindows: [{ kind: "fiveHour", name: null, resetAtMs: inHours(-1) }],
+				source: null,
+				usageResetsAvailable: null,
+				lastCheck: null,
 			},
 			NOW_SEC,
 		);

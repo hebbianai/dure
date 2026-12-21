@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { ADMISSION_RETRY_PAUSES_MS, BACKEND_ADMISSION_REFUSALS } from "./backend-admission.mjs";
+import { BACKEND_ADMISSION_REFUSALS, askingAgain, refusedForNow } from "./backend-admission.mjs";
 import { AGENT_PERSON_INPUT_CAPABILITY, performBackendProfileRequest, takesPersonInputOrigin } from "./backend-transport.mjs";
 import { backendRefusalCode, providerFailureText } from "./backend-transport-error.mjs";
 import { agentInputOutcome, DELIVERED, isTurnBoundaryRefusal, settleAgentInput } from "./contracts/agent-input-delivery.mjs";
@@ -114,31 +114,59 @@ function delivered(answer, body) {
   return delivery ? { delivery, inputId: receipt.intent.clientMessageId } : { uncertain: true };
 }
 
-/** Has the backend deliver the input. While the outcome is unknown it asks
- * again under the same ID, which looks the input up and never delivers it
- * twice; `checking` runs once before that. A refusal of the first request
- * sent nothing and is the answer. One of a later request says nothing of the
- * first, unless the backend looked the input up (LOOKED_UP). */
-async function deliverInput(call, body, { pause, checking }) {
+/** Has the backend deliver the input. While the backend refuses it for now
+ * (refusedForNow), up to the send's existing deadline, or the outcome is
+ * unknown, it asks again under the same ID, which looks the input up and never
+ * delivers it twice (#3099); `checking` runs once before an uncertain check. A
+ * terminal refusal of the first request sent nothing and is the answer. One of
+ * a later request says nothing of the first, unless the backend looked the
+ * input up (LOOKED_UP). */
+async function deliverInput(call, body, { pause, checking, nextPauseMs }) {
+  let everUncertain = false;
+  let checked = false;
   for (let attempt = 0; ; attempt += 1) {
     let outcome;
     try {
       outcome = delivered(await call(DELIVER_INPUT, body, DELIVER_INPUT_CAPABILITY), body);
     } catch (error) {
       const refused = backendRefusalCode(error);
-      outcome = LOOKED_UP.has(refused) || (attempt === 0 && REFUSALS.has(refused))
-        ? { refused, error } : { uncertain: true, error };
+      if (LOOKED_UP.has(refused)) {
+        outcome = { refused, error };
+      } else if (refusedForNow(error)) {
+        if (!everUncertain && BACKEND_ADMISSION_REFUSALS.has(refused)) {
+          outcome = { refused, error, retry: true };
+        } else {
+          everUncertain = true;
+          outcome = { uncertain: true, retrySame: true, error };
+        }
+      } else if (!everUncertain && attempt === 0 && REFUSALS.has(refused)) {
+        outcome = { refused, error };
+      } else {
+        everUncertain = true;
+        outcome = { uncertain: true, error };
+      }
     }
-    if (!outcome.uncertain || attempt === ADMISSION_RETRY_PAUSES_MS.length) return outcome;
-    if (attempt === 0) checking();
-    await pause(ADMISSION_RETRY_PAUSES_MS[attempt]);
+    if (outcome.retry) {
+      const waitMs = nextPauseMs(attempt, true);
+      if (waitMs === null) return { refused: outcome.refused, error: outcome.error };
+      await pause(waitMs);
+      continue;
+    }
+    if (!outcome.uncertain) return outcome;
+    const waitMs = nextPauseMs(attempt, outcome.retrySame === true);
+    if (waitMs === null) return outcome;
+    if (!checked) {
+      checked = true;
+      checking();
+    }
+    await pause(waitMs);
   }
 }
 
 function notSent(code, reason, error) {
   const refusal = backendRefusalCode(error);
-  const message = BACKEND_ADMISSION_REFUSALS.has(refusal)
-    ? "The backend is busy. Nothing was sent. Run the same command again shortly."
+  const message = BACKEND_ADMISSION_REFUSALS.has(refusal) || refusedForNow(error)
+    ? "The backend is busy or starting. Nothing was sent. Sending again won't deliver it twice."
     : `${reason} (${refusal ?? error?.code ?? "request_failed"}). Nothing was sent.`;
   return new SendFailure(code, message, { cause: error });
 }
@@ -161,17 +189,31 @@ function notSent(code, reason, error) {
  */
 export async function sendChatInput({
   agentId, text, idempotencyKey: givenKey, backend, requestBackend = performBackendProfileRequest, now = Date.now,
-  expectedInteractionSessionId, beforeWrite, uncertainNext, pause = sleep, inputOrigin,
+  clock = Date.now, expectedInteractionSessionId, beforeWrite, uncertainNext, pause = sleep, inputOrigin,
   checking = () => process.stderr.write(`Checking whether ${agentId} has the message.\n`),
 }) {
   const idempotencyKey = givenKey ?? randomUUID();
-  const call = conversationRequest({ backend, requestBackend, inputOrigin });
-  // Reads come before any write, so a failed one sent nothing.
+  const { remainingMs: remainingDeadlineMs, nextPauseMs } = askingAgain({
+    deadlineMs: backend.transportOptions?.deadlineMs ?? backend.profile?.deadlineMs, clock });
+  const call = (operation, body, capability) => {
+    const remaining = remainingDeadlineMs();
+    const deadlineMs = remaining === undefined ? undefined : Math.max(1, Math.floor(remaining));
+    return conversationRequest({ backend, requestBackend, deadlineMs, inputOrigin })(operation, body, capability);
+  };
+  // Reads come before any write, so a failed one sent nothing. A transient
+  // `retry_same` refusal (backend starting or busy) is retried within the
+  // send's existing deadline (#3099).
   const read = async (operation, body, capability) => {
-    try {
-      return await call(operation, body, capability);
-    } catch (error) {
-      throw notSent("chat_conversation_unreadable", `Could not read the conversation of ${agentId}`, error);
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await call(operation, body, capability);
+      } catch (error) {
+        const waitMs = refusedForNow(error) ? nextPauseMs(attempt, true) : null;
+        if (waitMs === null) {
+          throw notSent("chat_conversation_unreadable", `Could not read the conversation of ${agentId}`, error);
+        }
+        await pause(waitMs);
+      }
     }
   };
   const binding = await inspectConversation(read, agentId);
@@ -196,11 +238,17 @@ export async function sendChatInput({
   };
   const keyConflict = () => new SendFailure("idempotency_conflict",
     "This key belongs to a different Chat message. Nothing was sent. Check the original message before retrying.");
-  const uncertain = (error, checked = "was not retried") => new SendFailure("chat_input_uncertain",
-    `Dure could not confirm the message to ${agentId} (${error
-      ? backendRefusalCode(error) ?? error.code ?? "request_failed" : "its provider has not confirmed it"}); ` +
-    `delivery is uncertain and ${checked}. ${uncertainNext?.() ?? `Read it with dure transcript ${agentId} ` +
-      `before sending again with --idempotency-key ${idempotencyKey}.`}`, { deliveryState: OUTCOME_UNKNOWN, cause: error });
+  const uncertain = (error, checked = "was not retried", retrySame = false) => {
+    const code = error ? backendRefusalCode(error) ?? error.code ?? "request_failed" : "its provider has not confirmed it";
+    const message = retrySame
+      ? `The backend is busy or starting (${code}). Dure could not confirm the message to ${agentId}; ` +
+        `delivery is uncertain and ${checked}. ${uncertainNext?.() ??
+          `Sending again with --idempotency-key ${idempotencyKey} won't deliver it twice.`}`
+      : `Dure could not confirm the message to ${agentId} (${code}); ` +
+        `delivery is uncertain and ${checked}. ${uncertainNext?.() ?? `Read it with dure transcript ${agentId} ` +
+          `before sending again with --idempotency-key ${idempotencyKey}.`}`;
+    return new SendFailure("chat_input_uncertain", message, { deliveryState: OUTCOME_UNKNOWN, cause: error });
+  };
   const input = (outcome) => {
     if (outcome.refused !== undefined) {
       throw notSent("chat_input_refused", `The backend refused the message to ${agentId}`, outcome.error);
@@ -214,7 +262,7 @@ export async function sendChatInput({
         `The message to ${agentId} was withdrawn from its queue before a turn took it, and was not sent again. ` +
         "Send it without --idempotency-key to send it as a new message.");
     }
-    if (outcome.uncertain) throw uncertain(outcome.error);
+    if (outcome.uncertain) throw uncertain(outcome.error, "was not retried", outcome.retrySame === true);
     return {
       agentId, sessionId: interactionSessionId, enter: true, byteLength: Buffer.byteLength(text, "utf8") + 1,
       receipt: { kind: "structured_chat", delivery: outcome.delivery, inputId: outcome.inputId },
@@ -247,9 +295,9 @@ export async function sendChatInput({
   if (queuedEarlier) return input(queuedEarlier);
   if (beforeWrite) await beforeFirstWrite(`${ids.direct.clientMessageId}-queued`, await currentTail());
   const outcome = await deliverInput(call, { schemaVersion: 1, interactionSessionId, ...ids.direct, input: text,
-    requestedAtMs: now() }, { pause, checking });
+    requestedAtMs: now() }, { pause, checking, nextPauseMs });
   if (outcome.refused === "agent_conversation_conflict") throw keyConflict();
-  if (outcome.uncertain) throw uncertain(outcome.error, "stayed so when Dure checked");
+  if (outcome.uncertain) throw uncertain(outcome.error, "stayed so when Dure checked", outcome.retrySame === true);
   return input(outcome);
 }
 

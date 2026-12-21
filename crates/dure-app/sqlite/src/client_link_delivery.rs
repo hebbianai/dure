@@ -13,6 +13,7 @@ use sqlx::SqliteConnection;
 use std::collections::BTreeMap;
 
 use crate::SqliteDomainStore;
+use crate::agent_queue::not_unconfirmed_fallback_sql;
 use crate::error::map_sqlx;
 use crate::records::agent_from_row;
 use crate::remote_servers::{agent_ids_json, agent_pairs, forget_ended_servers};
@@ -26,6 +27,18 @@ fn after_all(prefix: &str) -> String {
         *last += 1;
     }
     String::from_utf8(bytes).unwrap_or_default()
+}
+
+fn count_queued_inputs_sql() -> String {
+    let eligible = not_unconfirmed_fallback_sql(5);
+    format!(
+        "SELECT COUNT(*) FROM agent_queued_turns AS queued \
+    INDEXED BY agent_queued_turns_client_message_id \
+    WHERE client_message_id >= ?1 AND client_message_id < ?2 \
+      AND (substr(client_message_id, -length(?3)) = ?3 \
+        OR substr(client_message_id, -length(?4)) = ?4) \
+      AND state = 'queued' AND {eligible}"
+    )
 }
 
 pub(crate) const CREATE_INTRODUCTIONS: &str = r#"
@@ -466,8 +479,8 @@ impl SqliteDomainStore {
     /// `since_ms` and not yet acknowledged whose interaction IDs match
     /// `interactions` (a `LIKE` pattern), and queued conversation input not
     /// yet started whose IDs start with `input_prefix` and end with
-    /// `input_suffix`. Messages older than that, such as ones left in a
-    /// Session that ended, no longer hold the next back.
+    /// `input_suffix` or its refused-steer fallback. Messages older than that,
+    /// such as ones left in a Session that ended, no longer hold the next back.
     pub async fn client_link_waiting(
         &self,
         interactions: &str,
@@ -491,18 +504,15 @@ impl SqliteDomainStore {
         .fetch_one(&self.pool)
         .await
         .map_err(|error| map_sqlx("count_client_link_unread", error))?;
-        let queued = sqlx::query_scalar::<_, i64>(
-            "SELECT COUNT(*) FROM agent_queued_turns \
-             INDEXED BY agent_queued_turns_client_message_id \
-             WHERE client_message_id >= ?1 AND client_message_id < ?2 \
-               AND substr(client_message_id, -length(?3)) = ?3 AND state = 'queued'",
-        )
-        .bind(input_prefix)
-        .bind(after_all(input_prefix))
-        .bind(input_suffix)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|error| map_sqlx("count_client_link_queued", error))?;
+        let queued = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_queued_inputs_sql()))
+            .bind(input_prefix)
+            .bind(after_all(input_prefix))
+            .bind(input_suffix)
+            .bind(format!("{input_suffix}-queued"))
+            .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|error| map_sqlx("count_client_link_queued", error))?;
         let count = |value: i64| u32::try_from(value).unwrap_or(u32::MAX);
         Ok((count(unread), count(queued)))
     }
@@ -577,6 +587,44 @@ mod tests {
             .await
             .unwrap();
         (root, store)
+    }
+
+    #[tokio::test]
+    async fn queue_budget_uses_the_existing_message_id_index() {
+        use sqlx::Row as _;
+
+        let (_root, store) = store().await;
+        let prefix = "client-link-01234567-";
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN QUERY PLAN {}",
+            count_queued_inputs_sql()
+        )))
+        .bind(prefix)
+        .bind(after_all(prefix))
+        .bind("-89abcdef")
+        .bind("-89abcdef-queued")
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        let details: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
+        let plan = details.join("\n");
+        assert!(
+            plan.contains("SEARCH queued USING INDEX agent_queued_turns_client_message_id"),
+            "{plan}"
+        );
+        assert!(
+            plan.contains("client_message_id>? AND client_message_id<?"),
+            "{plan}"
+        );
+        assert!(!plan.contains("SCAN "), "{plan}");
+        assert!(
+            details
+                .iter()
+                .any(|line| line.contains("SEARCH source USING INDEX")
+                    && line.contains("interaction_session_id=? AND client_message_id=?")),
+            "{plan}"
+        );
     }
 
     fn agent(n: u32) -> AgentIdV1 {

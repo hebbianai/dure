@@ -11,18 +11,21 @@ import { SendFailure, invalidSendArguments, reportSendFailure, sendTargetUnavail
 import { isSessionUnavailable, sessionUnavailableFailure } from "./send-target-session.mjs";
 import { callerSession } from "./contracts/caller-session.mjs";
 import { callerAgent } from "./caller-agent.mjs";
+import { successorNote } from "./agent-current-session.mjs";
 import { listedAgentsAmbiguity } from "./run-agent-selection.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
+import { refusedForNow } from "./backend-admission.mjs";
 import { appBackendContext, backendProfileQueryContext } from "./backend-query-context.mjs";
 import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesFromBackend } from "./client-introduction.mjs";
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
+import { sendTargetDelivery } from "./send-delivery.mjs";
 import {
   extractToClient, formatToClient, sendToClient as sendToClientOutbox, sendToLinkedComputer,
 } from "./client-outbox-send.mjs";
 import {
   ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, sendThroughBackend,
 } from "./send-unlisted-target.mjs";
-import { nameOrShortId, shortId } from "./short-id.mjs";
+import { nameOrShortId } from "./short-id.mjs";
 import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 const SEND_OPTIONS = {
@@ -458,9 +461,12 @@ async function deliveryRoute({ track, replaces, agent, text, terminalOnly, sendD
     // --track to an inbox needs the same backend, so only a readable backend
     // leaves it open; a Chat agent's --track reads the same choice.
     if (isSendBackendUnavailable(error)) return { refusal: error };
+    // A backend that refused the read for now was asked again already (#3099).
+    const next = refusedForNow(error.cause) ? "Sending again won't deliver it twice."
+      : chat ? "Retry." : "Retry, or send with --track.";
     return { refusal: new SendFailure("dure_send_delivery_unreadable",
-      `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ` +
-      (chat ? "Retry." : "Retry, or send with --track."), { cause: error.cause }) };
+      `Could not read how ${name} takes dure send input: ${error.message}. Nothing was sent. ${next}`,
+      { cause: error.cause }) };
   }
   if (delivery !== "inbox") return { inbox: false };
   const reason = `${name} takes dure send only through its durable inbox, as chosen when its Run started`;
@@ -507,12 +513,7 @@ async function successorAfterRefusal(error, agent, opts, findSuccessor) {
     // The registered Session's own failure stays the answer.
   }
   if (!lookup?.current) return lookup;
-  const { sessionId, workspaceId } = lookup.current;
-  process.stderr.write(
-    `${agentDisplayName(agent)} now runs in Session ${shortId(sessionId)} ` +
-      `(workspace ${shortId(workspaceId)}); the app's agent registry still lists ` +
-      `${shortId(agent.sessionId)}. Sending to the current Session.\n`,
-  );
+  process.stderr.write(successorNote(agent, lookup.current, "Sending to the current Session."));
   return lookup;
 }
 
@@ -648,8 +649,14 @@ async function sendCommand(args, {
     throw invalidSendArguments("--backend requires a backend profile ID. Nothing was sent.");
   }
   if (!opts.rest[0]) throw invalidSendArguments("An Agent name or Hmux session identity is required.");
-  const named = opts.backendSpecified ? requireSendBackend(await namedBackend(opts.backend)) : undefined;
+  let named = opts.backendSpecified ? requireSendBackend(await namedBackend(opts.backend)) : undefined;
   const backendOf = named ? async () => named : targetBackend;
+  const repickBackend = async (entry) => {
+    if (!opts.backendSpecified) return targetBackend(entry);
+    const next = await namedBackend(opts.backend);
+    if (next?.profile && !next.error) named = next;
+    return next;
+  };
   // The named backend's own records name its Agents, not the app's list.
   const registry = named ? { agents: [] } : loadRegistry();
   // A Session and workspace as `dure ls` shows them, by their beginnings.
@@ -665,19 +672,24 @@ async function sendCommand(args, {
   // backend: another backend is never asked about this computer's Session.
   let found = null;
   if (typeof listed === "string") {
-    const backend = await backendOf(listed);
-    const caller = elsewhere(backend) ? {} : environment;
-    found = await findUnlistedTarget(listed, opts, { backend, requestBackend, environment: caller });
+    let lookupBackend = await backendOf(listed);
+    const caller = elsewhere(lookupBackend) ? {} : environment;
+    found = await findUnlistedTarget(listed, opts, {
+      backend: lookupBackend, pickBackend: () => repickBackend(listed),
+      onBackend: (next) => { lookupBackend = next; }, requestBackend, environment: caller,
+    });
     // An Agent ID or its beginning that names nothing here may name the agent
     // of the computer whose message came here, as its answer line does (#2924).
     const plain = !tracked && !opts.workspace && sender === undefined && replaceKey === undefined && !terminalOnly.length;
     const left = found.notAgent && plain
-      ? await sendToLinkedComputer(listed, text, { backend, environment: caller, request: requestBackend, sendToClient })
+      ? await sendToLinkedComputer(listed, text, { backend: lookupBackend, environment: caller, request: requestBackend, sendToClient })
       : undefined;
     if (left) return void process.stdout.write(formatToClient(left.to, left.receipt, { json: opts.json }));
   }
   const selected = found ?? await listedSendTarget(listed, { enter: opts.enter,
-    findListed: async (entry) => findListedChatAgent(entry, { backend: await backendOf(entry), requestBackend }) });
+    findListed: async (entry) => findListedChatAgent(entry, {
+      backend: await backendOf(entry), pickBackend: () => repickBackend(entry), requestBackend,
+    }) });
   if (selected.refusal) throw selected.refusal;
   const { agent } = selected;
   // What a failed Session lookup says of a target that names no Agent.
@@ -688,7 +700,7 @@ async function sendCommand(args, {
       opts.workspace !== agent.runtimeBinding?.workspaceId) {
     throw invalidSendArguments("--workspace does not match the selected Agent session");
   }
-  const backend = await backendOf(agent);
+  let backend = await backendOf(agent);
   // A target on another backend than the one this CLI runs for, as --backend
   // names it or the app's list places it: the Session this CLI runs in means
   // nothing there, and the sender is named as that backend's dure send
@@ -700,7 +712,13 @@ async function sendCommand(args, {
   }
   const route = await deliveryRoute({
     track: tracked, replaces: replaceKey !== undefined, agent, text, terminalOnly,
-    sendDelivery: (target) => sendDelivery(target, backend),
+    sendDelivery: sendDelivery
+      ? (target) => sendDelivery(target, backend)
+      : (target) => sendTargetDelivery({
+        target, backend, requestBackend,
+        pickBackend: () => repickBackend(agent),
+        onBackend: (next) => { backend = next; },
+      }),
   });
   if (route.refusal) throw route.refusal;
   const { inbox } = route;

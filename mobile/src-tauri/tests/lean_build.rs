@@ -29,7 +29,7 @@
 //!
 //! The absence of the packages only that half pulls in is asserted too: the
 //! process sampler (`hmux-client/local-runtime`) and the terminal core
-//! (`hmux-host/ghostty-core`). They are a second, independent witness that
+//! (`hmux-host/session-host`). They are a second, independent witness that
 //! does not rely on reading a feature list correctly. `dirs` is deliberately
 //! *not* used that way: `tauri` and `wry` both depend on it, so its presence
 //! proves nothing either direction.

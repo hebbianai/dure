@@ -49,9 +49,18 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", files: true });
 	});
 
-	it("says whether a message there can say which one it answers", async () => {
+	it("says whether a message can say which one it answers on this computer; a server is sent none that does", async () => {
 		says({ ...OPEN, features: [...KEEPS, "conversations.ask.v1"] });
-		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", answers: true });
+		expect(await backendWorkspace("local")).toMatchObject({ says: "open", answers: true });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("answers");
+	});
+
+	it("says whether the person can keep an answer as decided, on this computer only (#2846)", async () => {
+		says({ ...OPEN, features: [...KEEPS, "conversations.decisions.v1"] });
+		expect(await backendWorkspace("local")).toMatchObject({ says: "open", decisions: true });
+		expect(await backendWorkspace("ssh-build")).not.toHaveProperty("decisions");
+		says({ ...OPEN, features: KEEPS });
+		expect(await backendWorkspace("local")).not.toHaveProperty("decisions");
 	});
 
 	it("needs an update while the server does not offer both", async () => {

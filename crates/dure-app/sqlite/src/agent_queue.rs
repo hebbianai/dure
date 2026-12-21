@@ -33,6 +33,28 @@ CREATE TABLE IF NOT EXISTS agent_queued_turns (
 pub(crate) const QUEUED_ORDER: &str = "CREATE INDEX IF NOT EXISTS agent_queued_turns_pending \
     ON agent_queued_turns(interaction_session_id, state, queued_sequence)";
 
+// Older backends queued a retry even when the provider may have taken the
+// input. Every queue reader excludes those copies, using the same receipt
+// classification. The original input and its uncertainty remain visible.
+pub(crate) fn not_unconfirmed_fallback_sql(parameter: usize) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM agent_turn_effects AS source \
+        WHERE source.interaction_session_id = queued.interaction_session_id \
+          AND source.client_message_id = substr(queued.client_message_id, 1, length(queued.client_message_id) - 7) \
+          AND substr(queued.client_message_id, -7) = '-queued' \
+          AND json_extract(source.provider_receipt_json, '$.errorCode') = ?{parameter})"
+    )
+}
+
+pub(crate) fn next_input_sql() -> String {
+    let eligible = not_unconfirmed_fallback_sql(2);
+    format!(
+        "SELECT queued.record_json FROM agent_queued_turns AS queued \
+        WHERE queued.interaction_session_id = ?1 AND queued.state = 'queued' \
+          AND {eligible} ORDER BY queued.queued_sequence LIMIT 1"
+    )
+}
+
 fn encode(record: &AgentQueuedTurnRecordV1) -> Result<String, DomainStoreErrorV1> {
     serde_json::to_string(record).map_err(|error| serialization("queued agent input", error))
 }
@@ -94,17 +116,19 @@ pub(crate) async fn pending_on(
             reason: "must be non-negative".into(),
         });
     }
-    let rows = sqlx::query(
+    let eligible = not_unconfirmed_fallback_sql(4);
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT client_message_id, queued_sequence, substr(json_extract(record_json, '$.intent.input'), 1, ?3) AS preview \
-         FROM agent_queued_turns WHERE interaction_session_id = ?1 AND state = 'queued' AND queued_sequence > ?2 \
-         ORDER BY queued_sequence LIMIT 65",
-    )
-    .bind(session.as_str()).bind(after_sequence).bind(PREVIEW_CHARS as i64).fetch_all(&mut *connection).await
+         FROM agent_queued_turns AS queued WHERE interaction_session_id = ?1 AND state = 'queued' AND queued_sequence > ?2 \
+         AND {eligible} ORDER BY queued_sequence LIMIT 65",
+    )))
+    .bind(session.as_str()).bind(after_sequence).bind(PREVIEW_CHARS as i64)
+    .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE).fetch_all(&mut *connection).await
     .map_err(|error| map_sqlx("read_queued_turns", error))?;
     let has_more = rows.len() > 64;
     let notices = crate::child_result_notices::waiting_notices_on(connection, session).await?;
     let from_remote = crate::remote_message_notices::waiting_on(connection, session).await?;
-    let inputs = rows
+    let mut inputs = rows
         .into_iter()
         .take(64)
         .map(|row| {
@@ -135,6 +159,17 @@ pub(crate) async fn pending_on(
             })
         })
         .collect::<Result<Vec<_>, DomainStoreErrorV1>>()?;
+    for input in &mut inputs {
+        if input.notice.is_none()
+            && let Some(read) =
+                crate::child_result_refused::read_on(connection, session, &input.client_message_id)
+                    .await?
+            && let Some((notice, text)) = read.notice
+        {
+            input.notice = Some(notice);
+            input.preview = text.chars().take(PREVIEW_CHARS).collect();
+        }
+    }
     let next_after = has_more.then(|| inputs.last().expect("full queue page").sequence);
     Ok(AgentQueuedInputPageV1 {
         interaction_session_id: session.clone(),
@@ -147,9 +182,12 @@ pub(crate) async fn has_pending_on(
     connection: &mut SqliteConnection,
     session: &AgentInteractionSessionIdV1,
 ) -> Result<bool, DomainStoreErrorV1> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent_queued_turns WHERE interaction_session_id = ?1 AND state = 'queued')",
-    ).bind(session.as_str()).fetch_one(&mut *connection).await
+    sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(next_input_sql()))
+        .bind(session.as_str())
+        .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+        .fetch_optional(&mut *connection)
+        .await
+        .map(|input| input.is_some())
         .map_err(|error| map_sqlx("read_queued_turns", error))
 }
 
@@ -539,7 +577,9 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
 
     fn agents_with_queued_turns(&self) -> DomainStoreFuture<'_, Vec<AgentIdV1>> {
         Box::pin(async move {
-            sqlx::query_scalar::<_, String>("SELECT DISTINCT session.agent_id FROM agent_queued_turns AS queued JOIN agent_interaction_sessions AS session USING (interaction_session_id) WHERE queued.state = 'queued' ORDER BY session.agent_id")
+            let eligible = not_unconfirmed_fallback_sql(1);
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!("SELECT DISTINCT session.agent_id FROM agent_queued_turns AS queued JOIN agent_interaction_sessions AS session USING (interaction_session_id) WHERE queued.state = 'queued' AND {eligible} ORDER BY session.agent_id")))
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
                 .fetch_all(&self.pool).await.map_err(|error| map_sqlx("read_queued_agents", error))?
                 .into_iter().map(|id| AgentIdV1::new(id).map_err(|error| corrupt_identifier("queued agent", error))).collect()
         })
@@ -579,8 +619,12 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             {
                 return Ok(None);
             }
-            let source: Option<String> = sqlx::query_scalar("SELECT record_json FROM agent_queued_turns WHERE interaction_session_id = ?1 AND state = 'queued' ORDER BY queued_sequence LIMIT 1")
-                .bind(session.as_str()).fetch_optional(&mut *tx).await.map_err(|error| map_sqlx("claim_queued_turn", error))?;
+            let source: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(next_input_sql()))
+                .bind(session.as_str())
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(|error| map_sqlx("claim_queued_turn", error))?;
             let Some(source) = source else {
                 return Ok(None);
             };

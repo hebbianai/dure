@@ -110,7 +110,10 @@ beforeEach(() => {
 	vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android");
 });
 afterEach(async () => {
+	// Let go of the terminal fields' caret polls, as app.test.ts does.
+	(document.activeElement as HTMLElement | null)?.blur();
 	dispose?.();
+	document.dispatchEvent(new Event("selectionchange"));
 	await vi.waitFor(() => expect(native.handler).toBeUndefined());
 	vi.restoreAllMocks();
 });
@@ -126,9 +129,9 @@ async function openSettings(): Promise<void> {
 	document.body.replaceChildren(root);
 	dispose = startApp(root);
 	await vi.waitFor(() =>
-		expect(document.querySelector(".home__settings")).not.toBeNull(),
+		expect(document.querySelector(".work-foot__settings")).not.toBeNull(),
 	);
-	click(".home__settings");
+	click(".work-foot__settings");
 	expect(document.querySelector(".settings__body")).not.toBeNull();
 }
 
@@ -139,7 +142,7 @@ it("uses the existing Settings back action and restores native root behavior", a
 	await vi.waitFor(() => expect(native.handler).toBeTypeOf("function"));
 	native.handler?.();
 	expect(document.querySelector(".settings__body")).toBeNull();
-	expect(document.querySelector(".home__settings")).not.toBeNull();
+	expect(document.querySelector(".work-foot__settings")).not.toBeNull();
 	await vi.waitFor(() => expect(native.handler).toBeUndefined());
 });
 
@@ -170,7 +173,7 @@ it.each([
 	native.handler?.();
 	expect(document.querySelector(".settings__body")).not.toBeNull();
 	native.handler?.();
-	expect(document.querySelector(".home__settings")).not.toBeNull();
+	expect(document.querySelector(".work-foot__settings")).not.toBeNull();
 });
 
 it("does not escape a device reset while its operation is pending", async () => {
@@ -200,9 +203,9 @@ it("closes the terminal drawer first, then uses the existing attachment detach",
 	await openSettings();
 	click(".settings__bar button");
 	await vi.waitFor(() =>
-		expect(document.querySelector(".list__open")).not.toBeNull(),
+		expect(document.querySelector(".work-row__open")).not.toBeNull(),
 	);
-	click(".list__open");
+	click(".work-row__open");
 	await vi.waitFor(() =>
 		expect(document.querySelector(".tray__box")).not.toBeNull(),
 	);
@@ -214,7 +217,7 @@ it("closes the terminal drawer first, then uses the existing attachment detach",
 	expect(native.detach).not.toHaveBeenCalled();
 	native.handler?.();
 	await vi.waitFor(() =>
-		expect(document.querySelector(".home__settings")).not.toBeNull(),
+		expect(document.querySelector(".work-foot__settings")).not.toBeNull(),
 	);
 	expect(native.detach).toHaveBeenCalledOnce();
 });

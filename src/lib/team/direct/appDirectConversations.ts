@@ -81,16 +81,22 @@ function followSources(list: DirectConversations): () => void {
 const sameProfiles = (one: ReadonlySet<string>, other: ReadonlySet<string>) =>
 	one.size === other.size && [...one].every((profile) => other.has(profile));
 
+/** Keeps this window's list on the app's backends and current, while the
+ * window is seen, until the returned function is called. The Work screen and
+ * the menu bar item (#3098) each hold it while they show the list. */
+export function watchDirectConversations(): () => void {
+	const list = directConversations();
+	const unfollow = followSources(list);
+	const stop = list.watch();
+	return () => {
+		stop();
+		unfollow();
+	};
+}
+
 /** The list, kept current while whoever calls this is on the screen. */
 export function useDirectConversations(): DirectConversationsState {
 	const list = directConversations();
-	useEffect(() => {
-		const unfollow = followSources(list);
-		const stop = list.watch();
-		return () => {
-			stop();
-			unfollow();
-		};
-	}, [list]);
+	useEffect(() => watchDirectConversations(), []);
 	return useSyncExternalStore(list.subscribe, list.getState);
 }

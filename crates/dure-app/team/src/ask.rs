@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::conversation::{beginning, check_line, check_text, is_unseen};
+use crate::decision::check_project;
 use crate::redact::{holds_known_key, redact};
 
 /// How many options a choice has, and how many fields a form.
@@ -61,6 +62,16 @@ pub struct Question {
     pub otherwise: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_ms: Option<i64>,
+    /// It asks leave: to spend money, delete, publish, give access or sign
+    /// in. The person gives it each time: nothing the person decided for the
+    /// project answers it, so it is never kept as a decision (#2846).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub permission: bool,
+    /// The project it is asked for, which a decision the person keeps from
+    /// its answer holds for ([`crate::decision`]): only the agent's backend
+    /// names it, from where the agent runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 /// A question an agent's message asks, and where it stands.
@@ -195,7 +206,14 @@ pub struct FieldValue {
 /// sees, which could hide one. None when nothing of the text shows.
 #[must_use]
 pub fn quoted(answered: &str) -> Option<String> {
-    let drawn: String = answered
+    one_line(answered).map(|line| beginning(&line, MAX_QUOTED))
+}
+
+/// `text` as one line, whole: what [`quoted`] cuts, for words that are
+/// kept as they were said (#2846). None when nothing of it shows.
+#[must_use]
+pub fn one_line(text: &str) -> Option<String> {
+    let drawn: String = text
         .chars()
         .filter(|&character| {
             character.is_whitespace() || !character.is_control() && !is_unseen(character)
@@ -203,7 +221,7 @@ pub fn quoted(answered: &str) -> Option<String> {
         .collect();
     let kept = redact(&drawn).text;
     let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!line.is_empty()).then(|| beginning(&line, MAX_QUOTED))
+    (!line.is_empty()).then_some(line)
 }
 
 impl Ask {
@@ -245,9 +263,16 @@ impl Question {
 
     /// Why it can't be asked.
     pub(crate) fn check(&self) -> Result<(), &'static str> {
+        // Leave is the person's to give: nothing happens without it.
+        if self.permission && (self.otherwise.is_some() || self.by_ms.is_some()) {
+            return Err("permission_otherwise");
+        }
         // Nothing passes a question yet, so none may say it will.
         if self.otherwise.is_some() || self.by_ms.is_some() {
             return Err("no_default_yet");
+        }
+        if let Some(project) = &self.project {
+            check_project(project)?;
         }
         match &self.response {
             None => Ok(()),
@@ -330,6 +355,8 @@ impl Question {
             response,
             otherwise,
             by_ms: _,
+            permission: _,
+            project: _,
         } = &mut question;
         let mut lines: Vec<&mut String> = otherwise.iter_mut().collect();
         match response {
@@ -752,5 +779,26 @@ mod tests {
         };
         assert_eq!(later.check(), Err("no_default_yet"));
         assert_eq!(Question::default().check(), Ok(()));
+    }
+
+    #[test]
+    fn leave_never_says_what_happens_without_it() {
+        let asked = Question {
+            permission: true,
+            otherwise: Some("publish anyway".to_string()),
+            ..Question::default()
+        };
+        assert_eq!(asked.check(), Err("permission_otherwise"));
+        let plain = Question {
+            permission: true,
+            ..Question::default()
+        };
+        assert_eq!(plain.check(), Ok(()));
+        let at = |project: &str| Question {
+            project: Some(project.to_string()),
+            ..Question::default()
+        };
+        assert_eq!(at("/work/dure/.git").check(), Ok(()));
+        assert_eq!(at("two\nlines").check(), Err("project"));
     }
 }

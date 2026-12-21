@@ -19,7 +19,6 @@ import {
 	AgentLaunchInPaneControl,
 	AgentLaunchSelectionSurfaceControls,
 } from "@/components/agents/AgentLaunchSelectionControls";
-import { AgentSlackShare } from "@/components/agents/chat/AgentSlackShare";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
 import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
@@ -156,6 +155,7 @@ export function ChatComposer({
 	const [attachmentError, setAttachmentError] =
 		useState<ActionErrorPresentation | null>(null);
 	const rows = session.page?.rows;
+	const canInterrupt = session.page?.place?.kind !== "cloud" || session.page.binding.providerId !== "claude";
 	const historyFacts = useMemo(() => {
 		const page = rows ? { rows } : undefined;
 		return { commands: observedProviderCommands(page) };
@@ -685,7 +685,7 @@ export function ChatComposer({
 											{queuedHint}
 										</span>
 									</Titled>
-									{"activeTurn" in session && session.activeTurn && (
+									{canInterrupt && session.activeTurn && (
 										<ToolbarControl
 											label={t("agents.chat.queuedInterruptSend")}
 											icon={
@@ -788,15 +788,10 @@ export function ChatComposer({
 							{t("agents.chat.switching")}
 						</TextShimmer>
 					)}
-					<AgentSlackShare
-						key={`${session.draftIdentity.backendProfileId}:${session.draftIdentity.agentId}:${session.draftIdentity.interactionSessionId}`}
-						identity={session.draftIdentity}
-						disabled={disabled || draftMoving || replacementInFlight || session.phase !== "ready"}
-					/>
 				</>
 			}
 			action={
-				session.activeTurn ? (
+				canInterrupt && session.activeTurn ? (
 					<Button
 						type="button"
 						size="icon-sm"

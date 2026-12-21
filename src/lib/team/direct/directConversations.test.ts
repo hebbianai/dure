@@ -115,6 +115,7 @@ function keeper(changed = () => {}): KeptPosts {
 			changed();
 		},
 		onChange: () => () => {},
+		alone: (work) => work(),
 	};
 }
 
@@ -221,6 +222,59 @@ describe("the conversations with the person's agents", () => {
 		await build.tell();
 		expect(made.getState().sources[0].state).toBe("ready");
 		expect(made.getState().rows.map((row) => row.conversation)).toEqual(["d", "c"]);
+		stop();
+	});
+
+	it("are asked for at once when the person tries again, not after the pause their server is in", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		build.down = true;
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.getState().sources[0].state).toBe("unreachable");
+		const asked = build.status.mock.calls.length;
+		build.down = false;
+		made.again("build");
+		// It is read meanwhile, and says so.
+		expect(made.getState().sources[0].state).toBe("reading");
+		await vi.advanceTimersByTimeAsync(10);
+		expect(build.status).toHaveBeenCalledTimes(asked + 1);
+		expect(made.getState()).toMatchObject({ rows: { length: 1 }, sources: [{ state: "ready" }] });
+		// One that was read is left alone.
+		made.again();
+		await vi.advanceTimersByTimeAsync(10);
+		expect(build.status).toHaveBeenCalledTimes(asked + 1);
+		expect(made.getState().sources[0].state).toBe("ready");
+		stop();
+	});
+
+	it("of a server are listed for the view of one from what a server is asked, and again once the list holds more", async () => {
+		const build = backend(
+			"build",
+			Array.from({ length: 60 }, (_, at) => ({ conversation: `c${at}`, atMs: 1_000 - at })),
+		);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		const there = made.workspaceOf("build");
+		if (!there) throw new Error("the server's workspace was not reached");
+		const listed = async () => {
+			const answer = await there.client.query(there.organization, { read: "conversations", limit: 100 });
+			return "answer" in answer && answer.answer === "conversations" ? answer.items.length : answer;
+		};
+		expect(await listed()).toBe(50);
+		const heard = vi.fn();
+		const unwatch = there.client.watch(there.organization, heard);
+		await settle();
+		heard.mockClear();
+		await made.more();
+		// The view is told to read again, and lists each one the list holds.
+		expect(heard).toHaveBeenCalledWith({ gap: true, events: [] });
+		expect(await listed()).toBe(60);
+		expect(build.queries.every(({ read }) => read === "recent")).toBe(true);
+		unwatch();
 		stop();
 	});
 
@@ -750,6 +804,35 @@ describe("the conversations with the person's agents", () => {
 		const files = made.workspaceOf("build")?.files;
 		expect(await files?.read({ conversation: "c", seq: 1 }, { id: "att-1", name: "plan.md", mediaType: "text/markdown", bytes: 9, sha256: "ab" })).toMatchObject({ refused: { reason: "denied" } });
 		expect(made.workspaceOf("build")?.client).toBe(client);
+		stop();
+	});
+
+	it("keep what the person decided once their backend does, the same lists while it still does (#2846)", async () => {
+		const build = backend("build", [{ conversation: "c", atMs: 20 }]);
+		const { made } = list({ build });
+		made.setSources(sources("build"));
+		const stop = made.watch();
+		await settle();
+		expect(made.workspaceOf("build")?.decisions).toBeUndefined();
+		// It goes away and is there again, read anew each time.
+		const comesBack = async (says: WorkspaceStatus) => {
+			build.says = says;
+			build.down = true;
+			await build.tell();
+			build.down = false;
+			const asked = build.status.mock.calls.length;
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(build.status.mock.calls.length).toBeGreaterThan(asked);
+		};
+		const open = build.says;
+		await comesBack({ ...open, decisions: true } as WorkspaceStatus);
+		const decisions = made.workspaceOf("build")?.decisions;
+		expect(decisions).toBeDefined();
+		await comesBack({ ...open, decisions: true } as WorkspaceStatus);
+		expect(made.workspaceOf("build")?.decisions).toBe(decisions);
+		// One that no longer keeps them offers none.
+		await comesBack(open);
+		expect(made.workspaceOf("build")?.decisions).toBeUndefined();
 		stop();
 	});
 

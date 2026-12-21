@@ -1,0 +1,490 @@
+/**
+ * The Work list's parts (#3089): Search with its quick scopes at the top, a
+ * row per conversation under its group's heading, an approval answered in
+ * its row, and the foot with Settings, the connected computers and +. What
+ * the rows are, their order and their groups is `workList.ts`; the screen
+ * around them is `censusView.ts`.
+ */
+
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
+import { isMonoRowDetail } from "@/lib/spaces/rowInfoLine";
+import { waitsForPerson } from "@/lib/team/recentConversations";
+import type { UnifiedRow } from "./allSessions";
+import iconChevronRight from "./assets/icon-chevron-right.svg";
+import iconMessage from "./assets/icon-message-square.svg";
+import iconPlus from "./assets/icon-plus-lg.svg";
+import iconSearch from "./assets/icon-search.svg";
+import iconSettings from "./assets/icon-settings.svg";
+import iconX from "./assets/icon-x.svg";
+import type { ApprovalAnswer } from "./chat";
+import { agentDot, element, glyph, groupHeading, loader, withMessageLang } from "./dom";
+import { homeRowDisplayState } from "./homeProjection";
+import { rowStateWords } from "./homeSessionRow";
+import { t } from "./i18n";
+import { bindPressHold } from "./pressHold";
+import { providerGlyph } from "./providerGlyph";
+import { isServer } from "./personalPlaces";
+import { compactTime } from "./relativeTime";
+import type { MenuAnchor } from "./sessionRowMenuPlacement";
+import { holdsConversation, type LastConversation } from "./lastConversation";
+import { drawParts, partsAround } from "./textParts";
+import {
+	searchWork,
+	type WorkItem,
+	type WorkItemGroup,
+	workItemComputer,
+	workItemName,
+	workItemOpens,
+	workItemWords,
+	workItemWorks,
+	type WorkList,
+	type WorkScope,
+	type WorkSearch,
+	workScopes,
+} from "./workList";
+import {
+	renderApprovalRow,
+	type WaitActions,
+	waitExited,
+	waitParts,
+	waitShown,
+	waitsOnApproval,
+} from "./workWaits";
+import "./workList.css";
+
+export interface WorkRowsModel {
+	readonly list: WorkList;
+	readonly now: number;
+	/** This phone's answers to the rows' approvals, by `needsYouKey`. */
+	readonly approvalAnswers: Readonly<Record<string, ApprovalAnswer>>;
+	/** The session this phone is attaching to, whose row shows the loader. */
+	readonly opening?: string;
+	/** The conversation the list stands over, which its row shows open. */
+	readonly current?: CurrentConversation;
+	/** Names rows on several computers share (`namesOnSeveralComputers`). */
+	readonly shared?: ReadonlySet<string>;
+	/** The groups the person folded, by key (`workFolds.ts`). */
+	readonly folded?: ReadonlySet<string>;
+}
+
+/** The conversation open under the list (`lastConversation.ts`). */
+export type CurrentConversation = LastConversation;
+
+export interface WorkRowsActions extends WaitActions {
+	readonly openTalk?: (talk: NonNullable<WorkItem["talk"]>) => void;
+	/** The person folded a group, or opened it again. */
+	readonly fold?: (key: string, folded: boolean) => void;
+	/** A row was held: its menu stands over everything (`app.ts`). */
+	readonly hold?: (row: UnifiedRow, anchor: MenuAnchor) => void;
+}
+
+
+/** The row's mark: its agent's provider, with the state riding on its corner
+ * while nothing waits; a conversation with no agent listed wears the
+ * message's. */
+function lead(item: WorkItem, opening: boolean, namesState = false): HTMLElement {
+	const mark = element("span", "session-row__lead work-row__lead");
+	const view = item.view;
+	if (opening) {
+		mark.append(loader(12));
+		return mark;
+	}
+	mark.append(
+		view ? providerGlyph(view.provider ?? view.row.source.session.provider_id) : glyph(iconMessage, 16),
+	);
+	const state = view && !item.waits ? homeRowDisplayState(view) : undefined;
+	if (state && AGENT_STATUS_MARK[state].onGlyph) {
+		// Where the row's words name the state, the mark is not named again.
+		const badge = agentDot(state, { decorative: namesState });
+		badge.classList.add("session-row__badge");
+		mark.append(badge);
+	}
+	return mark;
+}
+
+function name(item: WorkItem): string {
+	return workItemName(item) ?? t("talk.agent");
+}
+
+/** The server a row's conversation is kept on (#2824): its row names it, so
+ * it is told apart from this computer's, whose own rows say only when. */
+function server(item: WorkItem): string | undefined {
+	const source = item.talk?.source;
+	return source && isServer(source.id) ? source.label : undefined;
+}
+
+function time(item: WorkItem, now: number): HTMLElement | undefined {
+	if (item.atMs === undefined) return undefined;
+	const at = compactTime(item.atMs, now);
+	const on = server(item);
+	if (!on) return element("span", "work-row__time", at);
+	// A long name gives way, before the agent's does; the time stays whole.
+	const when = element("span", "work-row__time work-row__time--server");
+	when.append(element("span", "work-row__where", on), element("span", "work-row__at", ` · ${at}`));
+	return when;
+}
+
+/** What the orange mark says, for a screen reader. */
+function unreadText(item: WorkItem): string {
+	const row = item.talk?.row;
+	if (!row || !waitsForPerson(row)) return item.card ? t("work.waiting") : t("home.talks.asks");
+	if ((row.asking ?? 0) > 0) return t("home.talks.asks");
+	return row.unread === 1 ? t("home.talks.unread.one") : t("home.talks.unread.other", { n: row.unread });
+}
+
+/** The unread mark at the row's end: a dot, a number past one. */
+function unreadMark(item: WorkItem): HTMLElement {
+	const unread = item.talk?.row.unread ?? 0;
+	const mark = element("span", unread > 1 ? "work-row__unread work-row__unread--count" : "work-row__unread");
+	if (unread > 1) mark.textContent = String(unread);
+	mark.setAttribute("role", "img");
+	mark.setAttribute("aria-label", unreadText(item));
+	return mark;
+}
+
+type Said =
+	| {
+			readonly text: string;
+			readonly message?: boolean;
+			readonly mono?: boolean;
+			/** The words name the row's state, so its mark is not named again. */
+			readonly namesState?: boolean;
+	  }
+	| readonly (string | Node)[];
+
+/** What the row says: that its conversation's agent works now, in its
+ * mark's word, while nothing waits for the person; else the conversation's
+ * newest words, or how many files they brought with none, else what it
+ * waits for; else, for an agent that ended, its mark's word, as the
+ * desktop names that mark, since a row always says what happened; else what
+ * its computer says the agent does. A computer that says none of them gets
+ * the row without words. */
+function said(item: WorkItem): Said | undefined {
+	if (item.talk && workItemWorks(item)) return { text: t(AGENT_STATUS_MARK.working.labelKey) };
+	const newest = workItemWords(item);
+	if (newest !== undefined) return { text: newest, message: true };
+	const files = item.talk?.row.newest.files ?? 0;
+	if (files > 0) return { text: t(files === 1 ? "home.talks.files.one" : "home.talks.files.other", { n: files }) };
+	if (item.card) return drawParts(waitParts(item.card));
+	if (item.view && homeRowDisplayState(item.view) === "exited")
+		return { text: t(AGENT_STATUS_MARK.exited.labelKey), namesState: true };
+	const detail = item.view?.detail;
+	return detail ? { text: detail, mono: isMonoRowDetail(item.view?.detailSource) } : undefined;
+}
+
+/** The row's words line: what the agent's state says first, as the old row's
+ * info line led with it (`rowStateWords`), then what the row says. */
+function words(what: Said | undefined, state: readonly HTMLElement[]): HTMLElement | undefined {
+	if (!what && state.length === 0) return undefined;
+	const node = element("span", "work-row__words");
+	if (state.length) {
+		const lead = element("span", "work-row__state");
+		lead.append(...state);
+		node.append(lead);
+	}
+	if (Array.isArray(what)) node.append(...what);
+	else if (what && "text" in what) {
+		node.append(what.text);
+		if (what.message) withMessageLang(node, what.text);
+		if (what.mono) node.classList.add("work-row__words--mono");
+	}
+	return node;
+}
+
+/** The way a press on the row goes, or none: an exited agent's row shows its
+ * session's details. */
+function press(item: WorkItem, actions: WorkRowsActions): (() => void) | undefined {
+	const opens = workItemOpens(item);
+	if (opens && "talk" in opens) {
+		const openTalk = actions.openTalk;
+		return openTalk && (() => openTalk(opens.talk));
+	}
+	if (opens) return () => actions.open(opens.source);
+	const view = item.view;
+	const info = actions.info;
+	return view && item.card && waitExited(item.card) && info ? () => info(view.row) : undefined;
+}
+
+function renderRow(item: WorkItem, model: WorkRowsModel, actions: WorkRowsActions, under = false): HTMLElement {
+	const view = item.view;
+	const card = item.card;
+	if (card && waitsOnApproval(card) && waitShown(card, model.approvalAnswers)) {
+		const head = element("div", "work-approval__head");
+		head.append(lead({ ...item, waits: true }, false), element("span", "work-approval__agent", name(item)));
+		head.append(element("span", "work-approval__tag", t("agents.status.approvalRequired")));
+		const when = time(item, model.now);
+		if (when) head.append(when);
+		return renderApprovalRow(card, model.approvalAnswers, actions, head);
+	}
+	const waits = item.waits;
+	const item$ = element("li", waits ? "work-row work-row--waits" : "work-row");
+	item$.dataset.work = item.key;
+	const current = holdsConversation(item, model.current);
+	if (current) item$.classList.add("work-row--current");
+	// It stands under its lead, the row before it.
+	if (under) item$.classList.add("work-row--under");
+	const button = element("button", "work-row__open");
+	button.type = "button";
+	if (view) button.dataset.sessionId = view.row.sessionId;
+	if (current) button.setAttribute("aria-current", "true");
+	const opening = view !== undefined && view.row.sessionId === model.opening;
+	const body = element("span", "work-row__body");
+	const head = element("span", "work-row__head");
+	head.append(element("span", "work-row__name", name(item)));
+	const when = time(item, model.now);
+	if (when) head.append(when);
+	body.append(head);
+	const state = view ? rowStateWords(view, model.now, current) : { fields: [], namesState: false };
+	// Two rows of one name on two computers each say which, unless the time
+	// already names the server.
+	const where = model.shared?.has(name(item)) && !server(item) ? workItemComputer(item) : undefined;
+	const what = said(item);
+	const line = words(what, [
+		...(where ? [element("span", "session-row__field", t("agents.row.runsOn", { location: where }))] : []),
+		...state.fields,
+	]);
+	if (line || waits) {
+		const sub = element("span", "work-row__sub");
+		if (line) sub.append(line);
+		if (waits) sub.append(unreadMark(item));
+		body.append(sub);
+	}
+	const namesState = state.namesState || (what !== undefined && "namesState" in what && what.namesState === true);
+	button.append(lead(item, opening, namesState), body);
+	const go = press(item, actions);
+	if (go) button.addEventListener("click", go);
+	else button.disabled = true;
+	const hold = actions.hold;
+	if (view?.row.source.reachable && hold) bindPressHold(button, { hold: (rect) => hold(view.row, rect) });
+	item$.append(button);
+	return item$;
+}
+
+/** The rows as a list, named for where home keeps its place
+ * (`homeScroll.ts`). */
+function renderWorkRows(
+	name: string,
+	items: readonly WorkItem[],
+	model: WorkRowsModel,
+	actions: WorkRowsActions,
+	under: ReadonlySet<string> = new Set(),
+): HTMLElement {
+	const list = element("ul", "work-rows");
+	list.dataset.list = name;
+	list.append(...items.map((item) => renderRow(item, model, actions, under.has(item.key))));
+	return list;
+}
+
+/** A group's heading, which folds its rows, and the rows. Folded, the
+ * heading says how many it holds. */
+function renderGroup(group: WorkItemGroup, model: WorkRowsModel, actions: WorkRowsActions): HTMLElement[] {
+	const rows = renderWorkRows(group.key, group.items, model, actions, group.under);
+	const label = group.pinned ? t("spaces.pane.pinned") : (group.name ?? t("work.row.other"));
+	const heading = element("button", "work-fold");
+	heading.type = "button";
+	heading.dataset.group = group.key;
+	const draw = (folded: boolean): void => {
+		heading.setAttribute("aria-expanded", String(!folded));
+		heading.replaceChildren(
+			glyph(iconChevronRight, 12, "work-fold__chevron"),
+			groupHeading(label, folded ? group.items.length : undefined),
+		);
+		rows.hidden = folded;
+	};
+	draw(model.folded?.has(group.key) === true);
+	// In place: the rows around it stay where the person reads them.
+	heading.addEventListener("click", () => {
+		const folded = !rows.hidden;
+		draw(folded);
+		actions.fold?.(group.key, folded);
+	});
+	return [heading, rows];
+}
+
+/** The list as it rests: what waits on top, then each group under its
+ * heading. One project and nothing pinned is a plain list. */
+export function renderWorkList(model: WorkRowsModel, actions: WorkRowsActions): HTMLElement[] {
+	const { top, groups } = model.list;
+	const headed = groups.length > 1 || groups.some((group) => group.pinned);
+	if (!headed) {
+		const [only] = groups;
+		const items = [...top, ...(only?.items ?? [])];
+		return items.length ? [renderWorkRows("rest", items, model, actions, only?.under)] : [];
+	}
+	return [
+		...(top.length ? [renderWorkRows("top", top, model, actions)] : []),
+		...groups.flatMap((group) => renderGroup(group, model, actions)),
+	];
+}
+
+export interface WorkSearchActions {
+	/** Search opened, closed, or took another scope: drawn anew. */
+	readonly search: (search: WorkSearch | undefined) => void;
+	/** The words typed changed: kept without a redraw, which would close the
+	 * keyboard. */
+	readonly typed: (search: WorkSearch) => void;
+}
+
+/** The bar at the list's top: the Search pill, or the open field and Cancel. */
+export function renderSearchBar(search: WorkSearch | undefined, actions: WorkSearchActions, onType?: (query: string) => void): HTMLElement {
+	const bar = element("header", "work-bar");
+	if (!search) {
+		const pill = element("button", "work-search");
+		pill.type = "button";
+		pill.append(glyph(iconSearch, 16, "work-search__icon"), element("span", "work-search__text", t("work.search")));
+		pill.addEventListener("click", () => actions.search({ query: "" }));
+		bar.append(pill);
+		return bar;
+	}
+	const field = element("label", "work-search work-search--open");
+	field.append(glyph(iconSearch, 16, "work-search__icon"));
+	const input = element("input", "work-search__input");
+	input.type = "search";
+	input.enterKeyHint = "search";
+	input.autocomplete = "off";
+	input.spellcheck = false;
+	input.placeholder = t("work.search");
+	input.setAttribute("aria-label", t("work.search"));
+	input.value = search.query;
+	const clear = element("button", "work-search__clear");
+	clear.type = "button";
+	clear.setAttribute("aria-label", t("work.search.clear"));
+	clear.append(glyph(iconX, 12));
+	clear.hidden = search.query === "";
+	let current = search;
+	const type = (query: string) => {
+		current = { ...current, query };
+		clear.hidden = query === "";
+		actions.typed(current);
+		onType?.(query);
+	};
+	input.addEventListener("input", () => type(input.value));
+	clear.addEventListener("click", () => {
+		input.value = "";
+		type("");
+		input.focus();
+	});
+	field.append(input, clear);
+	const cancel = element("button", "work-search__cancel", t("취소"));
+	cancel.type = "button";
+	cancel.addEventListener("click", () => actions.search(undefined));
+	bar.append(field, cancel);
+	return bar;
+}
+
+function sameScope(a: WorkScope | undefined, b: WorkScope | undefined): boolean {
+	return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+
+/** The quick scopes under the open field: All, Waiting, Working, Pinned and
+ * each computer. Waiting reads as the phone's "needs you" (`확인 필요`), not
+ * as idle. */
+export function renderScopes(list: WorkList, search: WorkSearch, actions: WorkSearchActions): HTMLElement {
+	const counts = workScopes(list);
+	const row = element("div", "work-scopes");
+	row.setAttribute("role", "toolbar");
+	row.setAttribute("aria-label", t("work.search.scopes"));
+	const scopes: [WorkScope | undefined, string][] = [
+		[undefined, t("work.scope.all")],
+		[{ kind: "waiting" }, t("work.scope.waiting", { n: counts.waiting })],
+		[{ kind: "working" }, t("work.scope.working", { n: counts.working })],
+		[{ kind: "pinned" }, t("spaces.pane.pinned")],
+		...counts.computers.map((label): [WorkScope, string] => [{ kind: "computer", label }, label]),
+	];
+	for (const [scope, label] of scopes) {
+		const on = sameScope(scope, search.scope);
+		const chip = element("button", on ? "work-scope work-scope--on" : "work-scope", label);
+		chip.type = "button";
+		chip.setAttribute("aria-pressed", String(on));
+		chip.addEventListener("click", () => actions.search({ query: search.query, ...(scope ? { scope } : {}) }));
+		row.append(chip);
+	}
+	return row;
+}
+
+/** What Search finds, under a heading that says how many. */
+export function renderSearchResults(
+	search: WorkSearch,
+	model: WorkRowsModel,
+	actions: WorkRowsActions,
+): HTMLElement[] {
+	const found = searchWork(model.list, search);
+	const heading = element("div", "work-heading");
+	const typed = search.query.trim() !== "";
+	heading.append(
+		groupHeading(
+			typed
+				? t(found.length === 1 ? "work.search.matches.one" : "work.search.matches.other", { n: found.length })
+				: t("work.search.rows"),
+			typed ? undefined : found.length,
+		),
+	);
+	if (found.length === 0) return [heading, element("p", "work-search__none", t("work.search.none"))];
+	return [heading, renderWorkRows("found", found, model, actions)];
+}
+
+export interface WorkFootModel {
+	/** The computers sheet's rows, how many of them answer now, and the name
+	 *  of what doesn't when it is one thing (`footComputers`). */
+	readonly computers: { readonly paired: number; readonly connected: number; readonly away?: string };
+}
+
+export interface WorkFootActions {
+	readonly settings: () => void;
+	/** The computers sheet: which answer now, and pairing or adding one. */
+	readonly computers: () => void;
+	/** New: a new agent and its first note. */
+	readonly startNew: () => void;
+}
+
+/** What the foot says of the computers: how many answer of those paired. */
+function computersText({ paired, connected, away }: WorkFootModel["computers"]): (Node | string)[] {
+	if (connected === 0) return [t("work.foot.noComputer")];
+	if (away !== undefined) return awayParts(away);
+	if (connected < paired) return [t("work.foot.someComputers", { n: connected, of: paired })];
+	return [connected === 1 ? t("work.foot.computers.one") : t("work.foot.computers.other", { n: connected })];
+}
+
+/** "Can't reach {name}": the name and the words around it each stay whole,
+ * so the line breaks only between them, and a name longer than the line
+ * breaks inside itself rather than being cut. */
+function awayParts(name: string): (Node | string)[] {
+	return partsAround("work.foot.cantReach", "name", name).flatMap((part) => {
+		if (part.whole) return drawParts([part]);
+		const words = part.text.trim();
+		const lead = part.text.startsWith(words) ? "" : " ";
+		const tail = part.text.endsWith(words) ? "" : " ";
+		return [lead, element("span", "work-foot__words", words), tail].filter((each) => each !== "");
+	});
+}
+
+/** Green while all answer, amber while some don't, grey while none does. */
+function computersDot({ paired, connected }: WorkFootModel["computers"]): string {
+	if (connected === 0) return "work-foot__dot";
+	return connected < paired ? "work-foot__dot work-foot__dot--away" : "work-foot__dot work-foot__dot--on";
+}
+
+/** The foot under the thumb: Settings, the connected computers, and +. Each
+ * does what it says: the computers entry is where one is paired or added. */
+export function renderWorkFoot(model: WorkFootModel, actions: WorkFootActions): HTMLElement {
+	const foot = element("footer", "work-foot");
+	const settings = element("button", "work-foot__settings");
+	settings.type = "button";
+	settings.setAttribute("aria-label", t("설정"));
+	settings.append(glyph(iconSettings, 18));
+	settings.addEventListener("click", actions.settings);
+	const computers = element("button", "work-foot__computers");
+	computers.type = "button";
+	const count = element("span", "work-foot__count");
+	count.append(...computersText(model.computers));
+	computers.append(element("span", computersDot(model.computers)), count);
+	computers.addEventListener("click", actions.computers);
+	const add = element("button", "work-foot__add");
+	add.type = "button";
+	// Its only name: the glyph says no word.
+	add.setAttribute("aria-label", t("새로 만들기"));
+	add.append(glyph(iconPlus, 20));
+	add.addEventListener("click", actions.startNew);
+	foot.append(settings, computers, add);
+	return foot;
+}

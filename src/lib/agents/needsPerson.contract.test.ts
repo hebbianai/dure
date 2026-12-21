@@ -33,10 +33,13 @@ describe("needs-person coverage", () => {
 	});
 
 	it("routes every counting surface through the authority", () => {
-		// Next up, and through readNextUp the Dock badge and the shortcut.
+		// Next up, and through readNextUp the shortcut and the one number the
+		// Dock badge and the menu bar item show (#3098).
 		expect(source("lib/agents/nextUp.ts")).toContain("NeedsPersonMap");
 		expect(source("lib/agents/nextUpNavigation.ts")).toContain("readNeedsPerson()");
-		expect(source("lib/agents/appIconBadge.ts")).toContain("readNextUp()");
+		expect(source("lib/agents/waitingCount.ts")).toContain("readNextUp()");
+		expect(source("lib/agents/appIconBadge.ts")).toContain("waitingCount()");
+		expect(source("lib/menuBar/menuBarItem.ts")).toContain("waitingCount()");
 		expect(source("components/agents/useNextUp.ts")).toContain("useNeedsPerson()");
 		// The rail badge: the authority's map, counted whole, or on Work less
 		// the agents whose unread words count there instead (#2970).
@@ -50,11 +53,10 @@ describe("needs-person coverage", () => {
 		for (const file of ["lib/spaces/spacesHierarchy.ts", "lib/spaces/spacesViewProjection.ts"]) {
 			expect(source(file)).toContain("countsTowardNeedsPersonRollup(row)");
 		}
-		// The phone's home: its Needs you and its results read the same
-		// authority and predicate over what the computer reported.
+		// The phone's home: its Needs you reads the same authority over what
+		// the computer reported.
 		const phoneHome = source("../mobile/src/homeProjection.ts");
 		expect(phoneHome).toContain("needsPersonOf(");
 		expect(phoneHome).toContain("currentEpochFailure(");
-		expect(phoneHome).toContain("hasResult(");
 	});
 });

@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import {
 	type ListAgent,
-	RESTING_SHOWN,
 	findWorkConversations,
 	rowMarkState,
 	shownWorkRow,
+	type NamedWorkRow,
 	workConversationList,
+	workRowDetails,
 } from "@/lib/work/conversationList";
 
 const agent = (id: string, more: Partial<ListAgent> = {}): ListAgent => ({
@@ -66,18 +67,21 @@ describe("workConversationList", () => {
 		expect(list.rows.map((row) => row.waits)).toEqual([true, true, false, false, false, false]);
 	});
 
-	it("keeps pins above waiting rows without displacing any from the visible list", () => {
+	it("keeps a pinned agent whose session ended, and moves no row for its pin", () => {
 		const list = workConversationList(
 			[
+				agent("resting"),
+				agent("ended", { pinned: 0, session: "ended" }),
+				agent("gone", { session: "ended" }),
 				agent("waiting", { needsPerson: true }),
-				agent("ended", { pinned: true, session: "ended" }),
-				agent("both", { pinned: true, needsPerson: true }),
-				...Array.from({ length: RESTING_SHOWN + 2 }, (_, i) => agent(String(i))),
+				agent("both", { pinned: 1, needsPerson: true }),
 			],
 			[],
 		);
-		expect(keys(list).slice(0, 3)).toEqual(["local\nboth", "local\nended", "local\nwaiting"]);
-		expect(list.shown).toBe(3 + RESTING_SHOWN);
+		// What waits first, as without pins: the pinned ones get their own
+		// group where the list is organized.
+		expect(keys(list)).toEqual(["local\nwaiting", "local\nboth", "local\nresting", "local\nended"]);
+		expect(list.every.map((row) => row.key)).toContain("local\ngone");
 	});
 
 	it("counts an unread word as waiting", () => {
@@ -198,13 +202,12 @@ describe("workConversationList", () => {
 		]);
 	});
 
-	it("shows the leads before Show all when many old agents started before them", () => {
-		const old = Array.from({ length: RESTING_SHOWN * 3 }, (_, index) => agent(`old-${index}`, { activityAt: index }));
+	it("puts the leads before many old agents that started before them", () => {
+		const old = Array.from({ length: 24 }, (_, index) => agent(`old-${index}`, { activityAt: index }));
 		const leads = ["lead-a", "lead-b", "lead-c"].map((id) => agent(id, { leads: true }));
-		const list = workConversationList([...old, ...leads], []);
-		const shown = keys(list).slice(0, list.shown);
-		expect(shown.slice(0, 3)).toEqual(["local\nlead-a", "local\nlead-b", "local\nlead-c"]);
-		expect(shown[3]).toBe(`local\nold-${RESTING_SHOWN * 3 - 1}`);
+		const first = keys(workConversationList([...old, ...leads], []));
+		expect(first.slice(0, 3)).toEqual(["local\nlead-a", "local\nlead-b", "local\nlead-c"]);
+		expect(first[3]).toBe("local\nold-23");
 	});
 
 	it("tells agents with the same id on two computers apart", () => {
@@ -224,15 +227,6 @@ describe("workConversationList", () => {
 			["local\ngone", undefined, "dm-gone"],
 			["local\nhere", "here", undefined],
 		]);
-	});
-
-	it("shows everything that waits, and a few more before Show all", () => {
-		const agents = Array.from({ length: RESTING_SHOWN + 5 }, (_, index) => agent(`a${index}`));
-		const waiting = [agent("w1", { needsPerson: true }), agent("w2", { needsPerson: true })];
-		const list = workConversationList([...agents, ...waiting], []);
-		expect(list.rows).toHaveLength(RESTING_SHOWN + 7);
-		expect(list.shown).toBe(RESTING_SHOWN + 2);
-		expect(workConversationList([agent("only")], []).shown).toBe(1);
 	});
 });
 
@@ -359,5 +353,61 @@ describe("shownWorkRow", () => {
 			key: "local\nlead",
 			waiting: false,
 		});
+	});
+});
+
+describe("workRowDetails", () => {
+	const place = (key: string, name: string, computer: string, agent?: NamedWorkRow["agent"]): NamedWorkRow => ({
+		key,
+		name,
+		computer,
+		...(agent ? { agent } : {}),
+	});
+	const checkout = (branch: string) => ({ name: branch, branch, worktreePath: `/work/${branch}` });
+
+	it("adds nothing to names no other row has", () => {
+		expect(workRowDetails([place("a", "lead", "This computer"), place("b", "docs", "Build server")])).toEqual(new Map());
+	});
+
+	it("adds the computer to each row of a name that runs on more than one", () => {
+		const details = workRowDetails([
+			place("a", "dure lead", "This computer"),
+			place("b", "dure lead", "Build server"),
+			place("c", "docs", "Build server"),
+		]);
+		expect(details).toEqual(
+			new Map([
+				["a", ["This computer"]],
+				["b", ["Build server"]],
+			]),
+		);
+	});
+
+	it("tells two of one name on one computer apart by where they work", () => {
+		const details = workRowDetails([
+			place("a", "dure", "This computer", checkout("agent/menu-bar")),
+			place("b", "dure", "This computer", checkout("agent/tray")),
+		]);
+		expect(details).toEqual(
+			new Map([
+				["a", ["agent/menu-bar"]],
+				["b", ["agent/tray"]],
+			]),
+		);
+	});
+
+	it("uses both where the computer alone leaves two alike", () => {
+		const details = workRowDetails([
+			place("a", "dure", "This computer", checkout("main")),
+			place("b", "dure", "Build server", checkout("agent/one")),
+			place("c", "dure", "Build server", checkout("agent/two")),
+		]);
+		expect(details).toEqual(
+			new Map([
+				["a", ["This computer"]],
+				["b", ["Build server", "agent/one"]],
+				["c", ["Build server", "agent/two"]],
+			]),
+		);
 	});
 });

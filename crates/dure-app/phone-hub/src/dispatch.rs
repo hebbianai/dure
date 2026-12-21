@@ -89,8 +89,7 @@ pub(super) fn serve(
                     hub.box_route(box_id) == conversation::BoxRoute::Local
                 });
             }
-            let personal = hub.personal.filter(|backend| backend.has_any());
-            catalog.personal = personal.map(|_| HubPersonal::SERVED);
+            catalog.personal = hub.has_messages().then_some(HubPersonal::SERVED);
             catalog.agent_spawn = hub
                 .agent_spawn
                 .filter(|backend| backend.offered())
@@ -541,18 +540,19 @@ pub(super) fn serve(
         // says where it is kept, and a hub without it answers each as one
         // that predates the question. The question follows the greeting.
         HubRequest::PersonalQueryV1 { box_id } => {
-            if let Some(backend) = hub.personal {
+            if let Some(own) = hub.personal {
                 let query = personal_wire::read_query(&mut tls);
-                let answer = personal::answer_query(backend, hub.box_route(&box_id), query);
+                let keeper = hub.messages_of(own, &box_id);
+                let answer = personal::answer_query(keeper.as_deref().map_err(|why| *why), query);
                 write_frame(&mut tls, personal_wire::encode_answer(&answer), "a message");
             }
         }
         HubRequest::PersonalCommandV1 { box_id } => {
-            if let Some(backend) = hub.personal {
+            if let Some(own) = hub.personal {
                 let command = personal_wire::read_command(&mut tls);
+                let keeper = hub.messages_of(own, &box_id);
                 let answer = personal::answer_command(
-                    backend,
-                    hub.box_route(&box_id),
+                    keeper.as_deref().map_err(|why| *why),
                     command,
                     &hub.permission,
                 );
@@ -560,12 +560,12 @@ pub(super) fn serve(
             }
         }
         HubRequest::PersonalWatchV1 { box_id } => {
-            if let Some(backend) = hub.personal {
+            if let Some(own) = hub.personal {
+                let keeper = hub.messages_of(own, &box_id);
                 personal::serve_watch(
                     &mut tls,
                     hub.connection,
-                    backend,
-                    hub.box_route(&box_id),
+                    keeper.as_deref().map_err(|why| *why),
                     personal::WATCH_PACE,
                 );
             }
