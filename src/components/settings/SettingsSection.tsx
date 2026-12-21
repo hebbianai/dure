@@ -67,12 +67,12 @@ export function SettingRow({
 }) {
   return (
     <div data-setting={title} className={cn("flex w-full gap-3", align === "center" ? "items-center" : "items-start")}>
-      <div className="flex min-w-px flex-1 flex-col gap-1.5">
-        <span className="flex items-center gap-1.5 text-sm leading-none font-medium text-foreground">
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <span className="flex items-center gap-1.5 text-sm leading-snug font-medium text-foreground">
           {leading}
-          {title}
+          <span className="min-w-0 break-words">{title}</span>
         </span>
-        {desc && <p className="text-xs text-muted-foreground">{desc}</p>}
+        {desc && <p className="break-words text-xs text-muted-foreground">{desc}</p>}
       </div>
       {children && <div className="shrink-0">{children}</div>}
     </div>

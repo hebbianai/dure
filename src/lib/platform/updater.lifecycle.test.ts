@@ -171,7 +171,10 @@ describe("user-owned update stages", () => {
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			phase: "failed",
 			primaryAction: { label: { key: "platform.updater.download" } },
-			error: expect.stringContaining("invalid signature"),
+			error: {
+				key: "platform.updater.downloadFailed",
+				vars: { error: "invalid signature" },
+			},
 		});
 		expect(update.install).not.toHaveBeenCalled();
 		expect(mocks.prepare).not.toHaveBeenCalled();
@@ -206,7 +209,10 @@ describe("user-owned update stages", () => {
 		expect(mocks.relaunch).not.toHaveBeenCalled();
 		expect(updateNoticeSnapshot().notices[0]).toMatchObject({
 			phase: "failed",
-			error: expect.stringContaining("permission denied"),
+			error: {
+				key: "platform.updater.installFailed",
+				vars: { error: "permission denied" },
+			},
 		});
 		await performUpdateNoticeAction(APP_UPDATE_SOURCE_REF);
 		expect(update.download).toHaveBeenCalledOnce();

@@ -126,7 +126,7 @@ export function tAround(
  *  returned. */
 interface Message {
   readonly key: string;
-  readonly vars?: Readonly<Record<string, string | number>>;
+  readonly vars?: Readonly<Record<string, string | number | DeferredText>>;
 }
 
 /** Copy a store keeps for views to draw later. The root remounts on a
@@ -139,6 +139,25 @@ export type DeferredText = string | Message | readonly DeferredText[];
 /** `text` in the language this window is in now. */
 export function resolveText(text: DeferredText): string {
   if (typeof text === "string") return text;
-  if ("key" in text) return t(text.key, text.vars);
+  if ("key" in text) {
+    if (!text.vars) return t(text.key);
+    const resolved: Record<string, string | number> = {};
+    for (const [k, v] of Object.entries(text.vars)) {
+      resolved[k] = typeof v === "number" ? v : resolveText(v);
+    }
+    return t(text.key, resolved);
+  }
   return text.map(resolveText).join("");
+}
+
+/** An error carrying a `DeferredText` message so views that retain a failure
+ *  across a language switch can re-resolve it in the new language. */
+export class DeferredTextError extends Error {
+  readonly deferred: DeferredText;
+
+  constructor(deferred: DeferredText) {
+    super(resolveText(deferred));
+    this.name = "DeferredTextError";
+    this.deferred = deferred;
+  }
 }

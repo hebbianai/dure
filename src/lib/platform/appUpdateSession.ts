@@ -1,6 +1,6 @@
 import { relaunch } from "@tauri-apps/plugin-process";
 import type { DownloadEvent, Update } from "@tauri-apps/plugin-updater";
-import { t } from "@/lib/i18n";
+import { DeferredTextError } from "@/lib/i18n";
 import {
 	upsertUpdateNotice,
 	type UpdateNotice,
@@ -200,11 +200,12 @@ export class AppUpdateSession {
 			this.progress = undefined;
 			this.publish();
 			const reason = error instanceof Error ? error.message : String(error);
-			throw new Error(
-				t(failure, {
-					error: restartErrors[reason] ? t(restartErrors[reason]) : reason,
-				}),
-			);
+			throw new DeferredTextError({
+				key: failure,
+				vars: {
+					error: restartErrors[reason] ? { key: restartErrors[reason] } : reason,
+				},
+			});
 		} finally {
 			this.busy = false;
 		}

@@ -33,8 +33,8 @@ import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessio
 import { paneHmuxSessionId } from "@/lib/spaces/hmuxSessionIdentity";
 import { projectIndexFor } from "@/lib/spaces/projectIndex";
 import {
+	shellPaneMark,
 	shellPaneSession,
-	shellPaneState,
 	shellPaneTitle,
 } from "@/lib/spaces/shellRow";
 import { spaceRowDetail } from "@/lib/spaces/spaceRowDetail";
@@ -386,6 +386,14 @@ export function useSpaces() {
 							projects,
 						);
 
+			const shellMark = shell
+				? shellPaneMark(space, {
+						sessionAgent,
+						sessionAgentRuntimeState,
+						endedSessions: endedByMetadataKey,
+					})
+				: undefined;
+
 			return {
 				key: space.key,
 				desktopId: space.desktopId,
@@ -432,13 +440,8 @@ export function useSpaces() {
 					? sessionNameByMetadataKey[metadataKey]
 					: undefined,
 				/** A plain shell's mark, read as the rest watch reads it. */
-				shellState: shell
-					? shellPaneState(space, {
-							sessionAgent,
-							sessionAgentRuntimeState,
-							endedSessions: endedByMetadataKey,
-						})
-					: undefined,
+				shellState: shellMark?.state,
+				shellStateReported: shellMark?.reported,
 				managedPromotion,
 				/** hmux host 빌드(version+git12) — 다중 빌드 공존 가시화 (tooltip용) */
 				hostBuild: metadataKey
