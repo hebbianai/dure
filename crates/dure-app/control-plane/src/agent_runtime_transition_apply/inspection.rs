@@ -99,14 +99,19 @@ pub(crate) async fn inspect(
         return Err("agent_runtime_inspect_request_invalid".into());
     }
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    inspect_locked(state, body.agent_id).await
+    // The request only reads, so a commit that landed between the selection
+    // and binding reads is read once more.
+    let observed =
+        crate::agent_runtime_projection::read_locked_before_effects(state, &body.agent_id).await?;
+    inspect_observed(state, body.agent_id, observed).await
 }
 
-async fn inspect_locked(
+async fn inspect_observed(
     state: &ServiceState,
     agent_id: AgentIdV1,
+    observed: crate::agent_runtime_projection::AgentRuntimeObservedV1,
 ) -> Result<AgentRuntimeInspectObservationV1, String> {
-    match crate::agent_runtime_projection::read_locked(state, &agent_id).await? {
+    match observed {
         crate::agent_runtime_projection::AgentRuntimeObservedV1::Unmanaged => {
             Ok(AgentRuntimeInspectObservationV1::Unmanaged {
                 schema_version: AGENT_RUNTIME_TRANSITION_SCHEMA_VERSION_V1,
@@ -160,14 +165,30 @@ pub(crate) async fn inspect_projection(
         return Err("agent_runtime_projection_inspect_request_invalid".into());
     }
     let _agent_guard = state.agent_operations.acquire(&body.agent_id).await;
-    inspect_projection_locked(state, body.agent_id).await
+    // As in `inspect`: the request only reads.
+    let observed =
+        crate::agent_runtime_projection::read_locked_before_effects(state, &body.agent_id).await?;
+    project_inspection(
+        state,
+        inspect_observed(state, body.agent_id, observed).await?,
+    )
+    .await
 }
 
+/// The projection a change answers with once it ran, from a single read.
 pub(super) async fn inspect_projection_locked(
     state: &ServiceState,
     agent_id: AgentIdV1,
 ) -> Result<AgentRuntimeProjectionInspectObservationV1, String> {
-    match inspect_locked(state, agent_id).await? {
+    let observed = crate::agent_runtime_projection::read_locked(state, &agent_id).await?;
+    project_inspection(state, inspect_observed(state, agent_id, observed).await?).await
+}
+
+async fn project_inspection(
+    state: &ServiceState,
+    inspection: AgentRuntimeInspectObservationV1,
+) -> Result<AgentRuntimeProjectionInspectObservationV1, String> {
+    match inspection {
         AgentRuntimeInspectObservationV1::Unmanaged {
             schema_version,
             agent_id,
