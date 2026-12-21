@@ -111,9 +111,9 @@ describe("removing a Run the app has not opened", () => {
       return { result: { schemaVersion: 1, nextCursor: null, runs: runs.filter((entry) => (body.selector
         ? [entry.name, entry.agentId, entry.operationId].includes(body.selector) : entry.operationId > body.after)) } };
     });
-    const remove = (selector, registry = { state: "available", agents: [] }) => collectAgentRemoval({ selector,
-      appServer: { port: 4321, token: "app-token" }, registry, resolveBackend: async () => backend, requestApp,
-      requestBackend });
+    const remove = (selector, registry = { state: "available", agents: [] }, backendId) => collectAgentRemoval({
+      selector, appServer: { port: 4321, token: "app-token" }, registry, resolveBackend: async () => backend, requestApp,
+      requestBackend, backendId });
     expect(await remove("123456")).toMatchObject({ ok: true, agent: { id: `agent-${part("12345678")}` } });
     const refused = await remove("970661");
     expect(refused).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous" } });
@@ -144,6 +144,10 @@ describe("removing a Run the app has not opened", () => {
       "  970661a0\tdure\tsucceeded", "    dure remove aaaaaaaa --yes",
       "  worker-970661a0\tdure\tsucceeded", "    dure remove 970661a00 --yes",
     ]);
+    // A retry asks the backend that was asked, as dure storage's hint names it.
+    expect((await remove("970661a0", undefined, "local")).error.candidates.map(({ retry }) => retry)).toEqual([
+      ["remove", namesake.agentId, "--backend", "local", "--yes"],
+      ["remove", `agent-${part("970661a0")}`, "--backend", "local", "--yes"]]);
     // A name that looks like a beginning but begins no other ID goes to the app as it is.
     expect(await remove("fedcba", named("fedcba"))).toMatchObject({ ok: true });
     // An Agent of the app's list on another backend: the app removes it there.

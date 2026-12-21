@@ -17,9 +17,9 @@ const WHOLE_ON_PURPOSE = [
   // An operation ID, as the runs list's next-page cursor also is: --operation-id
   // and --cursor take the whole value.
   /\bspawn-[0-9a-f]{32}\b/gu,
-  // Workflow run, task and dispatch IDs: the backend lists none of them, so
-  // none can be found by its beginning.
-  /\b(?:run|task|dispatch)\.[0-9a-f]{64}\b/gu,
+  // Workflow run, task and dispatch IDs stay whole too, since the backend lists
+  // none of them to find one by its beginning; no command scanned here prints
+  // one, so none is left out yet.
 ];
 
 const hex = (seed, length) => seed.repeat(Math.ceil(length / seed.length)).slice(0, length);

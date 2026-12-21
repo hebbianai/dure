@@ -217,10 +217,11 @@ export function runtimeStateLabel(observation) {
 /** Each candidate by name, with the command that selects only it: by its
  * `selector`, or, when no name can, by the Agent ID its exact `retry`
  * carries, whole unless `short` text asks for the beginning that fits no
- * other candidate (short-id.mjs). A message --json also carries keeps it
+ * other candidate and is none of the `besides` words, such as the one that
+ * selected them all (short-id.mjs). A message --json also carries keeps it
  * whole. */
-export function formatRunCandidates(candidates = [], { short = false } = {}) {
-  const show = short ? shortIds(candidates.map((candidate) => candidate.agentId)) : (id) => id;
+export function formatRunCandidates(candidates = [], { short = false, besides = [] } = {}) {
+  const show = short ? shortIds(candidates.map((candidate) => candidate.agentId), besides) : (id) => id;
   return candidates.flatMap((candidate) => [
     `  ${candidate.name ?? "-"}\t${candidate.project ?? candidate.projectId ?? "-"}\t` +
       `${candidate.state ?? candidate.launchState ?? "-"}`,
@@ -454,11 +455,9 @@ export async function wholeAgentId({ selector, retry, registry, backend, request
     .filter(Boolean);
   const others = fitting.filter((candidate) => !namesakes.some(({ agentId }) => agentId === candidate.agentId));
   if (others.length === 0) return {};
-  // Each is retried by the beginning of its ID that fits it alone and is not
-  // the word that selects several.
-  const apart = shortIds([...namesakes, ...others].map(({ agentId }) => agentId), [selector]);
+  // Each is retried by its ID, since the name is the word that selects several.
   const candidates = [...namesakes, ...others].map((candidate) =>
-    ({ ...candidate, selector: apart(candidate.agentId), retry: retry(candidate.agentId) }));
+    ({ ...candidate, selector: undefined, retry: retry(candidate.agentId) }));
   return { error: { code: "run_selector_ambiguous", candidates, message: `${candidates.length} Agents match ` +
     `${selector}: by name and by the beginning of an ID. Retry with one of them:` } };
 }

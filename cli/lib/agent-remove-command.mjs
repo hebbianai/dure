@@ -118,13 +118,14 @@ async function requestAppStop(appServer, { selector, targetPanelId }, requestApp
  * remove`, a plain `dure stop` and every bulk removal go through here;
  * `command` is the one a refusal tells to repeat for one exact Agent. */
 export async function collectAgentRemoval({ selector: typed, targetPanelId, appServer, resolveBackend, registry,
-  requestApp = loopbackFetch, requestBackend = performBackendProfileRequest, command = "remove" }) {
+  backendId, requestApp = loopbackFetch, requestBackend = performBackendProfileRequest, command = "remove" }) {
   // The app selects by name and whole ID, so the beginning of an ID first
   // becomes the whole ID it selects among the app's list and the records. A
   // backend that can't be reached leaves it as typed, and the removal below
   // reports that backend as it does for any selector.
   const whole = targetPanelId || !shortForm(typed) ? {} : await resolveBackend().then((backend) => wholeAgentId({
-    selector: typed, registry, backend, requestBackend, retry: (agentId) => [command, agentId, "--yes"] }))
+    selector: typed, registry, backend, requestBackend,
+    retry: (agentId) => [command, agentId, ...(backendId ? ["--backend", backendId] : []), "--yes"] }))
     .catch(() => ({}));
   if (whole.error) return agentStopReport({ ok: false, error: whole.error }, true);
   const selector = whole.agentId ?? typed;
@@ -267,10 +268,11 @@ function agentStopReport(receipt, httpOk) {
   };
 }
 
+/** `name` is the selector typed, which no retry by a beginning repeats. */
 export function formatAgentRemovalReport(report, name) {
   if (!report.ok) {
     return [`${report.error?.code ?? "agent_stop_failed"}: ${report.error?.message ?? "Agent cleanup failed"}`,
-      ...formatRunCandidates(report.error?.candidates, { short: true })].join("\n");
+      ...formatRunCandidates(report.error?.candidates, { short: true, besides: [name] })].join("\n");
   }
   const label = report.agent?.name ?? name;
   if (report.dispatchStop) return `${label} stopped and removed (${report.dispatchStop.status})${report.dispatchStop.workspaceDisposition === "preserve" ? "; workspace preserved" : ""}`;
