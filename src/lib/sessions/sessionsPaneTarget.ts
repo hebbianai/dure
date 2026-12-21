@@ -6,7 +6,7 @@ import { restoreWindowAfterSecondaryClose } from "@/lib/workspace/window/windows
 import { isFullWindow } from "@/lib/workspace/window/windows";
 import type { Provider } from "@/types";
 
-export const SESSIONS_PANE_REVEAL_EVENT = "dure:sessions-pane-reveal";
+const SESSIONS_PANE_REVEAL_EVENT = "dure:sessions-pane-reveal";
 
 export interface SessionsPaneTarget {
 	readonly provider: Provider;
