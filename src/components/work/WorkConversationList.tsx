@@ -92,9 +92,10 @@ function WorkConversationRow({
 			)}
 			onClick={onSelect}
 		>
-			{/* An agent this app doesn't list has the mark the conversation
-			    gives it too (TeamAvatar), and the same dot while it waits. */}
+			{/* An agent this app doesn't list has no provider to show, and
+			    the same dot while it waits. */}
 			<AgentActivityGlyph
+				agent
 				size={14}
 				provider={row.agent?.app.provider}
 				activity={rowMarkState(row.waits, session)}

@@ -101,6 +101,8 @@ describe("the mark on a Work row (#2651)", () => {
 		expect(dotTone("rests")).toBeUndefined();
 		expect(dotTone("elsewhere")).toBe("attention");
 		expect(dotTone("elsewhere-read")).toBeUndefined();
+		// It is an agent's row all the same, never a terminal's.
+		expect(named("elsewhere").querySelector(".terminal-glyph")).toBeNull();
 	});
 
 	it("keeps a failed session's red over the orange", () => {
