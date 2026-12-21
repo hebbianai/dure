@@ -126,6 +126,24 @@ describe("the quick message box's window (#3098)", () => {
 		expect(field()).toHaveProperty("value", "Typed before");
 	});
 
+	it("asks for the box's whole height, again only when the box changes, and scrolls in a window cut shorter", async () => {
+		await show(state());
+		const [size] = watched;
+		const node = size?.node as Element;
+		// The box at its whole height, in the page that scrolls when the window is shorter.
+		const page = node.parentElement as HTMLElement;
+		expect(page.dataset.slot).toBe("quick-message-frame");
+		expect(page.className).toMatch(/\bh-full\b.*\boverflow-y-auto\b/);
+		const box = vi.spyOn(node, "getBoundingClientRect").mockReturnValue({ height: 700 } as DOMRect);
+		act(() => size?.report());
+		// The display had room for less: the window stays shorter, the box as it was.
+		act(() => size?.report());
+		expect(quickWindow.resize.mock.calls).toEqual([[700]]);
+		box.mockReturnValue({ height: 180 } as DOMRect);
+		act(() => size?.report());
+		expect(quickWindow.resize.mock.calls).toEqual([[700], [180]]);
+	});
+
 	it("shows none of a state older than one it showed", async () => {
 		await show(state({ rev: 1 }));
 		await answerQuickWindow(state({ rev: 3, draft: { body: "Ship it", files: [], sending: false, notice: { reason: "denied" } } }));

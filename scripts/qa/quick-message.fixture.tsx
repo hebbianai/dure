@@ -4,11 +4,16 @@ import { useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { FileDropArea } from "@/components/files/FileDropArea";
 import { QuickMessageBox } from "@/components/quickMessage/QuickMessageBox";
+import { QuickMessageFrame } from "@/components/quickMessage/QuickMessageParts";
 import { useQuickMessageMirror } from "@/components/quickMessage/useQuickMessageMirror";
 import type { QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
 import "@/index.css";
 
-const scene = new URLSearchParams(location.search).get("scene") ?? "chosen";
+const asked = new URLSearchParams(location.search).get("scene") ?? "chosen";
+// A short scene is a window the display had no room for the box in: the
+// box scrolls in it, shown scrolled to its end, with the files or the list.
+const short = asked.startsWith("short");
+const scene = asked === "short" ? "files" : asked === "short-picker" ? "picker" : asked;
 
 const recipients: QuickRecipient[] = [
 	{ id: "local\nlead-review", name: "lead-review", provider: "claude", waits: true, kind: "message", files: true },
@@ -54,21 +59,36 @@ function Box() {
 }
 
 createRoot(document.getElementById("root") as HTMLElement).render(
-	<div className="min-h-screen bg-muted text-foreground">
-		<div className="p-3">
-			<FileDropArea>
-				<Box />
-			</FileDropArea>
+	<div className="h-full bg-muted">
+		<div className={short ? "h-32 border-b border-dashed border-foreground/40" : "h-full"}>
+			<QuickMessageFrame>
+				<FileDropArea>
+					<Box />
+				</FileDropArea>
+			</QuickMessageFrame>
 		</div>
 	</div>,
 );
+
+/** Scrolls the short window to the box's end once it is drawn. */
+const toEnd = () => {
+	const frame = document.querySelector<HTMLElement>('[data-slot="quick-message-frame"]');
+	if (frame && frame.scrollHeight > frame.clientHeight) frame.scrollTop = frame.scrollHeight;
+	else requestAnimationFrame(toEnd);
+};
 
 if (scene === "picker") {
 	// As the person presses the recipient: the list opens under the box.
 	const open = () => {
 		const button = document.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
-		if (button) button.click();
-		else requestAnimationFrame(open);
+		if (!button) {
+			requestAnimationFrame(open);
+			return;
+		}
+		button.click();
+		if (short) requestAnimationFrame(toEnd);
 	};
 	requestAnimationFrame(open);
+} else if (short) {
+	requestAnimationFrame(toEnd);
 }

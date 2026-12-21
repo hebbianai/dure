@@ -47,6 +47,12 @@ export function QuickMessagePicker({
 	);
 	const [active, setActive] = useState(0);
 	const at = Math.min(active, items.length - 1);
+	// The row the arrows reach is shown, in the list and in a window too
+	// short for it.
+	const activeRow = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		activeRow.current?.scrollIntoView?.({ block: "nearest" });
+	}, [at]);
 	// The box shown again takes the focus back.
 	useEffect(() => {
 		if (focusKey !== undefined) field.current?.focus();
@@ -104,6 +110,7 @@ export function QuickMessagePicker({
 					return (
 						<div
 							key={item.is === "new" ? "new" : item.recipient.id}
+							ref={shown ? activeRow : undefined}
 							id={composerPaletteOptionId(id, index)}
 							role="option"
 							aria-selected={shown}

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { FileDropArea } from "@/components/files/FileDropArea";
 import { QuickMessageBox } from "@/components/quickMessage/QuickMessageBox";
+import { QuickMessageFrame } from "@/components/quickMessage/QuickMessageParts";
 import { useQuickMessageWindow } from "@/components/quickMessage/useQuickMessageWindow";
 import { useAppLanguage } from "@/components/settings/useAppLanguage";
 import { t } from "@/lib/i18n";
@@ -33,8 +34,11 @@ export function QuickMessageRoot() {
 	const [me] = useState(() => crypto.randomUUID());
 	const { session, shown, opening } = useQuickMessageWindow(me);
 
-	// The window is as tall as what it shows. The node watched is never drawn
-	// again, so the window follows the box after a language loads too.
+	// The window is as tall as the box, or as the display has room for: the
+	// page then scrolls. The node watched is the box at its whole height,
+	// whatever the window's, so only a change of the box asks again; it is
+	// never drawn again, so the window follows the box after a language
+	// loads too.
 	const content = useRef<HTMLDivElement>(null);
 	useEffect(() => {
 		const node = content.current;
@@ -51,11 +55,10 @@ export function QuickMessageRoot() {
 	}, []);
 
 	return (
-		// Room around the box for its shadow.
-		<div ref={content} className="p-3 text-foreground" style={{ fontSize, lineHeight }}>
+		<QuickMessageFrame content={content} style={{ fontSize, lineHeight }}>
 			<FileDropArea key={lang}>
 				<QuickMessageBox session={session} shown={shown} opening={opening} />
 			</FileDropArea>
-		</div>
+		</QuickMessageFrame>
 	);
 }
