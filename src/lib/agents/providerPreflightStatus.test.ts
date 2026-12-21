@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { t } from "@/lib/i18n";
 import type { ProviderPreflight, ProviderPreflightStatus } from "@/lib/ipc";
-import { preflightDisplay } from "@/lib/settings/providerPreflightStatus";
+import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
 
 const NATIVE = "kimi was not found in the login or interactive shell PATH";
 
@@ -41,8 +41,6 @@ describe("preflightDisplay", () => {
 		expect(preflightDisplay(make("ready"))).toEqual({ key: "installed", label: t("common.installed"), tone: "ok" });
 	});
 
-	// Regression (2026-08-11): an installed claude showed "Not installed" because
-	// the login shell's environment timed out. A failed check is not absence.
 	it("does not call a CLI missing when the shell environment could not be read", () => {
 		expect(preflightDisplay(make("environment_timeout"))).toEqual({
 			key: "unknown",
@@ -77,7 +75,42 @@ describe("preflightDisplay", () => {
 		});
 	});
 
-	// The fix is the link or the permissions, not a reinstall from scratch.
+	it("reads a CLI behind a slow or failing interactive shell as unverified rather than missing", () => {
+		expect(
+			preflightDisplay(make("not_found", { interactiveEnvironment: "timeout" })),
+		).toEqual({
+			key: "unknown",
+			label: t("common.unverified"),
+			tone: "warn",
+			detail: t("settings.providers.cli.interactiveEnvironmentTimeout", {
+				command: "kimi",
+			}),
+			message: NATIVE,
+		});
+		expect(
+			preflightDisplay(make("not_found", { interactiveEnvironment: "failed" })),
+		).toEqual({
+			key: "unknown",
+			label: t("common.unverified"),
+			tone: "warn",
+			detail: t("settings.providers.cli.interactiveEnvironmentFailed", {
+				command: "kimi",
+			}),
+			message: NATIVE,
+		});
+		expect(
+			preflightDisplay(make("path_missing", { interactiveEnvironment: "timeout" })),
+		).toEqual({
+			key: "unknown",
+			label: t("common.unverified"),
+			tone: "warn",
+			detail: t("settings.providers.cli.interactiveEnvironmentTimeout", {
+				command: "kimi",
+			}),
+			message: NATIVE,
+		});
+	});
+
 	it("names the path of a CLI that was found but cannot run", () => {
 		const link = "/opt/homebrew/bin/kimi";
 		expect(preflightDisplay(make("broken_symlink", { commandPath: link }))).toEqual({
@@ -116,7 +149,6 @@ describe("preflightDisplay", () => {
 		});
 	});
 
-	// A status this build does not know still must not fall to "not installed".
 	it("reads a status it does not know as unchecked", () => {
 		expect(preflightDisplay(make("future_status" as ProviderPreflightStatus))).toEqual({
 			key: "unknown",
@@ -145,8 +177,6 @@ describe("preflightDisplay", () => {
 		}
 	});
 
-	// The native words name what a person fixes (a shell's failing line, the
-	// CLI's own error); the native side redacts credentials before they cross.
 	it("keeps the native words beneath the sentence, and drops a blank one", () => {
 		const message = "qwen --version exited with exit status: 1: Error: Cannot find module 'undici'";
 		expect(preflightDisplay(make("version_failed", { message })).message).toBe(message);

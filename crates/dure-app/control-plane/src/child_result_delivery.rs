@@ -115,6 +115,32 @@ const GITHUB: &str = "https://github.com/";
 /// answers within its request deadline when one Host does not.
 const SETTLEMENT_TIMEOUT: Duration = Duration::from_millis(1_500);
 
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_SETTLEMENT_TIMEOUT: Duration;
+}
+
+#[cfg(test)]
+pub(crate) async fn with_settlement_timeout<T>(
+    timeout: Duration,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    TEST_SETTLEMENT_TIMEOUT.scope(timeout, work).await
+}
+
+fn settlement_timeout() -> Duration {
+    #[cfg(test)]
+    {
+        TEST_SETTLEMENT_TIMEOUT
+            .try_with(|timeout| *timeout)
+            .unwrap_or(SETTLEMENT_TIMEOUT)
+    }
+    #[cfg(not(test))]
+    {
+        SETTLEMENT_TIMEOUT
+    }
+}
+
 pub(crate) async fn run_loop(state: Arc<ServiceState>) {
     let mut interval = tokio::time::interval(TICK);
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -1149,7 +1175,7 @@ pub(crate) async fn settlement(state: &ServiceState, agent_id: &AgentIdV1) -> Ch
         reading: json!({ "state": "unavailable", "errorCode": code }),
         outcome_id: None,
     };
-    match tokio::time::timeout(SETTLEMENT_TIMEOUT, read_settlement(state, agent_id)).await {
+    match tokio::time::timeout(settlement_timeout(), read_settlement(state, agent_id)).await {
         Ok(Ok((reading, marker))) => ChildSettlement {
             reading,
             outcome_id: marker.as_deref().map(outcome_id),

@@ -16,7 +16,10 @@ import {
 	type SessionRecoveryAction,
 	SessionRecoveryMessage,
 } from "@/components/terminal/structured/SessionRecoveryMessage";
-import { usePaneRecoveryRunning } from "@/components/terminal/usePaneRecoveryRunning";
+import {
+	usePaneRecoveryFailure,
+	usePaneRecoveryRunning,
+} from "@/components/terminal/usePaneRecoveryRunning";
 import { Alert } from "@/components/ui/alert";
 import { usePaneActionPending } from "@/components/workspace/useNamedPaneAction";
 import { usePaneActions } from "@/components/workspace/usePaneActions";
@@ -101,6 +104,7 @@ export function StructuredTerminalRecoveryStatus({
 	);
 	// The app brings the session back by itself, or a person asked for it here.
 	const broughtBack = usePaneRecoveryRunning(paneId);
+	const paneRecoveryFailure = usePaneRecoveryFailure(paneId);
 	const card = placement === "card";
 	const attempting = resumeState === "resuming" || resumeState === "recreating";
 	const recovering =
@@ -286,13 +290,22 @@ export function StructuredTerminalRecoveryStatus({
 		setActionFailure(undefined);
 	}, [answered]);
 
+	const firstStart = attachRecovery?.startSession !== undefined;
+	const failedFirstStartCause = firstStart
+		? resumeState === "failed" && actionFailure && !actionFailure.heldElsewhere
+			? actionFailure.detail
+			: resumeState === "idle"
+				? paneRecoveryFailure
+				: undefined
+		: undefined;
 	const errorDetails = [
 		attachRecovery?.context,
 		attachRecovery?.worktree
 			? `worktree=${attachRecovery.worktree.path} branch=${attachRecovery.worktree.branch}`
 			: undefined,
 		error,
-		actionFailure?.detail,
+		actionFailure?.detail ??
+			(resumeState === "idle" ? paneRecoveryFailure : undefined),
 	]
 		.filter(Boolean)
 		.join("\n");
@@ -354,6 +367,21 @@ export function StructuredTerminalRecoveryStatus({
 					/>
 				) : heldElsewhere ? (
 					t("terminal.recovery.heldElsewhere")
+				) : failedFirstStartCause ? (
+					<>
+						<span>
+							{t(
+								resumeState === "failed"
+									? terminalRecoveryFailureMessageId(actionFailure, reconnects)
+									: reconnects
+										? "terminal.recovery.reconnectFailed"
+										: "terminal.recovery.resumeFailed",
+							)}
+						</span>
+						<span className="mt-0.5 block text-[0.92em] break-words text-muted-foreground/80">
+							{failedFirstStartCause}
+						</span>
+					</>
 				) : resumeState === "failed" ? (
 					t(terminalRecoveryFailureMessageId(actionFailure, reconnects))
 				) : undefined

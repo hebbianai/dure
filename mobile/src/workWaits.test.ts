@@ -26,7 +26,7 @@ import { renderHomeScreen, type CensusModel } from "./censusView";
 import { recoveryText } from "./agentRowText";
 import { homeRows, needsYou, type NeedsYouCard } from "./homeProjection";
 import { t } from "./i18n";
-import { needsYouKey } from "./homeNeedsYou";
+import { needsYouKey } from "./workWaits";
 import { preserveHomeScroll } from "./homeScroll";
 import type { PushActivation } from "./pushActivation";
 import { NEW_CARD_HOLD_MS } from "./requestPress";
@@ -330,7 +330,7 @@ const buttonIn = (card: Element, label: string) => {
 	return found;
 };
 
-describe("the Needs you section on home", () => {
+describe("what waits on the Work list", () => {
 	afterEach(() => vi.useRealTimers());
 
 	function draw(
@@ -349,7 +349,6 @@ describe("the Needs you section on home", () => {
 					openTerminal,
 					info,
 					answerApproval,
-					selectDesktop: () => {},
 					pair: () => {},
 					settings: () => {},
 					refresh: () => {},
@@ -359,42 +358,43 @@ describe("the Needs you section on home", () => {
 		);
 		return { open, openTerminal, info, answerApproval };
 	}
-	const section = () => document.querySelector(".needs-you");
+	/** Whatever waits on the person: an approval's row, or a row that waits. */
+	const waits = () => document.querySelectorAll(".work-approval, .work-row--waits");
+	/** The row of a wait other than an approval, by its agent. */
+	const row = (id: string) => document.querySelector<HTMLElement>(`.work-row:has([data-session-id="${id}"])`)!;
+	const words = (id: string) => row(id)?.querySelector(".work-row__words")?.textContent;
+	const pressRow = (id: string) =>
+		document.querySelector<HTMLButtonElement>(`.work-row__open[data-session-id="${id}"]`)!.click();
 
-	it("is absent while nothing waits, and the list below keeps its rows", () => {
+	it("has no wait while nothing waits, and lists every agent", () => {
 		draw([session("working", "working"), session("idle", "waiting")]);
-		expect(section()).toBeNull();
-		expect(document.querySelectorAll(".session-row")).toHaveLength(1);
+		expect(waits()).toHaveLength(0);
+		expect(document.querySelectorAll(".work-row")).toHaveLength(2);
 	});
 
-	it("says on the agent's row when it continues instead of listing it", () => {
+	it("says on the agent's row when it continues instead of waiting on the person", () => {
 		const at = Date.now() + 600_000;
 		draw([session("limited", "error", { presentation: { continuesAtMs: at } })]);
-		expect(section()).toBeNull();
-		const row = document.querySelector(".session-row");
-		const meta = row?.querySelector(".session-row__meta");
-		expect(meta?.firstElementChild?.textContent).toBe(
+		expect(waits()).toHaveLength(0);
+		const state = row("limited").querySelector(".work-row__state");
+		expect(state?.firstElementChild?.textContent).toBe(
 			recoveryText({ continuesAtMs: at }, Date.now()),
 		);
 		// While recovery waits, the row wears no red error badge on its glyph.
-		expect(row?.querySelector(".session-row__badge")).toBeNull();
+		expect(row("limited").querySelector(".session-row__badge")).toBeNull();
 
 		draw([session("limited", "error")]);
-		expect(section()).not.toBeNull();
-		expect(
-			document
-				.querySelector(".session-row .session-row__badge")
-				?.getAttribute("data-agent-tone"),
-		).toBe("danger");
+		expect(waits()).toHaveLength(1);
+		expect(row("limited").classList).toContain("work-row--waits");
 	});
 
 	it("says on the agent's row when recovery is switching its account", () => {
 		draw([
 			session("moving", "connecting", { presentation: { switchingAccount: true } }),
 		]);
-		expect(section()).toBeNull();
-		const meta = document.querySelector(".session-row .session-row__meta");
-		expect(meta?.firstElementChild?.textContent).toBe(t("home.row.switchingAccount"));
+		expect(waits()).toHaveLength(0);
+		const state = row("moving").querySelector(".work-row__state");
+		expect(state?.firstElementChild?.textContent).toBe(t("home.row.switchingAccount"));
 	});
 
 	it("takes no press meant for the card that stood there before", () => {
@@ -444,7 +444,7 @@ describe("the Needs you section on home", () => {
 		draw([asks("one"), asks("two")], { [needsYouKey(one)]: failed });
 		// What home's place across a render goes by (`homeScroll.ts`).
 		expect(
-			document.querySelector<HTMLElement>(".home__body .needs-you [data-request]")
+			document.querySelector<HTMLElement>(".home__body [data-request]")
 				?.dataset.request,
 		).toBe(needsYouKey(one));
 		expect(cards()).toEqual([
@@ -482,22 +482,23 @@ describe("the Needs you section on home", () => {
 		expect(document.activeElement).toBe(allow(1));
 	});
 
-	it("shows the agent, its project and the approval it asks, with Allow once and Deny", () => {
+	it("shows the agent and the approval it asks in its row, with Allow once and Deny", () => {
 		vi.useFakeTimers();
 		const { answerApproval, open } = draw([
 			session("approve-me", "blocked", { presentation: { approval } }),
 			session("ask-me", "input"),
 		]);
-		expect(section()?.querySelector(".group-heading")?.textContent).toBe(
-			`${t("home.needsYou.title")}2`,
+		expect(waits()).toHaveLength(2);
+		const first = document.querySelector('[data-needs-you="approve-me"]')!;
+		expect(first.querySelector(".work-approval__agent")?.textContent).toBe("Agent approve-me");
+		expect(first.querySelector(".work-approval__tag")?.textContent).toBe(
+			t("agents.status.approvalRequired"),
 		);
-		const [first, second] = document.querySelectorAll(".needs-you__card");
-		expect(first.querySelector(".home-card__agent")?.textContent).toBe("Agent approve-me");
-		expect(first.querySelector(".home-card__project")?.textContent).toBe("Dure");
 		expect(first.querySelector(".needs-you__ask")?.textContent).toBe(
 			t("chat.approval.title", { tool: "Bash" }),
 		);
 		expect(first.querySelector(".needs-you__summary")?.textContent).toBe("cargo test -p dure");
+		expect(first.querySelector(".needs-you__elsewhere")).toBeNull();
 		// Allow once and Deny only: "don't ask again" stays with the chat and terminal.
 		expect([...first.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
 			t("home.needsYou.open"),
@@ -512,10 +513,32 @@ describe("the Needs you section on home", () => {
 			["approve-me", "deny"],
 		]);
 
-		expect(second.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.input"));
-		buttonIn(second, t("home.needsYou.reply")).click();
+		// A question is a row that waits, saying what for; a press opens the agent.
+		expect(words("ask-me")).toBe(t("home.needsYou.input"));
+		expect(row("ask-me").querySelector(".work-row__unread")?.getAttribute("aria-label")).toBe(
+			t("work.waiting"),
+		);
+		pressRow("ask-me");
 		expect(open).toHaveBeenCalledWith(expect.objectContaining({ kind: "hub", hubId: "qa-hub" }));
 		expect(open.mock.calls[0][0].session.session_id).toBe("ask-me");
+	});
+
+	it("opens a chat-owned agent's approval on its chat, without the terminal's reason", () => {
+		const { open, openTerminal } = draw([
+			session("chat", "blocked", {
+				session_class: "chat_owned",
+				agent_chat: true,
+				presentation: { approval: answeredElsewhere[0] },
+			}),
+		]);
+		const card = document.querySelector('[data-needs-you="chat"]')!;
+		expect(card.querySelector(".needs-you__elsewhere")).toBeNull();
+		expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+			t("home.needsYou.open"),
+		]);
+		buttonIn(card, t("home.needsYou.open")).click();
+		expect(open.mock.calls.map(([source]) => source.session.session_id)).toEqual(["chat"]);
+		expect(openTerminal).not.toHaveBeenCalled();
 	});
 
 	it("shows an approval that is answered in the terminal without answers", () => {
@@ -571,38 +594,46 @@ describe("the Needs you section on home", () => {
 		}
 	});
 
-	it("says a dialog is open in the agent's terminal and opens it instead of replying", () => {
-		draw([session("dialog", "input", { presentation: { terminalDialog: true } })]);
-		const card = document.querySelector(".needs-you__card")!;
-		expect(card.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.dialog"));
-		expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-			t("home.needsYou.open"),
-		]);
+	it("says a dialog is open in the agent's terminal, and opens the agent on a press", () => {
+		const { open } = draw([session("dialog", "input", { presentation: { terminalDialog: true } })]);
+		expect(words("dialog")).toBe(t("home.needsYou.dialog"));
+		pressRow("dialog");
+		expect(open.mock.calls.map(([source]) => source.session.session_id)).toEqual(["dialog"]);
 	});
 
-	it("says how many messages unsent text holds and opens the terminal instead of replying", () => {
+	it("says how many messages unsent text holds", () => {
 		draw([
 			session("held", "input", { presentation: { heldPrompts: 6 } }),
 			session("one", "input", { presentation: { heldPrompts: 1 } }),
 		]);
-		const [many, one] = [...document.querySelectorAll(".needs-you__card")];
-		expect(many.querySelector(".needs-you__ask")?.textContent).toBe(
-			t("home.needsYou.heldPrompts.other", { n: 6 }),
-		);
-		expect(one.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.heldPrompts.one"));
-		for (const card of [many, one]) {
-			expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-				t("home.needsYou.open"),
-			]);
-		}
+		expect(words("held")).toBe(t("home.needsYou.heldPrompts.other", { n: 6 }));
+		expect(words("one")).toBe(t("home.needsYou.heldPrompts.one"));
 	});
 
-	it("says the agent waits without inventing a request it was not given", () => {
-		draw([session("plan", "blocked")]);
-		const card = document.querySelector(".needs-you__card")!;
-		expect(card.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.approval"));
+	it("says the agent waits without inventing a request it was not given, and sends it to the terminal", () => {
+		const { openTerminal } = draw([session("plan", "blocked")]);
+		const card = document.querySelector('[data-needs-you="plan"]')!;
+		// The head's badge says it once; no line under it says it again.
+		expect(card.textContent).not.toContain(t("home.needsYou.approval"));
+		expect(card.querySelector(".needs-you__ask")).toBeNull();
+		expect(card.querySelector(".needs-you__elsewhere")?.textContent).toBe(
+			t("chat.approval.inTerminal"),
+		);
 		expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-			t("home.needsYou.open"),
+			t("chat.openTerminal"),
+		]);
+		buttonIn(card, t("chat.openTerminal")).click();
+		expect(openTerminal.mock.calls.map(([source]) => source.session.session_id)).toEqual(["plan"]);
+	});
+
+	it("shows Open the terminal with the reason when the computer does not answer approvals", () => {
+		draw([session("old", "blocked", { approval_answer: false, presentation: { approval } })]);
+		const card = document.querySelector('[data-needs-you="old"]')!;
+		expect(card.querySelector(".needs-you__elsewhere")?.textContent).toBe(
+			t("chat.approval.inTerminal"),
+		);
+		expect([...card.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+			t("chat.openTerminal"),
 		]);
 	});
 
@@ -612,17 +643,12 @@ describe("the Needs you section on home", () => {
 			session("broke", "error"),
 			session("gone", "exited", { ready: false, terminal_epoch: "epoch-gone", failure: exit("provider_exited") }),
 		]);
-		const broke = document.querySelector('[data-needs-you="broke"]')!;
-		expect(broke.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.error"));
-		buttonIn(broke, t("home.needsYou.open")).click();
+		expect(words("broke")).toBe(t("home.needsYou.error"));
+		pressRow("broke");
 		expect(open.mock.calls[0][0].session.session_id).toBe("broke");
 
-		const gone = document.querySelector('[data-needs-you="gone"]')!;
-		expect(gone.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.unexpectedExit"));
-		expect([...gone.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-			t("sessionInfo.action"),
-		]);
-		buttonIn(gone, t("sessionInfo.action")).click();
+		expect(words("gone")).toBe(t("home.needsYou.unexpectedExit"));
+		pressRow("gone");
 		expect(info).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "gone" }));
 		expect(open).toHaveBeenCalledTimes(1);
 
@@ -633,7 +659,7 @@ describe("the Needs you section on home", () => {
 				failure: exit("provider_exited_at_sign_in"),
 			}),
 		]);
-		expect(document.querySelector(".needs-you__ask")?.textContent).toBe(t("home.needsYou.signInExit"));
+		expect(words("signed-out")).toBe(t("home.needsYou.signInExit"));
 	});
 
 	/** #2014: the person signs in again where the agent runs, so a server's
@@ -665,15 +691,12 @@ describe("the Needs you section on home", () => {
 					failure: exit("provider_exited_at_sign_in"),
 				}),
 			]);
-			const ask = (id: string) =>
-				document.querySelector(`[data-needs-you="${id}"] .needs-you__ask`)?.textContent;
+			const ask = (id: string) => row(id)?.querySelector(".work-row__words")?.textContent;
 			expect(ask("server-signed-out")).toBe(words);
 			for (const hidden of ["\u0000", "\u00a0", "\u2060", "\u200b"])
 				expect(ask("server-signed-out")).not.toContain(hidden);
 			const kept = (id: string) =>
-				[...document.querySelectorAll(`[data-needs-you="${id}"] .text-whole`)].map(
-					(node) => node.textContent,
-				);
+				[...row(id).querySelectorAll(".text-whole")].map((node) => node.textContent);
 			expect(kept("server-signed-out")).toEqual([whole]);
 			expect(ask("server-crashed")).toBe(t("home.needsYou.unexpectedExit"));
 			expect(kept("server-crashed")).toEqual([]);
@@ -703,7 +726,7 @@ describe("the Needs you section on home", () => {
 		);
 
 		draw(sessions, { [key]: { attentionId: approval.attentionId, state: "sent" } });
-		expect(section()).toBeNull();
+		expect(document.querySelector(".work-approval")).toBeNull();
 	});
 });
 
@@ -796,7 +819,7 @@ describe("answering from home", () => {
 		expect(card()).toBeNull();
 		native.hubOpen.mockResolvedValue(probe([session("approve-me", "working")]));
 		await vi.advanceTimersByTimeAsync(2_000);
-		expect(root.querySelector(".needs-you")).toBeNull();
+		expect(root.querySelector(".work-approval")).toBeNull();
 		expect(root.querySelector('[data-session-id="approve-me"]')).not.toBeNull();
 	});
 
