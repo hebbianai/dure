@@ -3492,8 +3492,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
                                       --idempotency-key applies to the running app broker path
                                       Uncertain app-independent delivery is checked in Chat, never sent twice
   dure notify <message...> [--file PATH]... [--option LABEL... [--many] | --field LABEL[=VALUE]...] [--json]
-                                      Send the person a message, and an agent's files or question: alert and phone
-  dure notify --withdraw SEQ [--json]  Withdraw a question you asked the person
+                                      Send the person a message, and an agent's files or question; --withdraw SEQ takes one back
   dure enter <name> [--draft-wait SECONDS] [--ignore-draft]
                                       Send Enter to submit the current prompt; waits like dure send
                                       while the user has a draft or the agent shows a question or dialog
