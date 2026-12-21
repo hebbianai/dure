@@ -33,6 +33,7 @@ import {
   findPushBase,
   lastCheckedMainRun,
   LONG_JOBS,
+  mainChecksReach,
   HOSTED_MACOS_JOBS,
   LINUX_LINTED_JOBS,
   PARTLY_MACOS_JOBS,
@@ -608,6 +609,26 @@ describe("public CI main push base", () => {
       runCodeChecks: true,
       runHmuxChecks: true,
     });
+  });
+
+  it("tells a Beta whether main's checks reached its commit, whatever main's other runs say (#2866)", () => {
+    const { fixture, commits } = mainHistory(4);
+    const [green, first, direct, third, head] = commits;
+    const reach = (checked, queue) =>
+      mainChecksReach({ cwd: fixture.cwd, head, checkedCommits: new Set(checked), queueEntries: new Map(queue) });
+    // Every commit above main's newest green run came through the queue on top of its parent;
+    // main's own runs on them failed or haven't finished.
+    const queued = [[first, green], [direct, first], [third, direct], [head, third]];
+    expect(reach([green], queued)).toEqual({ reached: true, base: head, checked: true });
+    // A commit put on main outside the queue holds it until main's run on it, or above it, succeeds.
+    const outside = queued.filter(([commit]) => commit !== direct);
+    expect(reach([green], outside)).toEqual({ reached: false, base: first, checked: true });
+    expect(reach([green, direct], outside)).toEqual({ reached: true, base: head, checked: true });
+    expect(reach([green, head], outside)).toEqual({ reached: true, base: head, checked: true });
+    // A queue entry counts only on top of the parent it has on main.
+    expect(reach([green], [[first, green], [direct, green], [third, direct], [head, third]]).reached).toBe(false);
+    // No green run of main within reach.
+    expect(reach([], queued)).toEqual({ reached: false, base: green, checked: false });
   });
 
   it("checks everything since the last checked commit once one commit skipped the queue", () => {
