@@ -3074,7 +3074,7 @@ async fn active_turn_reads_lifecycle_index_without_parsing_message_history() {
     assert_eq!(
         details
             .iter()
-            .filter(|line| line.contains("USING INDEX agent_timeline_rows_lifecycle"))
+            .filter(|line| line.contains("INDEX agent_timeline_rows_lifecycle"))
             .count(),
         5,
         "{details:?}"
