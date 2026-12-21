@@ -71,7 +71,18 @@ export function buildProbeScript() {
     'printf "machine=%s\\n" "$(uname -m)"',
     'hmux_root="$HOME/.local/share/hmux"',
     'if [ -L "$hmux_root/current" ]; then',
-    '  printf "current=%s\\n" "$(readlink "$hmux_root/current")"',
+    '  hmux_current=$(readlink "$hmux_root/current")',
+    '  printf "current=%s\\n" "$hmux_current"',
+    '  hmux_current_build=${hmux_current#versions/}',
+    '  case "$hmux_current_build" in',
+    '    ""|*/*) ;;',
+    "    *)",
+    '      if [ "$hmux_current" = "versions/$hmux_current_build" ] && [ ! -L "$hmux_root/versions/$hmux_current_build" ] && [ -f "$hmux_root/versions/$hmux_current_build/install.json" ]; then',
+    '        hmux_current_release=$(sed -n \'s/^  "packageVersion": "\\(.*\\)",$/\\1/p\' "$hmux_root/versions/$hmux_current_build/install.json" | head -n 1)',
+    '        if [ -n "$hmux_current_release" ]; then printf "current_release=%s\\n" "$hmux_current_release"; fi',
+    "      fi",
+    "      ;;",
+    "  esac",
     "fi",
     'if [ -d "$hmux_root/versions" ]; then',
     '  for hmux_entry in "$hmux_root/versions"/*; do',
@@ -80,6 +91,28 @@ export function buildProbeScript() {
     "  done",
     "fi",
   ].join("\n");
+}
+
+function parseRelease(version) {
+  if (typeof version !== "string") return null;
+  const match = /^([0-9]+)\.([0-9]+)\.([0-9]+)(?:[-+].*)?$/.exec(version);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+// Mirrors `hmux_newer_release` in `scripts/install-hmux.sh`: compares the
+// leading MAJOR.MINOR.PATCH release and treats prerelease/build suffixes as
+// the same release.
+export function isNewerRelease(newer, older) {
+  const newerParts = parseRelease(newer);
+  const olderParts = parseRelease(older);
+  if (!newerParts || !olderParts) return false;
+  for (let index = 0; index < 3; index += 1) {
+    if (newerParts[index] !== olderParts[index]) {
+      return newerParts[index] > olderParts[index];
+    }
+  }
+  return false;
 }
 
 export function parseProbeOutput(text) {
@@ -107,10 +140,12 @@ export function parseProbeOutput(text) {
       "the remote did not return a readable Hmux probe",
     );
   }
+  const currentRelease = fields.get("current_release");
   return {
     system: fields.get("system") ?? "",
     machine: fields.get("machine") ?? "",
     current: fields.get("current") ?? null,
+    ...(currentRelease ? { currentRelease } : {}),
     versions,
   };
 }
@@ -123,6 +158,7 @@ export function planHostAction({
   buildId,
   expectedDigest,
   installedDigest,
+  packageVersion,
   probe,
 }) {
   if (!probe.versions.includes(buildId)) {
@@ -160,6 +196,9 @@ export function planHostAction({
   }
   if (probe.current === `versions/${buildId}`) {
     return { action: "none" };
+  }
+  if (isNewerRelease(probe.currentRelease, packageVersion)) {
+    return { action: "keep-newer" };
   }
   // Right bytes, wrong `current`: a previous run was interrupted between the
   // copy and the symlink swap, or an operator rolled back. Re-running the

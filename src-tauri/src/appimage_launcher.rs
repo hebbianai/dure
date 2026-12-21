@@ -171,8 +171,39 @@ fn repeats(run: &[RunEntry], entries: &[PathBuf], image: &[PathBuf]) -> bool {
             })
 }
 
-/// Records the person's values for the programs the app starts for the
-/// person. Call once at startup, before the app starts any.
+/// Working-folder candidates the person had before AppRun moved the app into
+/// the image's `usr` folder: `OWD` (where they launched from) when outside
+/// the image, then `HOME` when outside the image.
+fn person_working_directories(
+    environment: &BTreeMap<OsString, OsString>,
+    image: &[PathBuf],
+) -> Vec<PathBuf> {
+    let inside_image = |candidate: &Path| image.iter().any(|folder| candidate.starts_with(folder));
+    let mut directories = Vec::new();
+    for name in ["OWD", "HOME"] {
+        let Some(value) = environment.get(OsStr::new(name)) else {
+            continue;
+        };
+        let path = PathBuf::from(value);
+        if !path.is_absolute() || inside_image(&path) {
+            continue;
+        }
+        if std::fs::canonicalize(&path)
+            .ok()
+            .as_deref()
+            .is_some_and(inside_image)
+        {
+            continue;
+        }
+        if !directories.contains(&path) {
+            directories.push(path);
+        }
+    }
+    directories
+}
+
+/// Records the person's environment and working folder for the programs the
+/// app starts for the person. Call once at startup, before the app starts any.
 pub(crate) fn record_person_environment() {
     let Ok(executable) = std::env::current_exe() else {
         return;
@@ -181,6 +212,10 @@ pub(crate) fn record_person_environment() {
     let Some(image) = launcher_image(&environment, &executable) else {
         return;
     };
+    let working_directories = person_working_directories(&environment, &image);
+    if !working_directories.is_empty() {
+        launcher_environment::record_working_directories(working_directories);
+    }
     let person_values = person_values(&environment, &image);
     if person_values.is_empty() {
         return;
@@ -489,11 +524,74 @@ mod tests {
         );
     }
 
+    #[test]
+    fn person_working_directories_prefer_owd_then_home_and_skip_the_image() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(directory.path()).unwrap();
+        let (folder, _) = image_folder(&root);
+        let owd = root.join("launch-dir");
+        let home = root.join("home-dir");
+        std::fs::create_dir_all(&owd).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let image = vec![folder.clone()];
+
+        let both = BTreeMap::from([
+            ("OWD".into(), owd.clone().into()),
+            ("HOME".into(), home.clone().into()),
+        ]);
+        assert_eq!(
+            person_working_directories(&both, &image),
+            vec![owd.clone(), home.clone()]
+        );
+
+        let same = BTreeMap::from([
+            ("OWD".into(), home.clone().into()),
+            ("HOME".into(), home.clone().into()),
+        ]);
+        assert_eq!(
+            person_working_directories(&same, &image),
+            vec![home.clone()]
+        );
+
+        let inside = BTreeMap::from([
+            ("OWD".into(), folder.join("usr").into()),
+            ("HOME".into(), home.clone().into()),
+        ]);
+        assert_eq!(
+            person_working_directories(&inside, &image),
+            vec![home.clone()]
+        );
+
+        let relative = BTreeMap::from([
+            ("OWD".into(), "relative".into()),
+            ("HOME".into(), home.clone().into()),
+        ]);
+        assert_eq!(
+            person_working_directories(&relative, &image),
+            vec![home.clone()]
+        );
+
+        #[cfg(unix)]
+        {
+            let link_to_image = root.join("link-to-image");
+            std::os::unix::fs::symlink(folder.join("usr"), &link_to_image).unwrap();
+            let linked = BTreeMap::from([
+                ("OWD".into(), link_to_image.into()),
+                ("HOME".into(), home.clone().into()),
+            ]);
+            assert_eq!(
+                person_working_directories(&linked, &image),
+                vec![home.clone()]
+            );
+        }
+    }
+
     const PROBE_OUTPUT: &str = "DURE_TEST_APPIMAGE_LAUNCHER_PROBE_OUTPUT";
 
     /// Runs as the stand-in app process under the launcher's environment:
     /// starts up as the app does, then creates a session through a runtime
-    /// that records the environment its Host would get and runs Python there.
+    /// that records the environment and working folder its Host would get and
+    /// runs Python there.
     #[cfg(unix)]
     #[test]
     fn appimage_launcher_probe() {
@@ -507,7 +605,7 @@ mod tests {
         std::fs::write(
             &runtime,
             format!(
-                "#!/bin/sh\n{{ python3 -c 1 && echo python-ok; env; }} > '{}' 2>&1\ncat >/dev/null\nexit 17\n",
+                "#!/bin/sh\n{{ python3 -c 1 && echo python-ok; printf 'PROBE_CWD=%s\\n' \"$(pwd -P)\"; env; }} > '{}' 2>&1\ncat >/dev/null\nexit 17\n",
                 output.display()
             ),
         )
@@ -541,8 +639,15 @@ mod tests {
         std::fs::hard_link(&executable, &program).unwrap();
         let image = folder.to_str().unwrap().to_owned();
         let directory = tempfile::tempdir().unwrap();
-        let output = directory.path().join("session-environment");
+        let root = std::fs::canonicalize(directory.path()).unwrap();
+        let owd = root.join("launch-dir");
+        let home = root.join("home-dir");
+        std::fs::create_dir_all(&owd).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let output = root.join("session-environment");
         let mut app = environment(APP, &image);
+        app.insert("HOME".into(), home.clone().into());
+        app.insert("OWD".into(), owd.clone().into());
         app.insert(
             "PATH".into(),
             format!("{image}/usr/bin/:/usr/bin:/bin").into(),
@@ -553,20 +658,22 @@ mod tests {
                 "appimage_launcher::tests::appimage_launcher_probe",
                 "--test-threads=1",
             ])
+            .current_dir(folder.join("usr"))
             .env_clear()
-            .envs(app)
+            .envs(app.clone())
             .env(PROBE_OUTPUT, &output)
             .stdout(std::process::Stdio::null())
             .status()
             .unwrap();
         assert!(status.success());
 
-        let session = std::fs::read_to_string(output).unwrap();
+        let session = std::fs::read_to_string(&output).unwrap();
         assert!(session.lines().any(|line| line == "python-ok"), "{session}");
         let session = session
             .lines()
             .filter_map(|line| line.split_once('='))
             .collect::<BTreeMap<_, _>>();
+        assert_eq!(session.get("PROBE_CWD"), Some(&owd.to_str().unwrap()));
         for (name, value) in &session {
             assert!(!value.contains(&image), "{name} names the image's folder");
         }
@@ -575,6 +682,7 @@ mod tests {
             "APPIMAGE",
             "ARGV0",
             "GTK_THEME",
+            "OWD",
             "PYTHONDONTWRITEBYTECODE",
         ] {
             assert!(!session.contains_key(name), "{name} reached the session");
@@ -586,5 +694,29 @@ mod tests {
             session.get("XDG_DATA_DIRS"),
             Some(&"/usr/share/person:/usr/local/share/:/usr/share/")
         );
+
+        // When OWD is missing, the broker falls back to HOME instead of AppRun's usr folder.
+        app.insert("OWD".into(), root.join("missing-owd").into());
+        let fallback_output = root.join("session-fallback");
+        let status = std::process::Command::new(&program)
+            .args([
+                "--exact",
+                "appimage_launcher::tests::appimage_launcher_probe",
+                "--test-threads=1",
+            ])
+            .current_dir(folder.join("usr"))
+            .env_clear()
+            .envs(app)
+            .env(PROBE_OUTPUT, &fallback_output)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let fallback = std::fs::read_to_string(&fallback_output).unwrap();
+        let fallback = fallback
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(fallback.get("PROBE_CWD"), Some(&home.to_str().unwrap()));
     }
 }

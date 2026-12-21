@@ -86,7 +86,9 @@ pub(crate) struct RemoteHmuxRuntimeLocation {
 impl RemoteHmuxRuntimeLocation {
     fn versioned(home: RemotePosixPath, build_id: &str) -> Result<Self, String> {
         let executable = home
-            .join_relative(&format!(".local/share/hmux/versions/{build_id}/bin/hmux-runtime"))
+            .join_relative(&format!(
+                ".local/share/hmux/versions/{build_id}/bin/hmux-runtime"
+            ))
             .map_err(|error| format!("remote_hmux_provision_runtime_invalid: {error}"))?;
         Ok(Self { home, executable })
     }
@@ -208,12 +210,13 @@ fn safe_build_id(value: &str) -> bool {
 /// current" is what [`BundledManifest::binaries`] defers.
 struct BundledManifest {
     build_id: String,
+    package_version: String,
     installer: Vec<u8>,
     manifest: Vec<u8>,
     root: std::path::PathBuf,
 }
 
-fn validated_build_id(manifest: &[u8], triple: &str) -> Result<String, String> {
+fn validated_manifest_identity(manifest: &[u8], triple: &str) -> Result<(String, String), String> {
     let parsed: InstallManifest = serde_json::from_slice(manifest)
         .map_err(|error| format!("remote_hmux_provision_bundle_invalid: manifest: {error}"))?;
     if parsed.schema_version != 1
@@ -226,7 +229,12 @@ fn validated_build_id(manifest: &[u8], triple: &str) -> Result<String, String> {
     {
         return Err("remote_hmux_provision_bundle_invalid: manifest contract mismatch".to_string());
     }
-    Ok(parsed.build_id)
+    Ok((parsed.build_id, parsed.package_version))
+}
+
+#[cfg(test)]
+fn validated_build_id(manifest: &[u8], triple: &str) -> Result<String, String> {
+    validated_manifest_identity(manifest, triple).map(|(build_id, _)| build_id)
 }
 
 fn load_manifest(resource_dir: &Path, triple: &str) -> Result<BundledManifest, String> {
@@ -242,9 +250,10 @@ fn load_manifest(resource_dir: &Path, triple: &str) -> Result<BundledManifest, S
         "installer",
     )?;
     let manifest = read_bounded(&root.join("install.json"), MAX_MANIFEST_BYTES, "manifest")?;
-    let build_id = validated_build_id(&manifest, triple)?;
+    let (build_id, package_version) = validated_manifest_identity(&manifest, triple)?;
     Ok(BundledManifest {
         build_id,
+        package_version,
         installer,
         manifest,
         root,
@@ -294,11 +303,11 @@ fn platform(opts: &crate::ssh::SshOptions) -> Result<&'static str, String> {
         Err(crate::remote_platform::RemotePlatformError::Probe(detail)) => {
             Err(format!("remote_hmux_provision_platform_failed: {detail}"))
         }
-        Err(crate::remote_platform::RemotePlatformError::Unsupported { system, machine }) => Err(
-            format!(
+        Err(crate::remote_platform::RemotePlatformError::Unsupported { system, machine }) => {
+            Err(format!(
                 "remote_hmux_provision_unsupported_platform: no bundled Hmux for {system} {machine}"
-            ),
-        ),
+            ))
+        }
     }
 }
 
@@ -459,28 +468,109 @@ fn ensure_inner(
     ))
 }
 
-/// Installation currency needs the executed build ID, not merely its path.
-/// Keep this optional fast path in one SSH command; uncertain observations
-/// still defer to the existing full installer without becoming authority.
-fn currency_probe(opts: &crate::ssh::SshOptions) -> CurrencyProbe {
-    let command = format!(
+/// Parses the leading `MAJOR.MINOR.PATCH` release from a version string,
+/// matching `hmux_newer_release` in `scripts/install-hmux.sh`. Prerelease and
+/// build suffixes belong to the same release.
+fn parse_release(version: &str) -> Option<(u64, u64, u64)> {
+    let core = match version.find(['-', '+']) {
+        Some(index) => &version[..index],
+        None => version,
+    };
+    if !core
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return None;
+    }
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// Whether `newer` is a strictly higher `MAJOR.MINOR.PATCH` release than
+/// `older`. A version without a comparable release never compares as newer or
+/// older.
+fn newer_release(newer: &str, older: &str) -> bool {
+    match (parse_release(newer), parse_release(older)) {
+        (Some(newer), Some(older)) => newer > older,
+        _ => false,
+    }
+}
+
+fn currency_probe_script(build_id: &str) -> String {
+    let quoted_build = crate::shell_words::quote(build_id);
+    let quoted_manifest_build =
+        crate::shell_words::quote(&format!("  \"buildId\": \"{build_id}\","));
+    format!(
         r#"{probe}
 if [ -L "$hmux_location_home/.local/bin/hmux" ]; then printf 'versioned=1\n'
 elif [ -e "$hmux_location_home/.local/bin/hmux" ]; then printf 'versioned=0\n'; fi
-if [ -n "$hmux_location_runtime" ]; then "$hmux_location_runtime" --no-autostart hmux-build-info 2>/dev/null || true; fi"#,
+if [ -x "$hmux_location_home/.local/bin/hmux" ] && "$hmux_location_home/.local/bin/hmux" --version >/dev/null 2>&1; then
+  printf 'current_cli_ok=1\n'
+fi
+if [ -n "$hmux_location_runtime" ]; then "$hmux_location_runtime" --no-autostart hmux-build-info 2>/dev/null || true; fi
+hmux_install_root="$hmux_location_home/.local/share/hmux"
+if [ -L "$hmux_install_root/current" ]; then
+  hmux_current_link=$(readlink "$hmux_install_root/current" 2>/dev/null || true)
+  hmux_current_build=${{hmux_current_link#versions/}}
+  case "$hmux_current_build" in
+    ""|*/*) ;;
+    *)
+      if [ "$hmux_current_link" = "versions/$hmux_current_build" ] &&
+         [ ! -L "$hmux_install_root/versions/$hmux_current_build" ] &&
+         [ -d "$hmux_install_root/versions/$hmux_current_build" ] &&
+         [ -f "$hmux_install_root/versions/$hmux_current_build/install.json" ]; then
+        hmux_current_release=$(sed -n 's/^  "packageVersion": "\(.*\)",$/\1/p' "$hmux_install_root/versions/$hmux_current_build/install.json" | head -n 1)
+        if [ -n "$hmux_current_release" ]; then printf 'current_release=%s\n' "$hmux_current_release"; fi
+      fi
+      ;;
+  esac
+fi
+hmux_ours="$hmux_install_root/versions"/{quoted_build}
+if [ ! -L "$hmux_ours" ] && [ -d "$hmux_ours" ] &&
+   [ ! -L "$hmux_ours/bin" ] && [ -d "$hmux_ours/bin" ] &&
+   [ ! -L "$hmux_ours/install.json" ] && [ -f "$hmux_ours/install.json" ] &&
+   [ ! -L "$hmux_ours/bin/hmux" ] && [ -f "$hmux_ours/bin/hmux" ] && [ -x "$hmux_ours/bin/hmux" ] &&
+   [ ! -L "$hmux_ours/bin/hmux-runtime" ] && [ -f "$hmux_ours/bin/hmux-runtime" ] && [ -x "$hmux_ours/bin/hmux-runtime" ] &&
+   grep -Fqx {quoted_manifest_build} "$hmux_ours/install.json"; then
+  hmux_ours_info=$("$hmux_ours/bin/hmux-runtime" --no-autostart hmux-build-info 2>/dev/null || true)
+  if [ -n "$hmux_ours_info" ] && "$hmux_ours/bin/hmux" --version >/dev/null 2>&1; then
+    if [ "$hmux_location_runtime" != "$hmux_ours/bin/hmux-runtime" ] &&
+       printf '%s\n' "$hmux_ours_info" | grep -Fq '"productProfile":"structured-terminal-v1"'; then
+      touch "$hmux_ours" 2>/dev/null || true
+    fi
+    printf 'ours_build_info=%s\n' "$hmux_ours_info"
+  fi
+fi"#,
         probe = host_location_probe(),
-    );
-    let Ok(result) = crate::ssh::exec_once(opts, &command) else {
-        return CurrencyProbe::default();
-    };
-    if result.code != 0 {
-        return CurrencyProbe::default();
-    }
+    )
+}
+
+fn parse_currency_probe(stdout: &str) -> CurrencyProbe {
     let mut probe = CurrencyProbe::default();
-    for line in result.stdout.split('\n') {
+    for line in stdout.split('\n') {
+        if let Some(info) = line.strip_prefix("ours_build_info=") {
+            probe.installed_build = build_id_of(info);
+            probe.installed_structured =
+                info.contains("\"productProfile\":\"structured-terminal-v1\"");
+            continue;
+        }
+        if let Some(release) = line.strip_prefix("current_release=") {
+            let trimmed = release.trim();
+            if !trimmed.is_empty() {
+                probe.current_release = Some(trimmed.to_string());
+            }
+            continue;
+        }
         match line.trim() {
             "versioned=1" => probe.versioned_command = Some(true),
             "versioned=0" => probe.versioned_command = Some(false),
+            "current_cli_ok=1" => probe.current_cli_ok = true,
             _ => {}
         }
         if let Some(build) = build_id_of(line) {
@@ -496,6 +586,20 @@ if [ -n "$hmux_location_runtime" ]; then "$hmux_location_runtime" --no-autostart
     probe
 }
 
+/// Installation currency needs the executed build ID, not merely its path.
+/// Keep this optional fast path in one SSH command; uncertain observations
+/// still defer to the existing full installer without becoming authority.
+fn currency_probe(opts: &crate::ssh::SshOptions, build_id: &str) -> CurrencyProbe {
+    let command = currency_probe_script(build_id);
+    let Ok(result) = crate::ssh::exec_once(opts, &command) else {
+        return CurrencyProbe::default();
+    };
+    if result.code != 0 {
+        return CurrencyProbe::default();
+    }
+    parse_currency_probe(&result.stdout)
+}
+
 #[derive(Debug, Default, Eq, PartialEq)]
 struct CurrencyProbe {
     /// The build id the box's runtime reports executing. `None` when it could
@@ -505,11 +609,81 @@ struct CurrencyProbe {
     /// `Some(false)` means somebody put their own binary there by hand, and
     /// installing would displace it. `None` when there is nothing there.
     versioned_command: Option<bool>,
+    /// Whether `~/.local/bin/hmux --version` exited 0.
+    current_cli_ok: bool,
+    /// `packageVersion` from the linked `current` build's manifest, when
+    /// `current` points to `versions/<id>`.
+    current_release: Option<String>,
+    /// The `buildId` reported by `versions/<ours>/bin/hmux-runtime` when our
+    /// own build is already present and runnable beside `current`.
+    installed_build: Option<String>,
+    /// Whether `versions/<ours>/bin/hmux-runtime` reports the structured
+    /// product profile.
+    installed_structured: bool,
     /// Canonical execution-side home used for content-addressed provider
     /// integrations without another SSH round trip.
     home: Option<RemotePosixPath>,
     /// Canonical path of the runtime that emitted `executing_build`.
     runtime: Option<RemotePosixPath>,
+}
+
+fn fast_path_provisioned(
+    probe: CurrencyProbe,
+    build_id: &str,
+    package_version: &str,
+    triple: &str,
+) -> Result<Option<Provisioned>, String> {
+    // Somebody's own binary sits where the versioned command goes. The
+    // installer would move it aside (`preserve_pre_versioned_command`) and take
+    // the name; that is a reasonable thing to do when a person asked, and not
+    // a reasonable thing to do on a timer.
+    if probe.versioned_command == Some(false) {
+        return Err(
+            "remote_hmux_provision_install_refused: this box has a hand-installed hmux at ~/.local/bin/hmux; installing would displace it"
+                .to_string(),
+        );
+    }
+    // Already running exactly this build. Answering here is the difference
+    // between one round trip and eight-plus-an-upload, which is what lets this
+    // run without a person watching.
+    if probe.versioned_command == Some(true) && probe.executing_build.as_deref() == Some(build_id) {
+        if let (Some(home), Some(runtime)) = (probe.home, probe.runtime) {
+            return Ok(Some(Provisioned {
+                outcome: ProvisionOutcome::AlreadyCurrent,
+                runtime: RemoteHmuxRuntimeLocation::observed(home, runtime),
+                build_id: build_id.to_string(),
+                target_triple: triple.to_string(),
+            }));
+        }
+        return Ok(None);
+    }
+    // An older computer's build is already intact beside a newer `current`:
+    // the installer would keep `current` where it is, so confirm and skip it.
+    if probe.versioned_command == Some(true)
+        && probe.current_cli_ok
+        && probe
+            .executing_build
+            .as_deref()
+            .is_some_and(|current| current != build_id)
+        && probe
+            .current_release
+            .as_deref()
+            .is_some_and(|current| newer_release(current, package_version))
+        && probe.installed_build.as_deref() == Some(build_id)
+        && probe.installed_structured
+    {
+        if let Some(home) = probe.home {
+            if let Ok(runtime) = RemoteHmuxRuntimeLocation::versioned(home, build_id) {
+                return Ok(Some(Provisioned {
+                    outcome: ProvisionOutcome::KeptNewer,
+                    runtime,
+                    build_id: build_id.to_string(),
+                    target_triple: triple.to_string(),
+                }));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// The `buildId` out of one `hmux-build-info` line.
@@ -542,37 +716,17 @@ fn ensure_from_resources(
     let bundle = load_manifest(resource_dir, triple)?;
     let build_id = bundle.build_id.clone();
 
-    let probe = currency_probe(opts);
-    // Somebody's own binary sits where the versioned command goes. The
-    // installer would move it aside (`preserve_pre_versioned_command`) and take
-    // the name; that is a reasonable thing to do when a person asked, and not
-    // a reasonable thing to do on a timer.
-    if probe.versioned_command == Some(false) {
-        return Err(
-            "remote_hmux_provision_install_refused: this box has a hand-installed hmux at ~/.local/bin/hmux; installing would displace it"
-                .to_string(),
-        );
-    }
-    // Already running exactly this build. Answering here is the difference
-    // between one round trip and eight-plus-an-upload, which is what lets this
-    // run without a person watching.
-    if probe.versioned_command == Some(true)
-        && probe.executing_build.as_deref() == Some(build_id.as_str())
+    let probe = currency_probe(opts, &build_id);
+    if let Some(provisioned) =
+        fast_path_provisioned(probe, &build_id, &bundle.package_version, triple)?
     {
-        if let (Some(home), Some(runtime)) = (probe.home, probe.runtime) {
-            return Ok(Provisioned {
-                outcome: ProvisionOutcome::AlreadyCurrent,
-                runtime: RemoteHmuxRuntimeLocation::observed(home, runtime),
-                build_id,
-                target_triple: triple.to_string(),
-            });
-        }
+        return Ok(provisioned);
     }
 
     let bundle = bundle.binaries()?;
     let staging = prepare_staging(opts)?;
-    let result = RemoteHmuxRuntimeLocation::versioned(staging.home, &build_id)
-        .and_then(|runtime| {
+    let result =
+        RemoteHmuxRuntimeLocation::versioned(staging.home, &build_id).and_then(|runtime| {
             ensure_inner(opts, &staging.path, bundle).map(|outcome| Provisioned {
                 outcome,
                 runtime,
@@ -669,7 +823,10 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(availability_probe(home.path()).unwrap().stdout.trim(), "ready");
+        assert_eq!(
+            availability_probe(home.path()).unwrap().stdout.trim(),
+            "ready"
+        );
     }
 
     #[cfg(unix)]
@@ -846,8 +1003,14 @@ mod tests {
     /// 것을 고치려 든다.
     #[test]
     fn the_three_plans_stay_three_different_answers() {
-        assert_ne!(ProvisionOutcome::AlreadyCurrent, ProvisionOutcome::Installed);
-        assert_ne!(ProvisionOutcome::AlreadyCurrent, ProvisionOutcome::Activated);
+        assert_ne!(
+            ProvisionOutcome::AlreadyCurrent,
+            ProvisionOutcome::Installed
+        );
+        assert_ne!(
+            ProvisionOutcome::AlreadyCurrent,
+            ProvisionOutcome::Activated
+        );
         assert_ne!(ProvisionOutcome::Activated, ProvisionOutcome::Installed);
     }
 
@@ -909,4 +1072,177 @@ mod tests {
         );
     }
 
+    #[test]
+    fn newer_release_matches_the_installer_s_release_order() {
+        assert!(newer_release("0.2.132", "0.2.131"));
+        assert!(newer_release("0.2.10", "0.2.9"));
+        assert!(newer_release("1.0.0+abc", "0.9.99"));
+        assert!(!newer_release("0.2.131", "0.2.131"));
+        assert!(!newer_release("0.2.131+b", "0.2.131+a"));
+        assert!(!newer_release("0.2.131-rc.2", "0.2.131-rc.1"));
+        assert!(!newer_release("0.2.130", "0.2.131"));
+        assert!(!newer_release("not-a-release", "0.2.131"));
+        assert!(!newer_release("0.2.132", "not-a-release"));
+        assert!(!newer_release("+0.2.132", "0.2.131"));
+    }
+
+    #[cfg(unix)]
+    fn write_fake_version_tree(
+        home: &Path,
+        build_id: &str,
+        package_version: &str,
+        reported_build_id: &str,
+        structured: bool,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        let version = home.join(".local/share/hmux/versions").join(build_id);
+        let bin = version.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            version.join("install.json"),
+            format!(
+                "{{\n  \"schemaVersion\": 1,\n  \"buildId\": \"{build_id}\",\n  \"packageVersion\": \"{package_version}\",\n  \"profile\": \"release\",\n  \"targetTriple\": \"x86_64-unknown-linux-musl\",\n  \"protocol\": {{ \"minimum\": \"1.0\", \"maximum\": \"1.0\" }}\n}}\n"
+            ),
+        )
+        .unwrap();
+        let cli = bin.join("hmux");
+        std::fs::write(&cli, format!("#!/bin/sh\necho 'hmux {build_id}'\n")).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let profile = if structured {
+            ",\"productProfile\":\"structured-terminal-v1\""
+        } else {
+            ""
+        };
+        let runtime = bin.join("hmux-runtime");
+        std::fs::write(
+            &runtime,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--no-autostart\" ] && [ \"$2\" = \"hmux-build-info\" ]; then\n  printf '%s\\n' '{{\"schemaVersion\":1,\"buildId\":\"{reported_build_id}\"{profile}}}'\n  exit 0\nfi\nexit 1\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn link_current_version(home: &Path, build_id: &str) {
+        use std::os::unix::fs::symlink;
+        let root = home.join(".local/share/hmux");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let _ = std::fs::remove_file(root.join("current"));
+        symlink(format!("versions/{build_id}"), root.join("current")).unwrap();
+        for command in ["hmux", "hmux-runtime"] {
+            let target = bin.join(command);
+            let _ = std::fs::remove_file(&target);
+            symlink(root.join("current/bin").join(command), target).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn run_currency_probe_in_home(home: &Path, build_id: &str) -> CurrencyProbe {
+        let output = std::process::Command::new("sh")
+            .args(["-c", &currency_probe_script(build_id)])
+            .env("HOME", home)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        parse_currency_probe(&String::from_utf8(output.stdout).unwrap())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fast_path_skips_installer_when_older_build_sits_intact_beside_newer_current() {
+        let home = tempfile::tempdir().unwrap();
+        let canonical_home = std::fs::canonicalize(home.path()).unwrap();
+        write_fake_version_tree(home.path(), "0.2.131+ours", "0.2.131", "0.2.131+ours", true);
+        write_fake_version_tree(
+            home.path(),
+            "0.2.132+newer",
+            "0.2.132",
+            "0.2.132+newer",
+            true,
+        );
+        link_current_version(home.path(), "0.2.132+newer");
+
+        let probe = run_currency_probe_in_home(home.path(), "0.2.131+ours");
+        let provisioned = fast_path_provisioned(
+            probe,
+            "0.2.131+ours",
+            "0.2.131",
+            "x86_64-unknown-linux-musl",
+        )
+        .unwrap()
+        .expect("intact older build beside newer current must take fast path");
+        assert_eq!(provisioned.outcome, ProvisionOutcome::KeptNewer);
+        assert_eq!(provisioned.build_id, "0.2.131+ours");
+        assert_eq!(
+            provisioned.runtime().executable().as_str(),
+            format!(
+                "{}/.local/share/hmux/versions/0.2.131+ours/bin/hmux-runtime",
+                canonical_home.display()
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fast_path_falls_through_when_current_is_not_newer_or_build_is_not_intact() {
+        let home = tempfile::tempdir().unwrap();
+        write_fake_version_tree(home.path(), "0.2.131+ours", "0.2.131", "0.2.131+ours", true);
+        write_fake_version_tree(home.path(), "0.2.131+peer", "0.2.131", "0.2.131+peer", true);
+        link_current_version(home.path(), "0.2.131+peer");
+
+        // Same release: installer must run to activate `current`.
+        let same_release = run_currency_probe_in_home(home.path(), "0.2.131+ours");
+        assert!(fast_path_provisioned(
+            same_release,
+            "0.2.131+ours",
+            "0.2.131",
+            "x86_64-unknown-linux-musl",
+        )
+        .unwrap()
+        .is_none());
+
+        // Newer current, but our version is missing a structured profile.
+        write_fake_version_tree(
+            home.path(),
+            "0.2.132+newer",
+            "0.2.132",
+            "0.2.132+newer",
+            true,
+        );
+        link_current_version(home.path(), "0.2.132+newer");
+        write_fake_version_tree(
+            home.path(),
+            "0.2.130+broken",
+            "0.2.130",
+            "0.2.130+broken",
+            false,
+        );
+        let non_structured = run_currency_probe_in_home(home.path(), "0.2.130+broken");
+        assert!(fast_path_provisioned(
+            non_structured,
+            "0.2.130+broken",
+            "0.2.130",
+            "x86_64-unknown-linux-musl",
+        )
+        .unwrap()
+        .is_none());
+
+        // Newer current, our version missing altogether.
+        let missing = run_currency_probe_in_home(home.path(), "0.2.129+absent");
+        assert!(fast_path_provisioned(
+            missing,
+            "0.2.129+absent",
+            "0.2.129",
+            "x86_64-unknown-linux-musl",
+        )
+        .unwrap()
+        .is_none());
+    }
 }

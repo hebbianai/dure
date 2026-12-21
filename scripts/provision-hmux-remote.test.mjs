@@ -16,6 +16,7 @@ function monotonicMs() {
 import { afterEach, describe, expect, test } from "vitest";
 import {
   HostRefusal,
+  isNewerRelease,
   parseProbeOutput,
   planHostAction,
   quoteForRemoteShell,
@@ -1144,10 +1145,131 @@ describe("remote Hmux provisioning decisions", () => {
     }
   });
 
+  test("skips activation when an older build sits intact beside a newer current", () => {
+    const shared = {
+      buildId: "0.2.131+ours",
+      expectedDigest: "a".repeat(64),
+      installedDigest: "a".repeat(64),
+      packageVersion: "0.2.131",
+    };
+
+    expect(isNewerRelease("0.2.132", "0.2.131")).toBe(true);
+    expect(isNewerRelease("0.2.10", "0.2.9")).toBe(true);
+    expect(isNewerRelease("0.2.131+b", "0.2.131+a")).toBe(false);
+    expect(isNewerRelease("0.2.130", "0.2.131")).toBe(false);
+    expect(isNewerRelease("invalid", "0.2.131")).toBe(false);
+
+    expect(
+      parseProbeOutput(
+        "probe=1\nsystem=Linux\nmachine=x86_64\ncurrent=versions/0.2.132+newer\ncurrent_release=0.2.132\nversion=0.2.131+ours\nversion=0.2.132+newer\n",
+      ),
+    ).toEqual({
+      current: "versions/0.2.132+newer",
+      currentRelease: "0.2.132",
+      machine: "x86_64",
+      system: "Linux",
+      versions: ["0.2.131+ours", "0.2.132+newer"],
+    });
+
+    expect(
+      planHostAction({
+        ...shared,
+        probe: {
+          ...probe(["0.2.131+ours", "0.2.132+newer"], "versions/0.2.132+newer"),
+          currentRelease: "0.2.132",
+        },
+      }),
+    ).toEqual({ action: "keep-newer" });
+
+    // Same release or older current still activates through the installer.
+    for (const currentRelease of ["0.2.131", "0.2.130", undefined]) {
+      expect(
+        planHostAction({
+          ...shared,
+          probe: {
+            ...probe(["0.2.131+ours", "0.2.131+peer"], "versions/0.2.131+peer"),
+            ...(currentRelease ? { currentRelease } : {}),
+          },
+        }),
+      ).toEqual({ action: "activate" });
+    }
+  });
+
   test("quotes values that reach the remote shell", () => {
     expect(quoteForRemoteShell("0.1.4+a")).toBe("'0.1.4+a'");
     expect(quoteForRemoteShell("a'; rm -rf /; '")).toBe(
       `'a'\\''; rm -rf /; '\\'''`,
     );
   });
+
+  test(
+    "re-provisioning an older build already intact beside a newer current skips the installer",
+    { timeout: FIXTURE_TEST_TIMEOUT_MS },
+    async () => {
+      const system = execFileSync("uname", ["-s"], { encoding: "utf8" }).trim();
+      const machine = execFileSync("uname", ["-m"], { encoding: "utf8" }).trim();
+      const localTriple = selectPrebuiltTriple({ system, machine });
+      const root = temporaryDirectory();
+      const fleet = simulatedFleet(root);
+
+      const writePrebuilt = (name, buildId, packageVersion, banner) => {
+        const dir = path.join(root, name);
+        const tree = path.join(dir, localTriple);
+        executable(path.join(tree, "bin/hmux"), `#!/bin/sh\necho '${banner}'\n`);
+        executable(
+          path.join(tree, "bin/hmux-runtime"),
+          `#!/bin/sh
+if [ "\${1:-}" = "--no-autostart" ] && [ "\${2:-}" = "hmux-build-info" ]; then
+  printf '%s\\n' '{"schemaVersion":1,"buildId":"${buildId}","productProfile":"structured-terminal-v1"}'
+  exit 0
+fi
+echo '${banner} runtime'
+`,
+        );
+        fs.writeFileSync(
+          path.join(tree, "install.json"),
+          `{\n  "schemaVersion": 1,\n  "buildId": "${buildId}",\n  "packageVersion": "${packageVersion}",\n  "profile": "release",\n  "targetTriple": "${localTriple}",\n  "protocol": { "minimum": "1.0", "maximum": "1.0" }\n}\n`,
+        );
+        return dir;
+      };
+
+      const newer = writePrebuilt(
+        "newer-host",
+        "99.0.0+newer",
+        "99.0.0",
+        "hmux 99.0.0+newer",
+      );
+      const older = writePrebuilt(
+        "older-host",
+        "0.1.0+older",
+        "0.1.0",
+        "hmux 0.1.0+older",
+      );
+
+      const first = await provision(fleet, newer, ["desk-a"]);
+      expect(first.result.status, first.result.stderr).toBe(0);
+      expect(first.report.hosts[0]).toMatchObject({ outcome: "installed" });
+
+      // First visit from the older computer installs its build beside newer current.
+      const second = await provision(fleet, older, ["desk-a"]);
+      expect(second.result.status, second.result.stderr).toBe(0);
+      expect(second.report.hosts[0]).toMatchObject({ outcome: "kept-newer" });
+      expect(
+        fs.readlinkSync(
+          path.join(fleet.home("desk-a"), ".local/share/hmux/current"),
+        ),
+      ).toBe("versions/99.0.0+newer");
+
+      // Second visit from the older computer confirms it and skips the installer.
+      fleet.resetLog();
+      const third = await provision(fleet, older, ["desk-a"]);
+      expect(third.result.status, third.result.stderr).toBe(0);
+      expect(third.report.hosts[0]).toMatchObject({
+        outcome: "kept-newer",
+        version: "hmux 99.0.0+newer",
+      });
+      expect(fleet.log()).not.toContain("HMUX_EXPECTED_DIGEST");
+      expect(fleet.log()).toContain("--print-prebuilt-digest");
+    },
+  );
 });

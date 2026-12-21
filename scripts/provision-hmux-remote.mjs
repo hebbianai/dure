@@ -152,7 +152,9 @@ function preparePayloads(prebuiltRoot, triple, cache) {
       `no prebuilt tree for ${triple} under ${prebuiltRoot}`,
     );
   }
-  const buildId = JSON.parse(fs.readFileSync(manifest, "utf8")).buildId;
+  const parsedManifest = JSON.parse(fs.readFileSync(manifest, "utf8"));
+  const buildId = parsedManifest.buildId;
+  const packageVersion = parsedManifest.packageVersion ?? null;
   if (!buildId) {
     throw new HostRefusal(
       "missing-artifact",
@@ -209,6 +211,7 @@ function preparePayloads(prebuiltRoot, triple, cache) {
   const payloads = {
     buildId,
     digest,
+    packageVersion,
     scriptPayload: scriptArchive.stdout,
     staging,
     treePayload: treeArchive.stdout,
@@ -287,6 +290,19 @@ function confirmCommandRuns(ssh, host) {
   }).stdout.trim();
 }
 
+function confirmInstalledBuildRuns(ssh, host, buildId) {
+  const script = [
+    "set -eu",
+    `hmux_ours="$HOME/.local/share/hmux/versions"/${quoteForRemoteShell(buildId)}`,
+    '[ ! -L "$hmux_ours" ] && [ -d "$hmux_ours" ]',
+    '"$hmux_ours/bin/hmux" --version >/dev/null',
+    'hmux_info=$("$hmux_ours/bin/hmux-runtime" --no-autostart hmux-build-info)',
+    'printf \'%s\\n\' "$hmux_info" | grep -Fq \'"productProfile":"structured-terminal-v1"\'',
+    'touch "$hmux_ours"',
+  ].join("\n");
+  runRemote(ssh, host, script, { reason: "installed-command-does-not-run" });
+}
+
 function provisionHost(ssh, host, prebuiltRoot, cache) {
   let staging = null;
   try {
@@ -304,6 +320,7 @@ function provisionHost(ssh, host, prebuiltRoot, cache) {
       buildId: payloads.buildId,
       expectedDigest: payloads.digest,
       installedDigest,
+      packageVersion: payloads.packageVersion,
       probe,
     });
 
@@ -326,6 +343,15 @@ function provisionHost(ssh, host, prebuiltRoot, cache) {
         ...common,
         detail: `${payloads.buildId} is already installed and current`,
         outcome: "already-current",
+        version: confirmCommandRuns(ssh, host),
+      };
+    }
+    if (plan.action === "keep-newer") {
+      confirmInstalledBuildRuns(ssh, host, payloads.buildId);
+      return {
+        ...common,
+        detail: `${payloads.buildId} is already installed beside current ${probe.current}, a newer release`,
+        outcome: "kept-newer",
         version: confirmCommandRuns(ssh, host),
       };
     }

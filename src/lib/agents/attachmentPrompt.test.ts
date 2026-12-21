@@ -61,4 +61,24 @@ describe("splitPromptAttachments", () => {
 			attachments: [],
 		});
 	});
+
+	it("round-trips Windows drive and UNC attachment paths with clean file names", () => {
+		const prompt = buildPromptWithAttachments("look at this", [
+			"C:\\Users\\a\\.dure\\chat-attachments\\s1\\shot.png",
+			"\\\\server\\share\\.dure\\chat-attachments\\s1\\clip.webp",
+		]);
+		expect(splitPromptAttachments(prompt)).toEqual({
+			body: "look at this",
+			attachments: [
+				{
+					path: "C:\\Users\\a\\.dure\\chat-attachments\\s1\\shot.png",
+					fileName: "shot.png",
+				},
+				{
+					path: "\\\\server\\share\\.dure\\chat-attachments\\s1\\clip.webp",
+					fileName: "clip.webp",
+				},
+			],
+		});
+	});
 });

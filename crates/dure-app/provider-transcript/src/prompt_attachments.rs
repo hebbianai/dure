@@ -69,8 +69,8 @@ pub fn split_prompt_attachments(text: &str) -> (String, Vec<&str>) {
 const REFERENCE_START: &str = "Read the attached image ";
 
 /// The path a reference line names: the authority's
-/// `/^Read the attached image \d+ before starting: (\/.+)$/`, where `\d` is
-/// an ASCII digit and `.` any character but a line terminator.
+/// `/^Read the attached image \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/`,
+/// where `\d` is an ASCII digit and `.` any character but a line terminator.
 fn reference_path(line: &str) -> Option<&str> {
     let rest = line.strip_prefix(REFERENCE_START)?;
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -78,9 +78,22 @@ fn reference_path(line: &str) -> Option<&str> {
         return None;
     }
     let path = rest[digits..].strip_prefix(" before starting: ")?;
-    let after_slash = path.strip_prefix('/')?;
     let terminator = |character: char| matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}');
-    (!after_slash.is_empty() && !path.chars().any(terminator)).then_some(path)
+    (is_absolute_attachment_path(path) && !path.chars().any(terminator)).then_some(path)
+}
+
+fn is_absolute_attachment_path(path: &str) -> bool {
+    if let Some(rest) = path.strip_prefix('/') {
+        return !rest.is_empty();
+    }
+    if let Some(rest) = path.strip_prefix(r"\\") {
+        return !rest.is_empty();
+    }
+    let bytes = path.as_bytes();
+    bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
 }
 
 /// What the authority's `String.prototype.trim` removes: Unicode white space

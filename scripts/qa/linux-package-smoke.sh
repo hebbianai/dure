@@ -131,6 +131,19 @@ $(printf '%s\n' "$environment" | grep -F "$appdir" || true)"
   [ -z "$found" ] || fail "$1 has the AppImage launcher's environment: $found"
 }
 
+# Fails when the process at pid $2 (named in $1) still has its working folder
+# inside the AppImage's folder, which would pin or outlive the image mount.
+require_person_working_directory() {
+  [ -n "$appdir" ] || return 0
+  cwd=$(readlink "/proc/$2/cwd" 2>/dev/null) || fail "could not read the working folder of $1 (pid $2)"
+  resolved_appdir=$(readlink -f "$appdir" 2>/dev/null || printf '%s' "$appdir")
+  case "$cwd" in
+    "$appdir" | "$appdir"/* | "$resolved_appdir" | "$resolved_appdir"/*)
+      fail "$1 is running inside the AppImage's folder: $cwd"
+      ;;
+  esac
+}
+
 screenshot() {
   if [ -n "$evidence" ] && command -v import >/dev/null 2>&1; then
     import -window root "$evidence/$1.png" || true
@@ -251,6 +264,9 @@ appdir=$(launcher_appdir)
 case "$app" in
   *.AppImage) [ -n "$appdir" ] || fail "the AppImage's launcher gave the app no APPDIR" ;;
 esac
+for pid in $(owned_backend_processes); do
+  require_person_working_directory "the backend" "$pid"
+done
 screenshot started
 
 # Run the Dure CLI the app installed against the app, from outside it, and print
@@ -301,6 +317,9 @@ if [ "$terminal" = 1 ]; then
     [ "$elapsed" -lt "$seconds" ] || fail "no Hmux runtime started for the terminal pane"
     sleep 2
     elapsed=$((elapsed + 2))
+  done
+  for pid in $(owned_hmux_processes); do
+    require_person_working_directory "the terminal's Host" "$pid"
   done
   elapsed=0
   until dure_field 'any(.pane.actions[]?; . == "terminal.input")' client pane state "$pane" >/dev/null 2>&1; do

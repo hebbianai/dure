@@ -54,7 +54,7 @@ import {
   currentControlPlaneBundleIdentity,
 } from "./control-plane-contract.mjs";
 import { HUB_LAUNCH_REASON_ENVIRONMENT } from "./hub-run-records.mjs";
-import { localBackendServiceEnvironment } from "./local-backend-environment.mjs";
+import { localBackendServiceEnvironment, localBackendServiceWorkingDirectory } from "./local-backend-environment.mjs";
 import { LocalBackendError, bundleRuntimeError } from "./local-backend-error.mjs";
 import { parseLocalExecutableIdentity } from "./local-backend-executable-identity.mjs";
 import {
@@ -772,10 +772,8 @@ function startService({
   // and removes it from its own environment. An older hub ignores it.
   serviceEnvironment[HUB_LAUNCH_REASON_ENVIRONMENT] = launchReason ?? "unspecified";
   const child = spawn(executable, argv, {
-    detached: true,
-    env: serviceEnvironment,
-    stdio: "ignore",
-    windowsHide: true,
+    cwd: localBackendServiceWorkingDirectory(environment), detached: true,
+    env: serviceEnvironment, stdio: "ignore", windowsHide: true,
   });
   child.unref();
   return startedProcess(child);
