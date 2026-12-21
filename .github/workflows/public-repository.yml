@@ -159,6 +159,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: node scripts/public-ci.mjs macos-request
+      # A merge queue entry leaves out a long job that its pull request's own run
+      # passed on the same head in the last six hours, unless the change touches
+      # that part's sensitive ground (onSensitiveGround in
+      # scripts/lib/push-gate-scope.mjs). The run after the merge runs it on main
+      # (#2866). When GitHub can't be read, all of them run.
+      - name: Look for the long jobs the pull request's own run passed
+        id: passed
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/public-ci.mjs pull-request-passes
       # A push base that no successful run checked selects every check.
       - name: Classify the complete change
         id: plan
@@ -168,6 +179,7 @@ jobs:
           CI_HEAD_SHA: ${{ github.sha }}
           CI_MACOS_REQUEST: ${{ steps.macos.outputs.reason }}
           CI_STALE_MAIN_CACHES: ${{ steps.main-caches.outputs.stale }}
+          CI_PASSED_IN_PULL_REQUEST: ${{ steps.passed.outputs.jobs }}
           CI_TIER: ${{ inputs.tier }}
         run: node scripts/public-ci.mjs plan
 
