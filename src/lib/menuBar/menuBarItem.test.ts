@@ -41,7 +41,8 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 function install({
 	available = true,
 	answer = async (): Promise<"shown" | "unavailable"> => "shown",
-}: { available?: boolean; answer?: () => Promise<"shown" | "unavailable"> } = {}) {
+	side = 1,
+}: { available?: boolean; answer?: () => Promise<"shown" | "unavailable">; side?: number } = {}) {
 	const sent: MenuBarNativeModel[] = [];
 	const facts = {
 		list: { rows: [], waiting: 0, count: 0, unreadChannels: 0 } as List,
@@ -68,7 +69,7 @@ function install({
 		return answer();
 	});
 	const draw = vi.fn(
-		async (picture: MenuBarPicture): Promise<MenuBarPixels> => ({ width: 1, height: 1, rgba: pictureKey(picture) }),
+		async (picture: MenuBarPicture): Promise<MenuBarPixels> => ({ width: side, height: side, rgba: pictureKey(picture) }),
 	);
 	const follow = vi.fn(hear("list"));
 	const stop = installMenuBarItem({
@@ -203,6 +204,14 @@ describe("installMenuBarItem", () => {
 		item.change({ count: 1 });
 		await settle();
 		expect(item.sent.map((model) => model.title)).toEqual([null, "1"]);
+		item.stop();
+	});
+
+	it("sends no picture without pixels, which the native side refuses", async () => {
+		const item = install({ side: 0 });
+		await settle();
+		expect(item.show).not.toHaveBeenCalled();
+		expect(warn).toHaveBeenCalledOnce();
 		item.stop();
 	});
 

@@ -143,6 +143,18 @@ describe("menuBarModel", () => {
 		]);
 	});
 
+	it("names every row once, also two of Work's rows with one key", () => {
+		const place = { organization: "org-1", conversation: "dm-2" };
+		const model = menuBarModel(
+			facts({ rows: [row("lead"), row("lead", { place }), row("lead")], unreadChannels: 1, waiting: 9 }),
+		);
+		const ids = items(model.native.items).map((each) => each.id);
+		expect(new Set(ids).size).toBe(ids.length);
+		const [first, second] = ids;
+		expect(model.targets[first]).toEqual({ kind: "conversation", key: "local\nlead" });
+		expect(model.targets[second]).toEqual({ kind: "conversation", key: "local\nlead", place });
+	});
+
 	it("cuts a long name to end in an ellipsis and keeps the computer whole", () => {
 		const long = `${"a".repeat(30)} ${"b".repeat(30)}`;
 		const model = menuBarModel(

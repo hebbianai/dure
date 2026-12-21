@@ -30,6 +30,13 @@ describe("menuBarPictureSizes", () => {
 		expect(menuBarPictureSizes("linux", 2)).toEqual({ row: 32, icon: 32 });
 		expect(menuBarPictureSizes("linux", Number.NaN)).toEqual({ row: 16, icon: 16 });
 	});
+
+	it("never draws an empty picture, nor a huge one", () => {
+		for (const ratio of [0, -2, Number.POSITIVE_INFINITY, Number.NaN]) {
+			expect(menuBarPictureSizes("windows", ratio)).toEqual({ row: 16, icon: 16 });
+		}
+		expect(menuBarPictureSizes("linux", 1000)).toEqual({ row: 64, icon: 64 });
+	});
 });
 
 describe("providerGlyph", () => {

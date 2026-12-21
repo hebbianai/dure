@@ -131,6 +131,7 @@ export function unreadAsCounted(
 	});
 }
 
+/** A row's id: its key, which encoded holds no "#". */
 function conversationId(key: string): string {
 	return `conversation:${encodeURIComponent(key)}`;
 }
@@ -160,9 +161,15 @@ export function menuBarModel({ rows, waiting, count, unreadChannels, look, copy 
 	const listed = rows.slice(0, MENU_BAR_ROWS).map((row) => ({ ...row, name: shortName(row.name) }));
 	// Only the rows in the menu can be mistaken for one another there.
 	const details = workRowDetails(listed);
+	// Two of Work's rows may share a key, as two conversations with one
+	// agent do, and the native side refuses an id named twice.
+	const ids = new Set<string>();
 	for (const row of listed) {
 		const text = (details.get(row.key) ?? []).reduce(copy.withDetail, row.name);
-		item(conversationId(row.key), text, avatar(providerGlyph(row.provider), row.waits), {
+		let id = conversationId(row.key);
+		for (let more = 2; ids.has(id); more += 1) id = `${conversationId(row.key)}#${more}`;
+		ids.add(id);
+		item(id, text, avatar(providerGlyph(row.provider), row.waits), {
 			kind: "conversation",
 			key: row.key,
 			...(row.place ? { place: row.place } : {}),

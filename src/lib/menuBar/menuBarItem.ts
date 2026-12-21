@@ -108,7 +108,13 @@ export function installMenuBarItem({
 	const picture = (key: string, each: MenuBarPicture) => {
 		let drawn = pictures.get(key);
 		if (!drawn) {
-			drawn = draw(each);
+			drawn = draw(each).then((pixels) => {
+				// The native side refuses a picture without pixels.
+				if (!(pixels.width >= 1 && pixels.height >= 1 && pixels.rgba.length > 0)) {
+					throw new Error(`the picture ${key} has no pixels`);
+				}
+				return pixels;
+			});
 			// One that failed is drawn again the next time.
 			drawn.catch(() => pictures.delete(key));
 			pictures.set(key, drawn);

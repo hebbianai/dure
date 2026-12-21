@@ -76,7 +76,9 @@ export function menuBarPictureSizes(
 	pixelRatio: number,
 ): { row: number; icon: number } {
 	if (platform === "macos") return { row: 36, icon: 36 };
-	const side = Math.max(16, Math.round(16 * (Number.isFinite(pixelRatio) ? pixelRatio : 1)));
+	// Never empty, which the native side refuses, nor past what a 4x screen
+	// draws.
+	const side = Math.min(64, Math.max(16, Math.round(16 * (Number.isFinite(pixelRatio) ? pixelRatio : 1))));
 	return { row: side, icon: side };
 }
 
