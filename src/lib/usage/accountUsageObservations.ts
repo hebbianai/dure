@@ -1,20 +1,23 @@
 /** Projects the recent-usage report onto the per-account observations the
- * usage-limit handoff policy consumes. Keys differ per provider — Claude
- * readings come from the account usage check by credential id and from the
- * statusLine collector by profile directory leaf, the newer of the two;
- * Codex readings by credential id from the app-server poller — and this is
- * the one place that mapping lives. A reading that is absent, has no
+ * usage-limit handoff policy consumes. Readings differ per provider — Claude
+ * accounts' limits by credential id as the backend reads them (the account
+ * usage check, with the statusLine collector's reading when that one is
+ * newer); Codex readings by credential id from the app-server poller — and
+ * this is the one place that mapping lives. A reading that is absent, has no
  * capture time, or is not fresh comes back with observedAtSec null, so the
  * policy can distinguish observed headroom from an unobserved account. */
 
 import type { AccountUsageObservation } from "@/lib/agents/usageLimitHandoffPolicy";
 import type { UsageRecentReport } from "@/lib/ipc";
-import { claudeAccountUsage } from "@/lib/usage/accountUsageMeter";
 import {
+	accountLoginUsage,
 	accountSnapshotForCredential,
 	accountSnapshotFreshness,
 } from "@/lib/usage/accountUsageSnapshots";
-import type { RegisteredLoginReading } from "@/lib/usage/registeredLoginUsage";
+import type {
+	RegisteredLoginReading,
+	RegisteredLoginUsage,
+} from "@/lib/usage/registeredLoginUsage";
 import type { AccountProfile, Provider } from "@/types";
 
 function earliestReset(
@@ -43,11 +46,10 @@ const UNREAD: AccountReading = {
 	observedAtSec: null,
 };
 
-/** What a remote backend observed of one of its logins on its host. */
-function registeredLoginReading(
-	reading: RegisteredLoginReading | undefined,
-): AccountReading {
-	const usage = reading?.usage;
+/** A login's limits as a reader of its host's usage caches served them: a
+ * remote backend for one of its logins, or this computer's usage report for
+ * one of its Claude accounts. */
+function loginReading(usage: RegisteredLoginUsage | null | undefined): AccountReading {
 	if (!usage) return UNREAD;
 	const seconds = (ms: number | null | undefined) =>
 		ms == null ? null : ms / 1000;
@@ -75,21 +77,8 @@ const READINGS: Partial<
 		) => AccountReading
 	>
 > = {
-	claude: (report, account, nowSec) => {
-		const usage = claudeAccountUsage(
-			report.claudeAccounts,
-			report.claudeAccountSnapshots,
-			account.id,
-			account.dir,
-			nowSec,
-		)?.usage;
-		return {
-			usedPercent: usage?.usedPercent ?? null,
-			usedPercentWeekly: usage?.usedPercentWeekly ?? null,
-			resetsAtSec: earliestReset(usage?.resetsAt, usage?.weeklyResetsAt),
-			observedAtSec: usage?.usedPercentCapturedAt ?? null,
-		};
-	},
+	claude: (report, account) =>
+		loginReading(accountLoginUsage(report.claudeLogins, account.id)),
 	codex: (report, account, nowSec) => {
 		const snapshot = accountSnapshotForCredential(
 			report.codexAccountSnapshots,
@@ -120,7 +109,7 @@ export function accountUsageObservations(
 		// A login with no folder here is used on another host: this
 		// computer's readings under the same ID describe another login.
 		...(account.dir === undefined
-			? registeredLoginReading(account.reading)
+			? loginReading(account.reading?.usage)
 			: read && report
 				? read(report, account, nowSec)
 				: UNREAD),

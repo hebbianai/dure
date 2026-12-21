@@ -491,10 +491,13 @@ dure transcript AGENT_ID --backend ID           # a chat agent's conversation
 `dure send --backend ID AGENT_ID TEXT` reaches it before that. Either way the
 message names the agent that sends it as `SENDER_ID on client COMPUTER_ID`
 there, and introduces that agent to that backend once it took the message. It
-ends with the send that answers it from there,
-`dure send --to-client SENDER_ID --client COMPUTER_ID TEXT`, unless messages
-from that backend are off on this computer or the line would take the message
-over 64 KiB, which `dure send` tells you instead. An
+ends with the send that answers it from there: `dure send SENDER_SHORT_ID TEXT`,
+the first 8 characters of the sender's Agent ID, which there goes as
+`dure send --to-client` without `--client` does (several computers that read
+that backend are named for `--client`); or, where Dure on either side is older,
+`dure send --to-client SENDER_ID --client COMPUTER_ID TEXT`. The line is left
+out while messages from that backend are off on this computer or when it would
+take the message over 64 KiB, which `dure send` tells you instead. An
 agent on that backend reaches an agent on this computer only while that consent
 holds: it sends with `dure send --to-client AGENT TEXT`, to the computer whose
 agent started it, and the message arrives as untrusted text. If you run
@@ -1695,9 +1698,15 @@ refused with exit 2. Each sender may send 3 at once, then 1 every 20 seconds,
 and at most 30 an hour, and while 256 senders have each sent within the hour, a
 new sender waits; past that the message is neither kept nor shown, and its
 receipt carries `retryAfterMs`. A computer shows at most 6 at once, then 1 a
-minute, and 100 a day; past that, an agent's message is still kept, without a
-notification. So is one from a muted agent, or while notifications are off: do
-not retry or route around a mute. The command exits 0 when the message was kept
+minute, and 100 a UTC day, for all its senders together; past that, an agent's
+message is still kept, without a notification, and its receipt's
+`computerLimit` names the limit (`pace` or `day`), its `most` and
+`againInMs` until notifications go again: do not send it again. Your first 3
+messages after the person wrote to you answer them, and the limits of the
+computer that runs you do not hold back their notifications; on a server, the
+phone part still counts against the person's computer's limits. A message from a muted agent, or while
+notifications are off, is kept without one too: do not retry or route around a
+mute. The command exits 0 when the message was kept
 or shown, and 1 when neither. `--json` prints the receipt: `status`
 (`delivered`, `kept` for kept with no notification known of, `not_delivered` or
 `rate_limited`), `alerted`, `kept` (where the message is kept, or `null` with

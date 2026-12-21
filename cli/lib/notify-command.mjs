@@ -8,6 +8,7 @@ import { recordedLocalBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { BackendTransportError, backendRefusalCode } from "./backend-transport-error.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { formatDuration } from "./hub-run-records.mjs";
 
 const NOTIFY_CAPABILITY = "agent.notify_v1";
 /** The backend's phone hub, which takes notices once it lists `notices.v1`
@@ -63,8 +64,12 @@ their phones through that computer (the receipt there says phone not_sent).
 An agent's message is kept: it stays in the agent's conversation with the
 person in Dure until they read it, and they can answer there. It may be up to
 16 KiB; the notification shows its beginning. Over this computer's limits, or
-with notifications off, it is kept without a notification. A message from
-anywhere else is shown and not kept.
+with notifications off, it is kept without a notification, and the receipt
+names the limit and when notifications go again. An agent's first 3 messages
+after the person wrote to it answer them: this computer's limits do not hold
+back their notifications (on a server, the phone part still counts against
+the person's computer's limits). A message from anywhere else is shown and not
+kept.
 
 The conversation shows an agent's message as Markdown, as Chat does:
 headings, lists, tables, **bold**, \`code\` and links. Put a command the person
@@ -80,8 +85,9 @@ backend, which keeps it with the message; the person opens it there.
 Words are joined with spaces. A message that is not kept is 1 to 280
 characters; line breaks are kept, and other control characters, invisible
 characters and characters that reorder text are refused. Each sender may send 3 at once, then 1 every 20 seconds,
-and at most 30 an hour; a computer at most 6 at once, then 1 a minute, and 100 a
-day. While 256 senders have each sent within the hour, a new sender waits. A
+and at most 30 an hour; a computer, for all its senders together, at most 6 at
+once, then 1 a minute, and 100 a UTC day. While 256 senders have each sent
+within the hour, a new sender waits. A
 phone takes about 100 messages a day, and 10 at once from one computer, then 1
 a minute. Settings > Notifications > Messages from agents turns them off, on the
 desktop and the phones.
@@ -280,6 +286,21 @@ const NOT_KEPT = {
   refused: "Dure refused to keep it",
 };
 
+/** This computer's limits, which all its senders share, by the name the
+ *  backend gives the one that held back an agent's message's notification
+ *  (`computerLimit`). */
+const COMPUTER_LIMITS = {
+  pace: (most) => `this computer's ${most} notifications at once, shared by every agent on it, are spent`,
+  day: (most) => `this computer's ${most} notifications for today (UTC), shared by every agent on it, are spent`,
+};
+
+/** Which of this computer's limits held a kept message's notification back
+ *  and when notifications go again; none for a backend that does not say. */
+function heldByComputer(limit) {
+  const spent = COMPUTER_LIMITS[limit?.limit];
+  return spent && `${spent(limit.most)}; notifications go again in ${formatDuration(Math.max(1_000, limit.againInMs))}`;
+}
+
 /** One line for a person reading the terminal. */
 function describeNotifyReceipt(receipt) {
   const notKept = NOT_KEPT[receipt.notKept];
@@ -296,6 +317,8 @@ function describeNotifyReceipt(receipt) {
   const unconfirmed = receipt.desktop.status === "unconfirmed";
   if (receipt.kept) {
     if (receipt.status === "delivered") return `Kept for the person and delivered from ${sender}: ${surfaces}.`;
+    const held = heldByComputer(receipt.computerLimit);
+    if (held) return `Kept for the person from ${sender}, with no notification: ${held}.`;
     return `Kept for the person from ${sender}${unconfirmed ? "" : ", with no notification"}: ${surfaces}.`;
   }
   const outcome = receipt.status === "delivered" ? "Delivered" : unconfirmed ? "Sent" : "Not delivered";

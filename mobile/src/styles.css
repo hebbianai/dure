@@ -2109,9 +2109,8 @@ html[data-scan="on"] .view {
   height: 16px;
   color: var(--muted-foreground);
 }
-/* The mark is monochrome; the state is a dot at its corner, the desktop's
-   own anatomy (AgentActivityGlyph), rather than the whole mark painted in the
-   status colour (2026-09-15 승연: "흑백 아이콘으로"). */
+/* The provider keeps its brand colour; the state is a separate dot at its
+   corner, with a surface-coloured ring between the two. */
 .session-row__lead {
   position: relative;
 }
@@ -2165,8 +2164,8 @@ html[data-text-size="accessibility"] .session-row__title {
   min-height: 15px;
 }
 
-.session-row__provider { flex: none; width: 16px; height: 16px; object-fit: contain; }
-img.session-row__provider { filter: grayscale(1); border-radius: 3px; }
+.session-row__provider { --provider-dot-cutout: 5.5px; flex: none; width: 16px; height: 16px; object-fit: contain; }
+img.session-row__provider { border-radius: 3px; }
 
 /* A name or a message in the UI font, a branch or a path in mono
    (`rowInfoLine.ts`). */

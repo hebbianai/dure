@@ -43,8 +43,10 @@ struct AgentPromptAdmissionState {
     in_flight_publications: usize,
     sealed: bool,
     /// The places of the prompts that wait in line (`PlaceInLine`), oldest
-    /// first, and the next place to give.
+    /// first, and the next place to give. Only the Unix runtime gives places:
+    /// the Windows runtime admits a prompt that waits without one.
     line: VecDeque<u64>,
+    #[cfg(unix)]
     next_place: u64,
 }
 
@@ -141,6 +143,7 @@ impl AgentPromptAdmissionSignal {
 
     /// Takes the last place in the line of prompts that wait; see
     /// `PlaceInLine`.
+    #[cfg(unix)]
     pub(crate) fn take_place(&self) -> Result<PlaceInLine<'_>> {
         let mut state = self
             .state
@@ -357,6 +360,7 @@ mod tests {
     /// came, each as its own: the later one, admitted too, waits until the
     /// earlier one left the line, written or not.
     #[test]
+    #[cfg(unix)]
     fn prompts_in_line_are_admitted_in_the_order_they_came() {
         use std::sync::mpsc;
 
@@ -400,6 +404,7 @@ mod tests {
     /// A prompt kept behind another in line until its own wait ends gives up
     /// as any wait that ran out does.
     #[test]
+    #[cfg(unix)]
     fn a_prompt_behind_another_until_its_wait_ends_is_not_admitted() {
         let signal = AgentPromptAdmissionSignal::default();
         let _first = signal.take_place().unwrap();

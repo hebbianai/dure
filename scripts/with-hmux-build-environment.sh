@@ -50,7 +50,8 @@ fi
 HMUX_GHOSTTY_VT_PROOF_PREFIX=$hmux_product_proof
 export HMUX_GHOSTTY_VT_PROOF_PREFIX
 
-# The Linux release builder is a macOS ARM64 host. Rust's final link remains
+# The Linux release builder is a macOS ARM64 host, and a Linux host builds the
+# same static target for its tests. Rust's final link remains
 # the repository-pinned rust-lld boundary; only cc-rs's target C shim and its
 # archive need a cross tool. Copy the receipt-pinned Zig toolchain archive into
 # an invocation-owned root and rehash it before extraction, so the wrappers
@@ -76,12 +77,27 @@ hmux_product_cleanup_zig() {
   hmux_product_zig_stage=
 }
 
-if [ "$(/usr/bin/uname -s)" = Darwin ]; then
+# The Zig each host's proof carries, as ensure-ghostty-vt-proof.mjs pins it.
+hmux_product_zig_archive_pin=
+case "$(/usr/bin/uname -sm)" in
+  Darwin*)
+    hmux_product_zig_archive_pin=b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489
+    hmux_product_zig_pin=e6cd688d25664983833aae272f501d4bceeae304875b8f1741209d15fd13a4ec
+    ;;
+  "Linux x86_64")
+    hmux_product_zig_archive_pin=70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
+    hmux_product_zig_pin=2317bbb91798556d9d0f38aabdac23db83f0979b25f767259ae474546724087c
+    ;;
+esac
+
+if [ -n "$hmux_product_zig_archive_pin" ]; then
   case "$hmux_product_target" in
     x86_64-unknown-linux-musl)
       HMUX_GHOSTTY_CROSS_TARGET=$hmux_product_target
       CRATE_CC_NO_DEFAULTS=1
-      CFLAGS_x86_64_unknown_linux_musl=-fPIC
+      # Without cc's defaults nothing names an optimisation level, and the
+      # Zig compiler then builds C for debugging, several times slower.
+      CFLAGS_x86_64_unknown_linux_musl="-fPIC -O2"
       CC_x86_64_unknown_linux_musl="$hmux_product_script_directory/hmux-ghostty-zig-cc.sh"
       AR_x86_64_unknown_linux_musl="$hmux_product_script_directory/hmux-ghostty-zig-ar.sh"
       export HMUX_GHOSTTY_CROSS_TARGET
@@ -93,7 +109,9 @@ if [ "$(/usr/bin/uname -s)" = Darwin ]; then
     aarch64-unknown-linux-musl)
       HMUX_GHOSTTY_CROSS_TARGET=$hmux_product_target
       CRATE_CC_NO_DEFAULTS=1
-      CFLAGS_aarch64_unknown_linux_musl=-fPIC
+      # Without cc's defaults nothing names an optimisation level, and the
+      # Zig compiler then builds C for debugging, several times slower.
+      CFLAGS_aarch64_unknown_linux_musl="-fPIC -O2"
       CC_aarch64_unknown_linux_musl="$hmux_product_script_directory/hmux-ghostty-zig-cc.sh"
       AR_aarch64_unknown_linux_musl="$hmux_product_script_directory/hmux-ghostty-zig-ar.sh"
       export HMUX_GHOSTTY_CROSS_TARGET
@@ -120,7 +138,7 @@ if [ -n "${HMUX_GHOSTTY_CROSS_TARGET:-}" ]; then
     /usr/bin/shasum -a 256 "$hmux_product_zig_stage/zig.tar.xz" |
       /usr/bin/awk '{print $1}'
   )
-  if [ "$hmux_product_zig_archive_sha" != "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489" ]; then
+  if [ "$hmux_product_zig_archive_sha" != "$hmux_product_zig_archive_pin" ]; then
     echo "staged Zig archive does not match the reviewed Ghostty receipt" >&2
     exit 1
   fi
@@ -131,7 +149,7 @@ if [ -n "${HMUX_GHOSTTY_CROSS_TARGET:-}" ]; then
   hmux_product_zig_sha=$(
     /usr/bin/shasum -a 256 "$HMUX_GHOSTTY_CROSS_ZIG" | /usr/bin/awk '{print $1}'
   )
-  if [ "$hmux_product_zig_sha" != "e6cd688d25664983833aae272f501d4bceeae304875b8f1741209d15fd13a4ec" ] ||
+  if [ "$hmux_product_zig_sha" != "$hmux_product_zig_pin" ] ||
     [ ! -x "$HMUX_GHOSTTY_CROSS_ZIG" ]; then
     echo "staged Zig executable does not match the reviewed Ghostty receipt" >&2
     exit 1

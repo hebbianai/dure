@@ -100,6 +100,7 @@
       "client_view.read",
       "client_view.write",
       "client_outbox.v1",
+      "client_outbox.recipient_beginning.v1",
       "client_link.relay.v1",
       "client_link.v1",
       "dispatch.stop.apply",

@@ -110,8 +110,13 @@ impl Account {
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
         std::fs::create_dir_all(home.join(".local/bin")).unwrap();
         std::fs::create_dir_all(lab.path("tmp")).unwrap();
-        // What `$HOME/.local/bin/hmux` in the pairing line runs: this build.
+        // What `$HOME/.local/bin/hmux` in the pairing line runs: this build,
+        // with its runtime beside it, as the installer links both
+        // (scripts/install-hmux.sh). On macOS `current_exe()` keeps the link's
+        // path, so the gateway looks for the runtime in this folder.
         std::os::unix::fs::symlink(hmux(), home.join(".local/bin/hmux")).unwrap();
+        std::os::unix::fs::symlink(runtime_executable(), home.join(".local/bin/hmux-runtime"))
+            .unwrap();
         if keys_at == KeysAt::Home {
             // sshd reads the file the gateway reads, the account's own.
             std::os::unix::fs::symlink(
