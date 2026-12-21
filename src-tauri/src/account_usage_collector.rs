@@ -4,6 +4,12 @@
 //! App Server (`codex_usage_collector`), Claude through the account usage
 //! request Claude Code's `/usage` view makes (`claude_usage_reader`), and
 //! Antigravity through its own reader (`antigravity_usage_reader`).
+//!
+//! A backend that checks its own Dure home's accounts of a provider says so
+//! with `account_usage.collect.<provider>.v1`. While the backend the app
+//! runs here says so, the app checks none of that provider's accounts
+//! itself and shows that backend's readings from the files they share
+//! (#3202).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +23,8 @@ use dure_provider_profile::usage_check::collector::{
 use crate::antigravity_usage_reader::AntigravityUsage;
 use crate::claude_usage_reader::ClaudeUsage;
 use crate::codex_usage_collector::CodexUsage;
+use crate::dure_backend_coordinator::ManagedBackendCoordinatorHandle;
+use crate::dure_backend_transport::{BackendProfile, ProfileTransport};
 use crate::usage::UsageReport;
 use crate::usage_recent_runtime::UsageRefreshProvider;
 
@@ -65,6 +73,24 @@ pub struct AccountUsageCollector {
     shared: Arc<CollectorShared>,
 }
 
+/// The capability of a backend that checks its own Dure home's accounts of
+/// `R`'s provider.
+fn collects<R: AccountUsageReader>() -> String {
+    format!("account_usage.collect.{}.v1", R::PROVIDER)
+}
+
+/// Whether the app checks its accounts of `R`'s provider itself beside
+/// `local`, the backend it runs here: unless that backend checks the same
+/// Dure home's accounts of the provider. A backend on another machine checks
+/// its own home's. `None` is no backend the app runs, as when the person
+/// picked another, or one that did not start.
+fn checks_beside<R: AccountUsageReader>(local: Option<&BackendProfile>) -> bool {
+    local.is_none_or(|profile| {
+        !matches!(profile.transport, ProfileTransport::Local { .. })
+            || !profile.expected.capabilities.contains(&collects::<R>())
+    })
+}
+
 impl Default for AccountUsageCollector {
     fn default() -> Self {
         Self {
@@ -74,6 +100,38 @@ impl Default for AccountUsageCollector {
 }
 
 impl AccountUsageCollector {
+    /// Check each provider's accounts here, or leave them to the backend the
+    /// app runs here, as that backend's capabilities say each time it can be
+    /// used: once it starts, and after every recovery or hand-over to a
+    /// replacement, so an old backend beside a new app, or the reverse, never
+    /// leaves the accounts checked twice or not at all. Checks nothing from
+    /// now until the backend says; the future ends with the coordinator.
+    pub(crate) fn follow(
+        &self,
+        backend: ManagedBackendCoordinatorHandle,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        self.shared.codex.check_here(false);
+        self.shared.claude.check_here(false);
+        self.shared.antigravity.check_here(false);
+        let collector = self.clone();
+        async move {
+            backend
+                .each_time_usable(|local| collector.check_beside(local))
+                .await;
+        }
+    }
+
+    fn check_beside(&self, local: Option<&BackendProfile>) {
+        let shared = &self.shared;
+        shared.codex.check_here(checks_beside::<CodexUsage>(local));
+        shared
+            .claude
+            .check_here(checks_beside::<ClaudeUsage>(local));
+        shared
+            .antigravity
+            .check_here(checks_beside::<AntigravityUsage>(local));
+    }
+
     /// Check one provider's accounts now, for a manual refresh. It joins a
     /// collection already running for that provider.
     pub(crate) async fn refresh(&self, provider: UsageRefreshProvider) -> Round {
@@ -599,5 +657,147 @@ mod tests {
             validate_accounts::<AntigravityUsage>(home, &own.iter().collect::<Vec<_>>()),
             Err("account_usage_default_login_unread".to_string())
         );
+    }
+
+    /// The backend the app runs here, saying `capabilities` (sorted), as its
+    /// catalog pins them.
+    fn local_backend(capabilities: &[&str]) -> BackendProfile {
+        let mut profile =
+            dure_backend_client::test_support::local_profile(Path::new("/tmp/dure.sock"));
+        profile["expected"]["capabilities"] = serde_json::json!(capabilities);
+        serde_json::from_value(profile).unwrap()
+    }
+
+    /// A capability every backend says, the older ones too.
+    const OLDER: &str = "backend.connection.persistent";
+
+    /// What the backend says when it checks its Dure home's Claude accounts.
+    const COLLECTS_CLAUDE: &str = "account_usage.collect.claude.v1";
+
+    /// Whether the app checks each provider's accounts beside `local`.
+    fn checked_beside(local: Option<&BackendProfile>) -> [bool; 3] {
+        [
+            checks_beside::<CodexUsage>(local),
+            checks_beside::<ClaudeUsage>(local),
+            checks_beside::<AntigravityUsage>(local),
+        ]
+    }
+
+    /// The app checks each provider's accounts itself unless the backend it
+    /// runs here checks that provider's: a backend that does not say it does
+    /// (as on macOS, or from before backends checked), one on another
+    /// machine, and none leave them to the app. No backend says the one name
+    /// for every provider an earlier plan had, and the app does not act on it.
+    #[test]
+    fn the_app_checks_each_providers_accounts_unless_its_backend_here_checks_them() {
+        assert_eq!(collects::<CodexUsage>(), "account_usage.collect.codex.v1");
+        assert_eq!(collects::<ClaudeUsage>(), COLLECTS_CLAUDE);
+        assert_eq!(
+            collects::<AntigravityUsage>(),
+            "account_usage.collect.antigravity.v1"
+        );
+        assert_eq!(checked_beside(None), [true; 3]);
+        assert_eq!(checked_beside(Some(&local_backend(&[OLDER]))), [true; 3]);
+        assert_eq!(
+            checked_beside(Some(&local_backend(&[COLLECTS_CLAUDE, OLDER]))),
+            [true, false, true]
+        );
+        assert_eq!(
+            checked_beside(Some(&local_backend(&["account_usage.collect.v1", OLDER]))),
+            [true; 3]
+        );
+        let mut remote = dure_backend_client::test_support::remote_profile("build", true);
+        remote["expected"]["capabilities"] = serde_json::json!([COLLECTS_CLAUDE, OLDER]);
+        assert_eq!(
+            checked_beside(Some(&serde_json::from_value(remote).unwrap())),
+            [true; 3]
+        );
+    }
+
+    /// Whether each provider's accounts are checked here.
+    fn checks_here(collector: &AccountUsageCollector) -> [bool; 3] {
+        [
+            collector.shared.codex.checks_here(),
+            collector.shared.claude.checks_here(),
+            collector.shared.antigravity.checks_here(),
+        ]
+    }
+
+    /// Polls `following` until `until` holds, for at most ten seconds.
+    async fn follow_until(
+        following: &mut std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
+        until: impl Fn() -> bool,
+    ) {
+        let until = async {
+            while !until() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::select! {
+            _ = following.as_mut() => unreachable!("the coordinator lives on"),
+            held = tokio::time::timeout(std::time::Duration::from_secs(10), until) => held.unwrap(),
+        }
+    }
+
+    /// Polls `following` a while, as a moment passes.
+    async fn follow_a_moment(
+        following: &mut std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
+    ) {
+        tokio::select! {
+            _ = following.as_mut() => unreachable!("the coordinator lives on"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+        }
+    }
+
+    /// The app checks nothing of its own while the backend it runs starts,
+    /// and checks itself once that backend fails to start.
+    #[tokio::test]
+    async fn the_app_waits_for_its_backend_to_start_and_checks_itself_when_none_did() {
+        let root = tempfile::tempdir().unwrap();
+        let collector = collector_in(root.path());
+        let backend = ManagedBackendCoordinatorHandle::starting_for_test();
+        let following = collector.follow(backend.clone());
+        assert_eq!(checks_here(&collector), [false; 3]);
+        tokio::pin!(following);
+        follow_a_moment(&mut following).await;
+        assert_eq!(checks_here(&collector), [false; 3]);
+        backend.startup_failed_for_test();
+        follow_until(&mut following, || checks_here(&collector) == [true; 3]).await;
+    }
+
+    /// The app goes by each backend it runs as that backend can be used: at
+    /// its start and after each hand-over to a replacement, in both
+    /// directions between an older backend and one that checks the Claude
+    /// accounts, which leaves the other providers' to the app throughout.
+    /// While a replacement starts, the app keeps to the last backend's word.
+    #[tokio::test]
+    async fn the_app_goes_by_each_backend_it_is_handed_over_to() {
+        let root = tempfile::tempdir().unwrap();
+        let collector = collector_in(root.path());
+        let older = local_backend(&[OLDER]);
+        let checking = local_backend(&[COLLECTS_CLAUDE, OLDER]);
+        let (backend, mut requests) =
+            ManagedBackendCoordinatorHandle::ready_for_test(older.clone());
+        let following = collector.follow(backend.clone());
+        tokio::pin!(following);
+        follow_until(&mut following, || checks_here(&collector) == [true; 3]).await;
+
+        let ticket = backend.begin_recovery(&older).unwrap();
+        assert_eq!(requests.recv().await.unwrap().ticket, ticket);
+        follow_a_moment(&mut following).await;
+        assert_eq!(checks_here(&collector), [true; 3]);
+        backend.complete_for_test(&ticket, checking.clone());
+        follow_until(&mut following, || {
+            checks_here(&collector) == [true, false, true]
+        })
+        .await;
+
+        // Back to an older backend, as when the person runs an older app.
+        let ticket = backend.begin_recovery(&checking).unwrap();
+        assert_eq!(requests.recv().await.unwrap().ticket, ticket);
+        follow_a_moment(&mut following).await;
+        assert_eq!(checks_here(&collector), [true, false, true]);
+        backend.complete_for_test(&ticket, older);
+        follow_until(&mut following, || checks_here(&collector) == [true; 3]).await;
     }
 }

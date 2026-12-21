@@ -356,7 +356,11 @@ passes.
 ## Cancelled and rebuilt runs
 
 Every workflow that pull requests run keeps one run in flight per pull request:
-a newer update cancels the older run. Runs for pushes,
+a newer update cancels the older run. Merging or closing the pull request also
+starts a run of the three that can wait for hosted macOS runners (public
+repository checks, Windows and Linux desktop): it runs no job and only cancels
+the run still going, which GitHub would leave going and in the line for those
+runners. Runs for pushes,
 dispatches, releases and schedules are never cancelled by a newer run. When an
 entry of the merge queue fails, or `main` moves outside the queue, GitHub rebuilds
 the entries behind it with new runs; the

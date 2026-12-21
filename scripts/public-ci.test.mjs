@@ -252,9 +252,16 @@ describe("public CI main pushes", () => {
 
   it("keeps the lookup a step, because a skipped job also skips the jobs below it", () => {
     // Jobs whose condition has no status function wait on every job above them,
-    // so a lookup job skipped on pull requests would skip their checks too.
+    // so a lookup job skipped on pull requests would skip their checks too. It
+    // skips only for a closed pull request, whose run checks nothing (#2866).
     expect(workflow.jobs.plan.needs).toBeUndefined();
-    expect(workflow.jobs.plan.if).toBeUndefined();
+    expect(workflow.jobs.plan.if).toBe("${{ github.event.action != 'closed' }}");
+    const plans = (event_name, action) => evaluateExpression(workflow.jobs.plan.if, { github: { event_name, event: { action } } });
+    for (const action of ["opened", "synchronize", "reopened"]) expect(plans("pull_request", action), action).toBe(true);
+    for (const [event_name, action] of [["merge_group", "checks_requested"], ["push"], ["workflow_dispatch"], ["schedule"]]) {
+      expect(plans(event_name, action), event_name).toBe(true);
+    }
+    expect(plans("pull_request", "closed")).toBe(false);
   });
 
   it("looks up the base for every push and dispatch, never for a pull request or a merge queue entry", () => {
@@ -388,9 +395,9 @@ describe("public CI main pushes", () => {
 });
 
 describe("public CI required result admission", () => {
-  const admitted = (name, outputs, { eventName = "push", cancelled = false } = {}) =>
+  const admitted = (name, outputs, { eventName = "push", action, cancelled = false } = {}) =>
     runInNewContext(workflow.jobs[name].if.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
-      github: { event_name: eventName },
+      github: { event_name: eventName, event: { action } },
       needs: { plan: { outputs } },
       always: () => true,
       cancelled: () => cancelled,
@@ -412,6 +419,69 @@ describe("public CI required result admission", () => {
     }
     for (const eventName of ["push", "workflow_dispatch"]) {
       expect(admitted("public-repository", {}, { eventName, cancelled: true }), eventName).toBe(false);
+    }
+  });
+
+  it("reports nothing for a closed pull request, whose run checks nothing (#2866)", () => {
+    for (const cancelled of [false, true]) {
+      expect(admitted("public-repository", {}, { eventName: "pull_request", action: "closed", cancelled })).toBe(false);
+    }
+    for (const action of ["opened", "synchronize", "reopened"]) {
+      expect(admitted("public-repository", {}, { eventName: "pull_request", action, cancelled: true }), action).toBe(true);
+    }
+  });
+});
+
+describe("a pull request that closes (#2866)", () => {
+  // GitHub leaves a pull request's runs going when it merges or closes; they
+  // would still take their turn for hosted macOS runners. A run started by the
+  // close joins the pull request's concurrency group, which cancels the one still
+  // going, and itself runs no job.
+  const pullRequestWorkflows = ["public-repository.yml", "windows-desktop.yml", "linux-desktop.yml"].map((file) => [
+    file,
+    parse(readFileSync(resolve(repositoryRoot, ".github/workflows", file), "utf8")),
+  ]);
+  const github = (action) => ({
+    event_name: "pull_request",
+    event: { action, pull_request: { number: 7, user: { login: "contributor" } } },
+    repository: "hebbianai/dure",
+    ref_name: "7/merge",
+    run_id: action === "closed" ? "2" : "1",
+    run_attempt: "1",
+  });
+
+  it.each(pullRequestWorkflows)("%s starts on a close as well, in the pull request's own group", (file, pullRequestWorkflow) => {
+    expect(pullRequestWorkflow.on.pull_request.types).toEqual(["opened", "synchronize", "reopened", "closed"]);
+    const { group, "cancel-in-progress": cancels } = pullRequestWorkflow.concurrency;
+    // The group is text with expressions in it.
+    const groupOf = (action) =>
+      group.replace(/\$\{\{(.*?)\}\}/g, (_, source) => String(evaluateExpression(source.trim(), { github: github(action), inputs: {} })));
+    expect(groupOf("closed")).toBe(groupOf("synchronize"));
+    expect(groupOf("closed")).toMatch(/-7$/);
+    expect(evaluateExpression(cancels, { github: github("closed") })).toBe(true);
+  });
+
+  it.each(pullRequestWorkflows)("%s runs no job for a close", (file, pullRequestWorkflow) => {
+    // Every job either needs another one, which GitHub then skips as well, or
+    // has a condition that is false for a close.
+    const skipped = new Proxy({}, { get: () => ({ result: "skipped", outputs: new Proxy({}, { get: () => "" }) }) });
+    for (const [name, job] of Object.entries(pullRequestWorkflow.jobs)) {
+      const statusFunction = /\b(?:always|cancelled|failure|success)\(\)/.test(String(job.if ?? ""));
+      if (job.needs && !statusFunction) continue;
+      expect(job.if, `${file} ${name}`).toBeDefined();
+      for (const cancelled of [false, true]) {
+        const context = {
+          github: github("closed"),
+          inputs: {},
+          needs: skipped,
+          vars: {},
+          always: () => true,
+          cancelled: () => cancelled,
+          failure: () => false,
+          success: () => false,
+        };
+        expect(evaluateExpression(job.if, context), `${file} ${name}`).toBe(false);
+      }
     }
   });
 });

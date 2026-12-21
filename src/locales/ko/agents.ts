@@ -594,7 +594,6 @@ export const agents: Record<string, string> = {
 	"agents.quickDispatch.autoEffort": "자동",
 	"agents.quickDispatch.autoModel": "자동",
 	"agents.quickDispatch.dismissFailure": "닫기",
-	"agents.quickDispatch.invalidSelection": "올바른 모델 ID 또는 추론 강도를 입력하세요.",
 	"agents.quickDispatch.defaultAccount": "기본 계정",
 	"agents.quickDispatch.progress.spawning": "워크트리를 준비하고 에이전트를 시작하는 중…",
 	"agents.quickDispatch.progress.spawningOn": "{host}에서 워크트리를 준비하고 에이전트를 시작하는 중…",

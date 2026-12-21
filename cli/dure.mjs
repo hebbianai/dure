@@ -3812,22 +3812,6 @@ async function main() {
     process.exitCode = await backendCommands.runBackendModuleCommand(backendModule, { resolveBackend: backendProfileQueryContext, loadRegistry: loadClientProjection });
     return;
   }
-  if (cmd === "slack" || (cmd === "help" && rest[0] === "slack")) {
-    const { runSlackCommand } = await import("./lib/slack-command.mjs");
-    try {
-      await runSlackCommand(cmd === "help" ? ["--help"] : rest, {
-        resolveBackend: backendProfileQueryContext,
-        presentRun: async ({ message: _message, ...run }) => {
-          const { presentAgentRunRuntime } = await import("./lib/run-presentation.mjs");
-          return presentAgentRunRuntime({ ...run, target: { state: "background", windowLabel: "main" }, descriptor: loadServer() });
-        },
-      });
-    } catch {
-      process.stderr.write("Slack connector could not start or continue. Check the local configuration, backend and Slack app connection.\n");
-      process.exitCode = 2;
-    }
-    return;
-  }
   if (cmd === "github" || (cmd === "help" && rest[0] === "github")) {
     const { runGithubShareCommand } = await import("./lib/github-share-command.mjs");
     return runGithubShareCommand(cmd === "help" ? ["--help"] : rest);

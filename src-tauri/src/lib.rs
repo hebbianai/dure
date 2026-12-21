@@ -2291,6 +2291,10 @@ pub fn run() {
             backend_coordinator
                 .handle()
                 .tell_each_change(dure_cli_install::previous_backend::tell_windows(app.handle()));
+            tauri::async_runtime::spawn(
+                app.state::<account_usage_collector::AccountUsageCollector>()
+                    .follow(backend_coordinator.handle()),
+            );
             backend_coordinator
                 .start(app.path().resource_dir()?, app_instance, move || {
                     if !notification_click_qa {

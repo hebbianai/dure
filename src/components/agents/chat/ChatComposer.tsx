@@ -19,7 +19,6 @@ import {
 	AgentLaunchInPaneControl,
 	AgentLaunchSelectionSurfaceControls,
 } from "@/components/agents/AgentLaunchSelectionControls";
-import { AgentSlackShare } from "@/components/agents/chat/AgentSlackShare";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
 import { QueuedNotice } from "@/components/agents/chat/ChatNotice";
 import { useComposerPalette } from "@/components/agents/chat/useComposerPalette";
@@ -789,11 +788,6 @@ export function ChatComposer({
 							{t("agents.chat.switching")}
 						</TextShimmer>
 					)}
-					<AgentSlackShare
-						key={`${session.draftIdentity.backendProfileId}:${session.draftIdentity.agentId}:${session.draftIdentity.interactionSessionId}`}
-						identity={session.draftIdentity}
-						disabled={disabled || draftMoving || replacementInFlight || session.phase !== "ready"}
-					/>
 				</>
 			}
 			action={

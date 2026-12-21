@@ -42,6 +42,10 @@ impl LocalBox for ThisDesktop {
         crate::hmux::product_catalog_census(budget).map(|(_catalog, sessions)| sessions)
     }
 
+    fn session_processes_gone(&self, session: &SessionDescriptor) -> bool {
+        hmux_client::local_session_processes_gone(session)
+    }
+
     fn process_started_unix_ms(&self, process_id: u32) -> Option<u64> {
         #[cfg(unix)]
         {

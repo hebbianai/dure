@@ -6,6 +6,7 @@
  */
 
 import type { TeamQuery, TeamRefused } from "@/lib/team/client/contract";
+import type { TeamAnswerGiven } from "@/lib/team/teamModel";
 import type { Document } from "@/lib/team/client/wireReaders";
 import { readHostDocument } from "@/lib/team/client/hostDocument";
 import { invoke } from "./invokeCommand";
@@ -14,6 +15,8 @@ import { placeOf } from "./personalPlaces";
 /** What `hub_open` carries of it. Absent from an older computer. */
 export interface PersonalWire {
 	personal?: boolean;
+	/** It takes what the person chose or filled in for an agent's question. */
+	personal_answers?: boolean;
 }
 
 /** Why a computer gave no document (`PersonalFailure`). With `unavailable` it
@@ -26,6 +29,9 @@ type PersonalFailure =
 	/** The upload named is none that is coming in: it waited too long. */
 	| "upload_lost"
 	| "unknown";
+
+/** The reasons (`readPersonal`) that leave open whether a command was done. */
+export const UNSURE: ReadonlySet<string | undefined> = new Set(["computer.unavailable", "computer.unknown"]);
 
 /** `hub_personal_query`'s and `hub_personal_command`'s answer. */
 export type PersonalOutcome = { readonly result: unknown } | { readonly failed: PersonalFailure };
@@ -42,6 +48,8 @@ export type PersonalCommand =
 			readonly readThrough?: number;
 			/** The files it carries, by the ids their uploads gave. */
 			readonly attachments?: readonly string[];
+			/** The agent's question it answers, with what was chosen or filled in. */
+			readonly answers?: { readonly seq: number; readonly value: TeamAnswerGiven };
 	  }
 	| { readonly do: "mark_read"; readonly conversation: string; readonly seq: number }
 	| {
