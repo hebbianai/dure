@@ -168,7 +168,7 @@ async fn an_old_fallback_leaves_one_visible_person_or_remote_input() {
             1,
         )
         .await;
-        assert_eq!(one.rows, [projected.clone()]);
+        assert_eq!(one.rows.as_slice(), std::slice::from_ref(&projected));
         store.close().await;
         let store = SqliteDomainStore::open(&root.path().join("lost-ack-visible.sqlite"))
             .await
