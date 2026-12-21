@@ -2265,3 +2265,51 @@ describe("signing again what a host that went back lost", () => {
 		store.stop();
 	});
 });
+
+describe("reading the messages before the first one held", () => {
+	it("reads a page for a conversation one read at a time, and says whether any message came", async () => {
+		const { host, store, held } = await started();
+		// With the seed's first message, 61 at the top level: a page and eleven.
+		for (let sent = 0; sent < 60; sent += 1) {
+			host.act("org-studio", "prn-ray", {
+				do: "post",
+				conversation: "cnv-design",
+				body: `more ${sent}`,
+				mentions: [],
+				clientId: `more-${sent}`,
+			});
+		}
+		await store.show("org-studio", "cnv-design");
+		const first = () => held()?.timelines.get("cnv-design")?.messages[0]?.seq;
+		const earlier = () => channelsSnapshot(store.getState(), "org-studio").earlier?.has(DESIGN);
+		expect([first(), earlier()]).toEqual([13, true]);
+
+		const actions = channelsActions(store);
+		const query = vi.spyOn(host.client, "query");
+		// Asked twice at once, the page is read once and answers both.
+		const both = await Promise.all([actions.showEarlier(DESIGN), actions.showEarlier(DESIGN)]);
+		expect(both).toEqual([
+			{ taken: true, came: true },
+			{ taken: true, came: true },
+		]);
+		expect(query).toHaveBeenCalledTimes(1);
+		expect(query).toHaveBeenLastCalledWith(
+			"org-studio",
+			expect.objectContaining({ read: "timeline", conversation: "cnv-design", range: { before: 13 } }),
+		);
+		expect([first(), earlier()]).toEqual([1, false]);
+		expect(held()?.timelines.get("cnv-design")?.messages).toHaveLength(61);
+
+		// Before the first message of all there is none.
+		expect(await actions.showEarlier(DESIGN)).toEqual({ taken: true, came: false });
+		// A host that gives no page says why, and the next read asks again.
+		query.mockResolvedValueOnce({ refused: { reason: "unavailable" } });
+		expect(await actions.showEarlier(DESIGN)).toEqual({ taken: false, notice: { reason: "unavailable" } });
+		expect(await actions.showEarlier(DESIGN)).toEqual({ taken: true, came: false });
+		// A conversation that holds no message has none to read before.
+		const reads = query.mock.calls.length;
+		expect(await actions.showEarlier(conversationKey("org-studio", "cnv-none"))).toEqual({ taken: true, came: false });
+		expect(query).toHaveBeenCalledTimes(reads);
+		store.stop();
+	});
+});

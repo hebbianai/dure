@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runEnterCommand, runSendCommand } from "../cli/lib/send-command.mjs";
 import { hmuxSessionUnavailable, sessionExitedError, sessionUnavailableFailure } from "../cli/lib/send-target-session.mjs";
+import { shortId } from "../cli/lib/short-id.mjs";
 import { succeededNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
 import { runtimeOf } from "./fixtures/send-backend.mjs";
 import {
@@ -115,10 +116,13 @@ if (args.includes("capabilities")) {
 
 const after = (args, flag) => args.slice(args.indexOf(flag));
 
+// Text names a Session by its short ID (#2924).
+const short = shortId;
+
 /** What the refusal says about the registered Session `sessionId`. */
 const refusedSession = {
-  exited: (sessionId) => `fixture/lead matched Session ${sessionId}, which has exited. Nothing was sent.`,
-  unreachable: (sessionId) => `fixture/lead matched Session ${sessionId}, which can't be reached ` +
+  exited: (sessionId) => `fixture/lead matched Session ${short(sessionId)}, which has exited. Nothing was sent.`,
+  unreachable: (sessionId) => `fixture/lead matched Session ${short(sessionId)}, which can't be reached ` +
     `through its Hmux Host (${HOST_REFUSED}). Nothing was sent.`,
 };
 
@@ -132,8 +136,8 @@ describe.each(["exited", "unreachable"])("dure send <name> when the registered S
       expect(JSON.parse(result.stdout)).toMatchObject({ ok: true,
         target: { agentId: f.plan.agentId, sessionId: SUCCESSOR, workspaceId: f.plan.workspaceId } });
       expect(result.stderr).toBe(
-        `lead now runs in Session ${SUCCESSOR} (workspace ${f.plan.workspaceId}); the app's agent ` +
-        `registry still lists ${f.sessionId}. Sending to the current Session.\n`);
+        `lead now runs in Session ${SUCCESSOR} (workspace ${short(f.plan.workspaceId)}); the app's agent ` +
+        `registry still lists ${short(f.sessionId)}. Sending to the current Session.\n`);
       const [first, second, ...rest] = f.inputs();
       expect(rest).toEqual([]);
       expect(first[first.indexOf("--target") + 1]).toBe(f.sessionId);
