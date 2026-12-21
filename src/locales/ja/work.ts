@@ -50,4 +50,5 @@ export const work: Record<string, string> = {
 	"work.conversation.openPane": "作業ペインを開く",
 	"work.conversation.nothingYet": "まだ何もありません。このエージェントからのメッセージはここに表示されます。",
 	"work.conversation.reading": "読み込み中…",
+	"work.conversation.copySessionId": "セッションID をコピー",
 };

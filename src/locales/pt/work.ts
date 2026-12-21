@@ -50,4 +50,5 @@ export const work: Record<string, string> = {
 	"work.conversation.openPane": "Abrir painel do agente",
 	"work.conversation.nothingYet": "Nada ainda. O que este agente disser a você aparece aqui.",
 	"work.conversation.reading": "Lendo…",
+	"work.conversation.copySessionId": "Copiar ID da sessão",
 };

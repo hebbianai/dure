@@ -61,6 +61,20 @@ describe("workConversationList", () => {
 		expect(list.rows.map((row) => row.waits)).toEqual([true, true, false, false, false, false]);
 	});
 
+	it("keeps pins above waiting rows without displacing any from the visible list", () => {
+		const list = workConversationList(
+			[
+				agent("waiting", { needsPerson: true }),
+				agent("ended", { pinned: true, session: "ended" }),
+				agent("both", { pinned: true, needsPerson: true }),
+				...Array.from({ length: RESTING_SHOWN + 2 }, (_, i) => agent(String(i))),
+			],
+			[],
+		);
+		expect(keys(list).slice(0, 3)).toEqual(["local\nboth", "local\nended", "local\nwaiting"]);
+		expect(list.shown).toBe(3 + RESTING_SHOWN);
+	});
+
 	it("counts an unread word as waiting", () => {
 		const list = workConversationList([agent("a"), agent("b")], [direct("a", 300), direct("b", 100, { unread: 2 })]);
 		expect(keys(list)).toEqual(["local\nb", "local\na"]);

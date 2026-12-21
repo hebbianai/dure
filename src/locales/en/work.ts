@@ -51,4 +51,5 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversation.openPane": "Open agent pane",
 	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",
 	"work.conversation.reading": "Reading…",
+	"work.conversation.copySessionId": "Copy session ID",
 };

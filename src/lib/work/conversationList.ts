@@ -13,6 +13,7 @@ export interface ListAgent {
 	id: string;
 	/** The backend that runs it, as a direct conversation's source names it. */
 	profile: string;
+	pinned?: boolean;
 	/** It has a manager. */
 	managed: boolean;
 	/** It has agents under it. */
@@ -50,7 +51,7 @@ export interface WorkConversationList<A extends ListAgent = ListAgent> {
 	every: readonly WorkConversationRow<A>[];
 }
 
-/** How many rows that don't wait show before "Show all". */
+/** How many unpinned rows that don't wait show before "Show all". */
 export const RESTING_SHOWN = 8;
 
 /** An agent among all backends': two may have the same id. */
@@ -86,7 +87,7 @@ export function workConversationList<A extends ListAgent>(
 	for (const agent of agents) {
 		const direct = byAgent.get(agentKey(agent.profile, agent.id));
 		const listed = (!agent.managed || agent.leads) && agent.session !== "ended";
-		const into = listed || direct || agent.needsPerson ? rows : leftOut;
+		const into = agent.pinned || listed || direct || agent.needsPerson ? rows : leftOut;
 		into.push(row(agentKey(agent.profile, agent.id), agent, direct));
 	}
 	// The same key as when the app lists its agent: a row stays the one
@@ -96,10 +97,10 @@ export function workConversationList<A extends ListAgent>(
 		rows.push(row<A>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
 	}
 	rows.sort(compareRows);
-	const waiting = rows.filter((each) => each.waits).length;
+	const alwaysShown = rows.filter((each) => each.agent?.pinned || each.waits).length;
 	return {
 		rows,
-		shown: Math.min(rows.length, waiting + RESTING_SHOWN),
+		shown: Math.min(rows.length, alwaysShown + RESTING_SHOWN),
 		every: leftOut.length === 0 ? rows : [...rows, ...leftOut].sort(compareRows),
 	};
 }
@@ -140,12 +141,14 @@ export function rowMarkState(
 	return !waits || tone === "attention" || tone === "danger" ? session : "input";
 }
 
-/** What waits comes first, then the newest words. Among those that said
+/** Pinned rows come first. Within each group, what waits comes first,
+ * then the newest words. Among those that said
  * nothing yet: a session that goes on before one this app can't reach, then
  * agents that lead others, then the one active last. The sort is stable, so
  * the rest keep the order the agents started in. */
 function compareRows(a: WorkConversationRow, b: WorkConversationRow): number {
 	return (
+		Number(b.agent?.pinned === true) - Number(a.agent?.pinned === true) ||
 		Number(b.waits) - Number(a.waits) ||
 		Number(a.atMs === undefined) - Number(b.atMs === undefined) ||
 		(b.atMs ?? 0) - (a.atMs ?? 0) ||

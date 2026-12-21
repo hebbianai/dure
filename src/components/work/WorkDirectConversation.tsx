@@ -29,6 +29,7 @@ import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
+import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import {
 	useAgentProjectName,
@@ -176,9 +177,9 @@ function WorkConversationHead({
 	const agent = row.agent?.app;
 	const project = useAgentProjectName(agent);
 	return (
-		<header className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4">
-			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">{name}</h1>
-			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
+		<header className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline px-2">
+			<WorkConversationTitle row={row} name={name} />
+			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
 			{agent && (
 				<ToolbarControl
 					label={t("work.conversation.openPane")}

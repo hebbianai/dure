@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
-import { agentFixture } from "@/test/agentFixtures";
+import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
 
 const mocks = vi.hoisted(() => ({
 	rows: [] as WorkRow[],
@@ -12,12 +12,21 @@ const mocks = vi.hoisted(() => ({
 	toggleMute: vi.fn(),
 	muted: false as boolean | undefined,
 	renaming: vi.fn(),
+	openWindow: vi.fn(),
+	copy: vi.fn(),
+	remove: vi.fn(),
 }));
 vi.mock("@/components/work/useWorkConversations", () => ({
 	useWorkConversations: () => ({ rows: mocks.rows, shown: mocks.rows.length, selected: undefined }),
 	useRowName: (row: WorkRow | undefined) => row?.key ?? "",
 	workRowKeyOf: (agent: { id: string }) => `local\n${agent.id}`,
 }));
+vi.mock("@/components/agents/useNextUp", () => ({
+	useAgentRevealTargets: () => new Map([["mine", { kind: "pane", desktopId: "desk", panelId: "pane" }]]),
+}));
+vi.mock("@/lib/workspace/window/windows", () => ({ openAgentSessionWindow: mocks.openWindow }));
+vi.mock("@/lib/platform/clipboardWrite", () => ({ copyTextToClipboard: mocks.copy }));
+vi.mock("@/lib/agents/agentRemovalDialog", () => ({ openAgentRemovalDialog: mocks.remove }));
 vi.mock("@/lib/agents/nextUpNavigation", () => ({ revealAgent: mocks.revealAgent }));
 vi.mock("@/lib/agents/agentNotificationMute", () => ({
 	useAgentNotificationsMute: (agentId: string | undefined) => ({
@@ -35,6 +44,7 @@ vi.mock("@/components/agents/AgentRenameDialog", () => ({
 	},
 }));
 
+import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { WorkConversationList } from "@/components/work/WorkConversationList";
 
 afterEach(() => {
@@ -43,7 +53,7 @@ afterEach(() => {
 	mocks.muted = false;
 });
 
-function row(key: string, inApp: boolean): WorkRow {
+function row(key: string, inApp: boolean, app = agentFixture({ id: key, provider: "claude" })): WorkRow {
 	return {
 		key,
 		waits: false,
@@ -68,7 +78,7 @@ function row(key: string, inApp: boolean): WorkRow {
 						leads: false,
 						needsPerson: false,
 						session: "live" as const,
-						app: agentFixture({ id: key, provider: "claude" }),
+						app,
 					},
 				}
 			: {}),
@@ -85,6 +95,7 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.contextMenu(named("mine"));
 		expect(entries()).toEqual([
 			t("common.agentRename.menu"),
+			t("workspace.pane.pin"),
 			t("work.detail.showInSpace"),
 			t("agents.notifications.mute"),
 		]);
@@ -130,5 +141,68 @@ describe("the menu of a Work row (#2965)", () => {
 		render(<WorkConversationList />);
 		fireEvent.keyDown(named("mine"), { key: "F10" });
 		expect(screen.queryByRole("menu")).toBeNull();
+	});
+});
+
+describe("the Work conversation title", () => {
+	it("omits the window action for an unsupported session and restores focus on Escape", async () => {
+		const current = row("mine", true);
+		render(<WorkConversationTitle row={current} name="Dure lead" />);
+		const title = screen.getByRole("button", { name: "Dure lead" });
+		title.focus();
+		fireEvent.keyDown(title, { key: "Enter" });
+		expect(title.getAttribute("aria-expanded")).toBe("true");
+		expect(entries()).toEqual([
+			t("common.agentRename.menu"),
+			t("workspace.pane.pin"),
+			t("work.conversation.copySessionId"),
+			t("agents.notifications.mute"),
+			t("common.deleteAgent"),
+		]);
+		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+		await waitFor(() => expect(document.activeElement).toBe(title));
+		expect(title.getAttribute("aria-expanded")).toBe("false");
+	});
+
+	it("opens the existing session view with the title and source pane from Open in new window", () => {
+		const current = row("mine", true, managedAgentFixture({ id: "mine" }));
+		render(<WorkConversationTitle row={current} name="Dure lead" />);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "ArrowDown" });
+		expect(entries()).not.toContain(t("work.detail.showInSpace"));
+		fireEvent.click(screen.getByRole("menuitem", { name: t("common.openInNewWindow") }));
+		expect(mocks.openWindow).toHaveBeenCalledExactlyOnceWith("mine", "Dure lead", "desk:pane");
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("copies the selected session ID directly, keeping the conversation ID separate", () => {
+		const app = agentFixture({ id: "mine", sessionId: "session-mine", conversationId: "provider-id" });
+		render(<WorkConversationTitle row={row("mine", true, app)} name="Dure lead" />);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("work.conversation.copySessionId") }));
+		expect(mocks.copy).toHaveBeenCalledExactlyOnceWith("session-mine");
+		expect(screen.queryByRole("menu")).toBeNull();
+	});
+
+	it("closes the menu before requesting confirmation for this agent", async () => {
+		const app = managedAgentFixture({ id: "mine" });
+		render(<WorkConversationTitle row={row("mine", true, app)} name="Dure lead" />);
+		fireEvent.keyDown(screen.getByRole("button", { name: "Dure lead" }), { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("common.deleteAgent") }));
+		expect(screen.queryByRole("menu")).toBeNull();
+		await waitFor(() => expect(mocks.remove).toHaveBeenCalledExactlyOnceWith(app));
+	});
+
+	it("opens Rename after closing the dropdown", async () => {
+		render(<WorkConversationTitle row={row("mine", true)} name="Dure lead" />);
+		fireEvent.pointerDown(screen.getByRole("button", { name: "Dure lead" }), { button: 0 });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("common.agentRename.menu") }));
+		expect(screen.queryByRole("menu")).toBeNull();
+		await waitFor(() => expect(mocks.renaming).toHaveBeenCalled());
+	});
+
+	it("keeps a conversation without an app agent as a plain heading", () => {
+		render(<WorkConversationTitle row={row("elsewhere", false)} name="Remote" />);
+		expect(screen.getByRole("heading", { name: "Remote" })).toBeTruthy();
+		expect(screen.queryByRole("button")).toBeNull();
 	});
 });

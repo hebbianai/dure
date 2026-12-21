@@ -1,4 +1,4 @@
-import { Paperclip, TriangleAlert } from "lucide-react";
+import { Paperclip, Pin, TriangleAlert } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
@@ -114,6 +114,9 @@ function WorkConversationRow({
 					<span className={cn("min-w-0 flex-1 truncate text-xs", row.waits ? "font-medium text-foreground" : "text-foreground/90")}>
 						{name}
 					</span>
+					{row.agent?.pinned && (
+						<Pin aria-label={t("spaces.pane.pinned")} className="size-3 shrink-0 text-muted-foreground" />
+					)}
 					{row.direct?.notSent && (
 						<TriangleAlert
 							aria-label={t("work.conversations.notSent")}
