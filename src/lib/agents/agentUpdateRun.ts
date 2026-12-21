@@ -69,7 +69,8 @@ export interface AgentUpdateDependencies {
 	startAgain(agentId: string): Promise<AgentUpdateRowState>;
 	/** The terminal session the agent runs, none once it is removed or a Chat,
 	 * and its Host's report: the revision, what it reads as, and whether the
-	 * agent itself has `reported` in that session. */
+	 * agent itself has `reported` in that session, by its hooks or by its own
+	 * status line at rest. */
 	host(agentId: string): {
 		session?: string;
 		revision?: string;
@@ -180,7 +181,8 @@ function setRow(agentId: string, rowState: AgentUpdateRowState): void {
 /** What a row says of `outcome`, beside what the agent was asked: background
  * work it was asked to end, or a restart it wasn't told of. The agent ends
  * its work for the restart, so one refused for no known reason, which may
- * pass, is tried again, but not without end. */
+ * pass, is tried again, but not without end; so is one the run is to ask,
+ * which an ended row would never ask. */
 function withAsk(
 	deps: AgentUpdateDependencies,
 	agent: AgentUpdateCandidate,
@@ -192,7 +194,7 @@ function withAsk(
 	if (
 		outcome.kind === "refused" &&
 		outcome.message === "" &&
-		(asked || askDue(agent.agentId, deps.now())) &&
+		(asked || askAt.has(agent.agentId)) &&
 		deps.host(agent.agentId).session === agent.sessionId
 	) {
 		const refused = (refusals.get(agent.agentId) ?? 0) + 1;
@@ -254,8 +256,8 @@ function nextAsk(deps: AgentUpdateDependencies): AgentUpdateRow | undefined {
 
 /** Tells each agent that was asked and has restarted since, or can't be, to
  * start its work again, once its Host reads it at rest; a restarted one only
- * once it reported its own start in its new session, which may not take keys
- * before. A first prompt its Host would hold instead is lost unheard when
+ * once it reported its own start in its new session, by its hooks or its
+ * status line, since it may not take keys before. A first prompt its Host would hold instead is lost unheard when
  * anything else goes in first. A message that wasn't sent is sent again when
  * the Host reports a change. Until it is told, its row says Dure tells it. */
 async function tellRestarted(deps: AgentUpdateDependencies): Promise<void> {

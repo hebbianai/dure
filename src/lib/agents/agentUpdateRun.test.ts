@@ -1068,6 +1068,28 @@ describe("Ask to finish", () => {
 		expect(backend.messages).toHaveLength(1);
 	});
 
+	it("tries again by itself an agent it is to ask whose restart was refused for no known reason, and asks it", async () => {
+		const backend = fakeBackend({ a: [BACKGROUND, REFUSED, BACKGROUND] });
+		backend.hosts.a = { revision: "1", resting: BACKGROUND };
+		const look = async (ms: number) => {
+			backend.advance(ms);
+			backend.tick();
+			await settled();
+		};
+		startAutomaticAgentUpdate([candidate("a")], backend.deps, true);
+		await settled();
+		await look(AGENT_UPDATE_RETRY_MS);
+		expect(rowState("a")).toEqual(TRYING_AGAIN);
+		await look(AGENT_UPDATE_RETRY_MS);
+		expect(rowState("a")).toEqual(BACKGROUND);
+
+		await look(AGENT_UPDATE_ASK_MS - 2 * AGENT_UPDATE_RETRY_MS);
+		expect(backend.messages).toEqual([
+			["a", "session-a", finishUpText(candidate("a"))],
+		]);
+		expect(rowState("a")).toEqual(ASKED);
+	});
+
 	it("doesn't ask by itself an agent the person handed over", async () => {
 		const backend = busy(BACKGROUND);
 		startAgentUpdate([candidate("a")], backend.deps);
