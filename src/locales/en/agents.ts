@@ -803,7 +803,7 @@ export const agentsEnglishTranslations: Record<string, string> = {
 	"agents.update.updateNow": "Update now",
 	"agents.update.state.scheduledTasks": "Has scheduled tasks, so it waits for you.",
 	"agents.update.auto.title": "Update agents after each update",
-	"agents.update.auto.desc": "After Dure updates, agents restart on the new release once they rest. An agent with scheduled tasks, unsent text or a question waits for you.",
+	"agents.update.auto.desc": "After Dure updates, agents restart on the new release once they rest. An agent with scheduled tasks, unsent text or a question waits for you. An agent that still has background work after 10 minutes is asked once to end it.",
 	"agents.update.auto.needsBackend": "Needs a newer Dure backend on this computer.",
 	"agents.update.askOne": "Ask 1 to finish",
 	"agents.update.askMany": "Ask {count} to finish",
