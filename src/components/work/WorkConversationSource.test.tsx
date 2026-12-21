@@ -100,8 +100,8 @@ describe("the Work conversation's source", () => {
 							{
 								...message(1, "prn-new"),
 								attachments: [
-									{ id: "att-1", name: "desktop.png", mediaType: "image/png", bytes: 10, sha256: "a".repeat(64) },
-									{ id: "att-2", name: "phone.mp4", mediaType: "video/mp4", bytes: 10, sha256: "b".repeat(64) },
+									{ id: "att-1", name: "draft.png", mediaType: "image/png", bytes: 10, sha256: "a".repeat(64) },
+									{ id: "att-2", name: "walkthrough.mp4", mediaType: "video/mp4", bytes: 10, sha256: "b".repeat(64) },
 								],
 							},
 						],
@@ -132,7 +132,7 @@ describe("the Work conversation's source", () => {
 					{
 						conversation: "cnv-new",
 						kind: "dm",
-						with: [{ principal: "prn-new", kind: "agent", agentId: "agent-new", name: "dure-story", here: true }],
+						with: [{ principal: "prn-new", kind: "agent", agentId: "agent-new", name: "release-notes", here: true }],
 						newest: { seq: 1, atMs: 1, author: "prn-new", text: "Yes", files: 2 },
 						unread: 1,
 						lastReadSeq: 0,
@@ -144,7 +144,7 @@ describe("the Work conversation's source", () => {
 				workspace,
 			),
 		);
-		expect(sender()).toBe("dure-story");
+		expect(sender()).toBe("release-notes");
 		expect(held()).toBe(0);
 		expect(document.querySelector("[data-slot='team-avatar-unnamed']")).toBeNull();
 	});

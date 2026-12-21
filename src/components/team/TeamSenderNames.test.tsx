@@ -20,11 +20,11 @@ import {
 } from "@/lib/team/teamModel";
 
 const MINA: TeamPrincipal = { kind: "person", id: "prn-mina", name: "Mina", handle: "mina" };
-const STORY: TeamPrincipal = {
+const NOTES: TeamPrincipal = {
 	kind: "agent",
 	id: "prn-story",
-	name: "dure-story",
-	handle: "dure-story",
+	name: "release-notes",
+	handle: "release-notes",
 	owner: "prn-mina",
 	provider: "claude",
 };
@@ -64,16 +64,16 @@ const notified: TeamMessage = {
 	id: "c:1",
 	conversation: "c",
 	seq: 1,
-	author: STORY.id,
-	body: "The new homepage video is ready.",
+	author: NOTES.id,
+	body: "The draft is ready.",
 	mentions: [],
 	clientId: "x",
 	createdAtMs: 0,
 	replies: 0,
 	shownAs: "agent",
 	attachments: [
-		{ id: "att-1", name: "desktop.png", mediaType: "image/png", bytes: 10, sha256: "a".repeat(64) },
-		{ id: "att-2", name: "phone.mp4", mediaType: "video/mp4", bytes: 10, sha256: "b".repeat(64) },
+		{ id: "att-1", name: "draft.png", mediaType: "image/png", bytes: 10, sha256: "a".repeat(64) },
+		{ id: "att-2", name: "walkthrough.mp4", mediaType: "video/mp4", bytes: 10, sha256: "b".repeat(64) },
 	],
 };
 
@@ -112,7 +112,7 @@ describe("peopleRead", () => {
 	it("is whether the people name the viewer, which they always do once read", () => {
 		expect(peopleRead(snapshot([]))).toBe(false);
 		// A party named by its conversation is not the people.
-		expect(peopleRead(snapshot([STORY]))).toBe(false);
+		expect(peopleRead(snapshot([NOTES]))).toBe(false);
 		expect(peopleRead(snapshot([MINA]))).toBe(true);
 	});
 });
@@ -126,10 +126,10 @@ describe("unnamedAuthor", () => {
 	});
 
 	it("is an agent where the host vouches for its message, or in the person's own workspace", () => {
-		expect(unnamedAuthor(by(STORY.id, "agent"), MINA.id, undefined)).toBe("agent");
+		expect(unnamedAuthor(by(NOTES.id, "agent"), MINA.id, undefined)).toBe("agent");
 		// Only agents write there besides the person, whatever checked the message.
-		expect(unnamedAuthor(by(STORY.id), MINA.id, { personal: true })).toBe("agent");
-		expect(unnamedAuthor(by(STORY.id, "signed"), MINA.id, { personal: true })).toBe("agent");
+		expect(unnamedAuthor(by(NOTES.id), MINA.id, { personal: true })).toBe("agent");
+		expect(unnamedAuthor(by(NOTES.id, "signed"), MINA.id, { personal: true })).toBe("agent");
 	});
 
 	it("is someone otherwise", () => {
@@ -140,8 +140,8 @@ describe("unnamedAuthor", () => {
 
 describe("who wrote a message, when nobody names them", () => {
 	it("names an agent's first message with files by its name and mark, once it is known", () => {
-		render(within([MINA, STORY], row(notified)));
-		expect(sender()).toBe("dure-story");
+		render(within([MINA, NOTES], row(notified)));
+		expect(sender()).toBe("release-notes");
 		expect(bars() + blanks()).toBe(0);
 		expect(plainMark()).toBeNull();
 	});
@@ -169,8 +169,8 @@ describe("who wrote a message, when nobody names them", () => {
 		expect(sender()).toBe(t("team.agent.unnamed"));
 		expect(plainMark()).not.toBeNull();
 		// The name, as soon as someone says it.
-		view.rerender(within([MINA, STORY], row(notified)));
-		expect(sender()).toBe("dure-story");
+		view.rerender(within([MINA, NOTES], row(notified)));
+		expect(sender()).toBe("release-notes");
 		expect(plainMark()).toBeNull();
 	});
 
@@ -190,7 +190,7 @@ describe("who wrote a message, when nobody names them", () => {
 	it("names the agent of a milestone the same way", () => {
 		const milestone: TeamMilestone = {
 			id: "ms-1",
-			agent: STORY.id,
+			agent: NOTES.id,
 			kind: "agent.turn_finished",
 			atMs: 0,
 			evidence: "observed",
