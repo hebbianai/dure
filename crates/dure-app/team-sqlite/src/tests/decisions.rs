@@ -95,7 +95,6 @@ async fn answered(
 async fn decisions_are_kept_and_a_number_is_never_given_twice() {
     let (mut both, mina) = Both::personal().await;
     let (lead, dm) = own_agent(&mut both, &mina, "lead").await;
-    let agent = acting(&mina, &lead, NOW);
     let person = local(&mina, NOW);
     let asked = answered(&mut both, &mina, &lead, &dm, 3).await;
     let keep = |seq: u64| Command::KeepDecision {
@@ -169,15 +168,7 @@ async fn keeps_at_once_get_numbers_of_their_own_and_a_second_connection_writes_n
         given.keys().copied().collect::<Vec<_>>(),
         (1..=8).collect::<Vec<_>>()
     );
-    let kept = |store: &TeamStore| {
-        look(store, |facts| {
-            let decisions = facts.decisions(PROJECT, 20).into_iter();
-            decisions
-                .map(|decision| (decision.number, (decision.seq, decision.question)))
-                .collect::<BTreeMap<_, _>>()
-        })
-    };
-    let before = kept(&both.store).await.expect("read");
+    let before = kept(&both.store).await;
     let own: BTreeMap<_, _> = (given.iter())
         .map(|(&number, &seq)| (number, (seq, words[&seq].clone())))
         .collect();
@@ -189,5 +180,17 @@ async fn keeps_at_once_get_numbers_of_their_own_and_a_second_connection_writes_n
         Runner::default().ports(),
     );
     assert!(matches!(second.await, Err(StoreError::InUse)));
-    assert_eq!(kept(&both.store).await.expect("read"), before);
+    assert_eq!(kept(&both.store).await, before);
+}
+
+/// The project's decisions in the file, by number: where each came from and
+/// what it asked.
+async fn kept(store: &TeamStore) -> BTreeMap<u64, (u64, String)> {
+    let kept = look(store, |facts| {
+        let decisions = facts.decisions(PROJECT, 20).into_iter();
+        decisions
+            .map(|decision| (decision.number, (decision.seq, decision.question)))
+            .collect()
+    });
+    kept.await.expect("read")
 }
