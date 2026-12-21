@@ -1,0 +1,61 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { StoreApi } from "zustand";
+import { DEFAULT_NOTIFY_PREFS, type NotifyPrefs } from "@/lib/settings/notifyPrefs";
+
+interface AppFacts {
+	agents: { id: string }[];
+	notifyPrefs: Partial<NotifyPrefs>;
+}
+
+const mocks = vi.hoisted(() => ({
+	store: undefined as unknown as StoreApi<AppFacts>,
+}));
+
+vi.mock("@/store", async () => {
+	const { create: createStore } = await import("zustand");
+	mocks.store = createStore<AppFacts>(() => ({ agents: [], notifyPrefs: {} }));
+	return { useStore: mocks.store };
+});
+
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { followWaitingCount, waitingCount } from "@/lib/agents/waitingCount";
+import { useTeamUnread } from "@/lib/team/teamUnreadStore";
+
+beforeEach(() => {
+	useAgentAttention.setState(useAgentAttention.getInitialState(), true);
+	useTeamUnread.setState({ channels: 0, agents: 0, unreadFrom: [] });
+	mocks.store.setState({
+		agents: ["a", "b"].map((id) => ({ id })),
+		notifyPrefs: { ...DEFAULT_NOTIFY_PREFS },
+	});
+});
+
+describe("waitingCount", () => {
+	it("adds the agents a person is needed for to the unread channels and agents, an agent of both once", () => {
+		useAgentAttention.setState({ displayStates: { a: "blocked", b: "input" } });
+		useTeamUnread.setState({ channels: 3, agents: 1, unreadFrom: ["a"] });
+		expect(waitingCount()).toBe(5);
+	});
+
+	it("is the same number with the Dock badge switched off", () => {
+		useAgentAttention.setState({ displayStates: { a: "blocked" } });
+		mocks.store.setState({ notifyPrefs: { ...DEFAULT_NOTIFY_PREFS, appIconBadge: false } });
+		expect(waitingCount()).toBe(1);
+	});
+});
+
+describe("followWaitingCount", () => {
+	it("tells of each fact the number reads until stopped, and not of the badge's switch", () => {
+		const changed = vi.fn();
+		const stop = followWaitingCount(changed);
+		useAgentAttention.setState({ displayStates: { a: "blocked" } });
+		useTeamUnread.setState({ channels: 1 });
+		mocks.store.setState({ agents: [{ id: "a" }] });
+		expect(changed).toHaveBeenCalledTimes(3);
+		mocks.store.setState({ notifyPrefs: { ...DEFAULT_NOTIFY_PREFS, appIconBadge: false } });
+		expect(changed).toHaveBeenCalledTimes(3);
+		stop();
+		useTeamUnread.setState({ channels: 2 });
+		expect(changed).toHaveBeenCalledTimes(3);
+	});
+});

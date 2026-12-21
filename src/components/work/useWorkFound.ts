@@ -1,6 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { WorkListAgent, WorkRow } from "@/components/work/useWorkConversations";
+import type { WorkRow } from "@/components/work/useWorkConversations";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
 	conversationPresentationRevision,
@@ -12,6 +12,7 @@ import {
 	findWorkConversations,
 } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import type { WorkListAgent } from "@/lib/work/workRows";
 import { useStore } from "@/store";
 
 const NO_NAMES: readonly string[] = [];

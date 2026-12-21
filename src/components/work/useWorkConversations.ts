@@ -5,18 +5,14 @@ import { useAgentRelations } from "@/components/agents/useAgentRelations";
 import { useNeedsPerson } from "@/components/agents/useNeedsPerson";
 import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
-import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
 	conversationPresentationRevision,
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
-import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import {
 	agentKey,
-	type ListAgent,
 	shownWorkRow,
 	type WorkConversationList,
 	type WorkConversationRow,
@@ -24,13 +20,9 @@ import {
 } from "@/lib/work/conversationList";
 import type { AppAgent } from "@/lib/work/directConversationView";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { backendProfileOf, type WorkListAgent, workListAgents, workRowName } from "@/lib/work/workRows";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
-
-/** One of the app's agents in the list. */
-export interface WorkListAgent extends ListAgent {
-	app: Agent;
-}
 
 export type WorkRow = WorkConversationRow<WorkListAgent>;
 
@@ -54,19 +46,7 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 	const list = useMemo(
 		() =>
 			workConversationList(
-				agents.map((agent): WorkListAgent => {
-					const activityAt = activityTimes.get(agent.id);
-					return {
-						id: agent.id,
-						profile: backendProfileOf(agent),
-						managed: relations.managerOf(agent.id) !== undefined,
-						leads: relations.managedBy(agent.id).length > 0,
-						needsPerson: needsPerson.has(agent.id),
-						session: sessionOf(displayStates[agent.id]),
-						...(activityAt === undefined ? {} : { activityAt }),
-						app: agent,
-					};
-				}),
+				workListAgents(agents, { relations, needsPerson, displayStates, activityTimes }),
 				direct.rows,
 			),
 		[agents, relations, needsPerson, displayStates, activityTimes, direct.rows],
@@ -82,29 +62,14 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 	return { ...list, selected, waiting };
 }
 
-/** The backend that runs an agent, as a direct conversation's source names
- * it. */
-function backendProfileOf(agent: Agent): string {
-	return agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
-}
-
 /** The key of the row of one of the app's agents. */
 export function workRowKeyOf(agent: Agent): string {
 	return agentKey(backendProfileOf(agent), agent.id);
 }
 
-/** An agent this window can't reach, or hasn't yet, is not called ended. */
-function sessionOf(state: AgentDisplayState | undefined): ListAgent["session"] {
-	if (state === "exited") return "ended";
-	return state === undefined || state === "unknown" ? "unreached" : "live";
-}
-
-/** What a row calls its agent: the app's title for it, else the name its
- * conversation gives it. */
+/** What a row calls its agent (`workRowName`). */
 export function useRowName(row: WorkRow | undefined): string {
-	const title = useAgentTitle(row?.agent?.app);
-	const party = row?.direct?.with.find((each) => each.kind === "agent");
-	return title ?? party?.name ?? party?.agentId ?? "";
+	return workRowName(row, useAgentTitle(row?.agent?.app));
 }
 
 /** The name of the project an agent works in. */
