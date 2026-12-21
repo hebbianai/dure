@@ -256,7 +256,6 @@
 
 /* Mono 11, tabular figures (TYPE.md), at the row's end. */
 .work-row__time {
-  display: inline-flex;
   flex: none;
   margin-inline-start: auto;
   color: var(--muted-foreground);
@@ -267,9 +266,14 @@
 
 /* A server's row: its name, " · " and the time stand in the head beside the
    agent's name, which keeps its whole width while the server's name takes
-   what is left, from a few letters up to 10em. The head's gap spaces them. */
+   what is left, from a few letters up to 10em. The head's gap stands in for
+   the space before " · ", which starts a part of its own. */
 .work-row__time--server {
   display: contents;
+}
+
+.work-row__at {
+  flex: none;
 }
 
 .work-row__where {

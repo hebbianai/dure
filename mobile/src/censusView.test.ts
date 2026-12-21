@@ -482,6 +482,8 @@ describe("the Work list", () => {
     expect(times).toEqual([`build-01 · ${t("work.time.minutes", { n: 2 })}`, t("work.time.minutes", { n: 3 })]);
     const where = [...screen.querySelectorAll(".work-row__where")].map((name) => name.textContent);
     expect(where).toEqual(["build-01"]);
+    // Its parts stand beside the agent's name, so the server's is the one cut.
+    expect(screen.querySelector(".work-row__where")?.parentElement?.classList).toContain("work-row__time--server");
   });
 
   it("says once that a row of a name another computer shares is a server's", () => {
