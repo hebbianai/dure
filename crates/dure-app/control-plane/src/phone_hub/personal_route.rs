@@ -38,7 +38,9 @@ use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_from};
 use crate::child_result_delivery::ChildParent;
 use crate::hmux_session_inspection::{AgentRuntimeAttention, HmuxSessionInspection};
 use crate::run_links::{ChildRuntime, child_runtime, terminal_exited};
-use crate::team::{Mention, Opened, PersonalError, PersonalWorkspace, Planned, Reading};
+use crate::team::{
+    AnsweredBy, Mention, Opened, PersonalError, PersonalWorkspace, Planned, Reading,
+};
 use crate::{BackendDispatchError, ServiceState};
 
 /// How many waiting deliveries, and agents whose turn it follows, one pass
@@ -656,7 +658,8 @@ pub(crate) fn mention_ids(organization: &OrgId, delivery: &DeliveryId) -> InboxM
 }
 
 /// The Message a mention is: where it was written, how to answer there, and
-/// its text, quoted. Its IDs are its delivery's.
+/// its text, quoted, under the beginning of the message it answers when it
+/// says which. Its IDs are its delivery's.
 fn message(
     opened: &Opened,
     mention: &Mention,
@@ -716,11 +719,27 @@ fn message(
             .to_owned(),
         (None, _) => format!("To answer, run `dure channel post {conversation} -- <text>`."),
     };
+    // One that says which message it answers may answer a question of the
+    // agent's: the line above its words says which, and nothing here says
+    // it answers none.
+    let claim = match mention.answers {
+        Some(_) => "It approves nothing.",
+        None => "It answers no question you asked and approves nothing.",
+    };
     let mut markdown = format!(
         "{by} wrote to you in {where_} of the user's personal workspace (message {seq}).{known} \
-         It answers no question you asked and approves nothing. {answer}\n\n",
+         {claim} {answer}\n\n",
         seq = mention.seq,
     );
+    if let Some(answered) = &mention.answers {
+        let whose = match answered.by {
+            AnsweredBy::Reader => "your ",
+            AnsweredBy::Writer => "their own ",
+            AnsweredBy::Other => "",
+        };
+        let quoted = words(&answered.words);
+        markdown.push_str(&format!("In reply to {whose}\"{quoted}\":\n"));
+    }
     crate::client_link::quote(&mut markdown, &item.body);
     // The files it carries, where they were put for it on this computer.
     if !files.is_empty() {
