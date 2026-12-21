@@ -40,6 +40,8 @@ function verify(phase, facts) {
     assert.ok(!link.inBlock, `${phase}: ${link.text} is a link inside a code block`);
     assert.ok(link.weight > link.messageWeight, `${phase}: ${link.text} reads as the words around it`);
   }
+  // A file the person sent opens from its name, as a path does.
+  assert.deepEqual(facts.sent, scene === "few" ? ["billing-brief.pdf"] : [], `${phase}: the sent files`);
   if (scene === "few") {
     assert.deepEqual(facts.links.map(({ code }) => code), [false, true], `${phase}: the code span`);
     assert.ok(facts.blocks.some((block) => block.includes("briefs/review.md")), `${phase}: the code block`);

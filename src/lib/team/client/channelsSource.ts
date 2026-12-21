@@ -1,7 +1,7 @@
 // The client state as the Channels view reads it (`TeamChannelsSnapshot`),
 // and the view's requests as contract commands. The view's components do
 // not change between the fixture and the wire: this is where they meet.
-import { bytesToBase64 } from "@/lib/platform/base64";
+import { base64ToBytes, bytesToBase64 } from "@/lib/platform/base64";
 import type { TeamRefused } from "@/lib/team/client/contract";
 import { placeNotice } from "@/lib/team/client/placeConflicts";
 import { UNREACHABLE } from "@/lib/team/client/reads";
@@ -186,19 +186,13 @@ export function channelsActions(
 				sent.push(draft.sent);
 				continue;
 			}
-			if (!draft.source) return { refused: { reason: "unknown_attachment" } };
-			// Not read at all past what a workspace keeps.
+			if (draft.dataB64 === undefined) return { refused: { reason: "unknown_attachment" } };
+			// Not decoded at all past what a workspace keeps.
 			if (draft.bytes > MAX_FILE_BYTES) return { refused: { reason: "invalid_file.too_large" } };
-			let bytes: Uint8Array<ArrayBuffer>;
-			try {
-				bytes = new Uint8Array(await draft.source.arrayBuffer());
-			} catch {
-				return { refused: { reason: "unreadable" } };
-			}
 			const one = await files.files.send(conversation, {
 				name: draft.fileName,
 				mediaType: draft.mediaType,
-				bytes,
+				bytes: base64ToBytes(draft.dataB64),
 				clientId: `${clientId}-f${at}`,
 			});
 			if ("refused" in one) return one;
@@ -326,8 +320,20 @@ export function channelsActions(
 			),
 		markRead: (key, seq) =>
 			inConversation(key, (organization, conversation) => store.markRead(organization, conversation, seq)),
-		// Questions are not in the contract at the people-only milestone.
-		answer: async () => ({ taken: false, notice: { reason: "unsupported" } }),
+		// An answer is one of the person's messages with no words of its own:
+		// the host writes them from what was chosen or filled in (#2651).
+		answer: (key, seq, value) =>
+			inConversation(key, async (organization, conversation) => {
+				const outcome = await store.send(organization, {
+					do: "post",
+					conversation,
+					body: "",
+					mentions: [],
+					clientId: crypto.randomUUID(),
+					answers: { seq, value },
+				});
+				return outcome.taken ? { taken: true } : outcome;
+			}),
 		readAttachment: async (key, attachment, seq) => ({
 			mime: attachment.mediaType,
 			dataB64: bytesToBase64(await readFile(key, attachment, seq)),

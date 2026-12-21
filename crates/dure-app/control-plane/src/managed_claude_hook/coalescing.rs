@@ -1,5 +1,6 @@
 //! Preserve the existing 60-second PreToolUse report coalescing. A stamp is
-//! only a transport optimization after successful delivery, never readiness.
+//! only a transport optimization after successful delivery, never readiness,
+//! and anything else the main thread reports forgets it.
 
 use std::{
     fs::{DirBuilder, OpenOptions},
@@ -67,6 +68,17 @@ impl Stamp {
         (&mut file).take(65).read_to_end(&mut contents).is_ok() && contents == self.fence
     }
 
+    /// Forgets the stamp: the thread's next tool call reports again.
+    pub fn forget(&self) {
+        let Some(directory) = self.path.parent() else {
+            return;
+        };
+        if super::descriptor::owned_directory(directory) {
+            // Removes the entry itself, never what a substituted link names.
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
     pub fn record(&self) {
         let Some(directory) = self.path.parent() else {
             return;
@@ -117,5 +129,17 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn a_forgotten_stamp_coalesces_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let headers = super::super::fence_headers(&super::super::tests::environment()).unwrap();
+        let stamp = Stamp::new(root.path(), "conversation", &headers);
+        stamp.forget();
+        stamp.record();
+        assert!(stamp.recent());
+        stamp.forget();
+        assert!(!stamp.recent());
     }
 }
