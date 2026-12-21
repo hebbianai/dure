@@ -1918,6 +1918,17 @@ static int hmux_row_has_text(GhosttyGridRef *reference, uint16_t columns,
   return GHOSTTY_SUCCESS;
 }
 
+/* The width class of the row's cell at `x`. */
+static int hmux_cell_wide(GhosttyGridRef *reference, uint16_t x,
+                          GhosttyCellWide *wide) {
+  reference->x = x;
+  GhosttyCell cell = 0;
+  int result = ghostty_grid_ref_cell(reference, &cell);
+  if (result != GHOSTTY_SUCCESS) return result;
+  *wide = GHOSTTY_CELL_WIDE_NARROW;
+  return ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, wide);
+}
+
 /* Rows at the end of the normal screen's history without text, which the
    formatter leaves out. */
 int hmux_ghostty_core_blank_history_tail(HmuxGhosttyCore *core, size_t *rows) {
@@ -1932,11 +1943,13 @@ int hmux_ghostty_core_blank_history_tail(HmuxGhosttyCore *core, size_t *rows) {
   while (*rows < observation.scrollback_rows) {
     GhosttyGridRef reference;
     GhosttyRow row = 0;
-    result = hmux_row_reference(
-        core, GHOSTTY_POINT_TAG_HISTORY,
-        (uint32_t)(observation.scrollback_rows - 1 - *rows),
-        observation.columns, &reference, &row);
-    if (result != GHOSTTY_SUCCESS) return result;
+    /* A row the core can't give at full width ends the count: at worst
+       blank history rows go missing, never a row with text. */
+    if (hmux_row_reference(core, GHOSTTY_POINT_TAG_HISTORY,
+                           (uint32_t)(observation.scrollback_rows - 1 - *rows),
+                           observation.columns, &reference,
+                           &row) != GHOSTTY_SUCCESS)
+      return GHOSTTY_SUCCESS;
     bool has_text = false;
     result = hmux_row_has_text(&reference, observation.columns, &has_text);
     if (result != GHOSTTY_SUCCESS || has_text) return result;
@@ -1950,15 +1963,16 @@ int hmux_ghostty_core_blank_history_tail(HmuxGhosttyCore *core, size_t *rows) {
    line unless the row wraps, and carries a row's blank cells into the next
    row with text that continues a wrap. That is exact only where each wrapped
    row with text is followed by a row with text that continues it, and each
-   such continuation follows a wrapped row with text. It also needs autowrap
-   on, and the last row not to end in a spacer head (the formatter then takes
-   the next row's first cell). Otherwise every row ends its line, which loses
-   only the soft wraps. */
+   such continuation follows a wrapped row with text. A wrapped row that ends
+   in a spacer head needs the next row to start with its wide character, and
+   the last row must not end in one (the formatter then takes the next row's
+   first cell). It also needs autowrap on. Otherwise every row ends its line,
+   which loses only the soft wraps. */
 static int hmux_unwrap_is_exact(HmuxGhosttyCore *core, GhosttyPointTag tag,
                                 uint32_t last_row, uint16_t columns,
                                 bool *exact) {
   *exact = hmux_mode(core, GHOSTTY_MODE_WRAPAROUND);
-  bool previous_wraps_text = false;
+  bool previous_wraps_text = false, previous_spacer_head = false;
   for (uint32_t y = 0; *exact && y <= last_row; ++y) {
     GhosttyGridRef reference;
     GhosttyRow row = 0;
@@ -1981,16 +1995,19 @@ static int hmux_unwrap_is_exact(HmuxGhosttyCore *core, GhosttyPointTag tag,
     }
     if (previous_wraps_text && !has_text) *exact = false;
     if (y > 0 && has_text && continues != previous_wraps_text) *exact = false;
+    GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
+    if (*exact && previous_spacer_head) {
+      result = hmux_cell_wide(&reference, 0, &wide);
+      if (result != GHOSTTY_SUCCESS) return result;
+      if (wide != GHOSTTY_CELL_WIDE_WIDE) *exact = false;
+    }
     previous_wraps_text = wraps && has_text;
-    if (y == last_row && *exact) {
-      reference.x = columns - 1;
-      GhosttyCell cell = 0;
-      result = ghostty_grid_ref_cell(&reference, &cell);
+    previous_spacer_head = false;
+    if (*exact && (previous_wraps_text || y == last_row)) {
+      result = hmux_cell_wide(&reference, columns - 1, &wide);
       if (result != GHOSTTY_SUCCESS) return result;
-      GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
-      result = ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &wide);
-      if (result != GHOSTTY_SUCCESS) return result;
-      if (wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) *exact = false;
+      previous_spacer_head = wide == GHOSTTY_CELL_WIDE_SPACER_HEAD;
+      if (y == last_row && previous_spacer_head) *exact = false;
     }
   }
   return GHOSTTY_SUCCESS;

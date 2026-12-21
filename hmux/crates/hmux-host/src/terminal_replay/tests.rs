@@ -403,6 +403,9 @@ fn canonical_snapshot_keeps_every_row_in_place() {
     let autowrap_off = "01234567890123456789AB\r\nC\x1b[?7l";
     // A line inserted above a continuation clears the wrap it continued.
     let continuation_without_its_wrap = "ab\r\n01234567890123456789XY\x1b[1;2r\x1bM";
+    // A blank inserted before the wide character that wrapped leaves the
+    // spacer head above it.
+    let spacer_head_without_its_wide = "0123456789012345678가X\x1b[2;1H\x1b[@";
     let cases = [
         (
             wide_at_history_end,
@@ -433,6 +436,12 @@ fn canonical_snapshot_keeps_every_row_in_place() {
             ["", "ab", "XY", ""],
             &[][..],
             (0, 0),
+        ),
+        (
+            spacer_head_without_its_wide,
+            ["0123456789012345678", " 가X", "", ""],
+            &[][..],
+            (1, 0),
         ),
     ];
     for (transcript, screen, history, cursor) in cases {
