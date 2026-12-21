@@ -49,6 +49,11 @@ describe("a server's workspace", () => {
 		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", files: true });
 	});
 
+	it("says whether a message there can say which one it answers", async () => {
+		says({ ...OPEN, features: [...KEEPS, "conversations.ask.v1"] });
+		expect(await backendWorkspace("ssh-build")).toMatchObject({ says: "open", answers: true });
+	});
+
 	it("needs an update while the server does not offer both", async () => {
 		for (const features of [[], ["kept_notices.v1"], ["conversations.recent.v1"], undefined]) {
 			says({ ...OPEN, features });
