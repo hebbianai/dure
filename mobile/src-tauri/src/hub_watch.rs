@@ -23,8 +23,9 @@
 //! every watch this phone holds stops through `hub_unwatch`.
 
 use crate::hub_client;
-use crate::hub_conversation::{self, AgentChatTarget, HubStream, SessionInput};
+use crate::hub_conversation::{self, AgentChatTarget, SessionInput};
 use crate::CommandError;
+use dure_hub_client::HubStream;
 use dure_hub_protocol::hello::HubRequest;
 use dure_hub_protocol::watch::WatchSignal;
 use dure_hub_protocol::{agent_chat, conversation, personal};
@@ -139,8 +140,8 @@ async fn watch(
     channel: Channel<WatchNotice>,
 ) -> Result<u64, CommandError> {
     let handle = app.clone();
-    hub_conversation::with_stream(&app, &id, move |mut stream, token| {
-        hub_client::handshake_for(&mut stream, token, request)
+    hub_conversation::with_stream(&app, &id, move |stream, token| {
+        let (_ack, mut stream) = hub_client::handshake_timed(stream, token, request)
             .map_err(|error| hub_conversation::client_error(&error))?;
         let socket = stream.sock.try_clone().map_err(|error| {
             hub_conversation::client_error(&hub_client::HubClientError::Unreachable(

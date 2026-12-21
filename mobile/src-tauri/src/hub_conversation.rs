@@ -239,6 +239,7 @@ pub(crate) fn transcript_on_stream<S: Read + Write>(
 }
 
 /// One image question on an open stream.
+#[cfg(test)]
 fn image_on_stream<S: Read + Write>(
     stream: &mut S,
     token: &str,
@@ -289,6 +290,7 @@ fn prompt_on_stream<S: Read + Write>(
 /// them, so until the last is handed to the connection every failure, the
 /// ack's included, is an error: nothing was written. After it, a lost answer
 /// is `unknown`, as for a prompt alone.
+#[cfg(test)]
 fn pictures_prompt_on_stream<S: Read + Write>(
     stream: &mut S,
     token: &str,
@@ -296,6 +298,13 @@ fn pictures_prompt_on_stream<S: Read + Write>(
     pictures: &[Vec<u8>],
 ) -> Result<HubAgentPromptResult, CommandError> {
     hub_client::handshake_for(stream, token, request).map_err(|error| client_error(&error))?;
+    write_prompt_pictures(stream, pictures)
+}
+
+fn write_prompt_pictures<S: Read + Write>(
+    stream: &mut S,
+    pictures: &[Vec<u8>],
+) -> Result<HubAgentPromptResult, CommandError> {
     for picture in pictures {
         prompt_image::write_image(stream, picture)
             .map_err(|error| client_error(&HubClientError::Unreachable(error)))?;
@@ -305,7 +314,7 @@ fn pictures_prompt_on_stream<S: Read + Write>(
 }
 
 /// The pinned TLS stream [`hub_client::dial_tls`] opens.
-pub(crate) type HubStream = dure_hub_client::HubStream;
+pub(crate) type HubStream = dure_hub_client::TimedStream;
 
 /// Dial the computer behind `id` on a blocking thread and hand `run` the
 /// stream, with the device token to greet it with.
@@ -429,8 +438,10 @@ pub async fn hub_conversation_image(
     input: ImageInput,
 ) -> Result<HubConversationImageResult, CommandError> {
     let request = input.request();
-    exchange(&app, &id, move |stream, token| {
-        image_on_stream(stream, token, request)
+    with_stream(&app, &id, move |stream, token| {
+        let (_ack, mut stream) = hub_client::handshake_timed(stream, token, request)
+            .map_err(|error| client_error(&error))?;
+        answer_on_stream(&mut stream, conversation::read_image, answer_error)
     })
     .await
 }
@@ -495,6 +506,7 @@ struct Prompt {
     pictures: Vec<Vec<u8>>,
 }
 
+#[cfg(test)]
 impl Prompt {
     fn send_on<S: Read + Write>(
         self,
@@ -622,7 +634,16 @@ pub(crate) async fn send_prompt(
         Ok(prompt) => prompt,
         Err(refused) => return Ok(refused),
     };
-    exchange(app, id, move |stream, token| prompt.send_on(stream, token)).await
+    with_stream(app, id, move |mut stream, token| {
+        if prompt.pictures.is_empty() {
+            prompt_on_stream(&mut stream, token, prompt.request)
+        } else {
+            let (_ack, mut stream) = hub_client::handshake_timed(stream, token, prompt.request)
+                .map_err(|error| client_error(&error))?;
+            write_prompt_pictures(&mut stream, &prompt.pictures)
+        }
+    })
+    .await
 }
 
 /// One chat-owned agent's timeline on an open stream (#562). A silent close

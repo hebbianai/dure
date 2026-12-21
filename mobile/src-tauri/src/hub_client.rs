@@ -18,7 +18,6 @@ use dure_hub_protocol::versioned::DocumentError;
 use hmux_client::transport::{AttachedTransport, FrameWriter, TransportInterrupt};
 use hmux_ssh_transport::session_resolution::{self, SessionResolution};
 use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -183,20 +182,29 @@ pub fn dial_relay(
 }
 
 /// Send the phone's catalog greeting and read the hub's acknowledgement.
-pub fn handshake<S: Read + Write>(
+#[cfg(test)]
+pub(crate) fn handshake<S: Read + Write>(
     stream: &mut S,
     token: &str,
 ) -> Result<HubHelloAck, HubClientError> {
     handshake_for(stream, token, HubRequest::Catalog)
 }
 
-/// Send the phone's greeting for `request` and read the hub's acknowledgement.
-pub fn handshake_for<S: Read + Write>(
+/// Send the phone's greeting for `request` on a crate-internal stream
+/// (either a pinned TLS stream or an in-memory test stream) and read the hub's
+/// acknowledgement.
+pub(crate) fn handshake_for<S: Read + Write>(
     stream: &mut S,
     token: &str,
     request: HubRequest,
 ) -> Result<HubHelloAck, HubClientError> {
-    Ok(dure_hub_client::greet_phone(stream, token, request)?)
+    let framed = hello::encode_phone_hello_for(token, request)
+        .map_err(|error| HubClientError::Protocol(error.to_string()))?;
+    stream
+        .write_all(&framed)
+        .and_then(|()| stream.flush())
+        .map_err(|error| HubClientError::Unreachable(error.to_string()))?;
+    Ok(hello::read_ack(stream)?)
 }
 
 /// Send the phone's greeting on a deadline-bound TLS stream and return the
@@ -338,19 +346,6 @@ pub fn read_notice(
     notice_through(transport, &pin, token, notice)
 }
 
-/// [`read_notice`] on a socket already open to the computer.
-pub fn notice_on(
-    transport: TcpStream,
-    _host: &str,
-    pinned_fingerprint: &str,
-    token: &str,
-    notice: &str,
-    deadline: Instant,
-) -> Result<dure_hub_protocol::notice::HubNoticeAnswer, HubClientError> {
-    let pin = HubPin::new(pinned_fingerprint)?;
-    notice_through(TimedSocket::new(transport, deadline), &pin, token, notice)
-}
-
 fn notice_through(
     transport: TimedSocket,
     pin: &HubPin,
@@ -361,7 +356,7 @@ fn notice_through(
     let request = HubRequest::NoticeV1 {
         notice: notice.to_string(),
     };
-    handshake_for(&mut tls, token, request)?;
+    dure_hub_client::greet_phone(&mut tls, token, request)?;
     dure_hub_protocol::notice::read(&mut tls)
         .map_err(|error| HubClientError::Protocol(error.to_string()))
 }
@@ -408,7 +403,7 @@ pub fn redeem_offer(
 }
 
 /// A fresh pinned TLS connection to a paired computer, through its relay.
-pub(crate) fn dial(entry: &HubEntry) -> Result<HubStream, HubClientError> {
+pub(crate) fn dial(entry: &HubEntry) -> Result<TimedStream, HubClientError> {
     let relay = entry
         .relay_endpoint
         .as_deref()
@@ -434,9 +429,8 @@ pub(crate) fn dial_tls(
     _endpoint: &str,
     relay: Option<(&str, &str)>,
     pinned_fingerprint: &str,
-) -> Result<HubStream, HubClientError> {
-    let tls = dial_timed(relay, pinned_fingerprint)?;
-    Ok(HubStream::new(tls.conn, tls.sock.opened()))
+) -> Result<TimedStream, HubClientError> {
+    dial_timed(relay, pinned_fingerprint)
 }
 
 fn gateway_tls(

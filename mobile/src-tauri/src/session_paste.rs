@@ -120,6 +120,7 @@ fn picture(file: &SessionFile) -> Result<(PromptImageHeader, Vec<u8>), String> {
     Ok((image, bytes))
 }
 
+#[cfg(test)]
 fn stage_on_stream(
     stream: &mut (impl Read + Write),
     token: &str,
@@ -127,6 +128,13 @@ fn stage_on_stream(
     staged: &Staged,
 ) -> Result<SessionFileResult, HubClientError> {
     hub_client::handshake_for(stream, token, request)?;
+    write_staged_and_read(stream, staged)
+}
+
+fn write_staged_and_read(
+    stream: &mut (impl Read + Write),
+    staged: &Staged,
+) -> Result<SessionFileResult, HubClientError> {
     match staged {
         Staged::File(file) => session_file::write_file(stream, file),
         Staged::Picture(bytes) => prompt_image::write_image(stream, bytes),
@@ -158,8 +166,9 @@ pub async fn hub_stage_session_file(
             .relay_endpoint
             .as_deref()
             .zip(entry.server_id.as_deref());
-        let mut stream = hub_client::dial_tls(&entry.endpoint, relay, &entry.fingerprint)?;
-        stage_on_stream(&mut stream, &entry.token, request, &staged)
+        let tls = hub_client::dial_tls(&entry.endpoint, relay, &entry.fingerprint)?;
+        let (_ack, mut stream) = hub_client::handshake_timed(tls, &entry.token, request)?;
+        write_staged_and_read(&mut stream, &staged)
     })
     .await
     .map_err(|error| crate::CommandError {

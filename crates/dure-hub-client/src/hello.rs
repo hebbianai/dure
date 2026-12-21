@@ -46,14 +46,25 @@ pub fn handshake_phone(
     Ok((ack, StreamOwned::new(conn, sock.opened())))
 }
 
-/// Send the phone app's greeting on an already-open TLS stream and read the
-/// hub's acknowledgement.
+/// Send the phone app's greeting on a pinned TLS session and read the hub's
+/// acknowledgement, keeping the opening deadline active on `stream`.
+///
+/// Takes [`TimedStream`] rather than a plain stream so a credential cannot be
+/// sent before certificate pinning completes.
 ///
 /// # Errors
 /// [`HubClientError::Silent`] when the hub closed cleanly before any
 /// acknowledgement, [`HubClientError::ConnectionLost`] when the connection
 /// ended any other way.
 pub fn greet_phone(
+    stream: &mut TimedStream,
+    token: &str,
+    request: HubRequest,
+) -> Result<HubHelloAck, HubClientError> {
+    greet_phone_on(stream, token, request)
+}
+
+pub(crate) fn greet_phone_on(
     stream: &mut (impl Read + Write),
     token: &str,
     request: HubRequest,
@@ -202,7 +213,8 @@ mod tests {
     #[test]
     fn the_phone_greeting_declares_removal_notice_and_held_hosts() {
         let mut hub = ScriptedHub::answering(ack(), None);
-        let answered = greet_phone(&mut hub, "token-1", HubRequest::Catalog).expect("acknowledged");
+        let answered =
+            greet_phone_on(&mut hub, "token-1", HubRequest::Catalog).expect("acknowledged");
         assert_eq!(answered.device_id, "device-1");
         let received = hello::read_hello(&mut hub.received.as_slice()).expect("a hello");
         assert_eq!(received.token, "token-1");
