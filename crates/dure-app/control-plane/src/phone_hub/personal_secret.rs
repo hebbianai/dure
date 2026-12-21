@@ -24,11 +24,13 @@
 //! too, so the app sends no give to a server's backend (#2843 PR 2b).
 //!
 //! A value goes when the command succeeded, when the person takes it back,
-//! an hour after the give, or when this backend stops: a timer per value
-//! ends it at its time, and nothing fetches it past that time meanwhile.
+//! an hour after the give, or when this backend stops. One timer, running
+//! while any value is held, ends each at its time; nothing fetches a value
+//! past its time meanwhile.
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -211,8 +213,12 @@ pub(crate) struct Secrets(Arc<Held>);
 #[derive(Default)]
 struct Held {
     kept: Mutex<Vec<Given>>,
+    /// Whether [`time_up`] runs: set and cleared only under `kept`'s lock.
+    timer: AtomicBool,
     #[cfg(test)]
     test: Mutex<TestComputer>,
+    #[cfg(test)]
+    timers_started: std::sync::atomic::AtomicUsize,
 }
 
 impl Held {
@@ -236,23 +242,26 @@ impl Held {
     }
 }
 
-/// How often a held value's timer looks at the clock: the wall clock goes
-/// on while the computer sleeps, and a timer's does not.
+/// How often the timer looks at the clock: the wall clock goes on while
+/// the computer sleeps, and a timer's does not.
 const TIME_UP_STEP: Duration = Duration::from_secs(60);
 
-/// Ends one card's value at its time, though nothing asks for it then. It
-/// ends with the value, used or taken back sooner.
-async fn time_up(held: Arc<Held>, conversation: ResourceId, seq: u64) {
+/// Ends each held value at its time, though nothing asks for it then. One
+/// runs while any value is held, and ends with the last one.
+async fn time_up(held: Arc<Held>) {
     loop {
         let left_ms = {
             let (kept, now_ms) = held.kept();
-            let Some(given) = kept.iter().find(|it| it.is(&conversation, seq)) else {
+            let soonest = kept
+                .iter()
+                .filter(|it| it.ended.is_none())
+                .map(|it| it.until_ms)
+                .min();
+            let Some(until_ms) = soonest else {
+                held.timer.store(false, Ordering::Relaxed);
                 return;
             };
-            if given.ended.is_some() {
-                return;
-            }
-            given.until_ms.saturating_sub(now_ms)
+            until_ms.saturating_sub(now_ms)
         };
         let left = Duration::from_millis(u64::try_from(left_ms).unwrap_or(0));
         tokio::time::sleep(left.min(TIME_UP_STEP)).await;
@@ -280,9 +289,12 @@ impl Secrets {
         given.given_at_ms = now_ms;
         given.until_ms = now_ms.saturating_add(LASTS_MS);
         given.said = false;
-        let (conversation, seq) = (given.conversation.clone(), given.seq);
         kept.push(given);
-        tokio::spawn(time_up(Arc::clone(&self.0), conversation, seq));
+        if !self.0.timer.swap(true, Ordering::Relaxed) {
+            #[cfg(test)]
+            self.0.timers_started.fetch_add(1, Ordering::Relaxed);
+            tokio::spawn(time_up(Arc::clone(&self.0)));
+        }
         Ok(true)
     }
 
@@ -898,9 +910,31 @@ mod tests {
         assert!(!secrets.hold(given(4)).unwrap(), "the first give counts");
     }
 
-    /// A value ends at its time though nothing asks for it then.
+    fn timer_runs(secrets: &Secrets) -> bool {
+        secrets.0.timer.load(Ordering::Relaxed)
+    }
+
+    fn timers_started(secrets: &Secrets) -> usize {
+        secrets.0.timers_started.load(Ordering::Relaxed)
+    }
+
+    /// A value past its hour is wiped though nothing reads it then, and
+    /// a read refuses it by itself before the timer gets there.
     #[tokio::test(start_paused = true)]
-    async fn a_value_ends_at_its_time_though_nothing_asks_for_it() {
+    async fn a_value_past_its_hour_is_wiped_with_nothing_reading_it() {
+        let secrets = Secrets::default();
+        secrets.test().now_ms = Some(1_000);
+        assert!(secrets.hold(given(4)).unwrap());
+        secrets.said(&ResourceId::new("cnv-secret").unwrap(), 4);
+        tokio::task::yield_now().await;
+        secrets.test().now_ms = Some(1_000 + LASTS_MS);
+        {
+            let kept = lock(&secrets.0.kept);
+            assert!(kept[0].value.is_some(), "the timer has not looked yet");
+        }
+        let agent = AgentRef::new("bot").unwrap();
+        assert!(secrets.value_for(&its_run(), &agent).is_none());
+
         let secrets = Secrets::default();
         secrets.test().now_ms = Some(1_000);
         assert!(secrets.hold(given(4)).unwrap());
@@ -910,6 +944,35 @@ mod tests {
         let kept = lock(&secrets.0.kept);
         assert!(kept[0].value.is_none());
         assert_eq!(kept[0].ended, Some((Ended::TimeUp, 1_000 + LASTS_MS)));
+        drop(kept);
+        assert!(!timer_runs(&secrets), "nothing is held");
+    }
+
+    /// No timer runs while nothing is held; one runs for all held values,
+    /// and ends when the last is used or taken back.
+    #[tokio::test(start_paused = true)]
+    async fn one_timer_runs_while_a_value_is_held_and_ends_with_the_last() {
+        let secrets = Secrets::default();
+        let conversation = ResourceId::new("cnv-secret").unwrap();
+        tokio::time::sleep(TIME_UP_STEP).await;
+        assert!(!timer_runs(&secrets));
+        assert_eq!(timers_started(&secrets), 0);
+
+        assert!(secrets.hold(given(4)).unwrap());
+        assert!(secrets.hold(given(5)).unwrap());
+        tokio::task::yield_now().await;
+        assert!(timer_runs(&secrets));
+        assert_eq!(timers_started(&secrets), 1, "one timer for both");
+
+        assert!(secrets.end(&conversation, 4, None, Ended::TakenBack));
+        tokio::time::sleep(TIME_UP_STEP + Duration::from_secs(1)).await;
+        assert!(timer_runs(&secrets), "a value is still held");
+        assert!(secrets.end(&conversation, 5, None, Ended::Used));
+        tokio::time::sleep(TIME_UP_STEP + Duration::from_secs(1)).await;
+        assert!(!timer_runs(&secrets), "the last value went");
+
+        assert!(secrets.hold(given(6)).unwrap());
+        assert_eq!(timers_started(&secrets), 2, "a new value starts it again");
     }
 
     /// What drops a value zeroes it first.
