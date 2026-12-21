@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { classifyMessageArgs, misplacedMessageOption } from "./message-arguments.mjs";
 import { requestAppControl } from "./app-control-client.mjs";
 import { BACKEND_ADMISSION_REFUSALS, requestPastAdmission } from "./backend-admission.mjs";
 import { recordedLocalBackend } from "./backend-query-context.mjs";
@@ -51,7 +52,10 @@ const UPLOAD_PART_BYTES = 128 * 1024;
 const UPLOAD_DEADLINE_MS = 30_000;
 /** What a backend from before files answers for an upload. */
 const UPLOADS_UNKNOWN = new Set(["backend_operation_unsupported", "team_operation_unknown"]);
-const NOTIFY_HELP = `dure notify <message...> [--file PATH]... [--json]
+const NOTIFY_OPTIONS = {
+  json: { type: "boolean" }, help: { type: "boolean", short: "h" }, file: { type: "string", multiple: true },
+};
+const NOTIFY_HELP = `dure notify [--file PATH]... [--json] [--] <message...>
 
 Send the person one short message through this host's Dure backend. The Dure
 app shows it as a desktop notification, and paired phones get it too when
@@ -97,7 +101,9 @@ Exit 0 when the message was kept for the person, shown, or queued for a phone;
 1 when none of those (notifications off, rate limited, failed, nothing to show
 it, or an app that did not say in time whether it did: "unconfirmed"); 2 for a
 usage error.
---json prints the receipt; put -- before a message that starts with -.`;
+--json prints the receipt; put -- before a message that starts with -.
+Put options before the message or before --. A separate own option after the
+message is refused even after --; quote it inside the message to send it as text.`;
 
 /** The app's admission rules, checked first so a mistake is reported at
  *  once: an agent's message, which this host's backend keeps, may be longer.
@@ -458,12 +464,17 @@ export async function runNotifyCommand(args, {
   requestBackend: requestOnce = performBackendProfileRequest,
   pause,
 }) {
+  const options = Object.fromEntries(Object.entries(NOTIFY_OPTIONS).flatMap(([name, option]) =>
+    [[`--${name}`, option.type === "string" ? 1 : 0], ...(option.short ? [[`-${option.short}`, 0]] : [])]));
+  const classified = classifyMessageArgs(args, { options, inlineValues: true });
+  if (classified.outcome === "error") {
+    stderr(`${misplacedMessageOption(classified.token)}\n`);
+    return 2;
+  }
   let values;
   let positionals;
   try {
-    ({ values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-      json: { type: "boolean" }, help: { type: "boolean", short: "h" }, file: { type: "string", multiple: true },
-    } }));
+    ({ values, positionals } = parseArgs({ args, allowPositionals: true, options: NOTIFY_OPTIONS }));
   } catch (error) {
     stderr(`${error.message}\n\n${NOTIFY_HELP}\n`);
     return 2;
