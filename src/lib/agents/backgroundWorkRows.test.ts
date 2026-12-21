@@ -91,15 +91,16 @@ describe("backgroundWorkHiddenCount", () => {
 
 describe("formatBackgroundWorkElapsed", () => {
 	it("reads seconds, minutes, then hours and minutes", () => {
-		expect(formatBackgroundWorkElapsed(-5, "en")).toBe("0s");
-		expect(formatBackgroundWorkElapsed(45_000, "en")).toBe("45s");
-		expect(formatBackgroundWorkElapsed(9 * MINUTE, "en")).toBe("9m");
-		expect(formatBackgroundWorkElapsed(65 * MINUTE, "en")).toBe("1h 05m");
+		expect(formatBackgroundWorkElapsed(-5, "en")).toBe("0 sec");
+		expect(formatBackgroundWorkElapsed(45_000, "en")).toBe("45 sec");
+		expect(formatBackgroundWorkElapsed(9 * MINUTE, "en")).toBe("9 min");
+		expect(formatBackgroundWorkElapsed(65 * MINUTE, "en")).toBe("1 hr 5 min");
+		expect(formatBackgroundWorkElapsed(60 * MINUTE, "en")).toBe("1 hr");
 	});
 
 	it("says them in the language asked for", () => {
 		expect(formatBackgroundWorkElapsed(45_000, "ko")).toBe("45초");
 		expect(formatBackgroundWorkElapsed(9 * MINUTE, "ko")).toBe("9분");
-		expect(formatBackgroundWorkElapsed(65 * MINUTE, "ko")).toBe("1시간 05분");
+		expect(formatBackgroundWorkElapsed(65 * MINUTE, "ko")).toBe("1시간 5분");
 	});
 });

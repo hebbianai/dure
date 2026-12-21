@@ -1,6 +1,7 @@
-import { type Lang, t } from "@/lib/i18n";
+import { currentLang, type Lang, t } from "@/lib/i18n";
 import type { CodexUsageSnapshot } from "@/lib/ipc";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
+import { rawDurationIn } from "@/lib/ui/compactDuration";
 import type { AccountUsageMeter } from "@/lib/usage/accountUsageMeter";
 import {
 	accountSnapshotFreshness,
@@ -64,15 +65,9 @@ export function codexCreditsLabel(
 		: label;
 }
 
+/** A raw duration (`1d 2h`) in the reader's language. */
 export function usageDurationLabel(value: string | null): string | null {
-	return (
-		value
-			?.replace(/(\d+)d/g, (_, n: string) => t("usage.duration.days", { n }))
-			.replace(/(\d+)h/g, (_, n: string) => t("usage.duration.hours", { n }))
-			.replace(/(\d+)m/g, (_, n: string) =>
-				t("usage.duration.minutes", { n }),
-			) ?? null
-	);
+	return value ? rawDurationIn(currentLang(), value) : null;
 }
 
 export function usageResetLabel(value: string | null): string | null {

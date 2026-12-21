@@ -76,7 +76,7 @@ describe("backgroundWorkRows", () => {
 			label: "typing-accuracy-first",
 			progress: 0.9,
 			steps: "9/10",
-			elapsed: "16h 35m",
+			elapsed: "16 hr 35 min",
 			tokens: "4.7M",
 		});
 	});
@@ -106,9 +106,9 @@ describe("backgroundWorkRows", () => {
 			NOW,
 		);
 		expect(rows.map((row) => [row.elapsed, row.tokens])).toEqual([
-			["45s", "175k"],
-			["34m", "950"],
-			["1h 00m", "1.3M"],
+			["45 sec", "175k"],
+			["34 min", "950"],
+			["1 hr", "1.3M"],
 		]);
 	});
 

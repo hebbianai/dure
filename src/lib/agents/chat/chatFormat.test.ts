@@ -23,15 +23,18 @@ describe("formatWorkedDuration", () => {
 
 	it("formats seconds, minutes, and hours", () => {
 		setLang("en");
-		expect(formatWorkedDuration(45_000)).toBe("45s");
-		expect(formatWorkedDuration(125_000)).toBe("2m 05s");
-		expect(formatWorkedDuration(3_720_000)).toBe("1h 02m");
+		expect(formatWorkedDuration(45_000)).toBe("45 sec");
+		expect(formatWorkedDuration(125_000)).toBe("2 min 5 sec");
+		expect(formatWorkedDuration(3_720_000)).toBe("1 hr 2 min");
+		// A part that is zero is left out.
+		expect(formatWorkedDuration(120_000)).toBe("2 min");
+		expect(formatWorkedDuration(3_600_000)).toBe("1 hr");
 	});
 
 	it("says them in the reader's language", () => {
 		setLang("ko");
 		expect(formatWorkedDuration(45_000)).toBe("45초");
-		expect(formatWorkedDuration(125_000)).toBe("2분 05초");
-		expect(formatWorkedDuration(3_720_000)).toBe("1시간 02분");
+		expect(formatWorkedDuration(125_000)).toBe("2분 5초");
+		expect(formatWorkedDuration(3_720_000)).toBe("1시간 2분");
 	});
 });

@@ -186,7 +186,7 @@ describe("a reset said after a line", () => {
 			);
 			setLang("en");
 			expect(withInlineReset("x", "1d 2h")).toBe(
-				`x ${t("usage.reset.inlineDotted", { reset: "1d 2h" })}`,
+				`x ${t("usage.reset.inlineDotted", { reset: "1 day 2 hr" })}`,
 			);
 		} finally {
 			setLang(shown);

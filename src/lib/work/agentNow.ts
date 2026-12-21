@@ -71,8 +71,8 @@ export function unansweredSinceMs(
 }
 
 /** How long a working agent has worked, for a list's row: the line's own
- * time without its seconds ("9m", "1h 05m" in English), and nothing in its
- * first minute. A row is read at a glance and its clock ticks twice a minute. */
+ * time without its seconds ("9 min", "1 hr 5 min" in English), and nothing in
+ * its first minute. A row is read at a glance and its clock ticks twice a minute. */
 export function workedFor(sinceMs: number | undefined, nowMs: number): string {
 	const ms = sinceMs === undefined ? 0 : nowMs - sinceMs;
 	if (ms < 60_000) return "";

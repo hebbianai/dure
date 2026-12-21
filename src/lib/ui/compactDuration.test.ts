@@ -1,33 +1,47 @@
 import { describe, expect, it } from "vitest";
-import { compactDurationIn } from "@/lib/ui/compactDuration";
+import { compactDurationIn, rawDurationIn } from "@/lib/ui/compactDuration";
 
 describe("compactDurationIn", () => {
-	it("says each part in the language's own narrow unit", () => {
-		expect(compactDurationIn("en", [[45, "second"]])).toBe("45s");
-		expect(compactDurationIn("en", [[10, "minute"]])).toBe("10m");
+	it("says each part in the language's own short unit", () => {
+		expect(compactDurationIn("en", [[45, "second"]])).toBe("45 sec");
+		expect(compactDurationIn("en", [[10, "minute"]])).toBe("10 min");
 		expect(compactDurationIn("ko", [[45, "second"]])).toBe("45초");
 		expect(compactDurationIn("ko", [[10, "minute"]])).toBe("10분");
 	});
 
-	it("joins the parts as the language joins units", () => {
-		expect(compactDurationIn("en", [[2, "day"], [5, "hour"]])).toBe("2d 5h");
+	it("puts a space between the parts, and pads none", () => {
+		expect(compactDurationIn("en", [[1, "hour"], [5, "minute"]])).toBe("1 hr 5 min");
+		expect(compactDurationIn("en", [[2, "day"], [5, "hour"]])).toBe("2 days 5 hr");
+		expect(compactDurationIn("ko", [[1, "hour"], [5, "minute"]])).toBe("1시간 5분");
 		expect(compactDurationIn("ko", [[2, "day"], [5, "hour"]])).toBe("2일 5시간");
 	});
 
-	it("keeps the width of a time that runs: two digits after the first part", () => {
-		expect(compactDurationIn("en", [[2, "minute"], [5, "second"]], true)).toBe("2m 05s");
-		expect(compactDurationIn("en", [[1, "hour"], [2, "minute"]], true)).toBe("1h 02m");
-		expect(compactDurationIn("ko", [[1, "hour"], [2, "minute"]], true)).toBe("1시간 02분");
-		expect(compactDurationIn("en", [[12, "minute"]], true)).toBe("12m");
-	});
-
-	it("says no letter put after a number by hand in a language that writes none", () => {
-		for (const language of ["ko", "zh"]) {
+	it("says no Latin letter in a language that writes its units otherwise", () => {
+		for (const language of ["ko", "ja", "zh"]) {
 			expect(compactDurationIn(language, [[1, "hour"], [5, "minute"]])).not.toMatch(/[a-z]/i);
+			expect(compactDurationIn(language, [[2, "day"], [45, "second"]])).not.toMatch(/[a-z]/i);
 		}
 	});
 
-	it("says nothing for no parts", () => {
+	it("leaves out a part that is zero, and says zero when all are", () => {
+		expect(compactDurationIn("en", [[1, "hour"], [0, "minute"]])).toBe("1 hr");
+		expect(compactDurationIn("en", [[0, "day"], [3, "hour"]])).toBe("3 hr");
+		expect(compactDurationIn("en", [[0, "minute"], [0, "second"]])).toBe("0 sec");
 		expect(compactDurationIn("en", [])).toBe("");
+	});
+});
+
+describe("rawDurationIn", () => {
+	it("says the raw form a computer keeps or sends in the language asked for", () => {
+		expect(rawDurationIn("en", "1d 2h")).toBe("1 day 2 hr");
+		expect(rawDurationIn("en", " 45m ")).toBe("45 min");
+		expect(rawDurationIn("ko", "1d 2h")).toBe("1일 2시간");
+		expect(rawDurationIn("ko", "3h 40m")).toBe("3시간 40분");
+	});
+
+	it("gives back text that is not in that form as it came", () => {
+		expect(rawDurationIn("en", "soon")).toBe("soon");
+		expect(rawDurationIn("ko", "3h 40x")).toBe("3h 40x");
+		expect(rawDurationIn("en", "")).toBe("");
 	});
 });
