@@ -2,6 +2,166 @@ use super::*;
 use dure_app::AgentCompleteTurnEffectV1;
 use sqlx::Row as _;
 
+async fn seed_old_fallback(
+    store: &SqliteDomainStore,
+    notice: Option<&dure_app::AgentNoticeV1>,
+) -> AgentStartTurnIntentV1 {
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let input = queued_input(1);
+    store
+        .enqueue_agent_turn_from(
+            &input,
+            notice
+                .is_none()
+                .then_some(dure_app::AgentInputOriginV1::Person),
+            notice,
+        )
+        .await
+        .unwrap();
+    let prepared = store
+        .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 200)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .complete_agent_turn_effect(&AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: input.interaction_session_id.clone(),
+            runtime: input.runtime.clone(),
+            client_message_id: input.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({"errorCode": "agent_conversation_turn_unconfirmed"})),
+            updated_at_ms: 201,
+        })
+        .await
+        .unwrap();
+    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    crate::agent_queued_steer::requeue_refused_on(&mut tx, &interaction_binding(), &prepared, 202)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    input
+}
+
+#[tokio::test]
+async fn an_old_unconfirmed_fallback_does_not_wake_the_drain() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("lost-ack-agents.sqlite")).await;
+    seed_old_fallback(&store, None).await;
+    assert!(store.agents_with_queued_turns().await.unwrap().is_empty());
+    store
+        .enqueue_agent_turn(&queued_input(2), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.agents_with_queued_turns().await.unwrap(),
+        [interaction_binding().agent_id]
+    );
+}
+
+#[tokio::test]
+async fn an_old_unconfirmed_fallback_does_not_hold_the_link_budget() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("lost-ack-budget.sqlite")).await;
+    seed_old_fallback(&store, None).await;
+    assert_eq!(
+        store
+            .client_link_waiting("no-inbox-match", ("queued-input-", "-1"), 0)
+            .await
+            .unwrap(),
+        (0, 0)
+    );
+    let input = AgentStartTurnIntentV1 {
+        client_message_id: AgentClientMessageIdV1::new("queued-input-next-1").unwrap(),
+        ..queued_input(2)
+    };
+    store.enqueue_agent_turn(&input, None).await.unwrap();
+    assert_eq!(
+        store
+            .client_link_waiting("no-inbox-match", ("queued-input-", "-1"), 0)
+            .await
+            .unwrap(),
+        (0, 1)
+    );
+}
+
+#[tokio::test]
+async fn an_old_unconfirmed_fallback_is_not_counted_as_unread() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("lost-ack-unread.sqlite")).await;
+    seed_old_fallback(&store, None).await;
+    let agent = interaction_binding().agent_id;
+    assert_eq!(store.unread_agent_messages(&agent).await.unwrap(), 0);
+    store
+        .enqueue_agent_turn(&queued_input(2), None)
+        .await
+        .unwrap();
+    assert_eq!(store.unread_agent_messages(&agent).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn an_old_fallback_leaves_one_visible_person_or_remote_input() {
+    let remote = dure_app::AgentNoticeV1::remote_message(dure_app::AgentNoticeSenderV1 {
+        label: "build agent".into(),
+        remote: None,
+    });
+    for notice in [None, Some(&remote)] {
+        let root = TempDir::new().unwrap();
+        let store = provision(&root.path().join("lost-ack-visible.sqlite")).await;
+        let input = seed_old_fallback(&store, notice).await;
+        let page = tail(&store).await;
+        assert!(page.queued_inputs.inputs.is_empty());
+        let fallback = AgentClientMessageIdV1::new(dure_app::refused_steer_queue_id(
+            input.client_message_id.as_str(),
+        ))
+        .unwrap();
+        let visible = page
+            .rows
+            .iter()
+            .filter(|row| {
+                [Some(&input.client_message_id), Some(&fallback)]
+                    .contains(&row.item.client_message_id.as_ref())
+                    && row.item.body.is_turn_input()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(
+            visible[0].item.client_message_id.as_ref(),
+            Some(&input.client_message_id)
+        );
+        if let Some(expected) = notice {
+            assert!(
+                matches!(&visible[0].item.body, AgentTimelineItemBodyV1::Notice { notice, markdown }
+                if notice == expected && markdown == &input.input)
+            );
+        }
+        let effect = store
+            .agent_input_effect(&input.interaction_session_id, &input.client_message_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(dure_app::agent_input_is_unconfirmed(
+            effect.provider_receipt.as_ref()
+        ));
+        // The person can deliberately send the same words under a fresh ID.
+        let resend = AgentStartTurnIntentV1 {
+            input: input.input.clone(),
+            ..queued_input(2)
+        };
+        store.enqueue_agent_turn(&resend, None).await.unwrap();
+        let taken = store
+            .prepare_queued_agent_steer(&input.interaction_session_id, &input.runtime, 300)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(taken.intent.client_message_id, resend.client_message_id);
+        assert_eq!(taken.intent.input, input.input);
+    }
+}
+
 #[tokio::test]
 async fn an_unconfirmed_drain_and_its_old_fallback_never_replay_after_restart() {
     for old_fallback in [false, true] {
@@ -97,15 +257,20 @@ async fn an_unconfirmed_drain_and_its_old_fallback_never_replay_after_restart() 
             .unwrap();
         assert_eq!(taken.intent.client_message_id, retry.client_message_id);
         let queued = tail(&store).await.queued_inputs.inputs;
-        assert_eq!(queued.len(), usize::from(old_fallback));
+        assert!(
+            queued.is_empty(),
+            "an unconfirmed fallback is not waiting to send"
+        );
         if old_fallback {
-            assert_eq!(queued[0].preview, input.input);
             let canceled = store
                 .cancel_queued_agent_turn(
                     &AgentCancelQueuedTurnV1 {
                         schema_version: 1,
                         interaction_session_id: input.interaction_session_id.clone(),
-                        client_message_id: queued[0].client_message_id.clone(),
+                        client_message_id: AgentClientMessageIdV1::new(
+                            dure_app::refused_steer_queue_id(input.client_message_id.as_str()),
+                        )
+                        .unwrap(),
                         notice_revision: None,
                     },
                     302,
@@ -124,7 +289,7 @@ async fn the_unconfirmed_fallback_filter_uses_existing_queue_and_effect_indexes(
     let store = provision(&root.path().join("lost-ack-plan.sqlite")).await;
     let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
         "EXPLAIN QUERY PLAN {}",
-        crate::agent_queue::NEXT_INPUT,
+        crate::agent_queue::next_input_sql(),
     )))
     .bind(interaction_binding().interaction_session_id.as_str())
     .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)

@@ -87,7 +87,7 @@ async fn work_keeps_the_lost_acknowledgement_visible_even_with_an_old_fallback()
     let principal = personal::add(&chat.state, binding.agent_id.as_str(), &notes).await;
     let mut post = personal::post(&notes, TEXT, "work-lost-ack");
     if let dure_team::host::Command::Post { mentions, .. } = &mut post {
-        mentions.push(principal);
+        mentions.push(principal.clone());
     }
     personal::command(&chat.state, None, &post).await.unwrap();
     let opened = crate::phone_hub::personal_ops::opened_at_home(&chat.state).await;
@@ -143,6 +143,19 @@ async fn work_keeps_the_lost_acknowledgement_visible_even_with_an_old_fallback()
                 .await
                 .unwrap();
         assert_eq!(progress.effect.unwrap().intent.client_message_id, id);
+        assert!(chat.queue().await.is_empty());
     }
     assert_eq!(chat.provider.heard().len(), 1);
+    chat.provider
+        .lost_acknowledgement
+        .store(false, Ordering::SeqCst);
+    let mut resend = personal::post(&notes, TEXT, "work-manual-resend");
+    if let dure_team::host::Command::Post { mentions, .. } = &mut resend {
+        mentions.push(principal);
+    }
+    personal::command(&chat.state, None, &resend).await.unwrap();
+    pass(&chat.state, &opened, &mut Route::default(), &Runtimes)
+        .await
+        .unwrap();
+    assert_eq!(chat.provider.heard().len(), 2);
 }

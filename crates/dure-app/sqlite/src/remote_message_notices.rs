@@ -22,7 +22,8 @@ use crate::error::{corrupt_identifier, map_sqlx, serialization};
 
 pub(crate) const REFUSED_WITH_FALLBACK: &str = "SELECT \
     EXISTS(SELECT 1 FROM agent_turn_effects \
-      WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'failed') \
+      WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'failed' \
+        AND COALESCE(json_extract(provider_receipt_json, '$.errorCode'), '') <> ?3) \
     AND EXISTS(SELECT 1 FROM agent_queued_turns \
       WHERE interaction_session_id = ?1 AND client_message_id = ?2 || '-queued')";
 
@@ -41,6 +42,7 @@ pub(crate) async fn project_replaced_steers(
             && sqlx::query_scalar::<_, bool>(REFUSED_WITH_FALLBACK)
                 .bind(session.as_str())
                 .bind(id.as_str())
+                .bind(dure_app::AGENT_INPUT_UNCONFIRMED_ERROR_CODE)
                 .fetch_one(&mut *connection)
                 .await
                 .map_err(|error| map_sqlx("read_remote_message_fallback", error))?
