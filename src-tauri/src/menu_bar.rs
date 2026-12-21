@@ -397,7 +397,14 @@ fn menu_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
 /// (`DurableWindowExitCoordinator`) before the process ends.
 fn quit<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(target_os = "macos")]
-    crate::durable_window_exit::confirm_quit(app);
+    {
+        // Chosen in the menu bar, the app may be behind another one: its
+        // prompt opens in front only once one of its windows is.
+        if let Some(window) = owner_window(app) {
+            crate::durable_window_exit::reveal_window(&window);
+        }
+        crate::durable_window_exit::confirm_quit(app);
+    }
     #[cfg(not(target_os = "macos"))]
     app.exit(0);
 }
@@ -408,21 +415,25 @@ struct Chosen<'a> {
 }
 
 fn tell_owner<R: Runtime>(app: &AppHandle<R>, id: &str) {
-    let owner = app
-        .try_state::<MenuBarState<R>>()
-        .and_then(|state| lock(&state.owner).clone());
-    let Some(label) = recipient(owner.as_deref(), |label| {
-        app.get_webview_window(label).is_some()
-    }) else {
-        return;
-    };
-    let Some(window) = app.get_webview_window(label) else {
+    let Some(window) = owner_window(app) else {
         return;
     };
     crate::durable_window_exit::reveal_window(&window);
+    let label = window.label();
     if let Err(error) = app.emit_to(label, CHOSEN_EVENT, Chosen { id }) {
         eprintln!("[menu-bar] choice not delivered: label={label} error={error}");
     }
+}
+
+/// The open window that hears the menu's choices (`recipient`).
+fn owner_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    let owner = app
+        .try_state::<MenuBarState<R>>()
+        .and_then(|state| lock(&state.owner).clone());
+    let label = recipient(owner.as_deref(), |label| {
+        app.get_webview_window(label).is_some()
+    })?;
+    app.get_webview_window(label)
 }
 
 /// The window that hears a choice: the one that drew the menu last, or the
