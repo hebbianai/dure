@@ -242,6 +242,8 @@ describe("Host runtime state in session inspection", () => {
     ["an empty message", { state: "idle", message: "" }],
     ["a multiline message", { state: "idle", message: "two\nlines" }],
     ["a C1 control character", { state: "idle", message: "c1\u0085" }],
+    ["a bidi override", { state: "idle", message: "task\u202eok" }],
+    ["invisible formatting", { state: "idle", message: "task\u200b" }],
     ["an overlong UTF-8 message", { state: "idle", message: "é".repeat(1025) }],
   ])("drops a malformed program status (%s) without dropping agentRuntimeState", async (_, program_status) => {
     const session = await query(hmuxSession(1, {

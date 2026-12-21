@@ -112,7 +112,8 @@ const PROGRAM_STATUS_STATES = new Set(["idle", "working", "blocked", "done", "er
 const PROGRAM_STATUS_BLOCKED_KINDS = new Set(["permission", "question", "auth"]);
 const PROGRAM_STATUS_APP = /^[A-Za-z0-9_.+-]{1,32}$/;
 const PROGRAM_STATUS_MESSAGE_MAX_BYTES = 2048;
-const PROGRAM_STATUS_CONTROL = /\p{Cc}/u;
+// Hmux rejects control characters and invisible formatting in projected text.
+const PROGRAM_STATUS_NONDISPLAYABLE = /[\p{Cc}\p{Cf}]/u;
 
 // The terminal program's own status report (OSC 7501), kept only beside a
 // running agent. Anything malformed is absent rather than dropping the state.
@@ -129,7 +130,7 @@ function programStatus(value, lifecycle) {
       (typeof message !== "string" ||
         message.length === 0 ||
         Buffer.byteLength(message, "utf8") > PROGRAM_STATUS_MESSAGE_MAX_BYTES ||
-        PROGRAM_STATUS_CONTROL.test(message)))
+        PROGRAM_STATUS_NONDISPLAYABLE.test(message)))
   ) {
     return null;
   }

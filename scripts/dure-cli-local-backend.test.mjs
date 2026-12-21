@@ -479,21 +479,32 @@ describe("backend profile selection", () => {
       running: false,
     })).toEqual(intent);
 
-    const stoppedExecutable = join(root, "fake-stopped-control-plane");
-    writeFileSync(stoppedExecutable, "#!/bin/sh\nexit 0\n");
-    chmodSync(stoppedExecutable, 0o700);
-    const retried = ensureLocalBackendReplacementIntent({
-      root,
-      sourceDescriptor: {
-        generation: "local-v1-11111111111111111111111111111111",
-        buildId: "dure-control-plane/v3-exact-observe",
-      },
-      sourceGeneration: "local-v1-11111111111111111111111111111111",
-      targetBuildId: "dure-control-plane/v4-sessions",
+    expect(replacementIntentForDescriptor({
+      ...named,
       targetControlPlaneIdentity: remountedControlPlane,
       targetHmuxIdentity: remountedHmux,
-      executable: stoppedExecutable,
+      targetDescriptor: { ...remountedDescriptor, hmuxRuntimeExecutableSha256: "d".repeat(64) },
+      running: false,
+    })).toBeNull();
+
+    const executable = join(root, "fake-generation-lock");
+    const retry = () => ensureLocalBackendReplacementIntent({
+      root,
+      sourceDescriptor: {
+        generation: named.sourceGeneration,
+        buildId: "dure-control-plane/v3-exact-observe",
+      },
+      sourceGeneration: named.sourceGeneration,
+      targetBuildId: named.targetBuildId,
+      targetControlPlaneIdentity: remountedControlPlane,
+      targetHmuxIdentity: remountedHmux,
+      executable,
     });
+    writeFileSync(executable, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    expect(retry).toThrowError(expect.objectContaining({ code: "recovering" }));
+    expect(replacementIntentForDescriptor({ ...named, targetDescriptor: staged })).toEqual(intent);
+    writeFileSync(executable, "#!/bin/sh\nexit 0\n");
+    const retried = retry();
     expect(retried.target.generation).toBe(intent.target.generation);
     expect(retried.target.controlPlaneIdentity.executableDevice).toBe("88");
     expect(retried.target.hmuxIdentity.discoveryDevice).toBe("101");
