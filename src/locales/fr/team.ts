@@ -22,6 +22,7 @@ export const team: Record<string, string> = {
 	"team.timeline.new": "Nouveau",
 	"team.agent.yours": "votre agent",
 	"team.someone": "Quelqu’un",
+	"team.agent.unnamed": "Agent",
 	"team.agent.of": "agent de {owner}",
 	"team.list.separator": ", ",
 	"team.message.forPeople": "pour {names}",

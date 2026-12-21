@@ -114,6 +114,8 @@ export function TeamMessageRow({
 	// What was selected when the button of a right-click went down.
 	const pressed = useRef<PressedSelection>(undefined);
 	const author = directory.get(message.author);
+	// The host vouches for an agent's message, also when nobody names it.
+	const unnamed = message.shownAs === "agent" ? "agent" : "someone";
 	// Given where the conversation is one agent's, and its files can be read.
 	const fileLinks = useChatFileLinks();
 	// The message this one answers in words, which its quote names.
@@ -250,11 +252,13 @@ export function TeamMessageRow({
 				else dropPressSelection(document.getSelection(), before);
 			}}
 		>
-			{!grouped && <TeamAvatar principal={author} size={24} live={false} className="row-span-2 mt-0.5" />}
+			{!grouped && (
+				<TeamAvatar principal={author} unnamed={unnamed} size={24} live={false} className="row-span-2 mt-0.5" />
+			)}
 			{!grouped && (
 				<header className="col-start-2 flex h-6 min-w-0 items-baseline gap-1.5 pt-0.5">
 					<span className="truncate text-xs font-medium text-foreground">
-						<TeamName name={author?.name} />
+						<TeamName name={author?.name} unnamed={unnamed} />
 					</span>
 					{line && <span className="shrink-0 truncate text-meta text-muted-foreground">{line}</span>}
 					{message.onBehalfOf && message.onBehalfOf.length > 0 && (
