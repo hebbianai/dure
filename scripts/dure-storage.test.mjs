@@ -581,7 +581,7 @@ describe("dure storage refusals", () => {
     const { status, errors } = await run([], fake);
     expect(status).toBe(2);
     expect(errors).toBe(
-      "This backend is too old for this dure storage (storage.v1). Update Dure on that host, then run `dure backend activate` there (its agents keep running; a Chat reply in progress can be lost).",
+      "This backend is too old for this dure storage (storage.v1). Update Dure on that host, then run `dure backend activate` there (its agents keep running, and Chats keep their turn and the commands they started).",
     );
   });
 
