@@ -545,16 +545,15 @@ describe("an ended agent on the Work list", () => {
 		expect(workScopes(list).waiting).toBe(1);
 	});
 
-	it("keeps an agent that reported an error in its group, saying so, waiting on no one", () => {
+	it("puts a running agent whose turn failed on top, waiting, as the desktop does", () => {
 		const list = listOf(
 			model([hub("alpha", "Alpha Mac", [agent("broke", "error", { minutes: 2 }), agent("quiet", "working", { minutes: 1 })])]),
 		);
-		expect(list.top).toEqual([]);
-		expect(grouped(list)).toEqual([["Atlas", "Agent quiet", "Agent broke"]]);
-		const broke = inGroups(list).find((item) => workItemName(item) === "Agent broke");
-		expect(broke?.card?.status.kind).toBe("error");
-		expect(broke?.waits).toBe(false);
-		expect(list.waiting).toBe(0);
-		expect(workScopes(list).waiting).toBe(0);
+		expect(list.top.map(workItemName)).toEqual(["Agent broke"]);
+		expect(list.top[0].card?.status.kind).toBe("error");
+		expect(list.top[0].waits).toBe(true);
+		expect(grouped(list)).toEqual([["Atlas", "Agent quiet"]]);
+		expect(list.waiting).toBe(1);
+		expect(workScopes(list).waiting).toBe(1);
 	});
 });

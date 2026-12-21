@@ -197,7 +197,9 @@ const AGENTS: readonly Agent[] = [
 		ended: true,
 	},
 	// Long ago, as an old computer still lists them: one exited on its own,
-	// one whose last word was an error. Neither waits for the person.
+	// and one whose Host died after its last word, an error, which the
+	// computer sends as ended once it proves that Host gone. Neither waits
+	// for the person.
 	{
 		id: "managed-b07e",
 		name: "managed_b07e3d6a41",
@@ -217,6 +219,7 @@ const AGENTS: readonly Agent[] = [
 		minutes: 3 * 24 * 60,
 		state: "error",
 		project: "web",
+		ended: true,
 	},
 ];
 

@@ -7,11 +7,10 @@
  * Its rows are the agents home lists (`homeRows`) and the conversations their
  * computers keep (`personalInbox.ts`, #2824). An agent only a person can move
  * forward carries its Needs you card (`needsYou`), whose approval the row
- * answers in place. Only a card that asks the person something waits
- * (`cardWaits`): an error or an exit only says what happened. Agents the
- * desktop's list leaves out, ended ones that said nothing, are found by
- * Search, and none of them waits. This file decides and draws nothing on
- * screen.
+ * answers in place. Only a card whose agent is still there waits
+ * (`cardWaits`): an exit only says what happened. Agents the desktop's list
+ * leaves out, ended ones that said nothing, are found by Search, and none of
+ * them waits. This file decides and draws nothing on screen.
  */
 
 import {

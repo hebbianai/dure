@@ -382,13 +382,11 @@ describe("what waits on the Work list", () => {
 		// While recovery waits, the row wears no red error badge on its glyph.
 		expect(row("limited").querySelector(".session-row__badge")).toBeNull();
 
-		// Without that, it says the agent reported an error, wears the red
-		// badge, and waits on no one: an error asks the person nothing.
+		// Without that, the failed turn waits for the person, as on the desktop.
 		draw([session("limited", "error")]);
-		expect(waits()).toHaveLength(0);
+		expect(waits()).toHaveLength(1);
+		expect(row("limited").classList).toContain("work-row--waits");
 		expect(words("limited")).toBe(t("home.needsYou.error"));
-		expect(row("limited").querySelector(".session-row__badge")).not.toBeNull();
-		expect(row("limited").querySelector(".work-row__unread")).toBeNull();
 	});
 
 	it("says on the agent's row when recovery is switching its account", () => {
@@ -645,12 +643,19 @@ describe("what waits on the Work list", () => {
 		const sessions = [
 			session("broke", "error"),
 			session("gone", "exited", { ready: false, terminal_epoch: "epoch-gone", failure: exit("provider_exited") }),
+			session("ended", "exited", { ready: false, lifecycle: "exited" }),
 		];
 		draw(sessions);
-		// The list leaves the ended one out, as the desktop's does.
+		// The list leaves the ended ones out, as the desktop's does.
 		expect(row("gone")).toBeNull();
+		expect(row("ended")).toBeNull();
 		const { open, info } = draw(sessions, {}, { query: "" });
-		expect(waits()).toHaveLength(0);
+		expect(row("gone").classList).not.toContain("work-row--waits");
+		// One that ended with no word of why still says what happened, in the
+		// word its hollow mark is named by, so the mark is not named again.
+		expect(words("ended")).toBe(t("common.exited"));
+		expect(row("ended").querySelector(".session-row__badge")?.getAttribute("aria-hidden")).toBe("true");
+		expect(words("gone")).toBe(t("home.needsYou.unexpectedExit"));
 		expect(words("broke")).toBe(t("home.needsYou.error"));
 		pressRow("broke");
 		expect(open.mock.calls[0][0].session.session_id).toBe("broke");

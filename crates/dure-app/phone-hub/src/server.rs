@@ -1278,6 +1278,22 @@ const UNPLACED_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a list waits for what recovery does for the agents.
 const RECOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// This box's sessions as they stand: one whose manifest still says ready
+/// though the box proves its Host and provider gone ended without a record,
+/// and goes to a phone ended, as the desktop shows it. Its row is then left
+/// to Search, as the desktop's Work list leaves it, and no seat is found for it.
+fn ended_where_gone(
+    mut sessions: Vec<SessionDescriptor>,
+    local: &dyn LocalBox,
+) -> Vec<SessionDescriptor> {
+    for session in &mut sessions {
+        if session.lifecycle == SessionLifecycle::Ready && local.session_processes_gone(session) {
+            session.lifecycle = SessionLifecycle::Exited;
+        }
+    }
+    sessions
+}
+
 impl LocalSessions {
     /// Seat this box's running agents that `layout` does not (`seats.rs`).
     /// A layout no screen published stays unpublished: the phone keeps the
@@ -1358,7 +1374,10 @@ impl CatalogSource for LocalSessions {
                     let agents = rows.agents();
                     scope.spawn(move || reads.marks(&agents, super::agent_read::MARKS_BUDGET))
                 });
-            let census = self.local.census(std::time::Duration::from_millis(1_500));
+            let census = self
+                .local
+                .census(std::time::Duration::from_millis(1_500))
+                .map(|sessions| ended_where_gone(sessions, self.local.as_ref()));
             let names = self.seat_unplaced(
                 &mut layout,
                 census.as_deref().unwrap_or_default(),
@@ -2083,6 +2102,8 @@ mod tests {
     /// was asked.
     struct Census {
         sessions: Vec<hmux_client::SessionDescriptor>,
+        /// The sessions whose Host and provider this box proves gone.
+        gone: Vec<&'static str>,
         chats: ListedChats,
         asked: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     }
@@ -2101,6 +2122,10 @@ mod tests {
 
         fn process_started_unix_ms(&self, _: u32) -> Option<u64> {
             None
+        }
+
+        fn session_processes_gone(&self, session: &hmux_client::SessionDescriptor) -> bool {
+            self.gone.contains(&session.session_id.as_str())
         }
     }
 
@@ -2157,7 +2182,9 @@ mod tests {
                 session("session-placed", SessionLifecycle::Ready),
                 session("session-new", SessionLifecycle::Ready),
                 session("session-ended", SessionLifecycle::Exited),
+                session("session-gone", SessionLifecycle::Ready),
             ],
+            gone: vec!["session-gone"],
             chats: ListedChats {
                 agents: vec![chat("agent-chat", Some("Plan the release"))],
                 unread: None,
@@ -2273,7 +2300,7 @@ mod tests {
             "an exited row is not asked about"
         );
         assert_eq!(catalog.layout, None);
-        assert_eq!(catalog.sessions.len(), 3);
+        assert_eq!(catalog.sessions.len(), 4);
         let entry = |session_id: &str| {
             catalog
                 .sessions
@@ -2296,6 +2323,37 @@ mod tests {
         assert_eq!(
             catalog.chat_sessions[0].display_title.as_deref(),
             Some("Started while closed: agent-chat")
+        );
+    }
+
+    /// A session whose manifest still says ready though the box proves its
+    /// Host and provider gone, as every one is after its computer restarts,
+    /// goes to a phone ended, as the desktop shows it: it offers what an ended
+    /// session offers, and no seat is looked for. One the box can't prove gone
+    /// goes as its manifest says.
+    #[test]
+    fn a_running_session_whose_processes_are_proven_gone_goes_as_ended() {
+        let (census, catalog) = census_of(SidebarLayout::default());
+        let entry = |session_id: &str| {
+            catalog
+                .sessions
+                .iter()
+                .find(|entry| entry.session_id == session_id)
+                .unwrap()
+        };
+        assert_eq!(entry("session-gone").lifecycle, "exited");
+        assert_eq!(entry("session-new").lifecycle, "ready");
+        let mut gone = entry("session-gone").clone();
+        gone.session_id = "session-ended".into();
+        assert_eq!(&gone, entry("session-ended"));
+        assert!(
+            census
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(sessions, _)| !sessions.contains(&"session-gone".to_string())),
+            "no seat is looked for an ended session"
         );
     }
 

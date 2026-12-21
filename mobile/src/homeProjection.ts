@@ -225,18 +225,24 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
 	return cards.sort(newestFirst((card) => card.view.need?.sinceMs));
 }
 
-/** What an agent asks the person, which only they can answer: an approval,
- * an answer, messages unsent text holds, or a sign-in. */
-const ASKS: ReadonlySet<NeedsPersonStatus["kind"]> = new Set(["approval", "input", "held_prompts", "sign_in"]);
+/** What waits for the person in a session that goes on, as on the desktop: an
+ * approval, an answer, messages unsent text holds, a sign-in, or a turn that
+ * failed. */
+const WAITS: ReadonlySet<NeedsPersonStatus["kind"]> = new Set([
+	"approval",
+	"input",
+	"held_prompts",
+	"sign_in",
+	"error",
+]);
 
 /**
- * Whether the card waits for the person: its agent asks them something in a
- * session that goes on. An error asks nothing, and an agent that exited has
- * no session left to answer in: such a card only says what happened, waits
- * on no one, and counts nowhere.
+ * Whether the card waits for the person: its agent is still there to take
+ * what they do. An agent that exited has no session left to answer in: its
+ * card only says what happened, waits on no one, and counts nowhere.
  */
 export function cardWaits(card: NeedsYouCard): boolean {
-	return ASKS.has(card.status.kind);
+	return WAITS.has(card.status.kind);
 }
 
 /**
