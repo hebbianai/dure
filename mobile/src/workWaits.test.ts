@@ -334,6 +334,7 @@ describe("what waits on the Work list", () => {
 	function draw(
 		sessions: HubProbeSession[],
 		approvalAnswers: CensusModel["approvalAnswers"] = {},
+		search?: CensusModel["search"],
 	) {
 		const open = vi.fn();
 		const openTerminal = vi.fn();
@@ -341,7 +342,7 @@ describe("what waits on the Work list", () => {
 		const answerApproval = vi.fn<(card: NeedsYouCard, choice: AgentApprovalChoice) => void>();
 		document.body.replaceChildren(
 			renderHomeScreen(
-				{ ...model(sessions), approvalAnswers },
+				{ ...model(sessions), approvalAnswers, ...(search ? { search } : {}) },
 				{
 					open,
 					openTerminal,
@@ -381,9 +382,13 @@ describe("what waits on the Work list", () => {
 		// While recovery waits, the row wears no red error badge on its glyph.
 		expect(row("limited").querySelector(".session-row__badge")).toBeNull();
 
+		// Without that, it says the agent reported an error, wears the red
+		// badge, and waits on no one: an error asks the person nothing.
 		draw([session("limited", "error")]);
-		expect(waits()).toHaveLength(1);
-		expect(row("limited").classList).toContain("work-row--waits");
+		expect(waits()).toHaveLength(0);
+		expect(words("limited")).toBe(t("home.needsYou.error"));
+		expect(row("limited").querySelector(".session-row__badge")).not.toBeNull();
+		expect(row("limited").querySelector(".work-row__unread")).toBeNull();
 	});
 
 	it("says on the agent's row when recovery is switching its account", () => {
@@ -635,28 +640,38 @@ describe("what waits on the Work list", () => {
 		]);
 	});
 
-	it("says why an agent stopped, and leads an exited one to its details instead of attaching", () => {
+	it("says why an agent stopped, and leads an exited one, found by Search, to its details instead of attaching", () => {
 		const exit = (code: string) => ({ code, terminal_epoch: "epoch-gone", occurred_unix_ms: String(now) });
-		const { open, info } = draw([
+		const sessions = [
 			session("broke", "error"),
 			session("gone", "exited", { ready: false, terminal_epoch: "epoch-gone", failure: exit("provider_exited") }),
-		]);
+		];
+		draw(sessions);
+		// The list leaves the ended one out, as the desktop's does.
+		expect(row("gone")).toBeNull();
+		const { open, info } = draw(sessions, {}, { query: "" });
+		expect(waits()).toHaveLength(0);
 		expect(words("broke")).toBe(t("home.needsYou.error"));
 		pressRow("broke");
 		expect(open.mock.calls[0][0].session.session_id).toBe("broke");
 
 		expect(words("gone")).toBe(t("home.needsYou.unexpectedExit"));
+		expect(row("gone").querySelector(".work-row__unread")).toBeNull();
 		pressRow("gone");
 		expect(info).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "gone" }));
 		expect(open).toHaveBeenCalledTimes(1);
 
-		draw([
-			session("signed-out", "exited", {
-				ready: false,
-				terminal_epoch: "epoch-gone",
-				failure: exit("provider_exited_at_sign_in"),
-			}),
-		]);
+		draw(
+			[
+				session("signed-out", "exited", {
+					ready: false,
+					terminal_epoch: "epoch-gone",
+					failure: exit("provider_exited_at_sign_in"),
+				}),
+			],
+			{},
+			{ query: "" },
+		);
 		expect(words("signed-out")).toBe(t("home.needsYou.signInExit"));
 	});
 
@@ -688,7 +703,7 @@ describe("what waits on the Work list", () => {
 					terminal_epoch: "epoch-gone",
 					failure: exit("provider_exited_at_sign_in"),
 				}),
-			]);
+			], {}, { query: "" });
 			const ask = (id: string) => row(id)?.querySelector(".work-row__words")?.textContent;
 			expect(ask("server-signed-out")).toBe(words);
 			for (const hidden of ["\u0000", "\u00a0", "\u2060", "\u200b"])

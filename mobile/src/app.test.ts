@@ -5360,7 +5360,7 @@ describe("페어링한 컴퓨터", () => {
     hubCatalogSessions = [
       { ...remoteSession(), session_id: "hub-live", session_name: "배선", workspace_id: "agent-ide", provider_id: "claude-code",
         launch_program: null, box_id: "this-laptop", box_label: "맥북", conversation: true },
-      { ...asking, presentation: { displayState: "error", kind: "agent", activityAt: Date.now() } },
+      { ...asking, presentation: { displayState: "input", kind: "agent", activityAt: Date.now() } },
     ];
     const root = await launch();
     expect(root.querySelectorAll(".work-row--waits")).toHaveLength(1);
@@ -6144,7 +6144,7 @@ describe("the foot's + and computers entry", () => {
     censusReports = [{ server_id: "lab", server_label: "Loopback lab", outcome: { state: "unreachable", code: "x", detail: "y" } }];
     const root = await launch();
     await vi.waitFor(() =>
-      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.someComputers", { n: 1, of: 2 })));
+      expect(pick(root, ".work-foot__count").textContent).toBe(t("work.foot.cantReach", { name: "Loopback lab" })));
     pick(root, ".work-foot__computers").click();
     await settle();
 

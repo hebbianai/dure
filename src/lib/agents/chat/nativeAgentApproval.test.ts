@@ -65,5 +65,19 @@ describe("native agent approvals", () => {
 			},
 		});
 		expect(card.runtime.runtimeGeneration).toBe("terminal-1");
+		expect(card.request.payload).not.toHaveProperty(
+			"presentation.decisionReason",
+		);
+	});
+
+	it("says under the request why the agent asks, as its dialog does", () => {
+		const reason = "Dangerous rm operation on '*'";
+		const card = nativeAgentApprovalCardRequest(
+			{ attentionId: "attention-4", request: { ...request, reason } },
+			{ agentId: "agent-1", terminalEpoch: "terminal-1" },
+		);
+		expect(card.request.payload).toMatchObject({
+			presentation: { description: "cargo test", decisionReason: reason },
+		});
 	});
 });

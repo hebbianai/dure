@@ -139,7 +139,7 @@ import type { NeedsYouCard } from "./homeProjection";
 import { createSharedSeenResults } from "./sharedReadMarks";
 import type { AgentApprovalChoice } from "@/lib/agents/approvalRequest";
 import { attachPullToRefresh } from "./pullToRefresh";
-import { hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
+import { footComputers, hostDown, renderComputersSheet, sheetComputers } from "./computersSheetView";
 import { renderAgentChatScreen } from "./agentChatView";
 import { behindKey, type ConversationBehind, conversationBehind, drawerParts, waitingElsewhere } from "./workDrawer";
 import iconArrowUpRight from "./assets/icon-arrow-up-right.svg";
@@ -2321,7 +2321,7 @@ export function startApp(root: HTMLElement): () => void {
 
   /** Where the computers sheet's two rows lead. The sheet itself is `computersSheetView.ts`. */
   function computersSheet(): HTMLElement {
-    return renderComputersSheet(sheetComputers(state), {
+    return renderComputersSheet(sheetComputers({ ...state, places: home.reach() }), {
       dismiss: nativeBack.bind(() => setState({ computersSheet: false })),
       pair: () => leaveForHomeAction(() => { setState({ computersSheet: false }); void startScan(); }),
       // The form, not 설정's list: the row promises a new connection. Back leads to the list the sheet was over.
@@ -2373,7 +2373,7 @@ export function startApp(root: HTMLElement): () => void {
     }
 
     const reports = state.reports;
-    const computers = sheetComputers(state);
+    const computers = sheetComputers({ ...state, places: home.reach() });
     const unread = unreadHubs(state.hubs, state.hubSessions, state.hubErrors);
     return renderHomeScreen(
       {
@@ -2386,8 +2386,8 @@ export function startApp(root: HTMLElement): () => void {
         current: conversationOf(selectedTerminal(state.screen) ?? state.screen) ??
           (state.screen.kind === "home" || state.screen.kind === "sessions" ? state.lastConversation : undefined),
         search: state.workSearch,
-        // The paired computers and this phone's SSH hosts, and how many of them answer.
-        computers: { paired: computers.length, connected: computers.filter((each) => each.connected).length },
+        // The computers sheet's rows, and how many of them answer.
+        computers: footComputers(computers),
         unread,
         // Not having asked and having asked and found nothing are different
         // facts, and so is "no server answered". `census.ts` owns that

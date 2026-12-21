@@ -3,6 +3,7 @@
 //! that holds logins of its own (#3202).
 
 pub mod claude;
+pub mod claude_reader;
 pub mod collector;
 mod snapshot;
 mod stored_login;

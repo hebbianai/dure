@@ -16,6 +16,7 @@ import {
 	workItemWorks,
 	workScopes,
 } from "./workList";
+import { waitingElsewhere } from "./workDrawer";
 
 const now = 1_700_000_000_000;
 const MINUTE = 60_000;
@@ -463,5 +464,97 @@ describe("Search over the Work list", () => {
 			pinned: 1,
 			computers: ["Alpha Mac", "Beta Mac"],
 		});
+	});
+});
+
+describe("an ended agent on the Work list", () => {
+	/** The Host's record of a provider that exited on its own. */
+	const exit = (id: string, code = "provider_exited") => ({
+		code,
+		terminal_epoch: `epoch-${id}`,
+		occurred_unix_ms: String(now - 5 * MINUTE),
+	});
+	const ended = (id: string) => ({ ready: false, lifecycle: "exited", failure: exit(id) });
+
+	it("leaves it to Search, waiting on no one, whatever ended it", () => {
+		const list = listOf(
+			model([
+				hub("alpha", "Alpha Mac", [
+					agent("asks", "input", { minutes: 30 }),
+					agent("crashed", "exited", { minutes: 2, patch: ended("crashed") }),
+					agent("signed-out", "exited", {
+						minutes: 3,
+						patch: { ...ended("signed-out"), failure: exit("signed-out", "provider_exited_at_sign_in") },
+					}),
+					// What its screen said last no longer holds: the session ended.
+					agent("broke", "error", { minutes: 4, patch: { ready: false, lifecycle: "exited" } }),
+					agent("plain", "exited", { minutes: 5, patch: { ready: false, lifecycle: "exited" } }),
+					// Its Host still lists it, but its provider exited on its own.
+					agent("left", "waiting", { minutes: 6, patch: { failure: exit("left") } }),
+				]),
+			]),
+		);
+		expect(names(list.top)).toEqual(["Agent asks"]);
+		expect(inGroups(list)).toEqual([]);
+		expect(names(list.others)).toEqual([
+			"Agent crashed",
+			"Agent signed-out",
+			"Agent broke",
+			"Agent plain",
+			"Agent left",
+		]);
+		expect(list.others.filter((item) => item.waits)).toEqual([]);
+		// Search still says what ended it.
+		expect(list.others.map((item) => item.card?.status.kind)).toEqual([
+			"unexpected_exit",
+			"sign_in_exit",
+			undefined,
+			undefined,
+			"unexpected_exit",
+		]);
+		// Only the question counts: in Waiting, in the list, and on the back.
+		expect(list.waiting).toBe(1);
+		expect(workScopes(list).waiting).toBe(1);
+		expect(waitingElsewhere(list, undefined)).toBe(1);
+		expect(names(searchWork(list, { query: "", scope: { kind: "waiting" } }))).toEqual(["Agent asks"]);
+		expect(names(searchWork(list, { query: "crashed" }))).toEqual(["Agent crashed"]);
+	});
+
+	it("keeps one the person pinned or talked with, waiting on no one, and an agent that asks on top", () => {
+		const list = listOf(
+			model(
+				[
+					hub("alpha", "Alpha Mac", [
+						agent("asks", "blocked", { minutes: 20 }),
+						agent("kept", "exited", { pinned: true, minutes: 2, patch: ended("kept") }),
+						agent("talked", "exited", { minutes: 3, patch: ended("talked") }),
+					]),
+				],
+				[said("alpha", "Alpha Mac", [talk("talked", 8, "The export is done.")])],
+			),
+		);
+		expect(names(list.top)).toEqual(["Agent asks"]);
+		expect(list.top[0].waits).toBe(true);
+		expect(grouped(list)).toEqual([
+			["(pinned)", "Agent kept"],
+			["Atlas", "Agent talked"],
+		]);
+		expect(inGroups(list).filter((item) => item.waits)).toEqual([]);
+		expect(list.others).toEqual([]);
+		expect(list.waiting).toBe(1);
+		expect(workScopes(list).waiting).toBe(1);
+	});
+
+	it("keeps an agent that reported an error in its group, saying so, waiting on no one", () => {
+		const list = listOf(
+			model([hub("alpha", "Alpha Mac", [agent("broke", "error", { minutes: 2 }), agent("quiet", "working", { minutes: 1 })])]),
+		);
+		expect(list.top).toEqual([]);
+		expect(grouped(list)).toEqual([["Atlas", "Agent quiet", "Agent broke"]]);
+		const broke = inGroups(list).find((item) => workItemName(item) === "Agent broke");
+		expect(broke?.card?.status.kind).toBe("error");
+		expect(broke?.waits).toBe(false);
+		expect(list.waiting).toBe(0);
+		expect(workScopes(list).waiting).toBe(0);
 	});
 });
