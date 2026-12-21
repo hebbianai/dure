@@ -9,6 +9,7 @@ import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 // 시작하게 한다. zustand·Tauri를 몰라 vitest에서 그대로 검증할 수 있다.
 
 import { DEFAULT_SPACE, migrateLegacyDesktopName } from "@/lib/workspace/desktop/desktopNames";
+import { detectDesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 import { normalizePersistedActiveAccounts } from "@/lib/persistence/persistedAccounts";
 import { normalizePersistedAgents } from "@/lib/persistence/persistedAgents";
 import type { KeyChord, ShortcutOverride } from "@/lib/settings/shortcutBindings";
@@ -305,8 +306,9 @@ function normalizeCanonicalPersistedState(
     ),
     pinnedPanes: trueRecord(raw.pinnedPanes),
     shortcutOverrides: shortcutOverrideRecord(raw.shortcutOverrides),
-    // Absent before #3098, and none then; text this app never writes is none.
-    quickMessageShortcut: systemShortcutFrom(raw.quickMessageShortcut),
+    // Absent before #3098, and none then. Text this desktop's recorder never
+    // writes is none, so a key it can't hold never reaches the native side.
+    quickMessageShortcut: systemShortcutFrom(raw.quickMessageShortcut, detectDesktopPlatform()),
     fileTreeSelected: Object.fromEntries(
       Object.entries(recordValue(raw.fileTreeSelected)).flatMap(([root, path]) =>
         typeof path === "string" ? [[root, path] as const] : [],

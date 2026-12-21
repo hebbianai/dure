@@ -132,6 +132,21 @@ describe("menuBarModel", () => {
 		expect(items(held.native.items).filter((each) => each.accelerator !== undefined)).toHaveLength(1);
 	});
 
+	it("gives the row its key only where the menu draws it as that key", () => {
+		const accelerator = (platform: "macos" | "windows" | "linux", shortcut: string) => {
+			const look = { platform, dark: false, pixelRatio: 1 };
+			const model = menuBarModel(facts({ quickMessageShortcut: shortcut, look }));
+			return items(model.native.items).find((each) => each.id === "quick-message")?.accelerator;
+		};
+		expect(accelerator("macos", "Shift+Super+KeyK")).toBe("Shift+Super+KeyK");
+		for (const platform of ["windows", "linux"] as const) {
+			expect(accelerator(platform, "Control+Alt+KeyK"), platform).toBe("Control+Alt+KeyK");
+			// The Windows tray refused a row with the Windows key, and every row
+			// after it went missing.
+			expect(accelerator(platform, "Super+KeyK"), platform).toBeUndefined();
+		}
+	});
+
 	it("lines the rows without an avatar up with the names", () => {
 		const model = menuBarModel(facts({ rows: [row("lead")] }));
 		const blank = pictureKey({ kind: "blank", size: 36 });

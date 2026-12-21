@@ -14,6 +14,7 @@ import {
 	providerGlyph,
 	trayBadge,
 } from "@/lib/menuBar/menuBarPictures";
+import { menuBarAccelerator } from "@/lib/quickMessage/systemShortcut";
 import { type WorkRowPlace, workRowDetails } from "@/lib/work/conversationList";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
 import type { DesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
@@ -74,7 +75,7 @@ export interface MenuBarFacts {
 	/** The number the Dock shows (waitingCount). */
 	count: number;
 	unreadChannels: number;
-	/** The quick message shortcut while the native side holds it. */
+	/** The saved quick message shortcut while the native side holds it. */
 	quickMessageShortcut: string | null;
 	look: { platform: DesktopPlatform; dark: boolean; pixelRatio: number };
 	copy: MenuBarCopy;
@@ -189,8 +190,10 @@ export function menuBarModel({
 	if (unreadChannels > 0) item("channels", copy.channels, avatar(CHANNELS_GLYPH, true), { kind: "channels" });
 	items.push({ kind: "separator" });
 	// Always there: the box opens from here also where no key can be held. The
-	// system draws the key beside it while the key is held.
-	item("quick-message", copy.quickMessage, blank(), { kind: "quickMessage" }, { accelerator: quickMessageShortcut });
+	// system draws the key beside it while the key is held, where it can draw
+	// it as that key.
+	const accelerator = menuBarAccelerator(quickMessageShortcut, look.platform);
+	item("quick-message", copy.quickMessage, blank(), { kind: "quickMessage" }, { accelerator });
 	item("open", copy.open, blank(), { kind: "open" });
 	item("settings", copy.settings, blank(), { kind: "settings" });
 	items.push({ kind: "separator" });

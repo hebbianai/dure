@@ -7,6 +7,7 @@ import {
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
 import { DEFAULT_SPACES_VIEW_OPTIONS } from "@/lib/spaces/spacesViewOptions";
 import { DEFAULT_TERMINAL_LINE_HEIGHT } from "@/lib/terminal/renderer/terminalFont";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 
 describe("resource monitor preference", () => {
   it.each([
@@ -100,6 +101,15 @@ describe("saved quick message shortcut (#3098)", () => {
     { quickMessageShortcut: ["Control+KeyK"] },
   ])("reads %j, which holds no key the app writes, as none", (saved) => {
     expect(normalizePersistedState(saved).quickMessageShortcut).toBeNull();
+  });
+
+  it("reads as none a key this desktop's recorder never writes", () => {
+    // Tests start on Linux, where X11 holds Quote as a keysym no key types.
+    expect(normalizePersistedState({ quickMessageShortcut: "Control+Quote" }).quickMessageShortcut).toBeNull();
+    expect(normalizePersistedState({ quickMessageShortcut: "Control+Numpad1" }).quickMessageShortcut).toBeNull();
+    setDesktopPlatform("macos");
+    expect(normalizePersistedState({ quickMessageShortcut: "Control+Quote" }).quickMessageShortcut).toBe("Control+Quote");
+    expect(normalizePersistedState({ quickMessageShortcut: "Super+Numpad1" }).quickMessageShortcut).toBeNull();
   });
 });
 

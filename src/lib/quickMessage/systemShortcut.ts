@@ -1,10 +1,12 @@
 // A key that opens the quick message box from any app (#3098). The native
 // side holds it system-wide from accelerator text: modifiers, then one key
-// by its physical place (`KeyboardEvent.code`), joined by "+", as
-// "Control+Alt+KeyK". The app's own recorder (shortcutBindings.ts) can't
-// make that text: it reads `event.key`, which Option rewrites on macOS, and
-// it folds Control and Command into one flag. This one reads `event.code`
-// and the four modifiers apart.
+// by its `KeyboardEvent.code` name, joined by "+", as "Control+Alt+KeyK".
+// The app's own recorder (shortcutBindings.ts) can't make that text: it
+// reads `event.key`, which Option rewrites on macOS, and it folds Control and
+// Command into one flag. This one reads the key and the four modifiers apart.
+// macOS holds a key by its place; Windows and X11 hold the key that types a
+// letter on the layout in use, so there a letter is written by the letter it
+// types.
 import {
 	chordEquals,
 	chordFromEvent,
@@ -36,10 +38,14 @@ const key = (mac: string, other: string, typed: string, shifted = typed): System
 /** A key whose cap is what it types. */
 const printed = (cap: string, shifted: string) => key(cap, cap, cap, shifted);
 
-/** Every key a system-wide shortcut may end in, by its `event.code`. Each
- * code is a name the native side's parser reads as that key. Lock keys and
- * the media and volume keys are left out: pressing one also toggles a lock
- * or plays, and a window seldom sees them. */
+/** Every key a system-wide shortcut may end in, by its `event.code`, the
+ * same on every desktop. Each code is a name the native side's parser reads
+ * as that key, and each desktop's native side holds each as a key of its own
+ * (systemShortcut.test.ts holds its tables). Left out: lock keys and the media
+ * and volume keys, which also toggle a lock or play; the keypad, which
+ * Windows holds as other keys (= as E, Enter as Enter) and menus draw as the
+ * digit row; and Print Screen, Pause and F21–F24, which macOS can't hold and
+ * nobody needs. */
 const SYSTEM_KEYS: ReadonlyMap<string, SystemKey> = new Map<string, SystemKey>([
 	...[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((letter) => [`Key${letter}`, key(letter, letter, letter.toLowerCase(), letter)] as const),
 	...[..."0123456789"].map((digit, at) => [`Digit${digit}`, printed(digit, ")!@#$%^&*("[at])] as const),
@@ -69,27 +75,20 @@ const SYSTEM_KEYS: ReadonlyMap<string, SystemKey> = new Map<string, SystemKey>([
 	["ArrowRight", key("→", "→", "ArrowRight")],
 	["ArrowUp", key("↑", "↑", "ArrowUp")],
 	["ArrowDown", key("↓", "↓", "ArrowDown")],
-	["PrintScreen", key("PrtSc", "PrtSc", "PrintScreen")],
-	["Pause", key("Pause", "Pause", "Pause")],
-	...Array.from({ length: 24 }, (_, at) => [`F${at + 1}`, key(`F${at + 1}`, `F${at + 1}`, `F${at + 1}`)] as const),
-	...[..."0123456789"].map((digit) => [`Numpad${digit}`, key(`Num ${digit}`, `Num ${digit}`, digit)] as const),
-	["NumpadAdd", key("Num +", "Num +", "+")],
-	["NumpadSubtract", key("Num −", "Num −", "-")],
-	["NumpadMultiply", key("Num *", "Num *", "*")],
-	["NumpadDivide", key("Num /", "Num /", "/")],
-	["NumpadDecimal", key("Num .", "Num .", ".")],
-	["NumpadEqual", key("Num =", "Num =", "=")],
-	["NumpadEnter", key("⌤", "Num Enter", "Enter")],
+	...Array.from({ length: 20 }, (_, at) => [`F${at + 1}`, key(`F${at + 1}`, `F${at + 1}`, `F${at + 1}`)] as const),
 ]);
 
-/** Keys a desktop's native side can't hold though its parser reads them: it
- * knows no macOS key code for Pause or F21–F24, and no X11 one for the
- * keypad's Enter or =. Refused while recording, rather than kept and then
- * failing. */
+/** A key a desktop's native side can't hold though its parser reads it: X11
+ * holds Quote as a keysym no key types (leftsinglequotemark), so another app
+ * would seem to hold it. Refused while recording, and read as none when
+ * loaded, rather than kept and then failing. */
 const NOT_HELD_ON: Partial<Record<DesktopPlatform, ReadonlySet<string>>> = {
-	macos: new Set(["Pause", "F21", "F22", "F23", "F24"]),
-	linux: new Set(["NumpadEnter", "NumpadEqual"]),
+	linux: new Set(["Quote"]),
 };
+
+/** Whether this desktop's recorder writes a shortcut ending in `code`. */
+const writesKey = (code: string, platform: DesktopPlatform) =>
+	SYSTEM_KEYS.has(code) && !NOT_HELD_ON[platform]?.has(code);
 
 /** The codes as the native side spells them, by their upper case: its parser
  * reads a name in any case. */
@@ -113,13 +112,14 @@ function acceleratorText({ modifiers, code }: SystemShortcut): string {
 	return [...MODIFIERS.filter((modifier) => modifiers.has(modifier)), code].join("+");
 }
 
-/** Accelerator text as this module writes it, or null for text it does not
- * write: another key, a modifier named twice, none of Control, Alt or
- * Command/Super. Names are read in any case, as the native side reads them. */
-function readAccelerator(text: string): SystemShortcut | null {
+/** Accelerator text as this desktop's recorder writes it, or null for text it
+ * does not write there: another key, a modifier named twice, none of
+ * Control, Alt or Command/Super. Names are read in any case, as the native
+ * side reads them. */
+function readAccelerator(text: string, platform: DesktopPlatform): SystemShortcut | null {
 	const parts = text.split("+").map((part) => part.trim());
 	const code = CODE_BY_UPPER.get(parts.pop()?.toUpperCase() ?? "");
-	if (!code) return null;
+	if (!code || !writesKey(code, platform)) return null;
 	const modifiers = new Set<Modifier>();
 	for (const part of parts) {
 		const modifier = MODIFIERS.find((each) => each.toUpperCase() === part.toUpperCase());
@@ -129,11 +129,20 @@ function readAccelerator(text: string): SystemShortcut | null {
 	return holdsTyping(modifiers) ? null : { modifiers, code };
 }
 
-/** A saved shortcut as this module writes it, or null when the value is none
- * it could have written. */
-export function systemShortcutFrom(value: unknown): string | null {
-	const read = typeof value === "string" ? readAccelerator(value) : null;
+/** A saved shortcut as this desktop's recorder writes it, or null when the
+ * value is none it could have written. */
+export function systemShortcutFrom(value: unknown, platform: DesktopPlatform): string | null {
+	const read = typeof value === "string" ? readAccelerator(value, platform) : null;
 	return read ? acceleratorText(read) : null;
+}
+
+/** The shortcut for the menu to draw beside its row, or null where the menu
+ * can't draw it as the key it is: menus on Windows and Linux have no name for
+ * the Windows or Super key, and the Windows tray refused the whole row. */
+export function menuBarAccelerator(accelerator: string | null, platform: DesktopPlatform): string | null {
+	const read = accelerator === null ? null : readAccelerator(accelerator, platform);
+	if (!read || (platform !== "macos" && read.modifiers.has("Super"))) return null;
+	return acceleratorText(read);
 }
 
 /** What a key pressed while recording makes: nothing yet, an end to the
@@ -151,6 +160,8 @@ export type SystemShortcutPress =
 
 export interface SystemShortcutEvent {
 	code: string;
+	/** What the key types on the layout in use. */
+	key: string;
 	ctrlKey: boolean;
 	altKey: boolean;
 	shiftKey: boolean;
@@ -177,6 +188,14 @@ const MODIFIER_CODES = new Set([
 	"FnLock",
 ]);
 
+/** The key as this desktop's native side holds it. A key whose `event.key`
+ * is no ASCII letter (one Control+Alt rewrote, a dead key, another script)
+ * keeps its place, as do the digits and the other keys. */
+function heldCode({ code, key }: SystemShortcutEvent, platform: DesktopPlatform): string {
+	if (platform === "macos" || !/^[a-z]$/i.test(key)) return code;
+	return `Key${key.toUpperCase()}`;
+}
+
 /** Reads one key press while the person records the shortcut on this
  * desktop. */
 export function readSystemShortcut(event: SystemShortcutEvent, platform: DesktopPlatform): SystemShortcutPress {
@@ -187,9 +206,10 @@ export function readSystemShortcut(event: SystemShortcutEvent, platform: Desktop
 	if (event.shiftKey) modifiers.add("Shift");
 	if (event.metaKey) modifiers.add("Super");
 	if (event.code === "Escape" && modifiers.size === 0) return { kind: "cancel" };
-	if (!SYSTEM_KEYS.has(event.code) || NOT_HELD_ON[platform]?.has(event.code)) return { kind: "unsupported" };
+	const code = heldCode(event, platform);
+	if (!writesKey(code, platform)) return { kind: "unsupported" };
 	if (holdsTyping(modifiers)) return { kind: "needsModifier" };
-	return { kind: "shortcut", accelerator: acceleratorText({ modifiers, code: event.code }) };
+	return { kind: "shortcut", accelerator: acceleratorText({ modifiers, code }) };
 }
 
 /** The caps of the four modifiers on this desktop. */
@@ -202,7 +222,7 @@ export function systemModifierCaps(platform: DesktopPlatform): Record<Modifier, 
  * ⌃ ⌥ ⇧ ⌘, elsewhere Ctrl, Alt, Shift, Win or Super, then the key. Null for
  * text this module does not write. */
 export function systemShortcutCaps(accelerator: string, platform: DesktopPlatform): string[] | null {
-	const read = readAccelerator(accelerator);
+	const read = readAccelerator(accelerator, platform);
 	if (!read) return null;
 	const caps = systemModifierCaps(platform);
 	const pressed = SYSTEM_KEYS.get(read.code) as SystemKey;
@@ -234,7 +254,7 @@ export function conflictsWithAppShortcut(
 	overrides: ShortcutOverrides,
 	platform: DesktopPlatform,
 ): boolean {
-	const read = readAccelerator(accelerator);
+	const read = readAccelerator(accelerator, platform);
 	if (!read) return false;
 	const mac = platform === "macos";
 	if (read.modifiers.has(mac ? "Control" : "Super")) return false;
