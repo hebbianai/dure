@@ -132,6 +132,17 @@ export class DureAgentRuntimeSourceActiveError extends Error {
 	}
 }
 
+/** The backend refused a change, and a read of the runtime after it found
+ * the revision the change was asked from: nothing stopped or changed, and the
+ * same change can be asked again (#2662, #2877). The code, message and
+ * details are the backend's. */
+export class DureAgentRuntimeChangeRefusal extends DureBackendRequestError {
+	constructor(refusal: DureBackendRequestError) {
+		super(refusal.code, refusal.message, refusal.failure, refusal.details);
+		this.name = "DureAgentRuntimeChangeRefusal";
+	}
+}
+
 const keptForWriter = ({ code, details }: DureBackendRequestError) =>
 	code === "agent_runtime_source_retained" &&
 	typeof details?.reasonCode === "string" &&

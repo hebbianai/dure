@@ -15,8 +15,15 @@
 // that run alone, taken in turn. Every other gate belongs to
 // one part, so a command added to a gate runs without a change here. A part goes
 // on after a failure and ends red, so that one night names every failure.
+//
+// A part can also run package scripts that the release does not (`nightly`,
+// keyed by the gate of the part whose build they share). They run after the
+// part's release commands, each within a time limit, so that neither a hang nor
+// their builds cost those commands their results. A night they fail is red, and
+// its row says night only: no version waits for them.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -51,6 +58,10 @@ export const PARTS = Object.freeze(
         runner: "macos",
         gates: ["app-core", "process", "sampler", "hub-client", "hmux-mobile-compat"],
         javascript: { scripts: [1, SCRIPT_SHARDS] },
+        // The backend's phone hub serves a phone from real Hmux with no app
+        // (#2346). It builds the product Hmux, whose Ghostty proof only a Mac
+        // builds, and the backend's tests, on the app core build of this job.
+        nightly: { "app-core": ["test:hmux-phone-hub-native"] },
       },
     ],
     [
@@ -104,14 +115,36 @@ export function splitChain(script) {
   return [...commands, current.trim()];
 }
 
+const PACKAGE_SCRIPT = /^(?:corepack )?pnpm (?:run )?([\w:-]+)$/;
+// A package script named anywhere in a command: after a wrapper's `--`, inside
+// `sh -c '…'`, or with arguments.
+const PACKAGE_SCRIPT_CALL = /(?:^|[\s'"(;&|])pnpm (?:run )?([\w:-]+)/g;
+export const NIGHT_ONLY_MINUTES = 30;
+// Runs a command in a process group of its own and stops the whole group, by
+// its recorded id, when its time runs out (exit 124).
+const BOUNDED_GROUP = path.join(repository, "scripts/qa/lib/bounded-owned-process-group.mjs");
+const TIMED_OUT = 124;
+
 /** A package script as the commands it ends up running. */
 export function expand(command, scripts) {
-  const name = command.match(/^(?:corepack )?pnpm (?:run )?([\w:-]+)$/)?.[1];
+  const name = command.match(PACKAGE_SCRIPT)?.[1];
   if (!name || !Object.hasOwn(scripts, name)) return [command];
   const chain = splitChain(scripts[name]);
   // A chain that sets shell variables for its later commands stays whole.
   if (chain.some((part) => /^\w+=\S*$/.test(part))) return [command];
   return chain.flatMap((part) => expand(part, scripts));
+}
+
+/** A package script and every one it names, at any depth. */
+function scriptsRun(name, scripts, named = new Set()) {
+  if (!Object.hasOwn(scripts, name) || named.has(name)) return named;
+  named.add(name);
+  for (const [, called] of scripts[name].matchAll(PACKAGE_SCRIPT_CALL)) scriptsRun(called, scripts, named);
+  return named;
+}
+
+function packageScripts() {
+  return JSON.parse(fs.readFileSync(path.join(repository, "package.json"), "utf8")).scripts;
 }
 
 function invocationText({ command, args }) {
@@ -159,8 +192,36 @@ export function javascriptSelection(role, commands) {
   throw new Error(`unknown JavaScript role: ${JSON.stringify(role)}`);
 }
 
-/** Every gate of the release's plan runs in a part, and in one only. */
-export function checkParts(parts = PARTS, plan = pushGatePlan([...PUSH_GATE_ORDER])) {
+/**
+ * What is wrong with the scripts a part runs besides the release: each shares
+ * the build of one of the part's own gates, exists, and is not one the release
+ * runs.
+ */
+export function nightlyProblems(name, part, plan, scripts) {
+  const problems = [];
+  const released = new Set(plan.flatMap(({ script }) => [...scriptsRun(script, scripts)]));
+  for (const [scope, nightly] of Object.entries(part.nightly ?? {})) {
+    if (!part.gates.includes(scope)) problems.push(`part ${name} runs scripts after ${scope}, which is not one of its gates`);
+    for (const script of nightly) {
+      if (!Object.hasOwn(scripts, script)) problems.push(`part ${name} runs ${script}, which package.json has not`);
+      else if (released.has(script)) problems.push(`part ${name} runs ${script} besides the release, which the release's plan runs already`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * Every gate of the release's plan runs in a part, and in one only, and what a
+ * part runs besides the release is sound (`nightlyProblems`).
+ */
+export function checkParts(parts = PARTS, plan = pushGatePlan([...PUSH_GATE_ORDER]), scripts = packageScripts()) {
+  return [
+    ...gateProblems(parts, plan),
+    ...Object.entries(parts).flatMap(([name, part]) => nightlyProblems(name, part, plan, scripts)),
+  ];
+}
+
+function gateProblems(parts, plan) {
   const problems = [];
   const javascript = plan.find(({ script }) => script === ALL_JAVASCRIPT_GATE_SCRIPT)?.scope;
   if (!javascript) problems.push("the release's plan has no JavaScript gate");
@@ -251,13 +312,17 @@ export function runPart(
 }
 
 function runPartCommands(name, results, { parts, spawn, admit, walk }) {
-  const problems = checkParts(parts);
+  const plan = pushGatePlan([...PUSH_GATE_ORDER]);
+  const problems = gateProblems(parts, plan);
   if (problems.length > 0) throw new Error(problems.join("\n"));
   const part = parts[name];
   if (!part) throw new Error(`unknown part: ${name}; the parts are ${Object.keys(parts).join(", ")}`);
-  const scripts = JSON.parse(fs.readFileSync(path.join(repository, "package.json"), "utf8")).scripts;
+  const scripts = packageScripts();
   const selection = javascriptSelection(part.javascript, javascriptCommands(scripts));
-  const plan = pushGatePlan([...PUSH_GATE_ORDER]);
+  // A script the release does not run can't stop the release's commands of the
+  // part: what is wrong with it is a red row of its own.
+  const nightlyFaults = nightlyProblems(name, part, plan, scripts);
+  const nightly = nightlyFaults.length > 0 ? [] : Object.entries(part.nightly ?? {});
   const timed = (scope, command, start) => {
     const before = Date.now();
     const result = start();
@@ -270,6 +335,7 @@ function runPartCommands(name, results, { parts, spawn, admit, walk }) {
       seconds: Math.round((Date.now() - before) / 1000),
     });
   };
+  for (const fault of nightlyFaults) results.push({ scope: `${name}, night only`, command: fault, status: 1, seconds: 0 });
   // As the release's own runner does, before anything is built.
   const headroom = admit({ label: `full verification part ${name}`, buildClass: "full" });
   if (!headroom.ok) throw new Error(headroom.message);
@@ -288,6 +354,31 @@ function runPartCommands(name, results, { parts, spawn, admit, walk }) {
           timed(scope, `corepack pnpm ${script}`, () => spawn(command, args, options));
         } else {
           console.log(`full verification: ${scope} runs in another part`);
+        }
+        // After the release's last gate, still in its isolated environment.
+        if (script === plan.at(-1).script) {
+          for (const [gate, names] of nightly) {
+            for (const nightlyScript of names) {
+              timed(`${gate}, night only`, `corepack pnpm ${nightlyScript}`, () => {
+                // A limit on the direct child alone would leave cargo and Hmux
+                // running in the isolated home that the walk removes next.
+                const control = fs.mkdtempSync(path.join(os.tmpdir(), "full-verification-night-only-"));
+                try {
+                  const result = spawn(
+                    process.execPath,
+                    [BOUNDED_GROUP, "run", control, "--timeout-seconds", String(NIGHT_ONLY_MINUTES * 60), "--", command, ...args.with(1, nightlyScript)],
+                    options,
+                  );
+                  if (result.status === TIMED_OUT) {
+                    console.error(`full verification: ${nightlyScript} ran out of its ${NIGHT_ONLY_MINUTES} minutes; its processes were stopped`);
+                  }
+                  return result;
+                } finally {
+                  fs.rmSync(control, { recursive: true, force: true });
+                }
+              });
+            }
+          }
         }
         return { status: 0 };
       },
@@ -309,12 +400,14 @@ function main([argument]) {
     return 0;
   }
   if (argument === "--list") {
-    const scripts = JSON.parse(fs.readFileSync(path.join(repository, "package.json"), "utf8")).scripts;
-    const commands = javascriptCommands(scripts);
+    const commands = javascriptCommands(packageScripts());
     for (const [name, part] of Object.entries(PARTS)) {
       console.log(`\n## ${name} (${part.runner})`);
       for (const scope of part.gates) console.log(`- gate ${scope}`);
       for (const entry of javascriptSelection(part.javascript, commands)) console.log(`- ${describe(entry)}`);
+      for (const [scope, names] of Object.entries(part.nightly ?? {})) {
+        for (const nightly of names) console.log(`- then, night only, on the build of ${scope}: pnpm ${nightly}`);
+      }
     }
   }
   return 0;
