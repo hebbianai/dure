@@ -49,6 +49,7 @@ const candidate = {
 	agentId: AGENT,
 	sessionId: "session-1",
 	name: "docs",
+	profileId: "local",
 	fromVersion: "0.2.142",
 	toVersion: "0.2.150",
 };
