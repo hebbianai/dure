@@ -6,15 +6,13 @@ import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { readFile } from "@/lib/ipc/files";
-import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { openWorkForQa } from "@/lib/qa/openWorkForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import {
 	type AttachmentsFixture,
 	runAttachments,
 } from "@/qa/workComposerAttachments";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
-import { agentKey } from "@/lib/work/conversationList";
-import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { getDockview } from "@/lib/workspace/dock/dockRegistry";
 import { durableAppStorage, useStore } from "@/store";
 
@@ -622,10 +620,7 @@ async function run(report: Report) {
 	await waitFor("The agent did not appear", () =>
 		useStore.getState().agents.some((candidate) => candidate.id === id),
 	);
-	useWindowSidebarStore.getState().setTab("work");
-	useWorkConversationStore
-		.getState()
-		.select(agentKey(LOCAL_BACKEND_PROFILE, id));
+	openWorkForQa(id);
 	const binding = useStore
 		.getState()
 		.agents.find((candidate) => candidate.id === id)?.runtimeBinding;
@@ -702,7 +697,7 @@ async function run(report: Report) {
 	await captureBoth(step, "host-outdated-pane", () => ({
 		working: working(id),
 	}));
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkForQa();
 	await waitFor(
 		"The Work detail did not name Refresh",
 		() => offered(workParts()),

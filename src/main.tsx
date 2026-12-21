@@ -129,167 +129,23 @@ const imePreeditQa =
 const renderAppRoot = () =>
 	root.render(
 		<AppErrorBoundary label="app">
-			<WindowMotion>
+			<WindowMotion
+				always={import.meta.env.DEV && qaParams.has("qaAgentStatusMarks")}
+			>
 				<TeamSpaceRoot>
 					<App />
 				</TeamSpaceRoot>
 			</WindowMotion>
 		</AppErrorBoundary>,
 	);
-// Design Mode B단계 실기 프로브 — qa.autorun에 designmode가 있을 때만 돈다.
 if (import.meta.env.DEV) {
-	if (qaParams.has("qaProgramStatusSpaces")) {
-		void import("./qa/programStatusSpaces").then((probe) =>
-			probe.runProgramStatusSpacesProbe(),
-		);
-	}
-	if (qaParams.has("qaContentSecurityPolicy")) {
-		void import("./qa/contentSecurityPolicy").then((probe) =>
-			probe.runContentSecurityPolicyProbe(),
-		);
-	}
-	if (qaParams.has("qaStorageSettings")) {
-		void import("./qa/storageSettings").then((probe) =>
-			probe.runStorageSettingsProbe(),
-		);
-	}
-	if (qaParams.has("qaLaunchFeatureSettings")) {
-		void import("./qa/launchFeatureSettings").then((probe) =>
-			probe.runLaunchFeatureSettingsProbe(),
-		);
-	}
-	if (qaParams.has("qaWorkConversationImages")) {
-		void import("./qa/workConversationImages").then((probe) =>
-			probe.runWorkConversationImagesProbe(),
-		);
-	}
-	if (qaParams.has("qaWorkFileLinks"))
-		void import("./qa/workFileLinks").then((probe) => probe.runWorkFileLinksProbe());
-	if (qaParams.has("qaConversationRhythm")) {
-		void import("./qa/conversationRhythm").then((probe) =>
-			probe.runConversationRhythmProbe(),
-		);
-	}
-	if (qaParams.has("qaBackendReleaseChip")) {
-		void import("./qa/backendReleaseChip").then((probe) =>
-			probe.runBackendReleaseChipProbe(),
-		);
-	}
-	if (qaParams.has("qaCliRehostWindow")) {
-		void import("./qa/cliRehostWindow").then((probe) =>
-			probe.runCliRehostWindowProbe(),
-		);
-	}
-	if (qaParams.has("qaHeavyAgentSeed")) {
-		void import("./qa/heavyAgentSeed").then((probe) =>
-			probe.runHeavyAgentSeedProbe(),
-		);
-	}
-	if (qaParams.has("qaWorkLargeWindow")) {
-		void import("./qa/workLargeWindow").then((probe) =>
-			probe.runWorkLargeWindowProbe(),
-		);
-	}
-	if (qaParams.has("qaWorkViewWindows")) {
-		void import("./qa/workViewWindows").then((probe) =>
-			probe.runWorkViewWindowsProbe(),
-		);
-	}
-	if (qaParams.has("qaWorkViewLive")) {
-		void import("./qa/workViewLive").then((probe) =>
-			probe.runWorkViewLiveProbe(),
-		);
-	}
-	if (qaParams.has("qaWorkComposerQueue")) {
-		void import("./qa/workComposerQueue").then((probe) =>
-			probe.runWorkComposerQueueProbe(),
-		);
-	}
-	if (qaParams.has("qaFeedbackPanes")) {
-		void import("./qa/feedbackPanes").then(async (probe) => {
-			if (!(await cliServer))
-				throw new Error("Feedback QA requires CLI observers");
-			await probe.runFeedbackPaneProbe();
+	void import("./qa/qaProbeRegistry").then(({ dispatchQaUrlProbes }) => {
+		dispatchQaUrlProbes(qaParams, {
+			windowRoleKind: windowRole.kind,
+			cliServer,
+			restartParticipant,
 		});
-	}
-	if (qaParams.has("qaPaneAppRestart")) {
-		void import("./qa/paneAppRestart").then(async (probe) => {
-			if (!(await cliServer) || !(await restartParticipant))
-				throw new Error(
-					"Pane restart QA requires CLI and restart participants",
-				);
-			await probe.runPaneAppRestartProbe();
-		});
-	}
-	if (qaParams.has("qaRecoveryAdmission")) {
-		void import("./qa/recoveryAdmission").then(async (probe) => {
-			if (!(await cliServer))
-				throw new Error("Recovery QA requires CLI observers");
-			await probe.runRecoveryAdmissionProbe();
-		});
-	}
-	if (qaParams.has("qaManagedSuccessorAdoption")) {
-		void import("./qa/managedSuccessorAdoption").then(async (probe) => {
-			if (!(await cliServer))
-				throw new Error("Successor QA requires CLI observers");
-			await probe.runManagedSuccessorAdoptionProbe();
-		});
-	}
-	if (qaParams.has("qaMobileSimulator")) {
-		void import("./qa/mobileSimulator").then((probe) =>
-			probe.runMobileSimulatorProbe(),
-		);
-	}
-	if (qaParams.has("qaBrowserPanel")) {
-		void import("./qa/browserPanel").then((probe) =>
-			probe.runBrowserPanelProbe(),
-		);
-	}
-	if (qaParams.has("qaChatDraftWindows")) {
-		void import("./qa/chatDraftWindows").then(async (probe) => {
-			if (!(await cliServer))
-				throw new Error("Chat draft QA requires CLI observers");
-			await probe.runChatDraftWindowsProbe();
-		});
-	}
-	if (qaParams.has("qaChatProviderExit")) {
-		void import("./qa/chatProviderExit").then((probe) =>
-			probe.runChatProviderExitProbe(),
-		);
-	}
-	if (qaParams.has("qaChatTurnFailure")) {
-		void import("./qa/chatTurnFailure").then((probe) =>
-			probe.runChatTurnFailureProbe(),
-		);
-	}
-	if (qaParams.has("qaChatHeldPrompt")) {
-		void import("./qa/chatHeldPrompt").then((probe) =>
-			probe.runChatHeldPromptProbe(),
-		);
-	}
-	if (
-		qaParams.has("qaChatLargeWindow") &&
-		windowRole.kind !== "sessionWindow"
-	) {
-		void import("./qa/chatLargeWindow").then((probe) =>
-			probe.runChatLargeWindowProbe(),
-		);
-	}
-	if (qaParams.has("qaManagedRehostSync")) {
-		void import("./qa/managedRehostSync").then(async (probe) => {
-			if (!(await cliServer))
-				throw new Error("Rehost QA requires CLI observers");
-			await probe.runManagedRehostSyncProbe();
-		});
-	}
-	void import("./qa/designModeProbe").then((probe) =>
-		probe.maybeRunDesignModeProbe(),
-	);
-	if (qaParams.has("qaFloatingPaneDrag")) {
-		void import("./qa/floatingPaneDragProbe").then((probe) =>
-			probe.runFloatingPaneDragProbe(),
-		);
-	}
+	});
 }
 
 if (import.meta.env.DEV && qaParams.has("qaProjectRepository")) {

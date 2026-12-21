@@ -37,6 +37,9 @@ export interface WaitActions {
 	 * that exited cannot be opened, so its row leads here.
 	 */
 	readonly info?: (row: UnifiedRow) => void;
+	/** What the button that calls `open` says, where "Open" would not say
+	 * what opens: in the agent's own conversation (#3113). */
+	readonly openLabel?: string;
 	/** Without it an approval's row only opens the agent. */
 	readonly answerApproval?: (card: NeedsYouCard, choice: AgentApprovalChoice) => void;
 	/** Accept or decline a server key. Without it the card only shows it. */
@@ -182,7 +185,7 @@ export function renderApprovalRow(
 	const open = element(
 		"button",
 		inTerminal ? "needs-you__action needs-you__action--primary" : "needs-you__action needs-you__action--aside",
-		inTerminal ? t("chat.openTerminal") : t("home.needsYou.open"),
+		inTerminal ? t("chat.openTerminal") : (actions.openLabel ?? t("home.needsYou.open")),
 	);
 	open.type = "button";
 	open.addEventListener("click", () => (inTerminal ? terminal : actions.open)(row.source));

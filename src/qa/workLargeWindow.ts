@@ -2,13 +2,12 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
 import { webviewStorageOptions } from "@/lib/ipc/core";
-import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { openWorkForQa } from "@/lib/qa/openWorkForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import {
 	useWindowSidebarStore,
 	windowMainView,
 } from "@/lib/sidebar/windowSidebarStore";
-import { agentKey } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
 import {
@@ -257,10 +256,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		// Each theme starts from the same place: the Work view in front of
 		// the Space that was shown, the lead selected.
 		useStore.getState().setActiveSpace(shownSpaceId, "mount");
-		useWindowSidebarStore.getState().setTab("work");
-		useWorkConversationStore
-			.getState()
-			.select(agentKey(LOCAL_BACKEND_PROFILE, started.agentId));
+		openWorkForQa(started.agentId);
 		await holdTheme(theme);
 		await settle(`The ${theme} Work view did not settle`, () => {
 			const current = facts();

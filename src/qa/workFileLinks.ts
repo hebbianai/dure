@@ -3,8 +3,8 @@ import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
+import { openWorkForQa } from "@/lib/qa/openWorkForQa";
 import { qaLog } from "@/lib/qa/qaLog";
-import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { agentKey } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useStore } from "@/store";
@@ -133,7 +133,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 	useStore.setState((state) => ({
 		agents: [...state.agents, ...fixture.agents],
 	}));
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkForQa();
 	await waitFor(
 		"The ended agents did not read Exited",
 		() =>
