@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tauri::utils::config::{Config, WindowConfig};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, Runtime, Webview, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, Runtime, Webview, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
 };
 use tauri_plugin_global_shortcut::Shortcut;
 
@@ -36,9 +36,16 @@ const SHOWN_EVENT: &str = "quick-message:shown";
 /// [`QuickMessageShortcutState`]: Settings says in whichever window it is open
 /// what the system answered, and the menu bar's row shows the key held.
 const SHORTCUT_EVENT: &str = "quick-message:shortcut";
-/// The box's size, in logical points.
-const WIDTH: f64 = 640.0;
-const FIRST_HEIGHT: f64 = 120.0;
+/// The box's size, in logical points. Its window is the box and, around it,
+/// the see-through room the page leaves for the box's shadow: 28 points on
+/// each side, 20 above and 40 below. The page's `QUICK_MESSAGE_ROOM` is the
+/// other half of this.
+const BOX_WIDTH: f64 = 616.0;
+const ROOM_WIDTH: f64 = 56.0;
+const ROOM_HEIGHT: f64 = 60.0;
+const WIDTH: f64 = BOX_WIDTH + ROOM_WIDTH;
+/// What the plain box asks for first, its room included.
+const FIRST_HEIGHT: f64 = 164.0;
 const MIN_HEIGHT: f64 = 80.0;
 const MAX_HEIGHT: f64 = 640.0;
 /// The box's top sits this share of its monitor's height below the
@@ -90,6 +97,8 @@ pub(crate) struct QuickMessage {
     said: Mutex<QuickMessageShortcutState>,
     /// When the box last lost the focus while it was on screen.
     blurred: Mutex<Option<Instant>>,
+    /// How the box Rust built last is drawn.
+    form: Mutex<Form>,
     /// macOS: the app that was in front when the box came forward over it.
     #[cfg(target_os = "macos")]
     front: Mutex<Option<front::OtherApp>>,
@@ -318,11 +327,43 @@ pub(crate) fn quick_message_resize<R: Runtime>(
         Ok(Some(monitor)) => fitted_height(height, f64::from(corner.y), &monitor),
         _ => height,
     };
+    // Linux: GTK alone, in one change, keeping the top-left corner. With
+    // tao's resize and a move back to the corner besides, GTK sometimes did
+    // not shrink the window at all. The command is not async: it runs on the
+    // main thread, as GTK must.
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        gtk_size(&window, width, height)
+    }
+    #[cfg(not(all(target_os = "linux", not(test))))]
+    {
+        window
+            .set_size(tauri::LogicalSize::new(width, height))
+            .map_err(unavailable)?;
+        // macOS keeps a window's bottom edge where it was when its size changes.
+        window.set_position(corner).map_err(unavailable)
+    }
+}
+
+/// Linux: GTK makes a window that cannot be resized exactly the height its
+/// content asks for, and never shorter than its default height. A webview
+/// asks for none, and GTK then gives the window 200 points; tao sets the
+/// default height once, when it builds the window. So the box could never be
+/// shorter than 200, nor, once taller, shorter than its first height. The
+/// box's content asks for the size the page asks for, and the default size
+/// follows it. Main thread only.
+#[cfg(all(target_os = "linux", not(test)))]
+fn gtk_size<R: Runtime>(window: &WebviewWindow<R>, width: f64, height: f64) -> Result<(), String> {
+    use gtk::prelude::{GtkWindowExt, WidgetExt};
+    let (width, height) = (width.round() as i32, height.round() as i32);
     window
-        .set_size(LogicalSize::new(width, height))
-        .map_err(unavailable)?;
-    // macOS keeps a window's bottom edge where it was when its size changes.
-    window.set_position(corner).map_err(unavailable)
+        .default_vbox()
+        .map_err(unavailable)?
+        .set_size_request(width, height);
+    let gtk = window.gtk_window().map_err(unavailable)?;
+    gtk.set_default_size(width, height);
+    gtk.resize(width, height);
+    Ok(())
 }
 
 fn full_window_caller<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), String> {
@@ -425,32 +466,90 @@ fn shown_alone<'a>(windows: impl IntoIterator<Item = (&'a str, bool)>) -> bool {
     )
 }
 
+/// How the box's window is drawn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Form {
+    /// See-through around the box, with room for its shadow.
+    #[default]
+    SeeThrough,
+    /// Linux with no compositor, which draws no window see-through: the window
+    /// is the box alone, and its page paints the pane's surface to its edge.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Opaque,
+}
+
+impl Form {
+    /// The window's width, in logical points.
+    fn width(self) -> f64 {
+        match self {
+            Form::SeeThrough => WIDTH,
+            Form::Opaque => BOX_WIDTH,
+        }
+    }
+
+    /// The window's first height, in logical points.
+    fn first_height(self) -> f64 {
+        match self {
+            Form::SeeThrough => FIRST_HEIGHT,
+            Form::Opaque => FIRST_HEIGHT - ROOM_HEIGHT,
+        }
+    }
+}
+
+/// The form of a box built now. Linux: the desktop draws a window see-through
+/// only while a compositor runs; GDK says so on the main thread.
+#[cfg(all(target_os = "linux", not(test)))]
+fn form<R: Runtime>(app: &AppHandle<R>) -> Form {
+    let (answer, answered) = mpsc::channel();
+    let asked = app.run_on_main_thread(move || {
+        let composited = gtk::gdk::Screen::default().is_none_or(|screen| screen.is_composited());
+        let _ = answer.send(composited);
+    });
+    match asked.ok().and_then(|()| answered.recv().ok()) {
+        Some(false) => Form::Opaque,
+        _ => Form::SeeThrough,
+    }
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+fn form<R: Runtime>(_app: &AppHandle<R>) -> Form {
+    Form::SeeThrough
+}
+
 /// The app's page in the box.
-fn page() -> WebviewUrl {
-    WebviewUrl::App("index.html?quickMessage=1".into())
+fn page(form: Form) -> WebviewUrl {
+    match form {
+        Form::SeeThrough => WebviewUrl::App("index.html?quickMessage=1".into()),
+        Form::Opaque => WebviewUrl::App("index.html?quickMessage=1&opaque=1".into()),
+    }
 }
 
 /// The box: small, hidden until shown, over every other window and on every
 /// workspace, with nothing drawn around the page. It keeps the main window's
 /// storage, so its page reads the same settings.
-fn window_config(config: &Config) -> Result<WindowConfig, String> {
-    let storage = crate::webview_storage::window_config(config, QUICK_MESSAGE_LABEL, page())
+fn window_config(config: &Config, form: Form) -> Result<WindowConfig, String> {
+    let storage = crate::webview_storage::window_config(config, QUICK_MESSAGE_LABEL, page(form))
         .map_err(unavailable)?;
     Ok(WindowConfig {
         title: config.product_name.clone().unwrap_or_default(),
-        width: WIDTH,
-        height: FIRST_HEIGHT,
+        width: form.width(),
+        height: form.first_height(),
         resizable: false,
         maximizable: false,
         minimizable: false,
-        transparent: true,
+        transparent: form == Form::SeeThrough,
         decorations: false,
         shadow: false,
         always_on_top: true,
         skip_taskbar: true,
         visible_on_all_workspaces: true,
         visible: false,
-        focus: false,
+        // Linux: tao builds a window that is not to take the focus with
+        // accept-focus off and turns it on only once the window has drawn,
+        // so the first show could not take the focus. macOS and Windows keep
+        // it off: there a window built focused can take the keyboard from
+        // the main window.
+        focus: cfg!(target_os = "linux"),
         // As in the main window, files dropped on the page reach the page.
         drag_drop_enabled: false,
         // A click on the box while another app is in front reaches its page.
@@ -460,10 +559,25 @@ fn window_config(config: &Config) -> Result<WindowConfig, String> {
 }
 
 fn build<R: Runtime>(app: &AppHandle<R>, state: &QuickMessage) -> Result<WebviewWindow<R>, String> {
-    let config = window_config(app.config())?;
+    let form = form(app);
+    let config = window_config(app.config(), form)?;
     let window = WebviewWindowBuilder::from_config(app, &config)
         .and_then(WebviewWindowBuilder::build)
         .map_err(unavailable)?;
+    // Linux: the box is its first height from its first show, not GTK's 200.
+    #[cfg(all(target_os = "linux", not(test)))]
+    {
+        let built = window.clone();
+        let fitted = app.run_on_main_thread(move || {
+            if let Err(error) = gtk_size(&built, form.width(), form.first_height()) {
+                eprintln!("[quick-message] the box keeps GTK's size: {error}");
+            }
+        });
+        if let Err(error) = fitted {
+            eprintln!("[quick-message] the box keeps GTK's size: {error}");
+        }
+    }
+    *lock(&state.form) = form;
     state.record(app);
     // The app's last other window may have closed while the box was being
     // built, before the box counted as a window: it would keep the app open
@@ -607,11 +721,19 @@ fn show<R: Runtime>(
     if place {
         // It was hidden: the app in front now is the one it comes over.
         state.note_front();
-        if let Some(spot) = spot(app) {
+        let width = lock(&state.form).width();
+        if let Some(spot) = spot(app, width) {
             if let Err(error) = quick.set_position(spot) {
                 eprintln!("[quick-message] the box shows where it was: {error}");
             }
         }
+    }
+    // Linux: the window manager forgets the workspaces of a window that
+    // hides, so the box, made sticky once when built, would show again on
+    // one workspace only.
+    #[cfg(target_os = "linux")]
+    if let Err(error) = quick.set_visible_on_all_workspaces(true) {
+        eprintln!("[quick-message] the box shows on one workspace: {error}");
     }
     quick.show().map_err(unavailable)?;
     if let Err(error) = quick.set_focus() {
@@ -809,8 +931,15 @@ mod tests {
     }
 
     #[test]
-    fn the_box_shows_the_apps_page_asking_for_the_box() {
-        assert_eq!(page(), WebviewUrl::App("index.html?quickMessage=1".into()));
+    fn the_box_shows_the_apps_page_asking_for_the_box_and_for_no_room_when_opaque() {
+        assert_eq!(
+            page(Form::SeeThrough),
+            WebviewUrl::App("index.html?quickMessage=1".into())
+        );
+        assert_eq!(
+            page(Form::Opaque),
+            WebviewUrl::App("index.html?quickMessage=1&opaque=1".into())
+        );
     }
 
     #[test]
@@ -831,35 +960,48 @@ mod tests {
             data_directory: Some("configured-directory".into()),
             ..Default::default()
         }];
+        let see_through = WindowConfig {
+            label: QUICK_MESSAGE_LABEL.into(),
+            url: page(Form::SeeThrough),
+            title: "Dure".into(),
+            // The box's 616 points and the room for its shadow.
+            width: 672.0,
+            height: FIRST_HEIGHT,
+            resizable: false,
+            maximizable: false,
+            minimizable: false,
+            transparent: true,
+            decorations: false,
+            shadow: false,
+            always_on_top: true,
+            skip_taskbar: true,
+            visible_on_all_workspaces: true,
+            visible: false,
+            focus: cfg!(target_os = "linux"),
+            drag_drop_enabled: false,
+            accept_first_mouse: true,
+            data_store_identifier: Some([7; 16]),
+            data_directory: Some("configured-directory".into()),
+            ..WindowConfig::default()
+        };
         assert_eq!(
-            window_config(&config).unwrap(),
+            window_config(&config, Form::SeeThrough).unwrap(),
+            see_through
+        );
+        // With no compositor: the box alone, its page painted to the edge.
+        assert_eq!(
+            window_config(&config, Form::Opaque).unwrap(),
             WindowConfig {
-                label: QUICK_MESSAGE_LABEL.into(),
-                url: page(),
-                title: "Dure".into(),
-                width: 640.0,
-                height: 120.0,
-                resizable: false,
-                maximizable: false,
-                minimizable: false,
-                transparent: true,
-                decorations: false,
-                shadow: false,
-                always_on_top: true,
-                skip_taskbar: true,
-                visible_on_all_workspaces: true,
-                visible: false,
-                focus: false,
-                drag_drop_enabled: false,
-                accept_first_mouse: true,
-                data_store_identifier: Some([7; 16]),
-                data_directory: Some("configured-directory".into()),
-                ..WindowConfig::default()
+                url: page(Form::Opaque),
+                width: 616.0,
+                height: FIRST_HEIGHT - 60.0,
+                transparent: false,
+                ..see_through.clone()
             }
         );
 
         config.app.windows.clear();
-        let refused = window_config(&config).unwrap_err();
+        let refused = window_config(&config, Form::SeeThrough).unwrap_err();
         assert!(
             refused.starts_with("quick_message_unavailable: "),
             "{refused}"

@@ -3,15 +3,15 @@
 
 use tauri::{AppHandle, LogicalPosition, Monitor, PhysicalPosition, Position, Runtime};
 
-use super::{MAX_HEIGHT, MIN_HEIGHT, TOP_SHARE, WIDTH};
+use super::{MAX_HEIGHT, MIN_HEIGHT, TOP_SHARE};
 
 /// The room, in logical points, kept between the box and the edges of its
 /// monitor's work area.
 const EDGE: f64 = 12.0;
 
-/// The box's spot on the monitor with the pointer, as this platform's
-/// windows take a position.
-pub(super) fn spot<R: Runtime>(app: &AppHandle<R>) -> Option<Position> {
+/// The spot of the box's window, `width` logical points wide, on the monitor
+/// with the pointer, as this platform's windows take a position.
+pub(super) fn spot<R: Runtime>(app: &AppHandle<R>, width: f64) -> Option<Position> {
     let displays: Vec<Display> = app
         .available_monitors()
         .ok()?
@@ -29,7 +29,7 @@ pub(super) fn spot<R: Runtime>(app: &AppHandle<R>) -> Option<Position> {
         .cursor_position()
         .ok()
         .map(|pointer| (pointer.x, pointer.y));
-    place(&displays, primary, pointer, DESKTOP_IN_PIXELS)
+    place(&displays, primary, pointer, DESKTOP_IN_PIXELS, width)
         .map(|spot| position(spot, DESKTOP_IN_PIXELS))
 }
 
@@ -139,7 +139,8 @@ fn sane(scale: f64) -> f64 {
     }
 }
 
-/// Where the box's top-left corner goes, in the desktop's coordinates: on the
+/// Where the top-left corner of the box's window, `width` logical points
+/// wide, goes, in the desktop's coordinates: on the
 /// monitor with the pointer, or else on the primary one, centred, its top
 /// [`TOP_SHARE`] of the monitor's height down. On a monitor too short for
 /// that, the top goes up until the tallest box still ends above the work
@@ -151,6 +152,7 @@ fn place(
     primary: Option<usize>,
     pointer: Option<(f64, f64)>,
     in_pixels: bool,
+    width: f64,
 ) -> Option<(f64, f64)> {
     let primary = primary.filter(|index| *index < displays.len()).unwrap_or(0);
     let pointer_scale = sane(displays.get(primary)?.scale);
@@ -168,7 +170,7 @@ fn place(
     let area = pointer
         .and_then(|pointer| areas.iter().find(|area| area.holds(pointer)))
         .unwrap_or(&areas[primary]);
-    let width = WIDTH * area.per_point;
+    let width = width * area.per_point;
     let lowest = area.work_y + area.work_height - (MAX_HEIGHT + EDGE) * area.per_point;
     let highest = area.work_y + EDGE * area.per_point;
     Some((
@@ -189,6 +191,7 @@ fn position((x, y): (f64, f64), in_pixels: bool) -> Position {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quick_message::{BOX_WIDTH, WIDTH};
 
     /// A monitor whose work area is all of it.
     fn display(x: f64, y: f64, width: f64, height: f64, scale: f64) -> Display {
@@ -219,12 +222,18 @@ mod tests {
         // box from there would end at 809. The top goes up to 728 - 652.
         let short = [with_bars(display(0.0, 0.0, 1366.0, 768.0, 1.0), 0.0, 40.0)];
         for in_pixels in [false, true] {
-            assert_eq!(place(&short, Some(0), None, in_pixels), Some((363.0, 76.0)));
+            assert_eq!(
+                place(&short, Some(0), None, in_pixels, WIDTH),
+                Some((347.0, 76.0))
+            );
         }
         // 1920 x 1080 at 150% on Windows, a 60 px taskbar: 652 points are 978
         // pixels, so the top is 1020 - 978.
         let scaled = [with_bars(display(0.0, 0.0, 1920.0, 1080.0, 1.5), 0.0, 60.0)];
-        assert_eq!(place(&scaled, Some(0), None, true), Some((480.0, 42.0)));
+        assert_eq!(
+            place(&scaled, Some(0), None, true, WIDTH),
+            Some((456.0, 42.0))
+        );
         // A 1280 x 800 point Mac at scale 2 with a 25 point menu bar and a
         // 70 point Dock: the work area ends at 730, so the top is 78.
         let mac = [with_bars(
@@ -232,19 +241,25 @@ mod tests {
             50.0,
             140.0,
         )];
-        assert_eq!(place(&mac, Some(0), None, false), Some((320.0, 78.0)));
+        assert_eq!(
+            place(&mac, Some(0), None, false, WIDTH),
+            Some((304.0, 78.0))
+        );
     }
 
     #[test]
     fn the_box_never_starts_above_the_work_area() {
         // Too short for the tallest box at all: under the menu bar's edge.
         let tiny = [with_bars(display(0.0, 0.0, 1024.0, 600.0, 1.0), 30.0, 0.0)];
-        assert_eq!(place(&tiny, Some(0), None, true), Some((192.0, 42.0)));
+        assert_eq!(
+            place(&tiny, Some(0), None, true, WIDTH),
+            Some((176.0, 42.0))
+        );
         // A tall monitor keeps the box 22% down, clear of its menu bar.
         let tall = [with_bars(display(0.0, 0.0, 1920.0, 1200.0, 1.0), 30.0, 0.0)];
         assert_eq!(
-            place(&tall, Some(0), None, true),
-            Some((640.0, 1200.0 * 0.22))
+            place(&tall, Some(0), None, true, WIDTH),
+            Some((624.0, 1200.0 * 0.22))
         );
     }
 
@@ -267,11 +282,17 @@ mod tests {
         let one = [display(0.0, 0.0, 1920.0, 1080.0, 1.0)];
         for in_pixels in [false, true] {
             assert_eq!(
-                place(&one, Some(0), Some((100.0, 100.0)), in_pixels),
-                Some((640.0, 1080.0 * 0.22))
+                place(&one, Some(0), Some((100.0, 100.0)), in_pixels, WIDTH),
+                Some((624.0, 1080.0 * 0.22))
+            );
+            // The opaque box on Linux has no room around it: its card sits
+            // where the see-through window's card does.
+            assert_eq!(
+                place(&one, Some(0), Some((100.0, 100.0)), in_pixels, BOX_WIDTH),
+                Some((652.0, 1080.0 * 0.22))
             );
         }
-        assert_eq!(place(&[], None, Some((1.0, 1.0)), false), None);
+        assert_eq!(place(&[], None, Some((1.0, 1.0)), false, WIDTH), None);
     }
 
     /// macOS and Linux: each monitor's pixels at its own scale, the pointer's
@@ -286,13 +307,13 @@ mod tests {
         ];
         // The pointer at (1500, 100) points, on the second monitor.
         assert_eq!(
-            place(&displays, Some(0), Some((3000.0, 200.0)), false),
-            Some((1440.0 + 640.0, 1080.0 * 0.22))
+            place(&displays, Some(0), Some((3000.0, 200.0)), false, WIDTH),
+            Some((1440.0 + 624.0, 1080.0 * 0.22))
         );
         // At (100, 100) points, on the primary one.
         assert_eq!(
-            place(&displays, Some(0), Some((200.0, 200.0)), false),
-            Some((400.0, 900.0 * 0.22))
+            place(&displays, Some(0), Some((200.0, 200.0)), false, WIDTH),
+            Some((384.0, 900.0 * 0.22))
         );
 
         // A primary monitor at scale 1, and one at scale 2 (2560 x 1440 points)
@@ -302,13 +323,13 @@ mod tests {
             display(3840.0, 0.0, 5120.0, 2880.0, 2.0),
         ];
         assert_eq!(
-            place(&displays, Some(0), Some((2000.0, 500.0)), false),
-            Some((1920.0 + 960.0, 1440.0 * 0.22))
+            place(&displays, Some(0), Some((2000.0, 500.0)), false, WIDTH),
+            Some((1920.0 + 944.0, 1440.0 * 0.22))
         );
     }
 
-    /// Windows: monitors and the pointer in pixels; the box is 640 points
-    /// wide, which is 1280 pixels on a monitor at scale 2.
+    /// Windows: monitors and the pointer in pixels; the box's window is 672
+    /// points wide, which is 1344 pixels on a monitor at scale 2.
     #[test]
     fn on_a_desktop_in_pixels_the_box_spans_its_monitors_pixels() {
         let displays = [
@@ -316,12 +337,12 @@ mod tests {
             display(1920.0, 0.0, 3840.0, 2160.0, 2.0),
         ];
         assert_eq!(
-            place(&displays, Some(0), Some((2500.0, 300.0)), true),
-            Some((1920.0 + 1280.0, 2160.0 * 0.22))
+            place(&displays, Some(0), Some((2500.0, 300.0)), true, WIDTH),
+            Some((1920.0 + 1248.0, 2160.0 * 0.22))
         );
         assert_eq!(
-            place(&displays, Some(0), Some((10.0, 10.0)), true),
-            Some((640.0, 1080.0 * 0.22))
+            place(&displays, Some(0), Some((10.0, 10.0)), true, WIDTH),
+            Some((624.0, 1080.0 * 0.22))
         );
         // A monitor to the left of the primary one.
         let displays = [
@@ -329,8 +350,8 @@ mod tests {
             display(-1920.0, -200.0, 1920.0, 1080.0, 1.0),
         ];
         assert_eq!(
-            place(&displays, Some(0), Some((-5.0, 0.0)), true),
-            Some((-1920.0 + 640.0, -200.0 + 1080.0 * 0.22))
+            place(&displays, Some(0), Some((-5.0, 0.0)), true, WIDTH),
+            Some((-1920.0 + 624.0, -200.0 + 1080.0 * 0.22))
         );
     }
 
@@ -342,19 +363,19 @@ mod tests {
         ];
         for pointer in [Some((-50.0, -50.0)), Some((1e7, 0.0)), None] {
             assert_eq!(
-                place(&displays, Some(1), pointer, false),
-                Some((400.0, 900.0 * 0.22)),
+                place(&displays, Some(1), pointer, false, WIDTH),
+                Some((384.0, 900.0 * 0.22)),
                 "{pointer:?}"
             );
         }
         // Without a known primary monitor, the first one Tauri lists.
         assert_eq!(
-            place(&displays, None, None, false),
-            Some((1920.0 + 640.0, 1080.0 * 0.22))
+            place(&displays, None, None, false, WIDTH),
+            Some((1920.0 + 624.0, 1080.0 * 0.22))
         );
         assert_eq!(
-            place(&displays, Some(9), None, false),
-            Some((1920.0 + 640.0, 1080.0 * 0.22))
+            place(&displays, Some(9), None, false, WIDTH),
+            Some((1920.0 + 624.0, 1080.0 * 0.22))
         );
     }
 
@@ -362,7 +383,7 @@ mod tests {
     fn a_monitor_narrower_than_the_box_has_it_at_its_left_edge() {
         let narrow = [display(100.0, 0.0, 600.0, 1000.0, 1.0)];
         assert_eq!(
-            place(&narrow, Some(0), None, true),
+            place(&narrow, Some(0), None, true, WIDTH),
             Some((100.0, 1000.0 * 0.22))
         );
     }
