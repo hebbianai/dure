@@ -3564,7 +3564,7 @@ where
 {
     let directory = discovery_root.join(LEDGER_DIRECTORY);
     before_conversation_lock();
-    let conversation_writer_admission = conversation_identity
+    let mut conversation_writer_admission = conversation_identity
         .map(|identity| begin_conversation_writer_admission(&directory, identity))
         .transpose()?;
     let released_claim = released_successor_conversation_writer_claim(
@@ -3613,6 +3613,11 @@ where
                         error: Box::new(error),
                     });
                 }
+                reserve_observed_conversation_for_successor(
+                    conversation_writer_admission.as_mut(),
+                    conversation_identity,
+                    &source_record,
+                )?;
                 if !successor_has_direct_lineage(discovery_root, source, &successor)? {
                     let mut predecessor = reserve_successor_predecessor_projection(
                         &discovery_root.join(LEDGER_DIRECTORY),
@@ -3648,6 +3653,11 @@ where
         &successor,
     )?;
     publish_successor_candidate(&mut reservation, source, &successor, || Ok(()))?;
+    reserve_observed_conversation_for_successor(
+        conversation_writer_admission.as_mut(),
+        conversation_identity,
+        &reservation.source_record,
+    )?;
     Ok(ManagedCreateSuccessorLedgerState::Created(successor))
 }
 
@@ -3702,7 +3712,7 @@ where
     G: FnOnce() -> Result<(), ManagedCreateAdmissionError>,
 {
     let directory = discovery_root.join(LEDGER_DIRECTORY);
-    let conversation_writer_admission = conversation_identity
+    let mut conversation_writer_admission = conversation_identity
         .map(|identity| begin_conversation_writer_admission(&directory, identity))
         .transpose()?;
     let released_claim = released_successor_conversation_writer_claim(
@@ -3747,6 +3757,11 @@ where
                         error: Box::new(error),
                     });
                 }
+                reserve_observed_conversation_for_successor(
+                    conversation_writer_admission.as_mut(),
+                    conversation_identity,
+                    &source_record,
+                )?;
                 if !successor_has_direct_lineage(discovery_root, source, &successor)? {
                     let mut predecessor = reserve_successor_predecessor_projection(
                         &discovery_root.join(LEDGER_DIRECTORY),
@@ -3786,6 +3801,11 @@ where
         &successor,
     )?;
     publish_successor_candidate(&mut reservation, source, &successor, after_atomic_publish)?;
+    reserve_observed_conversation_for_successor(
+        conversation_writer_admission.as_mut(),
+        conversation_identity,
+        &reservation.source_record,
+    )?;
     Ok(ManagedCreateSuccessorLedgerState::Created(successor))
 }
 
@@ -5378,14 +5398,21 @@ impl ManagedConversationWriterAdmission {
     }
 
     /// Drop this shard's observed claims whose owners retired or abandoned
-    /// their records, or no longer own them. A claim with a pending handoff
-    /// stays: its target takes it after its owner stops. Takes each owner's
-    /// record lock after this shard's, the order every admission keeps.
+    /// their records, or no longer own them, and that reserve nothing for a
+    /// successor. A claim whose owner hands the conversation to a switch's
+    /// target, or names a successor that takes it, stays until that successor
+    /// takes it or closes, as an ordinary released claim does. Takes each
+    /// owner's record locks after this shard's, the order every admission
+    /// keeps.
     fn prune_released_observations(&mut self) -> Result<(), String> {
         let directory = &self.directory;
         let before = self.observed.claims.len();
         self.observed.claims.retain(|_, claim| {
-            claim.handoff.is_some() || !observed_owner_is_gone(directory, claim)
+            !observed_owner_is_gone(directory, claim)
+                || !matches!(
+                    conversation_writer_successor_owner(directory, claim),
+                    Ok(None)
+                )
         });
         if self.observed.claims.len() == before {
             return Ok(());
@@ -5436,7 +5463,8 @@ fn observed_owner_is_gone(directory: &Path, claim: &ManagedConversationWriterCla
 }
 
 /// Drop the observed claim of `record`, which retired or abandoned, from the
-/// shard of the conversation its Host observed first. The caller holds no
+/// shard of the conversation its Host observed first, unless it reserves
+/// that conversation for a successor. The caller holds no
 /// ledger lock: this takes the conversation shard's and then the record's.
 /// It is best effort, as the record's own transition is already durable: a
 /// claim it leaves (a crash, a shard this runtime can't read, or a record an
@@ -5452,6 +5480,40 @@ fn forget_released_observation(directory: &Path, record: &ManagedCreateLedgerRec
     if let Ok(mut admission) = begin_conversation_writer_admission(directory, observed) {
         let _ = admission.prune_released_observations();
     }
+}
+
+/// A source whose create named no conversation reserves the one its Host
+/// observed for the successor it now names, as an ordinary claim does. Its
+/// own claim went when it retired or abandoned, so with no claim left it
+/// writes it again, under the conversation shard lock the successor's
+/// reservation holds. The successor's own claim replaces it.
+fn reserve_observed_conversation_for_successor(
+    admission: Option<&mut ManagedConversationWriterAdmission>,
+    identity: Option<&ProviderConversationIdentitySeed>,
+    source_record: &ManagedCreateLedgerRecord,
+) -> Result<(), String> {
+    let (Some(admission), Some(identity)) = (admission, identity) else {
+        return Ok(());
+    };
+    if admission.claim().is_some()
+        || source_record.conversation_identity.is_some()
+        || source_record.observed_conversation_identity.as_ref() != Some(identity)
+    {
+        return Ok(());
+    }
+    admission.write_claim(ManagedConversationWriterClaim {
+        schema_version: CONVERSATION_WRITER_SCHEMA_VERSION,
+        conversation_identity: identity.clone(),
+        owner: ManagedConversationWriterOwner {
+            workspace_id: source_record.workspace_id.clone(),
+            session_id: source_record.session_id.clone(),
+            idempotency_key: source_record.idempotency_key.clone(),
+            request_digest: source_record.request_digest.clone(),
+        },
+        continued_from: None,
+        handoff: None,
+        observed: true,
+    })
 }
 
 fn ensure_successor_conversation_identity(

@@ -104,6 +104,13 @@ fn claim_observed(
     // can't see an observed claim is named here, never overruled.
     if let Some(claim) = admission.claim() {
         if claim.owner == writer.owner {
+            // A record that lost its observation (an older runtime's
+            // rewrite, or a crash before the record's write) keeps it again,
+            // so retiring it finds the claim and the source stays ordered.
+            if claim.observed && writer.conversation.is_none() && observation == Observation::First
+            {
+                record_first_observation(&directory, &writer.owner, observed, || Ok(()))?;
+            }
             return Ok(ConversationContinuationClaim::Held);
         }
         let holder = if conversation_writer_owner_is_released(discovery_root, &directory, claim)? {

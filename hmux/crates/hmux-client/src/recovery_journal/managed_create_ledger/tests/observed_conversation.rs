@@ -137,11 +137,8 @@ fn neighbour_of(
     let index = shard_index(&conversation_writer_key(conversation)).unwrap();
     (0_u32..)
         .map(|n| {
-            ProviderConversationIdentitySeed::new(
-                conversation.provider_id(),
-                &format!("{name}-{n}"),
-            )
-            .unwrap()
+            ProviderConversationIdentitySeed::new(conversation.provider_id(), format!("{name}-{n}"))
+                .unwrap()
         })
         .find(|candidate| shard_index(&conversation_writer_key(candidate)).unwrap() == index)
         .unwrap()
@@ -365,10 +362,6 @@ fn an_observed_claim_outlives_an_older_runtime_rewriting_its_record() {
 
     // Its owner is unchanged: it still holds the conversation while it runs.
     assert_eq!(holder(root.path(), &observed).as_deref(), Some("session-1"));
-    assert_eq!(
-        observe_first(root.path(), 1, &observed),
-        ConversationContinuationClaim::Held
-    );
     let refused = prepare(root.path(), 2, Some(&observed)).err().unwrap();
     assert_eq!(conflict_owner(refused), "session-1");
     abandon(fresh);
@@ -697,4 +690,168 @@ fn both_files_share_one_lock_taken_before_any_record_lock() {
     drop(held);
     retiring.join().unwrap().unwrap();
     assert!(claims_in(&files.observed).is_empty());
+}
+
+#[test]
+fn a_first_report_the_claim_already_holds_restores_the_records_observation() {
+    let root = secure_root();
+    let observed = conversation("restored");
+    let fresh = prepare(root.path(), 1, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 1, &observed),
+        ConversationContinuationClaim::Claimed
+    );
+    drop_observation(root.path(), 1);
+
+    assert_eq!(
+        observe_first(root.path(), 1, &observed),
+        ConversationContinuationClaim::Held
+    );
+    assert_eq!(
+        ledger_record(root.path(), &identity(1)).observed_conversation_identity,
+        Some(observed.clone())
+    );
+    // So abandoning it finds and drops its claim.
+    abandon(fresh);
+    assert!(claims_in(&shard_files(root.path(), &observed).observed).is_empty());
+}
+
+/// A successor of session 1 in its create shard that names `conversation`.
+fn successor_naming(
+    name: &str,
+    conversation: &ProviderConversationIdentitySeed,
+) -> ManagedCreateSuccessorIdentity {
+    let source = identity(1);
+    let index = shard_index(&logical_key(source.workspace_id(), source.session_id())).unwrap();
+    let target = identity_in_shard(source.workspace_id(), index, name);
+    ManagedCreateSuccessorIdentity::with_target_policy(
+        target.session_id(),
+        target.idempotency_key(),
+        request_digest(9),
+        request_digest(9),
+        None,
+        None,
+        Some(conversation.clone()),
+    )
+    .unwrap()
+}
+
+/// The successor's create, as its Resume admits it.
+fn admit_successor(
+    root: &Path,
+    successor: &ManagedCreateSuccessorIdentity,
+    conversation: &ProviderConversationIdentitySeed,
+) {
+    assert!(matches!(
+        reserve_successor_with_rehost_recipe_and_conversation(
+            root,
+            identity(1).workspace_id(),
+            successor.session_id(),
+            successor.idempotency_key(),
+            &successor.request_digest,
+            None,
+            Some(conversation),
+        )
+        .unwrap(),
+        ManagedCreateLedgerState::Prepared(_)
+    ));
+}
+
+#[test]
+fn a_resume_keeps_the_observed_conversation_for_its_target_when_the_source_retires() {
+    let root = secure_root();
+    let observed = ProviderConversationIdentitySeed::new("codex", "resumed-running").unwrap();
+    let stop = complete_generation(root.path());
+    assert_eq!(
+        observe_first(root.path(), 1, &observed),
+        ConversationContinuationClaim::Claimed
+    );
+    // The Resume names its target while the source still runs, then stops
+    // the source.
+    let target = successor_naming("running-target", &observed);
+    assert_eq!(
+        reserve_successor_intent_with_conversation(
+            root.path(),
+            &identity(1),
+            Some(&observed),
+            || Ok(target.clone()),
+        )
+        .unwrap(),
+        ManagedCreateSuccessorLedgerState::Created(target.clone())
+    );
+    checkpoint_retirement_exact(root.path(), &stop).unwrap();
+    finalize_retirement_exact(root.path(), &stop).unwrap();
+
+    // The retired source's claim stays, reserved for the target alone.
+    let files = shard_files(root.path(), &observed);
+    let key = conversation_writer_key(&observed);
+    assert!(claims_in(&files.observed).contains_key(&key));
+    assert_eq!(
+        holder(root.path(), &observed).as_deref(),
+        Some(target.session_id())
+    );
+    let refused = prepare(root.path(), 3, Some(&observed)).err().unwrap();
+    assert_eq!(conflict_owner(refused), target.session_id());
+
+    // The target takes it into the ordinary file.
+    admit_successor(root.path(), &target, &observed);
+    assert!(!claims_in(&files.observed).contains_key(&key));
+    assert_eq!(
+        claims_in(&files.ordinary)[&key].owner.session_id,
+        target.session_id()
+    );
+}
+
+#[test]
+fn a_resume_of_a_stopped_fresh_session_reserves_its_conversation_for_the_target() {
+    let root = secure_root();
+    let observed = conversation("resumed-stopped");
+    let source = prepare(root.path(), 1, None).unwrap();
+    assert_eq!(
+        observe_first(root.path(), 1, &observed),
+        ConversationContinuationClaim::Claimed
+    );
+    // Stopped with no successor, its claim goes.
+    abandon(source);
+    let files = shard_files(root.path(), &observed);
+    let key = conversation_writer_key(&observed);
+    assert!(claims_in(&files.observed).is_empty());
+
+    // Its Resume names a target: the observed conversation is reserved for
+    // it, as a released ordinary claim is.
+    let target = successor_naming("stopped-target", &observed);
+    assert_eq!(
+        reserve_successor_intent_with_conversation(
+            root.path(),
+            &identity(1),
+            Some(&observed),
+            || Ok(target.clone()),
+        )
+        .unwrap(),
+        ManagedCreateSuccessorLedgerState::Created(target.clone())
+    );
+    assert_eq!(
+        claims_in(&files.observed)[&key].owner.session_id,
+        "session-1"
+    );
+    let refused = prepare(root.path(), 3, Some(&observed)).err().unwrap();
+    assert_eq!(conflict_owner(refused), target.session_id());
+    // A replay of the reservation leaves it as it is.
+    assert_eq!(
+        reserve_successor_intent_with_conversation(
+            root.path(),
+            &identity(1),
+            Some(&observed),
+            || Ok(target.clone()),
+        )
+        .unwrap(),
+        ManagedCreateSuccessorLedgerState::Existing(target.clone())
+    );
+
+    admit_successor(root.path(), &target, &observed);
+    assert!(!claims_in(&files.observed).contains_key(&key));
+    assert_eq!(
+        claims_in(&files.ordinary)[&key].owner.session_id,
+        target.session_id()
+    );
 }
