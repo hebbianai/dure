@@ -76,7 +76,7 @@ describe("backgroundWorkRows", () => {
 			label: "typing-accuracy-first",
 			progress: 0.9,
 			steps: "9/10",
-			elapsed: "16h35m",
+			elapsed: "16 hr 35 min",
 			tokens: "4.7M",
 		});
 	});
@@ -106,9 +106,9 @@ describe("backgroundWorkRows", () => {
 			NOW,
 		);
 		expect(rows.map((row) => [row.elapsed, row.tokens])).toEqual([
-			["45s", "175k"],
-			["34m", "950"],
-			["1h00m", "1.3M"],
+			["45 sec", "175k"],
+			["34 min", "950"],
+			["1 hr", "1.3M"],
 		]);
 	});
 
@@ -145,7 +145,7 @@ describe("backgroundWorkRows", () => {
 			list([{ id: "s", kind: "shell", startedUnixMs: NOW + 10_000 }]),
 			NOW,
 		);
-		expect(row.elapsed).toBe("0s");
+		expect(row.elapsed).toBe("0 sec");
 	});
 });
 
@@ -296,7 +296,7 @@ describe("sessionWorkRows", () => {
 			]),
 		).toEqual([
 			["subagent:a2", "Port the parser", "Subagent", "running", "active 2m ago"],
-			["shell:b1", "Shell", "Shell", "running", "running for 4m"],
+			["shell:b1", "Shell", "Shell", "running", "running for 4 min"],
 			["subagent:a3", "Task a3", "Subagent", "failed", "failed 3m ago"],
 			["subagent:a4", "Task a4", "Subagent", "stopped", "stopped 5m ago"],
 			["subagent:a5", "Task a5", "Subagent", "completed", "done 10m ago"],

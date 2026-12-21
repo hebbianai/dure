@@ -9,21 +9,20 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dure_app::{
-    AgentCheckpointBindingAuthorityV1, AgentCheckpointIdentityV1, AgentCheckpointObservationV1,
-    AgentCheckpointRecordV1, AgentCheckpointWriteReceiptV1, AgentCheckpointWriteRequestV1,
-    AgentDispatchStopStore, AgentIdV1, AgentRecordV1, AgentRuntimeTransitionStore,
-    AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1, AgentSpawnJournalStore,
-    AgentSpawnPlanIntentDraftV1, AgentSpawnPlanV1, AgentTimelineStore, ClientViewAuthorityV1,
-    ClientViewGenerationAdvanceRequestV1, ClientViewGenerationReceiptV1, ClientViewIdentityV1,
-    ClientViewNamespaceV1, ClientViewRecordV1, ClientViewWriteReceiptV1, ClientViewWriteRequestV1,
-    DelegateOncePromptActivityRequestV1, DelegateOncePromptClaimRequestV1,
-    DelegateOncePromptOutcomeRequestV1, DelegateOnceReceiptV1, DelegateOnceRequestV1,
-    DelegateOnceSessionBindingRequestV1, DelegateOnceStartFailureRequestV1, DispatchIdV1,
-    DomainStore, DomainStoreErrorV1, DomainStoreFuture, OperationEventIdV1, OperationEventV1,
-    OperationIdV1, OperationReceiptV1, PluginApplyJournalEventV2, PluginApplyJournalReceiptV2,
-    PluginApplyJournalStore, PluginNativeApplyAuthorityStore, PluginNativeOwnershipKeyV2,
-    PluginNativeOwnershipReceiptV2, PluginNativePhysicalTargetBindingV2, ProjectIdV1,
-    ProjectRecordV1, ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
+    AgentCheckpointBindingAuthorityV1, AgentDispatchStopStore, AgentIdV1, AgentRecordV1,
+    AgentRuntimeTransitionStore, AgentSpawnJournalEventV1, AgentSpawnJournalReceiptV1,
+    AgentSpawnJournalStore, AgentSpawnPlanIntentDraftV1, AgentSpawnPlanV1, AgentTimelineStore,
+    ClientViewAuthorityV1, ClientViewGenerationAdvanceRequestV1, ClientViewGenerationReceiptV1,
+    ClientViewIdentityV1, ClientViewNamespaceV1, ClientViewRecordV1, ClientViewWriteReceiptV1,
+    ClientViewWriteRequestV1, DelegateOncePromptActivityRequestV1,
+    DelegateOncePromptClaimRequestV1, DelegateOncePromptOutcomeRequestV1, DelegateOnceReceiptV1,
+    DelegateOnceRequestV1, DelegateOnceSessionBindingRequestV1, DelegateOnceStartFailureRequestV1,
+    DispatchIdV1, DomainStore, DomainStoreErrorV1, DomainStoreFuture, OperationEventIdV1,
+    OperationEventV1, OperationIdV1, OperationReceiptV1, PluginApplyJournalEventV2,
+    PluginApplyJournalReceiptV2, PluginApplyJournalStore, PluginNativeApplyAuthorityStore,
+    PluginNativeOwnershipKeyV2, PluginNativeOwnershipReceiptV2,
+    PluginNativePhysicalTargetBindingV2, ProjectIdV1, ProjectRecordV1,
+    ProviderCredentialProfileRegistrationV1, ProviderCredentialProfileStore,
     ProviderLaunchDefaultsPutReceiptV1, ProviderLaunchDefaultsPutRequestV1,
     ProviderLaunchDefaultsV1, ProviderLaunchFeatureIdV1, ReviewIdV1, ReviewTargetRecordV1,
     ReviewTargetRetentionPolicyV1, ReviewTargetRootSnapshotV1, ReviewTargetSweepReceiptV1,
@@ -56,7 +55,6 @@ mod agent_timeline;
 mod app_selected_accounts;
 mod browser_profiles;
 mod checkpoint_bindings;
-mod checkpoints;
 mod child_result_notices;
 mod child_result_policies;
 mod child_result_refused;
@@ -998,27 +996,6 @@ impl DomainStore for SqliteDomainStore {
             expected,
             provider_conversation_id,
         ))
-    }
-
-    fn agent_checkpoint_observations<'a>(
-        &'a self,
-        agent_ids: &'a [AgentIdV1],
-    ) -> DomainStoreFuture<'a, Vec<AgentCheckpointObservationV1>> {
-        Box::pin(checkpoint_bindings::observations(&self.pool, agent_ids))
-    }
-
-    fn agent_checkpoint<'a>(
-        &'a self,
-        identity: &'a AgentCheckpointIdentityV1,
-    ) -> DomainStoreFuture<'a, Option<AgentCheckpointRecordV1>> {
-        Box::pin(checkpoints::checkpoint(&self.pool, identity))
-    }
-
-    fn write_agent_checkpoint<'a>(
-        &'a self,
-        request: &'a AgentCheckpointWriteRequestV1,
-    ) -> DomainStoreFuture<'a, AgentCheckpointWriteReceiptV1> {
-        Box::pin(checkpoints::write_checkpoint(&self.pool, request))
     }
 
     fn client_view_authority<'a>(

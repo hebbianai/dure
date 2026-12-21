@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	conversationOf,
+	holdsConversation,
 	type LastConversation,
 	loadLastConversation,
 	sameConversation,
@@ -104,5 +105,19 @@ describe("the last conversation kept on this phone", () => {
 		expect(loadLastConversation(refusing)).toBeUndefined();
 		expect(() => saveLastConversation({ talk: "a" }, refusing)).not.toThrow();
 		expect(() => saveLastConversation(undefined, refusing)).not.toThrow();
+	});
+});
+
+describe("holdsConversation", () => {
+	const session = (kind: string, hubId: string, sessionId: string) => ({ view: { row: { sessionId, source: { kind, hubId } } } });
+
+	it("matches a conversation by its key and an agent's by its computer and session", () => {
+		expect(holdsConversation({ talk: { key: "laptop\ncnv-1" } }, { talk: "laptop\ncnv-1" })).toBe(true);
+		expect(holdsConversation({ talk: { key: "laptop\ncnv-2" } }, { talk: "laptop\ncnv-1" })).toBe(false);
+		expect(holdsConversation(session("hub", "laptop", "s-1"), { hubId: "laptop", sessionId: "s-1" })).toBe(true);
+		expect(holdsConversation(session("hub", "studio", "s-1"), { hubId: "laptop", sessionId: "s-1" })).toBe(false);
+		// A row this phone reaches by its own SSH is not one a paired computer lists.
+		expect(holdsConversation(session("ssh", "laptop", "s-1"), { hubId: "laptop", sessionId: "s-1" })).toBe(false);
+		expect(holdsConversation({ talk: { key: "laptop\ncnv-1" } }, undefined)).toBe(false);
 	});
 });

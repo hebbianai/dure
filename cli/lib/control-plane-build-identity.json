@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "currentBuildId": "dure-control-plane/v135-claude-conversation-removed",
-  "previousBuildId": "dure-control-plane/v134-schedule-observation",
+  "currentBuildId": "dure-control-plane/v136-unused-operations-removed",
+  "previousBuildId": "dure-control-plane/v135-claude-conversation-removed",
   "identity": {
     "apiVersion": "dure.control-plane-identity/v1",
     "kind": "dure.control_plane.identity",
@@ -32,9 +32,6 @@
       "agent_conversation.subscribe.v9",
       "agent_conversation.subscribe.v10",
       "agent_checkpoint.binding.ensure",
-      "agent_checkpoint.observe",
-      "agent_checkpoint.read",
-      "agent_checkpoint.write",
       "agent_manager.servers.v1",
       "agent_manager.v1",
       "agent_mute.v1",
@@ -57,7 +54,6 @@
       "agent_runtime.native.input",
       "agent_runtime.native.answer",
       "agent_runtime.native.answer_question.v1",
-      "agent_runtime.repair",
       "agent_runtime.repair_intent.inspect.v1",
       "agent_runtime.stake.inspect.v1",
       "agent_runtime.stop",

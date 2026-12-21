@@ -59,7 +59,7 @@ fn cut_short(prefix: &str) -> CutShort {
 /// Whether the backend refuses changes because it still switches.
 fn refuses_changes(root: &Path, backend: &Descriptor) -> bool {
     let body = json!({ "schemaVersion": 1 });
-    backend_request(root, backend, "agent_checkpoint.read", &[], body)["error"]["code"]
+    backend_request(root, backend, "agent_checkpoint.binding.ensure", &[], body)["error"]["code"]
         == "recovering"
 }
 

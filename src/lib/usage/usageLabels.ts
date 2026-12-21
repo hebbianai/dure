@@ -1,6 +1,7 @@
-import { type Lang, t } from "@/lib/i18n";
+import { currentLang, type Lang, t } from "@/lib/i18n";
 import type { CodexUsageSnapshot } from "@/lib/ipc";
 import { momentLabelIn } from "@/lib/ui/clockMoment";
+import { rawDurationIn } from "@/lib/ui/compactDuration";
 import type { AccountUsageMeter } from "@/lib/usage/accountUsageMeter";
 import {
 	accountSnapshotFreshness,
@@ -64,19 +65,20 @@ export function codexCreditsLabel(
 		: label;
 }
 
+/** A raw duration (`1d 2h`) in the reader's language. */
 export function usageDurationLabel(value: string | null): string | null {
-	return (
-		value
-			?.replace(/(\d+)d/g, (_, n: string) => t("usage.duration.days", { n }))
-			.replace(/(\d+)h/g, (_, n: string) => t("usage.duration.hours", { n }))
-			.replace(/(\d+)m/g, (_, n: string) =>
-				t("usage.duration.minutes", { n }),
-			) ?? null
-	);
+	return value ? rawDurationIn(currentLang(), value) : null;
 }
 
 export function usageResetLabel(value: string | null): string | null {
 	return value ? t("usage.reset.standalone", { reset: value }) : null;
+}
+
+/** `line`, then when the limit resets: `reset` is the raw duration (`1d 2h`),
+ * said here in the reader's language. */
+export function withInlineReset(line: string, reset: string | null): string {
+	const said = usageDurationLabel(reset);
+	return said ? `${line} ${t("usage.reset.inlineDotted", { reset: said })}` : line;
 }
 
 /** How a list shows a separate limit (a model's own budget): its weekly
@@ -267,8 +269,6 @@ export function separateLimitTipLines(
 	meters: readonly NamedLimitMeter[],
 	fallbackName: string,
 ): string[] {
-	const withReset = (line: string, reset: string | null) =>
-		reset ? `${line} ${t("usage.reset.inlineDotted", { reset })}` : line;
 	return meters.flatMap((meter) => {
 		const model = meter.limitName ?? fallbackName;
 		const pct = Math.round(meter.pct ?? 0);
@@ -278,10 +278,10 @@ export function separateLimitTipLines(
 				: meter.window === "5h"
 					? t("usage.limit.tipModelFiveHourPct", { model, pct })
 					: t("usage.limit.tipNamedPct", { model, pct });
-		const lines = [withReset(primary, meter.resetLabel)];
+		const lines = [withInlineReset(primary, meter.resetLabel)];
 		if (meter.window === "5h" && meter.weeklyPct != null) {
 			lines.push(
-				withReset(
+				withInlineReset(
 					t("usage.limit.tipModelWeeklyPct", {
 						model,
 						pct: Math.round(meter.weeklyPct),
