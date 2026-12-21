@@ -1596,7 +1596,6 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 		mocks.usageRecent.mockReset().mockResolvedValue({
 			claude: {},
 			codex: {},
-			claudeAccounts: [],
 			codexAccounts: [],
 			codexAccountSnapshots: [
 				{
@@ -1791,7 +1790,6 @@ describe("StructuredAgentPanel usage-limit handoff", () => {
 		mocks.usageRecent.mockResolvedValue({
 			claude: {},
 			codex: {},
-			claudeAccounts: [],
 			codexAccounts: [],
 			codexAccountSnapshots: [],
 		});

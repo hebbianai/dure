@@ -64,6 +64,14 @@ const BODY_CAPABILITIES: &[BodyCapability] = &[
         applies: |body| body.get("wakeAfterStop").is_some(),
         capability: "agent_runtime.hibernate.wake_after_stop.v1",
     },
+    // A list that asks for some sessions first, as Update agents asks a
+    // backend for its agents' sessions (#2694); an older backend refuses the
+    // field.
+    BodyCapability {
+        operations: &["sessions.list"],
+        applies: |body| body.get("prioritized").is_some(),
+        capability: "sessions.list.bounded_catalog_v1",
+    },
     // A backend that reads a gap's history also reads older history.
     BodyCapability {
         operations: &["agent_conversation.read_provider_history"],
@@ -617,6 +625,28 @@ mod tests {
                 })
             ),
             Some("agent_runtime.hibernate.wake_after_stop.scheduled_holds.v1")
+        );
+    }
+
+    #[test]
+    fn a_list_that_asks_for_sessions_first_needs_the_bounded_catalog() {
+        use super::operation_body_capability;
+        assert_eq!(
+            operation_body_capability(
+                "sessions.list",
+                &serde_json::json!({
+                    "schemaVersion": 1, "maxItems": 128,
+                    "prioritized": [{"sessionId": "s", "workspaceId": "w"}]
+                })
+            ),
+            Some("sessions.list.bounded_catalog_v1")
+        );
+        assert_eq!(
+            operation_body_capability(
+                "sessions.list",
+                &serde_json::json!({"schemaVersion": 1, "maxItems": 128})
+            ),
+            Some("sessions.list")
         );
     }
 

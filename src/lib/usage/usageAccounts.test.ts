@@ -1,13 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-	type ClaudeAccountRateLimit,
 	type CodexAccountUsage,
-	claudeAccountRateLimit,
-	claudeUsageForAccount,
 	codexAccountUsage,
 	codexUnattributedUsage,
 	codexUsageForAccount,
-	profileKeyForDir,
 } from "@/lib/usage/usageAccounts";
 import type { ProviderUsage } from "@/lib/usage/usageMeter";
 
@@ -25,18 +21,6 @@ const usage = (input: number): ProviderUsage => ({
 	rateLimits: [],
 });
 
-const limit = (
-	profileKey: string,
-	usedPercent: number | null,
-): ClaudeAccountRateLimit => ({
-	profileKey,
-	usedPercent,
-	usedPercentWeekly: null,
-	resetsAt: null,
-	weeklyResetsAt: null,
-	usedPercentCapturedAt: null,
-});
-
 /** 저널로 귀속된 Codex 묶음. observedOnly는 근거 등급 — 기본은 증명된 귀속. */
 function codexBucket(
 	credentialId: string | null,
@@ -45,45 +29,6 @@ function codexBucket(
 ): CodexAccountUsage {
 	return { credentialId, attributed: true, observedOnly, usage: value };
 }
-
-describe("profileKeyForDir", () => {
-	it("계정 디렉터리의 마지막 이름을 키로 쓴다", () => {
-		expect(profileKeyForDir("/Users/x/.hebbian/accounts/claude-second")).toBe(
-			"claude-second",
-		);
-	});
-
-	it("후행 슬래시가 있어도 같은 키다 — 수집기 쪽 정규화와 어긋나면 매칭이 깨진다", () => {
-		expect(profileKeyForDir("/Users/x/.hebbian/accounts/claude-second/")).toBe(
-			"claude-second",
-		);
-	});
-
-	it("계정 미선택은 수집기가 쓰는 default 키로 떨어진다", () => {
-		expect(profileKeyForDir(undefined)).toBe("default");
-		expect(profileKeyForDir("")).toBe("default");
-		expect(profileKeyForDir(null)).toBe("default");
-	});
-});
-
-describe("claudeAccountRateLimit", () => {
-	it("그 계정의 실측 한도만 고른다", () => {
-		const accounts = [limit("default", 7), limit("claude-second", 61)];
-		expect(
-			claudeAccountRateLimit(accounts, "/h/.hebbian/accounts/claude-second")
-				?.usedPercent,
-		).toBe(61);
-		expect(claudeAccountRateLimit(accounts, undefined)?.usedPercent).toBe(7);
-	});
-
-	it("수집 이력이 없는 계정은 undefined — 다른 계정 값을 빌려오지 않는다", () => {
-		const accounts = [limit("default", 7)];
-		expect(
-			claudeAccountRateLimit(accounts, "/h/.hebbian/accounts/claude-third"),
-		).toBeUndefined();
-		expect(claudeAccountRateLimit(undefined, undefined)).toBeUndefined();
-	});
-});
 
 describe("codexAccountUsage", () => {
 	const accounts: CodexAccountUsage[] = [
@@ -109,39 +54,6 @@ describe("codexAccountUsage", () => {
 	it("귀속 근거가 없는 계정은 undefined", () => {
 		expect(codexAccountUsage(accounts, "acct-zz")).toBeUndefined();
 		expect(codexAccountUsage(undefined, "acct-a")).toBeUndefined();
-	});
-});
-
-describe("claudeUsageForAccount", () => {
-	const total = { ...usage(500), usedPercent: 63 };
-
-	it("계정별 캐시가 없으면 전체 합계로 폴백하고 scoped=false로 알린다", () => {
-		const resolved = claudeUsageForAccount(total, [], undefined);
-		expect(resolved.scoped).toBe(false);
-		expect(resolved.usage.usedPercent).toBe(63);
-	});
-
-	it("활성 계정 캐시의 한도를 쓰고 토큰은 공유 합계 그대로 둔다", () => {
-		const resolved = claudeUsageForAccount(
-			total,
-			[limit("claude-second", 12)],
-			"/h/a/claude-second",
-		);
-		expect(resolved.scoped).toBe(true);
-		expect(resolved.usage.usedPercent).toBe(12);
-		expect(resolved.usage.total).toBe(500);
-	});
-
-	// 사용자 보고(2026-07-29)의 핵심: 계정을 바꿔도 다른 계정 %가 그대로 보였다.
-	it("이 계정 수집 이력이 없으면 다른 계정 %를 빌려오지 않는다", () => {
-		const resolved = claudeUsageForAccount(
-			total,
-			[limit("claude-second", 12)],
-			undefined,
-		);
-		expect(resolved.scoped).toBe(true);
-		expect(resolved.usage.usedPercent).toBeNull();
-		expect(resolved.usage.usedPercentCapturedAt).toBeNull();
 	});
 });
 

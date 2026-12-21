@@ -286,7 +286,6 @@ it("shares the pane menu in the title row, including account usage and account m
 	mocks.usage.mockResolvedValue({
 		claude: empty,
 		codex: empty,
-		claudeAccounts: [],
 		codexAccounts: [],
 		codexAccountSnapshots: [
 			{
