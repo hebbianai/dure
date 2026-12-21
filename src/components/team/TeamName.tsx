@@ -17,8 +17,9 @@ const unnamedSenderName = (unnamed: UnnamedSender): string => t(UNNAMED[unnamed]
 
 /** Whether a name that is not held will not come: the people were read and
  * don't say it, or a moment passed without them. What holds a name's place
- * shows only until then, so it never stays. */
-export function useNameSettled(): boolean {
+ * shows only until then, so it never stays. The viewer's own is never
+ * waited for: who they are is known at once. */
+export function useNameSettled(unnamed: UnnamedSender): boolean {
 	const source = useOptionalTeamChannels();
 	const read = source !== null && peopleRead(source.snapshot);
 	const [waited, setWaited] = useState(false);
@@ -27,7 +28,7 @@ export function useNameSettled(): boolean {
 		const timer = setTimeout(() => setWaited(true), NAME_WAIT_MS);
 		return () => clearTimeout(timer);
 	}, [read]);
-	return read || waited;
+	return unnamed === "you" || read || waited;
 }
 
 /** Someone's name in a row. While it is on its way a short bar holds its
@@ -38,7 +39,7 @@ export function TeamName({ name, unnamed = "someone" }: { name: string | undefin
 }
 
 function UnnamedName({ unnamed }: { unnamed: UnnamedSender }) {
-	if (useNameSettled()) return unnamedSenderName(unnamed);
+	if (useNameSettled(unnamed)) return unnamedSenderName(unnamed);
 	return (
 		<span data-slot="team-name-unknown">
 			<span className="sr-only">{unnamedSenderName(unnamed)}</span>

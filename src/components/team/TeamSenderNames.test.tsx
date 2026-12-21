@@ -180,9 +180,8 @@ describe("who wrote a message, when nobody names them", () => {
 		expect(plainMark()).not.toBeNull();
 	});
 
-	it("reads You on the person's own message while nobody says their name", () => {
+	it("reads You on the person's own message at once, while nobody says their name", () => {
 		render(within([], row({ ...notified, author: MINA.id, shownAs: "local", attachments: undefined }), true));
-		act(() => void vi.advanceTimersByTime(2_000));
 		expect(sender()).toBe(t("team.personal.you"));
 		expect(bars() + blanks()).toBe(0);
 	});

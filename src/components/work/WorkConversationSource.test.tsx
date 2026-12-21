@@ -4,11 +4,14 @@ import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useOptionalTeamChannels } from "@/components/team/TeamChannelsContext";
 import { TeamMessageRow } from "@/components/team/TeamMessageRow";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkConversationSource } from "@/components/work/WorkDirectConversation";
 import { t } from "@/lib/i18n";
 import { createFakeTeamHost } from "@/lib/team/client/fakeTeamClient";
 import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { conversationKey, type TeamMessage } from "@/lib/team/teamModel";
+import { useStore } from "@/store";
+import { agentFixture } from "@/test/agentFixtures";
 
 const list = vi.hoisted(() => {
 	const listeners = new Set<() => void>();
@@ -33,9 +36,11 @@ const list = vi.hoisted(() => {
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => list }));
 vi.mock("@/components/work/WorkDetail", () => ({ WorkDetailColumn: () => null }));
 
+const originalAgents = useStore.getState().agents;
 afterEach(() => {
 	cleanup();
 	vi.unstubAllGlobals();
+	useStore.setState({ agents: originalAgents });
 });
 
 const message = (seq: number, author: string): TeamMessage => ({
@@ -63,7 +68,22 @@ function Authors() {
 		const author = snapshot.directory.get(each.author);
 		return author ? `${author.kind} ${author.name} @${author.handle}` : "nobody";
 	});
-	return <output>{names.join(", ")}</output>;
+	return (
+		<TooltipProvider>
+			<output>{names.join(", ")}</output>
+			{[...snapshot.messages].map(([key, messages]) => messages.map((item) => (
+				<TeamMessageRow
+					key={item.id}
+					conversation={key}
+					message={item}
+					granted={[]}
+					grouped={false}
+					inThread={false}
+					onOpenThread={() => {}}
+				/>
+			)))}
+		</TooltipProvider>
+	);
 }
 
 /** The conversation's first message, as its row shows it. */
@@ -188,8 +208,19 @@ describe("the Work conversation's source", () => {
 		);
 		// Read with the people as they were: nobody says who wrote it.
 		await waitFor(() => expect(screen.getByRole("status").textContent).toBe("nobody"));
+		const article = screen.getByRole("article");
+		expect(article.querySelector('[data-slot="team-name-unknown"]')).not.toBeNull();
 		// The list reads the conversation, and whom it is with.
 		act(() => list.set([row], workspace));
 		expect(screen.getByRole("status").textContent).toBe("agent marketing-lead @marketing-lead");
+		expect(article.querySelector('[data-slot="team-name-unknown"]')).toBeNull();
+		expect(article.querySelector("header")?.textContent).toContain("marketing-lead");
+		expect(article.querySelector(".lucide-bot")).not.toBeNull();
+		// The app learns the provider and title later. Update the same row.
+		act(() => useStore.setState({
+			agents: [agentFixture({ id: "agent-new", displayName: "Story editor", provider: "codex" })],
+		}));
+		expect(article.querySelector("header")?.textContent).toContain("Story editor");
+		expect(article.querySelector('[data-provider="codex"]')).not.toBeNull();
 	});
 });

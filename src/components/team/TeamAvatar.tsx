@@ -44,6 +44,7 @@ export function TeamAvatar({
 	if (principal.kind === "agent") {
 		const glyph = (
 			<AgentActivityGlyph
+				agent
 				provider={principal.provider}
 				activity={live ? agentDisplayState(state) : undefined}
 				size={14}
@@ -85,7 +86,7 @@ export function TeamAvatar({
 /** Blank while the name is on its way; then an agent's plain mark, or a
  * person's: a mark, never a letter that reads as an initial. */
 function UnnamedAvatar({ unnamed, size, className }: { unnamed: UnnamedSender; size: 16 | 24; className?: string }) {
-	const settled = useNameSettled();
+	const settled = useNameSettled(unnamed);
 	return (
 		<span
 			aria-hidden="true"
