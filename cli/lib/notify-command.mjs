@@ -66,6 +66,13 @@ person in Dure until they read it, and they can answer there. It may be up to
 with notifications off, it is kept without a notification. A message from
 anywhere else is shown and not kept.
 
+The conversation shows an agent's message as Markdown, as Chat does:
+headings, lists, tables, **bold**, \`code\` and links. Put a command the person
+should paste in a fenced code block (\`\`\`sh on its own line, the command,
+then \`\`\`), which gets a copy button, and begin with a plain sentence: the
+notification shows the beginning as written. Pass several lines as one
+argument, for example "$(cat file.md)".
+
 --file PATH sends a file with an agent's message, up to 10 files of at most
 32 MiB each. This command reads each one and sends it to this host's Dure
 backend, which keeps it with the message; the person opens it there.

@@ -957,10 +957,11 @@ fitness](#architecture-fitness), design token coverage, types, lint, dependency
 graph and unused code, runs frontend tests and builds the web UI; CI splits the
 frontend tests across three shards.
 `test:scripts` parses every script module and runs the script and CLI fixture
-suites with the repository's existing project boundaries; CI runs them in two
-shards, and the files whose project requires an invocation of their own in a few
-more jobs: there each file runs by itself, one after the other, in an empty home,
-and the job's summary names the files and tests that failed. `verify:push:hmux-core`
+suites with the repository's existing project boundaries; CI runs the slowest files
+(`SLOW_SCRIPT_TEST_PATHS`) in a job beside the others, and the files whose project
+requires an invocation of their own in a few more jobs: there each file runs by
+itself, one after the other, in an empty home, and the job's summary names the
+files and tests that failed. `verify:push:hmux-core`
 formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
 terminal core, and lints the core-free `hmux-host` build that the desktop app
 and the CLI link. It also lints the Windows Hmux runtime for
@@ -969,7 +970,7 @@ Windows SDK. CI runs its workspace tests on Linux, keeps the Ghostty core's
 tests, the tests of the code that differs on macOS and the lints on a Mac, and
 formats and lints for Windows in `Rust lints on Linux`. `app:verify` checks the generated extension contracts and formats,
 lints and tests the `crates/dure-app` workspace and its provider driver; CI runs
-the lints and the two halves of the tests side by side.
+the lints and the tests, in five parts, side by side.
 `verify:push:desktop` stages the Hmux runtime sidecar, then tests and lints the
 desktop crate in `src-tauri`; CI tests it on a Mac with stand-ins for the Hmux
 programs and lints it on Linux. `verify:push:hmux-core` and `verify:push:desktop`

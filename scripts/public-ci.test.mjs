@@ -927,37 +927,43 @@ describe("public CI workflow wiring", () => {
     const { part: parts } = job.strategy.matrix;
     // A failure in one part must not hide what the others find.
     expect(job.strategy["fail-fast"]).toBe(false);
-    const gates = job.steps.filter((step) => step.run?.startsWith("pnpm "));
-    expect(gates.map((step) => [step.if, step.run])).toEqual(
-      parts.map((part) => [`matrix.part == '${part}'`, `pnpm app:verify:${part}`]),
-    );
-    expect(job.steps.slice(-gates.length)).toEqual(gates);
-    expect(parts).toEqual(["tests", "backend-tests"]);
+    expect(job.steps.at(-1)).toEqual({ name: "Test app core", run: "pnpm app:verify:${{ matrix.part }}" });
+    expect(parts).toEqual(["tests", "control-plane", "backends", "backend-replacement", "backend-links"]);
     const lints = workflow.jobs["app-lints"];
     expect([lints.needs].flat()).toEqual(["plan"]);
     // A change waits for the lints wherever it touches the app core.
     expect(lints.if).toBe("${{ needs.plan.outputs.run_app_checks == 'true' }}");
     expect(lints.steps.at(-1)).toEqual({ name: "Lint app core", run: "pnpm app:verify:lints" });
-    // The whole gate is the lints and every test. One part of the tests skips
-    // exactly the names the other selects, over the same workspace, so each test,
-    // a new one included, runs in one of them.
+    // The whole gate is the lints and every test. Every test, a new one included, runs
+    // in one part: the first has every package but the control plane.
     expect(packageScripts["app:verify"]).toBe("pnpm app:verify:lints && pnpm app:test");
     const [everyTest, hubTests] = packageScripts["app:test"].split(" && ");
-    const [others, ...rest] = packageScripts["app:verify:tests"].split(" && ");
-    expect(rest).toEqual([hubTests]);
-    const selected = packageScripts["app:verify:backend-tests"].slice(`${everyTest} -- `.length).split(" ");
-    expect(packageScripts["app:verify:backend-tests"]).toBe(`${everyTest} -- ${selected.join(" ")}`);
-    expect(others).toBe(`${everyTest} -- ${selected.map((name) => `--skip ${name}`).join(" ")}`);
-    // Each name is still a module of the tests that start whole backends.
+    expect(packageScripts["app:verify:tests"]).toBe(`${everyTest} --exclude dure-control-plane && ${hubTests}`);
+    // The second has each of its programs but the one whose name starts with a d.
+    const plane = everyTest.replace("--workspace", "-p dure-control-plane");
+    expect(packageScripts["app:verify:control-plane"]).toBe(`${plane} --lib --bins --test '[!d]*' && ${plane} --doc`);
+    // Cargo takes tests/<name>.rs and tests/<name>/main.rs as programs, and what a manifest names.
+    const controlPlane = resolve(repositoryRoot, "crates/dure-app/control-plane");
+    const programs = readdirSync(join(controlPlane, "tests"), { withFileTypes: true })
+      .filter((entry) => (entry.isDirectory() ? existsSync(join(controlPlane, "tests", entry.name, "main.rs")) : entry.name.endsWith(".rs")))
+      .map((entry) => entry.name);
+    expect(programs.filter((name) => name.startsWith("d"))).toEqual(["default_checkpoint.rs"]);
+    expect(readFileSync(join(controlPlane, "Cargo.toml"), "utf8")).not.toMatch(/^\s*(?:\[\[test\]\]|autotests\b)/m);
+    // Of that one, a part skips exactly the names that the other two select.
+    const backends = `${plane} --test default_checkpoint --`;
+    const selected = ["backend-replacement", "backend-links"].map((part) => packageScripts[`app:verify:${part}`].slice(`${backends} `.length));
+    expect(packageScripts["app:verify:backend-replacement"]).toBe(`${backends} ${selected[0]}`);
+    expect(packageScripts["app:verify:backend-links"]).toBe(`${backends} ${selected[1]}`);
+    expect(packageScripts["app:verify:backends"]).toBe(`${backends} ${selected.map((name) => `--skip ${name}`).join(" ")}`);
     const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
     for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    // Both parts build the same and share one copy, which one of them saves.
+    // The parts share one copy, which the control plane's saves: all but one build that package.
     expect(cache.if).toBeUndefined();
     expect(cache.with).toEqual({
       workspaces: "crates/dure-app\n",
       "shared-key": "app-core",
-      "save-if": "${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}",
+      "save-if": "${{ github.ref == 'refs/heads/main' && matrix.part == 'control-plane' }}",
     });
     const toolchain = job.steps.findIndex((step) => step.run === "rustup show active-toolchain");
     expect(toolchain).toBeGreaterThan(-1);
@@ -1234,9 +1240,12 @@ describe("public CI workflow wiring", () => {
     const lints = "cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets --package dure --package tauri-runtime -- -D warnings";
     // Each command the desktop job leaves out, and why that loses no check.
     const elsewhere = {
-      // The script checks run every scripts/ test file, the frontend checks every src/ one.
+      // The script checks run every scripts/ test file in their two projects, the
+      // frontend checks every src/ one.
       [vitest]: () => {
-        expect(workflow.jobs["scripts-vitest"].steps.some((step) => step.run?.includes("vitest run --project scripts"))).toBe(true);
+        const scripts = workflow.jobs["scripts-vitest"];
+        expect(scripts.strategy.matrix.project).toEqual(["scripts", "scripts-slow"]);
+        expect(scripts.steps.some((step) => step.run?.includes("vitest run --project ${{ matrix.project }}"))).toBe(true);
         expect(packageScripts["test:src"]).toBe("vitest run --project src");
       },
       // No desktop test runs the Hmux programs; stand-ins take their files.
@@ -2242,12 +2251,17 @@ describe("Rust job inputs", () => {
   // Each Rust job's plan key, the cargo commands its steps and their package
   // scripts spell out, and the manifests those name, not what a script file they
   // start builds.
+  // A step that names the matrix part runs once for each.
+  const runsOf = (job) =>
+    job.steps.flatMap(({ run = "" }) =>
+      run.includes("${{ matrix.part }}") ? job.strategy.matrix.part.map((part) => run.replaceAll("${{ matrix.part }}", part)) : [run],
+    );
   const rustJobs = Object.keys(RUST_JOB_SCOPES).map((key) => {
     const output = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
     const [name, job] = Object.entries(workflow.jobs).find(([, { if: condition }]) =>
       condition?.includes(`needs.plan.outputs.${output} ==`),
     );
-    const cargo = cargoBuilds(job.steps.flatMap((step) => commandsOf(step.run ?? "")));
+    const cargo = cargoBuilds(runsOf(job).flatMap((run) => commandsOf(run)));
     const manifests = [...new Set(cargo.flatMap((command) => command.match(/--manifest-path (\S+)/)?.[1] ?? []))].sort();
     return { key, name, job, cargo, manifests };
   });
@@ -2706,8 +2720,8 @@ describe("script test CI coverage", () => {
 
     const own = new Set(Object.values(SCRIPT_TEST_GROUPS).flat());
     const covered = [
-      // The vitest job runs every file that no project of its own lists.
-      ...allScriptTests.filter((path) => scriptTestProjectForPath(path) === "scripts"),
+      // The vitest job runs its projects: every file that no other project lists, and the slow ones.
+      ...allScriptTests.filter((path) => workflow.jobs["scripts-vitest"].strategy.matrix.project.includes(scriptTestProjectForPath(path))),
       ...Object.values(SCRIPT_TEST_GROUPS).flat(),
     ];
     expect(covered.toSorted()).toEqual(allScriptTests.toSorted());
@@ -2747,15 +2761,11 @@ describe("script test CI coverage", () => {
   it("bounds the vitest job's tests by themselves, never by their setup", () => {
     const job = workflow.jobs["scripts-vitest"];
     const test = job.steps.at(-1);
-    // Every shard runs its slice, so together they run every file.
-    const { shard: shards } = job.strategy.matrix;
-    expect(shards).toEqual(shards.map((_, index) => index + 1));
+    expect(job.strategy.matrix).toEqual({ project: ["scripts", "scripts-slow"] });
     expect(test.if).toBeUndefined();
-    expect(test.run).toBe(
-      `sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project scripts --shard=\${{ matrix.shard }}/${shards.length}`,
-    );
-    // One shard parses the modules that no test imports.
-    expect(job.steps.filter((step) => step.run?.endsWith("--syntax-only")).map((step) => step.if)).toEqual(["matrix.shard == 1"]);
+    expect(test.run).toBe("sh scripts/ci-script-test-user.sh run corepack pnpm exec vitest run --project ${{ matrix.project }}");
+    // One part parses the modules that no test imports.
+    expect(job.steps.filter((step) => step.run?.endsWith("--syntax-only")).map((step) => step.if)).toEqual(["matrix.project == 'scripts'"]);
     // The tests keep the job's former bound. Every setup step that downloads
     // has its own, and the job bound leaves room for all of them, so slow
     // provisioning cannot spend the tests' time.

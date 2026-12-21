@@ -139,7 +139,8 @@ const CODE_RESULTS = Object.freeze({
   SCRIPTS_VITEST_RESULT: "RUN_CODE_CHECKS",
   SCRIPTS_GROUPED_RESULT: "RUN_CODE_CHECKS",
   MOBILE_WEB_RESULT: "RUN_CODE_CHECKS",
-  // Holds the hosted macOS jobs of a pull request; on other events it does nothing.
+  // Holds the hosted macOS jobs of a pull request, and those of a merge queue entry
+  // while the release asks for a Mac first; on other events it does nothing.
   MACOS_TURN_RESULT: "RUN_MACOS_TURN",
   // Only says on the pull request's page where those jobs run.
   MACOS_IN_QUEUE_RESULT: "MACOS_IN_QUEUE",
