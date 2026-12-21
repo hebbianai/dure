@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
 	NONE_OPEN,
+	roomFor,
+	OPEN_MIN_WIDTH_PX,
+	hasRoomBeside,
 	type OpenConversations,
 	opensElsewhere,
 	withClosed,
@@ -48,6 +51,16 @@ describe("the conversations open side by side (#2651)", () => {
 		expect(opensElsewhere(state, "b", 0)).toBe(true);
 		expect(opensElsewhere(state, "b", 3)).toBe(true);
 		expect(opensElsewhere(state, "d", 1)).toBe(true);
+	});
+
+	it("has room for one more while each keeps its least width, and always for a move", () => {
+		const two = of("a", "a", "b");
+		expect(hasRoomBeside(two, "c", roomFor(3 * OPEN_MIN_WIDTH_PX))).toBe(true);
+		expect(hasRoomBeside(two, "c", roomFor(3 * OPEN_MIN_WIDTH_PX - 1))).toBe(false);
+		expect(hasRoomBeside(two, "b", 1)).toBe(true);
+		// One always shows, however narrow the window.
+		expect(roomFor(0)).toBe(1);
+		expect(hasRoomBeside(NONE_OPEN, "a", roomFor(0))).toBe(true);
 	});
 
 	it("selects the one beside a closed one", () => {

@@ -6,7 +6,7 @@ import { useWorkConversations, type WorkRow } from "@/components/work/useWorkCon
 import { WorkColumnClose } from "@/components/work/workColumnClose";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { withShown } from "@/lib/work/openConversations";
+import { roomFor, withShown } from "@/lib/work/openConversations";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
 /** The backend that keeps a row's conversation; none before the agent wrote. */
@@ -14,10 +14,11 @@ const profileOf = (row: WorkRow) => row.direct?.source.profile;
 
 /** The new Work screen's conversations (#2651): the one the list shows, and
  * those opened beside it, each with its own head and its own box. They keep
- * the person's order, share the width and scroll sideways where they don't
- * fit. A click or a key in one makes it the one a row of the list replaces.
- * A row of the list dragged here opens where it is dropped: at the right
- * end or between two, in the place marked while it hovers. */
+ * the person's order and share the width; another opens only while each
+ * keeps its least width, and a window made narrower lets them scroll
+ * sideways. A click or a key in one makes it the one a row of the list
+ * replaces. A row of the list dragged here opens where it is dropped: at the
+ * right end or between two, in the place marked while it hovers. */
 export function WorkConversationColumns() {
 	const { selected, every, waiting } = useWorkConversations();
 	const chosen = useWorkConversationStore((state) => state.selected);
@@ -25,6 +26,7 @@ export function WorkConversationColumns() {
 	const open = useWorkConversationStore((state) => state.columns);
 	const select = useWorkConversationStore((state) => state.select);
 	const close = useWorkConversationStore((state) => state.close);
+	const fits = useWorkConversationStore((state) => state.fits);
 	// What shows stays until the person picks another: read, it drops in the
 	// list and takes nothing else with it. A conversation an alert asked for
 	// becomes the one chosen once it shows, or once the list was read
@@ -47,6 +49,21 @@ export function WorkConversationColumns() {
 	const shown = useMemo(() => columns.map((row) => row.key), [columns]);
 	const drop = useOpenBesideDrop(scroller, shown, (key) => rows.get(key));
 	useSelectedColumnInView(scroller, selected?.key ?? null, columns);
+	// How many fit side by side, for everything that opens one beside.
+	const standing = columns.length > 0;
+	useLayoutEffect(() => {
+		const area = scroller.current;
+		if (!standing || !area) return;
+		// Not laid out says nothing about its room.
+		const measure = () => area.clientWidth > 0 && fits(roomFor(area.clientWidth));
+		measure();
+		const observer = new ResizeObserver(measure);
+		observer.observe(area);
+		return () => {
+			observer.disconnect();
+			fits(Number.POSITIVE_INFINITY);
+		};
+	}, [standing, fits]);
 	// Focus doesn't drop out of the window with a closed one's button: the
 	// one selected in its place takes it.
 	const closed = useRef(false);
@@ -88,7 +105,7 @@ export function WorkConversationColumns() {
 								style={{ order: place * 2 }}
 								className={cn(
 									"flex min-h-0 flex-1 outline-none",
-									wide ? "min-w-0" : "min-w-[22rem]",
+									wide ? "min-w-0" : "min-w-[22.5rem]",
 									place > 0 && "border-l border-glass-hairline",
 								)}
 								// On the click and the key themselves, not on the press or
@@ -119,7 +136,7 @@ export function WorkConversationColumns() {
 				<div
 					data-slot="work-open-beside"
 					style={{ order: drop.place * 2 - 1 }}
-					className="pointer-events-none flex min-w-[22rem] flex-1 items-center justify-center bg-glass-tint-hover inset-ring-1 inset-ring-ring/30"
+					className="pointer-events-none flex min-w-[22.5rem] flex-1 items-center justify-center bg-glass-tint-hover inset-ring-1 inset-ring-ring/30"
 				>
 					<span className="rounded-md bg-glass-pane px-2.5 py-1 text-xs font-medium text-foreground shadow-sm">
 						{t("work.conversations.openBeside")}

@@ -52,6 +52,7 @@ export const work: Record<string, string> = {
 	"work.conversations.search": "Rechercher des agents",
 	"work.conversations.noMatches": "Aucun agent correspondant",
 	"work.conversations.openBeside": "Ouvrir à côté",
+	"work.conversations.noRoomBeside": "Pas de place à côté. Fermez-en une d’abord.",
 	"work.conversations.showAll": "Tout afficher · {count}",
 	"work.conversations.yours": "Vous : {text}",
 	"work.conversations.files": "Contient des fichiers",

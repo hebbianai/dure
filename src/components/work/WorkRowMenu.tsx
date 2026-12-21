@@ -18,6 +18,7 @@ import { t } from "@/lib/i18n";
 import { copyTextToClipboard } from "@/lib/platform/clipboardWrite";
 import { showErrorToast } from "@/lib/toast";
 import { openContextMenuFromKey } from "@/lib/ui/keyboardContextMenu";
+import { hasRoomBeside } from "@/lib/work/openConversations";
 import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { changeWorkRow } from "@/lib/work/workListActions";
@@ -61,6 +62,7 @@ export function WorkRowMenu({ row, children, choices, names, shortId }: {
 	const move = (name: string) => change(name ? { operation: "move", section: name } : { operation: "ungroup" });
 	const notifications = useAgentNotificationsMute(agent?.id);
 	const select = useWorkConversationStore((state) => state.select);
+	const roomBeside = useWorkConversationStore((state) => hasRoomBeside(state, row.key, state.room));
 	const run: Readonly<Record<WorkRowMenuAction, () => void>> = {
 		openBeside: () => openWorkRowBeside(row),
 		mute: notifications.toggle,
@@ -86,12 +88,13 @@ export function WorkRowMenu({ row, children, choices, names, shortId }: {
 		unread: row.direct && (row.direct.unread > 0 || markedUnread),
 		hidden,
 		canHide,
-	}).map(({ action, label }) => {
+		roomBeside,
+	}).map(({ action, label, disabled }) => {
 		const Icon = ICONS[action];
 		return (
 			<Fragment key={action}>
 				{(action === "copy" || action === "delete") && <ContextMenuSeparator />}
-				<ContextMenuItem onSelect={run[action]} variant={action === "delete" ? "destructive" : "default"}>
+				<ContextMenuItem onSelect={run[action]} disabled={disabled} variant={action === "delete" ? "destructive" : "default"}>
 					<Icon /> {label}
 				</ContextMenuItem>
 			</Fragment>

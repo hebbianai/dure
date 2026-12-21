@@ -1,11 +1,10 @@
 import { type DragEvent, type RefObject, useEffect, useState } from "react";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
-import { opensElsewhere } from "@/lib/work/openConversations";
+import { hasRoomBeside, opensElsewhere } from "@/lib/work/openConversations";
 import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
 import {
 	droppedWorkConversation,
 	isWorkConversationDrag,
-	workDragScroll,
 	workDropPlace,
 } from "@/lib/work/workConversationDrag";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -13,9 +12,9 @@ import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 /** A row of the list dragged over the conversations that stand in `scroller`
  * (`shown`: their keys, left to right): the place it would open in, to be
  * marked there, and what the area takes the drag and its drop with. No
- * place while nothing hovers, and none where the drop would change nothing:
- * an open conversation beside itself. A row this window doesn't list
- * (`rowOf` finds none) opens nothing. */
+ * place while nothing hovers, none where the drop would change nothing (an
+ * open conversation beside itself), and none where there is no room for one
+ * more. A row this window doesn't list (`rowOf` finds none) opens nothing. */
 export function useOpenBesideDrop(
 	scroller: RefObject<HTMLElement | null>,
 	shown: readonly string[],
@@ -39,14 +38,14 @@ export function useOpenBesideDrop(
 				})
 				.sort((a, b) => a.start - b.start),
 		);
-	const opens = (key: string, at: number) => opensElsewhere({ columns: shown, selected: null }, key, at);
+	const opens = (key: string, at: number) => {
+		const open = { columns: shown, selected: null };
+		return hasRoomBeside(open, key, useWorkConversationStore.getState().room) && opensElsewhere(open, key, at);
+	};
 	return {
 		place,
 		onDragOver(event: DragEvent<HTMLElement>) {
 			if (!isWorkConversationDrag(event.nativeEvent)) return;
-			// Held near an edge, the conversations out of view there come under it.
-			const view = event.currentTarget.getBoundingClientRect();
-			event.currentTarget.scrollLeft += workDragScroll(event.clientX, { start: view.left, size: view.width });
 			const at = placeAt(event.clientX);
 			// A row of another window's list is known by its drop alone.
 			const key = useWorkConversationStore.getState().dragged;

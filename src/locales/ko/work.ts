@@ -52,6 +52,7 @@ export const work: Record<string, string> = {
 	"work.conversations.search": "에이전트 검색",
 	"work.conversations.noMatches": "일치하는 에이전트가 없습니다",
 	"work.conversations.openBeside": "옆에 열기",
+	"work.conversations.noRoomBeside": "옆에 열 자리가 없습니다. 먼저 하나를 닫으세요.",
 	"work.conversations.showAll": "모두 보기 · {count}",
 	"work.conversations.yours": "나: {text}",
 	"work.conversations.files": "파일 있음",

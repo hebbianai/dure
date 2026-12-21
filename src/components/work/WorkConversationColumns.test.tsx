@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import { t } from "@/lib/i18n";
-import { NONE_OPEN } from "@/lib/work/openConversations";
+import { NONE_OPEN, roomFor } from "@/lib/work/openConversations";
 import { carryWorkConversation } from "@/lib/work/workConversationDrag";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
@@ -60,7 +60,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
-	useWorkConversationStore.setState({ ...NONE_OPEN, opening: null, dragged: null });
+	useWorkConversationStore.setState({ ...NONE_OPEN, opening: null, dragged: null, room: Number.POSITIVE_INFINITY });
 });
 
 /** The open conversations' keys, as they stand from left to right. */
@@ -251,16 +251,33 @@ describe("a row of the list dragged into the main area (#2651)", () => {
 		expect(standing()).toEqual(["c", "a", "b"]);
 	});
 
-	it("scrolls the conversations while the drag is held near an edge of the area", () => {
+	it("opens no more than keep their least width: no mark, no drop, and an open one still moves", () => {
 		render(<WorkConversationColumns />);
 		act(() => store().openBeside("b"));
 		layOut();
+		// 800 wide holds two at 360 each.
+		act(() => store().fits(roomFor(800)));
 		const drag = dragFromList("c");
-		dragAt("dragover", 400, drag);
-		expect(area().scrollLeft).toBe(0);
-		dragAt("dragover", 790, drag);
-		dragAt("dragover", 790, drag);
-		expect(area().scrollLeft).toBeGreaterThan(0);
+		expect(dragAt("dragover", 700, drag)).toBe(false);
+		expect(marked()).toBeNull();
+		dragAt("drop", 700, drag);
+		act(() => store().openBeside("c"));
+		expect(standing()).toEqual(["a", "b"]);
+		// One of the two changes its place, which takes no room.
+		const move = dragFromList("b");
+		dragAt("dragover", 10, move);
+		expect(marked()).toBe(0);
+		dragAt("drop", 10, move);
+		expect(standing()).toEqual(["b", "a"]);
+	});
+
+	it("says how many fit once the area is laid out, and nothing before", () => {
+		render(<WorkConversationColumns />);
+		// Not laid out, as here, it has no width to say anything with.
+		expect(store().room).toBe(Number.POSITIVE_INFINITY);
+		expect(roomFor(1128)).toBe(3);
+		expect(roomFor(700)).toBe(1);
+		expect(roomFor(200)).toBe(1);
 	});
 
 	it("takes the mark away when the drag leaves the area or ends", () => {

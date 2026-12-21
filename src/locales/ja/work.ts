@@ -52,6 +52,7 @@ export const work: Record<string, string> = {
 	"work.conversations.search": "エージェントを検索",
 	"work.conversations.noMatches": "一致するエージェントがありません",
 	"work.conversations.openBeside": "横に並べて開く",
+	"work.conversations.noRoomBeside": "横に開く場所がありません。先に 1 つ閉じてください。",
 	"work.conversations.showAll": "すべて表示 · {count}",
 	"work.conversations.yours": "あなた: {text}",
 	"work.conversations.files": "ファイルあり",

@@ -11,6 +11,21 @@ export interface OpenConversations {
 
 export const NONE_OPEN: OpenConversations = { columns: [], selected: null };
 
+/** The least width a conversation keeps beside others. */
+export const OPEN_MIN_WIDTH_PX = 360;
+
+/** How many conversations stand side by side in `width`, each at its least
+ * width or wider. One always shows. */
+export function roomFor(width: number): number {
+	return Math.max(1, Math.floor(width / OPEN_MIN_WIDTH_PX));
+}
+
+/** Whether `key` opens beside the open ones where `room` of them fit. One
+ * that is open already only moves, which takes no room. */
+export function hasRoomBeside(state: OpenConversations, key: string, room: number): boolean {
+	return state.columns.includes(key) || state.columns.length < room;
+}
+
 /** A click on a row. One that is open already is selected where it stands;
  * another takes the selected one's place. */
 export function withShown(state: OpenConversations, key: string): OpenConversations {

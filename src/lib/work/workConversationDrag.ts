@@ -30,21 +30,6 @@ export function droppedWorkConversation(
 	return dataTransfer?.getData(WORK_CONVERSATION_DRAG_TYPE) || undefined;
 }
 
-/** How near an edge of the open conversations' view a drag scrolls them,
- * and how far with each move of it. A drag that holds still keeps moving
- * for the page, so the scroll goes on while it is held there. */
-const DRAG_SCROLL_EDGE_PX = 40;
-const DRAG_SCROLL_STEP_PX = 24;
-
-/** How far the open conversations scroll sideways under a drag at `x`:
- * toward the edge of their `view` it is held near, so a conversation out
- * of view comes under it, and not at all elsewhere. */
-export function workDragScroll(x: number, view: WorkColumnSpan): number {
-	if (x >= view.start + view.size - DRAG_SCROLL_EDGE_PX) return DRAG_SCROLL_STEP_PX;
-	if (x < view.start + DRAG_SCROLL_EDGE_PX) return -DRAG_SCROLL_STEP_PX;
-	return 0;
-}
-
 /** Where a drop at `x` opens among the open ones, left to right: before the
  * first whose middle is right of it, at the right end past them all. The
  * place marked there makes room for itself, and the place stays the same:

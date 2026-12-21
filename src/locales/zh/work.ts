@@ -52,6 +52,7 @@ export const work: Record<string, string> = {
 	"work.conversations.search": "搜索代理",
 	"work.conversations.noMatches": "没有匹配的代理",
 	"work.conversations.openBeside": "在旁边打开",
+	"work.conversations.noRoomBeside": "旁边没有位置了。请先关闭一个。",
 	"work.conversations.showAll": "全部显示 · {count}",
 	"work.conversations.yours": "你：{text}",
 	"work.conversations.files": "有文件",

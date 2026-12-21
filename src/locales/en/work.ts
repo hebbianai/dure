@@ -53,6 +53,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversations.search": "Search agents",
 	"work.conversations.noMatches": "No matching agents",
 	"work.conversations.openBeside": "Open beside",
+	"work.conversations.noRoomBeside": "No room beside. Close one first.",
 	"work.conversations.showAll": "Show all · {count}",
 	"work.conversations.yours": "You: {text}",
 	"work.conversations.files": "Has files",

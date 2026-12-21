@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { t } from "@/lib/i18n";
 import { workRowMenuEntries } from "@/lib/work/workRowMenu";
 
 const actions = (context: Partial<Parameters<typeof workRowMenuEntries>[0]>) =>
-	workRowMenuEntries({ appAgent: false, hasWindow: false, hidden: false, canHide: true, ...context })
+	workRowMenuEntries({ appAgent: false, hasWindow: false, hidden: false, canHide: true, roomBeside: true, ...context })
 		.map((entry) => entry.action);
 
 describe("a Work row's menu (#2965)", () => {
@@ -16,6 +17,11 @@ describe("a Work row's menu (#2965)", () => {
 		// A mute known by chance still has no agent here to set it on.
 		expect(actions({ appAgent: false, notificationsMuted: true, unread: false, hidden: true }))
 			.toEqual(["unread", "openBeside", "copy", "restore"]);
+	});
+
+	it("says there is no room beside instead of offering it", () => {
+		const [entry] = workRowMenuEntries({ appAgent: false, hasWindow: false, hidden: false, canHide: false, roomBeside: false });
+		expect(entry).toEqual({ action: "openBeside", label: t("work.conversations.noRoomBeside"), disabled: true });
 	});
 
 	it("keeps a waiting request visible and opens only a bound window", () => {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
@@ -59,7 +59,7 @@ afterEach(() => {
 	vi.clearAllMocks();
 	mocks.muted = false;
 	useWorkListChoices.setState(noChoices);
-	useWorkConversationStore.setState({ ...NONE_OPEN, dragged: null });
+	useWorkConversationStore.setState({ ...NONE_OPEN, dragged: null, room: Number.POSITIVE_INFINITY });
 });
 
 function row(key: string, inApp: boolean): WorkRow {
@@ -195,6 +195,20 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.click(screen.getByRole("menuitem", { name: t("work.conversations.openBeside") }));
 		expect(useWorkConversationStore.getState()).toMatchObject({ columns: ["far"], selected: "far" });
 		expect(named("far").textContent).not.toContain(t("work.conversations.unread", { count: 1 }));
+	});
+
+	it("offers nothing beside where there is no room: the entry says so, and the platform's key opens nothing", () => {
+		mocks.rows = [row("mine", true), row("other", true)];
+		render(<WorkConversationList />);
+		fireEvent.click(named("mine"));
+		act(() => useWorkConversationStore.getState().fits(1));
+		fireEvent.contextMenu(named("other"));
+		const entry = screen.getByRole("menuitem", { name: t("work.conversations.noRoomBeside") });
+		expect(entry.getAttribute("aria-disabled")).toBe("true");
+		expect(screen.queryByRole("menuitem", { name: t("work.conversations.openBeside") })).toBeNull();
+		fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+		fireEvent.click(named("other"), { metaKey: true });
+		expect(useWorkConversationStore.getState()).toMatchObject({ columns: ["mine"], selected: "mine" });
 	});
 
 	it("opens beside on a click with the platform's key, and carries the row when it is dragged", () => {
