@@ -29,7 +29,7 @@ export async function readRegisteredAccountProfiles({ providerId, backend, reque
   return profiles.map(({ referenceId, credentialGeneration }) => ({ referenceId, credentialGeneration,
     ...namesOf({ referenceId, credentialGeneration }),
     ...(agentRan ? { agentRan: agentRan.has(credentialGeneration) } : {}),
-    ...(listed ? { recoveryListed: listed([referenceId], credentialGeneration) } : {}),
+    ...(listed ? { recoveryListed: listed(referenceId, credentialGeneration) } : {}),
     ...(keptFolders ? keptFolders.get(credentialGeneration) ?? { keptFolder: null } : {}) }));
 }
 

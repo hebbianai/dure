@@ -231,16 +231,16 @@ export function agentRanLogins(result, providerId) {
     .map((profile) => profile.credentialGeneration));
 }
 
-/** Whether the provider's recovery list names a login, by any of its account
- * `ids` or by its `credentialGeneration`, as the backend decides which logins
- * recovery shares agents among (ProviderRecoveryPolicyV1::shares); null while
- * the policy switches no account (none, or switching off), when the list
- * decides nothing. */
+/** Whether the provider's recovery list names the login an agent runs on as
+ * `referenceId` with `credentialGeneration`, by that ID or that credential,
+ * as the backend decides which logins recovery shares agents among
+ * (ProviderRecoveryPolicyV1::shares); null while the policy switches no
+ * account (none, or switching off), when the list decides nothing. */
 export function recoveryListing(policy) {
   if (policy?.enabled !== true || !Array.isArray(policy.accounts)) return null;
   const listed = policy.accounts.map((account) => account?.profile).filter(Boolean);
-  return (ids, credentialGeneration) => listed.some((profile) =>
-    ids.includes(profile.referenceId) || profile.credentialGeneration === credentialGeneration);
+  return (referenceId, credentialGeneration) => listed.some((profile) =>
+    profile.referenceId === referenceId || profile.credentialGeneration === credentialGeneration);
 }
 
 /** Where the backend says each login's own conversations stay once its account
@@ -291,8 +291,10 @@ export function registeredAccountNames({ providerId, result, local, environment 
  * one login; the policy-named ID is offered first. `signedIn` and `usage`
  * are what the backend observed on its host, `agentRan` whether Dure ran
  * an Agent on the login there, each null when unknown, and `recoveryListed`
- * whether the recovery list names it, null while recovery switches no
- * account. Returns null when the backend result is not a profile list. */
+ * whether the recovery list names it under every one of its IDs (a list
+ * that names one ID under a replaced credential leaves the others out), null
+ * while recovery switches no account. Returns null when the backend result
+ * is not a profile list. */
 function summarizeRegisteredAccounts({ providerId, result, local, environment, homeDirectory }) {
   const profiles = validProfiles(result, providerId);
   if (!profiles) return null;
@@ -324,7 +326,7 @@ function summarizeRegisteredAccounts({ providerId, result, local, environment, h
       usage: usageSummary(login?.usage),
       organization: organizationSummary(login?.organization),
       agentRan: agentRan ? agentRan.has(credentialGeneration) : null,
-      recoveryListed: listed ? listed(ids, credentialGeneration) : null,
+      recoveryListed: listed ? ids.every((id) => listed(id, credentialGeneration)) : null,
     };
   });
 }
