@@ -1,6 +1,6 @@
 import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
 import { createRunRequester, invalidRunReceipt } from "./dureAgentRun";
-import type { DureBackendInvoke, DureBackendOperation } from "./dureBackend";
+import type { DureBackendInvoke } from "./dureBackend";
 import type { DureBackendRouteAuthorityV1 } from "./dureBackendRoute";
 
 export interface AgentStartRequestV1 extends Record<string, unknown> {
@@ -24,7 +24,7 @@ export function createAgentStartClient(invokeCommand?: DureBackendInvoke) {
 	const request = createRunRequester(invokeCommand);
 	return {
 		start(body: AgentStartRequestV1, authority: DureBackendRouteAuthorityV1) {
-			return request("agent_spawn.start" as DureBackendOperation, body, {
+			return request("agent_spawn.start", body, {
 				kind: "exact",
 				authority,
 			});
@@ -34,7 +34,7 @@ export function createAgentStartClient(invokeCommand?: DureBackendInvoke) {
 			authority: DureBackendRouteAuthorityV1,
 		): Promise<string> {
 			const call = await request(
-				"agent_spawn.suggest_name" as DureBackendOperation,
+				"agent_spawn.suggest_name",
 				{ schemaVersion: 1, note },
 				{ kind: "exact", authority },
 			);
