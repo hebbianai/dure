@@ -2088,10 +2088,11 @@ async fn many_remote_agents_of_one_backend_share_its_budgets() {
 
 async fn flood_holds_the_recipients_share(remote: Remote) {
     let (_root, state, log) = linked(remote).await;
-    let (mut chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    let (mut chat, provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    provider.lack_steering();
     introduce(&state, &chat).await;
-    // A turn runs, so each message waits as queued input: the third waits
-    // for one of the first two to start.
+    // This provider cannot steer, so each message waits as queued input:
+    // the third waits for one of the first two to start.
     let started = chat.lifecycle(
         "flood-started",
         dure_app::AgentTimelineLifecycleStateV1::TurnStarted,
@@ -2168,13 +2169,14 @@ async fn a_link_gives_a_parent_only_the_latest_result_of_its_run() {
     keeper.abort();
 }
 
-/// A parent busy in a turn while 20 of its Runs there end holds every
+/// A parent without steering, busy while 20 of its Runs there end, holds every
 /// result: two wait as its queued input, the other 18 are held, none is
 /// refused. Only messages are refused past an agent's share.
 #[tokio::test]
 async fn a_busy_parent_holds_the_result_of_every_run() {
     let (_root, state, log) = linked(Remote::Finishing).await;
-    let (mut chat, _provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    let (mut chat, provider) = super::child_result_delivery_tests::chat_coordinator(&state).await;
+    provider.lack_steering();
     for n in 1..=20 {
         link_request(
             &state,
