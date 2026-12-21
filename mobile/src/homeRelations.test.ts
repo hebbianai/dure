@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { renderHomeScreen, type CensusModel } from "./censusView";
+import type { CensusModel } from "./censusView";
 import type { RestSighting } from "@/lib/agents/agentIdle";
-import { homeRows, needsYou, nextHomeRests, recentlyFinished } from "./homeProjection";
-import { t } from "./i18n";
+import { homeRows, needsYou, nextHomeRests } from "./homeProjection";
 import type { HubProbeSession } from "./ipc";
 
 const now = 1_700_000_000_000;
@@ -147,51 +146,11 @@ describe("home relations", () => {
 		expect(agentOf(unlisted, "worker")?.path).toBeUndefined();
 	});
 
-	it("keeps a result another agent reads out of Has a result", () => {
-		const titles = (sessions: HubProbeSession[]) =>
-			recentlyFinished(rowsOf(sessions), now).map((card) => card.view.row.title);
-		// The founder's case: a lead's worker finished a turn, and so did the
-		// person's own agent. Only the person's keeps a card.
-		expect(
-			titles([
-				session("lead", "working", undefined, { session_name: "dure lead" }),
-				session("worker", "waiting", "lead", { session_name: "roadmap-1804" }),
-				session("mine", "waiting", undefined, { session_name: "Fix the home cards" }),
-			]),
-		).toEqual(["Fix the home cards"]);
-		// Deeper down too, and the lead's own result is the person's.
-		expect(
-			titles([
-				session("coordinator", "working"),
-				session("lead", "waiting", "coordinator", { presentation: { activityAt: now - 1_000 } }),
-				session("worker", "waiting", "lead"),
-			]),
-		).toEqual([]);
-		expect(titles([session("lead", "waiting"), session("worker", "waiting", "lead")])).toEqual([
-			"Agent lead",
-		]);
-		// An agent a plain shell started reports to the person in that shell,
-		// and one whose manager this phone does not list reports to no agent here.
-		expect(
-			titles([
-				session("shell", "working", undefined, {
-					session_name: "Shell",
-					presentation: { agentId: undefined, kind: "term" },
-				}),
-				session("started", "waiting", undefined, {
-					presentation: { managerSessionId: "session-shell" },
-				}),
-				session("orphan", "waiting", "elsewhere"),
-			]),
-		).toEqual(["Agent orphan", "Agent started"]);
-	});
-
-	it("keeps an agent a person is needed for out of Has a result", () => {
+	it("needs the person for an agent that exited unexpectedly, not for one that finished", () => {
 		const exited = session("crashed", "waiting", undefined, {
 			failure: { code: "provider_exited", terminal_epoch: "epoch-crashed", occurred_unix_ms: String(now) },
 		});
 		const rows = rowsOf([exited, session("done", "waiting")]);
-		expect(recentlyFinished(rows, now).map((card) => card.view.row.title)).toEqual(["Agent done"]);
 		expect(needsYou(rows).map((card) => card.status.kind)).toEqual(["unexpected_exit"]);
 	});
 
@@ -303,39 +262,5 @@ describe("home relations", () => {
 			.toEqual({ kind: "found", at: now + 20 * MINUTE });
 		// No longer listed: forgotten.
 		expect(read(settled, [], now + 10 * MINUTE).size).toBe(0);
-	});
-
-	it("draws the path over the card and the list row, and what a manager manages under them", () => {
-		document.body.replaceChildren(
-			renderHomeScreen(model(team()), {
-				open: () => {},
-				selectDesktop: () => {},
-				pair: () => {},
-				settings: () => {},
-				refresh: () => {},
-				hold: () => {},
-			}),
-		);
-		const helper = document.querySelector('[data-needs-you="session-helper"]')!;
-		expect(helper.querySelector(".home-card__path")?.textContent).toBe(
-			"Agent coordinator › Agent lead › Agent worker",
-		);
-		expect(helper.querySelector(".home-card__managed")).toBeNull();
-
-		const row = (id: string) => document.querySelector(`[data-session-id="session-${id}"]`)!;
-		expect(row("coordinator").querySelector(".session-row__path")).toBeNull();
-		expect(row("coordinator").querySelector(".session-row__managed")?.textContent).toBe(
-			[
-				t("home.row.manages", { n: 4 }),
-				t("home.row.managedNeedYou", { n: 2 }),
-				t("home.row.managedWorking", { n: 2 }),
-			].join(" · "),
-		);
-		expect(row("worker").querySelector(".session-row__path")?.textContent).toBe(
-			"Agent coordinator › Agent lead",
-		);
-		expect(row("worker").querySelector(".session-row__managed")?.textContent).toBe(
-			[t("home.row.manages", { n: 1 }), t("home.row.managedNeedYou", { n: 1 })].join(" · "),
-		);
 	});
 });

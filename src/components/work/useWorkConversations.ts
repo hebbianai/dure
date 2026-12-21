@@ -14,6 +14,7 @@ import {
 } from "@/lib/agents/chat/conversationPresentationState";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { useDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import {
 	type ListAgent,
 	type WorkConversationList,
@@ -30,12 +31,12 @@ export interface WorkListAgent extends ListAgent {
 	app: Agent;
 }
 
-export type WorkRow = WorkConversationRow<WorkListAgent>;
+export type WorkRow = WorkConversationRow<WorkListAgent, DirectConversation>;
 
 /** The new Work screen's one list (#2651), over the person's conversations
  * with their agents on every backend and the agents this app runs, and the
  * row it shows. */
-export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
+export function useWorkConversations(): WorkConversationList<WorkListAgent, DirectConversation> & {
 	selected: WorkRow | undefined;
 } {
 	const direct = useDirectConversations();

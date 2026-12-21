@@ -1,8 +1,8 @@
 // The new Work screen's one list (#2651): one row per conversation with an
 // agent, in the order the person works through them.
 import { compareRecentActivity } from "@/lib/agents/agentIdle";
-import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { waitsForPerson } from "@/lib/team/recentConversations";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 
 /** What the list needs of one of the app's agents. */
 export interface ListAgent {
@@ -24,11 +24,20 @@ export interface ListAgent {
 	activityAt?: number;
 }
 
+/** What the list needs of a conversation with the person: the desktop's
+ * `DirectConversation`, or the phone's conversation of a computer. */
+export interface ListDirect extends TeamRecentConversation {
+	/** Names it among all backends'. */
+	key: string;
+	/** The backend that keeps it. */
+	source: { profile: string };
+}
+
 /** One row: an agent, its conversation with the person, or both. */
-export interface WorkConversationRow<A extends ListAgent = ListAgent> {
+export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends ListDirect = ListDirect> {
 	key: string;
 	agent?: A;
-	direct?: DirectConversation;
+	direct?: D;
 	/** Something waits for the person: words not read yet, a question still
 	 * open, or a question or approval in the agent's own dialog. */
 	waits: boolean;
@@ -36,8 +45,8 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent> {
 	atMs?: number;
 }
 
-export interface WorkConversationList<A extends ListAgent = ListAgent> {
-	rows: readonly WorkConversationRow<A>[];
+export interface WorkConversationList<A extends ListAgent = ListAgent, D extends ListDirect = ListDirect> {
+	rows: readonly WorkConversationRow<A, D>[];
 	/** How many of `rows` show before "Show all". */
 	shown: number;
 }
@@ -52,7 +61,7 @@ function agentKey(profile: string, agentId: string): string {
 
 /** The agent a direct conversation is with, by its id on the
  * conversation's backend. */
-function partyAgentId(direct: DirectConversation): string | undefined {
+function partyAgentId(direct: ListDirect): string | undefined {
 	return direct.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
 }
 
@@ -60,12 +69,12 @@ function partyAgentId(direct: DirectConversation): string | undefined {
  * agents of its own, and any agent, on this computer or a server, that spoke
  * to the person or waits for them. A conversation whose agent this app
  * doesn't list stays in the list. In `compareRows`' order. */
-export function workConversationList<A extends ListAgent>(
+export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	agents: readonly A[],
-	directs: readonly DirectConversation[],
-): WorkConversationList<A> {
-	const byAgent = new Map<string, DirectConversation>();
-	const unmatched: DirectConversation[] = [];
+	directs: readonly D[],
+): WorkConversationList<A, D> {
+	const byAgent = new Map<string, D>();
+	const unmatched: D[] = [];
 	const known = new Set(agents.map((agent) => agentKey(agent.profile, agent.id)));
 	for (const direct of directs) {
 		const agentId = partyAgentId(direct);
@@ -73,7 +82,7 @@ export function workConversationList<A extends ListAgent>(
 		if (key !== undefined && known.has(key) && !byAgent.has(key)) byAgent.set(key, direct);
 		else unmatched.push(direct);
 	}
-	const rows: WorkConversationRow<A>[] = [];
+	const rows: WorkConversationRow<A, D>[] = [];
 	for (const agent of agents) {
 		const direct = byAgent.get(agentKey(agent.profile, agent.id));
 		const listed = (!agent.managed || agent.leads) && agent.session !== "ended";
@@ -84,7 +93,7 @@ export function workConversationList<A extends ListAgent>(
 	// chosen when the agent comes or goes.
 	for (const direct of unmatched) {
 		const agentId = partyAgentId(direct);
-		rows.push(row<A>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
+		rows.push(row<A, D>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
 	}
 	rows.sort(compareRows);
 	const waiting = rows.filter((each) => each.waits).length;
@@ -95,7 +104,7 @@ export function workConversationList<A extends ListAgent>(
  * nothing yet: a session that goes on before one this app can't reach, then
  * agents that lead others, then the one active last. The sort is stable, so
  * the rest keep the order the agents started in. */
-function compareRows(a: WorkConversationRow, b: WorkConversationRow): number {
+function compareRows(a: WorkConversationRow<ListAgent, ListDirect>, b: WorkConversationRow<ListAgent, ListDirect>): number {
 	return (
 		Number(b.waits) - Number(a.waits) ||
 		Number(a.atMs === undefined) - Number(b.atMs === undefined) ||
@@ -106,11 +115,11 @@ function compareRows(a: WorkConversationRow, b: WorkConversationRow): number {
 	);
 }
 
-function row<A extends ListAgent>(
+function row<A extends ListAgent, D extends ListDirect>(
 	key: string,
 	agent: A | undefined,
-	direct: DirectConversation | undefined,
-): WorkConversationRow<A> {
+	direct: D | undefined,
+): WorkConversationRow<A, D> {
 	const waits = agent?.needsPerson === true || (direct !== undefined && waitsForPerson(direct));
 	const atMs = direct?.newest.atMs;
 	return {
