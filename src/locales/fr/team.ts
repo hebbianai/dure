@@ -97,6 +97,7 @@ export const team: Record<string, string> = {
 	"team.composer.attach": "Joindre des fichiers",
 	"team.composer.mention": "Mentionner quelqu’un",
 	"team.composer.mentionsLabel": "Personnes et agents",
+	"team.composer.filesLabel": "Fichiers du projet",
 	"team.composer.warning.ownerOnly": "{agent} n’accepte que les mentions de son propriétaire : il ne recevra pas ce message.",
 	"team.composer.warning.noMentions": "{agent} n’accepte aucune mention : il ne recevra pas ce message.",
 	"team.composer.warning.offline": "{agent} ne tourne pas. Il recevra ce message s’il démarre dans les 24 heures.",

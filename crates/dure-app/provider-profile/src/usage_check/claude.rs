@@ -558,11 +558,16 @@ mod tests {
                 "{status}"
             );
         }
-        // A body of exactly the cap is read.
+        // A body of exactly the cap is read, to its windows.
         let mut at_cap = br#"{"seven_day":{"utilization":5,"resets_at":null}}"#.to_vec();
         at_cap.resize(MAX_RESPONSE_BYTES, b' ');
         let http = FakeHttp::answering(200, UsageHttpBody::Read(at_cap));
-        assert!(run(read_usage(&http, Ok(Some(signed_in())), 1_000)).is_ok());
+        let reading = run(read_usage(&http, Ok(Some(signed_in())), 1_000)).unwrap();
+        assert_eq!(
+            kinds(&reading),
+            [("seven_day", ClaudeUsageWindowKind::Weekly, None)]
+        );
+        assert_eq!(reading.windows[0].used_percent, 5.0);
         let http = FakeHttp {
             answer: Err(Unreachable),
             asked: std::sync::Mutex::default(),

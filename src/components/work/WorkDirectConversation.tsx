@@ -45,6 +45,7 @@ import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
+import { useWorkAgentFileContext } from "@/components/work/useWorkFileMentions";
 import { useWorkColumnClose } from "@/components/work/workColumnClose";
 import {
 	useAgentProjectName,
@@ -54,6 +55,7 @@ import {
 } from "@/components/work/useWorkConversations";
 import { nativeConversationViewAvailability } from "@/lib/agents/nativeConversationView";
 import { t } from "@/lib/i18n";
+import type { NativeSearchFileContext } from "@/lib/search/nativeSearchCatalog";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
 import { showReceivedFile } from "@/lib/files/receivedFile";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
@@ -106,6 +108,7 @@ function NotWrittenYet({
 	dayStart: number;
 }) {
 	const { runtime } = useNativeAgentResponseState(agent);
+	const fileContext = useWorkAgentFileContext(agent);
 	// Judged from what is known at mount, so a moment without the runtime's
 	// state doesn't swap one box for the other.
 	if (nativeConversationViewAvailability(agent, runtime).offered) {
@@ -117,7 +120,7 @@ function NotWrittenYet({
 	}
 	return (
 		<ConversationArea row={row} name={name}>
-			<WorkWriteFirst profile={profile} agentId={agent.id} name={name} />
+			<WorkWriteFirst profile={profile} agentId={agent.id} name={name} fileContext={fileContext} />
 		</ConversationArea>
 	);
 }
@@ -154,6 +157,7 @@ function ConversationArea({
 			? conversationKey(organization, row.direct.conversation)
 			: undefined;
 	const agent = row.agent?.app;
+	const fileContext = useWorkAgentFileContext(agent, row.direct);
 	const showWork = agent ? () => openSideTab(row.key, "work") : undefined;
 	const previewInSide = useMemo(
 		() =>
@@ -185,6 +189,7 @@ function ConversationArea({
 									// The right side is read-only, so approvals and questions stay answerable here.
 									asking={agent}
 									reviewAction={review.action}
+									fileContext={fileContext}
 								/>
 							) : (
 								<WorkConversationWait profile={row.direct.source.profile} onAgain={readAgain} />
@@ -405,12 +410,14 @@ function DirectTimeline({
 	name,
 	asking,
 	reviewAction,
+	fileContext,
 }: {
 	profile: string;
 	listed: TeamListedConversation;
 	name: string;
 	asking?: Agent;
 	reviewAction?: ReactNode;
+	fileContext?: NativeSearchFileContext;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const readAgain = useContext(ReadAgain);
@@ -487,6 +494,7 @@ function DirectTimeline({
 						placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
 						focusRequested={focusRequested}
 						onFocusRequestHandled={focusHandled}
+						fileContext={fileContext}
 					/>
 				</>
 			)}

@@ -97,6 +97,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.composer.attach": "Attach files",
 	"team.composer.mention": "Mention someone",
 	"team.composer.mentionsLabel": "People and agents",
+	"team.composer.filesLabel": "Project files",
 	"team.composer.warning.ownerOnly": "{agent} takes mentions from its owner only, so it won't get this message.",
 	"team.composer.warning.noMentions": "{agent} takes no mentions, so it won't get this message.",
 	"team.composer.warning.offline": "{agent} isn't running. It gets this message if it starts within 24 hours.",
