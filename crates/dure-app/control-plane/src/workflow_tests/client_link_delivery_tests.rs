@@ -1,7 +1,9 @@
 //! Delivering what a link reads from a remote backend into this computer's
 //! agents' inboxes (#1799, slice 3c).
 
-use super::child_result_delivery_tests::{ChatConversation, chat_coordinator, parent_message};
+use super::child_result_delivery_tests::{
+    ChatConversation, chat_agent, chat_coordinator, parent_message,
+};
 use super::client_link_tests::{
     HOST, OTHER_KEY, give, link_request, pin_keys, profiles, put, record_removals,
     two_consents_for_one_backend,
@@ -479,6 +481,107 @@ async fn a_recipient_is_found_among_agents_that_run_or_can_resume() {
         .await,
         Decision::Wait { .. } | Decision::Settle(ClientOutboxOutcomeV1::NotDelivered)
     ));
+}
+
+const BEGINNING_ONE: &str = "agent-970661a0000000000000000000000000";
+const BEGINNING_TWIN: &str = "agent-970661ff000000000000000000000000";
+
+/// A recipient named by the beginning of its Agent ID, as `dure` text shows
+/// one (#2924), is the one agent it fits; one that fits two agents and one
+/// that fits none reach nobody alike, and an agent with that name wins.
+#[tokio::test]
+async fn a_recipient_is_found_by_the_beginning_of_its_agent_id() {
+    let (_root, state, _deliverer, _context, consent) = consented("any").await;
+    let budgets = budgets();
+    let decide = |n: u64, recipient: &str| {
+        let held = entry(n, named(recipient), "hi");
+        let (state, consent, budgets) = (&state, &consent, &budgets);
+        async move { decided(state, consent, &held, budgets).await }
+    };
+    let _one = chat_agent(
+        &state,
+        BEGINNING_ONE,
+        "builder",
+        "conversation-one",
+        "interaction-one",
+    )
+    .await;
+    assert_eq!(decide(1, "970661").await, DELIVERED);
+    assert_eq!(decide(2, "agent-970661a0").await, DELIVERED);
+    let (twin, _provider) = chat_agent(
+        &state,
+        BEGINNING_TWIN,
+        "reviewer",
+        "conversation-two",
+        "interaction-two",
+    )
+    .await;
+    // Two agents share the first 6 characters: neither is reached, as for
+    // a beginning nothing fits, or text too short to be one.
+    for (n, recipient) in [
+        (3, "970661"),
+        (4, "abcdef12"),
+        (5, "97066"),
+        (6, "970661A0"),
+    ] {
+        assert_eq!(decide(n, recipient).await, NOT_DELIVERED, "{recipient}");
+    }
+    assert_eq!(decide(7, "970661ff").await, DELIVERED);
+    // An agent named like a beginning is the one its name reaches.
+    let mut record = state
+        .store
+        .agent(&twin.binding.agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    record.display_name = "970661".into();
+    state.store.upsert_agent(&record).await.unwrap();
+    assert_eq!(decide(8, "970661").await, DELIVERED);
+}
+
+/// The beginning of an Agent ID fits only the agents the consent opens up:
+/// under the `introduced` scope, an agent not introduced to that profile
+/// neither is reached nor makes the beginning fit two.
+#[tokio::test]
+async fn the_beginning_of_an_agent_id_fits_only_agents_of_the_consents_scope() {
+    let (_root, state, _deliverer, _context, consent) = consented("introduced").await;
+    let budgets = budgets();
+    let _one = chat_agent(
+        &state,
+        BEGINNING_ONE,
+        "builder",
+        "conversation-one",
+        "interaction-one",
+    )
+    .await;
+    let _twin = chat_agent(
+        &state,
+        BEGINNING_TWIN,
+        "reviewer",
+        "conversation-two",
+        "interaction-two",
+    )
+    .await;
+    let held = entry(1, named("970661"), "hi");
+    assert_eq!(
+        decided(&state, &consent, &held, &budgets).await,
+        NOT_DELIVERED
+    );
+    link_request(
+        &state,
+        "client_link.introduce",
+        json!({ "schemaVersion": 1, "profileId": "remote-a", "agent": { "agentId": BEGINNING_ONE } }),
+    )
+    .await
+    .unwrap();
+    for (n, recipient, decision) in [(2, "970661", DELIVERED), (3, "970661ff", NOT_DELIVERED)] {
+        let held = entry(n, named(recipient), "hi");
+        assert_eq!(
+            decided(&state, &consent, &held, &budgets).await,
+            decision,
+            "{recipient}"
+        );
+    }
 }
 
 /// Under the `introduced` scope only agents this computer introduced to

@@ -530,6 +530,10 @@ async fn recorded_parent(
 /// first, then the one agent with that name, only among agents that run or
 /// can resume, and only those the consent opens up. With none of those, the
 /// one with that name that may be launching, then the one being removed.
+/// When no agent has that name, the beginning of an Agent ID, as `dure` text
+/// shows one (#2924), reaches the one agent the consent opens up that it
+/// fits, whether it runs, may be launching or is being removed; one that
+/// fits several reaches nobody, as one that fits none does.
 /// `Err` when the store can't be read now.
 async fn resolve(
     state: &ServiceState,
@@ -552,7 +556,19 @@ async fn resolve(
             found => return Ok(found),
         }
     }
-    let named = state.store.agents_named(named).await.map_err(|_| ())?;
+    let mut records = state.store.agents_named(named).await.map_err(|_| ())?;
+    let beginning = records
+        .is_empty()
+        .then(|| agent_id_beginning(named))
+        .flatten();
+    if let Some(beginning) = &beginning {
+        records = state
+            .store
+            .agents_with_id_beginning(beginning)
+            .await
+            .map_err(|_| ())?;
+    }
+    let named = records;
     // A full page: more may share the name, which names none of them.
     if named.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
         return Ok(Recipient::NotHere);
@@ -566,6 +582,9 @@ async fn resolve(
             Recipient::NotHere => {}
         }
     }
+    if beginning.is_some() && found.len() + launching.len() + leaving.len() > 1 {
+        return Ok(Recipient::NotHere);
+    }
     Ok(
         match (found.as_slice(), launching.as_slice(), leaving.as_slice()) {
             ([agent_id], _, _) => Recipient::Agent(agent_id.clone()),
@@ -574,6 +593,18 @@ async fn resolve(
             _ => Recipient::NotHere,
         },
     )
+}
+
+/// The start of the Agent IDs a typed beginning stands for: 6 to 31 hex
+/// characters of the random part of an `agent-` ID, with or without
+/// `agent-`, as `dure` text shows one (#2924). A whole random part is a whole
+/// ID, which only the exact lookup finds.
+fn agent_id_beginning(text: &str) -> Option<String> {
+    let part = text.strip_prefix("agent-").unwrap_or(text);
+    let hex = part
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    ((6..32).contains(&part.len()) && hex).then(|| format!("agent-{part}"))
 }
 
 /// `agent_id`, while it runs or can resume and the consent opens it up: an

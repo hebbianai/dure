@@ -894,6 +894,68 @@ describe("dure send to an Agent its backend found", () => {
       expect(await told([], { answers: {
         "agent_spawn.list": new BackendTransportError("backend_transport_capability_missing") } })).toBeUndefined();
     });
+
+    // The answer line `dure send 970661a0 <text>` of a message from an agent
+    // of a computer that reads this backend (#2924).
+    describe("by the beginning of an Agent ID, as an answer line names an agent of a computer", () => {
+      const ENTRY = "0".repeat(32);
+      const MAC = { clientId: "computer-0123456789", label: "mac" };
+      const LAPTOP = { clientId: "computer-9876543210", label: "laptop" };
+      const HERE = `agent-970661a0${"1".repeat(24)}`;
+      /** dure send `target` hello inside an agent, on a backend whose outbox
+       * `clients` read, and with `here`, the Agents this backend runs. */
+      async function sent(target, clients, { args = [], here = {} } = {}) {
+        const f = headless({ ...here, answers: { ...missing, "client_outbox.clients": { schemaVersion: 1, clients },
+          "client_outbox.send": (request) => ({ schemaVersion: 1, entryId: ENTRY, clientId: request.body.clientId,
+            state: "queued" }) } });
+        f.backend.profile.expected.capabilities.push(CLIENT_OUTBOX_CAPABILITY);
+        return command([target, ...args, "hello"], { f, environment: { DURE_AGENT_ID: "agent-chat" } });
+      }
+      const outbox = (c) => c.f.requests.filter((request) => request.operation.startsWith("client_outbox."));
+
+      it.each(["970661a0", "agent-970661a0", `agent-970661a0${"0".repeat(24)}`])(
+        "leaves %s for the agent of the one computer that reads this backend", async (target) => {
+          const c = await sent(target, [MAC]);
+          expect(c.failures).toEqual([]);
+          expect(outbox(c).at(-1)).toMatchObject({ operation: "client_outbox.send", body: { schemaVersion: 1,
+            clientId: MAC.clientId, recipient: { name: target }, content: { kind: "message", text: "hello" },
+            sender: { agentId: "agent-chat" } } });
+          expect(c.printed).toBe(`Left for ${target} on computer ${MAC.clientId}: entry ${ENTRY}, queued. ` +
+            "That computer delivers it to its agent's inbox when it next reads this backend.\n");
+          expect(c.sendExactSession).not.toHaveBeenCalled();
+        });
+
+      it("refuses with client_outbox_client_ambiguous when two computers read this backend, naming each for --client",
+        async () => {
+          const c = await sent("970661a0", [MAC, LAPTOP], { args: ["--json"] });
+          expect(JSON.parse(c.printed).error).toMatchObject({ code: "client_outbox_client_ambiguous",
+            message: `Several computers take messages from this backend: ${MAC.clientId} ("mac"), ${LAPTOP.clientId} ` +
+              '("laptop"). Name one with dure send --to-client 970661a0 --client ID <text>. Nothing was sent.' });
+          expect(outbox(c).map((request) => request.operation)).toEqual(["client_outbox.clients"]);
+          expect(c.sendExactSession).not.toHaveBeenCalled();
+        });
+
+      it("sends to the Agent here whose ID begins so, and asks no computer", async () => {
+        const c = await sent("970661a0", [MAC], { here: { agents: { [HERE]: terminal("here") },
+          // A Run's operation shares its Agent's random part, as the backend issues them.
+          runs: [runOf({ agentId: HERE, name: "here", workspaceId: "workspace-here",
+            operationId: HERE.replace("agent-", "spawn-") })] } });
+        expect(c.failures).toEqual([]);
+        expect(c.sendExactSession).toHaveBeenCalledWith("session-here", expect.any(String),
+          expect.objectContaining({ workspace: "workspace-here" }));
+        expect(outbox(c)).toEqual([]);
+      });
+
+      it.each([
+        ["when no computer reads this backend", "970661a0", [], []],
+        ["for a name", "mac-lead", [MAC], []],
+        ["for a tracked message", "970661a0", [MAC], ["--track"]],
+      ])("leaves the target to the Session lookup as before %s", async (_case, target, clients, args) => {
+        const c = await sent(target, clients, { args });
+        expect([...c.sendExactSession.mock.calls, ...c.sendTracked.mock.calls][0][0]).toBe(target);
+        expect(outbox(c).map((request) => request.operation)).not.toContain("client_outbox.send");
+      });
+    });
   });
 
   it("refuses --workspace that is not the one the Agent runs in", async () => {

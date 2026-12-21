@@ -15,7 +15,9 @@ import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendProfileQueryContext } from "./backend-query-context.mjs";
 import { answerRoute, callerAsClient, identifyCaller, introduceCaller, messagesFromBackend } from "./client-introduction.mjs";
 import { isSendBackendUnavailable, requireSendBackend } from "./send-backend-refusal.mjs";
-import { extractToClient, formatToClient, sendToClient as sendToClientOutbox } from "./client-outbox-send.mjs";
+import {
+  extractToClient, formatToClient, sendToClient as sendToClientOutbox, sendToLinkedComputer,
+} from "./client-outbox-send.mjs";
 import {
   ambiguousSendTarget, findListedChatAgent, findUnlistedTarget, registrationStateNow, sendThroughBackend,
 } from "./send-unlisted-target.mjs";
@@ -638,9 +640,15 @@ async function sendCommand(args, {
   let found = null;
   if (typeof listed === "string") {
     const backend = await backendOf(listed);
-    found = await findUnlistedTarget(listed, opts, {
-      backend, requestBackend, environment: elsewhere(backend) ? {} : environment,
-    });
+    const caller = elsewhere(backend) ? {} : environment;
+    found = await findUnlistedTarget(listed, opts, { backend, requestBackend, environment: caller });
+    // An Agent ID or its beginning that names nothing here may name the agent
+    // of the computer whose message came here, as its answer line does (#2924).
+    const plain = !tracked && !opts.workspace && sender === undefined && replaceKey === undefined && !terminalOnly.length;
+    const left = found.notAgent && plain
+      ? await sendToLinkedComputer(listed, text, { backend, environment: caller, request: requestBackend, sendToClient })
+      : undefined;
+    if (left) return void process.stdout.write(formatToClient(left.to, left.receipt, { json: opts.json }));
   }
   const selected = found ?? await listedSendTarget(listed, { enter: opts.enter,
     findListed: async (entry) => findListedChatAgent(entry, { backend: await backendOf(entry), requestBackend }) });

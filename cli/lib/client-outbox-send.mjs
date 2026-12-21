@@ -19,8 +19,13 @@ import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { requireSendBackend } from "./send-backend-refusal.mjs";
 import { SendFailure } from "./send-failure.mjs";
+import { shortId } from "./short-id.mjs";
 
 export const CLIENT_OUTBOX_CAPABILITY = "client_outbox.v1";
+// A computer that reads this backend's outbox finds the agent a message is
+// for by the beginning of its Agent ID too, as an answer line names it
+// (#2924; crates/dure-app/control-plane/src/client_link/deliver.rs).
+export const CLIENT_OUTBOX_RECIPIENT_BEGINNING_CAPABILITY = "client_outbox.recipient_beginning.v1";
 const MAX_TEXT_BYTES = 16 * 1024;
 // An agent name or Agent ID on the computer: a plain token, as the backend
 // checks it (crates/dure-app/src/client_outbox.rs `agent_name`).
@@ -32,6 +37,9 @@ const PROFILE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 // An Agent ID, as every backend checks it
 // (crates/dure-app/protocol/src/domain_id.rs).
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
+// An Agent ID of a computer's agent, or its beginning, as an answer line
+// names it: 6 or more of its hex characters, with or without `agent-`.
+const AGENT_ID_BEGINNING = /^(?:agent-)?[0-9a-f]{6,32}$/;
 
 /** A send `--to-client` starts with it: `dure send --to-client AGENT
  * [--client ID] <text...>`, `--to-client --parent` for the agent of a
@@ -112,16 +120,53 @@ export function toClientRoutes(name, { backend, environment = process.env }) {
 /** The line that ends a message an agent of a computer that uses this
  * backend sends to an agent here: the send that answers it, built from the
  * computer's and its agent's IDs (`client`), as the computer's backend names
- * them (client-introduction.mjs). Undefined when --to-client couldn't take
- * them. */
-export function toClientAnswerLine({ agentId, clientId }) {
-  return AGENT.test(agentId ?? "") && CLIENT_ID.test(clientId ?? "")
-    ? `To answer it, run \`${dureCommandLine(["send", "--to-client", agentId, "--client", clientId])} <text>\`.`
-    : undefined;
+ * them (client-introduction.mjs). `short` when both sides read the beginning
+ * of an Agent ID (#2924): the agent's short ID alone, which dure send there
+ * leaves for the one computer that reads that backend
+ * (sendToLinkedComputer). Undefined when --to-client couldn't take them. */
+export function toClientAnswerLine({ agentId, clientId }, { short = false } = {}) {
+  if (!AGENT.test(agentId ?? "") || !CLIENT_ID.test(clientId ?? "")) return undefined;
+  const beginning = shortId(agentId);
+  return short && AGENT_ID_BEGINNING.test(beginning) && beginning !== agentId
+    ? `Answer: \`${dureCommandLine(["send", beginning])} <text>\``
+    : `To answer it, run \`${dureCommandLine(["send", "--to-client", agentId, "--client", clientId])} <text>\`.`;
+}
+
+/** `text` for the agent of a computer that reads this backend, from a send
+ * to `target`, an Agent ID or its beginning that names no agent or Session
+ * here: the answer line's `dure send 970661a0 <text>` (#2924). Undefined,
+ * with nothing sent, outside an agent, on a backend that keeps no client
+ * outbox, for any other target or when no computer reads this backend. With
+ * several, nothing is sent and each is named for --client. The computer finds
+ * the agent among those its person lets this backend's agents message; one
+ * that none or several fit takes nothing. Else `{ to, receipt }`, as
+ * formatToClient reports it. */
+export async function sendToLinkedComputer(target, text, {
+  backend, environment = process.env, request = performBackendProfileRequest, sendToClient: send = sendToClient,
+}) {
+  if (!(callerClaim(environment) && AGENT_ID_BEGINNING.test(target) && keepsMessagesForComputers(backend))) {
+    return undefined;
+  }
+  const clients = await linkedClients(backend, request);
+  if (clients.length === 0) return undefined;
+  if (clients.length > 1) {
+    throw severalComputers(clients, dureCommandLine(["send", "--to-client", target, "--client", "ID"]) + " <text>");
+  }
+  const to = { agent: target };
+  return { to, receipt: await send({ to, text, clientId: clients[0].clientId, backend, environment, request }) };
 }
 
 function refusal(message, code) {
   return new SendFailure(code, `${message} Nothing was sent.`);
+}
+
+/** Several computers read this backend, so a send must name one: each as
+ * the backend lists it, and `how` a send names it. */
+function severalComputers(clients, how) {
+  // Labels are other processes' words, so they are quoted as data.
+  const listed = clients.map((client) => `${client.clientId} (${JSON.stringify(client.label)})`).join(", ");
+  return refusal(`Several computers take messages from this backend${listed ? `: ${listed}` : ""}. Name one with ${how}.`,
+    "client_outbox_client_ambiguous");
 }
 
 function remoteCode(error) {
@@ -197,12 +242,8 @@ export async function sendToClient({
     switch (remoteCode(error)) {
       case "client_outbox_no_linked_client":
         throw refusal("No computer reads messages from this backend yet.", "client_outbox_no_linked_client");
-      case "client_outbox_client_ambiguous": {
-        const clients = await linkedClients(backend, request);
-        // Labels are other processes' words, so they are quoted as data.
-        const listed = clients.map((client) => `${client.clientId} (${JSON.stringify(client.label)})`).join(", ");
-        throw refusal(`Several computers take messages from this backend${listed ? `: ${listed}` : ""}. Name one with --client ID.`, "client_outbox_client_ambiguous");
-      }
+      case "client_outbox_client_ambiguous":
+        throw severalComputers(await linkedClients(backend, request), "--client ID");
       case "client_outbox_client_unknown":
         throw refusal(clientId !== undefined
           ? "No computer with that ID takes messages from this backend."

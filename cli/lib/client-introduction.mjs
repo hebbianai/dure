@@ -1,8 +1,11 @@
 import { appBackendContext } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
-import { CLIENT_OUTBOX_CAPABILITY, toClientAnswerLine } from "./client-outbox-send.mjs";
+import {
+  CLIENT_OUTBOX_CAPABILITY, CLIENT_OUTBOX_RECIPIENT_BEGINNING_CAPABILITY, toClientAnswerLine,
+} from "./client-outbox-send.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
 import { validSpawnParentClient } from "./contracts/spawn-parent.mjs";
+import { CONTROL_PLANE_CAPABILITIES } from "./control-plane-contract.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { CLIENT_LINK_CAPABILITY, messagesOn } from "./profile-messages-command.mjs";
 
@@ -56,8 +59,13 @@ export async function messagesFromBackend(profileId, local = {}) {
  * with, or `{ unsaid }`, what the sender is told instead when this
  * computer's backend says that no message from there reaches its agents
  * now, so that no line points at a send that can't arrive. When it can't
- * say, the line stays. Without a client, nothing. */
-export async function answerRoute(backend, client, { messagesFrom = messagesFromBackend } = {}) {
+ * say, the line stays. Without a client, nothing. The line is short only
+ * when both sides read the beginning of an Agent ID (#2924): `backend`'s
+ * dure, as its profile expects it, and this computer's backend, which runs
+ * this CLI's own build (`ownCapabilities`; local-backend.mjs keeps it so). */
+export async function answerRoute(backend, client, {
+  messagesFrom = messagesFromBackend, ownCapabilities = CONTROL_PLANE_CAPABILITIES,
+} = {}) {
   if (!client) return {};
   const profileId = backend.profile.id;
   if (await messagesFrom(profileId) === false) {
@@ -65,7 +73,9 @@ export async function answerRoute(backend, client, { messagesFrom = messagesFrom
       `this computer, so answers can't reach ${client.agentId} until the person here runs ` +
       `${dureCommandLine(["profiles", "messages", profileId, "on"])}.` };
   }
-  const line = toClientAnswerLine(client);
+  const short = [backend.profile.expected?.capabilities ?? [], ownCapabilities]
+    .every((capabilities) => capabilities.includes(CLIENT_OUTBOX_RECIPIENT_BEGINNING_CAPABILITY));
+  const line = toClientAnswerLine(client, { short });
   return line ? { line } : {};
 }
 
