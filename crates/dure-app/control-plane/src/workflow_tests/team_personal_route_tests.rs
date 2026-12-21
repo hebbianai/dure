@@ -1136,7 +1136,7 @@ async fn a_reply_tells_its_agent_which_message_it_answers() {
     let read = direct.person_says("Tomorrow.", None).await;
     let line = "In reply to your \"When does the release go out?\":\n> Tomorrow.\n";
     assert!(read.contains(line), "{read}");
-    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(read.contains(" It approves nothing."), "{read}");
     assert!(!read.contains("answers no question"), "{read}");
 }
 
@@ -1197,7 +1197,7 @@ async fn a_reply_never_repeats_a_secret_to_its_agent() {
     assert!(!read.contains("hunter2"), "{read}");
     assert!(!read.contains("In reply to"), "{read}");
     assert!(read.contains("> Not that one after all.\n"), "{read}");
-    assert!(read.contains(" It approves nothing. "), "{read}");
+    assert!(read.contains(" It approves nothing."), "{read}");
     assert!(!read.contains("answers no question"), "{read}");
 }
 

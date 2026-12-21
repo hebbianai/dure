@@ -1,7 +1,7 @@
 //! A completed turn answers its person's stretch once. The guard and the
 //! post share the store's transaction with ordinary agent messages.
 
-use dure_team::conversation::{Message, Range};
+use dure_team::conversation::{Message, Range, dm_parties};
 use dure_team::home::outgoing;
 use dure_team::host::{Among, Command, Reply, Served, serve_command};
 use dure_team::id::{AgentRef, ClientId, HomeId, ResourceId};
@@ -79,7 +79,7 @@ impl Opened {
         let conversation = self
             .look(move |facts| {
                 let principal = facts.agent_principal(&home, &agent)?;
-                facts.dm_between(&[owner, principal])
+                facts.dm_between(&dm_parties(&owner, &principal))
             })
             .await?;
         let Some(conversation) = conversation else {
@@ -149,7 +149,7 @@ impl Opened {
                 };
                 if host
                     .facts
-                    .dm_between(&[person.clone(), principal.clone()])
+                    .dm_between(&dm_parties(&person, &principal))
                     .as_ref()
                     != Some(&conversation)
                     || host
