@@ -42,7 +42,7 @@ function agent(id: string, project: string, manager?: string): WorkRow {
 			id,
 			profile: "local",
 			managed: manager !== undefined,
-			...(manager ? { manager } : {}),
+			...(manager ? { lead: `local\n${manager}` } : {}),
 			leads: false,
 			needsPerson: false,
 			session: "live",

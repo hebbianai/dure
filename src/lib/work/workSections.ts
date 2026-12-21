@@ -1,4 +1,5 @@
-import { agentKey, type WorkConversationRow } from "@/lib/work/conversationList";
+import { projectIndexFor, type ProjectPathRecord } from "@/lib/spaces/projectIndex";
+import type { WorkConversationRow } from "@/lib/work/conversationList";
 
 /** A row keeps its backend-qualified key even when the agent has no pane.
  * The two marks apply only to the message the person acted on. */
@@ -16,6 +17,19 @@ export const noChoices: WorkListChoices = { sections: {}, hidden: {}, unread: {}
 export interface WorkRowProject {
 	id: string;
 	name: string;
+}
+
+/** The project that stands for `projectId`'s repository in every list (its
+ * first registered copy), so a server's copy and this computer's are one
+ * group, as they are one repository in Spaces. A shared name never joins two. */
+export function repositoryProject(
+	projects: readonly (ProjectPathRecord & { name: string })[],
+	projectId: string | undefined,
+): WorkRowProject | undefined {
+	if (projectId === undefined) return undefined;
+	const index = projectIndexFor(projects);
+	const project = index.byId.get(index.repositoryId(projectId));
+	return project && { id: project.id, name: project.name };
 }
 
 /** The rows under one heading: a section the person made, the agents of one
@@ -39,8 +53,7 @@ function leadsFirst<R extends WorkConversationRow>(rows: readonly R[]): Pick<Wor
 	const workers = new Map<string, R[]>();
 	const tops: R[] = [];
 	for (const row of rows) {
-		const { agent } = row;
-		const lead = agent?.manager === undefined ? undefined : agentKey(agent.profile, agent.manager);
+		const lead = row.agent?.lead;
 		if (lead !== undefined && lead !== row.key && held.has(lead)) workers.set(lead, [...(workers.get(lead) ?? []), row]);
 		else tops.push(row);
 	}

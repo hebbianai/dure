@@ -3,7 +3,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { NeedsPersonMap } from "@/lib/agents/needsPerson";
 import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
-import type { ListAgent } from "@/lib/work/conversationList";
+import { agentKey, type ListAgent } from "@/lib/work/conversationList";
 import type { Agent } from "@/types";
 
 export function backendProfileOf(agent: Agent): string {
@@ -19,15 +19,22 @@ export function workListAgents(
 	displayStates: Readonly<Record<string, AgentDisplayState | undefined>>,
 	activityTimes?: ReadonlyMap<string, number>,
 ) {
+	// The relation names a manager by its id alone. Where two backends have an
+	// agent of that id, the worker's own backend's is meant.
+	const named = new Map<string, Agent[]>();
+	for (const agent of agents) named.set(agent.id, [...(named.get(agent.id) ?? []), agent]);
 	return agents.map((app): ListAgent & { app: Agent } => {
 		const { id } = app;
 		const state = displayStates[id];
 		const activityAt = activityTimes?.get(id);
+		const profile = backendProfileOf(app);
 		const manager = relations.managerOf(id);
+		const those = manager === undefined ? [] : (named.get(manager) ?? []);
+		const lead = those.find((agent) => backendProfileOf(agent) === profile) ?? those[0];
 		return {
-			id, app, profile: backendProfileOf(app),
+			id, app, profile,
 			managed: manager !== undefined,
-			...(manager === undefined ? {} : { manager }),
+			...(lead === undefined ? {} : { lead: agentKey(backendProfileOf(lead), lead.id) }),
 			leads: relations.managedBy(id).length > 0,
 			needsPerson: needsPerson.has(id),
 			session: state === "exited" ? "ended" : !state || state === "unknown" ? "unreached" : "live",

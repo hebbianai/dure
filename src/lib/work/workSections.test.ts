@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorkConversationRow } from "@/lib/work/conversationList";
-import { changeRow, noChoices, organizeWorkRows, rowChoices, withGroupFolded } from "@/lib/work/workSections";
+import { changeRow, noChoices, organizeWorkRows, repositoryProject, rowChoices, withGroupFolded } from "@/lib/work/workSections";
 
 function row(key: string): WorkConversationRow {
 	return { key, waits: false };
@@ -8,13 +8,14 @@ function row(key: string): WorkConversationRow {
 
 type ProjectRow = WorkConversationRow & { project?: string };
 
-/** One of the app's agents on this computer, in `project`, under `manager`. */
-function agent(id: string, project: string, manager?: string, leads = false): ProjectRow {
+/** One of the app's agents in `project`, under this computer's `manager`.
+ * It runs on this computer unless `profile` names a server. */
+function agent(id: string, project: string, manager?: string, leads = false, profile = "local"): ProjectRow {
 	return {
-		key: `local\n${id}`,
+		key: `${profile}\n${id}`,
 		waits: false,
 		project,
-		agent: { id, profile: "local", managed: manager !== undefined, ...(manager ? { manager } : {}), leads, needsPerson: false, session: "live" },
+		agent: { id, profile, managed: manager !== undefined, ...(manager ? { lead: `local\n${manager}` } : {}), leads, needsPerson: false, session: "live" },
 	};
 }
 
@@ -130,6 +131,34 @@ describe("the Work list's groups (#2651)", () => {
 		const view = organizeWorkRows({ rows, every: rows }, noChoices, projectOf);
 		expect(view.urgent).toEqual([waiting]);
 		expect(shape(rows)).toEqual([["web", "lead"]]);
+	});
+
+	it("keeps a server's worker under this computer's lead: in one section, and in two copies of one repository", () => {
+		const lead = agent("lead", "web", undefined, true);
+		const remote = agent("fix", "web-on-server", "lead", false, "server");
+		// The server has an agent of the lead's id too: it is not the lead.
+		const namesake = agent("lead", "web-on-server", undefined, false, "server");
+		const rows = [remote, namesake, lead];
+		const section = { operation: "move", section: "Release" } as const;
+		const together = changeRow(changeRow(noChoices, lead, section), remote, section);
+		expect(shape(rows, together)).toEqual([
+			["Release", "lead", ">fix"],
+			["web-on-server", "lead"],
+		]);
+		// Two registered copies of one repository are one group; a shared name alone joins nothing.
+		const projects = [
+			{ id: "p-web", name: "web", path: "/repo/web", repositoryKey: "example.com/team/web" },
+			{ id: "p-web-on-server", name: "web", path: "/srv/web", sshHostId: "server", repositoryKey: "example.com/team/web" },
+			{ id: "p-other", name: "web", path: "/repo/other" },
+		];
+		const stranger = agent("stranger", "other");
+		const view = organizeWorkRows({ rows: [...rows, stranger], every: [...rows, stranger] }, noChoices, (row: ProjectRow) =>
+			repositoryProject(projects, `p-${row.project}`),
+		);
+		expect(view.groups.map((group) => [group.key, ...group.rows.map((row) => `${group.under.has(row.key) ? ">" : ""}${row.key}`)])).toEqual([
+			["project:p-web", "local\nlead", ">server\nfix", "server\nlead"],
+			["project:p-other", "local\nstranger"],
+		]);
 	});
 
 	it("keeps two that manage each other, in their order", () => {

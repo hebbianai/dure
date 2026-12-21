@@ -15,8 +15,9 @@ export interface ListAgent {
 	profile: string;
 	/** It has a manager. */
 	managed: boolean;
-	/** The agent that manages it, on its own backend. */
-	manager?: string;
+	/** The row (`agentKey`) of the agent that manages it. That one may run on
+	 * another backend: a server's worker under this computer's lead. */
+	lead?: string;
 	/** It has agents under it. */
 	leads: boolean;
 	/** A question or an approval in its own dialog that only the person can
