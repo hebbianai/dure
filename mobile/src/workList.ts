@@ -105,7 +105,8 @@ const rowKey = (view: HomeRow): string => `row\n${view.row.key}`;
 
 export interface WorkListOptions {
 	/** A conversation to put on top of all but the pinned ones, by its key
-	 * (`recentKey`): one the person just started (#3125). */
+	 * (`recentKey`): one the person just started (#3125), for as long as it
+	 * leads (`leadingTalk` in `homeListing.ts`). */
 	readonly first?: string;
 }
 
