@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { t } from "@/lib/i18n";
+import { NONE_OPEN } from "@/lib/work/openConversations";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { noChoices, organizeWorkRows } from "@/lib/work/workSections";
 import { agentFixture, managedAgentFixture } from "@/test/agentFixtures";
@@ -57,6 +59,7 @@ afterEach(() => {
 	vi.clearAllMocks();
 	mocks.muted = false;
 	useWorkListChoices.setState(noChoices);
+	useWorkConversationStore.setState({ ...NONE_OPEN, dragged: null });
 });
 
 function row(key: string, inApp: boolean): WorkRow {
@@ -103,6 +106,7 @@ describe("the menu of a Work row (#2965)", () => {
 			t("common.agentRename.menu"),
 			t("work.row.moveTo"),
 			t("work.row.markUnread"),
+			t("work.conversations.openBeside"),
 			t("work.detail.showInSpace"),
 			t("agents.manager.moveUnder"),
 			t("agents.notifications.mute"),
@@ -181,6 +185,36 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.contextMenu(named("mine"));
 		fireEvent.click(screen.getByText(t("common.deleteAgent")));
 		await waitFor(() => expect(mocks.remove).toHaveBeenCalledExactlyOnceWith(mocks.rows[0].agent?.app));
+	});
+
+	it("opens the row beside the open conversations, and it is no reminder any more", () => {
+		mocks.rows = [row("mine", true), row("far", false)];
+		render(<WorkConversationList />);
+		fireEvent.contextMenu(named("far"));
+		fireEvent.click(screen.getByText(t("work.row.markUnread")));
+		fireEvent.contextMenu(named("far"));
+		fireEvent.click(screen.getByRole("menuitem", { name: t("work.conversations.openBeside") }));
+		expect(useWorkConversationStore.getState()).toMatchObject({ columns: ["far"], selected: "far" });
+		expect(named("far").textContent).not.toContain(t("work.conversations.unread", { count: 1 }));
+	});
+
+	it("opens beside on a click with the platform's key, and carries the row when it is dragged", () => {
+		mocks.rows = [row("mine", true), row("other", true)];
+		render(<WorkConversationList />);
+		fireEvent.click(named("mine"));
+		fireEvent.click(named("other"), { ctrlKey: true });
+		expect(useWorkConversationStore.getState()).toMatchObject({ columns: ["mine", "other"], selected: "other" });
+		fireEvent.click(named("mine"), { metaKey: true });
+		expect(useWorkConversationStore.getState().columns).toEqual(["other", "mine"]);
+
+		const carried = new Map<string, string>();
+		const dataTransfer = { effectAllowed: "none", setData: (type: string, value: string) => void carried.set(type, value) };
+		expect(named("other").draggable).toBe(true);
+		fireEvent.dragStart(named("other"), { dataTransfer });
+		expect([...carried.values()]).toEqual(["other"]);
+		expect(useWorkConversationStore.getState().dragged).toBe("other");
+		fireEvent.dragEnd(named("other"), { dataTransfer });
+		expect(useWorkConversationStore.getState().dragged).toBeNull();
 	});
 
 	it("clears only the personal unread reminder when the row opens", () => {

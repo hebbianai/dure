@@ -5,6 +5,7 @@ import { openWorkRowBeside } from "@/lib/work/openWorkRowBeside";
 import {
 	droppedWorkConversation,
 	isWorkConversationDrag,
+	workDragScroll,
 	workDropPlace,
 } from "@/lib/work/workConversationDrag";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
@@ -43,6 +44,9 @@ export function useOpenBesideDrop(
 		place,
 		onDragOver(event: DragEvent<HTMLElement>) {
 			if (!isWorkConversationDrag(event.nativeEvent)) return;
+			// Held near an edge, the conversations out of view there come under it.
+			const view = event.currentTarget.getBoundingClientRect();
+			event.currentTarget.scrollLeft += workDragScroll(event.clientX, { start: view.left, size: view.width });
 			const at = placeAt(event.clientX);
 			// A row of another window's list is known by its drop alone.
 			const key = useWorkConversationStore.getState().dragged;

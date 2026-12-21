@@ -91,8 +91,11 @@ export function WorkConversationColumns() {
 									wide ? "min-w-0" : "min-w-[22rem]",
 									place > 0 && "border-l border-glass-hairline",
 								)}
-								onPointerDownCapture={alone ? undefined : () => select(row.key)}
-								onFocusCapture={alone ? undefined : () => select(row.key)}
+								// On the click and the key themselves, not on the press or
+								// the focus before them: the selected one is brought into
+								// view, and a button that moved under a press takes no click.
+								onClickCapture={alone ? undefined : () => select(row.key)}
+								onKeyDownCapture={alone ? undefined : () => select(row.key)}
 							>
 								<WorkColumnClose.Provider
 									value={

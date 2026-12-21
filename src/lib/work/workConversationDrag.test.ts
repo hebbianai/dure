@@ -3,6 +3,7 @@ import {
 	carryWorkConversation,
 	droppedWorkConversation,
 	isWorkConversationDrag,
+	workDragScroll,
 	workDropPlace,
 } from "./workConversationDrag";
 
@@ -54,6 +55,15 @@ describe("a row of the Work list dragged to open beside (#2651)", () => {
 
 	it("opens in the only place where nothing is open", () => {
 		expect(workDropPlace(300, [])).toBe(0);
+	});
+
+	it("scrolls the open ones toward the edge the drag is held near, and nowhere else", () => {
+		const view = { start: 300, size: 1000 };
+		expect(workDragScroll(1290, view)).toBeGreaterThan(0);
+		expect(workDragScroll(1259, view)).toBe(0);
+		expect(workDragScroll(800, view)).toBe(0);
+		expect(workDragScroll(340, view)).toBe(0);
+		expect(workDragScroll(339, view)).toBeLessThan(0);
 	});
 
 	it("keeps the place once the mark made room for itself there", () => {

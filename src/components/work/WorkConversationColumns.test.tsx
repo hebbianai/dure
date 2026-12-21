@@ -146,18 +146,23 @@ describe("the conversations of the new Work screen side by side (#2651)", () => 
 	it("makes the one the person clicks in the one a row replaces", () => {
 		render(<WorkConversationColumns />);
 		act(() => store().openBeside("b"));
-		fireEvent.pointerDown(screen.getByRole("region", { name: "a" }));
+		fireEvent.click(screen.getByRole("region", { name: "a" }));
 		expect(store().selected).toBe("a");
 		act(() => store().select("c"));
 		expect(standing()).toEqual(["c", "b"]);
+		// A key in one does the same.
+		fireEvent.keyDown(screen.getByRole("region", { name: "b" }), { key: "x" });
+		expect(store().selected).toBe("b");
 	});
 
 	it("closes one of several, and leaves the last with nothing to close", () => {
 		render(<WorkConversationColumns />);
 		act(() => store().openBeside("b"));
 		act(() => store().openBeside("c"));
+		// One that isn't the selected one closes on its own click.
 		fireEvent.click(screen.getByRole("button", { name: "close b" }));
 		expect(standing()).toEqual(["a", "c"]);
+		expect(store().selected).toBe("c");
 		fireEvent.click(screen.getByRole("button", { name: "close c" }));
 		expect(standing()).toEqual(["a"]);
 		expect(screen.queryByRole("button")).toBeNull();
@@ -244,6 +249,18 @@ describe("a row of the list dragged into the main area (#2651)", () => {
 		expect(marked()).toBe(0);
 		dragAt("drop", 10, drag);
 		expect(standing()).toEqual(["c", "a", "b"]);
+	});
+
+	it("scrolls the conversations while the drag is held near an edge of the area", () => {
+		render(<WorkConversationColumns />);
+		act(() => store().openBeside("b"));
+		layOut();
+		const drag = dragFromList("c");
+		dragAt("dragover", 400, drag);
+		expect(area().scrollLeft).toBe(0);
+		dragAt("dragover", 790, drag);
+		dragAt("dragover", 790, drag);
+		expect(area().scrollLeft).toBeGreaterThan(0);
 	});
 
 	it("takes the mark away when the drag leaves the area or ends", () => {

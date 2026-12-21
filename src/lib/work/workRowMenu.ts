@@ -29,14 +29,15 @@ export interface WorkRowMenuContext {
 /** The entries of a row, in the order they show. A conversation whose agent
  * this app doesn't list has only what works without the agent's record. */
 export function workRowMenuEntries(context: WorkRowMenuContext): readonly WorkRowMenuEntry[] {
-	// Every row has a place among the open conversations, with or without
-	// the agent's record.
-	const entries: WorkRowMenuEntry[] = [{ action: "openBeside", label: t("work.conversations.openBeside") }];
+	const entries: WorkRowMenuEntry[] = [];
 	if (context.unread !== undefined) {
 		entries.push(context.unread
 			? { action: "read", label: t("work.row.markRead") }
 			: { action: "unread", label: t("work.row.markUnread") });
 	}
+	// Every row has a place among the open conversations, with or without
+	// the agent's record.
+	entries.push({ action: "openBeside", label: t("work.conversations.openBeside") });
 	if (context.appAgent && context.hasWindow) {
 		entries.push({ action: "openWindow", label: t("common.openInNewWindow") });
 	}
