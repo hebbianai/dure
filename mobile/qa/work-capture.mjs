@@ -37,6 +37,7 @@ const WORK = [
 	["some", "work.html?scene=some"],
 	["open", "work.html?scene=open"],
 	["incoming", "work.html?scene=incoming"],
+	["incoming-plain", "work.html?scene=incoming-plain"],
 ];
 // `name=page` names a scene; a bare name picks the Work list's by name.
 const named = args.filter((arg) => arg.includes("=")).map((arg) => arg.split("=", 2));
