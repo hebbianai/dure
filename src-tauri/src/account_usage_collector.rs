@@ -1036,7 +1036,7 @@ fn persist_cache<T: Serialize>(path: &Path, cache: &T) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::{
+    use dure_provider_profile::usage_check::{
         ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
     };
 
