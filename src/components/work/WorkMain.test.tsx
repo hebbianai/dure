@@ -6,7 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 
 const listed = vi.hoisted(() => ({
-	value: { rows: [] as WorkRow[], shown: 0, selected: undefined as WorkRow | undefined, waiting: false },
+	value: {
+		rows: [] as WorkRow[],
+		every: [] as WorkRow[],
+		shown: 0,
+		selected: undefined as WorkRow | undefined,
+		waiting: false,
+	},
 }));
 vi.mock("@/components/work/useWorkConversations", () => ({
 	useWorkConversations: () => listed.value,
@@ -29,10 +35,18 @@ import { openWorkConversation } from "@/lib/work/openWorkConversation";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
 const row = (key: string): WorkRow => ({ key, waits: true });
+/** The list with `rows`, none left out, and the row it shows. */
+const listOf = (rows: WorkRow[], selected: WorkRow | undefined, waiting = false) => ({
+	rows,
+	every: rows,
+	shown: rows.length,
+	selected,
+	waiting,
+});
 const place = { organization: "org-personal", conversation: "cnv-agent" };
 
 beforeEach(() => {
-	useWorkConversationStore.setState({ selected: "local\nother", opening: null });
+	useWorkConversationStore.setState({ columns: [], selected: "local\nother", opening: null });
 	useWindowSidebarStore.getState().setTab("spaces");
 });
 afterEach(cleanup);
@@ -44,14 +58,14 @@ describe("Work opened on an agent's conversation from its alert (#3105)", () => 
 		expect(useWorkConversationStore.getState().opening).toEqual({ ...place, fresh: true });
 
 		// The list is still read: nothing else is chosen meanwhile.
-		listed.value = { rows: [row("local\nother")], shown: 1, selected: undefined, waiting: true };
+		listed.value = listOf([row("local\nother")], undefined, true);
 		const { rerender } = render(<WorkMain />);
 		expect(screen.getByTestId("shown").textContent).toBe("reading");
 		expect(useWorkConversationStore.getState()).toMatchObject({ selected: "local\nother", opening: { ...place, fresh: true } });
 
 		// It has it: the conversation shows and stays the one chosen.
 		const asked = row("server-a\nagent");
-		listed.value = { rows: [row("local\nother"), asked], shown: 2, selected: asked, waiting: false };
+		listed.value = listOf([row("local\nother"), asked], asked);
 		act(() => rerender(<WorkMain />));
 		expect(screen.getByTestId("shown").textContent).toBe("server-a\nagent");
 		expect(useWorkConversationStore.getState()).toMatchObject({ selected: "server-a\nagent", opening: null });
@@ -60,7 +74,7 @@ describe("Work opened on an agent's conversation from its alert (#3105)", () => 
 	it("gives up once the list was read without it, on what was chosen before", async () => {
 		await openWorkConversation(place);
 		const before = row("local\nother");
-		listed.value = { rows: [before], shown: 1, selected: before, waiting: false };
+		listed.value = listOf([before], before);
 		render(<WorkMain />);
 		expect(screen.getByTestId("shown").textContent).toBe("local\nother");
 		expect(useWorkConversationStore.getState()).toMatchObject({ selected: "local\nother", opening: null });

@@ -10,7 +10,7 @@ import { NONE_OPEN } from "@/lib/work/openConversations";
 import { carryWorkConversation } from "@/lib/work/workConversationDrag";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
-const listed = vi.hoisted(() => ({ every: [] as WorkRow[], waiting: false }));
+const listed = vi.hoisted(() => ({ every: [] as WorkRow[], waiting: false, asked: null as string | null }));
 vi.mock("@/components/work/useWorkConversations", async () => {
 	const { useWorkConversationStore: store } = await import("@/lib/work/workConversationStore");
 	return {
@@ -21,8 +21,11 @@ vi.mock("@/components/work/useWorkConversations", async () => {
 				rows: listed.every,
 				every: listed.every,
 				shown: listed.every.length,
-				// None while a conversation an alert asked for is still read.
-				selected: listed.waiting ? undefined : (listed.every.find((row) => row.key === chosen) ?? listed.every[0]),
+				// A conversation an alert asked for, and none while it is still
+				// read; else the chosen one.
+				selected: listed.waiting
+					? undefined
+					: (listed.every.find((row) => row.key === (listed.asked ?? chosen)) ?? listed.every[0]),
 				waiting: listed.waiting,
 			};
 		},
@@ -53,6 +56,7 @@ const store = () => useWorkConversationStore.getState();
 beforeEach(() => {
 	listed.every = ["a", "b", "c", "d"].map(row);
 	listed.waiting = false;
+	listed.asked = null;
 });
 afterEach(() => {
 	cleanup();
@@ -167,10 +171,10 @@ describe("the conversations of the new Work screen side by side (#2651)", () => 
 		expect(standing()).toEqual(["a", "b"]);
 		// The list has it now: it is the row that shows.
 		listed.waiting = false;
-		act(() => useWorkConversationStore.setState({ selected: "d" }));
+		listed.asked = "d";
 		rerender(<WorkConversationColumns />);
 		expect(standing()).toEqual(["a", "d"]);
-		expect(store().opening).toBeNull();
+		expect(store()).toMatchObject({ selected: "d", opening: null });
 	});
 
 	it("says that it reads while nothing is open and a conversation asked for is still read", () => {
