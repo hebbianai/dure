@@ -628,6 +628,62 @@ fn a_notice_crosses_as_its_message_with_the_notice_beside_it() {
 }
 
 #[test]
+fn a_remote_steer_projects_like_a_queued_notice_and_its_refusal_shows_once() {
+    let chat_binding: AgentInteractionBindingV1 = serde_json::from_value(binding()).unwrap();
+    let mut notice = row(
+        4,
+        json!({
+            "type": "notice", "notice": {
+                "kind": "remote_message", "parts": [], "revision": "remote-message",
+                "sender": {"label": "builder"}
+            }, "markdown": "The build is green."
+        }),
+    );
+    notice["item"]["clientMessageId"] = json!("remote-1");
+    notice["item"]["turnId"] = json!("running-turn");
+    let shown = |rows: Value, queued: Value| {
+        let mut read = page(false);
+        read["page"]["rows"] = rows;
+        read["page"]["liveText"] = json!([]);
+        read["page"]["queuedInputs"]["inputs"] = queued;
+        let AgentTimelineReadV1::Page { page } = serde_json::from_value(read).unwrap() else {
+            panic!("a page")
+        };
+        project(&chat_binding, *page, &BTreeSet::new())
+    };
+    let steered = shown(json!([notice]), json!([]));
+    let mut queued_notice = notice.clone();
+    queued_notice["item"]["turnId"] = json!("next-turn");
+    assert_eq!(
+        steered.items,
+        shown(json!([queued_notice]), json!([])).items
+    );
+    assert!(matches!(
+        &steered.items[0],
+        AgentChatItem::Message {
+            notice: Some(AgentChatItemNotice::RemoteMessage { .. }),
+            held: false,
+            ..
+        }
+    ));
+    let waiting = shown(
+        json!([notice]),
+        json!([{
+            "clientMessageId": "remote-1-queued", "sequence": 5, "preview": "The build is green."
+        }]),
+    );
+    assert!(waiting.items.is_empty());
+    assert_eq!(waiting.queued.len(), 1);
+    let mut fallback = row(5, json!({"type": "queued_input", "state": "dispatched"}));
+    fallback["item"]["clientMessageId"] = json!("remote-1-queued");
+    queued_notice["item"]["clientMessageId"] = json!("remote-1-queued");
+    queued_notice["cursor"]["sequence"] = json!(6);
+    let taken = shown(json!([notice, fallback, queued_notice]), json!([]));
+    assert_eq!(taken.items.len(), 1);
+    assert!(taken.queued.is_empty());
+}
+
+#[test]
 fn the_timeline_crosses_as_messages_and_tool_names() {
     let backend = backend(true, |_, _| unreachable!());
     let timeline = shown(read(&chats(&backend), "agent-1", None, Some(50)));

@@ -10,11 +10,43 @@ use std::collections::BTreeMap;
 
 use dure_app::{
     AgentClientMessageIdV1, AgentInteractionSessionIdV1, AgentNoticeSenderV1, AgentNoticeV1,
-    DomainStoreErrorV1,
+    AgentTimelineItemBodyV1, AgentTimelineRowV1, DomainStoreErrorV1,
 };
 use sqlx::{Row, SqliteConnection};
 
 use crate::error::{corrupt_identifier, map_sqlx, serialization};
+
+pub(crate) const REFUSED_WITH_FALLBACK: &str = "SELECT \
+    EXISTS(SELECT 1 FROM agent_turn_effects \
+      WHERE interaction_session_id = ?1 AND client_message_id = ?2 AND state = 'failed') \
+    AND EXISTS(SELECT 1 FROM agent_queued_turns \
+      WHERE interaction_session_id = ?1 AND client_message_id = ?2 || '-queued')";
+
+/// Keep the failed attempt in the journal, but show its queued replacement
+/// once. A history page may end before the fallback's own state row.
+pub(crate) async fn without_replaced_steers(
+    connection: &mut SqliteConnection,
+    session: &AgentInteractionSessionIdV1,
+    rows: Vec<AgentTimelineRowV1>,
+) -> Result<Vec<AgentTimelineRowV1>, DomainStoreErrorV1> {
+    let mut shown = Vec::with_capacity(rows.len());
+    for row in rows {
+        if matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
+            if notice.kind == dure_app::AgentNoticeKindV1::RemoteMessage)
+            && let Some(id) = &row.item.client_message_id
+            && sqlx::query_scalar::<_, bool>(REFUSED_WITH_FALLBACK)
+                .bind(session.as_str())
+                .bind(id.as_str())
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(|error| map_sqlx("read_remote_message_fallback", error))?
+        {
+            continue;
+        }
+        shown.push(row);
+    }
+    Ok(shown)
+}
 
 /// One row per queued input a link gave a Chat, which goes when the input
 /// leaves the queue.

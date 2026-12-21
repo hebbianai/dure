@@ -722,10 +722,7 @@ where
         Ok(json!({ "schemaVersion": 1, "receipt": receipt }))
     }
 
-    /// Queues input Dure didn't write, such as a message from a remote
-    /// backend: it starts a turn of its own once no turn runs and no
-    /// question or approval waits for an answer, and never reaches a running
-    /// turn, so it can't answer one. Its input ID is the idempotency key:
+    /// Queues input no running turn took. Its input ID is the idempotency key:
     /// input already queued, or taken into a turn, is not queued again.
     /// `origin` marks what the person wrote themselves.
     pub(crate) async fn queue_input(
@@ -779,8 +776,21 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
-        let steered = self.steer_input(intent, None).await?;
-        self.queue_unsteered(intent, steered, None)
+        self.deliver_input_from(intent, None).await
+    }
+
+    /// A backend link's message follows the same path, keeping its verified
+    /// sender both when a turn takes it and while it waits in the queue.
+    pub(crate) async fn deliver_input_from(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        from: Option<&dure_app::AgentNoticeSenderV1>,
+    ) -> Result<(), AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
+        let steered = self.steer_input_from(intent, None, from).await?;
+        self.queue_unsteered_from(intent, steered, None, from)
             .await
             .map(|_| ())
     }
@@ -798,6 +808,18 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
+        self.steer_input_from(intent, origin, None).await
+    }
+
+    async fn steer_input_from(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        from: Option<&dure_app::AgentNoticeSenderV1>,
+    ) -> Result<InputState, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
         intent
             .validate()
             .map_err(|_| AgentConversationApiErrorV1::RequestInvalid)?;
@@ -811,7 +833,7 @@ where
             if let Ok(commands) = self.commands(&intent.interaction_session_id).await {
                 let _ = self
                     .service
-                    .steer_turn(commands.as_ref(), &steer, origin)
+                    .steer_turn_from(commands.as_ref(), &steer, origin, from)
                     .await;
             }
         }
@@ -831,6 +853,20 @@ where
     where
         S: dure_app::AgentQueuedTurnStore,
     {
+        self.queue_unsteered_from(intent, steered, origin, None)
+            .await
+    }
+
+    async fn queue_unsteered_from(
+        &self,
+        intent: &AgentStartTurnIntentV1,
+        steered: InputState,
+        origin: Option<AgentInputOriginV1>,
+        from: Option<&dure_app::AgentNoticeSenderV1>,
+    ) -> Result<HeldInput, AgentConversationApiErrorV1>
+    where
+        S: dure_app::AgentQueuedTurnStore,
+    {
         let intent = match steered {
             InputState::Undelivered => intent.clone(),
             InputState::SteerRefused => {
@@ -842,8 +878,8 @@ where
             }
             state => return Ok(held(intent, state)),
         };
-        self.service.enqueue_turn(&intent, origin, None).await?;
-        Ok(held(&intent, InputState::Queued))
+        self.queue_input(&intent, from, origin).await?;
+        Ok(held(&intent, self.intent_state(&intent).await?))
     }
 
     /// Tells the conversation's readers that Dure's notice that waits in its
