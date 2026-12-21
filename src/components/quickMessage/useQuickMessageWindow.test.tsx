@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "@/lib/i18n";
 import type { QuickMessageState, QuickRecipient } from "@/lib/quickMessage/quickMessageProtocol";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import {
 	answerQuickWindow,
 	focusQuickWindow,
@@ -64,6 +65,12 @@ async function shownInFront() {
 const field = () => screen.getByPlaceholderText(t("team.composer.placeholder", { name: "lead" })) as HTMLTextAreaElement;
 const search = () => screen.getByRole("combobox", { name: t("app.quickMessage.findAgent") });
 const kinds = () => quickWindow.told.map((intent) => intent.kind);
+const wait = async (ms: number) => {
+	await act(async () => {
+		vi.advanceTimersByTime(ms);
+	});
+	await settleQuickWindow();
+};
 
 beforeEach(() => {
 	rev = 0;
@@ -73,10 +80,14 @@ beforeEach(() => {
 });
 afterEach(() => {
 	cleanup();
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 });
 
 describe("the quick message box closes when its window loses the focus (#3098)", () => {
+	// Off Linux, where a loss counts at once (on Linux: below).
+	beforeEach(() => setDesktopPlatform("macos"));
+
 	it("hides the one way Esc does once the focus goes, its words given to the main window first", async () => {
 		await shownInFront();
 		fireEvent.change(field(), { target: { value: "Half a thought" } });
@@ -177,5 +188,83 @@ describe("the quick message box closes when its window loses the focus (#3098)",
 		expect(quickAsks()[1]).toEqual({ kind: "newAgent" });
 		await focusQuickWindow(false);
 		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+});
+
+describe("on Linux, a key another program holds system-wide leaves the box open (#3098)", () => {
+	beforeEach(() => {
+		setDesktopPlatform("linux");
+		vi.useFakeTimers();
+	});
+
+	it("hides nothing and tells the main window nothing when the focus comes back within 200 ms", async () => {
+		await shownInFront();
+		const said = quickWindow.told.length;
+		await focusQuickWindow(false);
+		await wait(150);
+		await focusQuickWindow(true);
+		await wait(1_000);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		expect(quickWindow.told.slice(said).filter((intent) => intent.kind !== "opened")).toEqual([]);
+	});
+
+	it("hides once when the focus stays away", async () => {
+		await shownInFront();
+		await focusQuickWindow(false);
+		await wait(199);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+		await wait(1);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+		expect(kinds()[kinds().length - 1]).toBe("closed");
+		await wait(1_000);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it("does nothing for a loss still waiting when the box is gone", async () => {
+		await shownInFront();
+		await focusQuickWindow(false);
+		cleanup();
+		await wait(1_000);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+
+	it("takes the focus back once its file picker says what was picked, or that nothing was", async () => {
+		await shownInFront();
+		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await focusQuickWindow(false);
+		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
+		fireEvent(picker, new Event("cancel", { bubbles: true }));
+		expect(quickWindow.takeFocus).toHaveBeenCalledTimes(1);
+		await focusQuickWindow(true);
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await focusQuickWindow(false);
+		fireEvent.change(picker, { target: { files: [] } });
+		expect(quickWindow.takeFocus).toHaveBeenCalledTimes(2);
+		// The window manager gives the focus back as asked: the box stays.
+		await focusQuickWindow(true);
+		await wait(1_000);
+		expect(quickWindow.hide).not.toHaveBeenCalled();
+	});
+});
+
+describe("off Linux, the box's window is left to the system (#3098)", () => {
+	it.each(["macos", "windows"] as const)("on %s, hides at once when the focus goes", async (desktop) => {
+		setDesktopPlatform(desktop);
+		await shownInFront();
+		await focusQuickWindow(false);
+		expect(quickWindow.hide).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(["macos", "windows"] as const)("on %s, asks for no focus after its file picker", async (desktop) => {
+		setDesktopPlatform(desktop);
+		await shownInFront();
+		const picker = document.querySelector('input[type="file"]') as HTMLInputElement;
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		await focusQuickWindow(false);
+		fireEvent(picker, new Event("cancel", { bubbles: true }));
+		fireEvent.click(screen.getByRole("button", { name: t("team.composer.attach") }));
+		fireEvent.change(picker, { target: { files: [] } });
+		expect(quickWindow.takeFocus).not.toHaveBeenCalled();
 	});
 });
