@@ -5365,6 +5365,7 @@ describe("페어링한 컴퓨터", () => {
     };
     swipe("touchstart", 20, 0);
     swipe("touchmove", 70, 150);
+    swipe("touchmove", 140, 300);
     swipe("touchend", 140, 300);
     await settle();
     expect(root.querySelector(".workspace--drawer .workspace__behind")?.textContent).toContain("배선");
