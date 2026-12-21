@@ -127,7 +127,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.showBackends": "백엔드 보기",
 	"agents.nativeChat.reason.request": "위 요청에 답하면 계속됩니다.",
 	"agents.nativeChat.approval.title": "{tool} 사용을 허용할까요?",
-	"agents.nativeChat.approval.inTerminal": "이 요청은 터미널에서 답하세요.",
+	"agents.nativeChat.approval.inTerminal": "이 요청은 터미널에서 답하세요. Dure는 터미널과 대조해 확인할 수 있는 요청에만 여기서 답하며, 이 요청은 확인할 수 없습니다.",
 	"agents.nativeChat.answer.openTerminal": "터미널 열기",
 	"agents.nativeChat.question.inTerminal": "이 질문은 터미널에서 답하세요.",
 	"agents.nativeChat.approval.unshown.file_change": "파일 경로만 표시됩니다. 변경 내용은 터미널에 있습니다.",

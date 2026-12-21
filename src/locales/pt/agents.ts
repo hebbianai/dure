@@ -127,7 +127,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.showBackends": "Ver backends",
 	"agents.nativeChat.reason.request": "Responda à solicitação acima para continuar.",
 	"agents.nativeChat.approval.title": "Permitir {tool}?",
-	"agents.nativeChat.approval.inTerminal": "Responda a esta solicitação no terminal.",
+	"agents.nativeChat.approval.inTerminal": "Responda a esta solicitação no terminal. O Dure só responde aqui a uma solicitação que consegue conferir com o terminal, e não consegue conferir esta.",
 	"agents.nativeChat.answer.openTerminal": "Abrir o terminal",
 	"agents.nativeChat.question.inTerminal": "Responda a esta pergunta no terminal.",
 	"agents.nativeChat.approval.unshown.file_change": "Só o arquivo é mostrado. A alteração está no terminal.",
