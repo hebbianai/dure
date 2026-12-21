@@ -450,7 +450,6 @@ mod tests {
         let mut page: RecentPage = serde_json::from_value(json!({
             "organizationId": "org-1", "kinds": ["dm"], "items": [{
                 "conversation": "cnv-1", "kind": "dm", "unread": u64::MAX, "lastReadSeq": 3,
-                "asking": 3,
                 "with": vec![json!({ "principal": "prn-agent", "kind": "agent" }); 5_000],
             }],
         }))
@@ -462,10 +461,26 @@ mod tests {
         reader.recent(&mut page);
         assert_eq!(page.items[0].unread, MOST_UNREAD);
         assert_eq!(page.items[0].with.len(), MOST_IN_A_ROW);
-        assert_eq!(
-            page.items[0].asking, 0,
-            "a server's questions aren't shown yet"
-        );
+    }
+
+    /// A server's row waits for none of its questions: neither the list here
+    /// nor a phone says one waits for the person. A card shows only in its
+    /// conversation, which names the server (#2825).
+    #[test]
+    fn a_server_s_row_waits_for_none_of_its_questions() {
+        let mut page: RecentPage = serde_json::from_value(json!({
+            "organizationId": "org-1", "kinds": ["dm"], "items": [{
+                "conversation": "cnv-1", "kind": "dm", "unread": 1, "lastReadSeq": 0,
+                "asking": 3, "with": [],
+            }],
+        }))
+        .expect("a page");
+        let reader = Foreign {
+            person: None,
+            now_ms: NOW,
+        };
+        reader.recent(&mut page);
+        assert_eq!(page.items[0].asking, 0);
     }
 
     /// A server's question shows as a card when this computer's host would
