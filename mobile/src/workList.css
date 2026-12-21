@@ -262,14 +262,23 @@
   color: var(--muted-foreground);
   font: 400 calc(11 * var(--type-chrome))/1.35 var(--font-mono);
   font-variant-numeric: tabular-nums;
-  /* Keeps the space before " · ", which starts a part of its own here. */
-  white-space: pre;
+  white-space: nowrap;
 }
 
-/* A server's name, cut before it crowds out the agent's. */
+/* A server's row: its name, " · " and the time stand in the head beside the
+   agent's name, which keeps its whole width while the server's name takes
+   what is left, from a few letters up to 10em. The head's gap spaces them. */
+.work-row__time--server {
+  display: contents;
+}
+
 .work-row__where {
+  flex: 1 1 0;
+  min-width: 3em;
   max-width: 10em;
+  margin-inline-start: auto;
   overflow: hidden;
+  text-align: end;
   text-overflow: ellipsis;
 }
 

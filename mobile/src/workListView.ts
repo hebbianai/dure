@@ -118,9 +118,12 @@ function server(item: WorkItem): string | undefined {
 function time(item: WorkItem, now: number): HTMLElement | undefined {
 	if (item.atMs === undefined) return undefined;
 	const when = element("span", "work-row__time");
-	// A long name gives way; the time stays whole.
+	// A long name gives way, before the agent's does; the time stays whole.
 	const on = server(item);
-	if (on) when.append(element("span", "work-row__where", on), " · ");
+	if (on) {
+		when.classList.add("work-row__time--server");
+		when.append(element("span", "work-row__where", on), " · ");
+	}
 	when.append(compactTime(item.atMs, now));
 	return when;
 }
