@@ -581,6 +581,8 @@ describe("the Work list", () => {
     const runsOn = (row: Element) => row.querySelector(".session-row__field")?.textContent;
     expect(rows.map((row) => row.querySelector(".work-row__where")?.textContent)).toEqual(["build-01", undefined]);
     expect(rows.map(runsOn)).toEqual([undefined, t("agents.row.runsOn", { location: "맥북" })]);
+  });
+
   it("says a conversation's agent works now in place of its newest words, unless a message waits", () => {
     const screen = renderHomeScreen(
       model({
