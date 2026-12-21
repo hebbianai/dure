@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use hmux_client::ProcessDescriptor;
 use tokio::net::UnixStream;
 
+use dure_app::DomainStore as _;
 use dure_team::ask::{AskResponse, Question};
 use dure_team::id::{AgentRef, ClientId, ResourceId};
 use serde::de::{Deserializer, Visitor};

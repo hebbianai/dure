@@ -36,7 +36,7 @@ pub(crate) use gate::Gate;
 pub(crate) use home::TeamHome;
 pub(crate) use host::{Listed, State, TeamHost, TeamHostError};
 pub(crate) use personal::{
-    AnsweredBy, Beginning, Card, Carried, Decided, Mention, Opened, PersonalError,
-    PersonalWorkspace, Planned, Reading, Said, UploadError, Who,
+    AnsweredBy, Beginning, Carried, Decided, Mention, Opened, PersonalError, PersonalWorkspace,
+    Planned, Reading, Said, UploadError, Who,
 };
 pub(crate) use ports::system_clock;
