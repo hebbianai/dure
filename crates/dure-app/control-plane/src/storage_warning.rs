@@ -203,14 +203,18 @@ async fn child_runs(state: &ServiceState, run: &RunLink) -> bool {
     }
     let terminal = match &runtime {
         ChildRuntime::Terminal(selection, authority) => {
-            match inspect_terminal(state, selection, authority).await {
-                Ok(inspection) => inspection,
-                Err(_) => return true,
+            if state.host_absences.archives(authority) {
+                None
+            } else {
+                match inspect_terminal(state, selection, authority).await {
+                    Ok(inspection) => inspection,
+                    Err(_) => return true,
+                }
             }
         }
         _ => None,
     };
-    let ended = child_ended(&runtime, terminal.as_ref());
+    let ended = child_ended(&runtime, terminal.as_ref(), &state.host_absences);
     state
         .run_links
         .record_end(&run.operation_id, ended.then_some(identity));

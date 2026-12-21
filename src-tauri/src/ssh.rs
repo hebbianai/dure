@@ -32,7 +32,10 @@ mod route_tests;
 #[cfg(test)]
 mod sftp_pool_tests;
 
-const MAX_EXEC_COMMAND_BYTES: usize = 65_536;
+/// libssh2 sends a channel exec request in one SSH packet (~34.7 KB ceiling);
+/// 32 KiB stays safely below it so callers receive `ssh_exec_command_too_large`
+/// instead of a raw libssh2 channel error. Larger scripts travel via stdin.
+const MAX_EXEC_COMMAND_BYTES: usize = 32 * 1024;
 const MAX_EXEC_STDIN_BYTES: usize = 8_470_528;
 const MAX_EXEC_COMBINED_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const EXEC_TIMEOUT: Duration = Duration::from_secs(20);
@@ -726,6 +729,7 @@ fn exec_attempt(
 }
 
 pub(crate) fn exec_on(sess: &Session, cmd: &str) -> Result<ExecResult, String> {
+    validate_exec_payload(cmd, None)?;
     exec_on_with_stdin(sess, cmd, None, ExecBudget::DEFAULT)
 }
 
@@ -839,11 +843,21 @@ mod tests {
 
     #[test]
     fn exec_payload_refuses_oversize_values_before_connection() {
+        const {
+            assert!(MAX_EXEC_COMMAND_BYTES < 34_700);
+        }
+        let at_limit = "x".repeat(MAX_EXEC_COMMAND_BYTES);
         let command = "x".repeat(MAX_EXEC_COMMAND_BYTES + 1);
+        let near_libssh2_ceiling = "x".repeat(34_700);
         let stdin = "x".repeat(MAX_EXEC_STDIN_BYTES + 1);
 
+        assert_eq!(validate_exec_payload(&at_limit, None), Ok(None));
         assert_eq!(
             validate_exec_payload(&command, None).unwrap_err(),
+            "ssh_exec_command_too_large"
+        );
+        assert_eq!(
+            validate_exec_payload(&near_libssh2_ceiling, None).unwrap_err(),
             "ssh_exec_command_too_large"
         );
         assert_eq!(
