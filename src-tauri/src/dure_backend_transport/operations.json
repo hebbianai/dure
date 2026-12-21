@@ -97,7 +97,6 @@
 	},
 	"app": {
 		"agent_conversation.answer_pending": "agent_conversation.answer_pending",
-		"agent_conversation.deliver_input": "agent_conversation.deliver_input.v1",
 		"agent_conversation.enqueue_turn": "agent_conversation.enqueue_turn",
 		"agent_conversation.inspect": "agent_conversation.inspect",
 		"agent_conversation.inspect_input": "agent_conversation.inspect_input",

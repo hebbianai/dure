@@ -4131,6 +4131,38 @@ describe("input whose backend decides where it goes (deliver_input)", () => {
 		}
 	});
 
+	it("settles a lost answer by what the backend kept: a steer, or a copy the person withdrew", async () => {
+		// Steered: the backend keeps it under the running turn's ID.
+		const steered = client(running());
+		const lost = vi.mocked(steered.transport.deliverInput);
+		lost.mockRejectedValueOnce(new Error("response lost"));
+		const controller = await started(steered);
+		await expect(controller.send("hello")).rejects.toThrow("response lost");
+		const [request] = lost.mock.calls[0]!;
+		vi.mocked(steered.transport.inspectInput).mockResolvedValue({
+			kind: "turn",
+			intent: { ...request, turnId: "turn-1" },
+			state: "accepted",
+		});
+		await controller.retryTurn();
+		expect(lost).toHaveBeenCalledOnce();
+		expect(storedSubmissions.size).toBe(0);
+		controller.stop();
+
+		// Queued under its second ID after a refused steer, then withdrawn.
+		const withdrawn = client(running());
+		vi.mocked(withdrawn.transport.deliverInput)
+			.mockRejectedValueOnce(new Error("response lost"))
+			.mockResolvedValueOnce("withdrawn");
+		const again = await started(withdrawn);
+		await expect(again.send("hello")).rejects.toThrow("response lost");
+		await again.retryTurn();
+		expect(withdrawn.transport.deliverInput).toHaveBeenCalledTimes(2);
+		expect(again.getSnapshot().retryTurnAvailable).toBe(false);
+		expect(storedSubmissions.size).toBe(0);
+		untouched(withdrawn);
+	});
+
 	it("asks again under the same IDs for an input retained before the app restarted", async () => {
 		const retained: AgentChatSubmission = {
 			agentId: "agent-1",

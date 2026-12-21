@@ -901,7 +901,15 @@ export function createDureAgentConversationClient(options?: {
 			);
 			const { delivery } = response.result;
 			const receipt = record(record(response.result.input)?.receipt);
-			if (!receipt || record(receipt.intent)?.input !== input.input)
+			const kept = record(receipt?.intent);
+			// Kept under its own ID, or under a second one after a refused steer.
+			const ids = [input.clientMessageId, `${input.clientMessageId}-queued`];
+			if (
+				!receipt ||
+				kept?.interactionSessionId !== input.interactionSessionId ||
+				!ids.includes(String(kept.clientMessageId)) ||
+				kept.input !== input.input
+			)
 				throw contractError("agent_conversation_receipt_invalid");
 			if (delivery === "refused") throw failedCommandReceipt(receipt);
 			const known = DELIVERIES.find((word) => word === delivery);

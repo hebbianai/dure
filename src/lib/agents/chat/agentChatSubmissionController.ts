@@ -2,6 +2,7 @@ import {
 	type AgentInputDelivery,
 	type AgentInputOutcome,
 	agentInputOutcome,
+	DELIVERED,
 	settleAgentInput,
 } from "../../../../cli/lib/contracts/agent-input-delivery.mjs";
 import {
@@ -58,15 +59,6 @@ interface SubmissionControllerOptions {
 
 /** For a backend without `deliver_input`. It goes in 0.4.0. */
 const STEER_UNSUPPORTED = "agent_conversation_steer_unsupported";
-
-/** Where the backend says an input went, as its sender is told. Any other
- * word is not confirmed: the input stays offered as Retry. */
-const DELIVERED: Partial<Record<AgentInputDeliveryV1, AgentInputDelivery>> = {
-	started: "sent",
-	steered: "steered",
-	queued: "queued",
-	relaunching: "queued",
-};
 
 /** What the session retained of one composer input for Retry or Edit, until
  * it is delivered. A sender outside the pane (`dure send`) keeps its own
@@ -292,7 +284,9 @@ export class AgentChatSubmissionController {
 			// Nothing was sent: the backend predates the operation.
 			return this.deliverToOlderBackend(turn, retention, again);
 		}
-		const delivered = DELIVERED[delivery];
+		// Withdrawn: it was queued, and the person took it back. Any other
+		// word is not confirmed, and the input stays offered as Retry.
+		const delivered = delivery === "withdrawn" ? "queued" : DELIVERED[delivery];
 		if (!delivered) throw deliveryUnconfirmed({ delivery });
 		if (retention) await this.release(turn);
 		return delivered;
@@ -357,8 +351,8 @@ export class AgentChatSubmissionController {
 				enqueue = () => writeTurn({ ...turn, kind: "enqueue" });
 		} else {
 			if (retention?.turn) {
-				retention.turn = undefined;
 				await this.release(turn);
+				retention.turn = undefined;
 			}
 			const text = turn.request.input as AgentChatInput;
 			const { binding, routeAuthority } = this.requireConversationAuthority();
@@ -583,7 +577,11 @@ export class AgentChatSubmissionController {
 			// A new turn the conversation refused at a turn boundary is queued
 			// as the same input.
 			(input.kind !== "start" && observation.kind !== "queued") ||
-			!sameAgentStartTurnIntent(input.request, observation.intent) ||
+			// A steer is kept under the running turn's ID.
+			!sameAgentStartTurnIntent(input.request, {
+				...observation.intent,
+				turnId: input.request.turnId,
+			}) ||
 			(observation.kind === "turn" && observation.state !== "accepted") ||
 			(input.kind === "edit" && observation.state !== "dispatched")
 		)

@@ -137,10 +137,14 @@ describe("Dure agent conversation client", () => {
 			requestedAtMs: 10,
 		};
 		const { runtime: _, ...asked } = turn;
-		const answer = (delivery: string, providerReceipt: unknown = null) =>
+		const answer = (
+			delivery: string,
+			providerReceipt: unknown = null,
+			intent: object = turn,
+		) =>
 			envelope({
 				delivery,
-				input: { kind: "turn", receipt: { intent: turn, providerReceipt } },
+				input: { kind: "turn", receipt: { intent, providerReceipt } },
 			});
 		const invokeCommand = vi.fn(
 			async (_command: string, _arguments: Record<string, unknown>) =>
@@ -167,12 +171,21 @@ describe("Dure agent conversation client", () => {
 			code: "agent_conversation_provider_failed",
 			details: { providerCode: "usage_limit" },
 		});
-		invokeCommand.mockResolvedValueOnce(answer("delivered"));
-		await expect(
-			client.deliverInput(turn, routeAuthority()),
-		).rejects.toMatchObject({
-			code: "agent_conversation_receipt_invalid",
-		});
+		// Kept under its second ID after a refused steer.
+		const queued = { ...turn, clientMessageId: "input-1-queued" };
+		invokeCommand.mockResolvedValueOnce(answer("queued", null, queued));
+		expect(await client.deliverInput(turn, routeAuthority())).toBe("queued");
+		for (const wrong of [
+			answer("delivered"),
+			answer("started", null, { ...turn, clientMessageId: "input-2" }),
+			answer("started", null, { ...turn, interactionSessionId: "other" }),
+			answer("started", null, { ...turn, input: "Something else." }),
+		]) {
+			invokeCommand.mockResolvedValueOnce(wrong);
+			await expect(
+				client.deliverInput(turn, routeAuthority()),
+			).rejects.toMatchObject({ code: "agent_conversation_receipt_invalid" });
+		}
 	});
 
 	it("retains the provider explanation and terminal disposition without replaying a failed command", async () => {
