@@ -81,6 +81,16 @@ pub trait AgentProviderCommands: Send + Sync {
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a>;
 
+    /// For a per-turn client without a persistent session host.
+    fn stop_client(&self) -> AgentProviderCommandFuture<'_> {
+        Box::pin(async {
+            Err(AgentProviderCommandErrorV1::new(
+                "stop_client_unsupported",
+                "This provider does not run a per-turn client.",
+            ))
+        })
+    }
+
     /// Whether the provider has a mid-turn channel ([`Self::steer_turn`]).
     /// A steer to one without is refused before anything is recorded, and
     /// clients fall back to queueing.

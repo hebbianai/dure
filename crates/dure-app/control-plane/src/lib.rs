@@ -2444,6 +2444,9 @@ fn agent_spawn_preview_failure(
     body: &Value,
     code: String,
 ) -> BackendDispatchError {
+    if let Some(detail) = crate::managed_structured_runtime::cloud::diagnostic(&code) {
+        return BackendDispatchError::terminal(&code).with_message(detail);
+    }
     // Retrying the same request cannot succeed until the selector or the
     // repository changes.
     if code == "agent_spawn_project_not_found"
@@ -4426,12 +4429,19 @@ async fn dispatch_authorized(
                 Err("backend_release_invalid".into())
             }
         }
+        agent_start::CLOUD_ENVIRONMENTS => {
+            boxed_operation(|| agent_start::cloud_environments(state, &request.body)).await
+        }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
             if !request
                 .expected
                 .required_capabilities
                 .iter()
-                .any(|capability| capability == agent_start::CAPABILITY)
+                .any(|capability| {
+                    capability == agent_start::CAPABILITY
+                        || (capability == "agent_spawn.cloud.v1"
+                            && request.body["worktree"]["kind"] == "cloud")
+                })
             {
                 return Err(
                     BackendDispatchError::terminal("backend_capability_required")

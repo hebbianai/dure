@@ -53,6 +53,7 @@ import {
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useNewAgentName } from "./useNewAgentName";
 import { useWorkNew } from "./useWorkNew";
+import { cloudProblem, cloudProvider } from "@/lib/work/cloudPlace";
 import { WorkNewRunLine } from "./WorkNewRunLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
@@ -110,6 +111,12 @@ function NewComposer({
 	const [checking, setChecking] = useState(false);
 	const checked = useRef<string | undefined>(undefined);
 	const shown = state.attempt ?? draft;
+	const cloud = state.choices.cloud && cloudProvider(state.choices.provider);
+	const problem = cloudProblem(
+		state.choices.provider,
+		state.choices.cloud,
+		shown.files.length,
+	);
 	const [editingName, setEditingName] = useState(false);
 	const [serverOpen, setServerOpen] = useState(false);
 	const [folderOpen, setFolderOpen] = useState(false);
@@ -141,14 +148,15 @@ function NewComposer({
 		}),
 	});
 	useAreaFileDrops((files) => {
-		if (draft.sending || state.attempt) return;
+		if (draft.sending || state.attempt || cloud) return;
 		input.current?.focus();
 		attachments.take(files);
 	});
 	const submit = async () => {
 		const current = draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT);
 		if (
-			(!state.attempt && (state.limited || state.offline)) ||
+			(!state.attempt &&
+				(Boolean(problem) || state.limited || state.offline)) ||
 			current.sending ||
 			folderOpen ||
 			(!shown.body.trim() && !shown.files.length) ||
@@ -247,7 +255,16 @@ function NewComposer({
 				onSubmit={() => void submit()}
 				notices={
 					<>
-						{state.conversations.rows.length === 0 && (
+						{cloud && (
+							<p className="mb-2 px-1 text-meta text-muted-foreground">
+								{problem ??
+									t("work.cloud.review", {
+										name: cloud.name,
+										provider: cloud.reviewIn,
+									})}
+							</p>
+						)}
+						{!cloud && state.conversations.rows.length === 0 && (
 							<div className="mb-2 flex flex-wrap gap-3 px-1 text-meta text-muted-foreground">
 								{(state.project || state.choices.folderPath) && (
 									<button
@@ -418,7 +435,9 @@ function NewComposer({
 					readOnly: draft.sending || Boolean(state.attempt),
 					placeholder: t("work.new.placeholder"),
 					onValueChange: (body) => changeDraft({ body }),
-					...(!draft.sending && !state.attempt ? attachments.inputProps : {}),
+					...(!cloud && !draft.sending && !state.attempt
+						? attachments.inputProps
+						: {}),
 					onKeyDown: (event) => {
 						if (event.key === "Escape") {
 							event.preventDefault();
@@ -428,13 +447,15 @@ function NewComposer({
 				}}
 				controls={
 					<>
-						<IconButton
-							title={t("team.composer.attach")}
-							disabled={draft.sending || Boolean(state.attempt)}
-							onClick={() => fileInput.current?.click()}
-						>
-							<Paperclip aria-hidden="true" />
-						</IconButton>
+						{!cloud && (
+							<IconButton
+								title={t("team.composer.attach")}
+								disabled={draft.sending || Boolean(state.attempt)}
+								onClick={() => fileInput.current?.click()}
+							>
+								<Paperclip aria-hidden="true" />
+							</IconButton>
+						)}
 						<input
 							hidden
 							multiple
@@ -476,7 +497,8 @@ function NewComposer({
 									: undefined
 						}
 						disabled={
-							(!state.attempt && (state.limited || state.offline)) ||
+							(!state.attempt &&
+								(Boolean(problem) || state.limited || state.offline)) ||
 							draft.sending ||
 							(!shown.body.trim() && !shown.files.length)
 						}
