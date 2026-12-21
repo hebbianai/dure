@@ -4,6 +4,7 @@ import {
 	Copy,
 	MessageSquareReply,
 	Pencil,
+	Reply,
 	ShieldX,
 	SmilePlus,
 	Trash2,
@@ -26,6 +27,7 @@ import {
 	DropdownMenuItem,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Button } from "@/components/ui/button";
 import { IconButton } from "@/components/ui/icon-button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
@@ -42,8 +44,8 @@ import { cn } from "@/lib/utils";
 /** The reactions a hover offers. */
 const QUICK_REACTIONS = ["👍", "✅", "👀", "🎉", "❤️", "🙏"] as const;
 
-/** A message's own controls, on hover or focus: react, reply in thread,
- * copy its words, and edit or delete one's own. The edit and delete buttons
+/** A message's own controls, on hover or focus: reply to it, react, reply
+ * in thread, copy its words, and edit or delete one's own. The edit and delete buttons
  * are where focus returns when either is finished. A copy is confirmed in
  * its button. */
 export function MessageActions({
@@ -53,6 +55,7 @@ export function MessageActions({
 	deleteRef,
 	takeDownRef,
 	onReact,
+	onAnswer,
 	onReply,
 	onEdit,
 	onRemove,
@@ -65,6 +68,8 @@ export function MessageActions({
 	deleteRef: Ref<HTMLButtonElement>;
 	takeDownRef: Ref<HTMLButtonElement>;
 	onReact(emoji: string): void;
+	/** Reply to this message in the conversation's box. */
+	onAnswer(): void;
 	onReply(opener: HTMLElement): void;
 	onEdit(): void;
 	onRemove(): void;
@@ -81,6 +86,18 @@ export function MessageActions({
 				menuOpen && "opacity-100",
 			)}
 		>
+			{controls.answer && (
+				<Button
+					type="button"
+					variant="ghost"
+					size="xs"
+					className="px-1.5 font-normal text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground [&_svg]:size-3.5"
+					onClick={onAnswer}
+				>
+					<Reply aria-hidden="true" />
+					{t("team.message.answer")}
+				</Button>
+			)}
 			{controls.react && (
 				<DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
 					<DropdownMenuTrigger asChild>
@@ -159,6 +176,7 @@ export function MessageActions({
 export function MessageMenu({
 	controls,
 	body,
+	onAnswer,
 	onReply,
 	onEdit,
 	onRemove,
@@ -167,6 +185,7 @@ export function MessageMenu({
 }: {
 	controls: MessageControls;
 	body: string;
+	onAnswer(): void;
 	onReply(): void;
 	onEdit(): void;
 	onRemove(): void;
@@ -191,7 +210,7 @@ export function MessageMenu({
 		<ContextMenu>
 			<ContextMenuTrigger
 				asChild
-				disabled={!controls.reply && !controls.copy && !controls.edit && !ends}
+				disabled={!controls.answer && !controls.reply && !controls.copy && !controls.edit && !ends}
 			>
 				{children}
 			</ContextMenuTrigger>
@@ -203,10 +222,11 @@ export function MessageMenu({
 					if (act) window.queueMicrotask(act);
 				}}
 			>
+				{item(controls.answer, t("team.message.answer"), <Reply aria-hidden="true" />, onAnswer)}
 				{item(controls.reply, t("team.message.reply"), <MessageSquareReply aria-hidden="true" />, onReply)}
 				{item(controls.copy, t("common.copy"), <Copy aria-hidden="true" />, () => void copyTextToClipboard(body))}
 				{item(controls.edit, t("team.message.edit"), <Pencil aria-hidden="true" />, onEdit)}
-				{ends && (controls.reply || controls.copy || controls.edit) && <ContextMenuSeparator />}
+				{ends && (controls.answer || controls.reply || controls.copy || controls.edit) && <ContextMenuSeparator />}
 				{item(controls.remove, t("team.message.delete"), <Trash2 aria-hidden="true" />, onRemove, true)}
 				{item(controls.takeDown, t("team.message.takeDown"), <ShieldX aria-hidden="true" />, onTakeDown, true)}
 			</ContextMenuContent>

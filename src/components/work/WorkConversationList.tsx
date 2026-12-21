@@ -3,6 +3,7 @@ import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
 import { WorkListHead } from "@/components/work/WorkListHead";
+import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
 import { useWorkFound } from "@/components/work/useWorkFound";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
@@ -38,12 +39,14 @@ export function WorkConversationList({ className }: { className?: string }) {
 					<ul className="flex flex-col gap-px px-1.5">
 						{rows.map((row) => (
 							<li key={row.key}>
-								<WorkConversationRow
-									row={row}
-									selected={row.key === list.selected?.key}
-									onSelect={() => select(row.key)}
-									onOpenBeside={() => openBeside(row.key)}
-								/>
+								<WorkRowMenu row={row}>
+									<WorkConversationRow
+										row={row}
+										selected={row.key === list.selected?.key}
+										onSelect={() => select(row.key)}
+										onOpenBeside={() => openBeside(row.key)}
+									/>
+								</WorkRowMenu>
 							</li>
 						))}
 					</ul>

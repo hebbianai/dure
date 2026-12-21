@@ -16,6 +16,8 @@ use std::panic::{Location, PanicHookInfo};
 use std::time::Duration;
 
 use dure_provider_profile::WriteStep;
+
+use crate::structured_provider_runtime::StructuredProviderRuntimeErrorKindV1;
 use hmux_local_platform::panic_evidence;
 use serde_json::Value;
 
@@ -131,8 +133,54 @@ pub(super) struct Generation(String);
 impl Generation {
     pub(super) fn of(id: &str) -> Option<Self> {
         let digits = id.strip_prefix("local-v1-")?;
-        let is_digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-        (digits.len() == 32 && digits.bytes().all(is_digit)).then(|| Self(id.into()))
+        lower_hex(digits, 32).then(|| Self(id.into()))
+    }
+}
+
+/// Whether `digits` are `length` lowercase hexadecimal digits, as Dure writes
+/// the digest part of its own IDs.
+fn lower_hex(digits: &str, length: usize) -> bool {
+    let is_digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    digits.len() == length && digits.bytes().all(is_digit)
+}
+
+/// An Agent's ID as Dure makes it: `agent-` and 32 hexadecimal digits.
+/// Anything else is no such ID and is left out.
+#[derive(Clone, Debug)]
+pub struct AgentRef(String);
+
+impl AgentRef {
+    pub(crate) fn of(id: &str) -> Option<Self> {
+        let digits = id.strip_prefix("agent-")?;
+        lower_hex(digits, 32).then(|| Self(id.into()))
+    }
+}
+
+impl sealed::Sealed for AgentRef {}
+impl LogField for AgentRef {
+    fn value(&self) -> Value {
+        self.0.as_str().into()
+    }
+}
+
+/// A Chat runtime's generation as Dure makes it: a Chat provider of
+/// [`ChatProvider`], `-runtime-` and 24 hexadecimal digits, the ID the store's
+/// provider streams and runtime transitions name it by. Anything else is no
+/// such ID and is left out.
+#[derive(Clone, Debug)]
+pub struct RuntimeRef(String);
+
+impl RuntimeRef {
+    pub(crate) fn of(id: &str) -> Option<Self> {
+        let (provider, digits) = id.split_once("-runtime-")?;
+        (ChatProvider::of(provider).is_some() && lower_hex(digits, 24)).then(|| Self(id.into()))
+    }
+}
+
+impl sealed::Sealed for RuntimeRef {}
+impl LogField for RuntimeRef {
+    fn value(&self) -> Value {
+        self.0.as_str().into()
     }
 }
 
@@ -260,6 +308,106 @@ log_codes! {
     }
 }
 
+log_codes! {
+    /// The provider a Chat runs on.
+    ChatProvider {
+        Codex => "codex",
+        Claude => "claude",
+        OpenCode => "opencode",
+        Pi => "pi",
+    }
+
+    /// What an attach went to: the provider that was already running, which
+    /// keeps the Chat's turn, or one started for it.
+    AttachTarget {
+        Running => "running",
+        New => "new",
+    }
+
+    /// How far an attach had come when it failed. `attach` is the provider's
+    /// own steps, for one that doesn't name them.
+    AttachStep {
+        /// Waiting for the provider's socket.
+        Socket => "socket",
+        Attach => "attach",
+        Connect => "connect",
+        Initialize => "initialize",
+        /// Checking the login the provider runs on.
+        Login => "login",
+        Config => "config",
+        /// Opening the Chat's thread, which reads it again from a provider
+        /// that runs it.
+        Thread => "thread",
+        /// Reading the thread's history the timeline lacks.
+        History => "history",
+        /// Taking up the turn the provider is in.
+        ActiveTurn => "active_turn",
+        /// Recording that the Chat is ready.
+        Ready => "ready",
+        /// Making the attached runtime the Chat's.
+        Register => "register",
+    }
+
+    /// The kind of a failure, as the backend sorts it. These name a failure
+    /// in the log; none refuses anything.
+    FailureKind {
+        RequestInvalid => "request_invalid",
+        // Not a refusal: runtime_unavailable
+        RuntimeUnavailable => "runtime_unavailable",
+        // Not a refusal: credential_unavailable
+        CredentialUnavailable => "credential_unavailable",
+        // Not a refusal: credential_stale
+        CredentialStale => "credential_stale",
+        SourceBusy => "source_busy",
+        // Not a refusal: runtime_conflict
+        RuntimeConflict => "runtime_conflict",
+        LaunchFailed => "launch_failed",
+        ExplicitRecoveryRequired => "explicit_recovery_required",
+        StopFailed => "stop_failed",
+    }
+
+    /// Why a Chat's runtime was replaced by a new one.
+    ReplaceCause {
+        /// The backend's connection to the provider was gone.
+        ConnectionLost => "connection_lost",
+        /// The provider that ran the Chat was gone or had ended.
+        DriverGone => "driver_gone",
+        /// The provider was there, but an attach to it failed.
+        AttachFailed => "attach_failed",
+        /// A provider started for the Chat could not be attached.
+        NewRuntimeFailed => "new_runtime_failed",
+    }
+}
+
+impl ChatProvider {
+    pub(crate) fn of(provider_id: &str) -> Option<Self> {
+        match provider_id {
+            "codex" => Some(Self::Codex),
+            "claude" => Some(Self::Claude),
+            "opencode" => Some(Self::OpenCode),
+            "pi" => Some(Self::Pi),
+            _ => None,
+        }
+    }
+}
+
+impl From<StructuredProviderRuntimeErrorKindV1> for FailureKind {
+    fn from(kind: StructuredProviderRuntimeErrorKindV1) -> Self {
+        use StructuredProviderRuntimeErrorKindV1 as Kind;
+        match kind {
+            Kind::RequestInvalid => Self::RequestInvalid,
+            Kind::RuntimeUnavailable => Self::RuntimeUnavailable,
+            Kind::CredentialUnavailable => Self::CredentialUnavailable,
+            Kind::CredentialStale => Self::CredentialStale,
+            Kind::SourceBusy => Self::SourceBusy,
+            Kind::RuntimeConflict => Self::RuntimeConflict,
+            Kind::LaunchFailed => Self::LaunchFailed,
+            Kind::ExplicitRecoveryRequired => Self::ExplicitRecoveryRequired,
+            Kind::StopFailed => Self::StopFailed,
+        }
+    }
+}
+
 impl AccountProvider {
     pub(crate) fn of(provider_id: &str) -> Option<Self> {
         match provider_id {
@@ -303,6 +451,28 @@ log_events! {
         provider: Option<AccountProvider>,
         step: SettingsStep,
         code: Option<SystemCode>,
+    );
+
+    /// A Chat's runtime could not be attached, to the provider that was
+    /// running it or to one started for it, after `waited`. `step` is how far
+    /// the attach came (#3099).
+    chat_attach_failed(
+        agent: Option<AgentRef>,
+        runtime: Option<RuntimeRef>,
+        provider: Option<ChatProvider>,
+        target: AttachTarget,
+        step: AttachStep,
+        kind: FailureKind,
+        waited: Duration,
+    );
+
+    /// A Chat's runtime `runtime` was replaced by a new one, which ends the
+    /// commands its provider ran and fails the turn it was in (#3099).
+    chat_runtime_replaced(
+        agent: Option<AgentRef>,
+        runtime: Option<RuntimeRef>,
+        provider: Option<ChatProvider>,
+        cause: ReplaceCause,
     );
 
     /// This many events were not written: too many at once, or the disk
@@ -361,6 +531,30 @@ mod tests {
             "sk-0123456789abcdef0123456789abcdef".into(),
         ] {
             assert!(Generation::of(&other).is_none(), "{other}");
+        }
+    }
+
+    #[test]
+    fn only_ids_of_dures_own_shape_are_an_agent_or_a_runtime() {
+        let digits = "0123456789abcdef0123456789abcdef";
+        assert!(AgentRef::of(&format!("agent-{digits}")).is_some());
+        assert!(RuntimeRef::of(&format!("codex-runtime-{}", &digits[..24])).is_some());
+        assert!(RuntimeRef::of(&format!("opencode-runtime-{}", &digits[..24])).is_some());
+        for other in [
+            format!("agent-{}", digits.to_uppercase()),
+            format!("agent-{digits}0"),
+            "agent-my-secret-name".into(),
+            digits.to_string(),
+        ] {
+            assert!(AgentRef::of(&other).is_none(), "{other}");
+        }
+        for other in [
+            format!("codex-runtime-{digits}"),
+            format!("someone-runtime-{}", &digits[..24]),
+            format!("codex-runtime-{}", &digits.to_uppercase()[..24]),
+            "codex-runtime-/home/someone/.ssh".into(),
+        ] {
+            assert!(RuntimeRef::of(&other).is_none(), "{other}");
         }
     }
 

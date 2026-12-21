@@ -19,23 +19,30 @@ const profileOf = (row: WorkRow) => row.direct?.source.profile;
  * A row of the list dragged here opens where it is dropped: at the right
  * end or between two, in the place marked while it hovers. */
 export function WorkConversationColumns() {
-	const { selected, every } = useWorkConversations();
+	const { selected, every, waiting } = useWorkConversations();
 	const chosen = useWorkConversationStore((state) => state.selected);
+	const opening = useWorkConversationStore((state) => state.opening);
 	const open = useWorkConversationStore((state) => state.columns);
 	const select = useWorkConversationStore((state) => state.select);
 	const close = useWorkConversationStore((state) => state.close);
 	// What shows stays until the person picks another: read, it drops in the
-	// list and takes nothing else with it.
+	// list and takes nothing else with it. A conversation an alert asked for
+	// becomes the one chosen once it shows, or once the list was read
+	// without it.
 	useEffect(() => {
-		if (selected && (selected.key !== chosen || !open.includes(selected.key))) select(selected.key);
-	}, [selected, chosen, open, select]);
+		if (selected && (selected.key !== chosen || opening || !open.includes(selected.key))) select(selected.key);
+	}, [selected, chosen, opening, open, select]);
 	const rows = useMemo(() => new Map(every.map((row) => [row.key, row])), [every]);
 	const columns = useMemo(() => {
-		if (!selected) return [];
-		// As the store holds them once the row that shows is the chosen one.
-		const keys = withShown({ columns: open, selected: chosen }, selected.key).columns;
+		const keys = selected
+			? // As the store holds them once the row that shows is the chosen one.
+				withShown({ columns: open, selected: chosen }, selected.key).columns
+			: // What is open stays while a conversation asked for is still read.
+				waiting
+				? open
+				: [];
 		return keys.flatMap((key) => rows.get(key) ?? []);
-	}, [rows, open, chosen, selected]);
+	}, [rows, open, chosen, selected, waiting]);
 	const scroller = useRef<HTMLDivElement>(null);
 	const shown = useMemo(() => columns.map((row) => row.key), [columns]);
 	const drop = useOpenBesideDrop(scroller, shown, (key) => rows.has(key));
@@ -52,7 +59,7 @@ export function WorkConversationColumns() {
 			?.querySelector<HTMLElement>(`[data-work-column="${CSS.escape(selected.key)}"]`)
 			?.focus();
 	});
-	if (columns.length === 0) return <WorkDirectConversation row={undefined} />;
+	if (columns.length === 0) return <WorkDirectConversation row={undefined} reading={waiting} />;
 	const alone = columns.length === 1;
 	// The place marked takes a conversation's room, as the dropped row will.
 	const wide = alone && drop.place === null;

@@ -8,10 +8,34 @@ import {
 	withShown,
 } from "@/lib/work/openConversations";
 
+/** A conversation by where its backend keeps it: its workspace's
+ * organization and its id there. */
+export interface WorkConversationPlace {
+	organization: string;
+	conversation: string;
+}
+
+/** A conversation asked for by place, as a click on an agent's alert asks
+ * (#3105). */
+export interface WorkOpening extends WorkConversationPlace {
+	/** Asked just now: a list read before may not have it yet, also where it
+	 * reads as done, so it is waited for while it reads again. */
+	fresh: boolean;
+}
+
+/** How long an opening is fresh: longer than a backend takes to read the
+ * list again once Work shows. */
+const OPENING_FRESH_MS = 10_000;
+
+/** The open ones of the window's state, for what changes them. */
+const pickOpen = ({ columns, selected }: OpenConversations): OpenConversations => ({ columns, selected });
+
 /** Rows of the list by their keys: the open ones side by side, and the
  * selected one, which a click on a row replaces. None chosen shows the
  * first. */
 interface WorkConversationSelection extends OpenConversations {
+	/** Until the list shows it, or was read without it. */
+	opening: WorkOpening | null;
 	/** Everything shows, not only what waits and a few more. */
 	all: boolean;
 	/** What the person searches the list for; null while search is closed. */
@@ -19,6 +43,7 @@ interface WorkConversationSelection extends OpenConversations {
 	/** The row dragged out of this window's list; null while none is. */
 	dragged: string | null;
 	select(key: string): void;
+	open(place: WorkConversationPlace): void;
 	/** Opens `key` beside the open ones: before the one at `at`, at the
 	 * right end without it. */
 	openBeside(key: string, at?: number): void;
@@ -30,14 +55,23 @@ interface WorkConversationSelection extends OpenConversations {
 	search(query: string | null): void;
 }
 
-export const useWorkConversationStore = create<WorkConversationSelection>()((set) => ({
+export const useWorkConversationStore = create<WorkConversationSelection>()((set, get) => ({
 	...NONE_OPEN,
+	opening: null,
 	all: false,
 	query: null,
 	dragged: null,
-	select: (key) => set((state) => withShown(state, key)),
-	openBeside: (key, at) => set((state) => withOpenedBeside(state, key, at)),
-	close: (key) => set((state) => withClosed(state, key)),
+	// What the person picks comes before what an alert asked for.
+	select: (key) => set((state) => ({ ...withShown(pickOpen(state), key), opening: null })),
+	open: ({ organization, conversation }) => {
+		const opening = { organization, conversation, fresh: true };
+		set({ opening });
+		setTimeout(() => {
+			if (get().opening === opening) set({ opening: { ...opening, fresh: false } });
+		}, OPENING_FRESH_MS);
+	},
+	openBeside: (key, at) => set((state) => ({ ...withOpenedBeside(pickOpen(state), key, at), opening: null })),
+	close: (key) => set((state) => withClosed(pickOpen(state), key)),
 	drag: (dragged) => set({ dragged }),
 	showAll: () => set({ all: true }),
 	search: (query) => set({ query }),

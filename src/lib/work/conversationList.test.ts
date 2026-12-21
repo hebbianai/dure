@@ -5,6 +5,7 @@ import {
 	RESTING_SHOWN,
 	findWorkConversations,
 	rowMarkState,
+	shownWorkRow,
 	workConversationList,
 } from "@/lib/work/conversationList";
 
@@ -247,5 +248,61 @@ describe("search over the Work list", () => {
 	it("is the list itself when it leaves nobody out", () => {
 		const whole = workConversationList([agent("a")], []);
 		expect(whole.every).toBe(whole.rows);
+	});
+
+	it("keeps showing a chosen row the list leaves out, and shows the list's first with none chosen", () => {
+		const shown = (of: typeof list, chosen: string | null) =>
+			shownWorkRow(of, { chosen, opening: null, organizationOf: () => undefined, reading: false }).row?.key;
+		expect(shown(list, "local\nworker")).toBe("local\nworker");
+		expect(shown(list, null)).toBe("local\nspoke");
+		// Agents the list leaves out show nothing by themselves.
+		const managedOnly = workConversationList([agent("worker", { managed: true })], []);
+		expect(managedOnly.rows).toEqual([]);
+		expect(shown(managedOnly, null)).toBeUndefined();
+	});
+});
+
+describe("shownWorkRow", () => {
+	const organizationOf = (profile: string) => ({ local: "org-local", "server-a": "org-server" })[profile];
+	const list = workConversationList(
+		[agent("lead"), agent("worker", { managed: true })],
+		[direct("lead", 300), direct("worker", 100, { profile: "server-a" })],
+	);
+	const shown = (
+		chosen: string | null,
+		place: { organization: string; conversation: string } | null,
+		{ reading = false, fresh = false } = {},
+	) => {
+		const opening = place && { ...place, fresh };
+		const { row, waiting } = shownWorkRow(list, { chosen, opening, organizationOf, reading });
+		return { key: row?.key, waiting };
+	};
+
+	it("shows the row chosen, or the first", () => {
+		expect(shown(null, null)).toEqual({ key: "local\nlead", waiting: false });
+		expect(shown("server-a\nworker", null)).toEqual({ key: "server-a\nworker", waiting: false });
+		expect(shown("gone", null)).toEqual({ key: "local\nlead", waiting: false });
+	});
+
+	it("shows the conversation an alert asks for, by its backend's workspace and its id there", () => {
+		expect(shown("local\nlead", { organization: "org-server", conversation: "dm-worker" })).toEqual({
+			key: "server-a\nworker",
+			waiting: false,
+		});
+		// The same id in another workspace is another conversation.
+		expect(shown("local\nlead", { organization: "org-local", conversation: "dm-worker" }).key).toBe("local\nlead");
+	});
+
+	it("chooses nothing in its place while it may still come, and gives up once it can't", () => {
+		const elsewhere = { organization: "org-server", conversation: "dm-new" };
+		// A backend is still read, or a list read before reads again.
+		expect(shown("local\nlead", elsewhere, { reading: true })).toEqual({ key: undefined, waiting: true });
+		expect(shown("local\nlead", elsewhere, { fresh: true })).toEqual({ key: undefined, waiting: true });
+		expect(shown("local\nlead", elsewhere)).toEqual({ key: "local\nlead", waiting: false });
+		// Found, it shows while the others are still read.
+		expect(shown(null, { organization: "org-local", conversation: "dm-lead" }, { reading: true, fresh: true })).toEqual({
+			key: "local\nlead",
+			waiting: false,
+		});
 	});
 });

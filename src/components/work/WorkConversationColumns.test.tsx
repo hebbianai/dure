@@ -10,7 +10,7 @@ import { NONE_OPEN } from "@/lib/work/openConversations";
 import { carryWorkConversation } from "@/lib/work/workConversationDrag";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
-const listed = vi.hoisted(() => ({ every: [] as WorkRow[] }));
+const listed = vi.hoisted(() => ({ every: [] as WorkRow[], waiting: false }));
 vi.mock("@/components/work/useWorkConversations", async () => {
 	const { useWorkConversationStore: store } = await import("@/lib/work/workConversationStore");
 	return {
@@ -21,7 +21,9 @@ vi.mock("@/components/work/useWorkConversations", async () => {
 				rows: listed.every,
 				every: listed.every,
 				shown: listed.every.length,
-				selected: listed.every.find((row) => row.key === chosen) ?? listed.every[0],
+				// None while a conversation an alert asked for is still read.
+				selected: listed.waiting ? undefined : (listed.every.find((row) => row.key === chosen) ?? listed.every[0]),
+				waiting: listed.waiting,
 			};
 		},
 	};
@@ -29,10 +31,10 @@ vi.mock("@/components/work/useWorkConversations", async () => {
 // A conversation is its name and the way it closes; what it shows is its own.
 vi.mock("@/components/work/WorkDirectConversation", () => ({
 	WorkConversationSource: ({ children }: { children: ReactNode }) => children,
-	WorkDirectConversation: ({ row }: { row: WorkRow | undefined }) => {
+	WorkDirectConversation: ({ row, reading }: { row: WorkRow | undefined; reading?: boolean }) => {
 		const close = useWorkColumnClose();
 		return (
-			<section aria-label={row?.key ?? "none"}>
+			<section aria-label={row?.key ?? (reading ? "reading" : "none")}>
 				{close && (
 					<button type="button" onClick={close}>
 						{`close ${row?.key}`}
@@ -50,10 +52,11 @@ const store = () => useWorkConversationStore.getState();
 
 beforeEach(() => {
 	listed.every = ["a", "b", "c", "d"].map(row);
+	listed.waiting = false;
 });
 afterEach(() => {
 	cleanup();
-	useWorkConversationStore.setState({ ...NONE_OPEN, dragged: null });
+	useWorkConversationStore.setState({ ...NONE_OPEN, opening: null, dragged: null });
 });
 
 /** The open conversations' keys, as they stand from left to right. */
@@ -154,6 +157,27 @@ describe("the conversations of the new Work screen side by side (#2651)", () => 
 		fireEvent.click(screen.getByRole("button", { name: "close c" }));
 		expect(standing()).toEqual(["a"]);
 		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	it("keeps what is open while a conversation an alert asked for is still read, then shows it in the selected place", () => {
+		const { rerender } = render(<WorkConversationColumns />);
+		act(() => store().openBeside("b"));
+		listed.waiting = true;
+		act(() => store().open({ organization: "org", conversation: "dm-d" }));
+		expect(standing()).toEqual(["a", "b"]);
+		// The list has it now: it is the row that shows.
+		listed.waiting = false;
+		act(() => useWorkConversationStore.setState({ selected: "d" }));
+		rerender(<WorkConversationColumns />);
+		expect(standing()).toEqual(["a", "d"]);
+		expect(store().opening).toBeNull();
+	});
+
+	it("says that it reads while nothing is open and a conversation asked for is still read", () => {
+		listed.waiting = true;
+		render(<WorkConversationColumns />);
+		expect(screen.getByRole("region", { name: "reading" })).toBeTruthy();
+		expect(standing()).toEqual([]);
 	});
 
 	it("leaves out an open one whose row is gone, and keeps the rest in order", () => {
