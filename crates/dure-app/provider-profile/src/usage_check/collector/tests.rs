@@ -1,4 +1,5 @@
 use super::*;
+use crate::login_usage::CLAUDE_USAGE_CHECK;
 use crate::usage_check::{
     ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
 };
@@ -29,10 +30,10 @@ struct ClaudeShaped;
 
 impl AccountUsageReader for ClaudeShaped {
     const PROVIDER: &'static str = "claude";
-    const CACHE_FILE_NAME: &'static str = "claude-usage-snapshots.json";
+    const CACHE_FILE_NAME: &'static str = CLAUDE_USAGE_CHECK;
     const HOME_UNAVAILABLE: &'static str = "claude_usage_home_unavailable";
     const CREDENTIAL_UNAVAILABLE: &'static str = "claude_usage_credential_unavailable";
-    const UNREACHABLE: &'static [&'static str] = &["claude_usage_unreachable"];
+    const UNREACHABLE: &'static [&'static str] = &[crate::usage_check::claude::SERVICE_UNREACHABLE];
     type Reading = ClaudeUsageReading;
     type Context = ();
     type Login = ();
@@ -56,6 +57,24 @@ impl AccountUsageReader for ClaudeShaped {
     ) -> Result<ClaudeUsageReading, &'static str> {
         Err("claude_usage_unavailable")
     }
+}
+
+/// One reading makes the round read. Without one, a single check that
+/// could not reach the service makes it unreachable, whatever the other
+/// accounts' checks found.
+#[test]
+fn a_round_is_read_or_unreachable_by_any_one_check() {
+    let round = |checks: &[Option<Result<(), &'static str>>]| Round::of::<ClaudeShaped>(checks);
+    let unreachable = Some(Err("claude_usage_unreachable"));
+    let expired = Some(Err("claude_usage_login_expired"));
+    assert_eq!(round(&[expired, unreachable, None]), Round::Unreachable);
+    assert_eq!(round(&[expired, None]), Round::Failed);
+    assert_eq!(round(&[unreachable, Some(Ok(()))]), Round::Read);
+    // A reader that names no failure as one of reach.
+    assert_eq!(
+        Round::of::<GatedUsage>(&[Some(Err("gated_usage_unavailable"))]),
+        Round::Failed
+    );
 }
 
 #[tokio::test]
@@ -145,7 +164,7 @@ fn reading(used: f64) -> ClaudeUsageReading {
 #[test]
 fn claude_readings_survive_failures_and_restarts() {
     let root = tempfile::tempdir().unwrap();
-    let cache = root.path().join("claude-usage-snapshots.json");
+    let cache = root.path().join(CLAUDE_USAGE_CHECK);
     let accounts = in_home::<ClaudeShaped>(root.path());
     let account = UsageAccount {
         credential_id: Some("acc-a".into()),
@@ -174,7 +193,6 @@ fn claude_readings_survive_failures_and_restarts() {
     assert_eq!(stored["snapshots"][0]["windows"][0]["kind"], "modelWeekly");
     assert_eq!(stored["snapshots"][0]["windows"][0]["usedPercent"], 100.0);
     assert_eq!(stored["snapshots"][0]["extraUsage"]["isEnabled"], true);
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
@@ -228,6 +246,7 @@ fn readings_are_behind_when_the_newest_check_is_older_than_a_round() {
     assert!(!accounts.behind(2_000 + within));
     assert!(accounts.behind(2_000 + within + 1));
 }
+
 #[test]
 fn explicit_default_named_credential_does_not_alias_the_implicit_default() {
     assert_ne!(credential_key(None), credential_key(Some("default")));

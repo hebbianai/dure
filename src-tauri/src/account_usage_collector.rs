@@ -216,22 +216,15 @@ mod tests {
         }
     }
 
-    /// One reading makes the round read. Without one, a single check that
-    /// could not reach the service makes it unreachable, whatever the other
-    /// accounts' checks found.
+    /// Claude's check names its failure to reach the service, which makes
+    /// a round unreachable; Codex names no failure as one of reach.
     #[test]
-    fn a_round_is_read_or_unreachable_by_any_one_check() {
-        let round = |checks: &[Option<Result<(), &'static str>>]| Round::of::<ClaudeUsage>(checks);
-        let unreachable = Some(Err("claude_usage_unreachable"));
-        let expired = Some(Err("claude_usage_login_expired"));
-        assert_eq!(round(&[expired, unreachable, None]), Round::Unreachable);
-        assert_eq!(round(&[expired, None]), Round::Failed);
-        assert_eq!(round(&[unreachable, Some(Ok(()))]), Round::Read);
-        // Codex names no failure as one of reach.
+    fn claude_names_its_failure_to_reach_the_service_and_codex_none() {
         assert_eq!(
-            Round::of::<CodexUsage>(&[Some(Err("codex_usage_unavailable"))]),
-            Round::Failed
+            ClaudeUsage::UNREACHABLE,
+            [dure_provider_profile::usage_check::claude::SERVICE_UNREACHABLE]
         );
+        assert!(CodexUsage::UNREACHABLE.is_empty());
     }
 
     fn reading(used: f64) -> ClaudeUsageReading {

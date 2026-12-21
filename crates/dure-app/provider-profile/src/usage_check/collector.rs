@@ -69,7 +69,7 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 pub trait AccountUsageReader: Send + Sync + 'static {
     /// The provider ID the account catalog names it by.
     const PROVIDER: &'static str;
-    /// The cache in the app home that keeps this provider's readings.
+    /// The cache in the Dure home that keeps this provider's readings.
     const CACHE_FILE_NAME: &'static str;
     /// The check failed before it could read any account.
     const HOME_UNAVAILABLE: &'static str;
@@ -236,6 +236,7 @@ pub struct AccountLoginUsage {
     /// `None` when nothing describes the account's use.
     pub usage: Option<LoginUsageV1>,
 }
+
 /// What one round over a provider's accounts found, which sets when its
 /// next one runs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -252,7 +253,7 @@ pub enum Round {
 impl Round {
     /// The round from each account's check: the result it recorded, or
     /// `None` when it recorded none.
-    pub fn of<R: AccountUsageReader>(checks: &[Option<Result<(), &'static str>>]) -> Self {
+    fn of<R: AccountUsageReader>(checks: &[Option<Result<(), &'static str>>]) -> Self {
         if checks.contains(&Some(Ok(()))) {
             Self::Read
         } else if checks
@@ -326,18 +327,19 @@ pub struct ProviderAccounts<R: AccountUsageReader> {
     /// a reading clears it, a check that could not reach the service sets
     /// it, and other failures leave it as it was.
     unreachable: AtomicBool,
-    home: Arc<dyn UsageHome>,
+    /// Where the readings are kept; `home` elsewhere is the person's home.
+    dure_home: Arc<dyn UsageHome>,
 }
 
 impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// The provider's accounts, with readings kept in `home`.
-    pub fn new(home: Arc<dyn UsageHome>) -> Self {
+    pub fn new(dure_home: Arc<dyn UsageHome>) -> Self {
         Self {
             inner: Mutex::new(AccountsInner::default()),
             refresh: AsyncMutex::new(Round::Failed),
             signals: ScheduleSignals::default(),
             unreachable: AtomicBool::new(false),
-            home,
+            dure_home,
         }
     }
 
@@ -353,7 +355,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     }
 
     fn cache_path(&self) -> Result<PathBuf, String> {
-        Ok(self.home.root()?.join(R::CACHE_FILE_NAME))
+        Ok(self.dure_home.root()?.join(R::CACHE_FILE_NAME))
     }
 
     fn load_if_needed(&self, inner: &mut AccountsInner<R::Reading>) {
@@ -406,7 +408,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     }
 
     /// Each account's limits at `observed_at_ms`, as the backend reads them
-    /// from the readings this check keeps in the app home and from what
+    /// from the readings this check keeps in the Dure home and from what
     /// else this host recorded of the account's use there.
     pub fn login_usage(&self, observed_at_ms: i64) -> Vec<AccountLoginUsage> {
         let accounts: Vec<UsageAccount> = {
@@ -671,8 +673,10 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         Round::of::<R>(&[Some(Err(code))])
     }
 
-    /// Records one check's result for `account`, as a check does: only while
-    /// the catalog holds the account in the same directory.
+    /// Records `result` for `account` while the catalog holds the account
+    /// in the same directory. A check records through this only after its
+    /// login fence and reach flag (`check`); a caller of its own, such as a
+    /// host's test, records without them.
     pub fn record_result(
         &self,
         account: &UsageAccount,
@@ -708,7 +712,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         snapshots: &BTreeMap<String, AccountUsageSnapshot<R::Reading>>,
     ) -> Result<(), String> {
         persist_cache(
-            self.home.as_ref(),
+            self.dure_home.as_ref(),
             &self.cache_path()?,
             &SnapshotCache {
                 schema_version: CACHE_SCHEMA_VERSION,
