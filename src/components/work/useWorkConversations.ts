@@ -15,6 +15,7 @@ import {
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
 import {
+	agentKey,
 	type ListAgent,
 	shownWorkRow,
 	type WorkConversationList,
@@ -83,6 +84,11 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
  * it. */
 function backendProfileOf(agent: Agent): string {
 	return agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
+}
+
+/** The key of the row of one of the app's agents. */
+export function workRowKeyOf(agent: Agent): string {
+	return agentKey(backendProfileOf(agent), agent.id);
 }
 
 /** An agent this window can't reach, or hasn't yet, is not called ended. */
