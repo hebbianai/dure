@@ -121,6 +121,18 @@ export function hasFileExtension(path: string): boolean {
 	return FILE_EXTENSION.test(path);
 }
 
+/** Whether a path in a message reads as one file by how it is written: a
+ * name with an extension (`app.ts`), a line (`config/app:3`), or a path
+ * from home or beside the folder (`~/notes`, `./dist`). What is as often
+ * something else is none: an address (`/api/v1/users`), a word, a pattern
+ * (`src/*.ts`). */
+export function readsAsFile({ path, line }: FileLocation): boolean {
+	return (
+		!/[*?{}]/.test(path) &&
+		(line !== undefined || hasFileExtension(path) || /^(~|\.{1,2})[\\/]/.test(path))
+	);
+}
+
 /** The file a Markdown link's destination names, or null when it is a web
  * address, another scheme or a place in the same text. */
 export function fileLocationFromHref(href: string): FileLocation | null {

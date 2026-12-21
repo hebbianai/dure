@@ -60,7 +60,7 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # Lo que ejecuta un agente cuando tiene algo para ti:
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [Dirige un equipo con un agente líder →](https://docs.dureai.dev/en/lead-agent-team) · [Ejecuciones y programaciones de CLI](https://docs.dureai.dev/en/cli-and-automation) · [Mensajes y decisiones](https://docs.dureai.dev/en/orchestration)

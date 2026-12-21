@@ -1181,8 +1181,9 @@ describe("public CI workflow wiring", () => {
     const backendTests = readFileSync(resolve(repositoryRoot, "crates/dure-app/control-plane/tests/default_checkpoint.rs"), "utf8");
     for (const name of selected) expect(backendTests).toMatch(new RegExp(`^mod ${name.replace(/::$/, "")};$`, "m"));
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
-    // The parts share one copy, which the control plane's saves: all but one build that package.
-    expect(cache.if).toBeUndefined();
+    // Hosted parts share the control plane's copy. Persistent runners keep
+    // their local caches without the action's destructive cargo/bin cleanup.
+    expect(cache.if).toBe("runner.environment == 'github-hosted'");
     expect(cache.with).toEqual({
       workspaces: "crates/dure-app\n",
       "shared-key": "app-core",
@@ -1272,8 +1273,9 @@ describe("public CI workflow wiring", () => {
     // rustup installs the iOS standard library with the pinned toolchain.
     const { toolchain } = parseToml(readFileSync(resolve(repositoryRoot, "rust-toolchain.toml"), "utf8"));
     expect(toolchain.targets).toContain("aarch64-apple-ios");
-    for (const step of job.steps.filter((step) => step.if)) expect(["runner.os == 'Linux'", "runner.os == 'macOS'", "runner.os == 'Linux' && runner.environment == 'github-hosted'"]).toContain(step.if);
     const cache = job.steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
+    expect(cache.if).toBe("runner.environment == 'github-hosted'");
+    for (const step of job.steps.filter((step) => step.if && step !== cache)) expect(["runner.os == 'Linux'", "runner.os == 'macOS'", "runner.os == 'Linux' && runner.environment == 'github-hosted'"]).toContain(step.if);
     // The pairing tests build the Hmux CLI into the crate's own target, which is
     // the one folder the cache keeps.
     expect(cache.with.workspaces.trim().split("\n")).toEqual(["mobile/src-tauri"]);
