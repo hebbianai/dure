@@ -35,6 +35,7 @@ use dure_team::policy::{Attested, Context};
 use dure_team::principal::OrganizationKind;
 use dure_team_sqlite::{HomeRecords, Ports, Staged, StoreError, Stored, TeamStore};
 
+mod delivery;
 mod direct;
 mod files;
 mod route;
