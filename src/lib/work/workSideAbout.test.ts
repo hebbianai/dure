@@ -17,7 +17,28 @@ import {
 	stopFenceFixture,
 } from "@/test/agentFixtures";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
-import type { Agent, Project } from "@/types";
+import type { Agent, AgentRuntimeBindingV1, Project } from "@/types";
+
+type ManagedSshBinding = Extract<
+	AgentRuntimeBindingV1,
+	{ runtime: "hmux_managed_v1"; source: "ssh" }
+>;
+
+function sshBindingFixture(
+	patch: Partial<ManagedSshBinding> = {},
+): ManagedSshBinding {
+	return {
+		schemaVersion: 1,
+		runtime: "hmux_managed_v1",
+		source: "ssh",
+		hostId: "ssh-dev",
+		sessionId: "sess-remote",
+		workspaceId: "ws-remote",
+		createIdempotencyKey: "create-remote-1",
+		commandBridgeNonce: "nonce-remote-1",
+		...patch,
+	};
+}
 
 const AGENT: Agent = {
 	id: "agent-a",
@@ -279,8 +300,7 @@ describe("same agent ID across local and remote hosts", () => {
 		provider: "claude",
 		projectId: remoteProject.id,
 		sessionId: "sess-remote",
-		runtimeBinding: managedBindingFixture({
-			source: "ssh",
+		runtimeBinding: sshBindingFixture({
 			hostId: "ssh-dev",
 			backendProfileId: "ssh-dev",
 			sessionId: "sess-remote",
@@ -317,14 +337,11 @@ describe("same agent ID across local and remote hosts", () => {
 		const sshHosts = [{ id: "ssh-dev", name: "Dev Box", host: "dev.example" }];
 		const missingProfileAgent: Agent = {
 			...remoteAgent,
-			runtimeBinding: {
-				schemaVersion: 1,
-				runtime: "hmux_managed_v1",
-				source: "ssh",
+			runtimeBinding: sshBindingFixture({
 				hostId: "ssh-dev",
 				sessionId: "sess-missing",
 				workspaceId: "ws-remote",
-			},
+			}),
 		};
 
 		// Missing profile + distinct candidate computers -> ask the person which computer in Work.
@@ -489,9 +506,8 @@ describe("stopAndKeepAgent", () => {
 
 		const remoteWithProfile: Agent = {
 			...AGENT,
-			runtimeBinding: managedBindingFixture({
-				source: "ssh",
-				hostId: "host-dev",
+			runtimeBinding: sshBindingFixture({
+				hostId: "ssh-dev",
 				backendProfileId: "ssh-dev",
 				sessionId: "sess-remote",
 			}),
@@ -502,14 +518,11 @@ describe("stopAndKeepAgent", () => {
 
 		const remoteWithoutProfile: Agent = {
 			...AGENT,
-			runtimeBinding: {
-				schemaVersion: 1,
-				runtime: "hmux_managed_v1",
-				source: "ssh",
-				hostId: "host-dev",
+			runtimeBinding: sshBindingFixture({
+				hostId: "ssh-dev",
 				sessionId: "sess-remote",
 				workspaceId: "ws-remote",
-			},
+			}),
 		};
 		await expect(
 			stopAndKeepAgent(remoteWithoutProfile, createClient as never),

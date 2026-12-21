@@ -8,7 +8,10 @@ import {
 } from "@/lib/agents/agentBackendProfile";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
 import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
-import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
+import {
+	type AgentRuntimeProjectionProjectV1,
+	agentRuntimeTransitionBackendProfileId,
+} from "@/lib/agents/agentRuntimeProfileSwitch";
 import { transitionAgentRuntime } from "@/lib/agents/agentRuntimeTransitionAction";
 import {
 	catalogEffortOptions,
@@ -235,11 +238,7 @@ export function resolveAboutActionTarget({
 }: {
 	agent: Agent;
 	agents: readonly Agent[];
-	projects: readonly {
-		readonly id: string;
-		readonly kind: string;
-		readonly sshHostId?: string;
-	}[];
+	projects: readonly AgentRuntimeProjectionProjectV1[];
 	sshHosts: readonly {
 		readonly id: string;
 		readonly name?: string;
@@ -300,7 +299,8 @@ export async function inspectAgentLaunchSelection(
 	profileId: string,
 	createClient: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
 ): Promise<InspectedAgentLaunchSelection | undefined> {
-	const inspected = await createClient({ profileId }).inspect(agentId);
+	const client = createClient({ profileId });
+	const inspected = await client.inspect(agentId);
 	if (inspected.state === "stable") {
 		return {
 			launchSelection: inspected.launchSelection,
@@ -313,9 +313,10 @@ export async function inspectAgentLaunchSelection(
 			routeAuthority: inspected.routeAuthority,
 		};
 	}
-	if (inspected.state === "repair_required" && inspected.sourceLaunchSelection) {
+	if (inspected.state === "repair_required") {
+		const intent = await client.inspectTransitionIntent(inspected);
 		return {
-			launchSelection: inspected.sourceLaunchSelection,
+			launchSelection: intent.sourceLaunchSelection,
 			routeAuthority: inspected.routeAuthority,
 		};
 	}

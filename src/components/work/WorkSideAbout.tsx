@@ -72,7 +72,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 	const [stoppedLocally, setStoppedLocally] = useState(false);
 	const [actionError, setActionError] = useState<string | null>(null);
 
-	const agentTitle = useAgentTitle(agent);
+	const agentTitle = useAgentTitle(agent) ?? agent.name;
 	const summary = useWorkSideAboutSummary(agent);
 	const launch = useWorkSideAboutLaunch(agent, selectedBackendProfileId);
 	const runsOn = useWorkSideRunsOn(agent);
