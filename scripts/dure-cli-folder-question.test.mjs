@@ -3,6 +3,7 @@ import { withFolderQuestions } from "../cli/lib/session-query-collector.mjs";
 import { formatAllBackendsSessionQuery } from "../cli/lib/session-query-all-backends.mjs";
 import { formatSessionQuery } from "../cli/lib/session-query.mjs";
 import { succeededNativeReceipt, trustGatedNativeReceipt } from "./fixtures/agent-spawn-receipts.mjs";
+import { shortId } from "../cli/lib/short-id.mjs";
 
 const ACTIVITY = 8;
 
@@ -72,7 +73,8 @@ describe("dure ls says that an Agent stands at its folder question", () => {
     expect(activities(report)).toEqual(["folder_question"]);
     expect(formatSessionQuery(report).split("\n").slice(2)).toEqual([
       "worker-1 is waiting at the folder question, which only a person answers. Show it to them with " +
-        `dure attach ${LAUNCHED.sessionId} --workspace ${LAUNCHED.workspaceId} --backend local in a terminal, or ` +
+        // By the beginnings that attach takes, as the table shows them (#2924).
+        `dure attach ${shortId(LAUNCHED.sessionId)} --workspace ${shortId(LAUNCHED.workspaceId)} --backend local in a terminal, or ` +
         "dure runs open agent-1 --space SPACE --backend local in the app.",
     ]);
   });

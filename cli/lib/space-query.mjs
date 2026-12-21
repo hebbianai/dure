@@ -6,6 +6,7 @@ import {
 
 import { selectSpace } from "./space-selection.mjs";
 import { formatDuration } from "./hub-run-records.mjs";
+import { shortIds } from "./short-id.mjs";
 
 const SPACE_QUERY_SCHEMA_VERSION = 1;
 function sessionKey(workspaceId, sessionId) {
@@ -338,16 +339,18 @@ export function formatSpaceQuery(report) {
           )
           .join("\n");
   }
-  return report.space.panes.length === 0
-    ? `${report.space.id}\t${report.space.name}\t(no panes)`
-    : [SPACE_PANE_TABLE_HEADER, ...report.space.panes.map(spacePaneRow)].join("\n");
+  const { panes } = report.space;
+  if (panes.length === 0) return `${report.space.id}\t${report.space.name}\t(no panes)`;
+  // SESSION shows each by the beginning that read, attach and send take (#2924).
+  const show = shortIds(panes.flatMap(({ runtime: { session } }) => (session ? [session.workspaceId, session.sessionId] : [])));
+  return [SPACE_PANE_TABLE_HEADER, ...panes.map((pane) => spacePaneRow(pane, show))].join("\n");
 }
 
 const SPACE_PANE_TABLE_HEADER = "PANE\tTYPE\tTITLE\tSTATE\tLIVE\tIDLE\tSESSION";
 
 // LIVE and IDLE read the bound session like dure ls, so a pane whose session
 // exited stands out even when no window has it mounted.
-function spacePaneRow(pane) {
+function spacePaneRow(pane, show) {
   const session = pane.runtime.session;
   return [
     pane.id,
@@ -359,6 +362,6 @@ function spacePaneRow(pane) {
     session?.idleSinceMs == null
       ? "-"
       : formatDuration(session.liveness.observedAtMs - session.idleSinceMs),
-    session ? `${session.workspaceId}/${session.sessionId}` : "-",
+    session ? `${show(session.workspaceId)}/${show(session.sessionId)}` : "-",
   ].join("\t");
 }

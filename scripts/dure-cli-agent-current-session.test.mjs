@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   agentScreenReader,
   currentAgentSessionSuccessor,
+  successorNote,
 } from "../cli/lib/agent-current-session.mjs";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
 import { SessionCaptureError } from "../cli/lib/local-session-read.mjs";
@@ -105,5 +106,20 @@ describe("an Agent's current Session after a restart or account switch", () => {
     const read = agentScreenReader({ agent: f.agent, capture: async () => { throw failure; }, findSuccessor });
     await expect(read()).rejects.toBe(failure);
     expect(findSuccessor).not.toHaveBeenCalled();
+  });
+});
+
+// read and send say alike where an Agent runs now, by the beginnings they
+// take (#2924), more characters where two share 8.
+describe("the note that an Agent runs in another Session now", () => {
+  it("names both Sessions and the workspace by their beginnings", () => {
+    const part = (head) => head.padEnd(32, "0");
+    const agent = { name: "lead", sessionId: `session-${part("970661a0")}` };
+    expect(successorNote(agent, { sessionId: `session-${part("12345678")}`, workspaceId: `workspace-${part("5e5e5e01")}` },
+      "Reading the current Session.")).toBe("lead now runs in Session 12345678 (workspace 5e5e5e01); the app's agent " +
+      "registry still lists 970661a0. Reading the current Session.\n");
+    expect(successorNote(agent, { sessionId: `session-${part("970661a0ff")}`, workspaceId: "workspace-1" },
+      "Sending to the current Session.")).toBe("lead now runs in Session 970661a0f (workspace workspace-1); the app's agent " +
+      "registry still lists 970661a00. Sending to the current Session.\n");
   });
 });

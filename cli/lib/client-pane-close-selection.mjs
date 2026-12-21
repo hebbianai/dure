@@ -3,6 +3,7 @@ import {
   isAppConnectionError,
   requestAppControl,
 } from "./app-control-client.mjs";
+import { shortIds } from "./short-id.mjs";
 
 const PANE_API_VERSION = "dure.client-pane/v1";
 
@@ -138,8 +139,10 @@ function spaceLabel(space) {
   return `Space ${space.name} (${space.id})`;
 }
 
-function sessionLabel(binding) {
-  return binding ? `${binding.workspaceId}/${binding.sessionId}` : "-";
+/** A pane's Session as `workspace/session`, each by the beginning that read,
+ * attach and send take (#2924). */
+function sessionLabel(binding, show) {
+  return binding ? `${show(binding.workspaceId)}/${show(binding.sessionId)}` : "-";
 }
 
 export function formatPaneCloseSelection(report) {
@@ -148,11 +151,12 @@ export function formatPaneCloseSelection(report) {
   if (report.selected.length === 0) {
     lines.push(`No pane in ${spaceLabel(report.space)} has ${phrase}.`);
   } else if (report.dryRun) {
+    const show = shortIds(report.selected.flatMap(({ binding }) => (binding ? [binding.workspaceId, binding.sessionId] : [])));
     lines.push(
       `${report.selected.length} pane${report.selected.length === 1 ? "" : "s"} in ${spaceLabel(report.space)} ${report.selected.length === 1 ? "has" : "have"} ${phrase}. Nothing was closed (dry run).`,
       "PANE\tTYPE\tTITLE\tSESSION",
       ...report.selected.map((pane) =>
-        [pane.panelId, pane.type, pane.title ?? "-", sessionLabel(pane.binding)].join("\t"),
+        [pane.panelId, pane.type, pane.title ?? "-", sessionLabel(pane.binding, show)].join("\t"),
       ),
       `To close them: dure client pane close --space-id ${report.space.id} --${report.selection} --yes`,
     );

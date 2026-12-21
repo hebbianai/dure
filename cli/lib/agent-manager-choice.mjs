@@ -14,6 +14,7 @@ import { validSpawnParent, validSpawnParentAgent } from "./contracts/spawn-paren
 import { exactKeys, exactKeysWithOptional, record } from "./contracts/wire-validation.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { registryAgent } from "./run-parent.mjs";
+import { shortIds } from "./short-id.mjs";
 
 export const AGENT_MANAGER_CAPABILITY = "agent_manager.v1";
 export const AGENT_MANAGER_SERVERS_CAPABILITY = "agent_manager.servers.v1";
@@ -292,6 +293,10 @@ export function formatAgentManager({ managerLink, manager, managerLinkError }) {
     return [`Manager: ${manager.selector ?? manager.agentId}, ` +
       (managerChoice?.agentId ? "where a person put it" : "the parent its Run recorded")];
   }
-  if (manager) return [`Manager: the shell in Session ${manager.sessionId} --workspace ${manager.workspaceId}`];
+  if (manager) {
+    // By the beginnings that read and send take (#2924).
+    const show = shortIds([manager.sessionId, manager.workspaceId]);
+    return [`Manager: the shell in Session ${show(manager.sessionId)} --workspace ${show(manager.workspaceId)}`];
+  }
   return [managerChoice?.topLevel ? "Manager: none; a person put it at the top level" : "Manager: none"];
 }

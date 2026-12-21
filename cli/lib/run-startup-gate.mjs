@@ -3,6 +3,7 @@
 // Antigravity, Codex's sign-in screen and its question about hooks that are new
 // or changed, and Claude's one-time question whether to turn on Code Mode.
 import { dureCommandLine } from "./dure-command-line.mjs";
+import { shortIds } from "./short-id.mjs";
 
 const STARTUP_GATES = ["workspace_trust", "login", "code_mode", "hook_review"];
 
@@ -57,11 +58,11 @@ export function recordedStartupGate(receipt) {
 /** The commands that show a person an Agent's waiting terminal: in a terminal
  * of their own, or in a pane of the app's Space they choose. Neither answers
  * anything. Without its Session, only the app can show it. */
-function waitingTerminalCommands({ agentId, sessionId, workspaceId, backendProfileId }) {
+function waitingTerminalCommands({ agentId, sessionId, workspaceId, backendProfileId }, show = (id) => id) {
   const backend = backendProfileId ? ["--backend", backendProfileId] : [];
   return [
     ...(sessionId && workspaceId
-      ? [`${dureCommandLine(["attach", sessionId, "--workspace", workspaceId, ...backend])} in a terminal`] : []),
+      ? [`${dureCommandLine(["attach", show(sessionId), "--workspace", show(workspaceId), ...backend])} in a terminal`] : []),
     `${dureCommandLine(["runs", "open", agentId, "--space", "SPACE", ...backend])} in the app`,
   ].join(", or ");
 }
@@ -99,7 +100,12 @@ export function startupGateGuidance({ receipt, source }, presentation = null) {
 }
 
 /** What a person does about each listed Session whose Agent stands at its
- * provider's folder question. */
-export const folderQuestionNotices = (sessions) => sessions.flatMap(({ folderQuestion: question, sessionId, workspaceId }) =>
-  question ? [`${question.name} is waiting at the folder question, which only a person answers. Show it to them with ` +
-    `${waitingTerminalCommands({ ...question, sessionId, workspaceId })}.`] : []);
+ * provider's folder question. Only text shows these, which names each Session
+ * by the beginning attach takes among the listed ones (#2924); a Run's
+ * guidance keeps whole IDs, since --json carries its message. */
+export function folderQuestionNotices(sessions) {
+  const show = shortIds(sessions.flatMap(({ sessionId, workspaceId }) => [sessionId, workspaceId]));
+  return sessions.flatMap(({ folderQuestion: question, sessionId, workspaceId }) =>
+    question ? [`${question.name} is waiting at the folder question, which only a person answers. Show it to them with ` +
+      `${waitingTerminalCommands({ ...question, sessionId, workspaceId }, show)}.`] : []);
+}

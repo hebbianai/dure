@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { BackendTransportError } from "../cli/lib/backend-transport.mjs";
+import { shortId } from "../cli/lib/short-id.mjs";
 import {
   DELEGATE_ONCE_CONTRIBUTION_ID,
   WorkflowDelegationFailure,
@@ -309,9 +310,11 @@ describe("dure workflow delegate", () => {
     expect(text).toContain(
       `dure wait --task task.${digest} --dispatch dispatch.${digest} --generation 1`,
     );
+    // The worker by the beginnings that read takes (#2924).
     expect(text).toContain(
-      `dure read ${workerSession.sessionId} --workspace ${workerSession.workspaceId}`,
+      `dure read ${shortId(workerSession.sessionId)} --workspace ${shortId(workerSession.workspaceId)}`,
     );
+    expect(text).not.toContain(workerSession.sessionId);
   });
 
   it("replays the exact request from an idempotency key", async () => {
