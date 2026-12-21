@@ -1,4 +1,4 @@
-import { Bot, Paperclip } from "lucide-react";
+import { Paperclip, TriangleAlert } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
@@ -9,6 +9,7 @@ import { t } from "@/lib/i18n";
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
+import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
 /** The new Work screen's list (#2651): one row for each agent the person
@@ -77,7 +78,7 @@ function WorkConversationRow({
 	onSelect(): void;
 }) {
 	const name = useRowName(row);
-	const activity = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
+	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
 	const words = rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
 	const unread = row.direct?.unread ?? 0;
@@ -91,21 +92,25 @@ function WorkConversationRow({
 			)}
 			onClick={onSelect}
 		>
-			{row.agent ? (
-				<AgentActivityGlyph
-					size={14}
-					provider={row.agent.app.provider}
-					activity={activity}
-					className="h-4 items-center"
-				/>
-			) : (
-				<Bot aria-hidden="true" className="mt-px size-3.5 shrink-0 text-muted-foreground" />
-			)}
+			{/* An agent this app doesn't list has the mark the conversation
+			    gives it too (TeamAvatar), and the same dot while it waits. */}
+			<AgentActivityGlyph
+				size={14}
+				provider={row.agent?.app.provider}
+				activity={rowMarkState(row.waits, session)}
+				className="h-4 items-center"
+			/>
 			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 				<span className="flex min-w-0 items-center gap-1.5">
 					<span className={cn("min-w-0 flex-1 truncate text-xs", row.waits ? "font-medium text-foreground" : "text-foreground/90")}>
 						{name}
 					</span>
+					{row.direct?.notSent && (
+						<TriangleAlert
+							aria-label={t("work.conversations.notSent")}
+							className="size-3 shrink-0 text-status-error"
+						/>
+					)}
 					{files > 0 && (
 						<Paperclip
 							aria-label={t("work.conversations.files", { count: files })}
