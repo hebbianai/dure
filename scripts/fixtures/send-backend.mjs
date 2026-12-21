@@ -1,4 +1,5 @@
 import { BackendTransportError } from "../../cli/lib/backend-transport.mjs";
+import { DELIVER_INPUT_CAPABILITY } from "../../cli/lib/chat-input.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY as NATIVE_SESSION_RESOLVE } from "../../cli/lib/run-agent-selection.mjs";
 import { hmuxSession } from "../lib/dure-session-test-fixture.mjs";
 
@@ -128,9 +129,13 @@ export const STEER_REFUSED = recordedRefusal("agent_conversation_steer_unsupport
  * the provider refused it, so that ID cannot be queued again, and
  * inspect_input reads what became of an ID. `timeline` holds the
  * conversation's rows and running turn; a started turn becomes the running one.
+ * With `delivers` it has `agent_conversation.deliver_input`, which steers or
+ * starts a turn, queues while `queues` names the ID's suffix ("" or
+ * "-queued"), and looks up input it has; without, it is an older backend.
  */
 export function sendBackend({
   agents = {}, runs = [], projects = {}, owners = {}, answers = {}, timeline = { rows: [], activeTurn: null },
+  delivers = false, queues,
 } = {}) {
   const running = { "agent-chat": { interactionProfile: "structured_protocol" }, ...agents };
   const requests = [];
@@ -143,6 +148,24 @@ export function sendBackend({
   const started = (request) => {
     timeline.activeTurn = { turnId: request.body.turnId, clientMessageId: request.body.clientMessageId };
     return accepted(request);
+  };
+  const deliver = ({ body }) => {
+    const keep = (kind, state, intent = {}) => {
+      record(kind, { intent: { ...body, runtime: binding.runtime, ...intent }, state });
+    };
+    const kept = () => inputs.get(`${body.clientMessageId}-queued`) ?? inputs.get(body.clientMessageId);
+    if (!kept()) {
+      if (queues !== undefined) keep("queued", "queued", { clientMessageId: `${body.clientMessageId}${queues}` });
+      else if (timeline.activeTurn) keep("turn", "accepted", { turnId: timeline.activeTurn.turnId });
+      else {
+        timeline.activeTurn = { turnId: body.turnId, clientMessageId: body.clientMessageId };
+        keep("turn", "accepted");
+      }
+    }
+    const input = kept();
+    if (input.receipt.intent.input !== body.input) return refusal("agent_conversation_conflict");
+    return { schemaVersion: 1, input, delivery: input.kind === "queued" ? "queued"
+      : input.receipt.intent.turnId === body.turnId ? "started" : "steered" };
   };
   const defaults = {
     // As the backend lists them: Runs the selector names, if any, after the
@@ -180,13 +203,15 @@ export function sendBackend({
     "agent_conversation.enqueue_turn": (request) => inputs.get(request.body.clientMessageId)?.kind === "turn"
       ? refusal("agent_conversation_conflict")
       : record("queued", { intent: request.body, state: "queued" }),
+    "agent_conversation.deliver_input": deliver,
   };
   return {
     requests, inputs, timeline,
     operations: () => requests.map((request) => request.operation),
-    writes: () => requests.filter((request) => /_turn$/.test(request.operation)),
+    writes: () => requests.filter((request) => /_turn$|\.deliver_input$/.test(request.operation)),
     backend: { profile: { id: "local", transport: { kind: "local" },
-      expected: { capabilities: [SHOW, NATIVE_SESSION_RESOLVE] } }, transportOptions: {} },
+      expected: { capabilities: [SHOW, NATIVE_SESSION_RESOLVE, ...(delivers ? [DELIVER_INPUT_CAPABILITY] : [])] } },
+      transportOptions: {} },
     requestBackend: async (_profile, request) => {
       requests.push(request);
       const answer = answers[request.operation] ?? defaults[request.operation];

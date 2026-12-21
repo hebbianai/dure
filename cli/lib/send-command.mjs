@@ -223,7 +223,8 @@ Only a draft needs the app. Its receipt says drafted.
 If a Chat provider has exited, the conversation can queue the message and restart it.
 A message queued for a Chat agent that hibernated wakes it on a current backend.
 With --no-enter, review the structured chat draft and use Send when ready.
-Errors go to stderr with non-zero exit status; uncertain delivery is not retried. With
+Errors go to stderr with non-zero exit status; uncertain delivery is not retried, only
+checked: a Chat send asks again for the same message, which never arrives twice. With
 --json a failure is also one dure.send/v1 report on stdout, with ok false and error.code,
 error.message and error.deliveryState: not_sent when nothing reached the target, so the
 same send may be repeated once its cause is resolved, or outcome_unknown when it may have,

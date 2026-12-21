@@ -1,3 +1,7 @@
+import {
+	type BrowserMediaObservation,
+	parseBrowserMedia,
+} from "@/lib/browser/browserMedia";
 import { isDecimalU64 } from "@/lib/decimalString";
 import { asRecord } from "@/lib/payloadGuards";
 import type { BrowserResourceIdentity } from "../../../cli/lib/contracts/browser-workspace-target.mjs";
@@ -63,6 +67,7 @@ export interface BrowserFrame {
 	readonly page: BrowserPageIdentity;
 	readonly mimeType: "image/png" | "image/jpeg";
 	readonly base64: string;
+	readonly media?: BrowserMediaObservation;
 	readonly viewport: {
 		readonly width: number;
 		readonly height: number;
@@ -83,7 +88,14 @@ export function parseBrowserFrame(value: unknown): BrowserFrame | undefined {
 		!raw.base64
 	)
 		return undefined;
-	return { page, mimeType: raw.mimeType, base64: raw.base64, viewport };
+	const media = parseBrowserMedia(raw.media);
+	return {
+		page,
+		mimeType: raw.mimeType,
+		base64: raw.base64,
+		viewport,
+		...(media ? { media } : {}),
+	};
 }
 
 export function parseBrowserViewport(

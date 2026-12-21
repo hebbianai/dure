@@ -3,6 +3,7 @@ import vectors from "../../../crates/dure-app/team/testdata/content-v1.json";
 import {
 	type ContentBlock,
 	isAllowedLink,
+	mentionedHandles,
 	messagePreview,
 	parseMessageContent,
 } from "@/lib/team/messageContent";
@@ -61,12 +62,29 @@ describe("parseMessageContent", () => {
 			"[a](https://x(",
 			"[a](",
 			"[a](x(",
+			// Strikethrough, headings, rules and tables, line by line.
+			"~~a ",
+			"~~",
+			"| ",
+			"a|b\n|-\n",
+			"| a\n|-\n",
+			"# a #\n",
+			"#\n",
+			"- - \n",
+			"\\| ",
 		]) {
 			const short = median(of(unit, 8 * 1024));
 			const long = median(of(unit, 32 * 1024));
 			expect(long, unit).toBeLessThan(8 * short + 10);
 			expect(long, unit).toBeLessThan(25 * prose + 15);
 		}
+	});
+});
+
+describe("mentionedHandles", () => {
+	it("reads mentions in headings, table cells and strikethrough", () => {
+		const body = "## For @mina\n\n| who | what |\n|---|---|\n| @theo | ~~@quill~~ |";
+		expect([...mentionedHandles(parseMessageContent(body))].sort()).toEqual(["mina", "quill", "theo"]);
 	});
 });
 
@@ -95,6 +113,8 @@ describe("messagePreview", () => {
 		expect(messagePreview("> quoted `code`\nafter")).toBe("quoted code");
 		expect(messagePreview("```\n\nconst a = 1;\n```")).toBe("const a = 1;");
 		expect(messagePreview("- first item\n- second")).toBe("first item");
+		expect(messagePreview("## Sign-in needed\n\nRun this")).toBe("Sign-in needed");
+		expect(messagePreview("---\n| Step | ~~State~~ |\n|---|---|\n| a | b |")).toBe("Step · State");
 	});
 
 	it("leaves out controls and the marks that reorder or hide text", () => {

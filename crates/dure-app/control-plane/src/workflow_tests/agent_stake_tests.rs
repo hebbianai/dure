@@ -68,6 +68,20 @@ pub(super) async fn stop_and_keep(state: &ServiceState, agent_id: &AgentIdV1) {
 /// Records that the Agent's close, or the removal that [`remove`] takes up,
 /// stopped its runtime.
 pub(super) async fn finish_stop(state: &ServiceState, agent_id: &AgentIdV1) {
+    end_close(state, agent_id, AgentRuntimeCloseAdvanceV1::Stopped).await;
+}
+
+/// Records that the Agent's close, or the removal that [`remove`] takes up,
+/// was refused before it stopped anything: the Agent runs on.
+pub(super) async fn refuse_stop(state: &ServiceState, agent_id: &AgentIdV1) {
+    end_close(state, agent_id, AgentRuntimeCloseAdvanceV1::SourceRetained).await;
+}
+
+async fn end_close(
+    state: &ServiceState,
+    agent_id: &AgentIdV1,
+    advance: AgentRuntimeCloseAdvanceV1,
+) {
     let close = state
         .store
         .effective_agent_runtime_close(agent_id)
@@ -80,7 +94,7 @@ pub(super) async fn finish_stop(state: &ServiceState, agent_id: &AgentIdV1) {
             schema_version: 1,
             operation_id: close.intent.operation_id,
             expected_journal_revision: close.journal_revision,
-            advance: AgentRuntimeCloseAdvanceV1::Stopped,
+            advance,
             advanced_at_ms: now_ms().unwrap(),
         })
         .await

@@ -113,31 +113,60 @@ it("drops the creation receipt when a complete snapshot no longer contains it", 
 
 async function expand() {
 	fireEvent.click(
-		screen.getByRole("button", { name: t("environments.useVm") }),
+		await screen.findByRole("button", { name: t("environments.useVm") }),
 	);
-	await screen.findByRole("button", { name: t("environments.prepare") });
+	await waitFor(() =>
+		expect(
+			screen.getByRole<HTMLButtonElement>("button", {
+				name: t("environments.prepare"),
+			}).disabled,
+		).toBe(false),
+	);
 }
-it("requires explicit preparation and respects backend Pro admission", async () => {
+it("prepares the recipe as it is when the choice is opened", async () => {
+	render(<EnvironmentLauncher project={project} onReady={vi.fn()} />);
+	await screen.findByRole("button", { name: t("environments.useVm") });
+	const digest = `sha256:${"c".repeat(64)}`;
 	mocks.recipes.mockResolvedValue({
 		authority,
-		proAvailable: false,
-		recipes: [
-			{
-				id: "vm",
-				name: "VM",
-				digest: `sha256:${"b".repeat(64)}`,
-				canSuspend: true,
-			},
-		],
+		proAvailable: true,
+		recipes: [{ id: "vm", name: "VM", digest, canSuspend: true }],
 	});
-	render(<EnvironmentLauncher project={project} onReady={vi.fn()} />);
-	expect(mocks.list).not.toHaveBeenCalled();
 	await expand();
 	fireEvent.click(
 		screen.getByRole("button", { name: t("environments.prepare") }),
 	);
+	await waitFor(() =>
+		expect(mocks.create).toHaveBeenCalledWith(
+			expect.objectContaining({ recipeDigest: digest }),
+			authority,
+		),
+	);
+});
+it("says the choice is leaving, and creates nothing before it is asked to", async () => {
+	render(<EnvironmentLauncher project={project} onReady={vi.fn()} />);
+	await screen.findByRole("button", { name: t("environments.useVm") });
+	expect(screen.getByText(t("environments.launcherLeaving"))).toBeTruthy();
+	expect(mocks.recipes).toHaveBeenCalledExactlyOnceWith(project.path);
+	expect(mocks.list).not.toHaveBeenCalled();
+	await expand();
 	expect(mocks.create).not.toHaveBeenCalled();
-	expect(screen.getByText(t("environments.proRequired"))).toBeTruthy();
+});
+it.each([
+	["has no recipe", () => mocks.recipes.mockResolvedValue({ authority, proAvailable: true, recipes: [] })],
+	["has recipes that can't be read", () => mocks.recipes.mockRejectedValue(new Error("environment_recipe_invalid"))],
+	["is on a backend that refuses environments", () =>
+		mocks.recipes.mockResolvedValue({
+			authority,
+			proAvailable: false,
+			recipes: [{ id: "vm", name: "VM", digest: `sha256:${"b".repeat(64)}`, canSuspend: true }],
+		})],
+])("shows nothing for a project that %s", async (_case, arrange) => {
+	arrange();
+	const view = render(<EnvironmentLauncher project={project} onReady={vi.fn()} />);
+	await act(async () => {});
+	expect(mocks.recipes).toHaveBeenCalledOnce();
+	expect(view.container.childElementCount).toBe(0);
 });
 it("reuses the original creation identity after a lost acknowledgement", async () => {
 	mocks.create
