@@ -26,11 +26,13 @@ import { CHILD_RESULT_NOTIFY_MODES, formatChildResultPolicy, formatFinalResponse
 import { formatRecoveryPin, RECOVERY_SWITCHES, requestRecoveryPin } from "./recovery-pin.mjs";
 import { collectRunLaunch, formatRunLaunch, noRuntimeReason, readRunReceipt } from "./run-launch.mjs";
 import { formatRunRecovery } from "./run-recovery.mjs";
+import { formatAgentRename, requestAgentRename } from "./agent-name.mjs";
 import { namedMessage, runCommandLine, runReference, withAgentId } from "./run-reference.mjs";
 
 export const RUNS_HELP = `Usage:
   dure runs list [--cursor CURSOR] [--backend ID] [--json]
   dure runs show <agent> [--backend ID] [--json]
+  dure runs rename <agent> NAME [--backend ID] [--json]
   dure runs open <agent> --space ID|NAME [--backend ID] [--json]
   dure runs resume <agent> [--confirm-restart] [--backend ID] [--json]
   dure runs resume --conversation ID --provider ID [--agent AGENT_ID] [--account ACCOUNT_ID|default]
@@ -53,6 +55,14 @@ export const RUNS_HELP = `Usage:
 Session ID or Run operation ID. An Agent in the app's Agent list comes before earlier
 Runs of the same name. Text names the Agent and gives its ID once; --json keeps exact
 IDs and commands.
+
+Rename gives the Agent a name in plain words, such as "Phone messages": any language,
+one line of up to 60 characters, cut there. Its backend keeps it, and list and show print it
+(givenName in --json). Its worktree, branch, ID and the handle its Run started with
+(name) stay as they were and still select it. Only a person changes a name a person
+gave; from an agent's own shell, here or for a server's agent, the rename is that
+agent's. Until the app reads names from the backend, it goes on showing its own name
+for the agent.
 
 Lists durable Run records, including headless Runs and earlier app/Host generations.
 List and show add the pull requests the backend observed on each Run's own branch
@@ -264,7 +274,7 @@ const NO_RUNTIME_CODES = Object.freeze({
  * out so the retry previews first and returns its own exact Apply command. */
 function exactRunRetry({ action, agentId, opts, backendId }) {
   return ["runs", action, agentId,
-    ...(["notify", "recovery"].includes(action) ? opts.rest.slice(2) : []),
+    ...(["notify", "recovery", "rename"].includes(action) ? opts.rest.slice(2) : []),
     ...(action === "switch-account" ? ["--account", opts.account] : []),
     ...(action === "open" ? ["--space", opts.space] : []),
     ...(action === "move" ? ["--project", opts.project] : []),
@@ -281,7 +291,7 @@ const validWaitSeconds = (value) => /^[1-9][0-9]{0,4}$/.test(value) && Number(va
 export async function collectRunsCommand({
   opts, resolveBackend, resolveAppBackend, resolveTarget, descriptor, command,
   requestBackend = performBackendProfileRequest, run, settle, present = presentAgentRunRuntime,
-  presentRuntime = presentAgentRuntime, register, loadRegistry = () => ({ state: "absent", agents: [] }),
+  presentRuntime = presentAgentRuntime, register, loadRegistry = () => ({ state: "absent", agents: [] }), callerBackend,
   currentDirectory = process.cwd, signal, environment = process.env, now, pause,
   errorOutput = (text) => process.stderr.write(`${text}\n`),
 }) {
@@ -313,10 +323,12 @@ export async function collectRunsCommand({
     }
   }
   if (opts.provider !== undefined || opts.name !== undefined || opts.idempotencyKey !== undefined || opts.worktree !== undefined ||
-      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "response"].includes(action) ||
+      !["list", "show", "open", "resume", "switch-account", "move", "notify", "recovery", "response", "rename"]
+        .includes(action) ||
       (Object.hasOwn(SWITCH_VALUES, action) ? ![2, 3].includes(opts.rest.length) ||
         (opts.rest.length === 3 && !SWITCH_VALUES[action].includes(opts.rest[2]))
-        : opts.rest.length !== (action === "list" ? 1 : 2)) ||
+        : opts.rest.length !== ({ list: 1, rename: 3 }[action] ?? 2)) ||
+      (action === "rename" && !opts.rest[2].trim()) ||
       (action !== "list" && !SELECTOR.test(selector)) ||
       (opts.cursor !== undefined && (action !== "list" || !isDureDomainIdV1(opts.cursor))) ||
       (action === "open" ? !opts.space : opts.space !== undefined) ||
@@ -355,7 +367,7 @@ export async function collectRunsCommand({
     // App-launched, resumed and imported Agents have no spawn receipt; the
     // backend runtime projection still owns their account and recovery.
     const selected = resolved.run ?? resolved.agent;
-    const owner = () => ({ ...asked, ...(resolved.run ? { run: selected } : { agent: selected }) });
+    const owner = (agent = selected) => ({ ...asked, ...(resolved.run ? { run: agent } : { agent }) });
     // Only an Agent with a Run record gets here without a runtime.
     if (resolved.runtime?.result?.state === "unmanaged") {
       return failure({ code: NO_RUNTIME_CODES[action],
@@ -368,6 +380,13 @@ export async function collectRunsCommand({
       const { policy, error } = await requestChildResultPolicy({ backend, requestBackend,
         operationId: selected.operationId, notify: opts.rest[2] });
       return error ? failure(error, owner()) : { ...base, ok: true, ...owner(), policy };
+    }
+    if (action === "rename") {
+      const called = runReference({ ...base, ...owner() }).name;
+      const renamed = await requestAgentRename({ backend, requestBackend, agentId: selected.agentId,
+        name: opts.rest[2], called, environment, loadRegistry, callerBackend });
+      return renamed.error ? failure(renamed.error, owner()) : { ...base, ok: true,
+        ...owner({ ...selected, givenName: renamed.name }), name: renamed.name, changed: renamed.changed, called };
     }
     if (action === "response") {
       const { answer, error } = await readFinalResponse({ backend, requestBackend, agentId: selected.agentId });
@@ -561,6 +580,10 @@ export function runsCommandExitCode(report) {
     managedRecoveryExitCode({ ok: report.ok, state: (accountSwitch ?? recovery)?.state }, 2);
 }
 
+/** A listed Run's name, with the handle that selects it beside a given name. */
+const listedName = (entry) => entry.givenName === undefined ? entry.selector ?? entry.name
+  : `${entry.givenName} (${entry.selector ?? entry.name})`;
+
 export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.conversationResume) return report.conversationResume.keepsAgent
     ? formatConversationAgentResume(report.conversationResume) : formatRunConversationResume(report.conversationResume);
@@ -575,7 +598,7 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.action === "list") return [
     "NAME\tPROVIDER\tLAUNCH STATE (not liveness)\tPULL REQUEST",
     ...report.runs.map((entry) =>
-      `${entry.selector ?? entry.name}\t${entry.providerId}\t${entry.launchState}\t${pullRequestCell(entry)}`),
+      `${listedName(entry)}\t${entry.providerId}\t${entry.launchState}\t${pullRequestCell(entry)}`),
     ...pullRequestObservationLines(report.pullRequestObservation, nowMs),
     ...(report.nextCursor ? [`Next cursor: ${report.nextCursor}`] : []),
   ].join("\n");
@@ -584,6 +607,7 @@ export function formatRunsCommand(report, nowMs = Date.now()) {
   if (report.action === "recovery") return formatRecoveryPin(report.pin, reference.name);
   if (report.action === "parent") return formatAgentManagerChoice(report);
   if (report.action === "response") return formatFinalResponse(report.answer, reference);
+  if (report.action === "rename") return withAgentId([formatAgentRename(report)], reference).join("\n");
   if (report.action === "open") {
     return `${reference.name}: ${report.presentation.state} ${report.presentation.pane?.spaceId}/${report.presentation.pane?.panelId}`;
   }

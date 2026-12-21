@@ -523,7 +523,6 @@ export function AgentLaunchSelectionSurfaceControls({
 							</ErrorText>
 						)}
 						<DropdownMenuItem
-							disabled={busy}
 							onSelect={() => {
 								void run({ kind: "apply_pending" });
 							}}
@@ -531,7 +530,6 @@ export function AgentLaunchSelectionSurfaceControls({
 							{t("agents.runtime.applySettingsNow")}
 						</DropdownMenuItem>
 						<DropdownMenuItem
-							disabled={busy}
 							onSelect={() => {
 								void run({ kind: "cancel_pending" });
 							}}

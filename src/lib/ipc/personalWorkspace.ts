@@ -7,10 +7,11 @@ import { listen } from "@tauri-apps/api/event";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { readTeamError } from "@/lib/team/client/contract";
 import type { PersonalCalls, PersonalWorkspaceFacts } from "@/lib/team/client/personalTeamClient";
+import type { FileCalls } from "@/lib/team/client/workspaceFiles";
 import { settleWithin } from "@/lib/scheduling/settleWithin";
 import type { TeamOutcome } from "@/lib/team/teamModel";
 
-type Operation = "status" | "switch" | "query" | "command" | "watch" | "agents" | "open";
+type Operation = "status" | "switch" | "query" | "command" | "watch" | "agents" | "open" | "upload" | "file";
 
 /** A backend, by its profile, with who the person is on a server's once
  * known. Each request names one, this computer's as well: the command refuses
@@ -53,12 +54,14 @@ export const workspaceCalls = (backend: WorkspaceBackend) =>
 		command: (command) => askWorkspace(backend, "command", { command }),
 		watch: (cursor, limit) =>
 			askWorkspace(backend, "watch", { limit, ...(cursor === undefined ? {} : { cursor }) }),
-	}) satisfies PersonalCalls;
+		upload: (step) => askWorkspace(backend, "upload", step),
+		file: (asked) => askWorkspace(backend, "file", asked),
+	}) satisfies PersonalCalls & FileCalls;
 
 export const personalCalls = {
 	...workspaceCalls(HERE),
 	agents: ({ agents, principals }) => askWorkspace(HERE, "agents", { agents, principals }),
-} satisfies PersonalCalls;
+} satisfies PersonalCalls & FileCalls;
 
 /** The status in a `team.status` answer, when it reads as one. */
 export function readPersonalStatus(value: unknown): PersonalSpaceStatus | undefined {

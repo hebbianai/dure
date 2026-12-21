@@ -74,6 +74,7 @@ mod tests {
             "agent_goal.put",
             "agent_manager.choose",
             "agent_mute.set",
+            "agent_name.set",
             "agent_read.mark",
             "agent_runtime.transition",
             "provider_credential_profile.register",
