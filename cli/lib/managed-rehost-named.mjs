@@ -164,8 +164,9 @@ export async function collectManagedRehostNamed({
     const { expectedBinding, requestId } = prepared.continuation;
     const recovered = await recoverAgentConversation({ backend, expectedBinding, requestId, requestBackend });
     if (!recovered.ok) {
-      return { ...prepared, ok: false, state: "unknown", backendExecution: "unconfirmed", publication: "unconfirmed",
-        error: recovered.error };
+      return { ...prepared, ok: false, ...(recovered.refused
+        ? { state: "refused", backendExecution: "refused", publication: "unchanged" }
+        : { state: "unknown", backendExecution: "unconfirmed", publication: "unconfirmed" }), error: recovered.error };
     }
     // The same runtime means the backend found its provider running.
     return { ...prepared, state: "completed", backendExecution: "completed",

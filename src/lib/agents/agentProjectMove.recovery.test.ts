@@ -15,15 +15,19 @@ vi.mock("@/lib/ipc/dureBackend", async (original) => ({
 	resolveSelectedDureBackendRouteAuthority: async () => f.readAuthority,
 }));
 vi.mock("@/store", () => ({ useStore: { getState: () => f.state } }));
-vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => ({
-	...(await original<object>()),
-	createDureAgentRuntimeClient: () => ({
-		inspect: f.inspect,
-		inspectExact: f.inspect,
-		inspectTransitionIntent: f.intent,
-		transition: f.transition,
-	}),
-}));
+vi.mock("@/lib/ipc/dureAgentRuntime", async (original) => {
+	const { inspectChangeOver } = await import("@/test/dureAgentRuntimeFixtures");
+	return {
+		...(await original<object>()),
+		createDureAgentRuntimeClient: () => ({
+			inspect: f.inspect,
+			inspectExact: f.inspect,
+			inspectChange: inspectChangeOver(f.inspect),
+			inspectTransitionIntent: f.intent,
+			transition: f.transition,
+		}),
+	};
+});
 vi.mock("@/lib/sessions/managed/managedAgentRehostConvergence", () => ({
 	convergeManagedAgentRehost: async () => null,
 }));
@@ -210,7 +214,7 @@ it.each([
 	async (transitionLineage) => {
 		const move = await prepareAgentProjectMove("agent-1");
 		f.inspect.mockResolvedValue({ ...stable(), transitionLineage });
-		expect(await move.status(move.recoveredPlan!)).toBe("unconfirmed");
+		expect(await move.status(move.recoveredPlan!)).toBe("unknown");
 		expect(f.project).not.toHaveBeenCalled();
 	},
 );

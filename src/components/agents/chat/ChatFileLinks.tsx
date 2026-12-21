@@ -1,15 +1,14 @@
 import { createContext, type ReactNode, useContext } from "react";
-import { useAgentFileLinkOpener } from "@/components/agents/chat/useAgentFileLinkOpener";
-import type { FileLinkOpener } from "@/components/common/SafeMarkdown";
+import { type AgentFileOpener, useAgentFileLinkOpener } from "@/components/agents/chat/useAgentFileLinkOpener";
 import type { Agent } from "@/types";
 
-const ChatFileLinksContext = createContext<FileLinkOpener | undefined>(
+const ChatFileLinksContext = createContext<AgentFileOpener | undefined>(
 	undefined,
 );
 
 /** What opens the files this conversation's messages link; undefined where
  * they can't open. */
-export function useChatFileLinks(): FileLinkOpener | undefined {
+export function useChatFileLinks(): AgentFileOpener | undefined {
 	return useContext(ChatFileLinksContext);
 }
 
@@ -24,12 +23,13 @@ export function NoChatFileLinks({ children }: { children: ReactNode }) {
 	);
 }
 
-/** Lets the conversation inside it open the files `agent` links. */
+/** Lets the conversation inside it open the files `agent` links; none
+ * where the app runs no agent for it. */
 export function ChatFileLinks({
 	agent,
 	children,
 }: {
-	agent: Agent;
+	agent: Agent | undefined;
 	children: ReactNode;
 }) {
 	return (

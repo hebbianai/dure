@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { readAgentRuntimeChangeOutcome } from "./agent-runtime-command.mjs";
 import { backendRequestFailure } from "./backend-request-failure.mjs";
-import { endsAgentProjectMovePlan, isAgentProjectMoveCommitted, isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
+import { agentProjectMoveChange, endsAgentProjectMovePlan, isAgentProjectMovePlan, isAgentProjectMoveReceipt } from "./contracts/agent-project-move.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { runtimeRepairCommand } from "./managed-rehost-preview.mjs";
 import { namedMessage, runCommandLine, sentence, withAgentId } from "./run-reference.mjs";
+import { shortId } from "./short-id.mjs";
 import { ownLoginComesBack, ownLoginReason, refusalLabel, withOwnLoginGuidance, withSourceBusyGuidance } from "./runtime-source-busy.mjs";
 
 /** Why the backend refused a plan that no longer matches its source or its
@@ -32,10 +33,7 @@ const NOTHING_MOVED = "Nothing was stopped or moved.";
 async function checkedApply(prepared, failure, { backend, requestBackend }) {
   const { plan } = prepared;
   const { outcome, observed } = await readAgentRuntimeChangeOutcome(failure, {
-    agentId: plan.source.agentId, sourceRevision: plan.source.revision,
-    ours: (transition) => transition.operationId === plan.operationId,
-    done: (stable) => isAgentProjectMoveCommitted(stable, plan),
-    backend, requestBackend,
+    agentId: plan.source.agentId, ...agentProjectMoveChange(plan), backend, requestBackend,
   });
   const reason = ownLoginReason(failure) ?? sentence(failure.message);
   if (outcome === "not_changed") {
@@ -61,8 +59,10 @@ async function checkedApply(prepared, failure, { backend, requestBackend }) {
 
 /** The backend previews and journals the move. This adapter carries the exact
  * reviewed plan on retry; neither run provenance nor pane state is rewritten. */
-export async function collectAgentProjectMove({ agentId, projectId, movePlan, confirmRestart, backend, requestBackend }) {
-  const base = { agentId, projectId, execution: "not_requested" };
+export async function collectAgentProjectMove({ agentId, projectId, projectSelector = projectId, movePlan, confirmRestart,
+  backend, requestBackend }) {
+  // `projectSelector` is the word text gives the project (project-selector.mjs).
+  const base = { agentId, projectId, projectSelector, execution: "not_requested" };
   let prepared;
   try {
     let plan;
@@ -121,7 +121,8 @@ export async function collectAgentProjectMove({ agentId, projectId, movePlan, co
  * unknown, the exact plan. */
 function nextSteps(report, reference) {
   const { continuation } = report;
-  if (continuation.preview) return [`Preview again: ${dureCommandLine(continuation.preview)}`];
+  // The Agent as the person selects it again, and its project as text names it.
+  if (continuation.preview) return [`Preview again: ${runCommandLine(reference, "move", "--project", report.projectSelector)}`];
   if (report.state === "refused") {
     return ownLoginComesBack(report.error) === false ? [] : [`Apply again: ${dureCommandLine(continuation.apply)}`];
   }
@@ -140,8 +141,8 @@ export function formatAgentProjectMove(report, reference) {
   const move = report.plan?.workspaceMove;
   return withAgentId([
     `${reference.name}: project move ${report.state}`,
-    ...(move ? [`From: ${move.sourceWorkspace.projectId} — ${move.sourceWorkspace.rootPath}`,
-      `To: ${move.targetProject.projectId} — ${move.targetWorkspace.rootPath}`,
+    ...(move ? [`From: ${shortId(move.sourceWorkspace.projectId)} — ${move.sourceWorkspace.rootPath}`,
+      `To: ${shortId(move.targetProject.projectId)} — ${move.targetWorkspace.rootPath}`,
       `Conversation: ${report.plan.providerConversationRef}`, "Project files are preserved. This restarts an idle or stopped provider in the destination folder. Original checkout claims remain retained."] : []),
     ...(report.error ? [`${refusalLabel(report.error)}: ${namedMessage(report.error.message ?? "Move refused", reference)}`] : []),
     ...(report.continuation && report.state !== "completed" ? nextSteps(report, reference) : []),

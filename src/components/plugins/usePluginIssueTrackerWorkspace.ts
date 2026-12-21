@@ -3,7 +3,7 @@ import {
 	resetPluginPermissionWorkspaceResourcesForTests,
 	type PluginPermissionWorkspaceSnapshot,
 	usePluginPermissionWorkspace,
-} from "@/components/plugins/usePluginPermissionWorkspace";
+} from "@/lib/plugins/usePluginPermissionWorkspace";
 import {
 	compareCanonicalDecimalStrings as compareSettingsRevisions,
 	isCanonicalDecimalString,

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { runtimeWakeArgs, wakeAgentRuntime } from "./agent-runtime-command.mjs";
 import { CAPABILITY_MISSING, backendRequestFailure, isBackendRequestError } from "./backend-request-failure.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
@@ -9,6 +8,7 @@ import { INVALID_STRUCTURED_PROJECTION, agentDisplayName, qualifiedAgentName } f
 import {
   agentRuntimeChatBinding, agentRuntimeSourceUnavailableReason, agentRuntimeTerminalSession, agentRuntimeWakeTarget,
 } from "./contracts/agent-runtime.mjs";
+import { personAtTerminal } from "./contracts/caller-agent-environment.mjs";
 import { isDureBackendProfileIdV1, isDureDomainIdV1 } from "./contracts/protocol-identity.mjs";
 import { dureCommandLine } from "./dure-command-line.mjs";
 import { ManagedRuntimeRecoveryIncompleteError } from "./managed-runtime-recovery.mjs";
@@ -290,6 +290,7 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
   }
   // The conversation the app's list names, whole or not, fences the send.
   const conversation = { agentId: agent.id, text,
+    ...(personAtTerminal(environment) ? { inputOrigin: "person" } : {}),
     expectedInteractionSessionId: agent.interactionProfile?.interactionSessionId ?? undefined, ...scope };
   try {
     if (opts.idempotencyKey !== undefined) requireChatInputKey(opts.idempotencyKey);
@@ -298,7 +299,7 @@ async function sendToChatAgent(agent, text, opts, { environment, ...scope }) {
     if (wake.refusal) return { refusal: wake.refusal };
     const input = opts.track
       ? await sendTrackedChatInput({ ...conversation, environment })
-      : await sendChatInput({ ...conversation, idempotencyKey: opts.idempotencyKey ?? randomUUID() });
+      : await sendChatInput({ ...conversation, idempotencyKey: opts.idempotencyKey });
     return { agent, input: wake.woke ? { ...input, receipt: { ...input.receipt, woke: true } } : input };
   } catch (error) {
     if (error instanceof SendFailure) return { refusal: error };

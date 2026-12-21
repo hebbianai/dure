@@ -173,7 +173,10 @@ function detailFacts(seeded: Fixture, agentId: string) {
 		conversationShown: conversationText(agentId).includes(
 			seeded.lines[agentId] ?? "\u0000",
 		),
-		noConversation: text.includes(t("work.conversation.none")),
+		// Before the observer handoff, the detail had only its fallback.
+		noConversation: Boolean(column(agentId)?.querySelector(
+			'[data-slot="work-terminal"], [data-slot="work-no-conversation"]',
+		)),
 		statusUnavailable: text.includes(t("agents.status.unknown")),
 	};
 }

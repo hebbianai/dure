@@ -674,6 +674,7 @@ async fn replace_worker_native(
                 effort: Some(dure_app::AgentSpawnEffortSelectionV1::parse("high").unwrap()),
                 permission_mode: None,
             }),
+            target_provider_id: None,
         },
     )
     .await

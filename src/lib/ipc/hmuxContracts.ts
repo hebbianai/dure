@@ -49,7 +49,9 @@ export interface HmuxAgentProgress {
 /** What the running program reported about itself through OSC 7501.
  * Presentation beside Host semantics, never a semantic fact; prompt
  * admission reads it only to refuse (`blocked`, or a turn not reported as
- * `working`), and the composer mirrors that. */
+ * `working`), and the composer mirrors that. Update agents reads `idle` or
+ * `done` as the program's own word that its prompt is up, when its hooks'
+ * start report after a restart was lost. */
 export interface HmuxProgramStatus {
 	state: "idle" | "working" | "blocked" | "done" | "error";
 	blocked_kind?: "permission" | "question" | "auth";

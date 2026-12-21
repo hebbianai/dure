@@ -1,5 +1,4 @@
 import { useMemo } from "react";
-import type { FileLinkOpener } from "@/components/common/SafeMarkdown";
 import { useWorkspaceRuntimeDesktopId } from "@/components/workspace/WorkspaceRuntimeContext";
 import { agentLocation } from "@/lib/agents/agentHostReferences";
 import {
@@ -37,30 +36,35 @@ async function openAgentFile(
 	else if (file?.target.source === "local") await presentLocalFile(file.target.path, sessionId, { reveal: file.reveal });
 }
 
+/** Opens a file an Agent's conversation names: a Markdown link's destination,
+ * or a file it holds by path, which no suffix such as `:30` changes. */
+export type AgentFileOpener = (file: string | FileLocation) => (() => void) | null;
+
 /** Opens the files an Agent's messages link, read where the Agent runs and
- * relative to its folder, as paths in its terminal are. Undefined outside a
- * Space for an Agent on another computer, whose files the file window can't
- * read, and while nothing says which computer the Agent runs on. */
+ * relative to its folder, as paths in its terminal are. Undefined without
+ * an Agent, outside a Space for one on another computer, whose files the
+ * file window can't read, and while nothing says which computer it runs on. */
 export function useAgentFileLinkOpener(
-	agent: Pick<Agent, "runtimeBinding" | "projectId" | "worktreePath" | "sessionId">,
-): FileLinkOpener | undefined {
+	agent: Pick<Agent, "runtimeBinding" | "projectId" | "worktreePath" | "sessionId"> | undefined,
+): AgentFileOpener | undefined {
 	const desktopId = useWorkspaceRuntimeDesktopId();
 	// A string, so the opener stays the same while the place does: the Host's
 	// ID, or "" for this computer.
 	const hostId = useStore((state) => {
-		const location = agentLocation(agent, state.projects);
+		const location = agent && agentLocation(agent, state.projects);
 		return location && (location.hostId ?? "");
 	});
-	const workingDirectory = agent.worktreePath;
-	const { sessionId } = agent;
+	const workingDirectory = agent?.worktreePath;
+	// Read only with an agent: without one no place is known, just below.
+	const sessionId = agent?.sessionId ?? "";
 	return useMemo(() => {
 		if (hostId === undefined || (desktopId === undefined && hostId)) return undefined;
 		const context: FileLocationContext = {
 			backend: hostId ? { source: "ssh", hostId } : { source: "local" },
 			workingDirectory,
 		};
-		return (href) => {
-			const location = fileLocationFromHref(href);
+		return (file) => {
+			const location = typeof file === "string" ? fileLocationFromHref(file) : file;
 			if (!location) return null;
 			const opens =
 				readsHomeFolder(location, context) || locatedFile(location, context);

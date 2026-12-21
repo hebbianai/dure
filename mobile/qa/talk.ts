@@ -2,22 +2,31 @@
  * A conversation with one agent, for design captures (#2824): `&lang=en|ko`
  * as the other pages, and `?case=`
  * - `question` (default): an agent asks, and the person has not answered;
- * - `answered`: answers it took, one that waits for its turn and one it did
- *   not get;
+ * - `answered`: the person's answers after the question;
  * - `long`: two days of them, with a list, code and files;
+ * - `files`: pictures and other files, from both; `files-opening`: one is being
+ *   read; `files-failed`: each reason why one did not open;
  * - `unreachable`: the computer can't be reached, and an answer was refused;
  * - `gone`: the agent was removed; `gone-away`: and its computer can't be
  *   reached;
  * - `given-back`: an answer typed on the message's notification was not sent;
  *   `given-back-unsure`: and may have arrived after all;
+ * - `attach`: files wait in the field with an answer; `attach-many`: as many as
+ *   go; `sending`: they are on their way; `attach-refused`: the computer is too
+ *   old to take them; `attach-lost`: the app ended before they were sent;
  * - `empty`: nothing was read yet and the computer can't be reached.
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
-import type { PersonalOutcome } from "../src/personalCommands";
+import { bytesToBase64, base64ToBytes } from "@/lib/platform/base64";
+import { sha256Hex } from "@/lib/platform/sha256";
+import type { ComposerItem } from "../src/composerPictures";
+import { t } from "../src/i18n";
+import type { PersonalCommand, PersonalOutcome, PersonalQuery } from "../src/personalCommands";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
 import { applyQaLanguage } from "./language";
+import { picturePng } from "./pictures";
 
 const query = new URLSearchParams(location.search);
 applyQaLanguage(query);
@@ -34,50 +43,158 @@ const said = (author: string, minutesAgo: number, body: string, more: object = {
 	return { id: `m-${seq}`, conversation: "cnv", seq, author, body, createdAtMs, ...more };
 };
 const agent = (minutesAgo: number, body: string, more?: object) => said("agent", minutesAgo, body, more);
-const me = (minutesAgo: number, body: string, state = "taken", reason?: string) =>
-	said("me", minutesAgo, body, { deliveries: [{ agent: "agent", state, reason }] });
+const me = (minutesAgo: number, body: string, attachments?: object[]) =>
+	said("me", minutesAgo, body, attachments ? { attachments } : {});
+
+/** The files the computer keeps, by their id. */
+const kept = new Map<string, Uint8Array<ArrayBuffer>>();
+const file = async (name: string, mediaType: string, bytes: Uint8Array<ArrayBuffer>) => {
+	const id = `att-${kept.size}`;
+	kept.set(id, bytes);
+	return { id, name, mediaType, bytes: bytes.length, sha256: await sha256Hex(bytes) };
+};
+const shot = (index: number, name: string, width: number, height: number) =>
+	file(name, "image/png", base64ToBytes(picturePng(index, width, height)));
+/** Of the types a backend finds by the bytes. */
+const other = (name: string, mediaType: "application/pdf" | "text/plain" | "application/octet-stream", size: number) =>
+	file(name, mediaType, new Uint8Array(size));
 
 const question = [
 	me(52, "The login test fails on main since this morning. Can you look?"),
 	agent(31, "Found it. The refresh token is dropped when two windows sign in at once."),
 	agent(3, "Two ways to fix it:\n\n- **A** keeps the old tokens valid for a week.\n- **B** is simpler, but signs everyone out once.\n\nWhich one?"),
 ];
-const SCENES: Record<string, () => object[]> = {
+const SCENES: Record<string, () => object[] | Promise<object[]>> = {
 	answered: () => [
 		...question,
 		me(2, "B, please."),
-		me(1, "And add a line to the release notes.", "held"),
-		me(0, "Also tell docs-search about it.", "dropped", "inbox_full"),
+		me(1, "And add a line to the release notes."),
+		me(0, "Also tell docs-search about it."),
 	],
-	long: () => [
+	files: async () => [
+		me(52, "The sign-in button sits too low on small phones.", [await shot(0, "sign-in.png", 390, 844)]),
+		agent(31, "Fixed. Before and after, and the numbers for every size I checked:", {
+			attachments: [
+				await shot(1, "before.png", 1200, 800),
+				await shot(2, "after.png", 1200, 800),
+				await other("sizes.csv", "text/plain", 4_300),
+				await other("release-checklist-for-the-sign-in-change.pdf", "application/pdf", 1_240_000),
+			],
+		}),
+		me(4, "Can I see it move?"),
+		agent(3, "Here.", { attachments: [await other("sign-in.mp4", "application/octet-stream", 5 * 1024 * 1024)] }),
+	],
+	"files-failed": async () => [
+		agent(31, "The report, the build log and the whole trace:", {
+			attachments: [
+				await other("report.pdf", "application/pdf", 1_240_000),
+				await other("build.log", "text/plain", 88_000),
+				await other("trace.perfetto", "application/octet-stream", 9_000_000),
+				await other("notes.md", "text/plain", 2_100),
+				await other("summary.csv", "text/plain", 900),
+				await shot(2, "after.png", 1200, 800),
+			],
+		}),
+	],
+	long: async () => [
 		agent(1500, "The nightly run found 3 flaky tests. I have a fix for two of them.", {
-			attachments: [{ id: "a", name: "flaky-tests.csv", mediaType: "text/csv", bytes: 900 }],
+			attachments: [await other("flaky-tests.csv", "text/plain", 900)],
 		}),
 		me(1490, "Fix all three before the release."),
 		...question,
 		me(2, "B, please."),
 		agent(1, "Done. This is the whole change:\n\n```\nexpect(session.tokens).toHaveLength(1);\n```\n\nThe test now signs in from two windows at once.", {
 			attachments: [
-				{ id: "b", name: "before.png", mediaType: "image/png", bytes: 9 },
-				{ id: "c", name: "after.png", mediaType: "image/png", bytes: 9 },
+				await shot(1, "before.png", 1200, 800),
+				await shot(2, "after.png", 1200, 800),
 			],
 		}),
 	],
 	empty: () => [],
 };
-const messages = (SCENES[scene] ?? (() => question))();
+const messages = await (SCENES[scene === "files-opening" ? "files" : scene] ?? (() => question))();
 const gone = scene.startsWith("gone");
 const away = ["unreachable", "gone-away", "empty"].includes(scene);
 const answer = { answer: "messages", with: { messages, more: scene === "long" } };
 /** What the failed answer's notice puts into the field. */
 const givenBack = scene.startsWith("given-back") ? "B, please. And add a line to the release notes." : undefined;
-const draft = givenBack && {
-	text: givenBack,
-	...(scene === "given-back-unsure" ? { answer: { text: givenBack, clientId: "alert-4" } } : {}),
+const pictureItem = (index: number, name: string, width: number, height: number): ComposerItem => {
+	const id = `item-${name}`;
+	return { id, name, picture: { id, mediaType: "image/png", dataB64: picturePng(index, width, height) } };
+};
+const fileItem = (name: string, bytes: number): ComposerItem => ({
+	id: `item-${name}`,
+	name,
+	file: new Blob([new Uint8Array(bytes)]),
+});
+const attached = [
+	pictureItem(0, "sign-in.png", 390, 844),
+	fileItem("release-checklist-for-the-sign-in-change.pdf", 5 * 1024 * 1024),
+];
+const ITEMS: Record<string, readonly ComposerItem[]> = {
+	attach: attached,
+	sending: attached,
+	"attach-refused": attached,
+	"attach-many": [
+		...attached,
+		pictureItem(1, "before.png", 1200, 800),
+		pictureItem(2, "after.png", 1200, 800),
+		...["a.csv", "build.log", "notes.md", "trace.perfetto", "plan.pdf", "sizes.csv"].map((name) => fileItem(name, 900)),
+	],
+};
+const items = ITEMS[scene];
+const filesLost = scene === "attach-lost";
+const left = givenBack ?? ((items || filesLost) && "B, please. This is how it should look.");
+const draft = left && {
+	text: left,
+	...(items ? { items } : {}),
+	...(filesLost ? { filesLost: ["item-sign-in.png"] } : {}),
+	...(scene === "given-back-unsure" ? { answer: { text: left, clientId: "alert-4" } } : {}),
 };
 const reached = async (outcome: PersonalOutcome) => {
 	if (away) throw new Error("away");
 	return outcome;
+};
+
+/** What the computer answers for a file: in `files-opening` the first part of a
+ * large one and then nothing, in `files-failed` one reason after another. */
+const FAILURES = [
+	{ failed: "unavailable" },
+	{ failed: "invalid_request" },
+	undefined,
+	{ result: { refused: { refused: "not_found" } } },
+	{ result: { refused: { refused: "denied" } } },
+	{ failed: "invalid_request" },
+] as const;
+const fileAnswer = (asked: Extract<PersonalQuery, { read: "file" }>): Promise<PersonalOutcome> => {
+	const bytes = kept.get(asked.attachment)!;
+	const failed = scene === "files-failed" ? FAILURES[Number(asked.attachment.slice("att-".length))] : undefined;
+	if (failed) return reached(failed);
+	if (scene === "files-opening" && asked.offset > 0) return new Promise(() => {});
+	const part = bytes.subarray(asked.offset, asked.offset + asked.limit);
+	const carried = messages.flatMap((each) => (each as { attachments?: { id: string }[] }).attachments ?? []);
+	return reached({
+		result: {
+			file: carried.find(({ id }) => id === asked.attachment),
+			data: bytesToBase64(part),
+			more: asked.offset + part.length < bytes.length,
+		},
+	});
+};
+
+/** What the computer answers for a file it is sent: in `sending` the large one
+ * stays on its way after two parts (`halted`). */
+let halted = false;
+const command = (asked: PersonalCommand): Promise<PersonalOutcome> => {
+	if (scene === "attach-refused") return reached({ failed: "invalid_request" });
+	if (asked.do === "upload_begin") return reached({ result: { upload: asked.name } });
+	if (asked.do === "upload_end") return reached({ result: { reply: { reply: "uploaded", attachment: asked.upload } } });
+	if (asked.do !== "upload_part") return reached({ result: { reply: { reply: "done" } } });
+	if (asked.offset >= 2 * 1024 * 1024) {
+		halted = true;
+		return new Promise(() => {});
+	}
+	return reached({ result: { received: asked.offset + base64ToBytes(asked.data).length } });
 };
 
 const view = createTalkView({
@@ -91,12 +208,13 @@ const view = createTalkView({
 		lastReadSeq: scene === "question" || scene === "unreachable" ? 2 : seq,
 	},
 	computer: "MacBook Pro",
-	query: () => reached({ result: { answer } }),
-	command: () => reached({ result: { reply: { reply: "done" } } }),
+	query: (asked) => (asked.read === "file" ? fileAnswer(asked) : reached({ result: { answer } })),
+	command,
 	...(away && scene !== "empty" ? { kept: { readAtMs: now - 95 * MINUTE, answer } } : {}),
 	keep: () => {},
 	draft: { read: () => draft || undefined, write: () => {} },
 	copyText: async () => true,
+	showFile: () => (scene === "files-failed" ? Promise.reject("no_app") : Promise.resolve()),
 });
 document.getElementById("root")!.append(
 	renderAgentChatScreen(
@@ -110,4 +228,23 @@ if (scene === "unreachable") {
 	input.value = "B, please.";
 	input.dispatchEvent(new Event("input"));
 	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
+}
+const soon = () => new Promise((passed) => setTimeout(passed, 10));
+if (scene === "sending" || scene === "attach-refused") {
+	document.querySelector<HTMLButtonElement>(".chat__send")!.click();
+	const refused = t("talk.refused.update", { computer: "MacBook Pro" });
+	while (!halted && !document.body.textContent?.includes(refused)) await soon();
+	document.documentElement.dataset.tapped = "all";
+}
+if (scene === "files-opening" || scene === "files-failed") {
+	const chips = () => [...document.querySelectorAll<HTMLButtonElement>(".chat__file--opens")];
+	while (chips().length === 0) await soon();
+	if (scene === "files-opening") for (const last of chips().slice(-1)) last.click();
+	// One file opens at a time: each is answered before the next is tapped.
+	else
+		for (const chip of chips()) {
+			chip.click();
+			while (chip.getAttribute("aria-busy") === "true") await soon();
+		}
+	document.documentElement.dataset.tapped = "all";
 }

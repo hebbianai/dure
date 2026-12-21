@@ -49,6 +49,7 @@ const candidate = {
 	agentId: AGENT,
 	sessionId: "session-1",
 	name: "docs",
+	profileId: "local",
 	fromVersion: "0.2.142",
 	toVersion: "0.2.150",
 };
@@ -408,7 +409,10 @@ describe("a message to an agent", () => {
 		}
 	});
 
-	const reportedBy = (source: HmuxAgentRuntimeState["source"]) =>
+	const reportedBy = (
+		source: HmuxAgentRuntimeState["source"],
+		programStatus?: HmuxAgentRuntimeState["programStatus"],
+	) =>
 		useStore.setState({
 			sessionAgentRuntimeState: {
 				"session-1": {
@@ -419,13 +423,22 @@ describe("a message to an agent", () => {
 					activity: "waiting",
 					attention: "none",
 					source,
+					programStatus,
 				},
 			},
 		});
 
-	it("reads whether the agent itself reported in its session", () => {
+	it("reads whether the agent itself reported in its session, by its hooks or by its status line at rest", () => {
 		reportedBy("process_lifecycle");
 		expect(host(AGENT).reported).toBe(false);
+		for (const state of ["working", "blocked", "error"] as const) {
+			reportedBy("process_lifecycle", { state, app: "claude-code" });
+			expect(host(AGENT).reported).toBe(false);
+		}
+		for (const state of ["idle", "done"] as const) {
+			reportedBy("process_lifecycle", { state, app: "claude-code" });
+			expect(host(AGENT).reported).toBe(true);
+		}
 		reportedBy("provider_event");
 		expect(host(AGENT).reported).toBe(true);
 	});

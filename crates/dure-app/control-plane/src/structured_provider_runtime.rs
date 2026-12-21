@@ -26,12 +26,26 @@ use hmux_client::{ManagedStopOutcome, ProviderStateEnvironment, SessionDescripto
 /// process tree passes environment to tool shells.
 pub(crate) const AGENT_ID_ENVIRONMENT_KEY: &str = "DURE_AGENT_ID";
 /// How long a reader waits on what a provider reports about its background
-/// work ([`StructuredProviderRuntimeRegistry::source_background_work`]).
+/// work ([`StructuredProviderRuntimeRegistry::source_work`]).
 pub(crate) const BACKGROUND_WORK_READ: std::time::Duration = if cfg!(test) {
     std::time::Duration::from_millis(200)
 } else {
     std::time::Duration::from_secs(1)
 };
+
+/// What a provider that reports its background work says it runs now
+/// ([`StructuredProviderRuntimeRegistry::source_work`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ProviderWork {
+    /// A turn. One it began by itself runs before the conversation records
+    /// it, a moment later (#2836).
+    Turn,
+    /// Work it started, such as a shell or a subagent, that still runs after
+    /// its turn ended.
+    Background,
+    /// Neither.
+    Idle,
+}
 
 /// A provider read that hadn't finished by its deadline. It goes on by
 /// itself, so the provider may still answer a later read.
@@ -253,6 +267,20 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
     /// (#2467).
     fn begin_ending(&self) {}
 
+    /// The conversations whose provider still runs where an earlier build of
+    /// the backend started it, with that build's code, and that this build
+    /// can move to its own (#2553). `None` once no place an earlier build
+    /// started is left, as for a runtime that has none: only Claude's does.
+    fn conversations_on_older_hosts(
+        &self,
+    ) -> StructuredProviderRuntimeFuture<'_, Option<Vec<AgentInteractionBindingV1>>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Marks `binding`'s provider as moving to this build, or no longer: its
+    /// end then writes no row that the session ended (#2553).
+    fn mark_moving(&self, _binding: &AgentInteractionBindingV1, _moving: bool) {}
+
     /// Lets go of this runtime's providers before the backend ends, leaving
     /// them running for the next backend, until `deadline` (#2467). Those it
     /// doesn't let go of end with the process, as before.
@@ -373,6 +401,13 @@ pub(crate) trait StructuredProviderRuntime: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Whether this runtime starts the target of a move from another
+    /// provider's Chat, as a new conversation of its own (#2857). A move to
+    /// this provider admits only then.
+    fn starts_moved_conversations(&self) -> bool {
+        false
+    }
+
     /// Whether [`Self::source_activity`] says if work the provider started
     /// still runs after its turn ended. A reader that wants only that fact
     /// asks no provider that never gives it.
@@ -451,6 +486,25 @@ impl StructuredProviderRuntimeRegistry {
         .await;
     }
 
+    /// The conversations of every runtime whose provider an earlier build's
+    /// host still runs (#2553). A runtime that can't say lists none, and the
+    /// next scan asks it again. `None` once no runtime has such a host left.
+    pub(crate) async fn conversations_on_older_hosts(
+        &self,
+    ) -> Option<Vec<AgentInteractionBindingV1>> {
+        let mut found: Option<Vec<AgentInteractionBindingV1>> = None;
+        for runtime in self.runtimes.values() {
+            match runtime.conversations_on_older_hosts().await {
+                Ok(None) => {}
+                Ok(Some(conversations)) => found.get_or_insert_default().extend(conversations),
+                Err(_) => {
+                    found.get_or_insert_default();
+                }
+            }
+        }
+        found
+    }
+
     pub(crate) fn register(
         &mut self,
         provider_id: ProviderIdV1,
@@ -500,17 +554,18 @@ impl StructuredProviderRuntimeRegistry {
             .flatten()
     }
 
-    /// Whether work the provider of `binding`'s exact live runtime started
-    /// still runs after its turn ended, as that provider reports it. `None`
-    /// when its provider doesn't report it or can't say, and [`Unanswered`]
-    /// when it hasn't answered by `deadline`. The read goes on past the
-    /// deadline rather than being cut short, so a host it was asking keeps
-    /// its bookkeeping whole.
-    pub(crate) async fn source_background_work(
+    /// What the provider of `binding`'s exact live runtime runs now, as that
+    /// provider reports it: a turn, work it started that still runs after its
+    /// turn ended, or neither. `None` when its provider doesn't report its
+    /// background work or can't say, and [`Unanswered`] when it hasn't
+    /// answered by `deadline`. The read goes on past the deadline rather
+    /// than being cut short, so a host it was asking keeps its bookkeeping
+    /// whole.
+    pub(crate) async fn source_work(
         self: &Arc<Self>,
         binding: &AgentInteractionBindingV1,
         deadline: tokio::time::Instant,
-    ) -> Result<Option<bool>, Unanswered> {
+    ) -> Result<Option<ProviderWork>, Unanswered> {
         if !self
             .resolve(&binding.provider_id)
             .is_some_and(|runtime| runtime.reports_background_work())
@@ -520,10 +575,16 @@ impl StructuredProviderRuntimeRegistry {
         let (runtimes, binding) = (Arc::clone(self), binding.clone());
         let read = tokio::spawn(async move { runtimes.source_activity(&binding).await });
         match tokio::time::timeout_at(deadline, read).await {
-            Ok(read) => Ok(read
-                .ok()
-                .flatten()
-                .and_then(|activity| activity.background_work)),
+            Ok(read) => Ok(read.ok().flatten().and_then(|activity| {
+                let background = activity.background_work?;
+                Some(if activity.working {
+                    ProviderWork::Turn
+                } else if background {
+                    ProviderWork::Background
+                } else {
+                    ProviderWork::Idle
+                })
+            })),
             Err(_) => Err(Unanswered),
         }
     }
@@ -693,6 +754,20 @@ impl StructuredProviderRuntime for ClaudeStructuredRuntimeManager<SqliteDomainSt
         self.claude_code_version()
     }
 
+    fn conversations_on_older_hosts(
+        &self,
+    ) -> StructuredProviderRuntimeFuture<'_, Option<Vec<AgentInteractionBindingV1>>> {
+        Box::pin(async {
+            ClaudeStructuredRuntimeManager::conversations_on_older_hosts(self)
+                .await
+                .map_err(claude_error)
+        })
+    }
+
+    fn mark_moving(&self, binding: &AgentInteractionBindingV1, moving: bool) {
+        ClaudeStructuredRuntimeManager::mark_moving(self, binding, moving);
+    }
+
     /// The SDK host counts each Query's background tasks.
     fn reports_background_work(&self) -> bool {
         true
@@ -858,7 +933,9 @@ fn claude_request(request: StructuredProviderOpenRequestV1) -> ClaudeStructuredO
     }
 }
 
-fn claude_error(error: ClaudeStructuredRuntimeErrorV1) -> StructuredProviderRuntimeErrorV1 {
+pub(crate) fn claude_error(
+    error: ClaudeStructuredRuntimeErrorV1,
+) -> StructuredProviderRuntimeErrorV1 {
     use ClaudeStructuredRuntimeErrorV1 as Claude;
     use StructuredProviderRuntimeErrorKindV1 as Kind;
 

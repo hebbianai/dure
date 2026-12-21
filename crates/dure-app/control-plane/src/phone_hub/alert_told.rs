@@ -6,9 +6,13 @@
 //! both give it ([`AlertOwner::told`]), and leaves its own copy out only then.
 //!
 //! What counts is what the push service took, never what was only tried, held
-//! by a rule or settled: the computer sends anything else itself. It is kept
-//! in memory alone. After a restart a computer is told of nothing and sends
-//! its copy: a duplicate, never a missed alert.
+//! by a rule or settled: the computer sends anything else itself. One thing
+//! more counts: an agent's message whose push waits for a desktop's read
+//! (#2968), for the phones registered with the push service, which this hub
+//! sends it to unless the person reads it there. It is kept in memory alone.
+//! After a restart a computer is told of nothing and sends its copy: a
+//! duplicate, never a missed alert, but for such a push: one this hub held
+//! when it stopped, or the push service refused, reaches nobody.
 
 use super::{AlertOwner, State};
 use dure_phone_hub::push::Delivery;
@@ -65,6 +69,13 @@ impl AlertOwner {
             self.state().told.add(event_id, took);
             self.landed.notify_waiters();
         }
+    }
+
+    /// This hub sends `event_id` to `phones` once a desktop's wait is over,
+    /// unless the person read it there meanwhile ([`super::held_pushes`]).
+    pub(crate) fn note_held(&self, event_id: &str, phones: &[String]) {
+        self.state().told.add(event_id, phones.iter().cloned());
+        self.landed.notify_waiters();
     }
 
     /// Which of `phones` have `event_id` from this hub by now.

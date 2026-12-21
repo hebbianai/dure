@@ -47,8 +47,27 @@ concurrency:
 jobs:
   plan:
     name: Select public checks
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
+    # Up to 15 minutes of giving way on a pull request, then the plan.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 25 || 5 }}
+    # Pull request runs plan in three lanes, by the last digit of their number,
+    # one at a time in each and in the order they came: up to 100 per lane wait
+    # for their turn here without a machine. The one at the front of a lane gives
+    # way while main or release work waits for a hosted machine (the step below),
+    # so the runs behind it put nothing in front of that work in GitHub's line
+    # (#2866). Every other run plans in a group of its own, at once, and so does
+    # every run while the repository variable PULL_REQUESTS_GIVE_WAY is "off"
+    # (docs/maintainers/ci-switches.md).
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off' &&
+        format('pull-request-turn-{0}',
+        (endsWith(github.event.number, '0') || endsWith(github.event.number, '3') ||
+        endsWith(github.event.number, '6') || endsWith(github.event.number, '9')) && 'a' ||
+        (endsWith(github.event.number, '1') || endsWith(github.event.number, '4') ||
+        endsWith(github.event.number, '7')) && 'b' || 'c') ||
+        format('public-plan-{0}', github.run_id) }}
+      queue: max
     permissions:
       contents: read
       # Only the push base step reads earlier runs. It stays a step: a separate
@@ -85,6 +104,28 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # Waits while a job of main's merge queue, main or a release has waited a
+      # minute or more for a hosted Linux or Windows machine, until 15 minutes
+      # after the run started. It never fails the run, and goes on at once when
+      # GitHub can't be read (scripts/pull-request-turn.mjs).
+      - name: Give way to merges and releases
+        if: github.event_name == 'pull_request' && vars.PULL_REQUESTS_GIVE_WAY != 'off'
+        continue-on-error: true
+        timeout-minutes: 19
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/pull-request-turn.mjs
+      # A merge queue run whose entry GitHub replaced or removed stops here, before
+      # its jobs take machines that the entries in the queue wait for (#2866). The
+      # plan fails, so every job below is skipped and the required result fails for
+      # a commit that nothing waits for. merge-queue-cleanup.yml cancels the runs of
+      # entries replaced later. When GitHub can't be read, the run goes on.
+      - name: Stop if GitHub replaced this merge queue entry
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_HEAD_SHA: ${{ github.sha }}
+        run: node scripts/public-ci.mjs replaced
       # Pushes and dispatches, also on a tag or another branch, check from the
       # newest earlier main commit that a successful run checked. When GitHub
       # can't be read, nothing counts as checked, so the base never moves past an
@@ -118,6 +159,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: node scripts/public-ci.mjs macos-request
+      # A merge queue entry leaves out a long job that its pull request's own run
+      # passed on the same head in the last six hours, unless the change touches
+      # that part's sensitive ground (onSensitiveGround in
+      # scripts/lib/push-gate-scope.mjs). The run after the merge runs it on main
+      # (#2866). When GitHub can't be read, all of them run.
+      - name: Look for the long jobs the pull request's own run passed
+        id: passed
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/public-ci.mjs pull-request-passes
       # A push base that no successful run checked selects every check.
       - name: Classify the complete change
         id: plan
@@ -127,6 +179,7 @@ jobs:
           CI_HEAD_SHA: ${{ github.sha }}
           CI_MACOS_REQUEST: ${{ steps.macos.outputs.reason }}
           CI_STALE_MAIN_CACHES: ${{ steps.main-caches.outputs.stale }}
+          CI_PASSED_IN_PULL_REQUEST: ${{ steps.passed.outputs.jobs }}
           CI_TIER: ${{ inputs.tier }}
         run: node scripts/public-ci.mjs plan
 
@@ -135,7 +188,7 @@ jobs:
     # A push or dispatch checks whitespace from its push base, so a replaced
     # run's range is checked too.
     needs: plan
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -177,7 +230,7 @@ jobs:
     name: Store steps
     needs: plan
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -202,7 +255,7 @@ jobs:
     name: Frontend checks (types and lint)
     needs: plan
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -252,7 +305,7 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -283,7 +336,7 @@ jobs:
       fail-fast: false
       matrix:
         project: [scripts, scripts-slow]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     # The test step keeps the 15-minute bound and measures only the tests.
     # Setup steps have their own bounds inside this one.
     timeout-minutes: 40
@@ -305,12 +358,14 @@ jobs:
       # below never wait on the apt mirror. Its packages come from the cache;
       # only a run that refills it downloads them.
       - name: Restore zsh packages
+        if: runner.environment == 'github-hosted'
         id: zsh-packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/zsh-packages
           key: zsh-packages-ubuntu-24.04-${{ runner.arch }}
       - name: Install zsh for test fixtures
+        if: runner.environment == 'github-hosted'
         timeout-minutes: 10
         env:
           CACHE_HIT: ${{ steps.zsh-packages.outputs.cache-hit }}
@@ -348,7 +403,7 @@ jobs:
           - launch and processes
           - app deploy
           - deadlines
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     # Every file has its own limit, which measures only the test. Setup has one,
     # too, so slow provisioning fails setup, never a deadline.
     timeout-minutes: 45
@@ -378,7 +433,7 @@ jobs:
     name: Mobile web checks
     needs: plan
     if: ${{ needs.plan.outputs.run_code_checks == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -420,7 +475,7 @@ jobs:
     name: macOS checks run in the merge queue
     needs: plan
     if: ${{ needs.plan.outputs.macos_in_queue == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -450,7 +505,7 @@ jobs:
     name: Rust lints on Linux
     needs: plan
     if: ${{ needs.plan.outputs.run_linux_lints == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -467,6 +522,7 @@ jobs:
           # Pull requests restore main's cache without evicting it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install the libraries the desktop app is built against
+        if: runner.environment == 'github-hosted'
         run: sh scripts/ci-install-tauri-libraries.sh
       - name: Format and lint Hmux and the desktop app
         # `pnpm verify:push:rust-linux` runs the same script in a checkout.
@@ -487,7 +543,7 @@ jobs:
         os: [ubuntu-24.04, windows-2025, macos-15]
         exclude:
           - os: ${{ needs.plan.outputs.run_macos_turn == 'true' && 'none' || 'macos-15' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -553,7 +609,7 @@ jobs:
         os: [ubuntu-24.04, macos-15]
         exclude:
           - os: ${{ needs.plan.outputs.run_macos_turn == 'true' && 'none' || 'macos-15' }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -579,7 +635,7 @@ jobs:
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
       - name: Install the libraries Tauri is built against
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: sh scripts/ci-install-tauri-libraries.sh
       - name: Format, test and lint the phone crate
         if: runner.os == 'Linux'
@@ -664,7 +720,7 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-24.04' && vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || matrix.os }}
     # One of its tests waits 31 seconds by design. It keeps no Rust cache: its
     # lockfile has 31 small packages.
     timeout-minutes: 15
@@ -691,12 +747,11 @@ jobs:
     name: Hmux checks
     needs: [plan, macos-turn]
     if: ${{ needs.plan.outputs.run_hmux_checks == 'true' }}
-    # The terminal-state tests and lints link the exact-pin Ghostty core, whose
-    # pinned build inputs carry a macOS ARM64 Zig. Linux cannot prepare it. This
-    # job runs what needs the Mac: those tests, the tests of the code that is
-    # different on macOS, and the lints, which also read that code. The other
-    # tests run in hmux-linux, and the formatting and Windows lints in
-    # linux-lints (#2866).
+    # The terminal-state tests link the exact-pin Ghostty core for macOS, which
+    # only a Mac prepares and runs. This job runs what needs the Mac: those
+    # tests, the tests of the code that differs on macOS, and the lints, which
+    # also read that code. `hmux-linux` runs the other tests, and `linux-lints`
+    # formats the workspace and lints it for Linux and Windows (#2866).
     runs-on: macos-15
     # The merge queue merges nothing while the entry at its front waits for
     # this job, so a hang stops here (#1598).
@@ -774,7 +829,7 @@ jobs:
     name: Hmux tests on Linux
     needs: plan
     if: ${{ needs.plan.outputs.run_hmux_checks == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -812,7 +867,7 @@ jobs:
     needs: plan
     if: ${{ needs.plan.outputs.run_app_checks == 'true' }}
     # They take under five minutes without a Rust cache.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -844,7 +899,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [tests, control-plane, backends, backend-replacement, backend-links]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -871,6 +926,7 @@ jobs:
       - name: Enable the pinned package manager
         run: node scripts/ci-prepare-pnpm.mjs
       - name: Provide the OpenSSH server the backend profile route tests start
+        if: runner.environment == 'github-hosted'
         # crates/dure-app/backend-client/tests/ssh_route.rs runs private sshds
         # on loopback, as hmux's route lab does on macOS.
         run: |
@@ -963,7 +1019,7 @@ jobs:
     # The relay ships only as a Linux container (crates/dure-relay/Dockerfile).
     # The desktop job already builds its library on macOS for the hub dialer's
     # tests; this job runs the relay's own tests and lints.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1001,10 +1057,11 @@ jobs:
     # The jobs that compile, check types and lint. In the merge queue, once one of
     # them failed, the rest of the run only holds up the entries behind it: the
     # run is cancelled, and the required result below fails at once (#2866). A pull
-    # request's run goes on, so that its author sees everything that fails.
-    needs: [frontend-types, linux-lints, app-lints, windows]
-    if: ${{ github.event_name == 'merge_group' && failure() }}
-    runs-on: ubuntu-24.04
+    # request's run goes on, so that its author sees everything that fails. A run
+    # whose plan stopped it has nothing left to cancel.
+    needs: [plan, frontend-types, linux-lints, app-lints, windows]
+    if: ${{ github.event_name == 'merge_group' && failure() && needs.plan.result == 'success' }}
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 2
     permissions:
       actions: write # cancel this run; no code of the change runs here
@@ -1043,7 +1100,7 @@ jobs:
     # check, because GitHub counts a skipped one as passed. A cancelled push or
     # dispatch run stays cancelled instead of reporting a failure.
     if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' || !cancelled() }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'dure-queue' || 'ubuntu-24.04' }}
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

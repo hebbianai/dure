@@ -699,11 +699,6 @@ export function AddAgentBody({
             homePath={defaultProject?.path}
             onSelect={form.setProject}
             onBrowse={() => onBrowse(form.hostId)}
-            onEnvironmentReady={(remote) => {
-              form.setHostId(remote.sshHostId ?? null);
-              form.setProject(remote);
-              setUseWorktree(true);
-            }}
           />
 
           <ProjectRepositoryNotice {...repository} />

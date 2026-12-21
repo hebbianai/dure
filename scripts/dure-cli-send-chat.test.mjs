@@ -34,7 +34,7 @@ describe("chat input through the backend's conversation", () => {
     expect(f.writes()).toHaveLength(1);
   });
 
-  it("never says the message is the person's own, whoever runs it (#2239)", async () => {
+  it("leaves automated input without the person origin (#2239)", async () => {
     // A new turn, a steer, and a message queued at a turn boundary.
     for (const answers of [{}, RUNNING, { "agent_conversation.start_turn": CONFLICT }]) {
       const f = chatBackend(answers);
@@ -45,15 +45,14 @@ describe("chat input through the backend's conversation", () => {
         expect(write.requiredCapabilities).not.toContain("agent_conversation.person_input.v1");
       }
     }
-    // The CLI's envelope has no member for it at all.
-    const { request } = createBackendTransportRequest({
+    // A person mark without the negotiated capability is invalid.
+    expect(() => createBackendTransportRequest({
       id: "local", transport: { kind: "local" }, deadlineMs: 1000,
       expected: { backendId: "backend-1", generation: "local-v1-generation",
         protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
         capabilities: ["agent_conversation.start_turn", "agent_conversation.person_input.v1"] },
     }, { operation: "agent_conversation.start_turn", body: {}, inputOrigin: "person",
-      requiredCapabilities: ["agent_conversation.start_turn"] });
-    expect(request).not.toHaveProperty("inputOrigin");
+      requiredCapabilities: ["agent_conversation.start_turn"] })).toThrow("the backend request is invalid");
   });
 
   it("steers the running turn", async () => {
@@ -208,6 +207,12 @@ describe("chat input through the backend's conversation", () => {
       .catch((caught) => caught);
     expect(error.code).toBe("chat_input_failed");
     expect(error.message).toBe("agent-chat did not take the message (rate_limited: try later).");
+    // The provider's words can't steer the terminal.
+    const escaped = await send(chatBackend({ "agent_conversation.start_turn": (request) => ({ receipt: {
+      intent: request.body, state: "failed",
+      providerReceipt: { errorCode: "rate_limited", errorDetail: "\u001b[2Jtry\nlater" } } }) }))
+      .catch((caught) => caught);
+    expect(escaped.message).toBe("agent-chat did not take the message (rate_limited:  [2Jtry later).");
     const refused = await send(chatBackend({ "agent_conversation.start_turn": recordedRefusal(
       "agent_conversation_provider_failed", claudeFailure("query_busy")) }))
       .catch((caught) => caught);

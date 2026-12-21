@@ -51,6 +51,12 @@ dure spaces show desk-Jd7tlL   # PANE TYPE TITLE STATE LIVE IDLE SESSION
 dure projects list             # project ids; dure spaces list gives desk ids
 ```
 
+Text shows an ID by its first 8 characters, more only where 8 fit two. Any 6
+or more characters from its start, with or without `agent-`, select an Agent
+of the app's list, its Session or a Run, and a Session with its workspace as a
+row shows them (`dure read 1234abcd --workspace 9876fedc`); one that fits
+several is refused with each of them. `--json` keeps whole IDs.
+
 `FAILURE`, not `LIVE`, is the column that explains a broken session.
 `HOST` is the Dure release a session's Host runs, marked `(older)` when the
 Host started before the installed update: it keeps the bugs fixed since until
@@ -198,7 +204,10 @@ Automatic account recovery moves an agent only within its account's organization
 between personal plans, or within a recovery group (`dure recovery --help`). Add
 `--no-recovery` to keep the Run on its account even then; at its limit it waits
 instead. An agent on a registered account that is not on the recovery list also
-stays there. `dure runs recovery NAME on|off` changes either later.
+stays there. `dure runs recovery NAME on|off` changes either later. While
+recovery switches accounts, `dure recovery get` marks each account the list
+leaves out `not on the recovery list`, and `dure runs switch-account` says so
+when it moves an agent to one.
 
 ## Switch an existing Agent's account
 

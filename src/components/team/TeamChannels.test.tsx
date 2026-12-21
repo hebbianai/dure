@@ -44,7 +44,7 @@ vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", async () => {
 	};
 });
 const said = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/team/chatViews", () => ({ sayChatView: said }));
+vi.mock("@/lib/team/chatViews", () => ({ chatViewTeller: () => said }));
 // jsdom draws nothing: whether the conversation shows is as `layout` says.
 const layout = vi.hoisted(() => ({ conversationShown: true }));
 vi.mock("@/components/common/useElementShown", () => ({
@@ -156,6 +156,7 @@ function actions(): TeamChannelsActions {
 		tryAllAgain: vi.fn(async () => TAKEN),
 		closeRefused: vi.fn(),
 		showMoreMembers: vi.fn(async () => TAKEN),
+		showEarlier: vi.fn(async () => ({ taken: true as const, came: false })),
 		writeAnyway: vi.fn(),
 		takeDown: vi.fn(async () => TAKEN),
 	};
@@ -976,8 +977,8 @@ describe("the Channels view", () => {
 			id: "c:3",
 			seq: 3,
 			author: "theo",
-			question: {
-				answerers: "members",
+			ask: {
+				state: "open",
 				response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "a", label: "This one" }] },
 			},
 		});
@@ -1141,8 +1142,8 @@ describe("the Channels view", () => {
 			seq: 3,
 			author: "theo",
 			body: "Which one?",
-			question: {
-				answerers: "members",
+			ask: {
+				state: "open",
 				response: { kind: "select", minSelections: 1, maxSelections: 1, options: [{ id: "a", label: "This one" }] },
 			},
 		});

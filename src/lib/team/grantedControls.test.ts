@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	composerControls,
 	messageControls,
+	NO_MESSAGE_CONTROLS,
 	organizationControls,
 } from "@/lib/team/grantedControls";
 import type { TeamMessage } from "@/lib/team/teamModel";
@@ -37,7 +38,9 @@ describe("messageControls", () => {
 	it("offers edit and delete on one's own live message only", () => {
 		expect(messageControls(ALL, message(), "mina", false, CHANNEL)).toEqual({
 			react: true,
+			answer: false,
 			reply: true,
+			copy: true,
 			edit: true,
 			remove: true,
 			takeDown: false,
@@ -48,17 +51,40 @@ describe("messageControls", () => {
 		});
 		expect(
 			messageControls(ALL, message({ deletedAtMs: 1, body: "" }), "mina", false, CHANNEL),
-		).toEqual({ react: false, reply: false, edit: false, remove: false, takeDown: false });
+		).toEqual(NO_MESSAGE_CONTROLS);
+	});
+
+	it("offers to copy any live message that has words, whatever the host grants", () => {
+		const copies = (extra: Partial<TeamMessage>) => messageControls([], message(extra), "ray", false, CHANNEL).copy;
+		expect(copies({})).toBe(true);
+		// Files alone.
+		expect(copies({ body: " " })).toBe(false);
+		expect(copies({ deletedAtMs: 1, body: "" })).toBe(false);
+	});
+
+	it("keeps a question and a chosen answer as they were sent, and an answer in words editable", () => {
+		const edits = (extra: Partial<TeamMessage>) => messageControls(ALL, message(extra), "mina", false, CHANNEL).edit;
+		expect(edits({ ask: { state: "open" } })).toBe(false);
+		expect(edits({ answers: { seq: 1, value: { kind: "select", optionIds: ["o1"] } } })).toBe(false);
+		expect(edits({ answers: { seq: 1 } })).toBe(true);
+	});
+
+	it("offers a reply to one message where the host keeps which one, in a direct conversation that is written in", () => {
+		const DIRECT = { channel: false, organizationGranted: [], answers: true };
+		const answers = (place: Parameters<typeof messageControls>[4], extra: Partial<TeamMessage> = {}, granted = ALL) =>
+			messageControls(granted, message(extra), "mina", false, place).answer;
+		// One's own and the other's alike.
+		expect(answers(DIRECT)).toBe(true);
+		expect(answers(DIRECT, { author: "theo" })).toBe(true);
+		expect(answers({ ...DIRECT, answers: false })).toBe(false);
+		expect(answers(CHANNEL)).toBe(false);
+		expect(answers({ ...DIRECT, closed: true })).toBe(false);
+		expect(answers(DIRECT, { deletedAtMs: 1, body: "" })).toBe(false);
+		expect(answers(DIRECT, {}, ["reaction.add"])).toBe(false);
 	});
 
 	it("shows nothing the host did not grant", () => {
-		expect(messageControls([], message(), "mina", false, CHANNEL)).toEqual({
-			react: false,
-			reply: false,
-			edit: false,
-			remove: false,
-			takeDown: false,
-		});
+		expect(messageControls([], message(), "mina", false, CHANNEL)).toEqual({ ...NO_MESSAGE_CONTROLS, copy: true });
 	});
 
 	it("offers an owner to take someone else's live message down in a channel only", () => {

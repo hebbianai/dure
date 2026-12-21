@@ -19,6 +19,7 @@ use super::{BackendDispatchError, ServiceState, now_ms, orchestration_service_er
 use crate::hmux_session_inspection::HmuxSessionInspection;
 
 mod digest;
+mod person;
 mod unread;
 
 pub(super) async fn wake_exact_session_delivery(
@@ -128,6 +129,27 @@ async fn claim_and_deliver(
     let handoff = match backlog {
         Some(backlog) => digest::handoff(backlog, digest::reads_by_selection(context)),
         None => InboxWake::for_message(wake_reference(claim.delivery.receipt_id.as_str())),
+    };
+    let handoff = match person::include(
+        state,
+        handoff,
+        claim.delivery.receipt_id.as_str(),
+        backlog.map(|backlog| backlog.through.get()),
+    )
+    .await
+    {
+        Ok(handoff) => handoff,
+        Err(_) => {
+            return record_queued_wake(
+                state,
+                context,
+                &claim.delivery,
+                wake_capability,
+                person::UNAVAILABLE,
+                claimed_at_ms,
+            )
+            .await;
+        }
     };
     let held_messages = claim.backlog.as_ref().and_then(held_messages);
     let request =
@@ -496,6 +518,7 @@ const HELD_AT_LIMIT_WAKE_REASON: &str = "hmux_input_held_at_limit";
 /// inbox was not read yet. Other reasons cannot change by waiting.
 const RETRYABLE_WAKE_REASONS: &[&str] = &[
     UNREAD_WAKE_REASON,
+    person::UNAVAILABLE,
     // Retried with a look at the Session only: no prompt is attempted until
     // the provider has reported from its process.
     FIRST_TURN_WAKE_REASON,

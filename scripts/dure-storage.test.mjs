@@ -82,13 +82,18 @@ function cutOff() {
   return result;
 }
 
-function backend(result = inspected, { capabilities = ["storage.v1", "storage.time_limit.v1"], deadlineMs = 185_000 } = {}) {
-  const profile = { id: "local", deadlineMs, expected: { capabilities } };
+function backend(result = inspected, { capabilities = ["storage.v1", "storage.time_limit.v1", "projects.list"], deadlineMs = 185_000 } = {}) {
+  const profile = { id: "local", transport: { kind: "local" }, deadlineMs, expected: { capabilities } };
   const transportOptions = { resolveSshReferences: () => [] };
   const requests = [];
+  // Projects as projects.list gives them, for a --project given by name.
+  const projects = result.repositories.flatMap((repository) => repository.projects)
+    .map((project) => ({ ...project, rootId: `root_${"0".repeat(32)}`, repositoryId: `repo_${"0".repeat(32)}` }))
+    .sort((one, other) => one.id.localeCompare(other.id));
   const requestBackend = vi.fn(async (_profile, request) => {
     requests.push(request);
     if (request.operation === "storage.inspect") return { result };
+    if (request.operation === "projects.list") return { result: { schemaVersion: 1, complete: true, projects } };
     return {
       result: {
         schemaVersion: 1,
@@ -142,12 +147,14 @@ describe("dure storage", () => {
     expect(() => parseStorageCommand(["prune"])).toThrow(/Unknown argument prune/u);
   });
 
-  it("asks the selected backend once, to answer within the long storage deadline", async () => {
+  it("measures once on the selected backend, within the long storage deadline", async () => {
     const fake = backend();
     const { status } = await run(["--project", "app", "--backend", "local"], fake);
     expect(status).toBe(0);
     expect(fake.resolveBackend).toHaveBeenCalledWith({ backend: "local", backendSpecified: true });
-    expect(fake.requestBackend).toHaveBeenCalledExactlyOnceWith(
+    // The projects are read first, for a project given by name (project-selector.mjs).
+    expect(fake.requests.map(({ operation }) => operation)).toEqual(["projects.list", "storage.inspect"]);
+    expect(fake.requestBackend).toHaveBeenLastCalledWith(
       fake.profile,
       {
         operation: "storage.inspect",
@@ -183,14 +190,14 @@ describe("dure storage", () => {
         "      12.0 GiB  .worktrees/running  in use",
         "       8.0 GiB  (main checkout)",
         "  Reclaimable 1 worktree, 31.0 GiB",
-        "  Measure it alone: dure storage --project app --backend local",
+        "  Measure it alone: dure storage --project App --backend local",
         "",
         "Tools",
         "  /work/tools",
         "  Build output unknown; 2 of 2 checkouts not measured in time",
-        "  Measure it alone: dure storage --project tools --backend local",
+        "  Measure it alone: dure storage --project Tools --backend local",
         "",
-        "See what can go: dure storage reclaim. Add --yes to remove them, --project ID for one project (branches are kept).",
+        "See what can go: dure storage reclaim. Add --yes to remove them, --project PROJECT for one project (branches are kept).",
       ].join("\n"),
     );
     const all = (await run(["--all"], backend(cutOff()))).text;
@@ -245,7 +252,7 @@ describe("dure storage", () => {
         "Notes",
         "  Not measured: not a git repository (worktree_git_failed)",
         "",
-        "See what can go: dure storage reclaim. Add --yes to remove them, --project ID for one project (branches are kept).",
+        "See what can go: dure storage reclaim. Add --yes to remove them, --project PROJECT for one project (branches are kept).",
       ].join("\n"),
     );
   });
@@ -341,7 +348,7 @@ describe("dure storage reclaim", () => {
   });
 
   it.each([
-    [["--project", "app", "--backend", "build"], "--project app --backend build"],
+    [["--project", "app", "--backend", "build"], "--project App --backend build"],
     [["--project", "app docs"], "--project 'app docs' --backend build"],
     [["--backend", "build"], "--backend build"],
   ])("keeps the preview scope in the removal command for %j", async (args, scope) => {
@@ -355,8 +362,8 @@ describe("dure storage reclaim", () => {
     const unchecked = [
       "",
       "Not checked, because time ran out:",
-      "  2 worktrees of App, App docs: dure storage reclaim --project app --backend local",
-      "  1 worktree of Tools: dure storage reclaim --project tools --backend local",
+      "  2 worktrees of App, App docs: dure storage reclaim --project App --backend local",
+      "  1 worktree of Tools: dure storage reclaim --project Tools --backend local",
     ];
     expect((await run(["reclaim"], backend(cutOff()))).text.split("\n").slice(-4)).toEqual(unchecked);
     expect((await run(["reclaim", "--yes"], backend(cutOff()))).text).toBe(
@@ -536,7 +543,7 @@ describe("dure storage refusals", () => {
     const { status, errors } = await run([], fake);
     expect(status).toBe(2);
     expect(errors).toBe(
-      "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project ID; dure projects list shows the IDs.",
+      "The storage report is larger than the CLI reads at once (2 MiB). Narrow it with --project PROJECT; dure projects list shows them.",
     );
   });
 
@@ -550,7 +557,7 @@ describe("dure storage refusals", () => {
       const fake = backend();
       fake.requestBackend.mockRejectedValue(failure);
       expect((await run([], fake)).errors).toBe(
-        "Measuring every project on this host took too long. Measure one with --project ID; dure projects list shows the IDs.",
+        "Measuring every project on this host took too long. Measure one with --project PROJECT; dure projects list shows them.",
       );
       expect((await run(["--project", "app"], fake)).errors).toMatch(/^Could not measure storage: /u);
     }
@@ -585,7 +592,7 @@ describe("dure storage refusals", () => {
         details: { code: "backend_project_not_found", disposition: "terminal" },
       }),
     );
-    expect((await run(["--project", "gone"], fake)).errors).toMatch(/^No project with that ID/u);
+    expect((await run(["--project", "gone"], fake)).errors).toMatch(/^No project with that name or ID/u);
     const { status, text } = await run(["--project", "gone", "--json"], fake);
     expect(status).toBe(2);
     expect(JSON.parse(text).error.remoteCode).toBe("backend_project_not_found");
