@@ -29,7 +29,7 @@ interface LoginResetWindow {
 /** One of a login's limits beside its general one, as Codex reports a
  * limit of its own for some models, by its name when the provider gives one
  * fit to show. */
-export interface LoginSeparateLimit {
+interface LoginSeparateLimit {
 	name: string | null;
 	fiveHour: LoginUsageWindow | null;
 	weekly: LoginUsageWindow | null;
