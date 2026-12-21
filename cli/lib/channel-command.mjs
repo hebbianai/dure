@@ -7,6 +7,7 @@ import { readThread, threadJson, threadText } from "./channel-read.mjs";
 import { agentDisplayName, matchingAgents } from "./client-registry.mjs";
 import { nameOrShortId } from "./short-id.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { unansweredByAgent, unansweredText } from "./personal-receipts.mjs";
 
 // `dure channel`: the channels of the person's personal workspace, on the
 // backend that runs their agents (#2651). A command from an agent's own shell
@@ -22,6 +23,7 @@ const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const CHANNEL_HELP = `dure channel — talk with your agents in your personal workspace (Beta)
 
   dure channel list [--backend ID] [--json]
+  dure channel unanswered [--backend ID] [--json]
   dure channel post CHANNEL [--reply-to N] [--mention AGENT]...
                     [--request-id KEY] [--backend ID] [--json] [--] TEXT...
   dure channel read CHANNEL N [--backend ID] [--json]
@@ -45,6 +47,9 @@ read shows message N with its thread: the thread's first message, its newest
 replies and N, each cut short. It marks the channel read up to N for the
 speaker.
 
+unanswered lists your unanswered direct messages by agent, with Sent or Read
+from the same receipts the app shows. It says when its bounded read is partial.
+
 Exit status: 0 done, 2 refused or failed.`;
 
 function usage(message) {
@@ -53,6 +58,7 @@ function usage(message) {
 
 const VALUE_FLAGS = {
   list: new Set(["--backend"]),
+  unanswered: new Set(["--backend"]),
   post: new Set(["--backend", "--reply-to", "--request-id", "--mention"]),
   read: new Set(["--backend"]),
 };
@@ -107,8 +113,8 @@ export function parseChannelCommand(args) {
     positional.push(argument);
   }
   const parsed = { action, backend: options.backend, json: options.json === true };
-  if (action === "list") {
-    if (positional.length > 0) throw usage("dure channel list takes no channel.");
+  if (action === "list" || action === "unanswered") {
+    if (positional.length > 0) throw usage(`dure channel ${action} takes no channel.`);
     return parsed;
   }
   if (action === "read") {
@@ -193,6 +199,12 @@ export async function runChannelCommand(
       const answer = (await requestBackend(backend.profile, request, backend.transportOptions)).result;
       return Array.isArray(answer?.agents) ? answer.agents : [];
     };
+    if (command.action === "unanswered") {
+      const found = await unansweredByAgent(async query => decided(await ask(query)));
+      if (found.refused) return refused(found.refused, command, { output, errorOutput });
+      output(command.json ? JSON.stringify(found) : unansweredText(found));
+      return 0;
+    }
     if (command.action === "list") {
       const listed = await channels(ask);
       if (listed.refused) return refused(listed.refused, command, { output, errorOutput });

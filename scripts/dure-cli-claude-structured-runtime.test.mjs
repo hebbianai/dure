@@ -236,6 +236,63 @@ describe("bundled Claude structured runtime", () => {
     );
   });
 
+  it("names a provider file other users can change as its fault", () => {
+    const root = temporaryRoot();
+    const bundle = writeBundle(root);
+    const appRoot = path.join(root, "dure");
+    fs.mkdirSync(appRoot, { mode: 0o700 });
+    const entrypoint = path.join(bundle.driverRoot, "shared-sdk-host-entrypoint.mjs");
+    const resolve = () =>
+      resolveBundledClaudeStructuredRuntime({ appRoot, cliScriptPath: bundle.cliScriptPath });
+
+    // As a Git archive extracted under umask 002 leaves it (#3216).
+    fs.chmodSync(entrypoint, 0o664);
+    expect(resolve).toThrow(
+      expect.objectContaining({
+        code: "claude_structured_runtime_bundle_invalid",
+        reason: "entrypoint_invalid",
+        fault: "writable_by_others",
+      }),
+    );
+    fs.chmodSync(entrypoint, 0o600);
+    expect(resolve().hostEntrypoint).toBe(fs.realpathSync(entrypoint));
+
+    // The fault names only write access: a file that is wrong otherwise too has none.
+    fs.writeFileSync(entrypoint, "");
+    fs.chmodSync(entrypoint, 0o664);
+    let refusal;
+    try {
+      resolve();
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toMatchObject({ reason: "entrypoint_invalid" });
+    expect(refusal).not.toHaveProperty("fault");
+  });
+
+  it("names no bundle fault for a Node the bundle does not carry", () => {
+    const root = temporaryRoot();
+    const bundle = writeBundle(root);
+    const appRoot = path.join(root, "dure");
+    fs.mkdirSync(appRoot, { mode: 0o700 });
+    const node = path.join(root, "node");
+    fs.writeFileSync(node, "#!/bin/sh\nexit 0\n");
+    fs.chmodSync(node, 0o775);
+
+    let refusal;
+    try {
+      resolveBundledClaudeStructuredRuntime({
+        appRoot,
+        cliScriptPath: bundle.cliScriptPath,
+        nodeExecutable: node,
+      });
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toMatchObject({ reason: "node_invalid" });
+    expect(refusal).not.toHaveProperty("fault");
+  });
+
   it("uses a typed provider boundary error", () => {
     expect(new ClaudeStructuredRuntimeBundleError("fixture")).toMatchObject({
       code: "claude_structured_runtime_bundle_invalid",

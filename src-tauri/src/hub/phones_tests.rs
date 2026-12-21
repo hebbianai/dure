@@ -570,10 +570,6 @@ impl PhoneHubRequests for Option<&ScriptedBackend> {
 }
 
 impl Hubs for WithHost<'_> {
-    fn in_app(&self) -> impl PhoneHost + '_ {
-        hub(self.here)
-    }
-
     fn backend(&self) -> Result<impl PhoneHost + '_, String> {
         Ok(hub(self.here))
     }
@@ -857,7 +853,8 @@ async fn a_host_no_phone_holds_is_not_asked() {
     assert!(there.operations().is_empty());
 }
 
-/// Two hubs and the SSH side, each writing what it was asked into one log.
+/// The backend's hub and the SSH side, each writing what it was asked into one
+/// log.
 struct Recorded {
     log: Mutex<Vec<String>>,
     failing: bool,
@@ -1014,13 +1011,6 @@ impl SshInvites for &Recorded {
 }
 
 impl Hubs for Recorded {
-    fn in_app(&self) -> impl PhoneHost + '_ {
-        Named {
-            name: "in_app",
-            log: self,
-        }
-    }
-
     fn backend(&self) -> Result<impl PhoneHost + '_, String> {
         Ok(Named {
             name: "backend",
@@ -1042,27 +1032,21 @@ impl Hubs for Recorded {
 }
 
 #[test]
-fn each_route_picks_its_hub_and_the_move_picks_none() {
-    assert_eq!(serving(Route::InApp), Ok(Serving::InApp));
-    assert_eq!(serving(Route::Backend), Ok(Serving::Backend));
-    assert_eq!(serving(Route::Moving), Err(MOVING));
+fn the_backends_hub_serves_once_the_task_said_so_and_none_before() {
+    assert_eq!(serving(Route::Backend), Ok(()));
+    assert_eq!(serving(Route::Waiting), Err(WAITING));
 }
 
 #[tokio::test]
-async fn the_push_service_named_is_the_routes_hubs_and_none_while_it_moves() {
-    for (route, asked) in [
-        (Route::InApp, "in_app push_service"),
-        (Route::Backend, "backend push_service"),
-    ] {
-        let hubs = Recorded::default();
-        let named = push_service_in_use(&hubs, route).await;
-        assert_eq!(named, Ok(Some(ServiceInUse::Official)), "{route:?}");
-        assert_eq!(hubs.log(), [asked], "{route:?}");
-    }
+async fn the_push_service_named_is_the_backends_hubs_and_none_while_waiting() {
+    let hubs = Recorded::default();
+    let named = push_service_in_use(&hubs, Route::Backend).await;
+    assert_eq!(named, Ok(Some(ServiceInUse::Official)));
+    assert_eq!(hubs.log(), ["backend push_service"]);
     let hubs = Recorded::default();
     assert_eq!(
-        push_service_in_use(&hubs, Route::Moving).await,
-        Err(MOVING.to_string())
+        push_service_in_use(&hubs, Route::Waiting).await,
+        Err(WAITING.to_string())
     );
     assert!(hubs.log().is_empty());
 }
@@ -1100,22 +1084,17 @@ async fn an_old_relay_failure_counts_only_once_the_time_is_up() {
 }
 
 /// A phone says by this certificate who it is here when it pairs with a Host
-/// (#2247), so it is never left out because the connection is moving.
+/// (#2247), so it is never left out because the connection is not ready.
 #[tokio::test]
-async fn this_computer_s_certificate_is_the_routes_hubs_and_an_error_while_it_moves() {
-    for (route, asked) in [
-        (Route::InApp, "in_app certificate"),
-        (Route::Backend, "backend certificate"),
-    ] {
-        let hubs = Recorded::default();
-        let named = certificate(&hubs, route).await.unwrap();
-        assert!(named.is_some(), "{route:?}");
-        assert_eq!(hubs.log(), [asked], "{route:?}");
-    }
+async fn this_computer_s_certificate_is_the_backends_hubs_and_an_error_while_waiting() {
+    let hubs = Recorded::default();
+    let named = certificate(&hubs, Route::Backend).await.unwrap();
+    assert!(named.is_some());
+    assert_eq!(hubs.log(), ["backend certificate"]);
     let hubs = Recorded::default();
     assert_eq!(
-        certificate(&hubs, Route::Moving).await,
-        Err(MOVING.to_string())
+        certificate(&hubs, Route::Waiting).await,
+        Err(WAITING.to_string())
     );
 }
 
@@ -1152,36 +1131,32 @@ async fn the_backend_names_its_push_service_in_its_status() {
 }
 
 #[tokio::test]
-async fn the_device_list_comes_from_the_routes_hub() {
-    for (route, asked) in [
-        (Route::InApp, "in_app devices"),
-        (Route::Backend, "backend devices"),
-    ] {
-        let hubs = Recorded::default();
-        devices(&hubs, route).await.expect("a list");
-        assert_eq!(hubs.log(), [asked], "{route:?}");
-    }
+async fn the_device_list_comes_from_the_backends_hub() {
+    let hubs = Recorded::default();
+    devices(&hubs, Route::Backend).await.expect("a list");
+    assert_eq!(hubs.log(), ["backend devices"]);
 }
 
+/// Before the task has said where the phones live, or while an identity moves.
 #[tokio::test]
-async fn nothing_reaches_either_hub_or_the_servers_while_the_identity_moves() {
+async fn nothing_reaches_the_hub_or_the_servers_while_waiting() {
     let hubs = Recorded::default();
     assert_eq!(
-        devices(&hubs, Route::Moving).await.err().as_deref(),
-        Some(MOVING)
+        devices(&hubs, Route::Waiting).await.err().as_deref(),
+        Some(WAITING)
     );
     assert_eq!(
-        revoke_device(&hubs, Route::Moving, "phone-1").await,
-        Err(MOVING.to_string())
+        revoke_device(&hubs, Route::Waiting, "phone-1").await,
+        Err(WAITING.to_string())
     );
     assert_eq!(
-        pairing_offer(&hubs, Route::Moving, request())
+        pairing_offer(&hubs, Route::Waiting, request())
             .await
             .err()
             .as_deref(),
-        Some(MOVING)
+        Some(WAITING)
     );
-    alert(&hubs, Route::Moving, done_event(), None, None).await;
+    alert(&hubs, Route::Waiting, done_event(), None, None).await;
     assert!(hubs.log().is_empty(), "{:?}", hubs.log());
 }
 
@@ -1218,34 +1193,27 @@ async fn a_hub_that_could_not_save_a_removal_has_made_it() {
     }
 }
 
-/// A removal ends at the hub that serves the phone, whichever it is, and asks no
-/// server on the way.
+/// A removal ends at the hub that serves the phone, and asks no server on the
+/// way.
 #[tokio::test]
-async fn a_phone_is_removed_at_the_routes_hub_alone() {
-    for (route, asked) in [
-        (Route::InApp, "in_app revoke phone-1"),
-        (Route::Backend, "backend revoke phone-1"),
-    ] {
-        let hubs = Recorded::default();
-        assert_eq!(revoke_device(&hubs, route, "phone-1").await, Ok(Cut::Saved));
-        assert_eq!(hubs.log(), [asked], "{route:?}");
-    }
+async fn a_phone_is_removed_at_the_backends_hub_alone() {
+    let hubs = Recorded::default();
+    assert_eq!(
+        revoke_device(&hubs, Route::Backend, "phone-1").await,
+        Ok(Cut::Saved)
+    );
+    assert_eq!(hubs.log(), ["backend revoke phone-1"]);
 }
 
 #[tokio::test]
-async fn a_failed_alert_is_dropped_on_either_hub() {
-    for (route, asked) in [
-        (Route::InApp, "in_app alert"),
-        (Route::Backend, "backend alert"),
-    ] {
-        let hubs = Recorded {
-            failing: true,
-            ..Recorded::default()
-        };
-        // It returns nothing to fail with: the error is logged and dropped.
-        let () = alert(&hubs, route, done_event(), Some("claude"), None).await;
-        assert_eq!(hubs.log(), [asked], "{route:?}");
-    }
+async fn a_failed_alert_is_dropped() {
+    let hubs = Recorded {
+        failing: true,
+        ..Recorded::default()
+    };
+    // It returns nothing to fail with: the error is logged and dropped.
+    let () = alert(&hubs, Route::Backend, done_event(), Some("claude"), None).await;
+    assert_eq!(hubs.log(), ["backend alert"]);
 }
 
 fn done_event() -> PushEvent {

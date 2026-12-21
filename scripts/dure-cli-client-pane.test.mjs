@@ -259,40 +259,37 @@ describe("Dure Space creation CLI", () => {
   });
 });
 
-describe("Dure Chat failed-message action", () => {
+describe("Dure Chat failed-turn action", () => {
   it.each(["sent", "refused", "unavailable"])("runs the real CLI through the shared action handler (%s)", async (outcome) => {
     let calls = 0;
-    const paneId = "pane-retained-message";
+    const paneId = "pane-failed-turn";
     const remove = registerPaneActions({
       ...chatPaneActionEntry(
-        { paneId, agentId: "agent-resend", interactionSessionId: "chat-resend" },
+        { paneId, agentId: "agent-handoff", interactionSessionId: "chat-handoff" },
         { phase: "ready", reconnecting: false, activeTurn: undefined, interrupting: false, locked: false, error: undefined },
-        { interrupt: async () => {}, ...(outcome === "unavailable" ? {} : { resendLastMessage: {
-          failureId: "failure-retained",
-          run: async () => {
-            calls++;
-            if (outcome === "refused") throw new Error("agent_chat_turn_already_pending");
-          },
+        { interrupt: async () => {}, ...(outcome === "unavailable" ? {} : { handoff: async () => {
+          calls++;
+          if (outcome === "refused") throw new Error("credential_reference_unavailable");
         } }) },
       ), owner: {},
     });
     try {
       const fixture = await fixtureClient(async ({ body }) => {
         let response;
-        await dispatchCliPaneActionRequest({ reqId: "resend-process", action: "pane.act", params: body }, {
+        await dispatchCliPaneActionRequest({ reqId: "handoff-process", action: "pane.act", params: body }, {
           claim: async () => true, complete: async (_id, result) => { response = result; },
           isFallbackWindow: () => false, delay: async () => {},
         });
         return { status: 200, body: response };
       });
-      const result = await runCli(["client", "pane", "act", paneId, "resend_last_message", "--idempotency-key", "resend-exact-1", "--json"], fixture.environment);
+      const result = await runCli(["client", "pane", "act", paneId, "handoff", "--idempotency-key", "handoff-exact-1", "--json"], fixture.environment);
       expect(fixture.requests).toEqual([expect.objectContaining({ url: "/pane/act", body: {
-        targetPanelId: paneId, actionId: "resend_last_message", idempotencyKey: "resend-exact-1",
+        targetPanelId: paneId, actionId: "handoff", idempotencyKey: "handoff-exact-1",
       } })]);
       expect(calls).toBe(outcome === "unavailable" ? 0 : 1);
       if (outcome === "sent") {
         expect(result.code, result.stderr).toBe(0);
-        expect(JSON.parse(result.stdout).pane).toMatchObject({ paneId, invoked: "resend_last_message" });
+        expect(JSON.parse(result.stdout).pane).toMatchObject({ paneId, invoked: "handoff" });
       } else {
         expect(result.code).toBe(2);
         expect(JSON.parse(result.stderr).error.code).toBe(outcome === "refused" ? "pane_action_failed" : "pane_action_unavailable");

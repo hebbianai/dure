@@ -11,7 +11,9 @@ use hmux_client::{MANAGED_REHOST_RECOVERY_ACTION, MANAGED_REHOST_RECOVERY_ID_PRE
 
 use super::native_session_lookup_tests::seed_agent;
 use super::*;
-use crate::managed_rehost_recovery::{PendingRehostResumer, ResumeFailure, SweepReport, sweep};
+use crate::managed_rehost_recovery::{
+    CompletedRehosts, PendingRehostResumer, ResumeFailure, SweepReport, sweep,
+};
 
 const CONVERSATION: &str = "00000000-0000-4000-8000-000000002958";
 const OLDER: (&str, &str) = ("session-older", "workspace-older");
@@ -118,6 +120,7 @@ async fn a_reservation_for_an_older_record_never_runs_once_the_writer_is_gone() 
         Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
         state.store.as_ref(),
         publisher,
+        &mut CompletedRehosts::default(),
         Duration::ZERO,
     )
     .await
