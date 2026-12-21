@@ -492,7 +492,7 @@ export function projectAgentChatTranscript(
 		const body = row.item.body;
 		if (
 			body.type === "notice" &&
-			body.notice.kind === "remote_message" &&
+			(body.notice.kind === "remote_message" || body.notice.kind === "child_results") &&
 			row.item.clientMessageId &&
 			requeued.has(row.item.clientMessageId)
 		)

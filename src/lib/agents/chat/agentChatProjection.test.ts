@@ -1160,15 +1160,19 @@ describe("a compaction in a Chat agent's conversation", () => {
 });
 
 describe("waiting inputs", () => {
-	it("shows a remote steer once when its live delta is followed by a queued fallback", () => {
+	it.each(["remote_message", "child_results"] as const)("shows a %s steer once when its live delta is followed by a queued fallback", (kind) => {
 		const notice = row(1);
 		notice.item.clientMessageId = "remote-1";
 		notice.item.body = {
 			type: "notice",
-			notice: {
-				kind: "remote_message",
+			notice: kind === "remote_message" ? {
+				kind,
 				revision: "remote-message",
 				sender: { label: "builder" },
+			} : {
+				kind,
+				revision: "child-result",
+				parts: [{ name: "builder", outcome: "turn_completed" }],
 			},
 			markdown: "The build is green.",
 		};

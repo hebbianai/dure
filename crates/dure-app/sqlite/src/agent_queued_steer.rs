@@ -141,6 +141,16 @@ pub(crate) async fn requeue_refused_on(
         requested_at_ms: at_ms,
         ..requeued(intent)?
     };
+    if receipt_on(
+        connection,
+        &queued.interaction_session_id,
+        &queued.client_message_id,
+    )
+    .await?
+    .is_some()
+    {
+        return Ok(());
+    }
     record_state_on(
         connection,
         binding,
@@ -176,6 +186,18 @@ pub(crate) async fn requeue_refused_on(
     .map_err(|error| map_sqlx("read_refused_steer_notice", error))?;
     let body: AgentTimelineItemBodyV1 = serde_json::from_str(&body)
         .map_err(|error| serialization("refused steer notice", error))?;
+    if matches!(&body, AgentTimelineItemBodyV1::Notice { notice, .. }
+        if notice.kind == dure_app::AgentNoticeKindV1::ChildResults)
+    {
+        crate::child_result_refused::requeue_on(
+            connection,
+            &queued.interaction_session_id,
+            &intent.client_message_id,
+            &queued.client_message_id,
+            at_ms,
+        )
+        .await?;
+    }
     if let AgentTimelineItemBodyV1::Notice { notice, .. } = body
         && notice.kind == dure_app::AgentNoticeKindV1::RemoteMessage
         && let Some(from) = notice.sender
