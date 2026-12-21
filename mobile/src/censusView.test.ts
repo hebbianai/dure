@@ -160,6 +160,11 @@ describe("project tabs", () => {
     expect(screen.textContent).toContain("s-1");
     expect(screen.textContent).toContain("s-3");
     expect(screen.textContent).not.toContain("s-2");
+    // The tab names the project, so no row under it says it again. A row
+    // says its Space there, as it says nothing of it under its Space's tab.
+    const fields = [...screen.querySelectorAll(".session-row__field")].map((field) => field.textContent);
+    expect(fields.filter((field) => field?.includes("web-app"))).toEqual([]);
+    expect(fields.filter((field) => field === "Workspace")).toHaveLength(2);
   });
 
   it("draws no strip where no session names a project, and keeps every row", () => {
