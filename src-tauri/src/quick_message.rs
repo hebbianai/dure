@@ -88,7 +88,7 @@ pub(crate) struct QuickMessage {
     held: Mutex<Option<Shortcut>>,
     /// What the last setting of the shortcut came to.
     said: Mutex<QuickMessageShortcutState>,
-    /// When the box last lost the focus.
+    /// When the box last lost the focus while it was on screen.
     blurred: Mutex<Option<Instant>>,
     /// macOS: the app that was in front when the box came forward over it.
     #[cfg(target_os = "macos")]
@@ -376,7 +376,11 @@ fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
                 }
             }
         }
-        WindowEvent::Focused(false) if quick => *lock(&state.blurred) = Some(Instant::now()),
+        // A box that hides loses the focus too; only one still on screen
+        // lost it to something else.
+        WindowEvent::Focused(false) if quick && window.is_visible().unwrap_or(false) => {
+            *lock(&state.blurred) = Some(Instant::now());
+        }
         WindowEvent::Destroyed if quick => state.built.store(false, Ordering::SeqCst),
         WindowEvent::Destroyed if alone(app.webview_windows().keys().map(String::as_str)) => {
             if let Some(quick) = app.get_webview_window(QUICK_MESSAGE_LABEL) {
@@ -495,18 +499,28 @@ enum Shown {
     Focused,
 }
 
-/// How the box shows now. `focus_just_taken`: it lost the focus only to the
-/// system reading the shortcut, and counts as focused.
+/// How the box shows now.
 fn shown<R: Runtime>(window: Option<&WebviewWindow<R>>, focus_just_taken: bool) -> Shown {
-    match window {
-        Some(window) if window.is_visible().unwrap_or(false) => {
-            if focus_just_taken || window.is_focused().unwrap_or(false) {
-                Shown::Focused
-            } else {
-                Shown::Unfocused
-            }
-        }
-        _ => Shown::Hidden,
+    window.map_or(Shown::Hidden, |window| {
+        shows(
+            window.is_visible().unwrap_or(false),
+            window.is_focused().unwrap_or(false),
+            focus_just_taken,
+        )
+    })
+}
+
+/// How a box that exists shows. `focus_just_taken`: it lost the focus only to
+/// the system reading the shortcut, and counts as the box being written in.
+/// So does one its page has already hidden for that loss: the press that took
+/// its focus must not bring it straight back.
+fn shows(visible: bool, focused: bool, focus_just_taken: bool) -> Shown {
+    if focus_just_taken || (visible && focused) {
+        Shown::Focused
+    } else if visible {
+        Shown::Unfocused
+    } else {
+        Shown::Hidden
     }
 }
 
@@ -719,6 +733,19 @@ mod tests {
                 place: false,
             }
         );
+    }
+
+    #[test]
+    fn a_box_whose_focus_the_shortcut_just_took_counts_as_written_in_hidden_or_not() {
+        assert_eq!(shows(true, true, false), Shown::Focused);
+        assert_eq!(shows(true, false, false), Shown::Unfocused);
+        assert_eq!(shows(false, false, false), Shown::Hidden);
+        // X11 took the keyboard for the shortcut before telling of the press.
+        assert_eq!(shows(true, false, true), Shown::Focused);
+        // The page hid the box for that loss before the press was read: the
+        // press closes it, and does not show it again.
+        assert_eq!(shows(false, false, true), Shown::Focused);
+        assert_eq!(pressed(shows(false, false, true), true), Press::Hide);
     }
 
     #[test]
