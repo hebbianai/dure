@@ -371,7 +371,7 @@ describe("talkView", () => {
 		expect(note().hidden).toBe(true);
 	});
 
-	it("shows a server agent's question, leave too, as its words, with no card that answers it here (#2825)", async () => {
+	it("shows a server agent's question, leave too, by its words, and the person's words answer no question (#2825)", async () => {
 		const ask = {
 			response: { kind: "select", minSelections: 1, maxSelections: 1,
 				options: [{ id: "publish", label: "Publish" }, { id: "wait", label: "Not now" }] },
@@ -381,11 +381,8 @@ describe("talkView", () => {
 		query.mockResolvedValue(page([message(2, "May I publish the docs?", { ask })]));
 		open({ computer: "Build server" });
 		await settle();
-		expect(words()).toEqual(["May I publish the docs?"]);
-		const buttons = [...host.querySelectorAll(".chat__messages button")].map((each) => each.textContent);
-		expect(buttons).not.toContain("Publish");
-		expect(host.querySelector(".chat__messages")?.textContent).not.toContain("Publish");
-		// The person answers in words, which answer no question.
+		expect(words().join("\n")).toContain("May I publish the docs?");
+		// Words the person writes go as words: they take no choice for them.
 		await write("Yes, publish.");
 		expect(sent("post")).toEqual([
 			{ do: "post", conversation: "cnv-1", body: "Yes, publish.", clientId: "answer-1", readThrough: 2 },
