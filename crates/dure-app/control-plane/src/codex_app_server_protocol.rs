@@ -106,10 +106,14 @@ pub(super) fn provider_catalog_from_model_list(response: &Value) -> Option<Value
     (!models.is_empty()).then(|| json!({ "models": models }))
 }
 
-/// Turns one page of a resumed thread's history holds. Codex answers whole
-/// turns: on a 2 GB local thread, the largest page of eight was 13.5 MB, far
-/// below the bound of one socket message.
+/// Turns one page of a resumed thread's history holds. The page leaves their
+/// items out, and [`thread_items_page_params`] reads them in pieces: eight
+/// whole turns of a long thread came to 165 MB in one message, past the
+/// 64 MiB a connection reads. Past the connection driver's, it ended the
+/// driver, and the turn running in it (#3099).
 const HISTORY_PAGE_TURNS: u64 = 8;
+/// Items of one turn that one `thread/items/list` reply holds.
+const HISTORY_PAGE_ITEMS: u64 = 64;
 
 /// Whether a thread's reply leaves its history to pages of turns: the server
 /// pages turns (it names where they continue backwards) and answered none,
@@ -157,16 +161,44 @@ pub(crate) fn whole_thread_params(mut params: Value) -> Value {
 }
 
 /// The page of a thread's turns that continues at `cursor`, newest first, or
-/// its newest page without one. A history always pages from the newest turn,
-/// so a reply refreshed after its thread went on never anchors a page on a
-/// turn that is no longer the newest.
-pub(super) fn thread_turns_page_params(thread_id: &str, cursor: Option<&str>) -> Value {
+/// its newest page without one, `with_items` or without them. A history
+/// always pages from the newest turn, so a reply refreshed after its thread
+/// went on never anchors a page on a turn that is no longer the newest.
+pub(super) fn thread_turns_page_params(
+    thread_id: &str,
+    cursor: Option<&str>,
+    with_items: bool,
+) -> Value {
     json!({
         "threadId": thread_id,
         "cursor": cursor,
         "limit": HISTORY_PAGE_TURNS,
         "sortDirection": "desc",
-        "itemsView": "full",
+        "itemsView": if with_items { "full" } else { "notLoaded" },
+    })
+}
+
+/// Whether a page's `turn` came without its items, which
+/// [`thread_items_page_params`] then reads. A server that answers every turn
+/// whole, as one that doesn't know `itemsView` does, leaves none out.
+pub(super) fn turn_items_left_out(turn: &Value) -> bool {
+    turn.get("itemsView").and_then(Value::as_str) == Some("notLoaded")
+}
+
+/// The page of turn `turn_id`'s items that continues at `cursor`, oldest
+/// first, or its first page without one. Codex 0.178 lists each item as
+/// `{"item": …}` beside its turn and times: the item a whole turn holds.
+pub(super) fn thread_items_page_params(
+    thread_id: &str,
+    turn_id: &str,
+    cursor: Option<&str>,
+) -> Value {
+    json!({
+        "threadId": thread_id,
+        "turnId": turn_id,
+        "cursor": cursor,
+        "limit": HISTORY_PAGE_ITEMS,
+        "sortDirection": "asc",
     })
 }
 
