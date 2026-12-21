@@ -22,18 +22,11 @@
  */
 import { DURABLE_APP_STORE_NAME } from "@/lib/persistence/durableAppStoreName";
 import { resolveDarkAppearance } from "@/lib/theme/themeAppearance";
-import { dureMarkSvgDataUrl } from "@/lib/ui/dureMark";
+import { installLogoDotCanvas } from "./logoDotCanvas";
 import {
-	advancePulses,
 	BOOT_SPLASH,
 	type BootSplashPhase,
 	bootSplashPhase,
-	createDotFrame,
-	DOT_FIELD,
-	type DotPulse,
-	dotFrame,
-	type LogoDot,
-	sampleDotField,
 } from "@/lib/workspace/boot/logoDotField";
 import { WINDOW_CONTENT_PAINTED_EVENT } from "@/lib/workspace/boot/windowBootState";
 
@@ -102,11 +95,10 @@ export function installBootSplash(
 	const startedAt = now();
 	let paintedAt: number | null = null;
 	let layer: HTMLElement | null = null;
-	let frame = 0;
+	let stopField = () => {};
 	let showTimer: number | undefined;
 	let fadeTimer: number | undefined;
 	let disposed = false;
-	let image: HTMLImageElement | null = null;
 
 	const phase = () =>
 		bootSplashPhase({
@@ -121,8 +113,7 @@ export function installBootSplash(
 		disposed = true;
 		win.clearTimeout(showTimer);
 		win.clearTimeout(fadeTimer);
-		win.cancelAnimationFrame(frame);
-		if (image) image.onload = null;
+		stopField();
 		layer?.remove();
 		layer = null;
 		doc.documentElement.style.removeProperty("color-scheme");
@@ -144,70 +135,12 @@ export function installBootSplash(
 				? ""
 				: `transition:opacity ${BOOT_SPLASH.fadeMs}ms ease-out;`);
 		const canvas = doc.createElement("canvas");
-		canvas.width = DOT_FIELD.size;
-		canvas.height = DOT_FIELD.size;
 		canvas.style.cssText =
 			"width:clamp(180px,26vw,336px);height:auto;aspect-ratio:1/1;opacity:0.6;" +
 			"color:var(--foreground, CanvasText);";
 		layer.append(canvas);
 		doc.body.prepend(layer);
-		startField(canvas);
-	};
-
-	const startField = (canvas: HTMLCanvasElement) => {
-		// Created through the document, not a global constructor, so the layer
-		// keeps working against an injected document (tests) as well as the page.
-		const img = doc.createElement("img");
-		image = img;
-		img.onload = () => {
-			if (disposed) return;
-			const size = DOT_FIELD.size;
-			const offscreen = doc.createElement("canvas");
-			offscreen.width = size;
-			offscreen.height = size;
-			const sampler = offscreen.getContext("2d");
-			const context = canvas.getContext("2d");
-			if (!sampler || !context) return;
-			sampler.drawImage(img, 0, 0, size, size);
-			const coverage = sampler.getImageData(0, 0, size, size).data;
-			const dots: LogoDot[] = sampleDotField(
-				(x, y) => coverage[((y | 0) * size + (x | 0)) * 4 + 3] / 255,
-				size,
-			);
-			const pulses: DotPulse[] = [];
-			const out = createDotFrame(dots.length);
-			let ink = win.getComputedStyle(canvas).color;
-			let ticks = 0;
-			const paint = (t: number) => {
-				context.clearRect(0, 0, size, size);
-				context.fillStyle = ink;
-				dotFrame(dots, pulses, t, out);
-				for (let i = 0; i < dots.length; i += 1) {
-					context.globalAlpha = out.alpha[i];
-					context.beginPath();
-					context.arc(dots[i].x, dots[i].y, out.radius[i], 0, Math.PI * 2);
-					context.fill();
-				}
-				context.globalAlpha = 1;
-			};
-			if (reducedMotion) {
-				paint(0);
-				return;
-			}
-			let nextPulseAt = now() + 600;
-			const tick = (t: number) => {
-				if (disposed) return;
-				if (!doc.hidden) {
-					// index.css can land mid-splash; pick up the token when it does.
-					if (ticks++ % 30 === 0) ink = win.getComputedStyle(canvas).color;
-					nextPulseAt = advancePulses(pulses, dots, t, nextPulseAt, size);
-					paint(t / 1000);
-				}
-				frame = win.requestAnimationFrame(tick);
-			};
-			frame = win.requestAnimationFrame(tick);
-		};
-		img.src = dureMarkSvgDataUrl(DOT_FIELD.size);
+		stopField = installLogoDotCanvas(canvas, { now, reducedMotion }).dispose;
 	};
 
 	const dismiss = () => {

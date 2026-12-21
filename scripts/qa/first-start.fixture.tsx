@@ -3,7 +3,7 @@ import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { createRoot } from "react-dom/client";
 import { Sidebar } from "@/components/sidebar/Sidebar";
 import { WorkMain } from "@/components/work/WorkMain";
-import { SpacesEmptyState } from "@/components/spaces/SpacesEmptyState";
+import { DesktopWatermark } from "@/components/workspace/DesktopWatermark";
 import { LazyQuickDispatchOverlay } from "@/components/agents/quickDispatch/LazyQuickDispatchOverlay";
 import { useStore } from "@/store";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -78,7 +78,7 @@ useWorkConversationStore.setState({ selected: ids.length ? "local\nother" : null
 useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ body: "", files: [] }));
 function Fixture() {
  const tab = useWindowSidebarStore(state => state.tab);
- return <div className="flex h-screen bg-background text-foreground"><Sidebar /><main className="relative min-w-0 flex-1 m-2">{tab === "work" ? <WorkMain /> : <SpacesEmptyState query="" kind="no_locations" onClearQuery={() => {}} onAddFolder={() => {}} />}</main><LazyQuickDispatchOverlay /></div>;
+ return <div className="flex h-screen bg-background text-foreground"><Sidebar /><main className="relative min-w-0 flex-1 m-2">{tab === "work" ? <WorkMain /> : <DesktopWatermark />}</main><LazyQuickDispatchOverlay /></div>;
 }
 const conversations = directConversations();
 conversations.setSources([{ profile: "local" }]);
