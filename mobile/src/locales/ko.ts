@@ -369,6 +369,7 @@ export const ko: Record<string, string> = {
   "talk.delivery.step": "지금 단계가 끝나면 {agent}에게 전해집니다.",
   "talk.delivery.approval": "승인 요청에 답하면 {agent}에게 전해집니다.",
   "talk.delivery.question": "질문에 답하면 {agent}에게 전해집니다.",
+  "talk.delivery.unconfirmed": "이 메시지가 {agent}에게 전해졌는지 확인할 수 없습니다. 필요하면 다시 보내세요.",
   "talk.delivery.other": "아직 {agent}에게 전해지지 않았습니다.",
   "home.finished.title": "결과 있음",
   "home.finished.dismiss": "{agent}의 결과 닫기",
