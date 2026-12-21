@@ -104,18 +104,17 @@ describe("the menu of a Work row (#2965)", () => {
 		fireEvent.contextMenu(named("mine"));
 		expect(entries()).toEqual([
 			t("common.agentRename.menu"),
-			t("work.row.moveTo"),
+			t("work.row.section"),
+			t("agents.manager.moveUnder"),
 			t("work.row.markUnread"),
 			t("work.conversations.openBeside"),
-			t("work.detail.showInSpace"),
-			t("agents.manager.moveUnder"),
 			t("agents.notifications.mute"),
 			t("sessions.actions.copyConversationId"),
 			t("common.hideFromList"),
 			t("common.deleteAgent"),
 		]);
-		fireEvent.click(screen.getByRole("menuitem", { name: t("work.detail.showInSpace") }));
-		expect(mocks.revealAgent).toHaveBeenCalledWith("mine");
+		fireEvent.click(screen.getByRole("menuitem", { name: t("work.row.markUnread") }));
+		expect(mocks.revealAgent).not.toHaveBeenCalled();
 		expect(screen.queryByRole("menu")).toBeNull();
 	});
 
@@ -165,7 +164,7 @@ describe("the menu of a Work row (#2965)", () => {
 		render(<WorkConversationList />);
 		const openMove = () => {
 			fireEvent.contextMenu(named("mine"));
-			fireEvent.click(screen.getByText(t("work.row.moveTo")));
+			fireEvent.click(screen.getByText(t("work.row.section")));
 		};
 		openMove();
 		fireEvent.click(screen.getByText(`${t("work.row.create")}…`));

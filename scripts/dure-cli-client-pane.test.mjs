@@ -315,7 +315,7 @@ describe("Work list commands", () => {
     expect(list.stdout).toContain("agent 12345678a · conversation 123456789");
     expect(list.stdout).not.toContain(agentId);
     expect(list.stdout).toContain("pinned");
-    const move = await runCli(["client", "work", "move", "123456789", "--section", "My work", "--profile", "server", "--json"], fixture.environment);
+    const move = await runCli(["client", "work", "set", "123456789", "--section", "My work", "--profile", "server", "--json"], fixture.environment);
     expect(move.code, move.stderr).toBe(0);
     expect(JSON.parse(move.stdout)).toMatchObject({ work: { rows: [{ ...row, section: "My work" }] } });
     expect(fixture.requests).toMatchObject([
@@ -328,16 +328,26 @@ describe("Work list commands", () => {
     const fixture = await fixtureClient(() => ({ status: 200, body: {
       ok: true, work: { schemaVersion: 1, operation: "hide", rows: [row] },
     } }), ["work.list_v1"]);
-    const wrong = await runCli(["client", "work", "hide", "aaaaaaaa", "--json"], fixture.environment);
+    const wrong = await runCli(["client", "work", "set", "aaaaaaaa", "--hide", "--json"], fixture.environment);
     expect(JSON.parse(wrong.stderr)).toMatchObject({ error: { code: "client_response_invalid" } });
     expect(fixture.requests).toHaveLength(1);
   });
 
-  it("sends nothing for a missing name or an older app", async () => {
+  it("maps one change per request and never guesses between two writes", () => {
+    const parse = (...flags) => parseClientPresentationCommand(["work", "set", agentId, ...flags]);
+    for (const [flag, operation] of Object.entries({
+      "--pin": "pin", "--no-pin": "unpin", "--ungroup": "ungroup", "--hide": "hide",
+      "--show": "restore", "--read": "read", "--unread": "unread",
+    })) expect(parse(flag).body).toEqual({ schemaVersion: 1, id: agentId, operation });
+    expect(() => parse("--pin", "--no-pin")).toThrow("one change");
+    expect(() => parse("--section", "Build", "--read")).toThrow("one change");
+  });
+
+  it("sends nothing for a missing change or an older app", async () => {
     const fixture = await fixtureClient(undefined, []);
-    const missing = await runCli(["client", "work", "move", agentId, "--json"], fixture.environment);
+    const missing = await runCli(["client", "work", "set", agentId, "--json"], fixture.environment);
     expect(missing.code).toBe(2);
-    const old = await runCli(["client", "work", "read", conversationId, "--json"], fixture.environment);
+    const old = await runCli(["client", "work", "set", conversationId, "--read", "--json"], fixture.environment);
     expect(JSON.parse(old.stderr)).toMatchObject({ kind: "dure.client_work.error", error: { code: "client_capability_missing" } });
     expect(fixture.requests).toHaveLength(0);
   });

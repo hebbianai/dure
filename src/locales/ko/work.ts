@@ -6,7 +6,7 @@ export const work: Record<string, string> = {
 	"work.list.noProject": "프로젝트 없음",
 	"work.list.resultsToday": "오늘 결과 있음",
 	"work.list.idle": "유휴",
-	"work.row.moveTo": "이동",
+	"work.row.section": "섹션",
 	"work.row.ungrouped": "섹션 없음",
 	"work.row.create": "새 섹션 만들기",
 	"work.row.sectionName": "섹션 이름",
