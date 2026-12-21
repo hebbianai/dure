@@ -349,7 +349,10 @@ pub fn managed_hook_integration_v1(
                     let (before, after) = if launch.plugin_argument.is_some() {
                         (select, String::new())
                     } else {
-                        (String::new(), format!("if [ \"$status\" -eq 0 ]; then\n{select}fi\n"))
+                        (
+                            String::new(),
+                            format!("if [ \"$status\" -eq 0 ]; then\n{select}fi\n"),
+                        )
                     };
                     let resume = step.resume_flag.map_or_else(
                         || "conversation=\n".to_owned(),
