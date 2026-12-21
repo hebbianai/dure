@@ -10,13 +10,11 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkSide } from "@/components/work/WorkSide";
-import { t } from "@/lib/i18n";
-import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
-import type {
-	GitHubBranchPullRequest,
-	GitHubIssueSummary,
-} from "@/lib/ipc/github";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { t } from "@/lib/i18n";
+import type { ForgeReviewAnswer } from "@/lib/ipc/diffReview";
+import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
+import type { GitHubIssueSummary } from "@/lib/ipc/github";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { workTeamGithubCache } from "@/lib/work/workTeamGithub";
@@ -25,13 +23,21 @@ import type { Agent, Project } from "@/types";
 
 const mocks = vi.hoisted(() => ({
 	readWorkClaims: vi.fn<() => Promise<WorkClaimListResultV1>>(),
-	ghIssueSummary: vi.fn<(repo: string, num: number) => Promise<GitHubIssueSummary | null>>(),
-	ghPullRequestForBranch: vi.fn<(repo: string, branch: string) => Promise<GitHubBranchPullRequest | null>>(),
+	ghIssueSummaries: vi.fn<
+		(
+			repo: string,
+			numbers: readonly number[],
+		) => Promise<ReadonlyMap<number, GitHubIssueSummary> | null>
+	>(),
+	agentPullRequest: vi.fn<
+		(repo: string, branch: string) => Promise<ForgeReviewAnswer>
+	>(),
 	openExternalUrl: vi.fn(),
 }));
 
 vi.mock("@/lib/ipc/dureWorkClaims", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@/lib/ipc/dureWorkClaims")>();
+	const actual =
+		await importOriginal<typeof import("@/lib/ipc/dureWorkClaims")>();
 	return {
 		...actual,
 		readWorkClaims: () => mocks.readWorkClaims(),
@@ -42,9 +48,17 @@ vi.mock("@/lib/ipc/github", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@/lib/ipc/github")>();
 	return {
 		...actual,
-		ghIssueSummary: (repo: string, num: number) => mocks.ghIssueSummary(repo, num),
-		ghPullRequestForBranch: (repo: string, branch: string) =>
-			mocks.ghPullRequestForBranch(repo, branch),
+		ghIssueSummaries: (repo: string, numbers: readonly number[]) =>
+			mocks.ghIssueSummaries(repo, numbers),
+	};
+});
+
+vi.mock("@/lib/ipc/diffReview", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@/lib/ipc/diffReview")>();
+	return {
+		...actual,
+		agentPullRequest: (repo: string, branch: string) =>
+			mocks.agentPullRequest(repo, branch),
 	};
 });
 
@@ -119,8 +133,8 @@ describe("WorkSideTeam", () => {
 	beforeEach(() => {
 		workTeamGithubCache.clear();
 		mocks.readWorkClaims.mockReset();
-		mocks.ghIssueSummary.mockReset();
-		mocks.ghPullRequestForBranch.mockReset();
+		mocks.ghIssueSummaries.mockReset();
+		mocks.agentPullRequest.mockReset();
 		mocks.openExternalUrl.mockReset();
 		useWorkSideStore.setState({ open: true, tab: "team" });
 		useWorkConversationStore.setState({ selected: null, all: false });
@@ -170,9 +184,7 @@ describe("WorkSideTeam", () => {
 				<WorkSide agent={lead} onClose={() => {}} />
 			</TooltipProvider>,
 		);
-		expect(
-			screen.getAllByRole("tab").map((tab) => tab.textContent),
-		).toEqual([
+		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
 			t("work.side.tab.work"),
 			t("work.side.tab.team"),
 			t("work.side.tab.about"),
@@ -183,12 +195,13 @@ describe("WorkSideTeam", () => {
 				<WorkSide agent={workerA} onClose={() => {}} />
 			</TooltipProvider>,
 		);
-		expect(
-			screen.getAllByRole("tab").map((tab) => tab.textContent),
-		).toEqual([t("work.side.tab.work"), t("work.side.tab.about")]);
+		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+			t("work.side.tab.work"),
+			t("work.side.tab.about"),
+		]);
 	});
 
-	it("renders Waits for you, In progress, and folded Finished jobs with PR chips and fallback notes", async () => {
+	it("renders Waits for you, In progress, folded Finished with chevron, issue #N, and PR #N labels via agentPullRequest", async () => {
 		const now = Date.now();
 		mocks.readWorkClaims.mockResolvedValue({
 			complete: true,
@@ -215,28 +228,59 @@ describe("WorkSideTeam", () => {
 						holder: "h-bench",
 						worktree: workerB.worktreePath,
 						issue: "999",
+						branch: "agent/faster-start",
 						note: "Fallback claim note",
 						paths: [],
 					},
 				},
 			],
 		});
-		mocks.ghIssueSummary.mockImplementation(async (_repo, num) =>
-			num === 412
-				? { number: 412, title: "Say what went wrong when sign-in fails", closed: false }
-				: null,
-		);
-		mocks.ghPullRequestForBranch.mockImplementation(async (_repo, branch) =>
-			branch === "agent/login-fix"
-				? {
+		mocks.ghIssueSummaries.mockResolvedValue(
+			new Map([
+				[
+					412,
+					{
 						number: 412,
-						title: "fix: sign-in",
-						state: "open",
-						headRefName: "agent/login-fix",
-						url: "https://github.com/hebbianai/dure/pull/412",
-					}
-				: null,
+						title: "Say what went wrong when sign-in fails",
+						closed: false,
+						url: "https://github.com/hebbianai/dure/issues/412",
+					},
+				],
+			]),
 		);
+		mocks.agentPullRequest.mockImplementation(async (_repo, branch) => {
+			if (branch === "agent/login-fix") {
+				return {
+					kind: "open",
+					review: {
+						number: 418,
+						title: "fix: sign-in",
+						state: "OPEN",
+						url: "https://github.com/hebbianai/dure/pull/418",
+						isDraft: false,
+						baseRef: "main",
+						requestedReviewers: [],
+						reviewDecision: "",
+					},
+				};
+			}
+			if (branch === "agent/faster-start") {
+				return {
+					kind: "open",
+					review: {
+						number: 421,
+						title: "perf: faster start",
+						state: "MERGED",
+						url: "https://github.com/hebbianai/dure/pull/421",
+						isDraft: false,
+						baseRef: "main",
+						requestedReviewers: [],
+						reviewDecision: "",
+					},
+				};
+			}
+			return { kind: "none" };
+		});
 
 		render(
 			<TooltipProvider>
@@ -244,7 +288,9 @@ describe("WorkSideTeam", () => {
 			</TooltipProvider>,
 		);
 
-		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		const aside = screen.getByRole("complementary", {
+			name: t("work.side.label"),
+		});
 		expect(
 			await within(aside).findByText("Say what went wrong when sign-in fails"),
 		).toBeTruthy();
@@ -254,12 +300,28 @@ describe("WorkSideTeam", () => {
 		expect(within(aside).getByText("#999")).toBeTruthy();
 		expect(within(aside).getByText("Fallback claim note")).toBeTruthy();
 
-		// PR chip opens external URL without selecting the row.
-		const prChip = await within(aside).findByRole("button", { name: "#412" });
+		// Issue chip reads #412 and opens the issue URL.
+		const issueChip = await within(aside).findByRole("button", {
+			name: "#412",
+		});
+		fireEvent.click(issueChip);
+		expect(mocks.openExternalUrl).toHaveBeenCalledWith(
+			"https://github.com/hebbianai/dure/issues/412",
+		);
+
+		// Open PR reads "PR #418"; merged PR reads "PR #421 merged".
+		const prChip = await within(aside).findByRole("button", {
+			name: t("work.side.team.pr", { number: 418 }),
+		});
 		fireEvent.click(prChip);
 		expect(mocks.openExternalUrl).toHaveBeenCalledWith(
-			"https://github.com/hebbianai/dure/pull/412",
+			"https://github.com/hebbianai/dure/pull/418",
 		);
+		expect(
+			await within(aside).findByRole("button", {
+				name: t("work.side.team.prMerged", { number: 421 }),
+			}),
+		).toBeTruthy();
 		expect(useWorkConversationStore.getState().selected).toBeNull();
 
 		// Clicking the job row selects the worker's conversation.
@@ -272,11 +334,12 @@ describe("WorkSideTeam", () => {
 			`local\n${workerA.id}`,
 		);
 
-		// Finished section starts folded and reveals ended agent on click.
+		// Finished section starts folded with a disclosure chevron and reveals ended agent on click.
 		expect(within(aside).queryByText("old-cleanup")).toBeNull();
 		const finishedToggle = within(aside).getByRole("button", {
 			name: t("work.side.team.finished", { count: 1 }),
 		});
+		expect(finishedToggle.querySelector("svg")).not.toBeNull();
 		fireEvent.click(finishedToggle);
 		await waitFor(() => {
 			expect(within(aside).getByText("old-cleanup")).toBeTruthy();

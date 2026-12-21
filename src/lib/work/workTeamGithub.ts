@@ -1,14 +1,43 @@
-// Cached desktop `gh` lookups for the Work Team tab (#2651): issue titles and
-// open/closed state, plus pull requests matched strictly by head branch.
+// Cached desktop GitHub lookups for the Work Team tab (#2651):
+// - issue titles and open/closed state fetched in one batched GraphQL call per
+//   repository (`ghIssueSummaries`);
+// - pull requests read through the existing `agentPullRequest` IPC reader in
+//   `diffReview.ts` rather than a second `gh pr list` path.
+// Both successes and failures wait for the next 5-minute refresh window.
 import {
-	type GitHubBranchPullRequest,
-	type GitHubIssueSummary,
-	ghIssueSummary,
-	ghPullRequestForBranch,
-} from "@/lib/ipc/github";
+	agentPullRequest,
+	type ForgeReviewAnswer,
+} from "@/lib/ipc/diffReview";
+import { type GitHubIssueSummary, ghIssueSummaries } from "@/lib/ipc/github";
 
-const ISSUE_CACHE_TTL_MS = 60_000;
-const FAILURE_CACHE_TTL_MS = 30_000;
+export const TEAM_GITHUB_REFRESH_MS = 5 * 60_000;
+
+export interface TeamBranchPullRequest {
+	readonly number: number;
+	readonly title: string;
+	readonly state: "open" | "closed" | "merged";
+	readonly url?: string;
+}
+
+function normalizePrState(state: string): "open" | "closed" | "merged" {
+	const upper = state.toUpperCase();
+	if (upper === "MERGED") return "merged";
+	if (upper === "CLOSED") return "closed";
+	return "open";
+}
+
+function pullRequestFromForge(
+	answer: ForgeReviewAnswer,
+): TeamBranchPullRequest | null {
+	if (answer.kind !== "open") return null;
+	const { review } = answer;
+	return {
+		number: review.number,
+		title: review.title,
+		state: normalizePrState(review.state),
+		...(review.url ? { url: review.url } : {}),
+	};
+}
 
 /** Extracts a positive issue number from a claim's `issue` field: `"2651"`,
  * `"#2651"`, `"owner/repo#2651"`, or a GitHub issue URL. */
@@ -41,32 +70,46 @@ interface CacheEntry<T> {
 }
 
 export interface WorkTeamGithubCache {
-	peekIssue(repoPath: string, number: number): GitHubIssueSummary | null | undefined;
-	peekPullRequest(repoPath: string, branch: string): GitHubBranchPullRequest | null | undefined;
-	ensureIssue(repoPath: string, number: number): Promise<GitHubIssueSummary | null>;
-	ensurePullRequest(repoPath: string, branch: string): Promise<GitHubBranchPullRequest | null>;
+	peekIssue(
+		repoPath: string,
+		number: number,
+	): GitHubIssueSummary | null | undefined;
+	peekPullRequest(
+		repoPath: string,
+		branch: string,
+	): TeamBranchPullRequest | null | undefined;
+	ensureIssues(repoPath: string, numbers: readonly number[]): Promise<void>;
+	ensurePullRequest(
+		repoPath: string,
+		branch: string,
+	): Promise<TeamBranchPullRequest | null>;
 	subscribe(listener: () => void): () => void;
 	getVersion(): number;
 	clear(): void;
 }
 
 export function createWorkTeamGithubCache({
-	fetchIssue = ghIssueSummary,
-	fetchPullRequest = ghPullRequestForBranch,
+	fetchIssues = ghIssueSummaries,
+	fetchPullRequest = async (repoPath: string, branch: string) =>
+		pullRequestFromForge(await agentPullRequest(repoPath, branch)),
 	now = Date.now,
-	successTtlMs = ISSUE_CACHE_TTL_MS,
-	failureTtlMs = FAILURE_CACHE_TTL_MS,
+	ttlMs = TEAM_GITHUB_REFRESH_MS,
 }: {
-	fetchIssue?: (repoPath: string, number: number) => Promise<GitHubIssueSummary | null>;
-	fetchPullRequest?: (repoPath: string, branch: string) => Promise<GitHubBranchPullRequest | null>;
+	fetchIssues?: (
+		repoPath: string,
+		numbers: readonly number[],
+	) => Promise<ReadonlyMap<number, GitHubIssueSummary> | null>;
+	fetchPullRequest?: (
+		repoPath: string,
+		branch: string,
+	) => Promise<TeamBranchPullRequest | null>;
 	now?: () => number;
-	successTtlMs?: number;
-	failureTtlMs?: number;
+	ttlMs?: number;
 } = {}): WorkTeamGithubCache {
 	const issues = new Map<string, CacheEntry<GitHubIssueSummary>>();
-	const prs = new Map<string, CacheEntry<GitHubBranchPullRequest>>();
-	const inFlightIssues = new Map<string, Promise<GitHubIssueSummary | null>>();
-	const inFlightPrs = new Map<string, Promise<GitHubBranchPullRequest | null>>();
+	const prs = new Map<string, CacheEntry<TeamBranchPullRequest>>();
+	const inFlightIssues = new Map<string, Promise<void>>();
+	const inFlightPrs = new Map<string, Promise<TeamBranchPullRequest | null>>();
 	const listeners = new Set<() => void>();
 	let version = 0;
 
@@ -75,46 +118,64 @@ export function createWorkTeamGithubCache({
 		for (const listener of listeners) listener();
 	};
 
-	const issueKey = (repoPath: string, number: number) => `${repoPath}\0${number}`;
+	const issueKey = (repoPath: string, number: number) =>
+		`${repoPath}\0${number}`;
 	const prKey = (repoPath: string, branch: string) => `${repoPath}\0${branch}`;
 
-	const readValid = <T,>(
+	const isFresh = <T,>(
 		store: Map<string, CacheEntry<T>>,
 		key: string,
-	): T | null | undefined => {
-		const entry = store.get(key);
-		if (!entry) return undefined;
-		return entry.value;
-	};
-
-	const isFresh = <T,>(store: Map<string, CacheEntry<T>>, key: string): boolean => {
+	): boolean => {
 		const entry = store.get(key);
 		return entry !== undefined && now() < entry.expiresAtMs;
 	};
 
 	return {
-		peekIssue: (repoPath, number) => readValid(issues, issueKey(repoPath, number)),
-		peekPullRequest: (repoPath, branch) => readValid(prs, prKey(repoPath, branch)),
-		ensureIssue(repoPath, number) {
-			const key = issueKey(repoPath, number);
-			if (isFresh(issues, key)) {
-				return Promise.resolve(issues.get(key)?.value ?? null);
+		peekIssue: (repoPath, number) => issues.get(issueKey(repoPath, number))?.value,
+		peekPullRequest: (repoPath, branch) =>
+			prs.get(prKey(repoPath, branch))?.value,
+		async ensureIssues(repoPath, numbers) {
+			const pendingWaits: Promise<void>[] = [];
+			const toFetch: number[] = [];
+			const seen = new Set<number>();
+
+			for (const number of numbers) {
+				if (!Number.isInteger(number) || number <= 0 || seen.has(number)) {
+					continue;
+				}
+				seen.add(number);
+				const key = issueKey(repoPath, number);
+				if (isFresh(issues, key)) continue;
+				const inFlight = inFlightIssues.get(key);
+				if (inFlight) {
+					pendingWaits.push(inFlight);
+					continue;
+				}
+				toFetch.push(number);
 			}
-			const existing = inFlightIssues.get(key);
-			if (existing) return existing;
-			const pending = fetchIssue(repoPath, number)
-				.catch(() => null)
-				.then((value) => {
-					issues.set(key, {
-						value,
-						expiresAtMs: now() + (value ? successTtlMs : failureTtlMs),
+
+			if (toFetch.length > 0) {
+				const batch = fetchIssues(repoPath, toFetch)
+					.catch(() => null)
+					.then((map) => {
+						const expiresAtMs = now() + ttlMs;
+						for (const number of toFetch) {
+							const key = issueKey(repoPath, number);
+							issues.set(key, {
+								value: map?.get(number) ?? null,
+								expiresAtMs,
+							});
+							inFlightIssues.delete(key);
+						}
+						notify();
 					});
-					inFlightIssues.delete(key);
-					notify();
-					return value;
-				});
-			inFlightIssues.set(key, pending);
-			return pending;
+				for (const number of toFetch) {
+					inFlightIssues.set(issueKey(repoPath, number), batch);
+				}
+				pendingWaits.push(batch);
+			}
+
+			if (pendingWaits.length > 0) await Promise.all(pendingWaits);
 		},
 		ensurePullRequest(repoPath, branch) {
 			const key = prKey(repoPath, branch);
@@ -128,7 +189,7 @@ export function createWorkTeamGithubCache({
 				.then((value) => {
 					prs.set(key, {
 						value,
-						expiresAtMs: now() + (value ? successTtlMs : failureTtlMs),
+						expiresAtMs: now() + ttlMs,
 					});
 					inFlightPrs.delete(key);
 					notify();

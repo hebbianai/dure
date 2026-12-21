@@ -25,7 +25,10 @@ import {
 	type TeamAgentFact,
 	type TeamJobsView,
 } from "@/lib/work/workSideTeam";
-import { workTeamGithubCache } from "@/lib/work/workTeamGithub";
+import {
+	TEAM_GITHUB_REFRESH_MS,
+	workTeamGithubCache,
+} from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
 
@@ -178,19 +181,40 @@ export function useWorkSideTeam(leadAgentId: string): TeamJobsView {
 		displayStates,
 	]);
 
-	const githubTargets = useMemo(() => {
+	const githubTargetsKey = useMemo(() => {
 		const matched = matchClaimsByAgent(allClaims, agentFacts);
-		return collectTeamGithubTargets(matched, agentFacts);
+		return JSON.stringify(collectTeamGithubTargets(matched, agentFacts));
 	}, [allClaims, agentFacts]);
 
+	const [refreshTick, setRefreshTick] = useState(0);
+
+	// Poll at most every 5 minutes while the Team tab is mounted and visible;
+	// nothing runs when the tab is hidden or unmounted.
 	useEffect(() => {
-		for (const target of githubTargets.issues) {
-			void workTeamGithubCache.ensureIssue(target.repoPath, target.number);
+		const timer = setInterval(() => {
+			if (
+				typeof document !== "undefined" &&
+				document.visibilityState === "hidden"
+			) {
+				return;
+			}
+			setRefreshTick((tick) => tick + 1);
+		}, TEAM_GITHUB_REFRESH_MS);
+		return () => clearInterval(timer);
+	}, []);
+
+	useEffect(() => {
+		void refreshTick;
+		const targets = JSON.parse(githubTargetsKey) as ReturnType<
+			typeof collectTeamGithubTargets
+		>;
+		for (const group of targets.issuesByRepo) {
+			void workTeamGithubCache.ensureIssues(group.repoPath, group.numbers);
 		}
-		for (const target of githubTargets.branches) {
+		for (const target of targets.branches) {
 			void workTeamGithubCache.ensurePullRequest(target.repoPath, target.branch);
 		}
-	}, [githubTargets]);
+	}, [githubTargetsKey, refreshTick]);
 
 	const githubVersion = useSyncExternalStore(
 		workTeamGithubCache.subscribe,

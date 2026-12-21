@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { WorkClaimRecordV1 } from "@/lib/ipc/dureWorkClaims";
-import type {
-	GitHubBranchPullRequest,
-	GitHubIssueSummary,
-} from "@/lib/ipc/github";
+import type { GitHubIssueSummary } from "@/lib/ipc/github";
 import {
 	buildWorkTeamJobs,
+	collectTeamGithubTargets,
+	matchClaimsByAgent,
 	matchClaimToAgent,
 	TEAM_FINISHED_RETENTION_MS,
 	type TeamAgentFact,
 	type TeamGithubLookup,
 } from "@/lib/work/workSideTeam";
+import type { TeamBranchPullRequest } from "@/lib/work/workTeamGithub";
 
 const NOW = 1_797_830_000_000;
 
@@ -47,7 +47,7 @@ function claim(
 
 function githubLookup(
 	issues: Record<number, GitHubIssueSummary> = {},
-	prs: Record<string, GitHubBranchPullRequest> = {},
+	prs: Record<string, TeamBranchPullRequest> = {},
 ): TeamGithubLookup {
 	return {
 		issue: (_repo, num) => issues[num],
@@ -131,14 +131,20 @@ describe("buildWorkTeamJobs", () => {
 				}),
 			],
 			github: githubLookup(
-				{ 418: { number: 418, title: "Start the app faster after signing in", closed: false } },
+				{
+					418: {
+						number: 418,
+						title: "Start the app faster after signing in",
+						closed: false,
+						url: "https://github.com/hebbianai/dure/issues/418",
+					},
+				},
 				{
 					"agent/faster-signin": {
-						number: 418,
+						number: 422,
 						title: "perf: faster start",
 						state: "open",
-						headRefName: "agent/faster-signin",
-						url: "https://github.com/hebbianai/dure/pull/418",
+						url: "https://github.com/hebbianai/dure/pull/422",
 					},
 				},
 			),
@@ -150,8 +156,16 @@ describe("buildWorkTeamJobs", () => {
 		expect(result.inProgress).toHaveLength(1);
 		expect(result.inProgress[0]).toMatchObject({
 			title: "Start the app faster after signing in",
+			issueNumber: 418,
+			issueUrl: "https://github.com/hebbianai/dure/issues/418",
 			agentTitles: ["bench-runner", "login-tests"],
-			pullRequests: [{ number: 418, url: "https://github.com/hebbianai/dure/pull/418" }],
+			pullRequests: [
+				{
+					number: 422,
+					state: "open",
+					url: "https://github.com/hebbianai/dure/pull/422",
+				},
+			],
 			glyphState: "working",
 			selectKey: "local\nbench",
 		});
@@ -262,7 +276,6 @@ describe("buildWorkTeamJobs", () => {
 						number: 409,
 						title: "docs: sign-in help",
 						state: "merged",
-						headRefName: "agent/docs-site",
 					},
 				},
 			),
@@ -294,5 +307,22 @@ describe("buildWorkTeamJobs", () => {
 			agentTitles: [],
 			selectKey: "local\nu1",
 		});
+	});
+
+	it("groups claimed issue numbers per repository for one batched lookup", () => {
+		const a = agent({ id: "a", title: "a", localRepoPath: "/repo/dure" });
+		const b = agent({ id: "b", title: "b", localRepoPath: "/repo/dure" });
+		const claims = [
+			claim({ holder: "ha", sessionId: a.sessionId, issue: "418", branch: "b-a" }),
+			claim({ holder: "hb", sessionId: b.sessionId, issue: "412", branch: "b-b" }),
+		];
+		const targets = collectTeamGithubTargets(matchClaimsByAgent(claims, [a, b]), [a, b]);
+		expect(targets.issuesByRepo).toEqual([
+			{ repoPath: "/repo/dure", numbers: [412, 418] },
+		]);
+		expect(targets.branches).toEqual([
+			{ repoPath: "/repo/dure", branch: "b-a" },
+			{ repoPath: "/repo/dure", branch: "b-b" },
+		]);
 	});
 });

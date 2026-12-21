@@ -181,42 +181,85 @@ const TEAM_CLAIMS = [
 	},
 ];
 
-const ISSUES: Record<string, { number: number; title: string; state: string }> = {
-	"410": { number: 410, title: "Move the old sign-in tokens", state: "OPEN" },
-	"412": { number: 412, title: "Say what went wrong when sign-in fails", state: "OPEN" },
-	"418": { number: 418, title: "Start the app faster after signing in", state: "OPEN" },
-	"419": { number: 419, title: "Remove sessions nobody can open any more", state: "OPEN" },
-	"409": { number: 409, title: "Help page for signing in", state: "OPEN" },
+const ISSUES: Record<
+	string,
+	{ number: number; title: string; state: string; url: string }
+> = {
+	"410": {
+		number: 410,
+		title: "Move the old sign-in tokens",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/issues/410",
+	},
+	"412": {
+		number: 412,
+		title: "Say what went wrong when sign-in fails",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/issues/412",
+	},
+	"418": {
+		number: 418,
+		title: "Start the app faster after signing in",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/issues/418",
+	},
+	"419": {
+		number: 419,
+		title: "Remove sessions nobody can open any more",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/issues/419",
+	},
+	"409": {
+		number: 409,
+		title: "Help page for signing in",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/issues/409",
+	},
 };
 
-const PRS: Record<string, { number: number; title: string; state: string; headRefName: string; url: string }[]> = {
-	"login-fix": [
-		{
-			number: 412,
-			title: "fix: sign-in errors",
-			state: "OPEN",
-			headRefName: "login-fix",
-			url: "https://github.com/hebbianai/dure/pull/412",
-		},
-	],
-	"agent/faster-start": [
-		{
-			number: 418,
-			title: "perf: faster start",
-			state: "OPEN",
-			headRefName: "agent/faster-start",
-			url: "https://github.com/hebbianai/dure/pull/418",
-		},
-	],
-	"agent/docs-site": [
-		{
-			number: 409,
-			title: "docs: sign-in help",
-			state: "OPEN",
-			headRefName: "agent/docs-site",
-			url: "https://github.com/hebbianai/dure/pull/409",
-		},
-	],
+const PRS: Record<
+	string,
+	{
+		number: number;
+		title: string;
+		state: string;
+		url: string;
+		isDraft: boolean;
+		baseRef: string;
+		requestedReviewers: string[];
+		reviewDecision: string;
+	}
+> = {
+	"login-fix": {
+		number: 414,
+		title: "fix: sign-in errors",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/pull/414",
+		isDraft: false,
+		baseRef: "main",
+		requestedReviewers: [],
+		reviewDecision: "",
+	},
+	"agent/faster-start": {
+		number: 420,
+		title: "perf: faster start",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/pull/420",
+		isDraft: false,
+		baseRef: "main",
+		requestedReviewers: [],
+		reviewDecision: "",
+	},
+	"agent/docs-site": {
+		number: 409,
+		title: "docs: sign-in help",
+		state: "MERGED",
+		url: "https://github.com/hebbianai/dure/pull/409",
+		isDraft: false,
+		baseRef: "main",
+		requestedReviewers: [],
+		reviewDecision: "",
+	},
 };
 
 const bridge = (window as unknown as {
@@ -288,23 +331,21 @@ bridge.invoke = (cmd, args) => {
 			});
 		}
 	}
+	if (cmd === "agent_pull_request") {
+		const req = args as { branch?: string } | undefined;
+		const pr = req?.branch ? PRS[req.branch] : undefined;
+		return Promise.resolve(pr ? { kind: "open", ...pr } : { kind: "none" });
+	}
 	if (cmd === "gh_exec") {
 		const req = args as { args?: string[] } | undefined;
 		const argv = req?.args ?? [];
-		if (argv[0] === "issue" && argv[1] === "view" && argv[2] && ISSUES[argv[2]]) {
+		if (argv[0] === "api" && argv[1] === "graphql") {
+			const repository: Record<string, unknown> = {};
+			for (const [key, issue] of Object.entries(ISSUES)) {
+				repository[`i${key}`] = issue;
+			}
 			return Promise.resolve({
-				stdout: JSON.stringify(ISSUES[argv[2]]),
-				stderr: "",
-				code: 0,
-				timed_out: false,
-				missing: false,
-			});
-		}
-		if (argv[0] === "pr" && argv[1] === "list") {
-			const headIdx = argv.indexOf("--head");
-			const branch = headIdx >= 0 ? argv[headIdx + 1] : undefined;
-			return Promise.resolve({
-				stdout: JSON.stringify(branch && PRS[branch] ? PRS[branch] : []),
+				stdout: JSON.stringify({ data: { repository } }),
 				stderr: "",
 				code: 0,
 				timed_out: false,

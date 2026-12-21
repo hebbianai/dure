@@ -333,93 +333,71 @@ export interface GitHubIssueSummary {
 	readonly url?: string;
 }
 
-export interface GitHubBranchPullRequest {
-	readonly number: number;
-	readonly title: string;
-	readonly state: "open" | "closed" | "merged";
-	readonly headRefName: string;
-	readonly url?: string;
-}
+const ISSUE_BATCH_LIMIT = 50;
 
-/** Reads an issue's title and open/closed state from `gh` in a local checkout. */
-export async function ghIssueSummary(
+/** Reads titles and open/closed state for a repository's claimed issue numbers
+ * in one `gh api graphql` call per repository. Returns `null` when `gh` cannot
+ * answer (offline, unauthenticated, or not a GitHub checkout); individual
+ * missing issue numbers are simply omitted from the map. */
+export async function ghIssueSummaries(
 	repoPath: string,
-	number: number,
-): Promise<GitHubIssueSummary | null> {
-	try {
-		const out = await ghExec(
-			["issue", "view", String(number), "--json", "number,title,state,url"],
-			{ repo: repoPath, timeoutMs: 12_000 },
-		);
-		if (out.code !== 0) return null;
-		const raw = JSON.parse(out.stdout) as Record<string, unknown>;
-		if (
-			typeof raw.number !== "number" ||
-			typeof raw.title !== "string" ||
-			typeof raw.state !== "string"
-		) {
-			return null;
-		}
-		return {
-			number: raw.number,
-			title: raw.title,
-			closed: raw.state.toUpperCase() === "CLOSED",
-			...(typeof raw.url === "string" ? { url: raw.url } : {}),
-		};
-	} catch {
-		return null;
-	}
-}
+	numbers: readonly number[],
+): Promise<ReadonlyMap<number, GitHubIssueSummary> | null> {
+	const unique = [...new Set(numbers)]
+		.filter((n) => Number.isInteger(n) && n > 0)
+		.sort((a, b) => a - b)
+		.slice(0, ISSUE_BATCH_LIMIT);
+	if (unique.length === 0) return new Map();
 
-/** Finds the pull request whose head branch is `branch` in a local checkout.
- * Prefers an open pull request when more than one shares the branch name. */
-export async function ghPullRequestForBranch(
-	repoPath: string,
-	branch: string,
-): Promise<GitHubBranchPullRequest | null> {
+	const fields = unique
+		.map((n) => `i${n}:issue(number:${n}){number title state url}`)
+		.join(" ");
+	const query = `query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){${fields}}}`;
+
 	try {
 		const out = await ghExec(
 			[
-				"pr",
-				"list",
-				"--head",
-				branch,
-				"--state",
-				"all",
-				"--json",
-				"number,title,state,url,headRefName",
-				"--limit",
-				"5",
+				"api",
+				"graphql",
+				"-F",
+				"owner=:owner",
+				"-F",
+				"repo=:repo",
+				"-f",
+				`query=${query}`,
 			],
 			{ repo: repoPath, timeoutMs: 12_000 },
 		);
-		if (out.code !== 0) return null;
-		const parsed = JSON.parse(out.stdout);
-		if (!Array.isArray(parsed)) return null;
-		const matching: GitHubBranchPullRequest[] = [];
-		for (const item of parsed) {
-			if (typeof item !== "object" || item === null) continue;
-			const raw = item as Record<string, unknown>;
+		if (out.missing || out.timedOut) return null;
+		// GraphQL returns exit code 1 with partial `data.repository` when one
+		// aliased issue number is NOT_FOUND, so inspect the payload before
+		// treating a non-zero exit as a whole-repository failure.
+		const parsed = JSON.parse(out.stdout) as {
+			data?: { repository?: Record<string, unknown> | null };
+		};
+		const repo = parsed?.data?.repository;
+		if (!repo || typeof repo !== "object") return null;
+
+		const results = new Map<number, GitHubIssueSummary>();
+		for (const n of unique) {
+			const node = repo[`i${n}`];
+			if (!node || typeof node !== "object") continue;
+			const raw = node as Record<string, unknown>;
 			if (
 				typeof raw.number !== "number" ||
 				typeof raw.title !== "string" ||
-				typeof raw.state !== "string" ||
-				raw.headRefName !== branch
+				typeof raw.state !== "string"
 			) {
 				continue;
 			}
-			const upper = raw.state.toUpperCase();
-			const state =
-				upper === "OPEN" ? "open" : upper === "MERGED" ? "merged" : "closed";
-			matching.push({
+			results.set(raw.number, {
 				number: raw.number,
 				title: raw.title,
-				state,
-				headRefName: raw.headRefName,
+				closed: raw.state.toUpperCase() === "CLOSED",
 				...(typeof raw.url === "string" ? { url: raw.url } : {}),
 			});
 		}
-		return matching.find((pr) => pr.state === "open") ?? matching[0] ?? null;
+		return results;
 	} catch {
 		return null;
 	}

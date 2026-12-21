@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
 	createWorkTeamGithubCache,
 	parseClaimIssueNumber,
+	TEAM_GITHUB_REFRESH_MS,
 } from "@/lib/work/workTeamGithub";
 
 describe("parseClaimIssueNumber", () => {
@@ -24,72 +25,97 @@ describe("parseClaimIssueNumber", () => {
 });
 
 describe("createWorkTeamGithubCache", () => {
-	it("caches issue and PR lookups within TTL and deduplicates in-flight calls", async () => {
+	it("batches a repository's issue numbers into one call, caches for 5 minutes, and deduplicates in-flight reads", async () => {
 		let clock = 1000;
-		const fetchIssue = vi.fn().mockResolvedValue({
-			number: 412,
-			title: "Say what went wrong when sign-in fails",
-			closed: false,
-		});
+		const fetchIssues = vi.fn().mockResolvedValue(
+			new Map([
+				[
+					412,
+					{
+						number: 412,
+						title: "Say what went wrong when sign-in fails",
+						closed: false,
+						url: "https://github.com/hebbianai/dure/issues/412",
+					},
+				],
+				[
+					418,
+					{
+						number: 418,
+						title: "Start the app faster after signing in",
+						closed: false,
+					},
+				],
+			]),
+		);
 		const fetchPullRequest = vi.fn().mockResolvedValue({
 			number: 418,
 			title: "fix: sign-in error",
 			state: "open",
-			headRefName: "agent/login-fix",
+			url: "https://github.com/hebbianai/dure/pull/418",
 		});
 		const cache = createWorkTeamGithubCache({
-			fetchIssue,
+			fetchIssues,
 			fetchPullRequest,
 			now: () => clock,
-			successTtlMs: 60_000,
-			failureTtlMs: 30_000,
 		});
 
-		const [a, b] = await Promise.all([
-			cache.ensureIssue("/repo", 412),
-			cache.ensureIssue("/repo", 412),
+		await Promise.all([
+			cache.ensureIssues("/repo", [412, 418, 412]),
+			cache.ensureIssues("/repo", [418]),
 		]);
-		expect(a?.title).toBe("Say what went wrong when sign-in fails");
-		expect(b).toEqual(a);
-		expect(fetchIssue).toHaveBeenCalledTimes(1);
+		expect(fetchIssues).toHaveBeenCalledTimes(1);
+		expect(fetchIssues).toHaveBeenCalledWith("/repo", [412, 418]);
 		expect(cache.peekIssue("/repo", 412)?.title).toBe(
 			"Say what went wrong when sign-in fails",
 		);
+		expect(cache.peekIssue("/repo", 418)?.title).toBe(
+			"Start the app faster after signing in",
+		);
 
-		// Within TTL, returns cached value without refetching.
-		clock += 30_000;
-		await cache.ensureIssue("/repo", 412);
-		expect(fetchIssue).toHaveBeenCalledTimes(1);
+		// Within 5-minute TTL, no extra calls are made.
+		clock += TEAM_GITHUB_REFRESH_MS - 1_000;
+		await cache.ensureIssues("/repo", [412, 418]);
+		expect(fetchIssues).toHaveBeenCalledTimes(1);
 
-		// Past TTL, refreshes.
-		clock += 31_000;
-		await cache.ensureIssue("/repo", 412);
-		expect(fetchIssue).toHaveBeenCalledTimes(2);
+		// Past 5-minute TTL, refreshes in one batched call.
+		clock += 2_000;
+		await cache.ensureIssues("/repo", [412, 418]);
+		expect(fetchIssues).toHaveBeenCalledTimes(2);
 
-		// PR caching works the same way.
+		// PR caching uses the same 5-minute TTL.
 		const pr = await cache.ensurePullRequest("/repo", "agent/login-fix");
 		expect(pr?.number).toBe(418);
 		await cache.ensurePullRequest("/repo", "agent/login-fix");
 		expect(fetchPullRequest).toHaveBeenCalledTimes(1);
 	});
 
-	it("caches failed lookups briefly so gh is not hammered", async () => {
+	it("waits for the next 5-minute refresh after a failure without fast retries", async () => {
 		let clock = 1000;
-		const fetchIssue = vi.fn().mockRejectedValue(new Error("offline"));
+		const fetchIssues = vi.fn().mockRejectedValue(new Error("offline"));
+		const fetchPullRequest = vi.fn().mockRejectedValue(new Error("offline"));
 		const cache = createWorkTeamGithubCache({
-			fetchIssue,
+			fetchIssues,
+			fetchPullRequest,
 			now: () => clock,
-			failureTtlMs: 30_000,
 		});
 
-		expect(await cache.ensureIssue("/repo", 99)).toBeNull();
+		await cache.ensureIssues("/repo", [99]);
 		expect(cache.peekIssue("/repo", 99)).toBeNull();
-		clock += 10_000;
-		expect(await cache.ensureIssue("/repo", 99)).toBeNull();
-		expect(fetchIssue).toHaveBeenCalledTimes(1);
+		expect(await cache.ensurePullRequest("/repo", "agent/x")).toBeNull();
 
-		clock += 25_000;
-		expect(await cache.ensureIssue("/repo", 99)).toBeNull();
-		expect(fetchIssue).toHaveBeenCalledTimes(2);
+		// Still inside the 5-minute window: neither issue nor PR retries.
+		clock += 4 * 60_000;
+		await cache.ensureIssues("/repo", [99]);
+		await cache.ensurePullRequest("/repo", "agent/x");
+		expect(fetchIssues).toHaveBeenCalledTimes(1);
+		expect(fetchPullRequest).toHaveBeenCalledTimes(1);
+
+		// Once 5 minutes pass, the next refresh tries again.
+		clock += 61_000;
+		await cache.ensureIssues("/repo", [99]);
+		await cache.ensurePullRequest("/repo", "agent/x");
+		expect(fetchIssues).toHaveBeenCalledTimes(2);
+		expect(fetchPullRequest).toHaveBeenCalledTimes(2);
 	});
 });

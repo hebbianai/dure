@@ -3,11 +3,11 @@
 // disappears), grouped into Waits for you, In progress, and Finished.
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import type { WorkClaimRecordV1, WorkClaimV1 } from "@/lib/ipc/dureWorkClaims";
-import type {
-	GitHubBranchPullRequest,
-	GitHubIssueSummary,
-} from "@/lib/ipc/github";
-import { parseClaimIssueNumber } from "@/lib/work/workTeamGithub";
+import type { GitHubIssueSummary } from "@/lib/ipc/github";
+import {
+	parseClaimIssueNumber,
+	type TeamBranchPullRequest,
+} from "@/lib/work/workTeamGithub";
 import type { Provider } from "@/types";
 
 /** Finished jobs and ended agents drop out of the Team list after seven days;
@@ -37,6 +37,7 @@ export interface TeamAgentFact {
 
 interface TeamJobPullRequest {
 	readonly number: number;
+	readonly state: "open" | "closed" | "merged";
 	readonly url?: string;
 }
 
@@ -48,6 +49,10 @@ export interface TeamJobRow {
 	/** Second line: the waiting request's own words, or the claim's note when
 	 * `gh` had no answer for an issue claim. */
 	readonly subtitle?: string;
+	/** Issue number when this job is linked to a GitHub issue. */
+	readonly issueNumber?: number;
+	/** Issue URL when GitHub answered with one. */
+	readonly issueUrl?: string;
 	/** Names of the agents working on this job; omitted when the row is an
 	 * unclaimed agent whose title is already its name. */
 	readonly agentTitles: readonly string[];
@@ -77,7 +82,7 @@ export interface TeamGithubLookup {
 	pullRequest(
 		repoPath: string,
 		branch: string,
-	): GitHubBranchPullRequest | null | undefined;
+	): TeamBranchPullRequest | null | undefined;
 }
 
 /** Normalizes a worktree path across platforms and trailing separators. */
@@ -124,18 +129,24 @@ export function matchClaimsByAgent(
 	return matched;
 }
 
-/** Distinct `(repoPath, issueNumber)` and `(repoPath, branch)` lookups needed
- * for the managed agents' claims. */
+/** Distinct issue numbers grouped by repository (for one `gh` call per repo)
+ * and distinct `(repoPath, branch)` lookups needed for the managed agents'
+ * claims. */
 export function collectTeamGithubTargets(
 	claimsByAgent: ReadonlyMap<string, WorkClaimRecordV1>,
 	agents: readonly TeamAgentFact[],
 ): {
-	readonly issues: readonly { readonly repoPath: string; readonly number: number }[];
-	readonly branches: readonly { readonly repoPath: string; readonly branch: string }[];
+	readonly issuesByRepo: readonly {
+		readonly repoPath: string;
+		readonly numbers: readonly number[];
+	}[];
+	readonly branches: readonly {
+		readonly repoPath: string;
+		readonly branch: string;
+	}[];
 } {
-	const issueSeen = new Set<string>();
+	const issuesByRepoMap = new Map<string, Set<number>>();
 	const branchSeen = new Set<string>();
-	const issues: { repoPath: string; number: number }[] = [];
 	const branches: { repoPath: string; branch: string }[] = [];
 
 	for (const agent of agents) {
@@ -144,21 +155,36 @@ export function collectTeamGithubTargets(
 		if (!record) continue;
 		const number = parseClaimIssueNumber(record.claim.issue);
 		if (number !== undefined) {
-			const key = `${agent.localRepoPath}\0${number}`;
-			if (!issueSeen.has(key)) {
-				issueSeen.add(key);
-				issues.push({ repoPath: agent.localRepoPath, number });
+			let set = issuesByRepoMap.get(agent.localRepoPath);
+			if (!set) {
+				set = new Set<number>();
+				issuesByRepoMap.set(agent.localRepoPath, set);
 			}
+			set.add(number);
 		}
 		if (record.claim.branch) {
 			const key = `${agent.localRepoPath}\0${record.claim.branch}`;
 			if (!branchSeen.has(key)) {
 				branchSeen.add(key);
-				branches.push({ repoPath: agent.localRepoPath, branch: record.claim.branch });
+				branches.push({
+					repoPath: agent.localRepoPath,
+					branch: record.claim.branch,
+				});
 			}
 		}
 	}
-	return { issues, branches };
+
+	const issuesByRepo = [...issuesByRepoMap.entries()]
+		.sort(([a], [b]) => a.localeCompare(b))
+		.map(([repoPath, set]) => ({
+			repoPath,
+			numbers: [...set].sort((a, b) => a - b),
+		}));
+	branches.sort(
+		(a, b) =>
+			a.repoPath.localeCompare(b.repoPath) || a.branch.localeCompare(b.branch),
+	);
+	return { issuesByRepo, branches };
 }
 
 interface JobGroup {
@@ -298,7 +324,11 @@ export function buildWorkTeamJobs({
 			const pr = github.pullRequest(agent.localRepoPath, record.claim.branch);
 			if (pr && !prSeen.has(pr.number)) {
 				prSeen.add(pr.number);
-				pullRequests.push({ number: pr.number, ...(pr.url ? { url: pr.url } : {}) });
+				pullRequests.push({
+					number: pr.number,
+					state: pr.state,
+					...(pr.url ? { url: pr.url } : {}),
+				});
 			}
 		}
 
@@ -352,6 +382,10 @@ export function buildWorkTeamJobs({
 			key: group.key,
 			title,
 			...(subtitle ? { subtitle } : {}),
+			...(group.issueNumber === undefined
+				? {}
+				: { issueNumber: group.issueNumber }),
+			...(issueSummary?.url ? { issueUrl: issueSummary.url } : {}),
 			agentTitles: showAgentLine ? groupAgents.map((agent) => agent.title) : [],
 			pullRequests,
 			provider: primary.provider,

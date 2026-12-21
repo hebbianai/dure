@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
+import { DisclosureChevron } from "@/components/ui/disclosure-chevron";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useWorkSideTeam } from "@/components/work/useWorkSideTeam";
 import { listOf, t } from "@/lib/i18n";
@@ -18,6 +19,21 @@ function formatJobTime(row: TeamJobRow, nowMs: number): string | undefined {
 		? clockTime(row.atMs)
 		: dayLabel(row.atMs, nowMs);
 }
+
+function pullRequestLabel(
+	pr: TeamJobRow["pullRequests"][number],
+): string {
+	if (pr.state === "merged") {
+		return t("work.side.team.prMerged", { number: pr.number });
+	}
+	if (pr.state === "closed") {
+		return t("work.side.team.prClosed", { number: pr.number });
+	}
+	return t("work.side.team.pr", { number: pr.number });
+}
+
+const NUMBER_CHIP_CLASS =
+	"inline-flex items-center rounded border border-border/70 bg-background/60 px-1.5 py-px text-[10px] leading-4 text-muted-foreground tabular-nums";
 
 /** The Team tab of a conversation's right side (#2651): one row per job for
  * an agent that manages others, grouped into Waits for you, In progress, and
@@ -69,9 +85,10 @@ export function WorkSideTeam({ agent }: { agent: Agent }) {
 							type="button"
 							aria-expanded={finishedOpen}
 							onClick={() => setFinishedOpen((open) => !open)}
-							className="self-start rounded-md px-2 py-1 pl-7 text-left text-meta font-medium text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground"
+							className="inline-flex self-start items-center gap-1.5 rounded-md py-1 pr-2 pl-2.5 text-left text-meta font-medium text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground"
 						>
-							{t("work.side.team.finished", { count: finished.length })}
+							<DisclosureChevron open={finishedOpen} />
+							<span>{t("work.side.team.finished", { count: finished.length })}</span>
 						</button>
 						{finishedOpen && (
 							<ul className="flex flex-col gap-0.5">
@@ -129,7 +146,10 @@ function TeamRow({
 	const when = formatJobTime(row, nowMs);
 	const agentsLabel =
 		row.agentTitles.length > 0 ? listOf(row.agentTitles) : undefined;
-	const hasMeta = agentsLabel !== undefined || row.pullRequests.length > 0;
+	const showIssueNumber =
+		row.issueNumber !== undefined && row.title !== `#${row.issueNumber}`;
+	const hasMeta =
+		agentsLabel !== undefined || showIssueNumber || row.pullRequests.length > 0;
 
 	return (
 		<li className="relative rounded-md transition-colors hover:bg-glass-tint-hover">
@@ -177,8 +197,29 @@ function TeamRow({
 					{hasMeta && (
 						<div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-1.5 text-meta text-muted-foreground">
 							{agentsLabel && <span className="truncate">{agentsLabel}</span>}
-							{row.pullRequests.map((pr) =>
-								pr.url ? (
+							{showIssueNumber &&
+								(row.issueUrl ? (
+									<button
+										type="button"
+										onClick={(event) => {
+											event.stopPropagation();
+											void openExternalUrl(row.issueUrl!);
+										}}
+										className={cn(
+											NUMBER_CHIP_CLASS,
+											"pointer-events-auto relative z-10 hover:border-border hover:text-foreground",
+										)}
+									>
+										{`#${row.issueNumber}`}
+									</button>
+								) : (
+									<span className={NUMBER_CHIP_CLASS}>
+										{`#${row.issueNumber}`}
+									</span>
+								))}
+							{row.pullRequests.map((pr) => {
+								const label = pullRequestLabel(pr);
+								return pr.url ? (
 									<button
 										key={pr.number}
 										type="button"
@@ -186,19 +227,19 @@ function TeamRow({
 											event.stopPropagation();
 											void openExternalUrl(pr.url!);
 										}}
-										className="pointer-events-auto relative z-10 inline-flex items-center rounded border border-border/70 bg-background/60 px-1.5 py-px text-[10px] leading-4 text-muted-foreground tabular-nums hover:border-border hover:text-foreground"
+										className={cn(
+											NUMBER_CHIP_CLASS,
+											"pointer-events-auto relative z-10 hover:border-border hover:text-foreground",
+										)}
 									>
-										{`#${pr.number}`}
+										{label}
 									</button>
 								) : (
-									<span
-										key={pr.number}
-										className="inline-flex items-center rounded border border-border/70 bg-background/60 px-1.5 py-px text-[10px] leading-4 text-muted-foreground tabular-nums"
-									>
-										{`#${pr.number}`}
+									<span key={pr.number} className={NUMBER_CHIP_CLASS}>
+										{label}
 									</span>
-								),
-							)}
+								);
+							})}
 						</div>
 					)}
 				</div>
