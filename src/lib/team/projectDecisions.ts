@@ -36,7 +36,7 @@ export interface HeldDecisions {
 
 /** A keep the backend took: the decision's number, and the oldest of the
  * project's, when this one pushed it out. */
-export interface KeptDecision {
+interface KeptDecision {
 	number: number;
 	left?: TeamDecision;
 }
