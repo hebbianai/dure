@@ -2,6 +2,12 @@ use serde_json::{Value, json};
 
 pub(crate) const THREAD_ATTACH_METHOD: &str = "dure/thread/attach";
 pub(crate) const THREAD_ATTACH_CAPABILITY: &str = "/dureConnectionDriver/threadAttach";
+/// What a driver tells its backend of a message from Codex too large to pass
+/// on, which it refused in its place (#3099): `kind` (`reply`, `request` or
+/// `notification`), Codex's `method` and `id` when it had them, and its size
+/// in `bytes`. A backend that doesn't read it lets it go, as it names no
+/// thread.
+pub(crate) const UPSTREAM_REFUSED_METHOD: &str = "dure/upstream/refused";
 
 pub(crate) fn advertise_thread_attach(initialize_result: &mut Value) -> bool {
     let Some(result) = initialize_result.as_object_mut() else {
