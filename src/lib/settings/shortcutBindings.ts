@@ -10,6 +10,10 @@ import {
   type Shortcut,
   shortcutDefinition,
 } from "@/lib/settings/settingsShortcuts";
+import {
+  detectDesktopPlatform,
+  type DesktopPlatform,
+} from "@/lib/workspace/desktop/desktopPlatform";
 
 /** 동시에 누르는 한 조합. 표시용 키캡 문자열의 배열과 1:1로 대응한다. */
 export interface KeyChord {
@@ -28,6 +32,38 @@ export type ShortcutOverrides = Readonly<Record<string, ShortcutOverride>>;
 const MOD = "⌘";
 const SHIFT = "⇧";
 const ALT = "⌥";
+
+const NON_MAC_MODIFIER_LABELS: Record<string, string> = {
+  [MOD]: "Ctrl",
+  [SHIFT]: "Shift",
+  [ALT]: "Alt",
+};
+
+/** Turn one canonical shortcut keycap label into the current desktop's label. */
+function platformShortcutLabel(
+  label: string,
+  platform: DesktopPlatform = detectDesktopPlatform(),
+): string {
+  if (platform === "macos") return label;
+  return NON_MAC_MODIFIER_LABELS[label] ?? label;
+}
+
+/** Turn a keycap sequence into the current desktop's labels. */
+export function platformShortcutLabels(
+  labels: readonly string[],
+  platform: DesktopPlatform = detectDesktopPlatform(),
+): string[] {
+  return labels.map((label) => platformShortcutLabel(label, platform));
+}
+
+/** Format a keycap sequence as one inline hint ("⌘⇧K" on macOS, "Ctrl+Shift+K" elsewhere). */
+export function formatShortcutLabels(
+  labels: readonly string[],
+  platform: DesktopPlatform = detectDesktopPlatform(),
+): string {
+  const localized = platformShortcutLabels(labels, platform);
+  return platform === "macos" ? localized.join("") : localized.join("+");
+}
 
 /** 키캡 라벨 → 주 키 이름. 카탈로그가 쓰는 기호를 이벤트 key와 잇는다. */
 const LABEL_TO_KEY: Record<string, string> = {
@@ -55,9 +91,10 @@ const KEY_TO_LABEL: Record<string, string> = {
 export function chordFromLabels(labels: readonly string[]): KeyChord | null {
   const chord: KeyChord = { mod: false, shift: false, alt: false, key: "" };
   for (const label of labels) {
-    if (label === MOD) chord.mod = true;
-    else if (label === SHIFT) chord.shift = true;
-    else if (label === ALT) chord.alt = true;
+    const normalized = label.toLowerCase();
+    if (label === MOD || normalized === "ctrl") chord.mod = true;
+    else if (label === SHIFT || normalized === "shift") chord.shift = true;
+    else if (label === ALT || normalized === "alt") chord.alt = true;
     else if (label === "…") return null; // 범위 표기(⌘1…⌘9)는 단일 조합이 아니다
     else chord.key = (LABEL_TO_KEY[label] ?? label).toLowerCase();
   }
@@ -65,11 +102,14 @@ export function chordFromLabels(labels: readonly string[]): KeyChord | null {
 }
 
 /** KeyChord → 키캡 시퀀스. 표시 순서는 ⌘ ⇧ ⌥ 다음 주 키로 고정한다. */
-export function chordToLabels(chord: KeyChord): string[] {
+export function chordToLabels(
+  chord: KeyChord,
+  platform: DesktopPlatform = detectDesktopPlatform(),
+): string[] {
   const labels: string[] = [];
-  if (chord.mod) labels.push(MOD);
-  if (chord.shift) labels.push(SHIFT);
-  if (chord.alt) labels.push(ALT);
+  if (chord.mod) labels.push(platformShortcutLabel(MOD, platform));
+  if (chord.shift) labels.push(platformShortcutLabel(SHIFT, platform));
+  if (chord.alt) labels.push(platformShortcutLabel(ALT, platform));
   const main = KEY_TO_LABEL[chord.key] ?? chord.key.toUpperCase();
   labels.push(main);
   return labels;
@@ -201,6 +241,7 @@ export function isRebindable(shortcut: Shortcut): boolean {
 export function resolveShortcuts(
   overrides: ShortcutOverrides,
   catalog: readonly Shortcut[] = allShortcuts(),
+  platform: DesktopPlatform = detectDesktopPlatform(),
 ): ResolvedShortcut[] {
   return catalog.map((shortcut) => {
     // 범위 표기(⌘1…⌘9)는 단일 조합으로 못 쓰지만 "할당이 없는" 것은 아니다 —
@@ -215,7 +256,13 @@ export function resolveShortcuts(
       chord,
       modified: hasOverride && !chordEquals(chord, base),
       unassigned: rebindable && chord === null,
-      keys: chord ? [chordToLabels(chord)] : hasOverride ? [] : shortcut.keys,
+      keys: chord
+        ? [chordToLabels(chord, platform)]
+        : hasOverride
+          ? []
+          : shortcut.keys.map((sequence) =>
+              platformShortcutLabels(sequence, platform),
+            ),
     };
   });
 }

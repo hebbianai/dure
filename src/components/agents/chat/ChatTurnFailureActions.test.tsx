@@ -1,12 +1,6 @@
 // @vitest-environment jsdom
 
-import {
-	act,
-	cleanup,
-	fireEvent,
-	render,
-	screen,
-} from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentChatSurface } from "@/components/agents/chat/AgentChatSurface";
 import { useChatLaunchSelectionOwner } from "@/components/agents/chat/useChatLaunchSelectionOwner";
@@ -288,7 +282,6 @@ describe("a failed turn's actions", () => {
 				session={failedSession(rows)}
 				recovery={{
 					manageAccounts: vi.fn(),
-					handedOff: { fromName: "work", toName: "spare", resend: vi.fn() },
 					moves,
 				}}
 			/>,
@@ -310,13 +303,6 @@ describe("a failed turn's actions", () => {
 				to: t("agents.chat.recovery.moveSideUnknown", { account: "spare" }),
 			}),
 		]);
-		// The named move says where it went; the handoff adds no second line.
-		expect(
-			screen.queryByText(
-				t("agents.chat.recovery.handedOff", { from: "work", to: "spare" }),
-			),
-		).toBeNull();
-		expect(button(t("agents.chat.recovery.resend"))).toBeTruthy();
 	});
 
 	it("offer sign-in and switch for an expired sign-in, and nothing for a generic failure", () => {
@@ -363,33 +349,14 @@ describe("a failed turn's actions", () => {
 		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
 	});
 
-	it("say where a handoff moved the conversation and resend the failed message on request", async () => {
-		const resend = vi
-			.fn()
-			.mockRejectedValueOnce(new Error("agent_chat_turn_already_pending"));
-		const value = failedSession(failedTurns({ reason: "usage_limit" }));
+	it("offer nothing more once a move to another account answered the failure", () => {
 		render(
 			<AgentChatSurface
-				session={value}
-				recovery={{
-					manageAccounts: vi.fn(),
-					handedOff: { fromName: "personal", toName: "work", resend },
-				}}
+				session={failedSession(failedTurns({ reason: "usage_limit" }))}
+				recovery={{ manageAccounts: vi.fn(), answered: true }}
 			/>,
 		);
-		expect(
-			screen.getByText(
-				t("agents.chat.recovery.handedOff", { from: "personal", to: "work" }),
-			),
-		).toBeTruthy();
-		// A handled failure offers no account action of its own.
-		expect(button(t("agents.chat.recovery.manageAccounts"))).toBeNull();
-		// A rejected resend settles without submitting another request.
-		await act(async () => {
-			fireEvent.click(button(t("agents.chat.recovery.resend"))!);
-		});
-		expect(resend).toHaveBeenCalledOnce();
-		expect(value.send).not.toHaveBeenCalled();
+		expect(document.querySelector("[data-turn-failure-actions]")).toBeNull();
 	});
 
 	const runtimeOutdated = () =>

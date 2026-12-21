@@ -90,19 +90,31 @@ impl BackendChats {
     where
         W: Future<Output = Result<Value, BackendDispatchError>> + Send + 'static,
     {
-        let backend = self.backend()?;
-        let permit = backend
-            .admit_request(operation, &self.slots)
-            .map_err(failure)?;
+        self.run_full(operation, within, asks, work)
+            .map_err(failure)
+    }
+
+    /// The same admission, retaining Run's refusal details and retry disposition.
+    pub(super) fn run_full<W>(
+        &self,
+        operation: &str,
+        within: Duration,
+        asks: Asks<'_>,
+        work: impl FnOnce(Arc<ServiceState>) -> W,
+    ) -> Result<Value, BackendDispatchError>
+    where
+        W: Future<Output = Result<Value, BackendDispatchError>> + Send + 'static,
+    {
+        let backend = self.backend.upgrade().ok_or_else(|| {
+            BackendDispatchError::retry_same("recovering", "This computer's backend is closing")
+        })?;
+        let permit = backend.admit_request(operation, &self.slots)?;
         let policy =
             request_execution::policy_for(operation, REQUEST_DEADLINE, WORKFLOW_REQUEST_DEADLINE)
                 .within(within);
         let work = Box::pin(work(backend));
         if !asks.may_go_on() {
-            return Err(BackendFailure {
-                code: "phone_not_paired".into(),
-                message: ENDED.into(),
-            });
+            return Err(BackendDispatchError::terminal("phone_not_paired").with_message(ENDED));
         }
         let outcome = self.runtime.block_on(request_execution::execute(
             policy,
@@ -110,7 +122,7 @@ impl BackendChats {
             std::future::pending(),
             work,
         ));
-        execution_result(outcome).map_err(failure)
+        execution_result(outcome)
     }
 
     /// Changes told by `follow`, which runs until it ends or nobody listens.
@@ -218,10 +230,11 @@ impl ChatBackend for BackendChats {
     ) -> Result<Value, BackendFailure> {
         let asked = operation.to_string();
         self.run(operation, within, asks, |backend| async move {
-            // The phone reads Dure's notices typed (#2012, #1799); an older
-            // phone draws each as the message it was. Its own sends are the
-            // person's (#2239), which the hub says.
-            child_result_notices::serve(&backend, &asked, &body, ReadForm::V9, origin)
+            // The phone reads Dure's notices typed (#2012, #1799, #2790),
+            // each kind it doesn't know by its summary; an older phone draws
+            // each as the message it was. Its own sends are the person's
+            // (#2239), which the hub says.
+            child_result_notices::serve(&backend, &asked, &body, ReadForm::V10, origin)
                 .await
                 .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
                 .map_err(agent_conversation_api_error)

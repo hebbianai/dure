@@ -65,7 +65,11 @@ import type {
 	AppCommandContext,
 	AppCommandRequest,
 } from "@/lib/commands/appCommands";
-import { chordToLabels, shortcutChord } from "@/lib/settings/shortcutBindings";
+import {
+	chordToLabels,
+	formatShortcutLabels,
+	shortcutChord,
+} from "@/lib/settings/shortcutBindings";
 import { runWorkspaceCommand } from "@/lib/workspace/workspaceCommand";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -393,7 +397,9 @@ export function NativeSearchDialog({
 						}}
 					/>
 					{paletteChord && (
-						<Kbd size="sm">{chordToLabels(paletteChord).join("")}</Kbd>
+						<Kbd size="sm">
+							{formatShortcutLabels(chordToLabels(paletteChord))}
+						</Kbd>
 					)}
 				</div>
 

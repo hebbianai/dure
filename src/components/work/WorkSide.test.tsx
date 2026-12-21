@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import type { WorkRow } from "@/components/work/useWorkConversations";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import { useStore } from "@/store";
@@ -263,15 +264,44 @@ describe("WorkSide right panel", () => {
 		expect(screen.getByRole("dialog", { name: t("common.agentRename.title") })).toBeTruthy();
 	});
 
-	it("opens directly at About when clicking the agent name in the conversation head", () => {
+	it("opens the About tab from the agent name menu in the conversation head", () => {
 		renderConversation(directRow(agentA));
 
-		fireEvent.click(screen.getByRole("button", { name: agentA.name }));
+		fireEvent.keyDown(screen.getByRole("button", { name: agentA.name }), { key: "Enter" });
+		fireEvent.click(screen.getByRole("menuitem", { name: t("work.side.tab.about") }));
+		expect(screen.queryByRole("menu")).toBeNull();
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
 		expect(
 			within(aside).getByRole("tab", { name: t("work.side.tab.about") }).getAttribute("aria-selected"),
 		).toBe("true");
 		expect(within(aside).getByTestId("account-switcher").getAttribute("data-variant")).toBe("value");
+	});
+
+	it("shows 'N working' in the head when managed agents work and opens Team on click", () => {
+		const managedWorker: Agent = {
+			...agentB,
+			runParent: { agentId: agentA.id },
+		};
+		useStore.setState({
+			projects: [project],
+			agents: [agentA, managedWorker],
+		});
+		useAgentAttention.setState({
+			displayStates: {
+				[managedWorker.id]: "working",
+			},
+		});
+
+		renderConversation(directRow(agentA));
+		const workingButton = screen.getByRole("button", {
+			name: t("agents.row.managedWorking", { n: 1 }),
+		});
+		fireEvent.click(workingButton);
+
+		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
+		expect(
+			within(aside).getByRole("tab", { name: t("work.side.tab.team") }).getAttribute("aria-selected"),
+		).toBe("true");
 	});
 
 	it("hides Update in About when the agent is already current", () => {

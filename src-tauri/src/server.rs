@@ -75,6 +75,7 @@ const SERVER_CAPABILITIES: &[&str] = &[
     "worktree.presentation_export_v1",
     "browser.presentation_v1",
     "unopened_agents.visibility_v1",
+    "work.list_v1",
     "agent.launch_preference_v1",
     "agent.launch_account_v1",
     "agent.run_background_v1",
@@ -302,6 +303,14 @@ const FRONTEND_ROUTES: &[FrontendRoute] = &[
         method: Method::Post,
         path: "/agents/unopened/visibility",
         action: "agents.unopened.visibility",
+        waits_for_receipt: true,
+        scope: RouteScope::Control,
+        destructive: false,
+    },
+    FrontendRoute {
+        method: Method::Post,
+        path: "/work/list",
+        action: "work.list",
         waits_for_receipt: true,
         scope: RouteScope::Control,
         destructive: false,
@@ -2253,6 +2262,17 @@ mod tests {
     }
 
     #[test]
+    fn work_list_controls_are_correlated_and_never_destructive() {
+        let route = frontend_route(&Method::Post, "/work/list").unwrap();
+        assert_eq!(route.action, "work.list");
+        assert!(route.waits_for_receipt);
+        assert_eq!(route.scope, RouteScope::Control);
+        assert!(!route.destructive);
+        assert_eq!(frontend_action(&Method::Get, "/work/list"), None);
+        assert!(SERVER_CAPABILITIES.contains(&"work.list_v1"));
+    }
+
+    #[test]
     fn unopened_visibility_is_correlated_non_destructive_app_control() {
         let route = frontend_route(&Method::Post, "/agents/unopened/visibility").unwrap();
         assert_eq!(route.action, "agents.unopened.visibility");
@@ -2786,6 +2806,7 @@ mod tests {
                 "worktree.presentation_export_v1",
                 "browser.presentation_v1",
                 "unopened_agents.visibility_v1",
+                "work.list_v1",
                 "agent.launch_preference_v1",
                 "agent.launch_account_v1",
                 "agent.run_background_v1",

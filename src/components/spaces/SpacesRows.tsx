@@ -52,7 +52,10 @@ import {
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentNotificationsMuted } from "@/lib/agents/agentNotificationMute";
 import { agentRecoveryNote } from "@/lib/agents/agentRowModel";
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import {
+  type AgentDisplayState,
+  recoveryAdjustedDisplayState,
+} from "@/lib/agents/agentStateModel";
 import type { ProviderConversationRecord } from "@/lib/agents/providerConversationDiscovery";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -655,7 +658,11 @@ export const UnopenedAgentRow = memo(function UnopenedAgentRow({
               <AgentActivityGlyph
                 size={14}
                 provider={agent.provider}
-                activity={displayState}
+                activity={
+                  displayState
+                    ? recoveryAdjustedDisplayState(displayState, continuesAtMs)
+                    : displayState
+                }
                 unread={unread}
               />
             </span>

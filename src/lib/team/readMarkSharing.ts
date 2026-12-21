@@ -33,16 +33,19 @@ export function readReadMark(value: unknown): ReadMark | undefined {
 /** The stores of this window that share what is read in them. */
 const sharing = new Set<TeamClientStore>();
 
+/** Also used when the Work list marks a conversation read without opening it. */
+export function shareReadMark(mark: ReadMark, source?: TeamClientStore): void {
+	for (const other of sharing) if (other !== source) other.heardReadMark(mark);
+	tellWindows(READ_MARK_EVENT, mark);
+}
+
 /** Tells every other store, in this window and the others, what the person
  * reads in `store`, and shows read in it what they read in another, until
  * the returned stop. */
 export function shareReadMarks(store: TeamClientStore): () => void {
 	const own = currentWindowLabel();
 	sharing.add(store);
-	const stopTelling = store.observeReadMarks((mark) => {
-		for (const other of sharing) if (other !== store) other.heardReadMark(mark);
-		tellWindows(READ_MARK_EVENT, mark);
-	});
+	const stopTelling = store.observeReadMarks((mark) => shareReadMark(mark, store));
 	const stopHearing = hearWindows(
 		READ_MARK_EVENT,
 		readReadMark,

@@ -45,6 +45,7 @@ import { attachTerminalScroll } from "./terminalScroll";
 import { terminalContentBox } from "./terminalBox";
 import { DRAWER_LIFT_PROPERTY } from "./transcriptLift";
 import { createTerminalPaste, type TerminalPasteContent } from "./terminalPaste";
+import { createTerminalContentNotice } from "./terminalContentNotice";
 import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { terminalViewportSelectionText } from "@/lib/terminal/presentation/terminalViewportSelection";
 import { TERMINAL_INPUT_ATTRIBUTE } from "@/lib/terminal/interaction/terminalInputMarker";
@@ -199,10 +200,13 @@ export function mountStructuredTerminal(
   input.spellcheck = false;
   input.setAttribute("autocorrect", "off");
   input.disabled = !writable;
+  const noticeSlot = document.createElement("div");
+  noticeSlot.className = "structured-terminal__notice-slot";
   const notice = document.createElement("div");
   notice.className = "structured-terminal__notice";
   notice.hidden = true;
-  host.replaceChildren(grid, input, notice);
+  noticeSlot.append(notice);
+  host.replaceChildren(noticeSlot, grid, input);
   const scrollToBottomButton = element("button", "terminal__scroll-to-bottom");
   scrollToBottomButton.type = "button";
   scrollToBottomButton.setAttribute("aria-label", t("terminal.chrome.scrollToBottom"));
@@ -243,25 +247,40 @@ export function mountStructuredTerminal(
 
   /** Transient notices expire; a retired attachment needs an explicit new attach. */
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  let noticeKind: "actionable" | "content_reduced" | undefined;
   const clearNotice = () => {
     if (unavailable !== undefined) return;
+    if (noticeTimer !== undefined) {
+      clearTimeout(noticeTimer);
+      noticeTimer = undefined;
+    }
+    noticeKind = undefined;
     notice.hidden = true;
     notice.textContent = "";
   };
-  const writeNotice = (text: string) => {
+  const showNotice = (text: string, kind: "actionable" | "content_reduced") => {
     if (disposed || unavailable !== undefined) return;
+    if (kind === "content_reduced" && noticeKind === "actionable") return;
+    noticeKind = kind;
     notice.textContent = text;
     notice.hidden = false;
     if (noticeTimer !== undefined) clearTimeout(noticeTimer);
     noticeTimer = setTimeout(clearNotice, NOTICE_LINGER_MS);
   };
+  const writeNotice = (text: string) => showNotice(text, "actionable");
+  const contentNotice = createTerminalContentNotice(() =>
+    showNotice(t("terminal.chrome.contentReduced"), "content_reduced"),
+  );
   notice.addEventListener("click", clearNotice);
   const fail = (detail: string, connectionLost = false) => {
     if (disposed || unavailable !== undefined) return;
     unavailable = detail;
+    contentNotice.dispose();
     showScrollControl(false);
     input.disabled = true;
     if (noticeTimer !== undefined) clearTimeout(noticeTimer);
+    noticeTimer = undefined;
+    noticeKind = undefined;
     // The caller owns the persistent banner when it projects this failure.
     notice.textContent = options.onUnavailable ? "" : detail;
     notice.hidden = options.onUnavailable !== undefined;
@@ -494,6 +513,7 @@ export function mountStructuredTerminal(
     );
     if (reduced.status === "applied") {
       replica = reduced.replica;
+      contentNotice.observe(replica.frame?.frame.contentReduced === true);
       paint();
     } else if (reduced.status === "receipt" && reduced.receipt.kind === "input") {
       if (reduced.terminalEpoch !== replica.terminalEpoch) return true;
@@ -635,6 +655,7 @@ export function mountStructuredTerminal(
       stopTouchScroll();
       host.removeEventListener("scroll", readScrollPosition);
       scrollToBottomButton.remove();
+      contentNotice.dispose();
       if (noticeTimer !== undefined) clearTimeout(noticeTimer);
       host.removeEventListener("click", focus);
       renderer.clear(grid);

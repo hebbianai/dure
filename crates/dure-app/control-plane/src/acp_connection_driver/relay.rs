@@ -19,8 +19,8 @@ const MAX_OPEN_BYTES: usize = MAX_BYTES;
 
 /// The driver's own methods. ACP leaves names that start with `_` to
 /// extensions, so none can collide with one of the protocol's.
-pub(super) const PROMPT_STATUS_METHOD: &str = "_dure/prompt_status";
-pub(super) const OPEN_REQUESTS_METHOD: &str = "_dure/open_requests";
+pub(crate) const PROMPT_STATUS_METHOD: &str = "_dure/prompt_status";
+pub(crate) const OPEN_REQUESTS_METHOD: &str = "_dure/open_requests";
 
 /// The client methods a managed Chat runtime sends on. Signing in and out
 /// stay with Dure's own account flows, so `authenticate` is not among them.

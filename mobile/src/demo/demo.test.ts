@@ -116,6 +116,21 @@ describe("demo backend", () => {
   it("refuses commands it does not know by name", async () => {
     await expect(demoInvoke("no_such_command")).rejects.toMatchObject({ code: "demo_unsupported" });
   });
+
+  it("keeps New unavailable on a demo computer without its capability", async () => {
+    const before = await demoInvoke<HubProbe>("hub_open", { id: STUDIO_HUB_ID });
+    expect(before.agent_spawn).toBeUndefined();
+    for (const command of ["hub_agent_spawn_offer", "hub_agent_spawn_start", "hub_agent_spawn_status"]) {
+      await expect(demoInvoke(command, { id: STUDIO_HUB_ID })).resolves.toMatchObject({
+        hub_agent_spawn_version: 1,
+        error: { code: "backend_expectation_mismatch", disposition: "terminal" },
+      });
+    }
+    const after = await demoInvoke<HubProbe>("hub_open", { id: STUDIO_HUB_ID });
+    expect(after.sessions.map((session) => session.session_id)).toEqual(
+      before.sessions.map((session) => session.session_id),
+    );
+  });
 });
 
 describe("demo terminal", () => {
