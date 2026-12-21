@@ -7,11 +7,11 @@ import {
   readProcessTable,
   readResponsibleProcessId,
 } from "./app-bundle-identity.mjs";
-import { loadAppControlDescriptor } from "./app-control-location.mjs";
+import { appRootDirectory, ensureAppRoot, loadAppControlDescriptor } from "./app-control-location.mjs";
 import { callerAgent } from "./caller-agent.mjs";
 import { agentDisplayName } from "./client-registry.mjs";
 import { COMPUTER_HELP, parseComputerArgs } from "./computer-options.mjs";
-import { clickMacMenu, runMacComputerInput } from "./macos-computer-input.mjs";
+import { runMacComputerInput } from "./macos-computer-input.mjs";
 import { captureOptions, describeTree, desktopState } from "./macos-desktop.mjs";
 import { spawnSync } from "./program-launch.mjs";
 
@@ -63,25 +63,29 @@ function runSubcommand(options, controlDirectory) {
     case "tree":
     case "press":
     case "fill":
+    case "menu":
     case "activate":
     case "type":
     case "key": {
       let receipt;
       try {
+        if (process.platform === "darwin" && (sub !== "tree" || options.full)) {
+          const root = appRootDirectory();
+          ensureAppRoot(root);
+          options.lockRoot = join(root, "computer-input");
+        }
         receipt = runMacComputerInput(options);
       } catch (error) {
         throw /permission/i.test(error.message) ? denied(error.message) : error;
       }
       if (sub === "tree") return describeTree(receipt.tree, app ?? `PID ${receipt.pid}`);
+      if (sub === "menu") return `\x1b[32m✓\x1b[0m ${app}: ${options.menu} > ${options.item}`;
       if (sub === "press" || sub === "fill") {
         return `${sub === "press" ? "Observed a change after pressing" : "Verified the field value in"} ${app ?? "app"} (PID ${receipt.pid})`;
       }
       const action = sub === "activate" ? "Activated" : `Dispatched ${receipt.focusMode} input to`;
       return `${action} ${app ?? "app"} (PID ${receipt.pid})`;
     }
-    case "menu":
-      clickMacMenu(options, osa);
-      return `\x1b[32m✓\x1b[0m ${app}: ${options.menu} > ${options.item}`;
     case "window":
     case "screenshot": {
       const selector = captureOptions(options, osa);

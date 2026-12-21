@@ -50,6 +50,7 @@ export const work: Record<string, string> = {
 	"work.conversation.openPane": "작업창 열기",
 	"work.conversation.nothingYet": "아직 아무것도 없습니다. 이 에이전트가 하는 말이 여기에 표시됩니다.",
 	"work.conversation.reading": "읽는 중…",
+	"work.conversation.copySessionId": "세션 ID 복사",
 	"work.new.title": "새로 만들기",
 	"work.new.draft": "초안",
 	"work.new.agent": "새 에이전트",

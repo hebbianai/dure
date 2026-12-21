@@ -60,7 +60,7 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # 에이전트가 당신에게 전할 것이 있을 때 실행하는 명령:
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [리드 에이전트로 팀 운영하기 →](https://docs.dureai.dev/ko/lead-agent-team) · [CLI 실행과 예약](https://docs.dureai.dev/ko/cli-and-automation) · [메시지와 판단 요청](https://docs.dureai.dev/ko/orchestration)
@@ -107,7 +107,7 @@ Dure는 무료이고 Apache-2.0 오픈소스입니다. 이미 설치한 코딩 �
 
 설치된 코딩 에이전트 CLI와 기존 프로바이더 계정을 그대로 사용하세요. 모델 이용권, 구독, 사용 요금은 각 프로바이더에서 관리합니다.
 
-Claude Code, Codex, OpenCode, Pi는 설치된 런타임이 지원할 때 구조화된 채팅 통합을 제공합니다. 터미널, 대화 기록, 이어하기, 계정 기능은 프로바이더마다 다릅니다. [프로바이더별 기능 확인 →](https://docs.dureai.dev/ko/providers)
+Claude Code, Codex, OpenCode, Pi, Antigravity는 설치된 런타임이 지원할 때 구조화된 채팅 통합을 제공합니다. 터미널, 대화 기록, 이어하기, 계정 기능은 프로바이더마다 다릅니다. [프로바이더별 기능 확인 →](https://docs.dureai.dev/ko/providers)
 
 ## 설치와 플랫폼별 지원 현황
 

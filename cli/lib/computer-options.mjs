@@ -35,8 +35,9 @@ window, tree, press, fill, activate, type and key need a running app. A name mus
 exactly one process; use --pid PID instead of --app to choose an exact process:
   type --pid 12345 "hello world"
 type and key use background input by default: they do not activate the app,
-move the pointer or change the clipboard. Use other apps while they run;
-avoid concurrent input to the same target. Some apps ignore background input
+move the pointer or change the clipboard. Commands wait for other Dure
+input to the same process and yield to recent typing when it is frontmost.
+Read the result after each action. Some apps ignore background input
 or shortcuts. Success reports dispatch, not the app's resulting content.
 Inspect the result. There is no automatic foreground fallback or input retry.
 An action handled by the target app can itself open windows or change focus.

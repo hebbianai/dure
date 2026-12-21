@@ -60,7 +60,7 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # 智能体有事要告诉你时运行的命令：
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [用负责人智能体带领团队 →](https://docs.dureai.dev/cn/lead-agent-team) · [CLI 运行与计划](https://docs.dureai.dev/cn/cli-and-automation) · [消息与决策](https://docs.dureai.dev/cn/orchestration)
@@ -107,7 +107,7 @@ Dure 免费，并以 Apache-2.0 许可开源。它运行你已经安装的编程
 
 使用已安装的编程智能体 CLI 和现有提供商账号。模型访问、订阅和使用费用仍由各提供商管理。
 
-在所安装的运行时支持时，Claude Code、Codex、OpenCode 和 Pi 提供结构化聊天集成。终端、历史记录、恢复会话和账号功能因提供商而异。 [查看提供商功能 →](https://docs.dureai.dev/cn/providers)
+在所安装的运行时支持时，Claude Code、Codex、OpenCode、Pi 和 Antigravity 提供结构化聊天集成。终端、历史记录、恢复会话和账号功能因提供商而异。 [查看提供商功能 →](https://docs.dureai.dev/cn/providers)
 
 ## 安装与平台状态
 

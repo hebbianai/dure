@@ -331,6 +331,7 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notice.uploadLost": "The file didn't arrive whole. Send it again.",
 	"team.attachment.opening": "Opening…",
 	"team.attachment.notOpened": "Couldn't open it",
+	"team.attachment.showMore": "Show more",
 	"team.notice.fileGone": "A file of this message isn't there anymore.",
 	"team.notice.noRoom": "There isn't enough room left there.",
 	"team.notice.tooManyFiles": "A message can carry up to 10 files.",
@@ -407,4 +408,8 @@ export const teamEnglishTranslations: Record<string, string> = {
 	"team.notDelivered.agentStep": "{agent} reads this when its current step ends.",
 	"team.notDelivered.agentApproval": "{agent} reads this after you answer its approval request.",
 	"team.notDelivered.agentQuestion": "{agent} reads this after you answer its question.",
+	"team.message.receipt.sent": "Sent",
+	"team.message.receipt.read": "Read",
+	"team.message.receipt.answered": "Answered",
+	"team.notDelivered.unconfirmed": "{agent} may not have received this. You can send it again.",
 };

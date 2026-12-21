@@ -8,7 +8,7 @@ import {
 	registerDockview,
 	unregisterDockview,
 } from "@/lib/workspace/dock/dockRegistry";
-import { recordPaneFocus } from "@/lib/workspace/pane/paneFocusHistory";
+import { recordPaneFocus } from "@/lib/workspace/window/windowPlaceNavigation";
 import { installPaneShortcuts } from "@/lib/workspace/pane/paneShortcuts";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
@@ -322,7 +322,7 @@ describe("pane focus shortcuts across Spaces", () => {
 		const recordActivePane = () => recordPaneFocus(api, api.activePanel?.id);
 		recordActivePane();
 		const focusHistorySubscription = api.onDidActivePanelChange(recordActivePane);
-		useStore.setState({ activeSpaceId: desktopId, shortcutOverrides: {} });
+		useStore.setState({ activeSpaceId: desktopId, spaces: [{ id: desktopId, name: "History" }], shortcutOverrides: {} });
 		disposers.push(installPaneShortcuts());
 		disposers.push(() => focusHistorySubscription.dispose());
 		disposers.push(() => {

@@ -48,7 +48,7 @@ export interface HomeTalks {
 }
 
 /** Every conversation with its agent's row, in the list's order. */
-export function homeTalks(sources: readonly RecentSource[], rows: readonly HomeRow[]): HomeTalks {
+export function homeTalks(sources: readonly RecentSource[], rows: readonly HomeRow[], first?: string): HomeTalks {
 	const agents = new Map<string, HomeRow>();
 	for (const row of rows) {
 		const id = markedAgentId(row);
@@ -56,7 +56,7 @@ export function homeTalks(sources: readonly RecentSource[], rows: readonly HomeR
 	}
 	return {
 		sources,
-		rows: recentList(sources).map((talk) => {
+		rows: [...recentList(sources)].sort((a, b) => Number(b.key === first) - Number(a.key === first)).map((talk) => {
 			const id = recentAgent(talk.row)?.agentId;
 			const agent = id === undefined ? undefined : agents.get(id);
 			return { talk, ...(agent ? { agent } : {}) };

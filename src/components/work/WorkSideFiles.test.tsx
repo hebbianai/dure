@@ -176,6 +176,10 @@ function buildSource() {
 		react: vi.fn(ok),
 		answer: vi.fn(ok),
 		readAttachment: () => mocks.readAttachment(),
+		readAttachmentHead: vi.fn(async () => ({
+			bytes: new Uint8Array(),
+			whole: true,
+		})),
 		openAttachment: () => mocks.openAttachment(),
 		createChannel: vi.fn(async () => ({ taken: true as const, conversation: CONV_KEY })),
 		openDirectMessage: vi.fn(async () => ({ taken: true as const, conversation: CONV_KEY })),

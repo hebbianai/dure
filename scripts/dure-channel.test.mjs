@@ -50,6 +50,54 @@ function sent(requestBackend, call) {
 }
 
 describe("dure channel", () => {
+  it("lists the agent's authorized direct conversation with its usable id", async () => {
+    const io = backend(page([[notes, 0], [direct, 1]]));
+    expect(await runChannelCommand(["list"], { ...io, environment: { DURE_AGENT_ID: "agent-lead" } })).toBe(0);
+    expect(io.output).toHaveBeenCalledWith("#notes\nThe person  conv-dm  1 unread");
+    expect(sent(io.requestBackend, 0).body.agent).toEqual({ agentId: "agent-lead" });
+  });
+
+  it.each(["0", "51", "-1", "2.5", "1e2"])("refuses a recent-page bound of %s", last => {
+    expect(() => parseChannelCommand(["read", "conv-dm", "--last", last])).toThrow(/1 to 50/u);
+  });
+
+  it("refuses combining a recent-page bound with a message number", () => {
+    expect(() => parseChannelCommand(["read", "conv-dm", "1", "--last", "5"])).toThrow(/without a message number/u);
+  });
+
+  it("reads recent direct messages and receipts as the calling agent through MessagePage", async () => {
+    const messages = [{ seq: 3, author: "person", body: "A question", createdAtMs: 3 }];
+    const receipts = [{ seq: 3, status: "read" }];
+    const io = backend(page([[direct, 1]]),
+      { answer: { answer: "messages", with: { messages, receipts, more: true } } },
+      { agents: [] }, { reply: { reply: "done" } });
+    expect(await runChannelCommand(["read", "conv-dm", "--last", "50", "--json"], {
+      ...io, environment: { DURE_AGENT_ID: "agent-lead" },
+    })).toBe(0);
+    expect(sent(io.requestBackend, 1).body).toEqual({ schemaVersion: 1, agent: { agentId: "agent-lead" },
+      query: { read: "messages", conversation: "conv-dm", range: "latest", limit: 50 } });
+    expect(JSON.parse(io.output.mock.calls[0][0])).toMatchObject({ more: true, receipts,
+      messages: [{ ...messages[0], receipt: "read" }] });
+    expect(sent(io.requestBackend, 3).body.command).toEqual({ do: "mark_read", conversation: "conv-dm", seq: 3 });
+  });
+
+  it("does not read a direct conversation absent from the agent's authorized list", async () => {
+    const io = backend(page([[direct, 0]]));
+    expect(await runChannelCommand(["read", "another-dm", "--last", "5"], {
+      ...io, environment: { DURE_AGENT_ID: "agent-lead" },
+    })).toBe(2);
+    expect(io.requestBackend).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists unanswered personal messages through the ordinary message-page query", async () => {
+    const io = backend(
+      { answer: { answer: "recent", with: { items: [{ conversation: "conv-dm", with: [{ principal: "prn-agent", kind: "agent", agentId: "agent-1", name: "Worker" }] }] } } },
+      { answer: { answer: "messages", with: { messages: [{ seq: 1, author: "person", body: "Please check" }], receipts: [{ seq: 1, status: "read" }], more: false } } },
+    );
+    expect(await runChannelCommand(["unanswered"], { ...io, environment: {} })).toBe(0);
+    expect(io.output).toHaveBeenCalledWith("Worker: 1 unanswered\n  1  Read  Please check");
+    expect(sent(io.requestBackend, 1).body).toEqual({ schemaVersion: 1, query: { read: "messages", conversation: "conv-dm", range: "latest", limit: 50 } });
+  });
   it("is a command of its own module, with help that asks no backend", async () => {
     expect(backendModuleCommand("channel", ["list"])).toEqual({ name: "channel", args: ["list"] });
     expect(backendModuleCommand("help", ["channel"])).toEqual({ name: "channel", args: ["--help"] });
@@ -415,8 +463,8 @@ describe("channel post message option placement", () => {
     "refuses trailing %s without reaching the backend", async (flag) => {
       const calls = backend();
       const errors = [];
-      for (const separator of [[], ["--"]]) {
-        const command = backendModuleCommand("channel", ["post", "notes", ...separator, "hello", flag]);
+      for (const message of [["--", "hello"], ["hello", "--"]]) {
+        const command = backendModuleCommand("channel", ["post", "notes", ...message, flag]);
         expect(await runBackendModuleCommand(command, calls, (text) => errors.push(text))).toBe(2);
       }
       expect(errors).toEqual(Array(2).fill(`${flag} came after the message; put options before the message or before --`));
@@ -426,8 +474,9 @@ describe("channel post message option placement", () => {
 
   it.each([
     [["--json", "use --json here"], "use --json here"],
+    [["use --json here", "--json"], "use --json here"],
     [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
-  ])("posts literal message text with leading options: %j", async (args, text) => {
+  ])("posts literal message text with parsed options: %j", async (args, text) => {
     const calls = backend(page([[notes, 0]]), { schemaVersion: 1, reply: { reply: "posted", seq: 3 } });
     expect(await runChannelCommand(["post", "notes", ...args], { ...calls, environment: {} })).toBe(0);
     expect(sent(calls.requestBackend, 1).body.command.body).toBe(text);

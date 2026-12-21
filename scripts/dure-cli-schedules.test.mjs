@@ -705,14 +705,21 @@ describe("schedule argv prompt option placement", () => {
         HMUX_DISCOVERY_ROOT: join(fixture.root, "hmux"), DURE_APP_CHANNEL: "stable",
         DURE_SCHEDULE_REQUEST_LOG: fixture.requestLog, PATH: `${fixture.bin}:${process.env.PATH}` },
     });
-    for (const separator of [[], ["--"]]) {
-      const result = run([...separator, "hello", "--json"]);
+    for (const message of [["--", "hello"], ["hello", "--"]]) {
+      const result = run([...message, "--json"]);
       expect(result.status).toBe(2);
       expect(result.stderr).toBe("--json came after the message; put options before the message or before --\n");
       expect(existsSync(fixture.requestLog)).toBe(false);
     }
+    for (const flag of ["--help", "-h"]) {
+      const result = run(["hello", flag]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toBe(`${flag} came after the message; put options before the message or before --\n`);
+      expect(existsSync(fixture.requestLog)).toBe(false);
+    }
     for (const [args, text] of [
       [["use --json here"], "use --json here"],
+      [["hello", "--name", "after-text", "--json"], "hello"],
       [["--", "-dash", "--unknown"], "-dash --unknown"],
     ]) {
       const result = run(["--project", "dure", "--cron", "0 9 * * *", "--backend", "remote", "--json", ...args]);
