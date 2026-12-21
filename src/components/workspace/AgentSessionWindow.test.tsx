@@ -230,7 +230,7 @@ vi.mock("@/lib/workspace/window/agentSessionWindowCommand", () => {
 							await send({ step: "preview", projectId });
 							return movePlan;
 						},
-						status: async () => "unconfirmed" as const,
+						status: async () => "unknown" as const,
 						repair: async () => {},
 						apply: async (plan: typeof movePlan) => {
 							await send({ step: "apply", plan });

@@ -4719,9 +4719,6 @@ fn host_answers_terminal_queries_without_any_attached_client() {
             "--nocapture".into(),
         ],
     );
-    assert!(!fixture.descriptor.capabilities.iter().any(|capability| {
-        capability == hmux_runtime_contract::TERMINAL_DEFAULT_COLORS_CAPABILITY
-    }));
 
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {

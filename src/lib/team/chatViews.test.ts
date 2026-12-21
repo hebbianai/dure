@@ -34,9 +34,11 @@ vi.mock("@/lib/platform/tauriBridge", async (importOriginal) => ({
 
 import {
 	createChatViews,
+	followWindowChatViews,
 	listenChatViews,
 	readChatView,
 	viewShows,
+	windowChatViews,
 } from "@/lib/team/chatViews";
 
 function fire(event: string, payload: unknown, target?: string) {
@@ -142,5 +144,34 @@ describe("listenChatViews", () => {
 		fire("team:chat-view", { window: "win-1-0", value: view });
 		expect(views.shows(place)).toBe(false);
 		expect(bridge.listeners.every((listener) => listener.stopped)).toBe(true);
+	});
+});
+
+describe("followWindowChatViews", () => {
+	it("shares one listener among those that read the window's views, until the last lets go", async () => {
+		bridge.listeners.length = 0;
+		const told = () =>
+			bridge.listeners.filter((each) => each.event === "team:chat-view");
+		const alerts = followWindowChatViews();
+		const notices = followWindowChatViews();
+		await vi.waitFor(() => expect(told()).toHaveLength(1));
+		const place = { organization: "studio", conversation: "design" };
+		fire("team:chat-view", { window: "win-2-0", value: view });
+		expect(windowChatViews.shows(place)).toBe(true);
+		alerts();
+		// A second stop of the same share lets go of nothing more.
+		alerts();
+		expect(told()[0].stopped).toBe(false);
+		expect(windowChatViews.shows(place)).toBe(true);
+		notices();
+		expect(told()[0].stopped).toBe(true);
+		// Unheard, what the other windows said is forgotten, not left stale.
+		expect(windowChatViews.shows(place)).toBe(false);
+		// Followed again, it listens again.
+		const again = followWindowChatViews();
+		await vi.waitFor(() => expect(told()).toHaveLength(2));
+		expect(told()[1].stopped).toBe(false);
+		again();
+		expect(told()[1].stopped).toBe(true);
 	});
 });
