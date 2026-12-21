@@ -216,12 +216,18 @@ export const startNewAgent: StartNewAgent = async (request) => {
 			if (!attempt.uncertain)
 				return unlock(attempt, new Error(t("work.new.notStarted")));
 			if (request.checkOnly) throw new Error(t("work.new.startPending"));
-		} else if (
-			request.checkOnly ||
-			asRecord(status.result.receipt)?.state === "succeeded" ||
-			asRecord(status.result.receipt)?.state === "prompt_delivery_uncertain"
-		) {
-			return completeStart(request, attempt.prepared, status);
+		} else {
+			if (!attempt.uncertain) {
+				attempt.uncertain = true;
+				await keepNewAgentAttempt(attempt);
+			}
+			if (
+				request.checkOnly ||
+				asRecord(status.result.receipt)?.state === "succeeded" ||
+				asRecord(status.result.receipt)?.state === "prompt_delivery_uncertain"
+			) {
+				return completeStart(request, attempt.prepared, status);
+			}
 		}
 	} else {
 		if (request.checkOnly)
@@ -267,6 +273,8 @@ export const startNewAgent: StartNewAgent = async (request) => {
 				const status = await statusOf(retained);
 				if (missingReceipt(status))
 					return unlock(retained, agentRunTransportError(cause));
+				retained.uncertain = true;
+				await keepNewAgentAttempt(retained);
 				return status;
 			}
 			throw agentRunTransportError(cause);

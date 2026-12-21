@@ -350,4 +350,49 @@ describe("New's shared start adapter", () => {
 			write.mockRestore();
 		}
 	});
+	it("keeps a bridge deadline and null status frozen because the start may still be running", async () => {
+		fixture.request.mockRejectedValueOnce(
+			new DureBackendRequestError("backend_request_deadline", "Check again", {
+				kind: "operation",
+				disposition: "retry_same",
+			}),
+		);
+		const sent = request();
+		await expect(startNewAgent(sent)).rejects.not.toBeInstanceOf(
+			NewAgentNotStarted,
+		);
+		await expect(
+			startNewAgent({ ...sent, checkOnly: true }),
+		).rejects.not.toBeInstanceOf(NewAgentNotStarted);
+		expect(fixture.request).toHaveBeenCalledOnce();
+		expect(readNewAgentAttempt()?.uncertain).toBe(true);
+	});
+	it("retains an admitted plan even when it follows a terminal refusal", async () => {
+		fixture.request.mockRejectedValueOnce(
+			new DureBackendRequestError(
+				"agent_spawn_request_invalid",
+				"The accepted plan needs recovery",
+				{ kind: "operation", disposition: "terminal" },
+			),
+		);
+		fixture.status.mockResolvedValueOnce(
+			response({
+				state: "retry_required",
+				recovery: {
+					kind: "retry_required",
+					stage: "runtime_create",
+					error_code: "provider_missing",
+				},
+			}),
+		);
+		const sent = request();
+		await expect(startNewAgent(sent)).rejects.not.toBeInstanceOf(
+			NewAgentNotStarted,
+		);
+		expect(readNewAgentAttempt()?.uncertain).toBe(true);
+		await expect(
+			startNewAgent({ ...sent, checkOnly: true }),
+		).rejects.not.toBeInstanceOf(NewAgentNotStarted);
+		expect(fixture.request).toHaveBeenCalledOnce();
+	});
 });

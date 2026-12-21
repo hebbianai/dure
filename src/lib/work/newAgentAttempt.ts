@@ -4,7 +4,7 @@ import {
 	parseDureBackendRouteAuthority,
 	type DureBackendRouteAuthorityV1,
 } from "@/lib/ipc/dureBackendRoute";
-import { asRecord } from "@/lib/payloadGuards";
+import { asRecord, nonEmptyString } from "@/lib/payloadGuards";
 import { inDurableTurn } from "@/lib/persistence/durableWriteCoordinator";
 import { PROVIDERS } from "@/types";
 import type { StartNewAgentRequest } from "./newAgentDraft";
@@ -48,7 +48,7 @@ export function readNewAgentAttempt(
 			typeof request.requestId !== "string" ||
 			!request.requestId ||
 			typeof request.body !== "string" ||
-			typeof request.provider !== "string" ||
+			!nonEmptyString(request.provider) ||
 			!Object.prototype.hasOwnProperty.call(PROVIDERS, request.provider) ||
 			![
 				request.projectId,
