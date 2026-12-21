@@ -102,6 +102,7 @@ export function parseClaimCommand(command, args) {
   if (options.all) throw usage("--all belongs to dure claims.");
   if (options.positional.length > 1) throw usage("Name at most one holder.");
   const holder = options.positional[0];
+  if (holder !== undefined && holder.trim() === "") throw usage("HOLDER must not be empty.");
   if (options.release) {
     const refused = ["issue", "branch", "worktree", "note", "check"].find(
       (key) => options[key] !== undefined,
@@ -142,6 +143,9 @@ export function inspectRepository(directory, { git = defaultGit, realpath = real
     branch: branch || null,
   };
 }
+
+/** The root of the checkout `path` is in, as Git names it, else `path`. */
+const checkoutRoot = (path, tools) => inspectRepository(path, tools)?.root ?? path;
 
 /** Repository-relative, `/`-separated patterns without `.` or `..`. A pattern
  *  naming the whole checkout becomes `**`. */
@@ -241,8 +245,10 @@ export function formatClaimList(result, nowMs = Date.now()) {
 }
 
 /** The claim `dure claim` records or checks, or why there is none. Claiming
- *  for the current session records its branch and worktree by default. */
-function claimToRecord(parsed, checkout, { environment, sessionId, cwd, platform }) {
+ *  for the current session records its branch and worktree by default. A
+ *  worktree is recorded as Git names its checkout, as the default is, so every
+ *  claim on one checkout names it alike. */
+function claimToRecord(parsed, checkout, { environment, sessionId, cwd, platform, git, realpath }) {
   const holder = parsed.holder ?? sessionId;
   if (!holder) {
     return { error: "Name the holder (dure claim HOLDER ...); outside a Dure session there is no default." };
@@ -258,7 +264,7 @@ function claimToRecord(parsed, checkout, { environment, sessionId, cwd, platform
   const worktree =
     parsed.worktree === undefined
       ? self ? checkout.root : null
-      : resolve(cwd, parsed.worktree);
+      : checkoutRoot(resolve(cwd, parsed.worktree), { git, realpath });
   const claim = {
     repository: checkout.repository,
     holder,
@@ -358,7 +364,14 @@ export async function runClaimCommand(
     operation = "work_claim.list";
     body = { schemaVersion: 1, ...(checkout ? { repository: checkout.repository } : {}) };
   } else if (parsed.action !== "release") {
-    const { claim, error } = claimToRecord(parsed, checkout, { environment, sessionId, cwd, platform });
+    const { claim, error } = claimToRecord(parsed, checkout, {
+      environment,
+      sessionId,
+      cwd,
+      platform,
+      git,
+      realpath,
+    });
     if (error) {
       errorOutput(error);
       return 2;

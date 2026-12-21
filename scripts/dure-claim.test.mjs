@@ -116,6 +116,8 @@ describe("dure claim parsing", () => {
     ["claim", ["--issue"]],
     ["claim", ["--issue", "1", "--issue", "2"]],
     ["claim", ["a", "b", "--issue", "1"]],
+    ["claim", ["", "--issue", "1"]],
+    ["claim", ["--release", " "]],
     ["claim", ["--release", "--paths", "src"]],
     ["claim", ["--all"]],
     ["claim", ["--frobnicate"]],
@@ -234,6 +236,17 @@ describe("dure claim", () => {
     });
     expect(run.text()).toContain("Checked (not recorded) for engine-2");
     expect(run.text()).toContain("No overlap with other claims.");
+  });
+
+  it("records a named worktree as Git names its checkout, as the default is", async () => {
+    const run = harness(
+      { schemaVersion: 1, claim: record({ holder: "engine-2" }), recorded: true, overlaps: [] },
+      { cwd: main },
+    );
+    const absent = join(root, "absent");
+    await run.run("claim", ["engine-2", "--worktree", join(worktree, "Sources")]);
+    await run.run("claim", ["engine-2", "--worktree", absent]);
+    expect(run.requests().map(([, body]) => body.claim.worktree)).toEqual([worktree, absent]);
   });
 
   it("refuses before contacting the backend when nothing identifies the claim", async () => {
