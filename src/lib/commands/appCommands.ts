@@ -10,6 +10,8 @@ import {
 	type ShortcutId,
 	switchDesktopKeys,
 } from "@/lib/settings/settingsShortcuts";
+import type { RailViewId } from "@/lib/sidebar/railViews";
+import type { SidebarTab } from "@/lib/sidebar/sidebarTabs";
 
 /** A Space a command can act on, as the tab strip names it. */
 interface AppCommandSpace {
@@ -30,6 +32,11 @@ export interface AppCommandContext {
 	readonly devBuild: boolean;
 	/** Basic mode folds Pinpoint away, its shortcut included. */
 	readonly proInterface: boolean;
+	/** The views this window can open, on the rail or not, in its order
+	 * (lib/sidebar/railViews). */
+	readonly views: readonly RailViewId[];
+	/** The view on screen now: its tab selected and the sidebar open. */
+	readonly shownView: SidebarTab | null;
 }
 
 type Applies = (context: AppCommandContext) => boolean;
@@ -50,6 +57,9 @@ interface AppCommandBehavior {
 	/** Acts on one Space. The palette offers it once per Space it could act
 	 * on, and the request names that Space. */
 	readonly perSpace?: AppCommandPerSpace;
+	/** Acts on one sidebar view. The palette offers it once per view it could
+	 * open, titled with the view's `{name}`, and the request names that view. */
+	readonly perView?: true;
 }
 
 interface AppCommandPerSpace {
@@ -120,7 +130,7 @@ const SHORTCUT_COMMANDS = {
 	"term-eol": { keywords: ["cursor", "end"], unavailable: KEYBOARD_ONLY },
 	"term-kill-word": { keywords: ["delete"], unavailable: KEYBOARD_ONLY },
 	"term-find": { keywords: ["search", "scrollback"], unavailable: KEYBOARD_ONLY },
-} as const satisfies Record<ShortcutId, AppCommandBehavior>;
+} as const satisfies Record<ShortcutId, Omit<AppCommandBehavior, "perView">>;
 
 /** Commands reached from a menu that have no shortcut. Their titles are not in
  * the shortcut table, so they are spelled here. */
@@ -145,9 +155,15 @@ const MENU_COMMANDS = {
 		title: "search.appCommand.openTokenInspector",
 		keywords: ["design", "theme", "color"],
 	},
+	// Every view by name, including those off the rail (#2847).
+	"open-view": {
+		title: "search.appCommand.showView",
+		keywords: ["view", "sidebar", "panel", "show"],
+		perView: true,
+	},
 } as const satisfies Record<
 	string,
-	AppCommandBehavior & { readonly title: string }
+	Omit<AppCommandBehavior, "perSpace"> & { readonly title: string }
 >;
 
 type MenuCommandId = keyof typeof MENU_COMMANDS;
@@ -173,14 +189,25 @@ export type SpaceCommandId = {
 		: never;
 }[keyof typeof SHORTCUT_COMMANDS];
 
-/** Commands the palette runs with nothing more than their id. */
-export type PlainAppCommandId = Exclude<RunnableAppCommandId, SpaceCommandId>;
+export type ViewCommandId = {
+	[Id in MenuCommandId]: (typeof MENU_COMMANDS)[Id] extends { perView: true }
+		? Id
+		: never;
+}[MenuCommandId];
 
-/** What the palette asks the runner to do: a command, plus the Space it acts
- * on when it acts on one. The runner's tables are keyed by these ids. */
+/** Commands the palette runs with nothing more than their id. */
+export type PlainAppCommandId = Exclude<
+	RunnableAppCommandId,
+	SpaceCommandId | ViewCommandId
+>;
+
+/** What the palette asks the runner to do: a command, plus the Space or the
+ * view it acts on when it acts on one. The runner's tables are keyed by these
+ * ids. */
 export type AppCommandRequest =
 	| { readonly command: PlainAppCommandId }
-	| { readonly command: SpaceCommandId; readonly spaceId: string };
+	| { readonly command: SpaceCommandId; readonly spaceId: string }
+	| { readonly command: ViewCommandId; readonly view: RailViewId };
 
 export interface AppCommand extends AppCommandBehavior {
 	readonly id: AppCommandId;
@@ -229,4 +256,10 @@ export function appCommandSpaceTargets(
 	return context.spaces.flatMap((space, index) =>
 		space.id === context.activeSpaceId ? [] : [{ space, position: index + 1 }],
 	);
+}
+
+/** Every view the window can open but the one on screen, which opening
+ * again would not change. */
+export function appCommandViewTargets(context: AppCommandContext): RailViewId[] {
+	return context.views.filter((view) => view !== context.shownView);
 }
