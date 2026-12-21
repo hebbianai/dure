@@ -648,7 +648,7 @@ export const en: Record<string, string> = {
   "chat.sent": "Sent",
   "chat.sentWhileWorking": "Sent. The agent reads it after its current step.",
   "chat.retry": "Try again",
-  "chat.openTerminal": "Open Terminal",
+  "chat.openTerminal": "Open the terminal",
   "chat.backgroundWork.label": "Background work",
   "chat.backgroundWork.running": "{n} running",
   "chat.backgroundWork.failed": "{n} failed",
