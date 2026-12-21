@@ -107,6 +107,8 @@ describe("homeTalks", () => {
 		const when = [...(section?.querySelectorAll(".talks__when") ?? [])].map((each) => each.textContent);
 		expect(names(section)).toEqual(["deploy", "docs"]);
 		expect(when).toEqual([`build-01 · ${relativeTime(NOW - 2 * 60_000, NOW)}`, relativeTime(NOW - 3 * 60_000, NOW)]);
+		// The name is a part of its own, which a long one is cut in.
+		expect([...(section?.querySelectorAll(".talks__where") ?? [])].map((each) => each.textContent)).toEqual(["build-01"]);
 	});
 
 	it("finds the way to the agent only where its session opens", () => {

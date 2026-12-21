@@ -489,6 +489,58 @@ describe("personalInbox", () => {
 		expect(watched()).toEqual(["a", "b", "c", "d"]);
 	});
 
+	it("reads a watched server that said something before the unwatched ones that wait", async () => {
+		let now = 5_000;
+		const servers = ["a", "b", "c", "d", "e"].map((box) => ({ id: placeId("hub-1", box), hubId: "hub-1", label: box }));
+		const [a, , , d, e] = servers.map((server) => server.id);
+		const { held, watch: watching } = watches();
+		const answers = new Map<string, () => void>();
+		query.mockImplementation(
+			(place: string) =>
+				new Promise((resolve) =>
+					answers.set(place, () => {
+						answers.delete(place);
+						resolve(said(`From ${place}.`));
+					}),
+				),
+		);
+		inbox.dispose();
+		inbox = createPersonalInbox({ query, watch: watching, storage: localStorage, changed, now: () => now });
+		const observe = async () => {
+			inbox.observe([LAPTOP, ...servers], { [LAPTOP.id]: hub() }, {});
+			await drain();
+		};
+		const out = () => [...answers.keys()].filter(isServer);
+		const answerAll = async () => {
+			while (out().length) {
+				for (const place of out()) answers.get(place)?.();
+				await drain();
+			}
+		};
+		await observe();
+		for (const onNotice of [...held.values()]) onNotice("changed");
+		await drain();
+		await answerAll();
+		expect(servers.filter((server) => held.has(server.id)).map((server) => server.label)).toEqual(["a", "b", "c"]);
+		// Something was said on a, which was read then.
+		now = 30_000;
+		held.get(a)?.("changed");
+		await drain();
+		await answerAll();
+		// d and e come due; e waits behind d, and a says something meanwhile.
+		now = 65_000;
+		await observe();
+		expect(out()).toEqual([d]);
+		held.get(a)?.("changed");
+		await drain();
+		answers.get(d)?.();
+		await drain();
+		expect(out()).toEqual([a]);
+		answers.get(a)?.();
+		await drain();
+		expect(out()).toEqual([e]);
+	});
+
 	/**
 	 * Nothing drops: a computer that follows eight servers for its phones
 	 * refuses to watch one more, and a phone watches three of a computer's.

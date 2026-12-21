@@ -144,10 +144,12 @@ function renderRow({ talk, agent }: HomeTalk, now: number, actions: HomeTalkActi
 	const head = element("span", "talks__head");
 	head.append(element("span", "talks__agent", party?.name ?? t("talk.agent")));
 	if (row.newest.files > 0) head.append(filesSign(row.newest.files));
-	const when = relativeTime(row.newest.atMs, now);
+	const when = element("span", "talks__when");
 	// A server's rows name it, so they are told apart from this computer's,
-	// whose own rows say only when.
-	head.append(element("span", "talks__when", isServer(talk.source.id) ? `${talk.source.label} · ${when}` : when));
+	// whose own rows say only when. A long name gives way; the time stays whole.
+	if (isServer(talk.source.id)) when.append(element("span", "talks__where", talk.source.label), " · ");
+	when.append(relativeTime(row.newest.atMs, now));
+	head.append(when);
 	const body = element("span", "talks__body");
 	const { text } = row.newest;
 	// One paragraph, as a list shows it.

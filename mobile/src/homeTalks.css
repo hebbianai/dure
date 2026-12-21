@@ -61,11 +61,20 @@
 }
 
 .talks__when {
+  display: inline-flex;
   flex: none;
   margin-inline-start: auto;
   color: var(--muted-foreground);
   font: 400 calc(11 * var(--type-chrome))/1.455 var(--font-ui);
-  white-space: nowrap;
+  /* Keeps the space before " · ", which starts a part of its own here. */
+  white-space: pre;
+}
+
+/* A server's name, cut before it crowds out the agent's. */
+.talks__where {
+  max-width: 10em;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* One line, and two while it waits for the person. */

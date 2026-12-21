@@ -145,7 +145,9 @@ fn phones_send(operation: PersonalOperation, body: &Value) -> Vec<(&'static str,
 }
 
 /// Whatever a phone asks, a server is sent for it only what a window of this
-/// app would send it, word for word, and nothing a window may not (#3203).
+/// app would send it, word for word, and nothing a window may not (#3203). A
+/// window asks through the same `Backend::ask`: this pins what the phone's way
+/// adds around it, the status first and the question less its `schemaVersion`.
 #[test]
 fn a_server_is_sent_for_a_phone_only_what_a_window_would_send_it() {
     let query = |query: Value| (PersonalOperation::Query, json!({ "query": query }));

@@ -279,6 +279,7 @@ fn an_app_from_before_this_is_sent_neither_kind_and_a_phone_hears_there_is_nothi
     let phones = phones(&hub);
     let server = Arc::new(Server::default());
     let (_screen, _) = hub.attach(Arc::new(Desktop(Arc::clone(&server), false)));
+    let asked = Instant::now();
     let nothing = PersonalFailure::RemoteUnsupported;
     assert_eq!(
         answered(&phones, query(REMOTE_BOX), &list()),
@@ -298,6 +299,12 @@ fn an_app_from_before_this_is_sent_neither_kind_and_a_phone_hears_there_is_nothi
     );
     assert!(server.asked().is_empty(), "the app was asked nothing");
     assert!(server.watches.lock().unwrap().is_empty());
+    // Far under the 16 s a question may be given.
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
 }
 
 /// A phone from before servers asks this computer's own box while the app is
@@ -308,6 +315,7 @@ fn an_app_from_before_this_is_sent_neither_kind_and_a_phone_hears_there_is_nothi
 fn a_phone_from_before_servers_hears_at_once_that_its_computer_keeps_nothing() {
     let hub = Hub::hosting();
     let phones = phones(&hub);
+    let asked = Instant::now();
     let offered = catalog::read(&mut phones.ask(HubRequest::Catalog)).unwrap();
     assert_eq!(offered.personal, Some(HubPersonal::SERVED));
     let nothing = PersonalFailure::RemoteUnsupported;
@@ -321,6 +329,11 @@ fn a_phone_from_before_servers_hears_at_once_that_its_computer_keeps_nothing() {
         (WatchSignal::Refused, Some(nothing))
     );
     assert!(read_watch_event(&mut watch).is_err(), "it ended there");
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
 }
 
 /// With no message on this computer, a phone is offered them also while no app

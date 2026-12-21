@@ -130,13 +130,16 @@ export function createPersonalInbox(options: {
 	const serversOf = (hubId: string) =>
 		[...entries].filter(([id]) => isServer(id) && placeOf(id).hubId === hubId);
 
-	/** Starts the server read that waited longest, once none of its computer is out. */
+	/** Starts the next server read of a computer, once none of its is out: a
+	 *  watched or open server's, which follows what was said there, before the
+	 *  others, and among them the one that waited longest. */
 	function next(hubId: string): void {
 		const servers = serversOf(hubId);
 		if (servers.some(([, entry]) => entry.reading)) return;
+		const later = (id: string) => Number(!watched(id) && shown !== id);
 		const [first] = servers
 			.filter(([, entry]) => entry.queued)
-			.sort(([, a], [, b]) => (a.askedAt ?? 0) - (b.askedAt ?? 0));
+			.sort(([a, one], [b, other]) => later(a) - later(b) || (one.askedAt ?? 0) - (other.askedAt ?? 0));
 		if (first) read(...first);
 	}
 
