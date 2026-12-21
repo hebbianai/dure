@@ -77,7 +77,7 @@ export function useWorkConversations() {
 		organizationOf: (profile) => directConversations().workspaceOf(profile)?.organization,
 		reading: direct.sources.length === 0 || direct.sources.some(({ state }) => state === "reading"),
 	});
-	return { ...list, choices, selected, waiting };
+	return { ...list, choices, selected, waiting, direct };
 }
 
 export { workRowKeyOf };

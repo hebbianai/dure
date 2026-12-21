@@ -10,10 +10,10 @@
 use dure_app::{
     AgentGoalStatusV1, AgentIdV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
     AgentInteractionRequestIdV1, AgentPendingRequestKindV1, AgentRuntimeBindingAuthorityV1,
-    AgentRuntimeCloseStateV1, AgentTimelineCursorV1, AgentTimelineItemBodyV1,
-    AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1, AgentTimelineMessageRoleV1,
-    AgentTimelinePageV1, AgentTimelineReadDirectionV1, AgentTimelineReadRequestV1,
-    AgentTimelineReadV1, AgentTimelineStore, DomainStoreErrorV1,
+    AgentRuntimeCloseStateV1, AgentRuntimeTransitionStateV1, AgentTimelineCursorV1,
+    AgentTimelineItemBodyV1, AgentTimelineItemIdV1, AgentTimelineLifecycleStateV1,
+    AgentTimelineMessageRoleV1, AgentTimelinePageV1, AgentTimelineReadDirectionV1,
+    AgentTimelineReadRequestV1, AgentTimelineReadV1, AgentTimelineStore, DomainStoreErrorV1,
 };
 use dure_app_sqlite::SqliteDomainStore;
 use serde_json::{Value, json};
@@ -192,6 +192,9 @@ pub(crate) enum ChatRuntime {
     Running(AgentInteractionBindingV1),
     /// A change of runtime from or to chat is in progress.
     Changing(AgentInteractionBindingV1),
+    /// A change of runtime stopped the source and parked for repair; nothing
+    /// runs until a person resumes or repairs it (#2439).
+    RepairRequired(AgentInteractionBindingV1),
     /// The chat runtime was stopped.
     Stopped(AgentInteractionBindingV1),
 }
@@ -233,19 +236,25 @@ pub(crate) async fn chat_runtime(
         {
             None
         }
-        AgentRuntimeObservedV1::Transitioning { .. } => store
+        AgentRuntimeObservedV1::Transitioning { transition, .. } => store
             .agent_interaction_for_agent(agent_id)
             .await
             .map_err(|_| "agent_runtime_observation_store_failed".to_string())?
-            .map(ChatRuntime::Changing),
+            .map(|binding| {
+                if transition.state == AgentRuntimeTransitionStateV1::RepairRequired {
+                    ChatRuntime::RepairRequired(binding)
+                } else {
+                    ChatRuntime::Changing(binding)
+                }
+            }),
         AgentRuntimeObservedV1::Unmanaged => None,
     })
 }
 
 /// The conversation the Agent runs on now, for a client that polls it. `None`
 /// while the Agent runs in a terminal, is between runtimes or has no managed
-/// runtime; a stopped chat runtime is `stopped`. A read that failed is
-/// `unavailable`, never a state of the agent.
+/// runtime; a stopped or repair-parked chat runtime is `stopped`. A read that
+/// failed is `unavailable`, never a state of the agent.
 pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) -> Option<Value> {
     let observed = {
         let _guard = state.agent_operations.acquire(agent_id).await;
@@ -253,7 +262,9 @@ pub(crate) async fn observe_agent(state: &ServiceState, agent_id: &AgentIdV1) ->
     };
     let binding = match observed {
         Ok(Some(ChatRuntime::Running(binding))) => binding,
-        Ok(Some(ChatRuntime::Stopped(_))) => return Some(json!({ "state": "stopped" })),
+        Ok(Some(ChatRuntime::Stopped(_) | ChatRuntime::RepairRequired(_))) => {
+            return Some(json!({ "state": "stopped" }));
+        }
         Ok(Some(ChatRuntime::Changing(_)) | None) => return None,
         Err(code) => return Some(json!({ "state": "unavailable", "errorCode": code })),
     };

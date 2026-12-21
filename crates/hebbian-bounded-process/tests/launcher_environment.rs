@@ -4,6 +4,7 @@
 
 use hebbian_bounded_process::{CommandSpec, launcher_environment, person_launch, run};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
@@ -45,8 +46,37 @@ fn value<'a>(environment: &'a BTreeMap<String, String>, name: &str) -> Option<&'
     environment.get(name).map(String::as_str)
 }
 
+fn working_directory_of_bounded_command(configure: impl FnOnce(&mut CommandSpec)) -> PathBuf {
+    let mut command = CommandSpec::new("/bin/pwd");
+    command.arg("-P");
+    configure(&mut command);
+    let output = run(&command, Duration::from_secs(5), 64 * 1024).unwrap();
+    PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
+}
+
+fn working_directory_of_restored_command(configure: impl FnOnce(&mut Command)) -> PathBuf {
+    let mut command = Command::new("/bin/pwd");
+    command.arg("-P");
+    configure(&mut command);
+    person_launch::restore(&mut command);
+    let output = command.output().unwrap();
+    PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
+}
+
 #[test]
 fn launches_for_the_person_get_the_recorded_values_and_the_process_keeps_its_own() {
+    let root = tempfile::tempdir().unwrap();
+    let app_cwd = std::fs::canonicalize(root.path())
+        .unwrap()
+        .join("image/usr");
+    let owd = std::fs::canonicalize(root.path()).unwrap().join("owd");
+    let home = std::fs::canonicalize(root.path()).unwrap().join("home");
+    let explicit = std::fs::canonicalize(root.path()).unwrap().join("explicit");
+    for directory in [&app_cwd, &owd, &home, &explicit] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    std::env::set_current_dir(&app_cwd).unwrap();
+
     // SAFETY: this binary runs no other test, so no other thread reads the
     // environment.
     unsafe {
@@ -67,14 +97,18 @@ fn launches_for_the_person_get_the_recorded_values_and_the_process_keeps_its_own
         );
         assert_eq!(value(&environment, LAUNCHER_ONLY), Some("/image"));
     }
+    assert_eq!(working_directory_of_bounded_command(|_| {}), app_cwd);
+    assert_eq!(working_directory_of_restored_command(|_| {}), app_cwd);
 
     launcher_environment::record(vec![
         (SEARCH_PATH.into(), Some("/person/lib".into())),
         (LAUNCHER_ONLY.into(), None),
         (CHOSEN.into(), Some("recorded".into())),
     ]);
+    launcher_environment::record_working_directories(vec![owd.clone(), home.clone()]);
     // Only the first record counts.
     launcher_environment::record(vec![(UNRECORDED.into(), None)]);
+    launcher_environment::record_working_directories(vec![explicit.clone()]);
 
     for environment in [
         environment_of_bounded_command(|_| {}),
@@ -85,6 +119,27 @@ fn launches_for_the_person_get_the_recorded_values_and_the_process_keeps_its_own
         assert_eq!(value(&environment, CHOSEN), Some("recorded"));
         assert_eq!(value(&environment, UNRECORDED), Some("kept"));
     }
+    assert_eq!(working_directory_of_bounded_command(|_| {}), owd);
+    assert_eq!(working_directory_of_restored_command(|_| {}), owd);
+
+    // Launches that set their own folder keep it.
+    assert_eq!(
+        working_directory_of_bounded_command(|command| {
+            command.current_dir(&explicit);
+        }),
+        explicit
+    );
+    assert_eq!(
+        working_directory_of_restored_command(|command| {
+            command.current_dir(&explicit);
+        }),
+        explicit
+    );
+
+    // Once OWD is gone, launches fall back to HOME.
+    std::fs::remove_dir(&owd).unwrap();
+    assert_eq!(working_directory_of_bounded_command(|_| {}), home);
+    assert_eq!(working_directory_of_restored_command(|_| {}), home);
 
     // What a command sets or removes itself wins over the recorded values.
     let bounded = environment_of_bounded_command(|command| {
@@ -112,10 +167,14 @@ fn launches_for_the_person_get_the_recorded_values_and_the_process_keeps_its_own
         own_environment
     );
 
-    // The process itself keeps the launcher's values.
+    // The process itself keeps the launcher's values and working folder.
     assert_eq!(
         std::env::var(SEARCH_PATH).as_deref(),
         Ok("/image/lib:/person/lib")
     );
     assert_eq!(std::env::var(LAUNCHER_ONLY).as_deref(), Ok("/image"));
+    assert_eq!(
+        std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap(),
+        app_cwd
+    );
 }
