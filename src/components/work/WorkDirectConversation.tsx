@@ -8,6 +8,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { ChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { useChatContentTypography } from "@/components/agents/chat/useChatContentTypography";
 import { PaneEmptyState } from "@/components/common/PaneEmptyState";
 import { FileDropArea } from "@/components/files/FileDropArea";
@@ -130,12 +131,15 @@ function ConversationArea({
 					onToggleWork={agent ? () => setWorkShown((shown) => !shown) : undefined}
 				/>
 				{row.direct ? (
-					<DirectConversationBody
-						conversation={row.direct.conversation}
-						name={name}
-						// Its work beside shows what it asks: the conversation keeps the line.
-						asking={workShown ? undefined : agent}
-					/>
+					// What the agent wrote opens the files it names, as its Chat does.
+					<ChatFileLinks agent={agent}>
+						<DirectConversationBody
+							conversation={row.direct.conversation}
+							name={name}
+							// Its work beside shows what it asks: the conversation keeps the line.
+							asking={workShown ? undefined : agent}
+						/>
+					</ChatFileLinks>
 				) : (
 					children
 				)}

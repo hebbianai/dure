@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useChatFileLinks } from "@/components/agents/chat/ChatFileLinks";
 import { TeamAttachments } from "@/components/team/TeamAttachments";
 import { TeamAvatar } from "@/components/team/TeamAvatar";
 import { useTeamChannels } from "@/components/team/TeamChannelsContext";
@@ -112,6 +113,8 @@ export function TeamMessageRow({
 	// What was selected when the button of a right-click went down.
 	const pressed = useRef<PressedSelection>(undefined);
 	const author = directory.get(message.author);
+	// Given where the conversation is one agent's, and its files can be read.
+	const fileLinks = useChatFileLinks();
 	const { organization, listed } = useChannelsSelection();
 	const here = listed.find((each) => each.key === conversation);
 	const place = here?.conversation;
@@ -300,6 +303,9 @@ export function TeamMessageRow({
 						body={message.body}
 						mentions={mentioned}
 						viewer={viewer}
+						// An agent names files in its own folder; a person's words may
+						// mean any.
+						files={author?.kind === "agent" ? fileLinks : undefined}
 						// A reading line length, whatever the column's width.
 						className="max-w-[75ch]"
 					/>
