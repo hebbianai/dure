@@ -856,6 +856,8 @@ export const en: Record<string, string> = {
   "agentChat.notice.stopped.other": "{names} were stopped",
   "agentChat.notice.many": "{count} runs need a look",
   "agentChat.notice.remoteMessage": "Message from {sender}",
+  "agentChat.notice.accountMove.limit": "Moved to another account after a usage limit. The agent continues.",
+  "agentChat.notice.accountMove.other": "Moved to another account. The agent continues.",
   "agentChat.notice.remoteSender": "{agent} on {backend}",
   "agentChat.notice.labelSender": "“{label}”",
   "agentChat.stop": "Stop",

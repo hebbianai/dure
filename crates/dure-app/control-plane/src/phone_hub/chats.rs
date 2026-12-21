@@ -230,10 +230,11 @@ impl ChatBackend for BackendChats {
     ) -> Result<Value, BackendFailure> {
         let asked = operation.to_string();
         self.run(operation, within, asks, |backend| async move {
-            // The phone reads Dure's notices typed (#2012, #1799); an older
-            // phone draws each as the message it was. Its own sends are the
-            // person's (#2239), which the hub says.
-            child_result_notices::serve(&backend, &asked, &body, ReadForm::V9, origin)
+            // The phone reads Dure's notices typed (#2012, #1799, #2790),
+            // each kind it doesn't know by its summary; an older phone draws
+            // each as the message it was. Its own sends are the person's
+            // (#2239), which the hub says.
+            child_result_notices::serve(&backend, &asked, &body, ReadForm::V10, origin)
                 .await
                 .unwrap_or(Err(AgentConversationApiErrorV1::RequestInvalid))
                 .map_err(agent_conversation_api_error)
