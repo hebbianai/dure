@@ -2,11 +2,11 @@
 
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentChatSessionView } from "@/components/agents/chat/useAgentChatSession";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import { t } from "@/lib/i18n";
-import { chatComposerSessionFixture } from "@/test/chatComposerFixtures";
-import type { Agent } from "@/types";
+import { agentFixture } from "@/test/agentFixtures";
+import { chatComposerSessionFixture } from "@/test/chatComposerSessionFixture";
 
 const mocks = vi.hoisted(() => ({
 	chatSession: vi.fn<() => AgentChatSessionView>(),
@@ -18,17 +18,19 @@ vi.mock("@/components/agents/chat/useAgentChatSession", () => ({
 
 import { WorkConversation } from "@/components/work/WorkConversation";
 
-const chatty: Agent = {
+const chatty = agentFixture({
 	id: "chatty",
 	name: "chatty",
-	provider: "claude",
-	projectId: "p-app",
-	sessionId: "",
-	sessionKind: "pty",
-	worktreePath: "/app",
-	branch: "main",
-	interactionProfile: "structured_chat_v1",
-};
+	displayName: "Agent chatty",
+	projectId: "p-api",
+	sessionId: "s-chatty",
+	interactionProfile: {
+		schemaVersion: 1,
+		kind: "structured_protocol",
+		backendProfileId: "local",
+		interactionSessionId: "interaction-chatty",
+	},
+});
 
 function chattySession(): AgentChatSessionView {
 	const fixture = chatComposerSessionFixture("claude");
