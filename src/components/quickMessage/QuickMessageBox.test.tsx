@@ -306,11 +306,11 @@ describe("the quick message box (#3098)", () => {
 		const shown = (held?: string) =>
 			state({ recipients: [lead, codex], chosen: codex.id, draft: draft({ body: "Next, the tests", ...(held === undefined ? {} : { held }) }) });
 		await show(shown(working));
-		const send = screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
+		const send = () => screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
 		const reason = screen.getByRole("status");
 		expect(reason.textContent).toBe(working);
 		expect(field("codex").getAttribute("aria-describedby")).toBe(reason.id);
-		expect(send.disabled).toBe(true);
+		expect(send().disabled).toBe(true);
 		// The words stay to be changed, and Enter sends none of them.
 		expect(field("codex")).toHaveProperty("readOnly", false);
 		fireEvent.keyDown(field("codex"), { key: "Enter" });
@@ -321,10 +321,10 @@ describe("the quick message box (#3098)", () => {
 		// elsewhere.
 		await answerQuickWindow(shown(""));
 		expect(screen.queryByRole("status")).toBeNull();
-		expect(send.disabled).toBe(true);
+		expect(send().disabled).toBe(true);
 		// It takes a prompt again: Send is back by itself.
 		await answerQuickWindow(shown());
-		expect(send.disabled).toBe(false);
+		expect(send().disabled).toBe(false);
 		fireEvent.keyDown(field("codex"), { key: "Enter" });
 		await settleQuickWindow();
 		expect(quickAsks()).toEqual([{ kind: "send", seq: 1, to: codex.id, body: "Next, the tests" }]);

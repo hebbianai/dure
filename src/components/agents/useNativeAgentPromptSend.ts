@@ -51,7 +51,7 @@ export function useNativeAgentPromptSend({
 	state,
 	chat,
 	requestAnswersHere,
-	startsBackend = isFullWindow(),
+	startsBackend,
 }: {
 	agent: Agent;
 	runtime: HmuxAgentRuntimeState;
@@ -62,7 +62,7 @@ export function useNativeAgentPromptSend({
 	requestAnswersHere: boolean;
 	/** The surface offers to start this computer's current backend where a
 	 * send failed on an older one; without it the failure names the command
-	 * that does. A full window's composer offers it. */
+	 * that does. Left out, a full window's composer offers it. */
 	startsBackend?: boolean;
 }) {
 	const terminalEpoch = runtime.terminalEpoch;
@@ -119,7 +119,11 @@ export function useNativeAgentPromptSend({
 	}, [sendErrorOver, setSendError]);
 	const error =
 		sendError && !sendErrorOver
-			? presentNativeAgentInputFailure(sendError, backend, startsBackend)
+			? presentNativeAgentInputFailure(
+					sendError,
+					backend,
+					startsBackend ?? isFullWindow(),
+				)
 			: undefined;
 	const current = useStartCurrentBackend(error?.startCurrent);
 	const sendable =

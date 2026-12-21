@@ -99,6 +99,19 @@ const composer = async () => {
 	});
 	return port() as NonNullable<ReturnType<typeof port>>;
 };
+/** Asks the composer for Send, as the host does, and waits for how it
+ * ended. The send starts once the composer has drawn the draft it sends. */
+async function sendBy(submit: () => Promise<unknown>): Promise<unknown> {
+	let asked: Promise<unknown> = Promise.resolve();
+	act(() => {
+		asked = submit();
+	});
+	let sent: unknown;
+	await act(async () => {
+		sent = await asked;
+	});
+	return sent;
+}
 const write = (text: string) => act(() => useStore.getState().updateChatDraft(DRAFT, (draft) => ({ ...draft, text })));
 const draftText = () => useStore.getState().chatDrafts[agent.id]?.[JSON.stringify([DRAFT.backendProfileId, DRAFT.interactionSessionId])]?.text ?? "";
 
@@ -147,11 +160,7 @@ describe("QuickMessagePromptSender", () => {
 		const { submit } = await composer();
 		write("Ship it");
 
-		let sent: unknown;
-		await act(async () => {
-			sent = await submit();
-		});
-		expect(sent).toBe("sent");
+		expect(await sendBy(submit)).toBe("sent");
 		expect(mocks.send).toHaveBeenCalledOnce();
 		expect(mocks.send).toHaveBeenCalledWith(
 			{ agentId: agent.id, backendProfileId: "local", expectedTerminalEpoch: "epoch-one" },
@@ -163,10 +172,7 @@ describe("QuickMessagePromptSender", () => {
 		expect(work.result.current.livePending.map((prompt) => prompt.text)).toEqual(["Ship it"]);
 		await waitFor(() => expect(port()?.held).toBe(t("agents.nativeChat.reason.pending")));
 		write("Again");
-		await act(async () => {
-			sent = await submit();
-		});
-		expect(sent).toBeUndefined();
+		expect(await sendBy(submit)).toBeUndefined();
 		expect(mocks.send).toHaveBeenCalledOnce();
 		expect(draftText()).toBe("Again");
 	});
@@ -177,9 +183,7 @@ describe("QuickMessagePromptSender", () => {
 		wantAgent();
 		expect((await composer()).held).toBe(t("agents.nativeChat.reason.working"));
 		write("Next, the tests");
-		await act(async () => {
-			expect(await port()?.submit()).toBeUndefined();
-		});
+		expect(await sendBy((await composer()).submit)).toBeUndefined();
 		expect(mocks.send).not.toHaveBeenCalled();
 		expect(draftText()).toBe("Next, the tests");
 		// A wait only the terminal answers: the box shows no card for it.
@@ -197,11 +201,7 @@ describe("QuickMessagePromptSender", () => {
 		wantAgent();
 		const { submit } = await composer();
 		write("Ship it");
-		let sent: unknown;
-		await act(async () => {
-			sent = await submit();
-		});
-		expect(sent).toBe("failed");
+		expect(await sendBy(submit)).toBe("failed");
 		await waitFor(() =>
 			expect(port()?.failure).toMatchObject({
 				message: t("agents.nativeChat.error.refused"),
@@ -224,9 +224,7 @@ describe("QuickMessagePromptSender", () => {
 		wantAgent();
 		const { submit } = await composer();
 		write("Ship it");
-		await act(async () => {
-			await submit();
-		});
+		expect(await sendBy(submit)).toBe("sent");
 		expect(ack).not.toHaveBeenCalled();
 		expect(useAgentAttention.getState().readMarks).toBe(marks);
 		expect(isAgentUnread(useAgentAttention.getState(), agent.id)).toBe(true);

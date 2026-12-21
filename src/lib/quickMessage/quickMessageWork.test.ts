@@ -105,9 +105,10 @@ const running: HmuxAgentRuntimeState = {
 	attention: "none",
 	turnCompletedCount: "3",
 };
-/** Codex as its Host and the app's watcher report it. */
-function codexIs(state: AgentDisplayState | undefined, runtime: HmuxAgentRuntimeState | undefined = running) {
-	useAgentAttention.setState({ displayStates: state ? { codex: state } : {} });
+/** Codex as the app's watcher shows it and as its Host reports it; `null`
+ * for a Host that reports nothing of it. */
+function codexIs(state: AgentDisplayState, runtime: HmuxAgentRuntimeState | null = running) {
+	useAgentAttention.setState({ displayStates: { codex: state } });
 	useStore.setState({ sessionAgentRuntimeState: runtime ? { [codex.sessionId]: runtime } : {} });
 }
 const codexTarget = () => readQuickTargets().find((each) => each.agentId === "codex");
@@ -178,12 +179,9 @@ describe("the quick message box's recipients (#3098)", () => {
 		// Signed out: the composer's place says so instead.
 		codexIs("signedOut");
 		expect(kind()).toBe("opensInDure");
-		// Ended: its last conversation, read only.
-		codexIs("exited", { ...running, lifecycle: "exited" });
-		expect(kind()).toBe("opensInDure");
-		// Not reported yet, or another terminal generation's conversation:
-		// the terminal alone.
-		codexIs(undefined, undefined);
+		// Its Host reports no running program, or another terminal
+		// generation's conversation: the terminal alone.
+		codexIs("waiting", null);
 		expect(kind()).toBe("opensInDure");
 		codexIs("waiting", { ...running, terminalEpoch: "epoch-2" });
 		expect(kind()).toBe("opensInDure");

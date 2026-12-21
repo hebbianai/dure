@@ -75,6 +75,10 @@ const message = (seq: number, author: string, body: string): TeamMessage => ({
 
 const file = (id: string, fileName: string) => ({ id, fileName, mediaType: "text/plain", bytes: 4, dataB64: "dGVzdA==" });
 
+/** The hosts a test started: each is stopped after it, so none of them
+ * answers what a later test's stores say. */
+const started: (() => void)[] = [];
+
 /** A host over fakes: the box's side is `tell`, what it was told `states`. */
 function rig() {
 	let targets: QuickTarget[] = [lead, ray, pi];
@@ -121,6 +125,7 @@ function rig() {
 		host: "host-1",
 	};
 	const stop = installQuickMessageHost(deps);
+	started.push(stop);
 	/** Lets what was deferred run, and what it started. */
 	const flush = async () => {
 		for (let turn = 0; turn < 3; turn += 1) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -149,6 +154,7 @@ function rig() {
 }
 
 afterEach(() => {
+	for (const stop of started.splice(0)) stop();
 	useComposerDrafts.setState(useComposerDrafts.getInitialState());
 	useQuickPrompt.setState(useQuickPrompt.getInitialState(), true);
 	useStore.setState({ chatDrafts: {} });
