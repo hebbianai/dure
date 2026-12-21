@@ -564,6 +564,15 @@ export interface TeamChannelsActions {
 		attachment: TeamAttachment,
 		seq: number,
 	): Promise<{ mime: string; dataB64: string }>;
+	/** At most the first `limit` bytes of one attachment of message `seq`,
+	 * for a text file's preview; `whole` when they are all of it. Rejects
+	 * when they cannot be read; the file keeps its chip then. */
+	readAttachmentHead(
+		conversation: ConversationKey,
+		attachment: TeamAttachment,
+		seq: number,
+		limit: number,
+	): Promise<{ bytes: Uint8Array; whole: boolean }>;
 	/** Puts one attachment of message `seq` in front of the person. Rejects
 	 * when it can't; its chip says so. */
 	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<void>;
