@@ -22,7 +22,6 @@ export const usage: Record<string, string> = {
 	"usage.cleanup.busy": "该智能体的另一项操作正在进行。",
 	"usage.cleanup.notStable": "没有可供此次观测的稳定运行时。",
 	"usage.cleanup.noConversation": "尚未确认恢复所需的对话。",
-	"usage.cleanup.capacity": "观测器已达到跟踪上限。",
 	"usage.cleanup.unavailable": "无法获取所需的运行时依据。",
 	"usage.cleanup.otherReason": "后端报告了此版本无法解释的原因。请查看诊断代码。",
 	"usage.cleanup.reasonCode": "诊断代码",

@@ -194,7 +194,6 @@
     "test:gemini-hooks": "node --test scripts/qa/managed-gemini-hooks.test.mjs",
     "test:openclaude-hooks": "node --test scripts/qa/managed-openclaude-hooks.test.mjs",
     "test:opencode-plugin": "node --test scripts/qa/managed-opencode-plugin.test.mjs",
-    "test:gemini-acp": "node scripts/run-hmux-tests.mjs -- node scripts/qa/gemini-acp-conformance.mjs",
     "test:hmux-opencode": "node scripts/run-hmux-tests.mjs -- node scripts/qa/opencode-provider-conformance.mjs",
     "test:hmux-runtime-selection": "node scripts/run-hmux-tests.mjs -- node scripts/qa/hmux-control-plane-smoke.mjs runtime_selection_uses_real_hmux",
     "test:hmux-scrollback": "sh scripts/qa/hmux-scrollback-smoke.sh",

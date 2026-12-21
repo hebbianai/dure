@@ -137,6 +137,17 @@ describe("projectStructuredRunAgent", () => {
 		});
 	});
 
+	it("reuses a Chat whose conversation it learned after presenting it (#2905)", () => {
+		const first = projectStructuredRunAgent(state(), run, project);
+		const next = state();
+		next.agents = [{ ...first.agent, conversationId: "thread-1" }];
+
+		const reopened = projectStructuredRunAgent(next, run, project);
+
+		expect(reopened.outcome).toBe("reused");
+		expect(reopened.agent.conversationId).toBe("thread-1");
+	});
+
 	it("backfills legacy projection provenance but refuses another spawn", () => {
 		const first = projectStructuredRunAgent(state(), run, project);
 		const { canonicalSpawn: _canonicalSpawn, ...legacy } = first.agent;
