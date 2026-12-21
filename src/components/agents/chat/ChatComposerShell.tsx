@@ -38,6 +38,7 @@ export function ChatComposerShell({
 	notices,
 	popover,
 	header,
+	to,
 	input,
 	controls,
 	action,
@@ -51,6 +52,8 @@ export function ChatComposerShell({
 	 * box's backdrop filter so its own glass blurs the transcript. */
 	popover?: ReactNode;
 	header?: ReactNode;
+	/** Recipient controls inside the same box, before attachments and the note. */
+	to?: ReactNode;
 	input: ChatComposerInputProps;
 	controls?: ReactNode;
 	action: ReactNode;
@@ -78,6 +81,7 @@ export function ChatComposerShell({
 					<div
 						className={cn(CHAT_COMPOSER_BOX, "transition-shadow duration-150 focus-within:shadow-menu")}
 					>
+						{to}
 						{header}
 						{/* The grid mirror owns intrinsic height without a geometry read;
 						    the sentinel preserves an empty trailing line. */}

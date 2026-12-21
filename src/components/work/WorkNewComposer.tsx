@@ -5,7 +5,7 @@ import {
 import { markOnboardingDismissed } from "@/lib/onboarding/onboardingEntry";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { WorkNewRecovery } from "./WorkNewRecovery";
-import { useRef, useState, useLayoutEffect } from "react";
+import { type ReactNode, useRef, useState, useLayoutEffect } from "react";
 import { ChevronDown, Folder, Paperclip } from "lucide-react";
 import {
 	ChatComposerShell,
@@ -54,6 +54,7 @@ export function WorkNewComposer(props: {
 	onSent?(result: StartedNewAgent): void;
 	onCancel?(): void;
 	autoFocus?: boolean;
+	to?: ReactNode;
 }) {
 	return (
 		<FileDropArea className="@container/chat flex min-h-0 min-w-0 flex-1 flex-col justify-end">
@@ -67,11 +68,13 @@ function NewComposer({
 	onSent,
 	onCancel,
 	autoFocus = true,
+	to,
 }: {
 	launch?: StartNewAgent;
 	onSent?(result: StartedNewAgent): void;
 	onCancel?(): void;
 	autoFocus?: boolean;
+	to?: ReactNode;
 }) {
 	const state = useWorkNew();
 	useLayoutEffect(() => {
@@ -252,99 +255,103 @@ function NewComposer({
 						)}
 					</>
 				}
-				header={
-					<>
-						<div className="flex flex-wrap items-center gap-2 px-1 pb-2 text-xs">
-							<span className="text-muted-foreground">{t("work.new.to")}</span>
-							<span className="font-medium">{t("work.new.agent")}</span>
-							<DropdownMenu>
-								<DropdownMenuTrigger asChild>
-									<button
-										type="button"
-										disabled={draft.sending || Boolean(state.attempt)}
-										className="flex items-center gap-1 rounded-md px-1 py-1 hover:bg-glass-tint-hover"
-									>
-										<Folder aria-hidden="true" className="size-3.5" />
-										{state.choices.folderPath ??
-											state.project?.name ??
-											t("work.new.noProject")}
-										<ChevronDown aria-hidden="true" className="size-3" />
-									</button>
-								</DropdownMenuTrigger>
-								<DropdownMenuContent align="start" className="w-80">
-									<DropdownMenuItem
-										onSelect={() =>
-											state.change({ projectId: null, folderPath: undefined })
-										}
-									>
-										{t("work.new.noProject")}
-									</DropdownMenuItem>
-									<DropdownMenuSeparator />
-									{state.projects.map((project) => (
-										<DropdownMenuItem
-											key={project.id}
-											onSelect={() =>
-												state.change({
-													projectId: project.id,
-													folderPath: undefined,
-													hostId: project.sshHostId ?? null,
-												})
-											}
-										>
-											<span className="flex min-w-0 flex-col">
-												<span>{project.name}</span>
-												<span className="truncate text-meta text-muted-foreground">
-													{project.path} ·{" "}
-													{state.hosts.find(
-														(host) => host.id === project.sshHostId,
-													)?.name ?? t("common.backend.thisComputer")}
-												</span>
-											</span>
-										</DropdownMenuItem>
-									))}
-									<DropdownMenuSeparator />
-									<DropdownMenuItem onSelect={() => setFolderOpen(true)}>
-										{t("work.new.chooseFolder")}
-									</DropdownMenuItem>
-								</DropdownMenuContent>
-							</DropdownMenu>
-							{editingName ? (
-								<Input
-									autoFocus
-									className="h-6 w-44 text-xs"
-									aria-label={t("work.new.name")}
-									value={state.choices.name ?? name}
-									onChange={(event) =>
-										state.change({ name: event.target.value })
-									}
-									onBlur={() => setEditingName(false)}
-									onKeyDown={(event) => {
-										if (event.key === "Enter" || event.key === "Escape") {
-											event.preventDefault();
-											event.stopPropagation();
-											setEditingName(false);
-											input.current?.focus();
-										}
-									}}
-								/>
-							) : (
+				to={
+					<div className="flex flex-wrap items-center gap-2 px-1 pb-2 text-xs">
+						{to ?? (
+							<>
+								<span className="text-muted-foreground">
+									{t("work.new.to")}
+								</span>
+								<span className="font-medium">{t("work.new.agent")}</span>
+							</>
+						)}
+						<DropdownMenu>
+							<DropdownMenuTrigger asChild>
 								<button
 									type="button"
-									className="text-meta text-muted-foreground"
 									disabled={draft.sending || Boolean(state.attempt)}
-									onClick={() => setEditingName(true)}
+									className="flex items-center gap-1 rounded-md px-1 py-1 hover:bg-glass-tint-hover"
 								>
-									{name ? t("work.new.named", { name }) : t("work.new.name")}
+									<Folder aria-hidden="true" className="size-3.5" />
+									{state.choices.folderPath ??
+										state.project?.name ??
+										t("work.new.noProject")}
+									<ChevronDown aria-hidden="true" className="size-3" />
 								</button>
-							)}
-						</div>
-						<ChatComposerAttachments
-							attachments={draft.files}
-							onRemove={
-								draft.sending || state.attempt ? undefined : attachments.remove
-							}
-						/>
-					</>
+							</DropdownMenuTrigger>
+							<DropdownMenuContent align="start" className="w-80">
+								<DropdownMenuItem
+									onSelect={() =>
+										state.change({ projectId: null, folderPath: undefined })
+									}
+								>
+									{t("work.new.noProject")}
+								</DropdownMenuItem>
+								<DropdownMenuSeparator />
+								{state.projects.map((project) => (
+									<DropdownMenuItem
+										key={project.id}
+										onSelect={() =>
+											state.change({
+												projectId: project.id,
+												folderPath: undefined,
+												hostId: project.sshHostId ?? null,
+											})
+										}
+									>
+										<span className="flex min-w-0 flex-col">
+											<span>{project.name}</span>
+											<span className="truncate text-meta text-muted-foreground">
+												{project.path} ·{" "}
+												{state.hosts.find(
+													(host) => host.id === project.sshHostId,
+												)?.name ?? t("common.backend.thisComputer")}
+											</span>
+										</span>
+									</DropdownMenuItem>
+								))}
+								<DropdownMenuSeparator />
+								<DropdownMenuItem onSelect={() => setFolderOpen(true)}>
+									{t("work.new.chooseFolder")}
+								</DropdownMenuItem>
+							</DropdownMenuContent>
+						</DropdownMenu>
+						{editingName ? (
+							<Input
+								autoFocus
+								className="h-6 w-44 text-xs"
+								aria-label={t("work.new.name")}
+								value={state.choices.name ?? name}
+								onChange={(event) => state.change({ name: event.target.value })}
+								onBlur={() => setEditingName(false)}
+								onKeyDown={(event) => {
+									if (event.key === "Enter" || event.key === "Escape") {
+										event.preventDefault();
+										event.stopPropagation();
+										setEditingName(false);
+										input.current?.focus();
+									}
+								}}
+							/>
+						) : (
+							<button
+								type="button"
+								className="text-meta text-muted-foreground"
+								disabled={draft.sending || Boolean(state.attempt)}
+								onClick={() => setEditingName(true)}
+							>
+								{name ? t("work.new.named", { name }) : t("work.new.name")}
+							</button>
+						)}
+					</div>
+				}
+				header={
+					<ChatComposerAttachments
+						attachments={draft.files}
+						onRemove={
+							draft.sending || state.attempt ? undefined : attachments.remove
+						}
+					/>
 				}
 				input={{
 					ref: input,

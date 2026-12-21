@@ -21,8 +21,8 @@ import { t } from "@/lib/i18n";
 
 const fixture = vi.hoisted(() => ({
 	lead: undefined as unknown,
-    limited: false,
-    offline: false,
+	limited: false,
+	offline: false,
 	opened: vi.fn(async () => ({})),
 }));
 vi.mock("./useWorkNew", async () => {
@@ -34,8 +34,8 @@ vi.mock("./useWorkNew", async () => {
 			hosts: [],
 			conversations: { rows: [] },
 			lead: fixture.lead,
-            limited: fixture.limited,
-            offline: fixture.offline,
+			limited: fixture.limited,
+			offline: fixture.offline,
 			show: vi.fn(),
 		}),
 	};
@@ -69,8 +69,8 @@ vi.mock("@/lib/spaces/projectAdd", () => ({ inspectLocalProject: vi.fn() }));
 
 beforeEach(() => {
 	fixture.lead = undefined;
-    fixture.limited = false;
-    fixture.offline = false;
+	fixture.limited = false;
+	fixture.offline = false;
 	fixture.opened.mockClear();
 	useComposerDrafts.setState({ drafts: new Map() });
 	useWorkNewStore.setState({
@@ -106,16 +106,34 @@ const result = {
 };
 
 describe("New's shared conversation box", () => {
-    it.each(["limited", "offline"] as const)("keeps the draft and sends nothing when %s", (reason) => {
-        fixture[reason] = true;
-        const launch = vi.fn<StartNewAgent>();
-        render(<WorkNewComposer launch={launch} />);
-        write("Keep this draft");
-        fireEvent.keyDown(box(), { key: "Enter" });
-        expect(launch).not.toHaveBeenCalled();
-        expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe("Keep this draft");
-        expect(useWorkNewStore.getState().open).toBe(true);
-    });
+	it("puts an injected recipient control inside the shared composer", () => {
+		render(
+			<WorkNewComposer to={<button type="button">Recipient menu</button>} />,
+		);
+		const recipient = screen.getByRole("button", { name: "Recipient menu" });
+		expect(recipient.closest("form")?.getAttribute("data-slot")).toBe(
+			"chat-composer",
+		);
+		expect(screen.queryByText(t("work.new.agent"))).toBeNull();
+		expect(
+			screen.getByRole("button", { name: t("work.new.noProject") }),
+		).toBeTruthy();
+	});
+	it.each(["limited", "offline"] as const)(
+		"keeps the draft and sends nothing when %s",
+		(reason) => {
+			fixture[reason] = true;
+			const launch = vi.fn<StartNewAgent>();
+			render(<WorkNewComposer launch={launch} />);
+			write("Keep this draft");
+			fireEvent.keyDown(box(), { key: "Enter" });
+			expect(launch).not.toHaveBeenCalled();
+			expect(draftAt(useComposerDrafts.getState(), NEW_AGENT_DRAFT).body).toBe(
+				"Keep this draft",
+			);
+			expect(useWorkNewStore.getState().open).toBe(true);
+		},
+	);
 	it("starts nothing on open and admits Enter only once while sending", async () => {
 		let finish!: (value: typeof result) => void;
 		const launch = vi.fn<StartNewAgent>(

@@ -4,7 +4,7 @@ import { TeamComposerClosed, TeamPlaceLine } from "@/components/team/TeamHostNot
 import { TeamUnsettledPosts } from "@/components/team/TeamUnsent";
 import { useChannelsSelection, usePlaceNotice } from "@/components/team/useChannelsSelection";
 import { Button } from "@/components/ui/button";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatComposerPalette } from "@/components/agents/chat/ChatComposerPalette";
@@ -56,11 +56,13 @@ export function TeamComposer({
 	granted,
 	threadRoot,
 	placeholder,
+	to,
 }: {
 	conversation: ConversationKey;
 	granted: readonly string[];
 	threadRoot?: number;
 	placeholder: string;
+	to?: ReactNode;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const controls = composerControls(granted, threadRoot !== undefined);
@@ -236,6 +238,7 @@ export function TeamComposer({
 
 	return (
 		<ChatComposerShell
+			to={to}
 			layout="start"
 			onSubmit={() => void submit()}
 			notices={
