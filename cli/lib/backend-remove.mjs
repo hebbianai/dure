@@ -443,7 +443,7 @@ function stopLines({ agents, schedules, phones }) {
       : phones.length > 0
         ? [counted(phones, "paired phone", "paired phones")]
         : []),
-    "agents working there while this computer is off, messages from them, and Slack connections through that server",
+    "agents working there while this computer is off, and messages from them",
   ];
 }
 

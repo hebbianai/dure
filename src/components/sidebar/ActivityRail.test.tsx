@@ -34,20 +34,10 @@ import {
 
 const backend = vi.hoisted(() => ({
 	schedules: [] as unknown[],
-	tagTasks: [] as unknown[],
 	listSchedules: vi.fn(),
 }));
 vi.mock("@/lib/ipc/dureSchedule", () => ({
 	createScheduleClient: () => ({ list: backend.listSchedules }),
-}));
-vi.mock("@/lib/ipc/slackConnector", () => ({
-	createSlackConnectorClient: () => ({
-		list: async () => ({
-			authority: {},
-			connections: [{ config: { teamId: "T1" } }],
-		}),
-		tasks: async () => backend.tagTasks,
-	}),
 }));
 
 const permissionMocks = vi.hoisted(() => ({
@@ -572,7 +562,6 @@ describe("ActivityRail", () => {
 	describe("on a rail nobody arranged (#2847)", () => {
 		beforeEach(() => {
 			backend.schedules = [];
-			backend.tagTasks = [];
 			backend.listSchedules.mockReset();
 			backend.listSchedules.mockImplementation(async () => ({
 				schedules: backend.schedules,
@@ -622,7 +611,6 @@ describe("ActivityRail", () => {
 				/>,
 			);
 			expect(await openMore()).toEqual([
-				t("tag.title"),
 				t("common.session"),
 				"SSH",
 				t("automations.title"),
@@ -667,17 +655,14 @@ describe("ActivityRail", () => {
 			expect(screen.getByRole("button", { name: "SSH" })).toBeTruthy();
 		});
 
-		it("adds Automations with the first schedule and Dure Tag with its first task", async () => {
+		it("adds Automations with the first schedule", async () => {
 			backend.schedules = [{ id: "nightly" }];
-			backend.tagTasks = [{ threadTs: "1" }];
 			render(<ActivityRail onOpenSettings={vi.fn()} />);
 			expect(
 				await screen.findByRole("button", { name: t("automations.title") }),
 			).toBeTruthy();
-			expect(await screen.findByRole("button", { name: t("tag.title") })).toBeTruthy();
 			expect(useStore.getState().uiPrefs.railViews).toMatchObject({
 				automations: "shown",
-				tag: "shown",
 			});
 		});
 

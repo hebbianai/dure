@@ -4,6 +4,7 @@ import ctypes
 import errno
 import json
 import os
+import resource
 import select
 import signal
 import subprocess
@@ -437,6 +438,59 @@ def subreaper_exec(arguments):
     os.execvp(arguments[0], arguments)
 
 
+def reap_exec(arguments):
+    """Runs a command as a child and reaps every process adopted meanwhile.
+
+    The QA lead adopts orphans as a child subreaper and reaps only its own
+    children, so there an orphan that ended stays a zombie until the run ends,
+    and a test that waits for one to end waits in vain. Started under the lead
+    (cargo's runner for Hmux's test programs), this reaps them as init does.
+    It is a subreaper itself, so nothing leaves the boundary: what still runs
+    when the command ends passes to the lead. It ends as the command did, by
+    the same signal or with the same status.
+    """
+    if not arguments:
+        fail("missing reaped command", 2)
+    establish_subreaper()
+    forwarded = {signal.SIGHUP, signal.SIGINT, signal.SIGTERM}
+    # Held until the handlers are in place, so none ends this process alone.
+    previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, forwarded)
+    command = os.fork()
+    if command == 0:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        try:
+            os.execvp(arguments[0], arguments)
+        except OSError as error:
+            print(f"reaped command did not start: {error}", file=sys.stderr)
+        os._exit(127)
+    command_fd = os.pidfd_open(command)
+
+    def forward(received, _frame):
+        try:
+            signal.pidfd_send_signal(command_fd, received)
+        except ProcessLookupError:
+            pass
+
+    for number in forwarded:
+        signal.signal(number, forward)
+    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+    while True:
+        pid, status = os.wait()
+        if pid == command:
+            break
+    if os.WIFSIGNALED(status):
+        number = os.WTERMSIG(status)
+        try:
+            signal.signal(number, signal.SIG_DFL)
+        except (OSError, ValueError):
+            pass  # SIGKILL and SIGSTOP keep their default action anyway.
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, [number])
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # The program's core is the one.
+        os.kill(os.getpid(), number)
+        raise SystemExit(128 + number)
+    raise SystemExit(os.WEXITSTATUS(status))
+
+
 def read_pipe_with_timeout(file_descriptor, timeout_seconds):
     ready, _, _ = select.select([file_descriptor], [], [], timeout_seconds)
     if not ready:
@@ -713,13 +767,16 @@ def main():
         fail(
             "expected exec-gate, observe-group, observe-point, "
             "observe-user-census, observe-user-topology, signal, "
-            "self-check, stress, or subreaper-exec",
+            "self-check, stress, subreaper-exec, or reap-exec",
             2,
         )
     operation = sys.argv[1]
     arguments = sys.argv[2:]
     if operation == "subreaper-exec":
         subreaper_exec(arguments)
+        return
+    if operation == "reap-exec":
+        reap_exec(arguments)
         return
     if operation == "signal":
         signal_generation(arguments)
@@ -754,7 +811,7 @@ def main():
     fail(
         "expected exec-gate, observe-group, observe-point, "
         "observe-user-census, observe-user-topology, signal, "
-        "self-check, stress, or subreaper-exec",
+        "self-check, stress, subreaper-exec, or reap-exec",
         2,
     )
 

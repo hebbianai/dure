@@ -1,0 +1,102 @@
+/* The card under an agent's question (`talkQuestion.ts`): its choices as the
+   agent chat's own (`agent-chat__option`), or its fields, and one line of
+   what became of it. No box: the agent's words read as the page above it. */
+.talk-question {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.talk-question:empty {
+  display: none;
+}
+
+.talk-question__options {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A long choice wraps inside its chip and is never cut. */
+.talk-question__option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding-block: 7px;
+  overflow-wrap: anywhere;
+  text-align: start;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.talk-question__option[aria-current="true"] {
+  border-color: var(--foreground);
+  background: var(--glass-tint-selected);
+}
+
+.talk-question__option[aria-pressed="false"] > .glyph {
+  display: none;
+}
+
+.talk-question__option:disabled {
+  color: var(--muted-foreground);
+}
+
+/* Settled: the answer reads at a glance, the rest steps back. */
+.talk-question__options--settled .talk-question__option:not([aria-current="true"]) {
+  border-color: var(--border);
+  color: var(--muted-foreground);
+}
+
+/* Not answered here: the choices as plain lines, one each, nothing to press. */
+.talk-question__options--plain {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.talk-question__line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+  font: 400 calc(14 * var(--type))/1.429 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.talk-question__line[aria-current="true"] {
+  color: var(--foreground);
+}
+
+.talk-question__field {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  gap: 4px;
+}
+
+.talk-question__label {
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.talk-question__input {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.talk-question__value {
+  color: var(--foreground);
+  font: 400 calc(15 * var(--type))/1.467 var(--font-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.talk-question__note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font: 400 calc(13 * var(--type))/1.385 var(--font-ui);
+}

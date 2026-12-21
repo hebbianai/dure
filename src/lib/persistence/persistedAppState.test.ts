@@ -446,11 +446,12 @@ describe("normalizePersistedState — 새 영속 필드", () => {
     ).toBe(DEFAULT_TERMINAL_LINE_HEIGHT);
   });
 
-  it("discards the retired opacity slider while preserving pane spacing", () => {
+  it("discards the retired opacity slider and Dure Tag's team choice while preserving pane spacing", () => {
     const state = normalizePersistedState({
-      uiPrefs: { surfaceOpacity: 30, splitterSize: 7 },
+      uiPrefs: { surfaceOpacity: 30, slackTeamProfileId: "team", splitterSize: 7 },
     });
     expect(state.uiPrefs).not.toHaveProperty("surfaceOpacity");
+    expect(state.uiPrefs).not.toHaveProperty("slackTeamProfileId");
     expect(state.uiPrefs.splitterSize).toBe(7);
   });
 

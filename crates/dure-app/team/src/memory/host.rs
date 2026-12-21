@@ -22,7 +22,7 @@ use crate::host::{
     FoundedPersonal, Founding, Greeted, Host, HostFacts, HostFrame, IdSource, JoinerFrame,
     LogEntry, Notice, Outcome, Query, Refusal, Reply, Route, SearchCursor, Served, announce,
     decide, dispatch, forgotten, found, found_personal, freeze, greeted, log_keeps, opened,
-    serve_command, serve_join, serve_query, swept,
+    serve_command, serve_held_command, serve_join, serve_query, swept,
 };
 use crate::id::{
     AgentRef, AttachmentId, ClientId, DeliveryId, DeviceId, Handle, HomeId, InviteId, LimitKind,
@@ -350,11 +350,32 @@ impl MemoryHost {
         caller: &Caller,
         command: &Command,
     ) -> Result<Reply, Refusal> {
+        self.carry_out(policy, caller, command, serve_command)
+    }
+
+    /// Carries out one command of the backend that holds its agents'
+    /// secrets, as [`crate::host::serve_held_command`] decides it (#2843).
+    pub fn run_held(
+        &mut self,
+        policy: &Policy,
+        caller: &Caller,
+        command: &Command,
+    ) -> Result<Reply, Refusal> {
+        self.carry_out(policy, caller, command, serve_held_command)
+    }
+
+    fn carry_out(
+        &mut self,
+        policy: &Policy,
+        caller: &Caller,
+        command: &Command,
+        serve: fn(&Host<'_>, &mut dyn IdSource, &Caller, &Command) -> Served<Reply>,
+    ) -> Result<Reply, Refusal> {
         let mut ids = self.ids.clone();
         let host = self.hosting(policy);
         let Served {
             answer, changes, ..
-        } = serve_command(&host, &mut ids, caller, command);
+        } = serve(&host, &mut ids, caller, command);
         if answer.is_ok() {
             self.ids = ids;
         }

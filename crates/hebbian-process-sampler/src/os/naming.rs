@@ -126,12 +126,12 @@ mod imp {
             None => {}
             // The kernel hides another user's arguments and folder for as long
             // as it runs. Its program it shows.
-            Some(Whose::AnotherUsers) => shown.extend(program(pid)?),
+            Some(Whose::AnotherUsers) => shown.extend(crate::os::program_path(pid)?),
             Some(Whose::Own) => {
                 // First, as it is what a process that is starting a program
                 // refuses: until then the rest is of the program before.
                 shown.push(arguments(pid)?);
-                shown.extend(program(pid)?);
+                shown.extend(crate::os::program_path(pid)?);
                 shown.extend(
                     crate::os::read_process_cwd(pid)?.map(|path| path.into_os_string().into_vec()),
                 );
@@ -154,29 +154,6 @@ mod imp {
             None if crate::os::listing::table_state(pid)?.is_none() => Ok(None),
             None => Err(io::Error::other("it runs, and its state is not shown")),
         }
-    }
-
-    /// The file a process runs, where it is now; `None` when it was deleted.
-    /// The arguments still hold the path it was started by.
-    fn program(pid: u32) -> io::Result<Option<Vec<u8>>> {
-        let mut path = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-        // SAFETY: the call writes at most `path.len()` bytes into `path`.
-        let length = unsafe {
-            libc::proc_pidpath(
-                pid as libc::c_int,
-                path.as_mut_ptr().cast::<c_void>(),
-                path.len() as u32,
-            )
-        };
-        if length <= 0 {
-            let error = io::Error::last_os_error();
-            return match error.raw_os_error() {
-                Some(libc::ENOENT) => Ok(None),
-                _ => Err(error),
-            };
-        }
-        path.truncate(length as usize);
-        Ok(Some(path))
     }
 
     /// The `KERN_PROCARGS2` block, which is never larger than `KERN_ARGMAX`.

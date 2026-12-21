@@ -1,7 +1,6 @@
 import { type AgentChatSubmission, normalizeAgentChatSubmissions } from "@/lib/agents/chat/agentChatSubmission";
 import { normalizeAgentUpdateNotNow } from "@/lib/agents/agentUpdateNotNow";
 import { normalizeAgentUpdateAsks } from "@/lib/agents/agentUpdateAsk";
-import { isDureBackendProfileIdV1 } from "@/lib/ipc/dureProtocolIdentity";
 // 영속 슬라이스와 그 정규화 — store에서 추출(god-file 다이어트).
 //
 // localStorage 내용은 신뢰하지 않는 입력으로 다룬다: 손으로 고쳤을 수도,
@@ -259,8 +258,9 @@ function normalizeCanonicalPersistedState(
     uiPrefs.firstStartHintsSeen = seenFirstStartHints({ firstStartHintsSeen: uiPrefs.firstStartHintsSeen, onboardingDismissed: uiPrefs.onboardingDismissed === true });
   const savedBeforeRailMarks = owns(raw, "uiPrefs") && !owns(uiPrefs, "railViews");
   uiPrefs.railViews = normalizeRailViewMarks(uiPrefs.railViews, savedBeforeRailMarks);
+  // Preferences of features that are gone.
   delete uiPrefs.surfaceOpacity;
-  if (!isDureBackendProfileIdV1(uiPrefs.slackTeamProfileId)) delete uiPrefs.slackTeamProfileId;
+  delete uiPrefs.slackTeamProfileId;
   const agentUpdateNotNow = normalizeAgentUpdateNotNow(uiPrefs.agentUpdateNotNow);
   if (agentUpdateNotNow) uiPrefs.agentUpdateNotNow = agentUpdateNotNow;
   else delete uiPrefs.agentUpdateNotNow;

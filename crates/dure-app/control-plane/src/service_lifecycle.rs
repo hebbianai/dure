@@ -416,9 +416,6 @@ impl PreparedControlPlane {
         background_tasks.spawn(idle::run(Arc::clone(&state)));
         background_tasks.spawn(replacement::finish(Arc::clone(&state)));
         background_tasks.spawn(crate::client_link::keep_links(Arc::clone(&state)));
-        background_tasks.spawn(crate::slack_connector::restore_when_active(Arc::clone(
-            &state,
-        )));
         background_tasks.spawn(crate::agent_conversation::continuation::run(Arc::clone(
             &state,
         )));
@@ -473,7 +470,6 @@ impl PreparedControlPlane {
         state.phone_hub.close();
         while phone_hub.join_next().await.is_some() {}
         state.phone_hub.shutdown().await;
-        let slack_retirement = state.slack.shutdown().await;
         let browser_retirement = state.browser.shutdown().await;
         state.credential_profiles.sign_ins().shutdown().await;
         // A backend told to go lets go of its Chat providers last, before its
@@ -495,7 +491,6 @@ impl PreparedControlPlane {
             return Err(error.into());
         }
         browser_retirement?;
-        slack_retirement.map_err(|error| ControlPlaneError::Message(error.code))?;
         Ok(())
     }
 }
@@ -792,12 +787,6 @@ pub async fn prepare_with_agent_conversation_runtimes(
     let profile_dialing = crate::client_link::profile_dialing(&hmux_identity.executable_path);
     let state = Arc::new(ServiceState {
         scope_id: crate::backend_scope::load_or_create(backend_root.durable())?,
-        slack: crate::slack_connector::SlackConnectorService::new(
-            backend_root.durable(),
-            &options.home,
-            launch_executable.with_file_name("dure.mjs"),
-            hmux_identity.clone(),
-        ),
         browser: crate::browser_service::BrowserService::new(
             backend_root.clone(),
             &descriptor.generation,

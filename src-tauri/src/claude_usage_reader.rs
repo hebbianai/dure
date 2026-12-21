@@ -63,7 +63,7 @@ impl ClaudeUsageHost for DesktopClaude {
     }
 
     async fn running_programs() -> Option<Vec<RunningProgram>> {
-        tauri::async_runtime::spawn_blocking(running_programs)
+        tauri::async_runtime::spawn_blocking(|| hebbian_process_sampler::running_programs().ok())
             .await
             .ok()
             .flatten()
@@ -185,34 +185,6 @@ fn keychain_root(directory: &Path, scoped: bool) -> Result<Option<&str>, LoginSt
     directory.to_str().map(Some).ok_or(LoginStoreError::Unnamed)
 }
 
-/// Every running program with its command line and environment, or `None`
-/// without a view of the running processes.
-fn running_programs() -> Option<Vec<RunningProgram>> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut system = System::new().ok()?;
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_cmd(UpdateKind::Always)
-            .with_exe(UpdateKind::Always)
-            .with_environ(UpdateKind::Always),
-    );
-    Some(
-        system
-            .processes()
-            .values()
-            .map(|process| RunningProgram {
-                pid: process.pid().as_u32(),
-                name: process.name().to_owned(),
-                exe: process.exe().map(Path::to_path_buf),
-                cmd: process.cmd().to_vec(),
-                environ: process.environ().to_vec(),
-            })
-            .collect(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,55 +193,6 @@ mod tests {
     use dure_provider_profile::usage_check::ClaudeUsageReading;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    /// A running Claude Code is found by its program and the config
-    /// directory in its environment.
-    #[cfg(unix)]
-    #[test]
-    fn a_running_claude_code_on_the_login_is_found() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path();
-        let work = home.join(".dure/accounts/claude-work");
-        let other = home.join(".dure/accounts/claude-other");
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
-        // A program named claude that forks nothing: `sleep` under that name.
-        let sleep = ["/bin/sleep", "/usr/bin/sleep"]
-            .into_iter()
-            .map(Path::new)
-            .find(|path| path.is_file())
-            .unwrap();
-        let claude = home.join("claude");
-        std::fs::copy(sleep, &claude).unwrap();
-        let mut child = std::process::Command::new(&claude)
-            .arg("30")
-            .env_clear()
-            .env("CLAUDE_CONFIG_DIR", &work)
-            .spawn()
-            .unwrap();
-        // A process caught while it starts reads as might-be-in-use, so
-        // each answer is awaited rather than read once.
-        let settles_to = |selected: &Path, expected: bool| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                let found = claude_reader::claude_uses_login(
-                    running_programs().as_deref(),
-                    Some(selected),
-                    home,
-                );
-                if found == expected || std::time::Instant::now() >= deadline {
-                    return found == expected;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        };
-        let found = settles_to(&work, true);
-        let other_clear = settles_to(&other, false);
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(found);
-        assert!(other_clear);
-    }
 
     /// One local HTTP exchange that answers `response` as written: returns
     /// the request head it received.

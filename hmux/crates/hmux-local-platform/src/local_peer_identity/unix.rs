@@ -3,7 +3,7 @@ use super::{
     verify_same_user,
 };
 use std::io;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
 pub struct UnixSocketPeerIdentity<'a> {
@@ -100,6 +100,22 @@ pub fn verify_pathname_socket_listener(
         });
     }
     Ok(credential)
+}
+
+/// The process that dialed a pathname socket this process accepted, when it
+/// is this user's: the kernel records it at `connect(2)`. On macOS it is the
+/// dialing socket's own process (`LOCAL_PEERPID`), never the effective one
+/// another process can lend it (`LOCAL_PEEREPID`). Takes the descriptor so a
+/// server on any runtime's stream can ask.
+pub fn accepted_socket_peer_process(socket: BorrowedFd<'_>) -> Result<u32, PeerIdentityError> {
+    let fd = socket.as_raw_fd();
+    if !address_has_pathname(fd, AddressSide::Local)?
+        && !address_has_pathname(fd, AddressSide::Peer)?
+    {
+        return Err(PeerIdentityError::NotAPathnameSocket);
+    }
+    verify_same_user(&|| platform_peer_identity(fd), &current_user_identity())?;
+    platform_peer_process_id(fd)
 }
 
 #[derive(Clone, Copy)]
@@ -418,6 +434,54 @@ mod tests {
             dialer,
             Err(PeerIdentityError::PeerProcessMismatch { expected, actual })
                 if expected == std::process::id() && actual == listener_process_id
+        ));
+    }
+
+    const DIALER_FIXTURE_PATH_ENV: &str = "HMUX_TEST_PEER_DIALER_PATH";
+
+    /// Dials once and stays, like a client that waits for its answer.
+    #[test]
+    #[ignore = "launched as a separate dialing process by an_accepted_socket_names_the_process_that_dialed"]
+    fn dialer_process_fixture() {
+        let Some(path) = std::env::var_os(DIALER_FIXTURE_PATH_ENV) else {
+            return;
+        };
+        let _dialed = connect_when_listening(std::path::Path::new(&path));
+        loop {
+            std::thread::park();
+        }
+    }
+
+    /// A server hears which process dialed it, not its own.
+    #[test]
+    fn an_accepted_socket_names_the_process_that_dialed() {
+        use std::os::fd::AsFd as _;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("server.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let dialer = OwnedChild(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "local_peer_identity::unix::tests::dialer_process_fixture",
+                    "--ignored",
+                ])
+                .env(DIALER_FIXTURE_PATH_ENV, &path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let (accepted, _) = listener.accept().unwrap();
+
+        let peer = accepted_socket_peer_process(accepted.as_fd()).unwrap();
+
+        assert_eq!(peer, dialer.0.id());
+        assert_ne!(peer, std::process::id());
+        let (left, _right) = UnixStream::pair().unwrap();
+        assert!(matches!(
+            accepted_socket_peer_process(left.as_fd()),
+            Err(PeerIdentityError::NotAPathnameSocket)
         ));
     }
 
