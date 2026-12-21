@@ -24,6 +24,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use hebbian_process_sampler::RunningProgram;
 use hmux_runtime_contract::ProviderStateEnvironment;
 
 use super::ClaudeUsageReading;
@@ -90,17 +91,6 @@ pub enum LoginStoreError {
     /// The account's store could not be named, as a Keychain item named after
     /// a directory whose path is not text.
     Unnamed,
-}
-
-/// One running program, as the host sees it.
-#[derive(Clone, Debug, Default)]
-pub struct RunningProgram {
-    pub pid: u32,
-    pub name: OsString,
-    pub exe: Option<PathBuf>,
-    pub cmd: Vec<OsString>,
-    /// Empty when it cannot be read.
-    pub environ: Vec<OsString>,
 }
 
 /// A program found as a launch would find it, with the shell's environment.
@@ -328,8 +318,12 @@ pub fn claude_uses_login(
     let own = std::process::id();
     programs.iter().any(|program| {
         program.pid != own
-            && is_claude_program(&program.name, program.exe.as_deref(), &program.cmd)
-            && selects_login(&program.environ, selected, home)
+            && is_claude_program(
+                &program.name,
+                program.executable.as_deref(),
+                &program.arguments,
+            )
+            && selects_login(&program.environment, selected, home)
     })
 }
 

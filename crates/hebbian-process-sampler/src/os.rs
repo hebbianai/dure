@@ -4,6 +4,7 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod listing;
 pub(crate) mod naming;
+pub(crate) mod programs;
 
 use crate::ForegroundProcess;
 #[cfg(target_os = "linux")]
@@ -204,6 +205,64 @@ fn macos_process_arguments(bytes: &[u8]) -> Option<Vec<String>> {
     (arguments.len() >= argc).then(|| arguments.into_iter().take(argc).collect())
 }
 
+/// A `KERN_PROCARGS2` block's arguments and environment, exactly. It holds the
+/// argument count, the path the program was started by and its NUL padding,
+/// then the arguments and the environment, each string ended by a NUL; an
+/// empty string ends the environment. `None` when fewer arguments than
+/// counted are whole.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn procargs2(bytes: &[u8]) -> Option<(Vec<&[u8]>, Vec<&[u8]>)> {
+    let count = libc::c_int::from_ne_bytes(bytes.get(..4)?.try_into().ok()?);
+    let count = usize::try_from(count).ok()?;
+    let rest = bytes.get(4..)?;
+    let after_path = &rest[rest.iter().position(|byte| *byte == 0)?..];
+    let mut rest = &after_path[after_path
+        .iter()
+        .position(|byte| *byte != 0)
+        .unwrap_or(after_path.len())..];
+    let arguments = (0..count)
+        .map(|_| take_nul_ended(&mut rest))
+        .collect::<Option<Vec<_>>>()?;
+    let mut environment = Vec::new();
+    while let Some(entry) = take_nul_ended(&mut rest).filter(|entry| !entry.is_empty()) {
+        environment.push(entry);
+    }
+    Some((arguments, environment))
+}
+
+/// The string `rest` starts with, up to its NUL, which `rest` is moved past.
+#[cfg(any(target_os = "macos", test))]
+fn take_nul_ended<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let bytes = *rest;
+    let end = bytes.iter().position(|byte| *byte == 0)?;
+    *rest = &bytes[end + 1..];
+    Some(&bytes[..end])
+}
+
+/// The file a process runs, where it is now; `None` when it was deleted.
+/// The arguments still hold the path it was started by.
+#[cfg(target_os = "macos")]
+pub(crate) fn program_path(pid: u32) -> io::Result<Option<Vec<u8>>> {
+    let mut path = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the call writes at most `path.len()` bytes into `path`.
+    let length = unsafe {
+        libc::proc_pidpath(
+            pid as libc::c_int,
+            path.as_mut_ptr().cast::<std::ffi::c_void>(),
+            path.len() as u32,
+        )
+    };
+    if length <= 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOENT) => Ok(None),
+            _ => Err(error),
+        };
+    }
+    path.truncate(length as usize);
+    Ok(Some(path))
+}
+
 /// Returns the exact OS argument vector for one live process. Callers use this
 /// only as corroborating runtime evidence; unavailable or non-UTF-8 arguments
 /// fail closed.
@@ -265,8 +324,15 @@ pub(crate) fn process_argument_bytes(pid: u32) -> Option<Vec<u8>> {
 /// its arguments, each ended by a NUL. Empty for a kernel thread or a zombie.
 #[cfg(target_os = "linux")]
 pub(crate) fn process_argument_bytes(pid: u32) -> Option<Vec<u8>> {
+    process_file(pid, "cmdline")
+}
+
+/// One of `/proc/<pid>`'s files, as `cmdline` or `environ`, at most
+/// `MAX_PROCESS_ARGUMENT_BYTES`; `None` when it is larger or can't be read.
+#[cfg(target_os = "linux")]
+pub(crate) fn process_file(pid: u32, file: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(format!("/proc/{pid}/cmdline"))
+    File::open(format!("/proc/{pid}/{file}"))
         .ok()?
         .take(MAX_PROCESS_ARGUMENT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -728,6 +794,25 @@ mod tests {
             Some(vec!["codex".into(), "resume".into(), "thread".into()])
         );
         assert_eq!(nul_separated_arguments(b"codex\0\xff\0"), None);
+    }
+
+    #[test]
+    fn a_procargs2_block_gives_its_arguments_and_environment_exactly() {
+        let mut bytes = (3_i32).to_ne_bytes().to_vec();
+        bytes.extend_from_slice(
+            b"/bin/claude\0\0\0claude\0\0--resume\0CLAUDE_CONFIG_DIR=/a\0HOME=/h\0\0LATER=1\0",
+        );
+        let (arguments, environment) = procargs2(&bytes).unwrap();
+        assert_eq!(arguments, [&b"claude"[..], b"", b"--resume"]);
+        // An empty string ends the environment, as does the block's end.
+        assert_eq!(environment, [&b"CLAUDE_CONFIG_DIR=/a"[..], b"HOME=/h"]);
+        let mut unended = (1_i32).to_ne_bytes().to_vec();
+        unended.extend_from_slice(b"/bin/claude\0claude\0HOME=/h\0");
+        assert_eq!(procargs2(&unended).unwrap().1, [&b"HOME=/h"[..]]);
+        // Fewer arguments than counted are not read.
+        let mut cut = (3_i32).to_ne_bytes().to_vec();
+        cut.extend_from_slice(b"/bin/claude\0\0claude\0--resume");
+        assert_eq!(procargs2(&cut), None);
     }
 
     #[cfg(target_os = "macos")]

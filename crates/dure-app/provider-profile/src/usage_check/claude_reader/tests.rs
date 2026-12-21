@@ -351,13 +351,13 @@ async fn the_reader_reads_through_its_host_and_names_what_it_lacks() {
     let elsewhere = RunningProgram {
         pid: std::process::id() + 1,
         name: "claude".into(),
-        environ: vec![format!("CLAUDE_CONFIG_DIR={}", home.join("other").display()).into()],
+        environment: vec![format!("CLAUDE_CONFIG_DIR={}", home.join("other").display()).into()],
         ..RunningProgram::default()
     };
     PROGRAMS.with(|programs| *programs.borrow_mut() = Some(vec![elsewhere.clone()]));
     assert!(!Reader::login_in_use(home, &account, &directory).await);
     let on_it = RunningProgram {
-        environ: vec![format!("CLAUDE_CONFIG_DIR={}", directory.display()).into()],
+        environment: vec![format!("CLAUDE_CONFIG_DIR={}", directory.display()).into()],
         ..elsewhere
     };
     PROGRAMS.with(|programs| *programs.borrow_mut() = Some(vec![on_it.clone()]));

@@ -23,6 +23,11 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["sync", "time", "macros"] }
 toml = "1.2"
 
+# The programs this user runs, for the Claude usage check's renewal. The
+# sampler builds on Unix alone, as does this crate's code.
+[target.'cfg(unix)'.dependencies]
+hebbian-process-sampler = { path = "../../hebbian-process-sampler" }
+
 [features]
 # The transcript reader's answers in the phone's conversation shape, for the
 # desktop hub (`transcript::hub`).

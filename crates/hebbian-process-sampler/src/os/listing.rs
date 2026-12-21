@@ -251,19 +251,13 @@ mod imp {
     /// `KERN_PROCARGS2` holds the argument count, the executable path and its
     /// NUL padding, then the arguments and the environment.
     pub(super) fn command_line(bytes: &[u8]) -> Option<String> {
-        let count = libc::c_int::from_ne_bytes(bytes.get(..4)?.try_into().ok()?);
-        let count = usize::try_from(count).ok().filter(|count| *count > 0)?;
-        let rest = bytes.get(4..)?;
-        let after_path = &rest[rest.iter().position(|byte| *byte == 0)?..];
-        let mut rest = &after_path[after_path.iter().position(|byte| *byte != 0)?..];
-        // Each argument ends with a NUL; fewer than counted is not read.
-        let mut arguments = Vec::new();
-        for _ in 0..count {
-            let end = rest.iter().position(|byte| *byte == 0)?;
-            arguments.push(String::from_utf8_lossy(&rest[..end]));
-            rest = &rest[end + 1..];
-        }
-        Some(arguments.join(" "))
+        // Fewer arguments than counted is not read.
+        let (arguments, _) = crate::os::procargs2(bytes)?;
+        let arguments: Vec<_> = arguments
+            .iter()
+            .map(|argument| String::from_utf8_lossy(argument))
+            .collect();
+        (!arguments.is_empty()).then(|| arguments.join(" "))
     }
 }
 

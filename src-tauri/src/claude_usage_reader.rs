@@ -63,7 +63,7 @@ impl ClaudeUsageHost for DesktopClaude {
     }
 
     async fn running_programs() -> Option<Vec<RunningProgram>> {
-        tauri::async_runtime::spawn_blocking(running_programs)
+        tauri::async_runtime::spawn_blocking(|| hebbian_process_sampler::running_programs().ok())
             .await
             .ok()
             .flatten()
@@ -185,34 +185,6 @@ fn keychain_root(directory: &Path, scoped: bool) -> Result<Option<&str>, LoginSt
     directory.to_str().map(Some).ok_or(LoginStoreError::Unnamed)
 }
 
-/// Every running program with its command line and environment, or `None`
-/// without a view of the running processes.
-fn running_programs() -> Option<Vec<RunningProgram>> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut system = System::new().ok()?;
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing()
-            .with_cmd(UpdateKind::Always)
-            .with_exe(UpdateKind::Always)
-            .with_environ(UpdateKind::Always),
-    );
-    Some(
-        system
-            .processes()
-            .values()
-            .map(|process| RunningProgram {
-                pid: process.pid().as_u32(),
-                name: process.name().to_owned(),
-                exe: process.exe().map(Path::to_path_buf),
-                cmd: process.cmd().to_vec(),
-                environ: process.environ().to_vec(),
-            })
-            .collect(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,7 +225,7 @@ mod tests {
             let deadline = std::time::Instant::now() + Duration::from_secs(10);
             loop {
                 let found = claude_reader::claude_uses_login(
-                    running_programs().as_deref(),
+                    hebbian_process_sampler::running_programs().ok().as_deref(),
                     Some(selected),
                     home,
                 );

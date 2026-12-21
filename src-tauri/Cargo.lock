@@ -1680,6 +1680,7 @@ dependencies = [
  "dure-provider-transcript",
  "fs2",
  "hebbian-bounded-process",
+ "hebbian-process-sampler",
  "hmux-runtime-contract",
  "libc",
  "serde",
