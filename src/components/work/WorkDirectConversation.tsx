@@ -57,7 +57,6 @@ import { shareReadMarks } from "@/lib/team/readMarkSharing";
 import { conversationKey, conversationOf, type TeamListedConversation, type TeamParty } from "@/lib/team/teamModel";
 import { timelineRows } from "@/lib/team/timelineRows";
 import { grantedBetweenTwo, withAnswers, withAppAgents, withParties } from "@/lib/work/directConversationView";
-import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
 import type { Agent } from "@/types";
 
@@ -126,29 +125,25 @@ function ConversationArea({
 	name: string;
 	children?: ReactNode;
 }) {
-	const sideOpen = useWorkSideStore((state) => state.open);
+	const side = useWorkSideStore((state) => state.byRow.get(row.key));
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const headRef = useRef<HTMLElement>(null);
 	const closeSideAndFocusTrigger = useCallback(() => {
-		flushSync(() => closeSide());
+		flushSync(() => closeSide(row.key));
 		headRef.current?.querySelector<HTMLButtonElement>('[data-slot="work-show-work"]')?.focus();
-	}, [closeSide]);
+	}, [closeSide, row.key]);
 	const agent = row.agent?.app;
-	// One right side for the window: with others open beside it, it stands
-	// in the selected conversation alone, and follows the selection.
-	const beside = useWorkColumnClose() != null;
-	const chosen = useWorkConversationStore((state) => state.selected === row.key);
-	const sideHere = sideOpen && (!beside || chosen);
+	const showWork = agent ? () => openSideTab(row.key, "work") : undefined;
 	return (
-		<WorkConversationArea openWork={agent ? () => openSideTab("work") : undefined}>
+		<WorkConversationArea openWork={showWork}>
 			<section className="flex min-h-0 min-w-0 flex-1 flex-col">
 				<WorkConversationHead
 					row={row}
 					name={name}
 					headRef={headRef}
-					onOpenAbout={agent ? () => openSideTab("about") : undefined}
-					onShowWork={agent && !sideHere ? () => openSideTab("work") : undefined}
+					onOpenAbout={agent ? () => openSideTab(row.key, "about") : undefined}
+					onShowWork={side?.open ? undefined : showWork}
 				/>
 				{row.direct ? (
 					// What the agent wrote opens the files it names, as its Chat does.
@@ -165,8 +160,14 @@ function ConversationArea({
 					children
 				)}
 			</section>
-			{agent && sideHere && (
-				<WorkSide agent={agent} onClose={closeSideAndFocusTrigger} />
+			{agent && side?.open && (
+				<WorkSide
+					key={row.key}
+					agent={agent}
+					tab={side.tab}
+					onSelectTab={(tab) => openSideTab(row.key, tab)}
+					onClose={closeSideAndFocusTrigger}
+				/>
 			)}
 		</WorkConversationArea>
 	);

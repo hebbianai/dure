@@ -707,10 +707,26 @@ where
     where
         P: AgentProviderCommands + ?Sized,
     {
+        self.steer_turn_from(provider, intent, origin, None).await
+    }
+
+    pub(crate) async fn steer_turn_from<P>(
+        &self,
+        provider: &P,
+        intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        from: Option<&dure_app::AgentNoticeSenderV1>,
+    ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
+    where
+        P: AgentProviderCommands + ?Sized,
+    {
         if !provider.steers() {
             return Err(AgentConversationErrorV1::Provider(steer_unsupported()));
         }
-        let prepared = self.store.record_agent_steer_intent(intent, origin).await?;
+        let prepared = self
+            .store
+            .record_agent_steer_intent_from(intent, origin, from)
+            .await?;
         self.execute_prepared_steer(provider, intent, prepared)
             .await
     }

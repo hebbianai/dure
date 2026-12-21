@@ -2492,7 +2492,7 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		expect(screen.queryByTestId("terminal")).toBeNull();
 	});
 
-	it("keeps one right side for the window, in the selected one of those open side by side (#2651)", () => {
+	it("opens the right side in the one asked of those open side by side, which keeps room for it (#2651)", () => {
 		useStore.setState({
 			agents: [
 				...useStore.getState().agents,
@@ -2503,17 +2503,18 @@ describe("the new Work screen, for an agent that never wrote to the person", () 
 		useWorkConversationStore.setState({ columns: ["local\nagy", "local\nagz"], selected: "local\nagy", all: false });
 		render(<WorkMain />);
 		const showWork = { name: t("work.conversation.showWork") };
-		const [first] = screen.getAllByRole("button", showWork);
+		const column = (key: string) => document.querySelector(`[data-work-column="${CSS.escape(key)}"]`);
 		expect(screen.getAllByRole("button", showWork)).toHaveLength(2);
-		fireEvent.click(first);
-		// In the selected one alone; the other still offers its own.
-		expect(screen.getAllByTestId("terminal").map((each) => each.textContent)).toEqual(["s-agy"]);
-		expect(screen.getAllByRole("button", showWork)).toHaveLength(1);
-		// Asked for in the other, which that click selects, it stands there.
-		fireEvent.click(screen.getByRole("button", showWork));
+		fireEvent.click(screen.getAllByRole("button", showWork)[1]);
+		// In that one alone, which the click also selects; the other still
+		// offers its own and keeps its width.
 		expect(screen.getAllByTestId("terminal").map((each) => each.textContent)).toEqual(["s-agz"]);
 		expect(useWorkConversationStore.getState().selected).toBe("local\nagz");
-		act(() => useWorkSideStore.getState().close());
+		expect(screen.getAllByRole("button", showWork)).toHaveLength(1);
+		expect(column("local\nagz")?.className).toContain("min-w-[45rem]");
+		expect(column("local\nagy")?.className).toContain("min-w-[22.5rem]");
+		act(() => useWorkSideStore.getState().close("local\nagz"));
 		expect(screen.queryByTestId("terminal")).toBeNull();
+		expect(column("local\nagz")?.className).toContain("min-w-[22.5rem]");
 	});
 });
