@@ -9,7 +9,8 @@
  * - `servers`: the list at what agents on two servers the laptop reaches
  *   said (#2824), one of them with a long name;
  * - `computers`: the computers sheet over the list, a server the laptop
- *   brings not answering since an hour ago (#2824), `&away=<name>` its name;
+ *   brings not answering since an hour ago (#2824), `&away=<name>` its name,
+ *   or with `&down=laptop` the laptop itself not answering, and so its servers;
  * - `some`: the list with that server not answering, as the foot says it;
  * - `open`: login-fix's conversation itself, its back counting what waits on the list.
  * The page lays the list out as `app.ts` does, in the same workspace.
@@ -66,7 +67,7 @@ const sheet = sheetComputers({
 		{ id: "laptop", box_label: "MacBook Pro", endpoint: "", relay_offered: false },
 		{ id: "studio", box_label: "Studio", endpoint: "", relay_offered: false },
 	],
-	hubSessions: { laptop: { reachable: true }, studio: { reachable: true } },
+	hubSessions: { laptop: { reachable: query.get("down") !== "laptop" }, studio: { reachable: true } },
 	servers: [],
 	hostChecks: {},
 	said: [

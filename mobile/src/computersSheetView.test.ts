@@ -35,7 +35,7 @@ const state = (overrides: Partial<ComputersState>): ComputersState => ({
 });
 
 const rows = (computers: ReturnType<typeof sheetComputers>) =>
-	computers.map(({ label, connected, server, asOfMs }) => [label, connected, server ?? false, asOfMs]);
+	computers.map(({ label, connected, via, asOfMs }) => [label, connected, via, asOfMs]);
 
 describe("the computers sheet", () => {
 	it("lists the servers whose agents a computer brings under it, each answering while its computer does", () => {
@@ -49,18 +49,18 @@ describe("the computers sheet", () => {
 		expect(
 			rows(sheetComputers(state({ hubs, hubSessions: { h1: { reachable: true }, h2: { reachable: false } }, servers: [host("lab", "Lab")], said }))),
 		).toEqual([
-			["MacBook", true, false, undefined],
-			["build-01", true, true, undefined],
-			["gpu-01", false, true, READ],
-			["Studio", false, false, undefined],
-			["eval-01", false, true, READ],
-			["Lab", true, false, undefined],
+			["MacBook", true, undefined, undefined],
+			["build-01", true, "h1", undefined],
+			["gpu-01", false, "h1", READ],
+			["Studio", false, undefined, undefined],
+			["eval-01", false, "h2", READ],
+			["Lab", true, undefined, undefined],
 		]);
 	});
 
 	it("gives how old a computer's messages are once it can't be reached", () => {
 		const computers = sheetComputers(state({ hubSessions: { h1: { reachable: false } }, said: [source("h1", "MacBook", false)] }));
-		expect(rows(computers)).toEqual([["MacBook", false, false, READ]]);
+		expect(rows(computers)).toEqual([["MacBook", false, undefined, READ]]);
 		const sheet = renderComputersSheet(computers, { dismiss: () => {}, pair: () => {}, addHost: () => {} }, NOW);
 		expect(sheet.querySelector(".computers-sheet__state")?.textContent).toBe(
 			t("computers.asOf", { time: momentLabelIn(currentLanguage(), READ, NOW) }),
@@ -85,10 +85,29 @@ describe("the computers sheet", () => {
 });
 
 describe("the foot's count of the sheet", () => {
-	const computer = (label: string, connected: boolean) => ({ id: label, label, connected });
+	const computer = (label: string, connected: boolean, via?: string) => ({ id: label, label, connected, ...(via ? { via } : {}) });
 
 	it("names the only one that can't be reached while another answers", () => {
-		expect(footComputers([computer("MacBook", true), computer("gpu-01", false)])).toEqual({ paired: 2, connected: 1, away: "gpu-01" });
+		expect(footComputers([computer("MacBook", true), computer("gpu-01", false, "MacBook")])).toEqual({
+			paired: 2,
+			connected: 1,
+			away: "gpu-01",
+		});
+	});
+
+	it("names a computer that can't be reached, not its servers, which it takes with it", () => {
+		const laptopDown = [
+			computer("MacBook", false),
+			computer("build-01", false, "MacBook"),
+			computer("gpu-01", false, "MacBook"),
+			computer("Studio", true),
+		];
+		expect(footComputers(laptopDown)).toEqual({ paired: 4, connected: 1, away: "MacBook" });
+	});
+
+	it("counts when a server of a computer that answers is out besides a computer that is", () => {
+		const two = [computer("MacBook", false), computer("Studio", true), computer("gpu-01", false, "Studio")];
+		expect(footComputers(two)).toEqual({ paired: 3, connected: 1 });
 	});
 
 	it("counts when several can't be reached, none answers, or all do", () => {

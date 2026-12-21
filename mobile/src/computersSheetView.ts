@@ -21,8 +21,8 @@ export interface SheetComputer {
   readonly label: string;
   /** It answers now. */
   readonly connected: boolean;
-  /** A server whose agents the computer above it brings. */
-  readonly server?: true;
+  /** A server: the ID of the paired computer above it, which brings its agents. */
+  readonly via?: string;
   /** It can't be reached, and what its agents said was read then. */
   readonly asOfMs?: number;
 }
@@ -53,7 +53,7 @@ export function sheetComputers(state: ComputersState): SheetComputer[] {
         .sort((a, b) => a.label.localeCompare(b.label))
         .map((source): SheetComputer => {
           const answers = connected && source.reachable;
-          return { id: source.id, label: source.label, connected: answers, server: true, ...asOf(answers, source) };
+          return { id: source.id, label: source.label, connected: answers, via: hub.id, ...asOf(answers, source) };
         });
       const own = said.find((source) => source.id === hub.id);
       return [{ id: hub.id, label: hubListLabel(hub), connected, ...asOf(connected, own) }, ...servers];
@@ -63,18 +63,22 @@ export function sheetComputers(state: ComputersState): SheetComputer[] {
 }
 
 /** What the foot's computers entry says of the sheet's rows: how many answer,
- * and the name of the one that doesn't, when it is the only one. */
+ * and the name of what doesn't when it is one thing. A computer that can't be
+ * reached takes its servers with it, so what is out counts by its root: a
+ * computer or SSH host, or a server whose own computer answers. */
 export function footComputers(computers: readonly SheetComputer[]): {
   readonly paired: number;
   readonly connected: number;
   readonly away?: string;
 } {
-  const away = computers.filter((computer) => !computer.connected);
-  const connected = computers.length - away.length;
+  const down = computers.filter((computer) => !computer.connected);
+  const downIds = new Set(down.filter((computer) => computer.via === undefined).map((computer) => computer.id));
+  const roots = down.filter((computer) => computer.via === undefined || !downIds.has(computer.via));
+  const connected = computers.length - down.length;
   return {
     paired: computers.length,
     connected,
-    ...(connected > 0 && away.length === 1 ? { away: away[0].label } : {}),
+    ...(connected > 0 && roots.length === 1 ? { away: roots[0].label } : {}),
   };
 }
 
@@ -103,7 +107,7 @@ export function renderComputersSheet(
   if (computers.length > 0) {
     const list = element("ul", "computers-sheet__list");
     for (const computer of computers) {
-      const item = element("li", `computers-sheet__computer${computer.server ? " computers-sheet__computer--server" : ""}`);
+      const item = element("li", `computers-sheet__computer${computer.via ? " computers-sheet__computer--server" : ""}`);
       item.dataset.id = computer.id;
       item.append(
         element("span", `computers-sheet__dot${computer.connected ? " computers-sheet__dot--on" : ""}`),
