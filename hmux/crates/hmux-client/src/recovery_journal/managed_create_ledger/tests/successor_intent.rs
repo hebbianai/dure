@@ -118,6 +118,7 @@ fn fill_create_shard_to_capacity(root: &Path, index: usize, workspace_id: &str) 
                 request_digest: request_digest(0x7f),
                 conversation_identity: None,
                 conversation_writer_released: false,
+                observed_conversation_identity: None,
                 canonical_rehost_recipe: None,
                 created_unix_ms: unix_time_ms(),
                 authority: None,

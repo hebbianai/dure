@@ -1434,6 +1434,253 @@ fn managed_rehost_admits_a_fresh_record_whose_conversation_another_create_claime
     stop_ready_managed_test_sessions(&discovery_root, &cwd);
 }
 
+/// A rehostable create that names no conversation, as a new Agent's first
+/// session is created.
+fn fresh_rehostable_create_request(
+    cwd: &std::path::Path,
+    replacement_marker: &std::path::Path,
+    suffix: &str,
+) -> ManagedCreateRequest {
+    ManagedCreateRequest::new(
+        format!("rehost-source-create-{suffix}"),
+        format!("rehost-source-{suffix}"),
+        format!("rehost-workspace-{suffix}"),
+        "codex",
+        PermissionMode::BypassApprovals,
+        cwd,
+        vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        24,
+        80,
+    )
+    .unwrap()
+    .with_required_managed_stop_request_version(
+        hmux_client::MANAGED_STOP_COMPLETE_FENCE_REQUEST_VERSION,
+    )
+    .unwrap()
+    .with_managed_rehost_recipe(
+        ManagedRehostRecipe::new(
+            vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "printf '%s' \"$1\" >> \"$2\"; sleep 30".into(),
+                "--".into(),
+                MANAGED_REHOST_EXACT_CONVERSATION_PLACEHOLDER.into(),
+                replacement_marker.to_string_lossy().into_owned(),
+            ],
+            Some(format!("credential-{suffix}")),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+/// The provider names its first conversation, as Codex's thread start or
+/// Claude's SessionStart hook does; its Host accepts it.
+fn report_first_conversation(
+    discovery_root: &std::path::Path,
+    cwd: &std::path::Path,
+    source: &hmux_client::SessionDescriptor,
+    conversation_id: &str,
+) {
+    let fence = source.fence().unwrap();
+    let outcome = ManagedAgentStateReporter::new(env!("CARGO_BIN_EXE_hmux-runtime"), cwd)
+        .with_discovery_root(discovery_root)
+        .report_agent_state_for_fence(
+            ManagedAttachRequest::new(&source.session_id, &source.workspace_id).unwrap(),
+            AgentStateReport::identity_only(ProviderConversationIdentity {
+                provider_id: source.provider_id.clone(),
+                conversation_id: conversation_id.into(),
+                previous_conversation_id: None,
+                expected_fence: Some(fence.clone()),
+            }),
+            fence,
+        )
+        .unwrap();
+    assert_eq!(outcome, AgentStateReportOutcome::Applied);
+    let holder = managed_create_ledger::conversation_writer_holder(
+        discovery_root,
+        &ProviderConversationIdentitySeed::new(&source.provider_id, conversation_id).unwrap(),
+        &[],
+    )
+    .unwrap()
+    .expect("the session claimed the conversation its Host observed");
+    assert_eq!(holder.session_id(), source.session_id);
+}
+
+/// End a session's Host and provider as a crash or reboot does, leaving its
+/// manifest Ready.
+fn crash_managed_test_session(source: &hmux_client::SessionDescriptor) {
+    let paused = pause_exact_managed_test_host(&source.host_process);
+    terminate_owned_test_process(&source.provider_process);
+    terminate_owned_test_process(&source.host_process);
+    wait_for_process_absent(&source.provider_process);
+    wait_for_process_absent(&source.host_process);
+    drop(paused);
+}
+
+#[test]
+fn managed_rehost_refuses_an_older_fresh_record_whose_observed_conversation_went_on() {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&discovery_root);
+    // The older record was created fresh, as an Agent's first session is, and
+    // its provider named the conversation; then it crashed.
+    let older_marker = state.path().join("observed-older-replacement");
+    let older = creator
+        .create(fresh_rehostable_create_request(
+            &cwd,
+            &older_marker,
+            "observed-older",
+        ))
+        .unwrap()
+        .session()
+        .descriptor()
+        .clone();
+    report_first_conversation(
+        &discovery_root,
+        &cwd,
+        &older,
+        "conversation-observed-went-on",
+    );
+    crash_managed_test_session(&older);
+    // The conversation went on in a newer record, which a reboot ended too.
+    let newer_marker = state.path().join("observed-newer-replacement");
+    let newer = creator
+        .create(rehostable_create_request_for_conversation(
+            &cwd,
+            &newer_marker,
+            "observed-newer",
+            "observed-went-on",
+            vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+        ))
+        .unwrap()
+        .session()
+        .descriptor()
+        .clone();
+    crash_managed_test_session(&newer);
+    let rehoster = ManagedSessionRehoster::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root);
+    let rehost = |operation: &str, source: &hmux_client::SessionDescriptor| {
+        rehoster.rehost(
+            exact_managed_rehost_request(operation, source, true)
+                .with_expected_provider_id("codex")
+                .unwrap()
+                .with_expected_conversation_id("conversation-observed-went-on")
+                .unwrap(),
+        )
+    };
+
+    let error = rehost("observed-older-operation", &older)
+        .expect_err("an older fresh record must not take back a conversation that went on");
+
+    assert_eq!(
+        error.code(),
+        "hmux_managed_rehost_target_conflict",
+        "{error}"
+    );
+    assert!(
+        hmux_client::refused_for_conversation_writer(&error),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("{}/{}", newer.workspace_id, newer.session_id)),
+        "the refusal names the session that wrote it last: {error}"
+    );
+    let pending =
+        hmux_client::recovery_journal::pending_managed_rehost_operations(&discovery_root).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].source_session_id, older.session_id);
+    assert!(
+        !pending[0].progress_checkpointed,
+        "no stop of the older record's source is recorded"
+    );
+    assert!(
+        matches!(
+            read_manifest(&discovery_root, &older.workspace_id, &older.session_id),
+            DiscoveryManifest::Ready(_)
+        ),
+        "the older record's source is not retired"
+    );
+    assert!(!older_marker.exists(), "no replacement started");
+
+    let receipt = rehost("observed-newer-operation", &newer)
+        .expect("the record that wrote the conversation last is rehosted");
+    assert_eq!(
+        receipt.conversation_id(),
+        Some("conversation-observed-went-on")
+    );
+    wait_for_file_content(&newer_marker, b"conversation-observed-went-on");
+    stop_ready_managed_test_sessions(&discovery_root, &cwd);
+}
+
+#[test]
+fn managed_rehost_moves_a_fresh_session_onto_the_conversation_it_observed() {
+    let state = tempfile::tempdir().unwrap();
+    let discovery_root = state.path().join("discovery");
+    let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let creator = ManagedSessionCreator::new(env!("CARGO_BIN_EXE_hmux-runtime"))
+        .with_discovery_root(&discovery_root);
+    let rehoster = ManagedSessionRehoster::new(env!("CARGO_BIN_EXE_hmux-runtime"), &cwd)
+        .with_discovery_root(&discovery_root);
+    // A move of a running Agent (`dure runs resume --confirm-restart`), and
+    // the reboot recovery of one whose session was killed.
+    for killed in [false, true] {
+        let suffix = if killed {
+            "observed-move-killed"
+        } else {
+            "observed-move-running"
+        };
+        let conversation = format!("conversation-{suffix}");
+        let marker = state.path().join(format!("{suffix}-replacement"));
+        let source = creator
+            .create(fresh_rehostable_create_request(&cwd, &marker, suffix))
+            .unwrap()
+            .session()
+            .descriptor()
+            .clone();
+        report_first_conversation(&discovery_root, &cwd, &source, &conversation);
+        if killed {
+            crash_managed_test_session(&source);
+        }
+
+        let result = rehoster.rehost(
+            exact_managed_rehost_request(format!("{suffix}-operation"), &source, true)
+                .with_expected_provider_id("codex")
+                .unwrap()
+                .with_expected_conversation_id(&conversation)
+                .unwrap(),
+        );
+        let receipt = match result {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                stop_ready_managed_test_sessions(&discovery_root, &cwd);
+                panic!("a fresh session moves with the conversation it observed: {error}");
+            }
+        };
+
+        assert_eq!(receipt.conversation_id(), Some(conversation.as_str()));
+        wait_for_file_content(&marker, conversation.as_bytes());
+        let holder = managed_create_ledger::conversation_writer_holder(
+            &discovery_root,
+            &ProviderConversationIdentitySeed::new("codex", &conversation).unwrap(),
+            &[],
+        )
+        .unwrap()
+        .expect("the moved session holds the conversation");
+        assert_ne!(holder.session_id(), source.session_id);
+        if !killed {
+            wait_for_process_absent(&source.provider_process);
+            terminate_owned_test_process_if_live(&source.host_process);
+            wait_for_process_absent(&source.host_process);
+        }
+    }
+    stop_ready_managed_test_sessions(&discovery_root, &cwd);
+}
+
 #[test]
 fn managed_rehost_replaces_an_exact_source_retired_by_an_earlier_stop() {
     let state = tempfile::tempdir().unwrap();
