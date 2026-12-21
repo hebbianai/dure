@@ -8,6 +8,20 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const smoke = path.join(repo, "scripts/qa/macos-package-smoke.sh");
 
+// What each macOS version says when it refuses an ad hoc signature that claims
+// restricted entitlements: #1640's deliberate failure, run 49028539970, jobs
+// 150855141396 (15.8.3) and 150855141366 (26.7.3), and macOS 27.0.1. A version
+// not listed here still has to give a reason with its code.
+const REFUSAL_OF_RESTRICTED_ENTITLEMENTS = new Map([
+	[15, "The signature on the file is invalid (-420)"],
+	[26, "The file is adhoc signed but contains restricted entitlements (-424)"],
+	[27, "The file is adhoc signed but contains restricted entitlements (-424)"],
+]);
+
+function macosMajorVersion() {
+	return Number.parseInt(spawnSync("sw_vers", ["-productVersion"], { encoding: "utf8" }).stdout, 10);
+}
+
 // Fixture apps that end before they show a window, so no window takes focus.
 describe.runIf(process.platform === "darwin")("a start that ends before its window", () => {
 	let root;
@@ -63,9 +77,11 @@ describe.runIf(process.platform === "darwin")("a start that ends before its wind
 		const app = fixtureApp("int main(void) { return 0; }\n", path.join(repo, "src-tauri/macos-release.entitlements"));
 		const run = start(app);
 		expect(run.status).toBe(1);
-		expect(run.stderr).toContain(
-			"the app exited before its window: killed by signal 9; the system refused its code signature: The file is adhoc signed but contains restricted entitlements (-424)",
-		);
+		const ended = "the app exited before its window: killed by signal 9; the system refused its code signature: ";
+		expect(run.stderr).toContain(ended);
+		const reason = REFUSAL_OF_RESTRICTED_ENTITLEMENTS.get(macosMajorVersion());
+		if (reason) expect(run.stderr).toContain(`${ended}${reason}`);
+		else expect(run.stderr.split(ended)[1]).toMatch(/^.+ \(-\d+\)$/m);
 	}, 120_000);
 
 	test("an app that quits fails with its exit status and last output", () => {
