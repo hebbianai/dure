@@ -257,7 +257,9 @@ impl ProviderBinding {
     }
 }
 
-#[derive(Clone, Debug)]
+/// `gh` runs with the environment it was activated with, which can hold a
+/// token, so that environment is shown by name alone.
+#[derive(Clone)]
 struct ActivatedProvider {
     executable: PathBuf,
     environment: Arc<BTreeMap<String, String>>,
@@ -304,6 +306,19 @@ enum WatchSubscriptionPreparation {
         root: PathBuf,
         binding: ProviderBinding,
     },
+}
+
+impl std::fmt::Debug for ActivatedProvider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ActivatedProvider")
+            .field("executable", &self.executable)
+            .field("environment", &self.environment.keys().collect::<Vec<_>>())
+            .field("binding", &self.binding)
+            .field("repository", &self.repository)
+            .field("activation_epoch", &self.activation_epoch)
+            .finish()
+    }
 }
 
 impl ActivatedProvider {
@@ -3462,6 +3477,26 @@ mod tests {
             workspace_binding(ProviderBackend::Github, plain.path()),
             Err(IssueTrackerError::WorkspaceHasNoGithubRemote)
         );
+    }
+
+    #[test]
+    fn an_activated_provider_shows_its_environment_by_name_alone() {
+        let activated = ActivatedProvider {
+            executable: PathBuf::from("/trusted/bin/gh"),
+            environment: Arc::new(BTreeMap::from([(
+                "GH_TOKEN".to_owned(),
+                "fixture-secret-token".to_owned(),
+            )])),
+            binding: ProviderBinding::Beads {
+                beads_directory: PathBuf::from("/work/.beads"),
+            },
+            repository: None,
+            activation_epoch: 0,
+        };
+        for shown in [format!("{activated:?}"), format!("{activated:#?}")] {
+            assert!(shown.contains("GH_TOKEN"), "{shown}");
+            assert!(!shown.contains("fixture-secret-token"), "{shown}");
+        }
     }
 
     #[test]

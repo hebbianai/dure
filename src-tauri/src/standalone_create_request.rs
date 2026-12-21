@@ -3,7 +3,6 @@
 use dure_app::OperationIdV1;
 use hmux_client::{StandaloneCreateRequest, TerminalDefaultColors, TerminalEnvironment};
 use serde::Deserialize;
-use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -12,7 +11,8 @@ pub(crate) struct AppStandaloneCreateRequest {
     pub cwd: String,
     pub rows: u16,
     pub columns: u16,
-    pub terminal_env: Option<BTreeMap<String, Option<String>>>,
+    /// Its derived `Debug` shows the variables by name alone.
+    pub terminal_env: Option<TerminalEnvironment>,
     pub command_line: Option<String>,
     pub terminal_default_colors: TerminalDefaultColors,
 }
@@ -42,8 +42,8 @@ impl AppStandaloneCreateRequest {
             "terminal-{}",
             hmux_client::recovery_journal::request_fingerprint(&[operation.as_str()])
         );
-        let environment = TerminalEnvironment::new(self.terminal_env.unwrap_or_default())
-            .map_err(|error| error.to_string())?;
+        let environment = self.terminal_env.unwrap_or_default();
+        environment.validate().map_err(|error| error.to_string())?;
         let request =
             StandaloneCreateRequest::new(cwd, Some(name), command, self.rows, self.columns)
                 .and_then(|request| request.with_terminal_environment(environment))
@@ -52,5 +52,41 @@ impl AppStandaloneCreateRequest {
                 })
                 .map_err(|error| error.to_string())?;
         Ok((operation, request))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(terminal_env: serde_json::Value) -> AppStandaloneCreateRequest {
+        serde_json::from_value(serde_json::json!({
+            "operationId": null,
+            "cwd": "/",
+            "rows": 24,
+            "columns": 80,
+            "terminalEnv": terminal_env,
+            "commandLine": null,
+            "terminalDefaultColors": { "foregroundRgb": 16777215, "backgroundRgb": 0 }
+        }))
+        .unwrap()
+    }
+
+    /// The terminal environment is shown by name alone, and still checked
+    /// before the request is built.
+    #[test]
+    fn a_requests_terminal_environment_shows_its_names_alone_and_is_checked() {
+        let shown = request(serde_json::json!({ "COLORTERM": "fixture-secret-colorterm" }));
+        for shown in [format!("{shown:?}"), format!("{shown:#?}")] {
+            assert!(shown.contains("COLORTERM"), "{shown}");
+            assert!(!shown.contains("fixture-secret-colorterm"), "{shown}");
+        }
+        let refused = request(serde_json::json!({ "PATH": "/opt/bin" }))
+            .prepare(vec!["/bin/sh".to_owned()])
+            .unwrap_err();
+        assert!(
+            refused.contains("unsupported terminal environment override"),
+            "{refused}"
+        );
     }
 }

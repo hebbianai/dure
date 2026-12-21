@@ -604,9 +604,28 @@ const TERMINAL_ENVIRONMENT_KEYS: &[&str] = &[
 /// variable. An absent key inherits the interactive profile: TERM/COLORTERM
 /// defaults are set, inherited NO_COLOR and FORCE_COLOR are removed, and other
 /// color variables remain untouched.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct TerminalEnvironment(BTreeMap<String, Option<String>>);
+
+/// Names only, as for [`ProviderStateEnvironment`]: a value, even one not yet
+/// validated, never reaches a log, a panic or a failed test.
+impl fmt::Debug for TerminalEnvironment {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys = |set: bool| {
+            self.0
+                .iter()
+                .filter(|(_, value)| value.is_some() == set)
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        formatter
+            .debug_struct("TerminalEnvironment")
+            .field("set_keys", &keys(true))
+            .field("removed_keys", &keys(false))
+            .finish()
+    }
+}
 
 impl TerminalEnvironment {
     pub fn new(values: BTreeMap<String, Option<String>>) -> Result<Self, RuntimeContractError> {
@@ -6238,6 +6257,21 @@ pub fn read_json_frame<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_environment_shows_its_names_alone() {
+        let environment = TerminalEnvironment(BTreeMap::from([
+            ("TERM".to_owned(), Some("fixture-secret-term".to_owned())),
+            ("NO_COLOR".to_owned(), None),
+        ]));
+        for shown in [format!("{environment:?}"), format!("{environment:#?}")] {
+            assert!(
+                shown.contains("TERM") && shown.contains("NO_COLOR"),
+                "{shown}"
+            );
+            assert!(!shown.contains("fixture-secret-term"), "{shown}");
+        }
+    }
 
     #[test]
     fn managed_agent_state_report_broker_preserves_the_exact_source_fence() {

@@ -1,9 +1,8 @@
 pub(crate) use dure_session_runtime::{
     project_checkout_advance, ManagedCreateAdvanceCommandResolution,
 };
-use hmux_client::{PermissionMode, TerminalDefaultColors};
+use hmux_client::{PermissionMode, TerminalDefaultColors, TerminalEnvironment};
 use serde::Deserialize;
-use std::collections::BTreeMap;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -25,7 +24,8 @@ pub(crate) struct ManagedCreateCommandPayload {
     pub(crate) initial_prompt: Option<String>,
     pub(crate) rows: u16,
     pub(crate) columns: u16,
-    pub(crate) terminal_env: Option<BTreeMap<String, Option<String>>>,
+    /// Its derived `Debug` shows the variables by name alone.
+    pub(crate) terminal_env: Option<TerminalEnvironment>,
     pub(crate) terminal_default_colors: TerminalDefaultColors,
 }
 
@@ -34,9 +34,8 @@ mod tests {
     use super::*;
     use dure_session_runtime::ManagedCreateRetrySameReason;
 
-    #[test]
-    fn managed_create_accepts_initial_prompt_as_launch_material() {
-        let payload = serde_json::json!({
+    fn payload(terminal_env: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
             "idempotencyKey": "create-1",
             "sessionId": "session-1",
             "workspaceId": "workspace-1",
@@ -51,15 +50,41 @@ mod tests {
             "initialPrompt": "ship it",
             "rows": 24,
             "columns": 80,
-            "terminalEnv": null,
+            "terminalEnv": terminal_env,
             "terminalDefaultColors": {
                 "foregroundRgb": 16777215,
                 "backgroundRgb": 0
             }
-        });
+        })
+    }
 
-        serde_json::from_value::<ManagedCreateCommandPayload>(payload)
+    #[test]
+    fn managed_create_accepts_initial_prompt_as_launch_material() {
+        serde_json::from_value::<ManagedCreateCommandPayload>(payload(serde_json::Value::Null))
             .expect("initial prompt belongs to the managed create payload");
+    }
+
+    /// The terminal environment reads from the same JSON as before, and the
+    /// payload shows it by name alone.
+    #[test]
+    fn a_payloads_terminal_environment_shows_its_names_alone() {
+        let payload = serde_json::from_value::<ManagedCreateCommandPayload>(payload(
+            serde_json::json!({ "COLORTERM": "fixture-secret-colorterm", "NO_COLOR": null }),
+        ))
+        .unwrap();
+        let environment = payload.terminal_env.as_ref().unwrap();
+        assert_eq!(
+            environment.values().get("COLORTERM"),
+            Some(&Some("fixture-secret-colorterm".to_owned()))
+        );
+        assert_eq!(environment.values().get("NO_COLOR"), Some(&None));
+        for shown in [format!("{payload:?}"), format!("{payload:#?}")] {
+            assert!(
+                shown.contains("COLORTERM") && shown.contains("NO_COLOR"),
+                "{shown}"
+            );
+            assert!(!shown.contains("fixture-secret-colorterm"), "{shown}");
+        }
     }
 
     #[test]
