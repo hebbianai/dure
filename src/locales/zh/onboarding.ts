@@ -1,4 +1,18 @@
 export const onboarding: Record<string, string> = {
+	"onboarding.firstSteps.new.title": "启动第一个智能体",
+	"onboarding.firstSteps.new.body": "告诉智能体你想做什么。打开新建并发送第一条消息。",
+	"onboarding.firstSteps.new.action": "打开新建",
+	"onboarding.firstSteps.reply.title": "回复智能体",
+	"onboarding.firstSteps.reply.body": "智能体的回答会显示在工作中。回复以补充细节或决定下一步。",
+	"onboarding.firstSteps.reply.action": "在工作中回复",
+	"onboarding.firstSteps.phone.title": "在手机上打开 Dure",
+	"onboarding.firstSteps.phone.body": "在手机上查看进展并回复。打开手机设置，将手机连接到 Dure。",
+	"onboarding.firstSteps.phone.action": "打开手机设置",
+	"onboarding.firstSteps.notNow": "暂不",
+	"onboarding.firstSteps.scene.note": "找出测试缓慢的原因。",
+	"onboarding.firstSteps.scene.question": "要先修复缓慢的测试夹具吗？",
+	"onboarding.firstSteps.scene.reply": "是的，然后运行测试套件。",
+
 	"onboarding.install.nodeSetup": "设置 Node.js",
 	"onboarding.install.npmRequired": "安装 {providers} 需要 Node.js 和 npm。",
 	"onboarding.install.npmUnavailable": "此终端中找不到 Node.js 或 npm。请按照 {url} 安装或启用两者，然后再次选择安装。如果安装时 Dure 正在运行，请重启 Dure 以更新 PATH。",

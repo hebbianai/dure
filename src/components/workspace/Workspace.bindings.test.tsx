@@ -49,7 +49,6 @@ vi.mock("@/lib/onboarding/onboardingEntry", async (importOriginal) => ({
 	...(await importOriginal<
 		typeof import("@/lib/onboarding/onboardingEntry")
 	>()),
-	maybeAutoOpenOnboarding: vi.fn(),
 }));
 vi.mock("@/lib/workspace/pane/paneWindowTransferRuntime", () => ({
 	installPaneWindowDropTarget: () => () => {},

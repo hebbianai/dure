@@ -1,4 +1,5 @@
 import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import { LayoutGrid, PanelRight } from "lucide-react";
 import {
 	type ReactNode,
@@ -362,6 +363,10 @@ function DirectTimeline({
 	const { snapshot, actions } = useTeamChannels();
 	const { fontSize, lineHeight } = useChatContentTypography();
 	const { key } = listed;
+	const compose = useWorkConversationStore((state) => state.compose);
+	const place = conversationOf(key);
+	const focusRequested = compose?.organization === place.organization && compose.conversation === place.conversation;
+	const focusHandled = useCallback(() => useWorkConversationStore.getState().composerFocused(conversationOf(key)), [key]);
 	const started = useWorkNewStore((state) => state.started);
 	const startedHere = started?.profile === profile && started.conversation === conversationOf(key).conversation;
 	const [latest, setLatest] = useState(true);
@@ -415,6 +420,8 @@ function DirectTimeline({
 				conversation={key}
 				granted={granted}
 				placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
+				focusRequested={focusRequested}
+				onFocusRequestHandled={focusHandled}
 			/>
 		</FileDropArea>
 	);

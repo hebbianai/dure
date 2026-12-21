@@ -1,4 +1,18 @@
 export const onboarding: Record<string, string> = {
+	"onboarding.firstSteps.new.title": "첫 에이전트 시작하기",
+	"onboarding.firstSteps.new.body": "어떤 일을 하고 싶은지 에이전트에게 알려 주세요. 새로 만들기를 열고 첫 메시지를 보내세요.",
+	"onboarding.firstSteps.new.action": "새로 만들기 열기",
+	"onboarding.firstSteps.reply.title": "에이전트에게 답장하기",
+	"onboarding.firstSteps.reply.body": "에이전트의 답변은 작업에 표시됩니다. 답장으로 내용을 보충하거나 다음 할 일을 정하세요.",
+	"onboarding.firstSteps.reply.action": "작업에서 답장하기",
+	"onboarding.firstSteps.phone.title": "휴대폰에서 Dure 열기",
+	"onboarding.firstSteps.phone.body": "휴대폰에서 새 소식을 읽고 답장하세요. 휴대폰 설정을 열어 Dure에 연결하세요.",
+	"onboarding.firstSteps.phone.action": "휴대폰 설정 열기",
+	"onboarding.firstSteps.notNow": "나중에",
+	"onboarding.firstSteps.scene.note": "테스트가 느린 이유를 찾아줘.",
+	"onboarding.firstSteps.scene.question": "느린 픽스처부터 고칠까요?",
+	"onboarding.firstSteps.scene.reply": "네, 그런 다음 테스트 전체를 실행해 주세요.",
+
 	"onboarding.install.nodeSetup": "Node.js 설치 안내",
 	"onboarding.install.npmRequired": "{providers} 설치에는 Node.js와 npm이 필요합니다.",
 	"onboarding.install.npmUnavailable": "이 터미널에서 Node.js 또는 npm을 찾을 수 없습니다. {url} 안내에 따라 둘 다 설치하거나 사용할 수 있게 한 뒤 설치를 다시 선택하세요. 설치 중 Dure가 실행 중이었다면 PATH를 반영하도록 Dure를 다시 시작하세요.",

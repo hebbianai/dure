@@ -2,6 +2,20 @@ import type { EnglishTranslationDictionary } from "@/lib/settings/englishTransla
 
 /** Onboarding and first-run import copy. */
 export const onboardingEnglishTranslations = {
+	"onboarding.firstSteps.new.title": "Start your first agent",
+	"onboarding.firstSteps.new.body": "Tell an agent what you want to work on. Open New and send your first note.",
+	"onboarding.firstSteps.new.action": "Open New",
+	"onboarding.firstSteps.reply.title": "Reply to your agent",
+	"onboarding.firstSteps.reply.body": "Your agent’s answers appear in Work. Reply to add detail or choose the next step.",
+	"onboarding.firstSteps.reply.action": "Reply in Work",
+	"onboarding.firstSteps.phone.title": "Open Dure on your phone",
+	"onboarding.firstSteps.phone.body": "Read updates and reply from your phone. Open Phone settings to connect it to Dure.",
+	"onboarding.firstSteps.phone.action": "Open Phone settings",
+	"onboarding.firstSteps.notNow": "Not now",
+	"onboarding.firstSteps.scene.note": "Find why the tests are slow.",
+	"onboarding.firstSteps.scene.question": "Should I fix the slow fixture first?",
+	"onboarding.firstSteps.scene.reply": "Yes, then run the suite.",
+
 	"onboarding.install.nodeSetup": "Node.js setup",
 	"onboarding.install.npmRequired": "Node.js and npm are required to install {providers}.",
 	"onboarding.install.npmUnavailable": "Node.js or npm is unavailable in this terminal. Follow {url} to install or enable both, then choose Install again. If Dure was open during installation, restart it to refresh PATH.",

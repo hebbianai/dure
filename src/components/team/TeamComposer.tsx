@@ -61,12 +61,17 @@ export function TeamComposer({
 	threadRoot,
 	placeholder,
 	to,
+	focusRequested,
+	onFocusRequestHandled,
 }: {
 	conversation: ConversationKey;
 	granted: readonly string[];
 	threadRoot?: number;
 	placeholder: string;
 	to?: ReactNode;
+	/** An explicit action asked for this box; ordinary navigation never does. */
+	focusRequested?: boolean;
+	onFocusRequestHandled?: () => void;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const controls = composerControls(granted, threadRoot !== undefined);
@@ -102,6 +107,11 @@ export function TeamComposer({
 	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
 	const pendingCaret = useRef<number | null>(null);
+	useLayoutEffect(() => {
+		if (!focusRequested || !inputRef.current) return;
+		inputRef.current.focus();
+		onFocusRequestHandled?.();
+	}, [focusRequested, onFocusRequestHandled, place, controls]);
 
 	useLayoutEffect(() => {
 		const at = pendingCaret.current;

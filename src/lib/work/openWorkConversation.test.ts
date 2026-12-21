@@ -29,12 +29,26 @@ beforeEach(() => {
 	useWorkConversationStore.setState({
 		selected: "local\nother",
 		opening: null,
+		compose: null,
 	});
 	useWorkNewStore.setState({ open: false });
 	useWindowSidebarStore.getState().setTab("spaces");
 });
 
 describe("openWorkConversation (#3105, #3098)", () => {
+	it("focuses only the exact requested reply composer and keeps that request through selection", async () => {
+		await openWorkConversation(place, { focusComposer: true });
+		useWorkConversationStore.getState().select("backend\nagent");
+		expect(useWorkConversationStore.getState().compose).toEqual(place);
+		useWorkConversationStore.getState().composerFocused({ ...place, organization: "another-backend" });
+		expect(useWorkConversationStore.getState().compose).toEqual(place);
+		useWorkConversationStore.getState().composerFocused(place);
+		expect(useWorkConversationStore.getState().compose).toBeNull();
+	});
+	it("does not ask for composer focus during ordinary navigation", async () => {
+		await openWorkConversation(place);
+		expect(useWorkConversationStore.getState().compose).toBeNull();
+	});
 	it("leaves New for the requested conversation while retaining its draft", async () => {
 		useWorkNewStore.setState({ open: true });
 		useComposerDrafts

@@ -1,4 +1,18 @@
 export const onboarding: Record<string, string> = {
+	"onboarding.firstSteps.new.title": "Lancez votre premier agent",
+	"onboarding.firstSteps.new.body": "Dites à un agent sur quoi vous voulez travailler. Ouvrez Nouveau et envoyez votre premier message.",
+	"onboarding.firstSteps.new.action": "Ouvrir Nouveau",
+	"onboarding.firstSteps.reply.title": "Répondez à votre agent",
+	"onboarding.firstSteps.reply.body": "Les réponses de votre agent apparaissent dans Travail. Répondez pour préciser votre demande ou choisir la suite.",
+	"onboarding.firstSteps.reply.action": "Répondre dans Travail",
+	"onboarding.firstSteps.phone.title": "Ouvrez Dure sur votre téléphone",
+	"onboarding.firstSteps.phone.body": "Lisez les nouvelles et répondez depuis votre téléphone. Ouvrez les réglages Téléphone pour le connecter à Dure.",
+	"onboarding.firstSteps.phone.action": "Ouvrir les réglages Téléphone",
+	"onboarding.firstSteps.notNow": "Pas maintenant",
+	"onboarding.firstSteps.scene.note": "Trouve pourquoi les tests sont lents.",
+	"onboarding.firstSteps.scene.question": "Dois-je corriger la fixture lente en premier ?",
+	"onboarding.firstSteps.scene.reply": "Oui, puis lance la suite de tests.",
+
 	"onboarding.install.nodeSetup": "Configurer Node.js",
 	"onboarding.install.npmRequired": "Node.js et npm sont nécessaires pour installer {providers}.",
 	"onboarding.install.npmUnavailable": "Node.js ou npm est introuvable dans ce terminal. Suivez {url} pour installer ou activer les deux, puis choisissez à nouveau Installer. Si Dure était ouvert pendant l'installation, redémarrez-le pour actualiser PATH.",

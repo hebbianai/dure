@@ -29,6 +29,10 @@ interface WorkConversationSelection {
 	all: boolean;
 	/** What the person searches the list for; null while search is closed. */
 	query: string | null;
+	/** Only an explicit reply action asks the newly mounted composer for focus. */
+	compose: WorkConversationPlace | null;
+	requestComposer(place: WorkConversationPlace): void;
+	composerFocused(place: WorkConversationPlace): void;
 	select(key: string): void;
 	open(place: WorkConversationPlace): void;
 	showAll(): void;
@@ -41,6 +45,12 @@ export const useWorkConversationStore = create<WorkConversationSelection>()((set
 	opening: null,
 	all: false,
 	query: null,
+	compose: null,
+	requestComposer: (compose) => set({ compose }),
+	composerFocused: (place) => {
+		const current = get().compose;
+		if (current?.organization === place.organization && current.conversation === place.conversation) set({ compose: null });
+	},
 	select: (selected) => set({ selected, opening: null }),
 	open: ({ organization, conversation }) => {
 		const opening = { organization, conversation, fresh: true };

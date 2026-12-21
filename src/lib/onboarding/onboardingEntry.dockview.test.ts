@@ -2,7 +2,7 @@
 import { onQuickDispatchRequest } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { createDockview } from "dockview-react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { maybeAutoOpenOnboarding, openOnboardingPanel } from "./onboardingEntry";
+import { openOnboardingPanel } from "./onboardingEntry";
 import { useStore } from "@/store";
 import {
 	registerDockview,
@@ -56,19 +56,4 @@ describe("first-run entry through New", () => {
             expect(api.activePanel).toBe(terminal);
         },
     );
-    it("opens New for a first start with no projects and creates no Space pane", () => {
-        const api = desktop();
-        const requested = vi.fn();
-        dispose.push(onQuickDispatchRequest(requested));
-        maybeAutoOpenOnboarding("guide-space");
-        expect(requested).toHaveBeenCalledOnce();
-        expect(api.panels).toHaveLength(0);
-    });
-    it("does not reopen first-run entry after dismissal", () => {
-        const requested = vi.fn();
-        dispose.push(onQuickDispatchRequest(requested));
-        useStore.setState((state) => ({ uiPrefs: { ...state.uiPrefs, onboardingDismissed: true } }));
-        maybeAutoOpenOnboarding("guide-space");
-        expect(requested).not.toHaveBeenCalled();
-    });
 });

@@ -15,6 +15,7 @@ import {
 } from "@/lib/agents/chat/conversationPresentationState";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import type { DirectConversationsState } from "@/lib/team/direct/directConversations";
 import {
 	agentKey,
 	type ListAgent,
@@ -43,6 +44,7 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 	/** A conversation asked for is not in the list yet while a backend is
 	 * still read. */
 	waiting: boolean;
+	direct: DirectConversationsState;
 } {
 	const direct = useDirectConversations();
 	const agents = useStore((state) => state.agents);
@@ -84,7 +86,7 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 		organizationOf: (profile) => directConversations().workspaceOf(profile)?.organization,
 		reading: direct.sources.length === 0 || direct.sources.some(({ state }) => state === "reading"),
 	});
-	return { ...list, selected, waiting };
+	return { ...list, selected, waiting, direct };
 }
 
 /** The backend that runs an agent, as a direct conversation's source names

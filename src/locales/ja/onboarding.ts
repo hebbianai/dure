@@ -1,4 +1,18 @@
 export const onboarding: Record<string, string> = {
+	"onboarding.firstSteps.new.title": "最初のエージェントを開始",
+	"onboarding.firstSteps.new.body": "取り組みたいことをエージェントに伝えましょう。新規を開いて最初のメッセージを送ってください。",
+	"onboarding.firstSteps.new.action": "新規を開く",
+	"onboarding.firstSteps.reply.title": "エージェントに返信",
+	"onboarding.firstSteps.reply.body": "エージェントの回答は作業に表示されます。返信して詳細を伝えたり、次にすることを決めたりできます。",
+	"onboarding.firstSteps.reply.action": "作業で返信する",
+	"onboarding.firstSteps.phone.title": "スマートフォンでDureを開く",
+	"onboarding.firstSteps.phone.body": "スマートフォンから進捗を確認し、返信できます。スマートフォン設定を開いてDureに接続してください。",
+	"onboarding.firstSteps.phone.action": "スマートフォン設定を開く",
+	"onboarding.firstSteps.notNow": "今はしない",
+	"onboarding.firstSteps.scene.note": "テストが遅い理由を調べて。",
+	"onboarding.firstSteps.scene.question": "遅いフィクスチャから修正しますか？",
+	"onboarding.firstSteps.scene.reply": "はい、その後でテストスイートを実行してください。",
+
 	"onboarding.install.nodeSetup": "Node.js のセットアップ",
 	"onboarding.install.npmRequired": "{providers} のインストールには Node.js と npm が必要です。",
 	"onboarding.install.npmUnavailable": "このターミナルで Node.js または npm が見つかりません。{url} の手順で両方をインストールまたは有効にしてから、もう一度インストールを選択してください。インストール中に Dure が起動していた場合は、PATH を反映するために Dure を再起動してください。",

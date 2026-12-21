@@ -17,13 +17,14 @@ import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 export async function openWorkConversation({
 	organization,
 	conversation,
-}: WorkConversationPlace): Promise<void> {
+}: WorkConversationPlace, options?: { focusComposer?: boolean }): Promise<void> {
 	await bringWindowForward();
 	useWorkNewStore.getState().close();
 	if (!workPreviewOn()) {
 		openTeamConversation({ organization, conversation });
 		return;
 	}
+	if (options?.focusComposer) useWorkConversationStore.getState().requestComposer({ organization, conversation });
 	useWorkConversationStore.getState().open({ organization, conversation });
 	useWindowSidebarStore.getState().setTab("work");
 }

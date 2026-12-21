@@ -1,0 +1,51 @@
+.work-new-greeting {
+	container-type: size;
+	flex: 1 1 0;
+	min-height: 0;
+	overflow: hidden;
+	color: var(--foreground);
+}
+.work-new-greeting-content {
+	display: flex;
+	height: 100%;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 20px;
+}
+.work-new-greeting-mark {
+	width: clamp(80px, 28cqh, 180px);
+	max-width: 45%;
+	flex: none;
+	overflow: visible;
+}
+.work-new-greeting-mark circle {
+	opacity: var(--dot-opacity);
+	animation: new-dot-gather 1100ms cubic-bezier(0.16, 1, 0.3, 1) var(--dot-delay) both;
+}
+.work-new-greeting-mark g {
+	transform-origin: center;
+	animation: new-mark-breathe 7s ease-in-out 1400ms infinite;
+}
+.work-new-greeting[data-paused="true"] * { animation-play-state: paused; }
+@keyframes new-dot-gather {
+	from { opacity: 0; transform: translate(var(--dot-x), var(--dot-y)); }
+	to { opacity: var(--dot-opacity); transform: translate(0, 0); }
+}
+@keyframes new-mark-breathe {
+	0%, 100% { opacity: 1; transform: scale(1); }
+	50% { opacity: 0.7; transform: scale(0.98); }
+}
+@container (max-height: 180px) {
+	.work-new-greeting-content { gap: 6px; }
+	.work-new-greeting-mark { width: 64px; }
+}
+@container (max-height: 100px) {
+	.work-new-greeting-mark { display: none; }
+}
+@container (max-height: 48px) {
+	.work-new-greeting-content { visibility: hidden; }
+}
+@media (prefers-reduced-motion: reduce) {
+	.work-new-greeting-mark circle, .work-new-greeting-mark g { animation: none; }
+}
