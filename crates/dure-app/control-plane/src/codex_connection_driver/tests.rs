@@ -295,3 +295,167 @@ async fn a_backend_that_lets_go_loses_no_word_between_it_and_the_next() {
     driver.abort();
     server.abort();
 }
+
+/// A backend update reattaches a Chat whose Codex started its thread. The
+/// backend reopens the thread with its history left to pages, which Codex
+/// answers for a thread it runs. The driver's attach refreshed such a thread
+/// with every turn in one message, which a long thread carried past what the
+/// driver reads: the driver ended, and its Codex with it, in the middle of a
+/// turn (#3099). Before the thread's first turn Codex has nothing to resume,
+/// and the driver answers with the start it holds.
+#[tokio::test]
+async fn a_reattached_chat_leaves_its_started_threads_history_to_pages() {
+    use std::sync::{Arc, Mutex};
+
+    use crate::codex_connection_driver_protocol::thread_attach_params;
+    use crate::json_rpc_socket_client::JsonRpcSocketClient;
+    use crate::managed_provider_connection::AttachLogin;
+    use crate::provider_turn_settings::ProviderTurnSettings;
+    use crate::timeline_bridge_test_support::conversation_fixture;
+
+    let (temporary, service, binding) = conversation_fixture("codex", "thread-history").await;
+    let upstream_path = temporary.path().join("upstream.sock");
+    let endpoint = temporary.path().join("app.sock");
+    let cwd = temporary.path().to_string_lossy().into_owned();
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let listener = bind_endpoint(&upstream_path).unwrap();
+    let server = {
+        let (asked, cwd) = (Arc::clone(&asked), cwd.clone());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async_with_config(stream, Some(websocket_configuration()))
+                .await
+                .unwrap();
+            let mut saved = false;
+            while let Some(Ok(message)) = socket.next().await {
+                let message = message_json(message).unwrap();
+                let Some(id) = message.get("id").cloned() else {
+                    continue;
+                };
+                let method = message["method"].as_str().unwrap_or_default();
+                let params = &message["params"];
+                let thread = json!({ "id": "thread-history", "turns": [] });
+                let result = match method {
+                    "initialize" => json!({ "userAgent": "structured-driver-fixture" }),
+                    "account/read" => json!({ "account": { "type": "apiKey" } }),
+                    "config/read" => json!({ "config": {} }),
+                    "thread/start" => json!({ "thread": thread, "cwd": cwd }),
+                    "thread/resume" if saved => json!({
+                        "thread": thread,
+                        "cwd": cwd,
+                        "turnsBackwardsCursor": "turn-1",
+                    }),
+                    "thread/resume" => json!(null),
+                    "thread/read" => json!({ "thread": thread }),
+                    "thread/turns/list" => json!({ "data": [], "nextCursor": null }),
+                    "turn/start" => {
+                        saved = true;
+                        json!({ "turn": { "id": "turn-1", "status": "inProgress", "items": [] } })
+                    }
+                    _ => json!(null),
+                };
+                if matches!(method, "thread/start" | "thread/resume" | "thread/read") {
+                    asked.lock().unwrap().push(format!(
+                        "{method} excludeTurns={} includeTurns={}",
+                        params["excludeTurns"], params["includeTurns"],
+                    ));
+                }
+                let reply = if result.is_null() {
+                    let refused = if method == "thread/resume" {
+                        "no rollout found for thread id thread-history"
+                    } else {
+                        "unavailable"
+                    };
+                    json!({ "id": id, "error": { "code": -32600, "message": refused } })
+                } else {
+                    json!({ "id": id, "result": result })
+                };
+                socket
+                    .send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        })
+    };
+    let mut child = Command::new("/bin/cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let options = DriverOptions {
+        endpoint: endpoint.clone(),
+        upstream: upstream_path,
+        executable: PathBuf::from("/bin/cat"),
+        arguments: Vec::new(),
+    };
+    let driver = tokio::spawn(async move { run_driver(&options, &mut child).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !endpoint.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // As an earlier backend: it starts the thread through the driver.
+    let earlier = async |method: &str, params: Value| {
+        let (client, incoming) = JsonRpcSocketClient::connect(&endpoint, Default::default())
+            .await
+            .unwrap();
+        client.request("initialize", json!({})).await.unwrap();
+        client.notify("initialized", json!({})).await.unwrap();
+        client.request(method, params).await.unwrap();
+        client.detach();
+        drop((client, incoming));
+    };
+    earlier(
+        THREAD_ATTACH_METHOD,
+        thread_attach_params("thread/start", json!({ "cwd": cwd })),
+    )
+    .await;
+    let settings =
+        ProviderTurnSettings::new(dure_app::ProviderPermissionModeV1::Default, None, None);
+    let reattach = async || {
+        let attached = crate::codex_structured_connection::attach(
+            &binding,
+            &endpoint,
+            temporary.path(),
+            AttachLogin::Serves {
+                home: None,
+                running: true,
+            },
+            &settings,
+            Arc::clone(&service),
+        )
+        .await
+        .unwrap();
+        if let Some(detach) = attached.connection.detach() {
+            detach.await;
+        }
+        attached.handler.abort();
+    };
+
+    reattach().await;
+    earlier(
+        "turn/start",
+        json!({ "threadId": "thread-history", "input": [] }),
+    )
+    .await;
+    reattach().await;
+
+    assert!(!driver.is_finished(), "the driver keeps running");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [
+            "thread/start excludeTurns=null includeTurns=null",
+            // Before its first turn: nothing to resume, and the driver
+            // answers with the start it holds.
+            "thread/resume excludeTurns=true includeTurns=null",
+            "thread/resume excludeTurns=true includeTurns=null",
+        ],
+    );
+    drop(input);
+    driver.abort();
+    server.abort();
+}

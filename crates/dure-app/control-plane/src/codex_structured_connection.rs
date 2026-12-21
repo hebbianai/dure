@@ -124,19 +124,10 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
                 .is_some()
         });
         thread_params["config"] = thread_config(&binding.agent_id, orchestration_home);
-        let reply = match open_thread(
-            &client,
-            driver_thread_attach,
-            thread_method,
-            thread_params.clone(),
-        )
-        .await
-        {
-            Err(error) if thread_method == "thread/resume" && refuses_turn_pages(&error) => {
-                let whole = whole_thread_params(thread_params);
-                open_thread(&client, driver_thread_attach, thread_method, whole).await
-            }
-            reply => reply,
+        let reply = if thread_method == "thread/resume" {
+            resume_thread(&client, driver_thread_attach, thread_params).await
+        } else {
+            open_thread(&client, driver_thread_attach, thread_method, thread_params).await
         }
         .map_err(failed_at(thread_method))?;
         let response = reply.result;
@@ -222,6 +213,38 @@ pub(crate) async fn attach<S: AgentTimelineStore + 'static>(
         commands: bridge.clone(),
         handler: bridge.spawn(incoming),
     })
+}
+
+/// Opens a Chat's thread that Codex has saved, its history left to pages.
+/// Asked as it is, even of a connection driver that already runs the thread:
+/// Codex rejoins a running thread and answers without its turns, idle or in
+/// the middle of one. The driver's attach refreshes a thread its Codex
+/// started with every turn in one message, and a long thread carries that
+/// past what the driver reads: the driver ended, and its Codex with it,
+/// cutting the turn of a Chat a backend update reattached (#3099). The
+/// attach still opens:
+/// - the whole thread for Codex 0.129.0 to 0.150, which refuse
+///   `excludeTurns` ([`refuses_turn_pages`]);
+/// - a thread without a saved turn yet: Codex finds nothing to resume, and
+///   the driver answers with the start it holds.
+async fn resume_thread(
+    client: &JsonRpcSocketClient,
+    through_driver: bool,
+    params: serde_json::Value,
+) -> Result<OrderedReply, JsonRpcSocketClientError> {
+    match client
+        .request_ordered("thread/resume", params.clone())
+        .await
+    {
+        Err(error) if refuses_turn_pages(&error) => {
+            let whole = whole_thread_params(params);
+            open_thread(client, through_driver, "thread/resume", whole).await
+        }
+        Err(error) if through_driver && error.code.starts_with("request_failed_") => {
+            open_thread(client, through_driver, "thread/resume", params).await
+        }
+        reply => reply,
+    }
 }
 
 /// Asks for the Chat's thread with `method`: through the connection driver's
