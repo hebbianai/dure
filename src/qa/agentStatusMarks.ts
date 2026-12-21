@@ -5,8 +5,8 @@ import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
-import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
@@ -305,7 +305,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		["recovery-moving-light", "light", MOVING[0]],
 		["recovery-moving-dark", "dark", MOVING[0]],
 	];
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	for (const [phase, theme, selected] of phases) {
 		useWorkViewStore.getState().select(selected);
 		// The states and the theme hold for half a second: the app may still

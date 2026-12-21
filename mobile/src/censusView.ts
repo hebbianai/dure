@@ -96,8 +96,10 @@ export interface CensusActions extends PhoneUpdateActions {
   readonly openTerminal?: (source: UnifiedSource) => void;
   readonly pair: () => void;
   readonly settings: () => void;
-  /** The add sheet the foot's + opens. */
-  readonly add?: () => void;
+  /** The computers sheet the foot's computers entry opens. */
+  readonly computers?: () => void;
+  /** New, which the foot's + opens. */
+  readonly startNew?: () => void;
   /**
    * Ask every computer again.
    *
@@ -247,7 +249,7 @@ export function renderHomeScreen(model: CensusModel, actions: CensusActions): HT
     screen.append(
       renderWorkFoot(
         { computers },
-        { settings: actions.settings, add: () => actions.add?.() },
+        { settings: actions.settings, computers: () => actions.computers?.(), startNew: () => actions.startNew?.() },
       ),
     );
   }

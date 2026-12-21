@@ -134,8 +134,8 @@ function ConversationArea({
 	children?: ReactNode;
 }) {
 	const side = useWorkSideStore((state) => state.byRow.get(row.key));
-	const { listed, readAgain } = useListedConversation(row.direct?.conversation);
-	const review = useWorkReview(row, listed, !!side?.open && side.tab === "review");
+	const { listed, readAgain, ready } = useListedConversation(row.direct?.conversation);
+	const review = useWorkReview(row, ready ? listed : undefined, !!side?.open && side.tab === "review");
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const headRef = useRef<HTMLElement>(null);
@@ -372,7 +372,7 @@ function useListedConversation(conversation?: string) {
 	if (organization === undefined) return { readAgain };
 	const key = conversationKey(organization, conversation);
 	const listed = snapshot.conversations.get(organization)?.find((each) => each.key === key);
-	return { listed, readAgain };
+	return { listed, readAgain, ready: snapshot.messages.has(key) };
 }
 
 function DirectTimeline({
@@ -449,17 +449,23 @@ function DirectTimeline({
 			{/* What the agent asks, answered here, in place of the line that names its wait. */}
 			<WorkAgentAsks agent={asking} title={name} line={<TeamAgentNow listed={listed} />} />
 			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}
-			{/* What was read stays while its backend is away, and says so. */}
-			{messages !== undefined && <WorkConversationAway profile={profile} onAgain={readAgain} />}
-			{reviewAction}
-			<TeamComposer
-				key={String(key)}
-				conversation={key}
-				granted={granted}
-				placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
-				focusRequested={focusRequested}
-				onFocusRequestHandled={focusHandled}
-			/>
+			{/* The box comes with the conversation: one that is not read has none,
+			    as one its workspace has yet to list. What was read stays while
+			    its backend is away, and says so over the box. */}
+			{messages !== undefined && (
+				<>
+					<WorkConversationAway profile={profile} onAgain={readAgain} />
+					{reviewAction}
+					<TeamComposer
+						key={String(key)}
+						conversation={key}
+						granted={granted}
+						placeholder={name ? t("team.composer.placeholder", { name }) : t("team.composer.placeholderUnnamed")}
+						focusRequested={focusRequested}
+						onFocusRequestHandled={focusHandled}
+					/>
+				</>
+			)}
 		</FileDropArea>
 	);
 }
