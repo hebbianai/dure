@@ -5,6 +5,7 @@ import {
 	groupDropChange,
 	noChoices,
 	organizeWorkRows,
+	placedWorkRows,
 	repositoryProject,
 	rowChoices,
 	withGroupFolded,
@@ -172,6 +173,25 @@ describe("the Work list's groups (#2651)", () => {
 		expect(drop(grouped, { key: "project:p-docs", name: "docs", section: false })).toBeUndefined();
 		expect(drop(unknown, { key: "other", section: false })).toEqual({ operation: "ungroup" });
 		expect(drop(unknown, web)).toBeUndefined();
+	});
+
+	it("says where each row stands, in the list's order, and names the rows it doesn't show", () => {
+		const waits = { ...agent("waits", "web"), waits: true };
+		const rows: ProjectRow[] = [agent("docs-1", "docs"), waits, agent("web-1", "web"), agent("grouped", "web"), row("unknown")];
+		const leftOut = agent("ended", "web");
+		const hidden = agent("hidden", "web");
+		let choices = changeRow(noChoices, rows[3], { operation: "move", section: "Release" });
+		choices = changeRow(choices, hidden, { operation: "hide" });
+		const placed = placedWorkRows({ rows: [...rows, hidden], every: [...rows, hidden, leftOut] }, choices, projectOf);
+		expect(placed.map(({ row: each, place }) => [each.key.split("\n")[1] ?? each.key, place])).toEqual([
+			["waits", { kind: "waiting" }],
+			["grouped", { kind: "section", key: "section:Release", name: "Release" }],
+			["docs-1", { kind: "project", key: "project:p-docs", name: "docs" }],
+			["web-1", { kind: "project", key: "project:p-web", name: "web" }],
+			["unknown", { kind: "other" }],
+			["hidden", { kind: "not_shown" }],
+			["ended", { kind: "not_shown" }],
+		]);
 	});
 
 	it("keeps two that manage each other, in their order", () => {

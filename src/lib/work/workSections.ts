@@ -165,6 +165,35 @@ export function groupDropChange<R extends WorkConversationRow>(
 	return section !== undefined && group.key === projectGroupKey(projectOf(row)) ? { operation: "ungroup" } : undefined;
 }
 
+/** Where a row stands in the list, for a surface that says the list in
+ * words: at the top since it waits, under a group's heading, or not in the
+ * list (hidden, or left to search). `key` is the group's own (the one its
+ * fold has): two projects of one name are two groups. */
+export type WorkRowPlace =
+	| { readonly kind: "waiting" | "other" | "not_shown" }
+	| { readonly kind: "section" | "project"; readonly key: string; readonly name: string };
+
+/** Every row with its place, in the list's order: what waits, then group by
+ * group, then the rows the list doesn't show. */
+export function placedWorkRows<R extends WorkConversationRow>(
+	list: { rows: readonly R[]; every: readonly R[] },
+	choices: WorkListChoices,
+	projectOf?: (row: R) => WorkRowProject | undefined,
+): { row: R; place: WorkRowPlace }[] {
+	const { urgent, groups } = organizeWorkRows(list, choices, projectOf);
+	const placed = [
+		...urgent.map((row) => ({ row, place: { kind: "waiting" } as WorkRowPlace })),
+		...groups.flatMap(({ key, name, section, rows }) => {
+			const place: WorkRowPlace =
+				name === undefined ? { kind: "other" } : { kind: section ? "section" : "project", key, name };
+			return rows.map((row) => ({ row, place }));
+		}),
+	];
+	const shown = new Set(placed.map(({ row }) => row.key));
+	const rest = list.every.filter((row) => !shown.has(row.key));
+	return [...placed, ...rest.map((row) => ({ row, place: { kind: "not_shown" } as WorkRowPlace }))];
+}
+
 /** Folds a group under its heading, or opens it again. */
 export function withGroupFolded(choices: WorkListChoices, key: string, folded: boolean): WorkListChoices {
 	if ((choices.folded[key] !== undefined) === folded) return choices;

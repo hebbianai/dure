@@ -1,4 +1,4 @@
-import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
@@ -19,6 +19,7 @@ import {
 	shownWorkRow,
 	type WorkConversationRow,
 	workConversationList,
+	workRowName,
 } from "@/lib/work/conversationList";
 import type { AppAgent } from "@/lib/work/directConversationView";
 import { workListAgents } from "@/lib/work/workListAgents";
@@ -45,8 +46,7 @@ export function useWorkConversations() {
 	const needsPerson = useNeedsPerson();
 	const displayStates = useAgentAttention((state) => state.displayStates);
 	const activityTimes = useAgentsActivityAt(agents);
-	const started = useWorkNewStore((state) => state.started);
-	const startedKey = started ? `${started.profile}\n${started.agentId}` : undefined;
+	const startedKey = useWorkNewStore(startedRowKey);
 	const chosen = useWorkConversationStore((state) => state.selected);
 	const opening = useWorkConversationStore((state) => state.opening);
 	const base = useMemo(
@@ -78,9 +78,7 @@ export { workRowKeyOf };
 /** What a row calls its agent: the app's title for it, else the name its
  * conversation gives it. */
 export function useRowName(row: WorkRow | undefined): string {
-	const title = useAgentTitle(row?.agent?.app);
-	const party = row?.direct?.with.find((each) => each.kind === "agent");
-	return title ?? party?.name ?? party?.agentId ?? "";
+	return workRowName(row, useAgentTitle(row?.agent?.app));
 }
 
 /** The name of the project an agent works in. */

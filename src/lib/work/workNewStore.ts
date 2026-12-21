@@ -4,6 +4,7 @@ import type { StartedNewAgent, StartNewAgentRequest } from "./newAgentDraft";
 import { create } from "zustand";
 import type { QuickDispatchPrefill } from "@/lib/agents/quickDispatch/quickDispatchActivation";
 import { draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
+import { agentKey } from "@/lib/work/conversationList";
 import {
 	NEW_AGENT_DRAFT,
 	changeNewAgentChoices,
@@ -21,6 +22,12 @@ interface WorkNewState {
 	show(initial: NewAgentChoices, prefill?: QuickDispatchPrefill): void;
 	change(patch: Partial<NewAgentChoices>): void;
 	close(): void;
+}
+
+/** The list's row of the conversation the person just started from New,
+ * which stands first there; none before one was started. */
+export function startedRowKey({ started }: Pick<WorkNewState, "started">): string | undefined {
+	return started ? agentKey(started.profile, started.agentId) : undefined;
 }
 
 /** Window selection and launch choices only. Conversation drafts keep the note. */
