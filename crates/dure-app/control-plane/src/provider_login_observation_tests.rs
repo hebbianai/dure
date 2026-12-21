@@ -1321,6 +1321,11 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
         json!({"group": "Gemini Models", "window": "5h", "usedPercent": 30.0,
             "resetsAtMs": (NOW_S + 60) * 1000, "capturedAtMs": captured * 1000})
     );
+    // Its group is still served: the app reads a model's group over them all.
+    assert_eq!(
+        served["quotaGroups"],
+        json!(["Claude and GPT models", "Gemini Models"])
+    );
     // A quota of one group of models never stands for the whole account.
     assert_eq!(
         observe_at(Some(&profile), &["acc-work"]).limit_reading(),

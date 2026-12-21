@@ -834,24 +834,27 @@ impl AccountUsageCollector {
     }
 
     /// Put every provider's latest account readings on each of `reports`.
-    /// Each Claude account's limits are read from the app home's files once
-    /// for all of them, off the async runtime.
+    /// Each account's limits are read from the app home's files once for all
+    /// of them, off the async runtime.
     pub(crate) async fn attach_snapshots(&self, reports: &mut [&mut UsageReport]) {
         let shared = Arc::clone(&self.shared);
-        let (claude_logins, codex_logins) = tokio::task::spawn_blocking(move || {
-            let observed_at_ms = now_millis();
-            (
-                shared.claude.login_usage(observed_at_ms),
-                shared.codex.login_usage(observed_at_ms),
-            )
-        })
-        .await
-        .unwrap_or_default();
+        let (claude_logins, codex_logins, antigravity_logins) =
+            tokio::task::spawn_blocking(move || {
+                let observed_at_ms = now_millis();
+                (
+                    shared.claude.login_usage(observed_at_ms),
+                    shared.codex.login_usage(observed_at_ms),
+                    shared.antigravity.login_usage(observed_at_ms),
+                )
+            })
+            .await
+            .unwrap_or_default();
         for report in reports.iter_mut() {
             report.codex_account_snapshots = self.shared.codex.snapshots();
             report.claude_account_snapshots = self.shared.claude.snapshots();
             report.claude_logins = claude_logins.clone();
             report.codex_logins = codex_logins.clone();
+            report.antigravity_logins = antigravity_logins.clone();
             report.antigravity_account_snapshots = self.shared.antigravity.snapshots();
         }
     }
@@ -1042,7 +1045,9 @@ fn persist_cache<T: Serialize>(path: &Path, cache: &T) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::{CodexRateLimitUsage, CodexUsageReading};
+    use crate::usage::{
+        AntigravityUsageBucket, AntigravityUsageReading, CodexRateLimitUsage, CodexUsageReading,
+    };
     use dure_provider_profile::usage_check::{
         ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
     };
@@ -1390,6 +1395,58 @@ mod tests {
                     "capturedAtMs": (now - 60) * 1000},
                 "weekly": {"usedPercent": 40.0, "resetsAtMs": (now + 86_400) * 1000,
                     "capturedAtMs": (now - 60) * 1000},
+            }])
+        );
+    }
+
+    /// Each Dure Antigravity account carries its quotas, one window over a
+    /// group of models each, as the backend reads them.
+    #[tokio::test]
+    async fn each_antigravity_account_carries_its_quotas_as_the_backend_reads_them() {
+        let root = tempfile::tempdir().unwrap();
+        let collector = collector_in(root.path());
+        let now = now_secs();
+        let account = UsageAccount {
+            credential_id: Some("acc-agy".into()),
+            directory: Some(root.path().join("accounts/agy-work")),
+        };
+        let catalog = BTreeMap::from([(credential_key(Some("acc-agy")), account.clone())]);
+        collector.shared.antigravity.sync(catalog).1.unwrap();
+        let bucket =
+            |window: &str, used_percent: f64, resets_at: Option<u64>| AntigravityUsageBucket {
+                id: format!("gemini-{window}"),
+                name: "Quota".into(),
+                group: "Gemini Models".into(),
+                window: window.into(),
+                used_percent,
+                resets_at,
+            };
+        collector.shared.antigravity.record_result(
+            &account,
+            now - 60,
+            Ok(AntigravityUsageReading {
+                buckets: vec![
+                    bucket("weekly", 40.0, Some(now + 86_400)),
+                    // Reset since the check read it.
+                    bucket("5h", 90.0, Some(now - 1)),
+                ],
+            }),
+        );
+
+        let mut report = UsageReport::default();
+        collector.attach_snapshots(&mut [&mut report]).await;
+        let wire = serde_json::to_value(&report).unwrap();
+        let usage = &wire["antigravityLogins"][0]["usage"];
+        assert_eq!(wire["antigravityLogins"][0]["credentialId"], "acc-agy");
+        assert_eq!(usage["quotaGroups"], serde_json::json!(["Gemini Models"]));
+        assert_eq!(
+            usage["groupWindows"],
+            serde_json::json!([{
+                "group": "Gemini Models",
+                "window": "weekly",
+                "usedPercent": 40.0,
+                "resetsAtMs": (now + 86_400) * 1000,
+                "capturedAtMs": (now - 60) * 1000,
             }])
         );
     }

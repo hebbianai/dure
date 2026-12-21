@@ -321,9 +321,7 @@ describe("AccountsPage", () => {
 
 	it("shows each Antigravity account's groups of models, and no usage line for the person's own login", () => {
 		const nowSec = Math.floor(Date.now() / 1000);
-		const bucket = (group: string, window: string, usedPercent: number) => ({
-			id: `${group}-${window}`,
-			name: "Quota",
+		const quota = (group: string, window: string, usedPercent: number) => ({
 			group,
 			window,
 			usedPercent,
@@ -344,17 +342,14 @@ describe("AccountsPage", () => {
 				claude: emptyUsage(),
 				codex: emptyUsage(),
 				codexAccounts: [],
-				antigravityAccountSnapshots: [
-					{
-						credentialId: "acc-agy",
+				antigravityLogins: [
+					servedLogin("acc-agy", {
 						capturedAt: nowSec,
-						attemptedAt: nowSec,
-						error: null,
-						buckets: [
-							bucket("Gemini Models", "5h", 23),
-							bucket("Claude and GPT models", "5h", 0),
+						groupWindows: [
+							quota("Gemini Models", "5h", 23),
+							quota("Claude and GPT models", "5h", 0),
 						],
-					},
+					}),
 				],
 			},
 			u24: null,
