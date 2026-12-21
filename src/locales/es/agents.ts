@@ -470,6 +470,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "No se pudieron compartir las conversaciones ({code}).",
 	"agents.accountSwitch.unfinished": "No se pudo completar el cambio de cuenta.",
 	"agents.accountSwitch.stateUnknown": "Dure aún no puede saber si el agente está inactivo, porque no ha informado de nada desde que se inició. Envíale un mensaje y cambia de cuenta cuando haya respondido.",
+	"agents.accountSwitch.conversationHeld": "Esta conversación está abierta en otra sesión y solo una sesión puede usarla a la vez. Cambia de cuenta cuando esa sesión haya terminado.",
 	"agents.accountSwitch.accountFolder":
 		"La carpeta de la cuenta nueva ya tiene {entries} donde Dure enlaza lo compartido. Saca esos elementos de la carpeta y vuelve a cambiar de cuenta.",
 	"agents.accountSwitch.moreEntries": "{count} más",

@@ -470,6 +470,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "Les conversations n'ont pas pu être partagées ({code}).",
 	"agents.accountSwitch.unfinished": "Le changement de compte n'a pas pu être terminé.",
 	"agents.accountSwitch.stateUnknown": "Dure ne peut pas encore savoir si l'agent est inactif, car il n'a rien signalé depuis son démarrage. Envoyez-lui un message, puis changez de compte quand il aura répondu.",
+	"agents.accountSwitch.conversationHeld": "Cette conversation est ouverte dans une autre session, et une seule session peut l'utiliser à la fois. Changez de compte une fois cette session terminée.",
 	"agents.accountSwitch.accountFolder":
 		"Le dossier du nouveau compte contient déjà {entries}, là où Dure relie les éléments partagés. Sortez ces éléments du dossier, puis changez de compte à nouveau.",
 	"agents.accountSwitch.moreEntries": "{count} autres",

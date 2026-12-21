@@ -23,6 +23,7 @@ import {
 	isSharingRefusal,
 	SHARING_NOT_AGREED,
 } from "../../../cli/lib/contracts/conversation-sharing-refusal.mjs";
+import { CONVERSATION_WRITER_REASONS } from "../../../cli/lib/contracts/conversation-writer-reasons.mjs";
 
 /** The agent stopped for the switch, which then could not be finished. */
 const PARKED = "agent_runtime_repair_required";
@@ -162,16 +163,27 @@ function reason(code: string, { details, account, holderOf }: RefusalFacts) {
 
 /** Words a switch the agent's state refused, when waiting won't help: the
  * agent reported nothing since it started, as Antigravity after a restart, so
- * nothing would tell when it is idle; or its own account failed, so the stop
- * the switch needed kept it on that account (#2662). Another refusal is
- * returned as it is. */
+ * nothing would tell when it is idle; its own account failed, so the stop the
+ * switch needed kept it on that account (#2662); or another session has its
+ * conversation open, which only one session may write, so the switch kept it
+ * running (#2880). Another refusal is returned as it is. */
 export function unqueuedSwitchFailure(
 	error: DureAgentRuntimeSourceActiveError,
 ): Error {
-	if (error.requestError.details?.reasonCode === "agent_state_unavailable") {
+	const reasonCode = error.requestError.details?.reasonCode;
+	if (reasonCode === "agent_state_unavailable") {
 		return new AccountSwitchFailure(
 			"account_switch_state_unknown",
 			unchanged(t("agents.accountSwitch.stateUnknown")),
+		);
+	}
+	if (
+		typeof reasonCode === "string" &&
+		CONVERSATION_WRITER_REASONS.includes(reasonCode)
+	) {
+		return new AccountSwitchFailure(
+			"account_switch_conversation_held",
+			unchanged(t("agents.accountSwitch.conversationHeld")),
 		);
 	}
 	const login = error.loginFailure;

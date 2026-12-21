@@ -471,6 +471,7 @@ export const agents: Record<string, string> = {
 	"agents.accountSharing.failed.other": "会話を共有できませんでした ({code})。",
 	"agents.accountSwitch.unfinished": "アカウントの切り替えを完了できませんでした。",
 	"agents.accountSwitch.stateUnknown": "エージェントが起動してからまだ何も報告していないため、待機中かどうか Dure には分かりません。メッセージを送り、返答が来てから切り替えてください。",
+	"agents.accountSwitch.conversationHeld": "この会話は別のセッションで開かれていて、一度に使えるセッションは1つだけです。そのセッションが終了してから切り替えてください。",
 	"agents.accountSwitch.accountFolder":
 		"新しいアカウントのフォルダーに独自の {entries} があり、Dure が共有のものをつなぐ場所をふさいでいます。フォルダーの外へ移してから、もう一度切り替えてください。",
 	"agents.accountSwitch.moreEntries": "ほか {count} 件",

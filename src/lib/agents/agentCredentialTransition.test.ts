@@ -426,6 +426,35 @@ describe("busy source without queue authority", () => {
 		expect(mocks.scheduleBusy).not.toHaveBeenCalled();
 	});
 
+	it("says that another session has the conversation open when that kept the session, and waits for nothing (#2880)", async () => {
+		mocks.switchRuntime.mockRejectedValueOnce(
+			new DureAgentRuntimeSourceActiveError(
+				new DureBackendRequestError(
+					"agent_runtime_source_retained",
+					"kept",
+					{ kind: "operation", disposition: "terminal" },
+					{ reasonCode: "hmux_managed_conversation_writer_conflict" },
+				),
+				7,
+			),
+		);
+		const failure = await requestAgentCredentialTransition({
+			agentId: agent.id,
+			targetCredentialId: "account-2",
+			sourcePanelId: `agent:${agent.id}`,
+		}).catch((error: unknown) => error);
+		expect(accountSwitchFailureSentence(failure)).toBe(
+			t("agents.accountSwitch.unchanged", {
+				reason: t("agents.accountSwitch.conversationHeld"),
+			}),
+		);
+		// The sentence travels as text, as a waiting switch and the phone keep it.
+		expect(
+			accountSwitchFailureSentence(String((failure as Error).message)),
+		).toBe(accountSwitchFailureSentence(failure));
+		expect(mocks.scheduleBusy).not.toHaveBeenCalled();
+	});
+
 	it("says what helps when the agent has reported nothing since it started", async () => {
 		mocks.switchRuntime.mockRejectedValueOnce(
 			new DureAgentRuntimeSourceActiveError(
