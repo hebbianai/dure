@@ -11,6 +11,13 @@ describe("workSideState", () => {
 		expect(workSideTabs({ hasTeam: true })).toEqual(["work", "team", "about"]);
 	});
 
+	it("offers Changes only for a reviewable conversation and restores it there", () => {
+		const tabs = workSideTabs({ hasTeam: true, hasReview: true });
+		expect(tabs).toEqual(["work", "team", "review", "about"]);
+		expect(resolveWorkSideTab("review", tabs)).toBe("review");
+		expect(resolveWorkSideTab("review", workSideTabs({ hasTeam: true }))).toBe("work");
+	});
+
 	it("resolves a remembered tab when available, otherwise falls back to the first tab", () => {
 		const withoutTeam = workSideTabs({ hasTeam: false });
 		const withTeam = workSideTabs({ hasTeam: true });

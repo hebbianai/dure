@@ -35,6 +35,7 @@ import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
 import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
+import { useWorkReview } from "@/components/work/WorkReview";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import {
@@ -126,6 +127,8 @@ function ConversationArea({
 	children?: ReactNode;
 }) {
 	const side = useWorkSideStore((state) => state.byRow.get(row.key));
+	const listed = useListedConversation(row.direct?.conversation);
+	const review = useWorkReview(row, listed, !!side?.open && side.tab === "review");
 	const openSideTab = useWorkSideStore((state) => state.openTab);
 	const closeSide = useWorkSideStore((state) => state.close);
 	const headRef = useRef<HTMLElement>(null);
@@ -149,13 +152,17 @@ function ConversationArea({
 				{row.direct ? (
 					// What the agent wrote opens the files it names, as its Chat does.
 					<ChatFileLinks agent={agent}>
-						<DirectConversationBody
-							profile={row.direct.source.profile}
-							conversation={row.direct.conversation}
-							name={name}
-							// The right side is read-only, so approvals and questions stay answerable here.
-							asking={agent}
-						/>
+						{listed ? (
+							<DirectTimeline
+								profile={row.direct.source.profile}
+								listed={listed}
+								name={name}
+								asking={agent}
+								reviewAction={review.action}
+							/>
+						) : (
+							<PaneEmptyState title={t("work.conversation.reading")} />
+						)}
 					</ChatFileLinks>
 				) : (
 					children
@@ -166,6 +173,7 @@ function ConversationArea({
 					key={row.key}
 					agent={agent}
 					tab={side.tab}
+					review={review.panel}
 					onSelectTab={(tab) => openSideTab(row.key, tab)}
 					onClose={closeSideAndFocusTrigger}
 				/>
@@ -325,35 +333,12 @@ function ClientSource({
 }
 
 /** The conversation once its workspace listed it. */
-function DirectConversationBody({
-	profile,
-	conversation,
-	name,
-	asking,
-}: {
-	profile: string;
-	conversation: string;
-	name: string;
-	/** The app's agent whose requests the conversation shows on their card:
-	 * absent for one the app doesn't run, and while its work beside shows
-	 * them. */
-	asking?: Agent;
-}) {
+function useListedConversation(conversation?: string) {
 	const source = useOptionalTeamChannels();
-	if (!source) return <PaneEmptyState title={t("work.conversation.reading")} />;
-	const { snapshot } = source;
-	const organization = snapshot.organizations[0]?.id;
-	const listed =
-		organization === undefined
-			? undefined
-			: snapshot.conversations
-					.get(organization)
-					?.find((each) => each.key === conversationKey(organization, conversation));
-	return listed ? (
-		<DirectTimeline profile={profile} listed={listed} name={name} asking={asking} />
-	) : (
-		<PaneEmptyState title={t("work.conversation.reading")} />
-	);
+	const organization = source?.snapshot.organizations[0]?.id;
+	if (!source || organization === undefined || conversation === undefined) return;
+	const key = conversationKey(organization, conversation);
+	return source.snapshot.conversations.get(organization)?.find((each) => each.key === key);
 }
 
 function DirectTimeline({
@@ -361,11 +346,13 @@ function DirectTimeline({
 	listed,
 	name,
 	asking,
+	reviewAction,
 }: {
 	profile: string;
 	listed: TeamListedConversation;
 	name: string;
 	asking?: Agent;
+	reviewAction?: ReactNode;
 }) {
 	const { snapshot, actions } = useTeamChannels();
 	const { fontSize, lineHeight } = useChatContentTypography();
@@ -418,6 +405,7 @@ function DirectTimeline({
 			{/* What the agent asks, answered here, in place of the line that names its wait. */}
 			<WorkAgentAsks agent={asking} title={name} line={<TeamAgentNow listed={listed} />} />
 			{startedHere && <p className="m-0 px-4 pb-2 text-meta text-muted-foreground">{t("work.new.started", { name: started.name, place: started.place })}</p>}
+			{reviewAction}
 			<TeamComposer
 				key={String(key)}
 				conversation={key}
