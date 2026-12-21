@@ -25,23 +25,34 @@ use super::personal_route::mention_ids;
 
 /// Waits only while the backend owns queued input. Streamed prose does not
 /// refresh Work; a committed input/request change coalesces for one second.
-pub(super) async fn changed(
-    state: &ServiceState,
-) -> Result<(), BackendDispatchError> {
+pub(super) async fn changed(state: &ServiceState) -> Result<(), BackendDispatchError> {
     use crate::agent_conversation::AgentConversationNotificationKindV1 as Kind;
     use dure_app::AgentTimelineStore;
     let mut notifications = state.agent_conversations.notifications();
-    let queued = state.store.agents_with_queued_turns().await.map_err(unreadable)?;
+    let queued = state
+        .store
+        .agents_with_queued_turns()
+        .await
+        .map_err(unreadable)?;
     if queued.is_empty() {
         drop(notifications);
         return std::future::pending().await;
     }
     while let Ok(notification) = notifications.recv().await {
-        if notification.kinds.iter().all(|kind| matches!(kind, Kind::LiveText | Kind::Goal | Kind::Recovery)) {
+        if notification
+            .kinds
+            .iter()
+            .all(|kind| matches!(kind, Kind::LiveText | Kind::Goal | Kind::Recovery))
+        {
             continue;
         }
-        if let Some(binding) = state.store.agent_interaction(&notification.interaction_session_id).await.map_err(unreadable)?
-            && queued.contains(&binding.agent_id) {
+        if let Some(binding) = state
+            .store
+            .agent_interaction(&notification.interaction_session_id)
+            .await
+            .map_err(unreadable)?
+            && queued.contains(&binding.agent_id)
+        {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             return Ok(());
         }
@@ -75,13 +86,24 @@ pub(crate) async fn read_chat_input(
     }
     ids.push(original);
     for id in ids {
-        let input = state.store.inspect_agent_input(session, &id).await.map_err(unreadable)?;
+        let input = state
+            .store
+            .inspect_agent_input(session, &id)
+            .await
+            .map_err(unreadable)?;
         if input.is_some() {
-            let effect = state.store.agent_input_effect(session, &id).await.map_err(unreadable)?;
+            let effect = state
+                .store
+                .agent_input_effect(session, &id)
+                .await
+                .map_err(unreadable)?;
             return Ok(ChatInputProgress { input, effect });
         }
     }
-    Ok(ChatInputProgress { input: None, effect: None })
+    Ok(ChatInputProgress {
+        input: None,
+        effect: None,
+    })
 }
 
 enum Recipient {
@@ -93,21 +115,24 @@ enum Recipient {
 impl Recipient {
     async fn read(state: &ServiceState, agent: &AgentIdV1) -> Result<Self, BackendDispatchError> {
         Ok(match child_runtime(state, agent).await? {
-            ChildRuntime::Chat(binding) => match read_tail(&state.store, &binding, 1).await.map_err(unreadable)? {
+            ChildRuntime::Chat(binding) => match read_tail(&state.store, &binding, 1)
+                .await
+                .map_err(unreadable)?
+            {
                 Some(page) => Self::Chat(Box::new(page)),
                 None => Self::Unavailable,
             },
             ChildRuntime::Terminal(selection, authority) => {
                 let inspection = inspect_terminal(state, &selection, &authority).await?;
-                let reason = inspection.as_ref().and_then(|inspection| inspection.agent_runtime_state.as_ref()).map_or(
-                    "delivery.waiting",
-                    |runtime| match runtime.attention {
+                let reason = inspection
+                    .as_ref()
+                    .and_then(|inspection| inspection.agent_runtime_state.as_ref())
+                    .map_or("delivery.waiting", |runtime| match runtime.attention {
                         AgentRuntimeAttention::ApprovalRequired => "agent.approval",
                         AgentRuntimeAttention::InputRequired => "agent.question",
                         _ if runtime.activity == AgentRuntimeActivity::Working => "agent.step",
                         _ => "delivery.waiting",
-                    },
-                );
+                    });
                 Self::Terminal { reason }
             }
             _ => Self::Unavailable,
@@ -125,11 +150,18 @@ impl Recipient {
             Self::Chat(page) => {
                 let progress = read_chat_input(state, &page.binding, &ids.input_id).await?;
                 let waiting = match &progress.input {
-                    Some(AgentInputReceiptV1::Queued { receipt }) => receipt.state == AgentQueuedTurnStateV1::Queued,
+                    Some(AgentInputReceiptV1::Queued { receipt }) => {
+                        receipt.state == AgentQueuedTurnStateV1::Queued
+                    }
                     Some(AgentInputReceiptV1::Turn { .. }) => false,
                     None => false,
                 };
-                if !waiting || progress.effect.as_ref().is_some_and(|effect| effect.state == AgentTurnEffectStateV1::Accepted) {
+                if !waiting
+                    || progress
+                        .effect
+                        .as_ref()
+                        .is_some_and(|effect| effect.state == AgentTurnEffectStateV1::Accepted)
+                {
                     return Ok(None);
                 }
                 let activity = ConversationActivity::from_page(page);
@@ -141,11 +173,21 @@ impl Recipient {
                 }))
             }
             Self::Terminal { reason } => {
-                let progress = state.store.orchestration_message_progress(&ids.interaction_id).await.map_err(unreadable)?;
+                let progress = state
+                    .store
+                    .orchestration_message_progress(&ids.interaction_id)
+                    .await
+                    .map_err(unreadable)?;
                 // Once a wake was written or an inbox read observed it, it
                 // is no longer held by delivery. Neither is called Read here.
-                if progress.iter().any(|entry| entry.receipt.state != InboxState::Queued
-                    || entry.receipt.wake.as_ref().is_some_and(|wake| wake.state == DeliveryWakeState::Triggered)) {
+                if progress.iter().any(|entry| {
+                    entry.receipt.state != InboxState::Queued
+                        || entry
+                            .receipt
+                            .wake
+                            .as_ref()
+                            .is_some_and(|wake| wake.state == DeliveryWakeState::Triggered)
+                }) {
                     return Ok(None);
                 }
                 Ok(Some(*reason))
@@ -160,25 +202,54 @@ pub(super) async fn annotate(
     opened: &Opened,
     page: &mut MessagePage,
 ) -> Result<(), BackendDispatchError> {
-    let Some(first) = page.messages.first() else { return Ok(()); };
+    let Some(first) = page.messages.first() else {
+        return Ok(());
+    };
     let conversation = first.conversation.clone();
-    let seqs = page.messages.iter().filter(|message| message.deleted_at_ms.is_none())
-        .map(|message| message.seq).collect();
-    let deliveries = opened.message_deliveries(conversation, seqs).await.map_err(personal_error)?;
+    let seqs = page
+        .messages
+        .iter()
+        .filter(|message| message.deleted_at_ms.is_none())
+        .map(|message| message.seq)
+        .collect();
+    let deliveries = opened
+        .message_deliveries(conversation, seqs)
+        .await
+        .map_err(personal_error)?;
     let mut recipients = BTreeMap::new();
     for delivery in deliveries {
-        if !matches!(delivery.state, DeliveryState::Pending | DeliveryState::Held | DeliveryState::Taken) {
+        if !matches!(
+            delivery.state,
+            DeliveryState::Pending | DeliveryState::Held | DeliveryState::Taken
+        ) {
             continue;
         }
         let agent = AgentIdV1::new(delivery.agent.as_str()).map_err(unreadable)?;
         if !recipients.contains_key(&agent) {
             // A Host that cannot be reached does not stop the conversation
             // from being read, and is never proof that its process exited.
-            recipients.insert(agent.clone(), Recipient::read(state, &agent).await.unwrap_or(Recipient::Unavailable));
+            recipients.insert(
+                agent.clone(),
+                Recipient::read(state, &agent)
+                    .await
+                    .unwrap_or(Recipient::Unavailable),
+            );
         }
-        let Some(reason) = recipients[&agent].waiting(state, opened, &delivery).await? else { continue; };
-        let Some(message) = page.messages.iter_mut().find(|message| message.seq == delivery.seq) else { continue; };
-        if !message.not_delivered.iter().any(|entry| entry.agent == delivery.principal) {
+        let Some(reason) = recipients[&agent].waiting(state, opened, &delivery).await? else {
+            continue;
+        };
+        let Some(message) = page
+            .messages
+            .iter_mut()
+            .find(|message| message.seq == delivery.seq)
+        else {
+            continue;
+        };
+        if !message
+            .not_delivered
+            .iter()
+            .any(|entry| entry.agent == delivery.principal)
+        {
             message.not_delivered.push(NotDelivered {
                 agent: delivery.principal,
                 limit: dure_team::id::LimitKind::new(reason).map_err(unreadable)?,

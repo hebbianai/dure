@@ -48,8 +48,8 @@ pub(crate) async fn prepare(
     let Some(source) = source else {
         return Ok(None);
     };
-    let queued: AgentQueuedTurnRecordV1 = serde_json::from_str(&source)
-        .map_err(|error| serialization("queued steer", error))?;
+    let queued: AgentQueuedTurnRecordV1 =
+        serde_json::from_str(&source).map_err(|error| serialization("queued steer", error))?;
     let intent = AgentStartTurnIntentV1 {
         runtime: runtime.clone(),
         turn_id: active.turn_id,

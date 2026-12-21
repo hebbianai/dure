@@ -86,7 +86,9 @@ impl PersonalBackend for PersonalPhones {
                         true
                     }
                 };
-                if workspace.opened().await.is_err() { return; }
+                if workspace.opened().await.is_err() {
+                    return;
+                }
                 let now = opened.changed();
                 if (delivery_changed || now != seen) && !tell.changed() {
                     return;

@@ -111,7 +111,11 @@ pub(crate) fn message_deliveries(
     seqs: &[u64],
 ) -> Found<Vec<Delivery>> {
     let mut deliveries = Vec::new();
-    for seq in seqs.iter().copied().collect::<std::collections::BTreeSet<_>>() {
+    for seq in seqs
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+    {
         deliveries.extend(sql::MESSAGE_DELIVERIES.many(
             connection,
             params![conversation.as_str(), bound(seq)],

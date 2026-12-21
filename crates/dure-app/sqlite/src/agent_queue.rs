@@ -57,7 +57,10 @@ impl SqliteDomainStore {
         session: &AgentInteractionSessionIdV1,
         message: &AgentClientMessageIdV1,
     ) -> Result<Option<AgentTurnEffectReceiptV1>, DomainStoreErrorV1> {
-        let mut connection = self.pool.acquire().await
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
             .map_err(|error| map_sqlx("read_agent_input_effect", error))?;
         turn_effect_on(&mut connection, session, message).await
     }
@@ -320,7 +323,10 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
         dispatched_at_ms: i64,
     ) -> DomainStoreFuture<'a, Option<AgentTurnEffectReceiptV1>> {
         Box::pin(crate::agent_queued_steer::prepare(
-            &self.pool, session, runtime, dispatched_at_ms,
+            &self.pool,
+            session,
+            runtime,
+            dispatched_at_ms,
         ))
     }
 

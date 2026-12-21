@@ -711,7 +711,8 @@ where
             return Err(AgentConversationErrorV1::Provider(steer_unsupported()));
         }
         let prepared = self.store.record_agent_steer_intent(intent, origin).await?;
-        self.execute_prepared_steer(provider, intent, prepared).await
+        self.execute_prepared_steer(provider, intent, prepared)
+            .await
     }
 
     async fn execute_prepared_steer<P>(
@@ -760,7 +761,8 @@ where
                         updated_at_ms: now_ms()?,
                     })
                     .await?;
-                self.announce_queue_change(&intent.interaction_session_id).await;
+                self.announce_queue_change(&intent.interaction_session_id)
+                    .await;
                 Err(AgentConversationErrorV1::Provider(error))
             }
         }

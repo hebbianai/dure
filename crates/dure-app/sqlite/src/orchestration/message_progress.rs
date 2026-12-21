@@ -43,15 +43,27 @@ impl crate::SqliteDomainStore {
         .await
         .map_err(|error| map_sqlx("read_orchestration_message_progress", error))?;
         if rows.len() > 32 {
-            return Err(storage("orchestration_progress_limit", "too many deliveries for one message"));
+            return Err(storage(
+                "orchestration_progress_limit",
+                "too many deliveries for one message",
+            ));
         }
-        rows.into_iter().map(|row| {
-            let source: String = row.try_get("receipt").map_err(|error| map_sqlx("read_message_receipt", error))?;
-            Ok(OrchestrationMessageProgressV1 {
-                receipt: serde_json::from_str(&source).map_err(|error| serialization("message delivery", error))?,
-                observed_at_ms: row.try_get("observed").map_err(|error| map_sqlx("read_message_observed", error))?,
-                acknowledged_at_ms: row.try_get("acknowledged").map_err(|error| map_sqlx("read_message_acknowledged", error))?,
+        rows.into_iter()
+            .map(|row| {
+                let source: String = row
+                    .try_get("receipt")
+                    .map_err(|error| map_sqlx("read_message_receipt", error))?;
+                Ok(OrchestrationMessageProgressV1 {
+                    receipt: serde_json::from_str(&source)
+                        .map_err(|error| serialization("message delivery", error))?,
+                    observed_at_ms: row
+                        .try_get("observed")
+                        .map_err(|error| map_sqlx("read_message_observed", error))?,
+                    acknowledged_at_ms: row
+                        .try_get("acknowledged")
+                        .map_err(|error| map_sqlx("read_message_acknowledged", error))?,
+                })
             })
-        }).collect()
+            .collect()
     }
 }
