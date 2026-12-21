@@ -12,6 +12,7 @@ import type { AgentRelations } from "@/lib/agents/relations/agentRelations";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { agentActivityTimes } from "@/lib/spaces/unopenedAgentPresentation";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import {
 	type ListAgent,
 	type WorkConversationList,
@@ -78,10 +79,13 @@ export function workRowName(
 	return title ?? party?.name ?? party?.agentId ?? "";
 }
 
-/** Work's list as the stores hold it now. The person's conversations are
- * as the direct list last read them: whoever reads this holds that list's
- * watch (watchDirectConversations) to keep them current. */
-export function readWorkConversationList(): WorkConversationList<WorkListAgent> {
+/** Work's list as the stores hold it now, with the person's conversations
+ * `directs`: by default as the direct list last read them, which whoever
+ * reads this keeps current by holding that list's watch
+ * (watchDirectConversations). */
+export function readWorkConversationList(
+	directs: readonly DirectConversation[] = directConversations().getState().rows,
+): WorkConversationList<WorkListAgent> {
 	const state = useStore.getState();
 	return workConversationList(
 		workListAgents(state.agents, {
@@ -90,7 +94,7 @@ export function readWorkConversationList(): WorkConversationList<WorkListAgent> 
 			displayStates: useAgentAttention.getState().displayStates,
 			activityTimes: agentActivityTimes(state.agents, state.sessionActivity),
 		}),
-		directConversations().getState().rows,
+		directs,
 	);
 }
 

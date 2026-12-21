@@ -6,8 +6,11 @@ import {
 	type MenuBarFacts,
 	menuBarCopy,
 	menuBarModel,
+	unreadAsCounted,
 } from "@/lib/menuBar/menuBarModel";
 import { pictureKey } from "@/lib/menuBar/menuBarPictures";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { workConversationList } from "@/lib/work/conversationList";
 
 const row = (name: string, more: Partial<MenuBarConversation> = {}): MenuBarConversation => ({
 	key: `local\n${name}`,
@@ -140,6 +143,47 @@ describe("menuBarModel", () => {
 		]);
 	});
 
+	it("cuts a long name to end in an ellipsis and keeps the computer whole", () => {
+		const long = `${"a".repeat(30)} ${"b".repeat(30)}`;
+		const model = menuBarModel(
+			facts({
+				rows: [
+					row(long, { key: "local\na" }),
+					row(long, { key: "build\nb", computer: "Build server" }),
+					row("x".repeat(48), { key: "local\nc" }),
+				],
+			}),
+		);
+		const cut = `${"a".repeat(30)} ${"b".repeat(16)}…`;
+		expect(Array.from(cut)).toHaveLength(48);
+		expect(texts(model.native.items).slice(0, 3)).toEqual([
+			t("app.menuBar.rowDetail", { name: cut, detail: "This computer" }),
+			t("app.menuBar.rowDetail", { name: cut, detail: "Build server" }),
+			"x".repeat(48),
+		]);
+	});
+
+	it("tells apart two names that read the same once cut", () => {
+		const stem = "c".repeat(47);
+		const model = menuBarModel(
+			facts({
+				rows: [
+					row(`${stem}-one`, { key: "local\na" }),
+					row(`${stem}-two`, { key: "build\nb", computer: "Build server" }),
+				],
+			}),
+		);
+		expect(texts(model.native.items).slice(0, 2)).toEqual([
+			t("app.menuBar.rowDetail", { name: `${stem}…`, detail: "This computer" }),
+			t("app.menuBar.rowDetail", { name: `${stem}…`, detail: "Build server" }),
+		]);
+	});
+
+	it("cuts no character in two", () => {
+		const model = menuBarModel(facts({ rows: [row("😀".repeat(60))] }));
+		expect(texts(model.native.items)[0]).toBe(`${"😀".repeat(47)}…`);
+	});
+
 	it("puts the number beside the macOS icon, up to 99+, and nothing at zero", () => {
 		const title = (count: number) => menuBarModel(facts({ count })).native.title;
 		expect([title(0), title(2), title(99), title(100)]).toEqual([null, "2", "99", "99+"]);
@@ -173,5 +217,65 @@ describe("menuBarModel", () => {
 		expect(items(model.native.items)[0].picture).toBe(
 			pictureKey({ kind: "avatar", glyph: "shape:claude", waits: true, dark: true, size: 20 }),
 		);
+	});
+});
+
+describe("unreadAsCounted", () => {
+	const direct = (agentId: string, more: Partial<DirectConversation> & { profile?: string } = {}): DirectConversation => {
+		const { profile = "local", ...rest } = more;
+		return {
+			conversation: `dm-${agentId}`,
+			kind: "dm",
+			with: [
+				{ principal: "p-person", kind: "person" },
+				{ principal: `p-${agentId}`, kind: "agent", agentId },
+			],
+			newest: { seq: 1, atMs: 1, author: `p-${agentId}`, text: "hello", files: 0 },
+			unread: 0,
+			lastReadSeq: 1,
+			key: `${profile} dm-${agentId}`,
+			source: { profile },
+			notSent: false,
+			...rest,
+		};
+	};
+	const waiting = (directs: readonly DirectConversation[]) =>
+		workConversationList([], directs)
+			.rows.filter((each) => each.waits)
+			.map((each) => each.key);
+
+	it("marks words that came while the list rested, the row's own count kept", () => {
+		const counted = unreadAsCounted([direct("lead"), direct("ray", { unread: 3 })], ["lead", "ray"]);
+		expect(counted.map((each) => each.unread)).toEqual([1, 3]);
+		expect(waiting(counted)).toEqual(["local\nlead", "local\nray"]);
+	});
+
+	it("takes the mark off words read elsewhere while the list rested", () => {
+		const counted = unreadAsCounted([direct("lead", { unread: 2 })], []);
+		expect(counted[0].unread).toBe(0);
+		expect(waiting(counted)).toEqual([]);
+	});
+
+	it("leaves a server's conversations as the list last read them", () => {
+		const server = direct("lead", { profile: "build", source: { profile: "build", server: "Build server" }, unread: 2 });
+		const quiet = direct("ray", { profile: "build", source: { profile: "build", server: "Build server" } });
+		const counted = unreadAsCounted([server, quiet], ["ray"]);
+		expect(counted[0]).toBe(server);
+		expect(counted[1]).toBe(quiet);
+	});
+
+	it("keeps the mark of a question still open", () => {
+		const counted = unreadAsCounted([direct("lead", { unread: 1, asking: 1 })], []);
+		expect(counted[0]).toMatchObject({ unread: 0, asking: 1 });
+		expect(waiting(counted)).toEqual(["local\nlead"]);
+	});
+
+	it("orders the rows it marks as the list orders those that wait", () => {
+		const older = direct("lead", { newest: { seq: 1, atMs: 1, author: "p-lead", text: "a", files: 0 } });
+		const newer = direct("ray", { newest: { seq: 1, atMs: 2, author: "p-ray", text: "b", files: 0 } });
+		expect(workConversationList([], unreadAsCounted([newer, older], ["lead"])).rows.map((each) => each.key)).toEqual([
+			"local\nlead",
+			"local\nray",
+		]);
 	});
 });

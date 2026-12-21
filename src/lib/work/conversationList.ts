@@ -61,7 +61,7 @@ export function agentKey(profile: string, agentId: string): string {
 
 /** The agent a direct conversation is with, by its id on the
  * conversation's backend. */
-function partyAgentId(direct: DirectConversation): string | undefined {
+export function partyAgentId(direct: DirectConversation): string | undefined {
 	return direct.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
 }
 

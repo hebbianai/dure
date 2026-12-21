@@ -4,6 +4,7 @@
 // picture and one line, so a row is the agent's avatar, with the amber dot
 // while it waits (unread words or an open question alike), and its name.
 import { t } from "@/lib/i18n";
+import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import { MENU_BAR_QUIT_ID, type MenuBarNativeModel, type MenuBarRow } from "@/lib/ipc/menuBar";
 import {
 	CHANNELS_GLYPH,
@@ -13,12 +14,16 @@ import {
 	providerGlyph,
 	trayBadge,
 } from "@/lib/menuBar/menuBarPictures";
-import { type WorkRowPlace, workRowDetails } from "@/lib/work/conversationList";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
+import { partyAgentId, type WorkRowPlace, workRowDetails } from "@/lib/work/conversationList";
 import type { WorkConversationPlace } from "@/lib/work/workConversationStore";
 import type { DesktopPlatform } from "@/lib/workspace/desktop/desktopPlatform";
 
 /** The most conversations the menu lists. */
 export const MENU_BAR_ROWS = 8;
+
+/** The most characters of an agent's name a row shows, its "…" counted. */
+const NAME_LIMIT = 48;
 
 /** One of Work's rows, as the menu shows it. */
 export interface MenuBarConversation extends WorkRowPlace {
@@ -98,6 +103,34 @@ function menuBarTitle(count: number): string | null {
 	return count > 99 ? "99+" : String(count);
 }
 
+/** A name past the limit, cut to end in "…". Counted in code points, so no
+ * character is split. */
+function shortName(name: string): string {
+	const characters = Array.from(name);
+	if (characters.length <= NAME_LIMIT) return name;
+	return `${characters.slice(0, NAME_LIMIT - 1).join("").trimEnd()}…`;
+}
+
+/** The person's conversations with the agents on this computer, unread as
+ * the always-on count has them (`unreadFrom`, useTeamUnread): the
+ * conversations list rests while no window is seen (#2825), and the number
+ * beside the icon does not, so the dots follow the number. One with unread
+ * words keeps its own count, else counts one; a question still open keeps
+ * its mark. A server's stay as the list last read them: the number does not
+ * count them either (#2997). */
+export function unreadAsCounted(
+	directs: readonly DirectConversation[],
+	unreadFrom: readonly string[],
+): readonly DirectConversation[] {
+	const told = new Set(unreadFrom);
+	return directs.map((direct) => {
+		const agentId = direct.source.profile === LOCAL_BACKEND_PROFILE ? partyAgentId(direct) : undefined;
+		if (agentId === undefined) return direct;
+		const unread = told.has(agentId) ? Math.max(direct.unread, 1) : 0;
+		return unread === direct.unread ? direct : { ...direct, unread };
+	});
+}
+
 function conversationId(key: string): string {
 	return `conversation:${encodeURIComponent(key)}`;
 }
@@ -122,7 +155,9 @@ export function menuBarModel({ rows, waiting, count, unreadChannels, look, copy 
 	const avatar = (glyph: string, waits: boolean) =>
 		picture({ kind: "avatar", glyph, waits, dark: look.dark, size: sizes.row });
 
-	const listed = rows.slice(0, MENU_BAR_ROWS);
+	// Names are cut before they are told apart, so two cut alike get what
+	// tells them apart; that stays whole.
+	const listed = rows.slice(0, MENU_BAR_ROWS).map((row) => ({ ...row, name: shortName(row.name) }));
 	// Only the rows in the menu can be mistaken for one another there.
 	const details = workRowDetails(listed);
 	for (const row of listed) {

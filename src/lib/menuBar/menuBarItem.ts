@@ -29,6 +29,7 @@ import {
 	type MenuBarTarget,
 	menuBarCopy,
 	menuBarModel,
+	unreadAsCounted,
 } from "@/lib/menuBar/menuBarModel";
 import { drawMenuBarPicture, type MenuBarPicture } from "@/lib/menuBar/menuBarPictures";
 import { disposableListener } from "@/lib/platform/disposableListener";
@@ -215,6 +216,9 @@ let listed: { inputs: readonly unknown[]; rows: MenuBarConversation[]; waiting: 
 function readMenuBarList(): MenuBarList {
 	const state = useStore.getState();
 	const direct = directConversations();
+	// The conversations list rests while no window is seen, when the menu is
+	// looked at, and the number does not: the dots read the number's unread.
+	const { unreadFrom } = useTeamUnread.getState();
 	const inputs = [
 		state.agents,
 		agentRelationsOfState(state),
@@ -225,10 +229,11 @@ function readMenuBarList(): MenuBarList {
 		state.sessionCwd,
 		conversationPresentationRevision(),
 		direct.getState(),
+		unreadFrom,
 		currentLang(),
 	];
 	if (!listed || inputs.some((input, index) => input !== listed?.inputs[index])) {
-		const list = readWorkConversationList();
+		const list = readWorkConversationList(unreadAsCounted(direct.getState().rows, unreadFrom));
 		const { sources } = direct.getState();
 		const computerOf = (profile: string) =>
 			profile === LOCAL_BACKEND_PROFILE
