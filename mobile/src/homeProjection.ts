@@ -225,6 +225,20 @@ export function needsYou(rows: readonly HomeRow[]): NeedsYouCard[] {
 	return cards.sort(newestFirst((card) => card.view.need?.sinceMs));
 }
 
+/** What an agent asks the person, which only they can answer: an approval,
+ * an answer, messages unsent text holds, or a sign-in. */
+const ASKS: ReadonlySet<NeedsPersonStatus["kind"]> = new Set(["approval", "input", "held_prompts", "sign_in"]);
+
+/**
+ * Whether the card waits for the person: its agent asks them something in a
+ * session that goes on. An error asks nothing, and an agent that exited has
+ * no session left to answer in: such a card only says what happened, waits
+ * on no one, and counts nowhere.
+ */
+export function cardWaits(card: NeedsYouCard): boolean {
+	return ASKS.has(card.status.kind);
+}
+
 /**
  * The Host's record of this session's unexpected exit, if it describes the
  * process running now. The shared authority makes that call
