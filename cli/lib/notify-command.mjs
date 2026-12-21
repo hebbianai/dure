@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { requestAppControl } from "./app-control-client.mjs";
-import { BACKEND_ADMISSION_REFUSALS } from "./backend-admission.mjs";
+import { BACKEND_ADMISSION_REFUSALS, requestPastAdmission } from "./backend-admission.mjs";
 import { recordedLocalBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { BackendTransportError, backendRefusalCode } from "./backend-transport-error.mjs";
@@ -14,8 +14,9 @@ const NOTIFY_CAPABILITY = "agent.notify_v1";
 /** The backend's phone hub, which takes notices once it lists `notices.v1`
  * (crates/dure-app/control-plane/src/phone_hub/notices.rs). */
 const PHONE_HUB_CAPABILITY = "phone_hub.v1";
-/** What a backend answers while it does not take notices, or is busy: the
- * app's path is then the one that reaches the person. */
+/** What a backend answers while it does not take notices, or stays busy
+ * when it is asked again: the app's path is then the one that reaches the
+ * person. */
 const BACKEND_STEPS_ASIDE = new Set(["backend_operation_unsupported", ...BACKEND_ADMISSION_REFUSALS]);
 /** How long this host's backend may take: it waits up to 2 s for the
  * person's workspace to be hosted and up to 3 s for the apps it told, and a
@@ -395,26 +396,30 @@ async function noticeFromBackend({ loadBackend, message, attachments, environmen
   }
 }
 
+/** Each reason this host's backend did not take the message: what it says,
+ * and what to do. One that stayed `busy` takes it once it answers, a long
+ * one too, so the same command may be run again. */
+const BACKEND_ASIDE = Object.freeze({
+  none: { says: () => "this host has no Dure backend that takes messages",
+    next: "Update Dure on this host, or start the Dure app." },
+  unsupported: { says: () => "this host's Dure backend does not take messages",
+    next: "Update Dure on this host, or start the Dure app." },
+  unreachable: { says: (code) => `this host's Dure backend did not answer (${code ?? "unreachable"})`,
+    next: "Start Dure on this host, or the Dure app." },
+  busy: { says: (code) => `this host's Dure backend stayed busy (${code})`,
+    next: "Run the same command again shortly.", passes: true },
+});
+
 /** Why this host's backend did not take the message. */
 function backendAside({ why, code }) {
-  return {
-    none: "this host has no Dure backend that takes messages",
-    unsupported: "this host's Dure backend does not take messages",
-    unreachable: `this host's Dure backend did not answer (${code ?? "unreachable"})`,
-    busy: `this host's Dure backend is busy (${code})`,
-  }[why];
+  return BACKEND_ASIDE[why].says(code);
 }
 
 /** Why nothing could show the message: no running app here, and why this
  * host's backend did not take it. */
-function noAppMessage({ why, code }) {
-  const backend = backendAside({ why, code });
-  const next = why === "busy"
-    ? "Try again in a moment."
-    : why === "unreachable"
-      ? "Start Dure on this host, or the Dure app."
-      : "Update Dure on this host, or start the Dure app.";
-  return `No running Dure app was found on this computer, and ${backend}, so nothing was shown. ${next}`;
+function noAppMessage(aside) {
+  return `No running Dure app was found on this computer, and ${backendAside(aside)}, so nothing was shown. `
+    + BACKEND_ASIDE[aside.why].next;
 }
 
 /** The app's desktop part beside the backend's phone part, for a backend
@@ -450,7 +455,8 @@ export async function runNotifyCommand(args, {
   stdout = (text) => process.stdout.write(text),
   stderr = (text) => process.stderr.write(text),
   request = requestAppControl,
-  requestBackend = performBackendProfileRequest,
+  requestBackend: requestOnce = performBackendProfileRequest,
+  pause,
 }) {
   let values;
   let positionals;
@@ -475,6 +481,10 @@ export async function runNotifyCommand(args, {
     refuse("notify_usage", `A message is required.\n\n${NOTIFY_HELP}`);
     return 2;
   }
+  // A request the backend refused at admission ran nothing: it is sent
+  // again for a few seconds, so a busy backend still keeps the message.
+  const requestBackend = (profile, asked, options) =>
+    requestPastAdmission(() => requestOnce(profile, asked, options), { pause });
   const message = trimWhiteSpace(positionals.join(" "));
   const agent = Boolean(callerClaim(environment));
   const problem = noticeTextProblem(message, { kept: agent });
@@ -564,11 +574,16 @@ export async function runNotifyCommand(args, {
     return 1;
   }
   // Only this host's backend keeps a long message; the app shows 280
-  // characters.
+  // characters. One that stayed busy keeps it when it is sent again.
   if (!fromBackend && [...message].length > MAX_CODE_POINTS) {
-    refuse("notify_message_invalid", `The message is longer than ${MAX_CODE_POINTS} characters. Only this `
-      + `host's Dure backend keeps a longer one, and ${backendAside(aside)}. Nothing was shown.`,
-    { reason: "too_long" });
+    const refused = `The message is longer than ${MAX_CODE_POINTS} characters. Only this `
+      + `host's Dure backend keeps a longer one, and ${backendAside(aside)}. Nothing was shown.`;
+    const { passes, next } = BACKEND_ASIDE[aside.why];
+    if (passes) {
+      refuse(aside.code, `${refused} ${next}`);
+      return 1;
+    }
+    refuse("notify_message_invalid", refused, { reason: "too_long" });
     return 2;
   }
   if (!Array.isArray(descriptor.capabilities) || !descriptor.capabilities.includes(NOTIFY_CAPABILITY)) {

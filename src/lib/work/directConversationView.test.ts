@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TeamChannelsSnapshot, TeamPrincipal } from "@/lib/team/teamModel";
-import { type AppAgent, grantedBetweenTwo, withAppAgents } from "@/lib/work/directConversationView";
+import { type AppAgent, grantedBetweenTwo, withAnswers, withAppAgents } from "@/lib/work/directConversationView";
 
 describe("a conversation between the person and one agent", () => {
 	it("offers no @ and no thread", () => {
@@ -8,6 +8,12 @@ describe("a conversation between the person and one agent", () => {
 			"message.post",
 			"file.upload",
 		]);
+	});
+
+	it("says of a backend that keeps answers that one message can be replied to there", () => {
+		const snapshot = { organizations: [{ id: "o", granted: [] }] } as unknown as TeamChannelsSnapshot;
+		expect(withAnswers(snapshot, true).organizations).toEqual([{ id: "o", granted: [], answers: true }]);
+		expect(withAnswers(snapshot, false)).toBe(snapshot);
 	});
 
 	it("gives an agent the provider and the title the app knows it by", () => {
