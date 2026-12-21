@@ -1883,9 +1883,9 @@ With --json the receipt starts with summary: agentId, sessionId, workspaceId, pa
 spaceId, state (the Run receipt state), presentation (the pane outcome),
 interactionProfile, parent, parentAgent, sendDelivery, startupGate (login, workspace_trust, code_mode or hook_review: stopped at
 sign-in, its folder-trust prompt, its one-time Code Mode question or its question about new hooks) and error (stage, code and detail of the
-failure when the Run stopped short, and in message what to do, if known); a value the receipt cannot vouch for is null. The full receipt,
-presentation and registration follow unchanged. source.backend carries the backend
-identity, protocol and capabilityCount; --verbose adds its full capabilities list.
+failure when the Run stopped short, and in message what to do, if known: at a gate, the commands that show a person the waiting terminal and what
+becomes of the task); a value the receipt cannot vouch for is null. The full receipt, presentation and registration follow unchanged.
+source.backend carries the backend identity, protocol and capabilityCount; --verbose adds its full capabilities list.
 Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or request failed
 before a receipt confirmed a Run (retry with the same --idempotency-key, which resumes
 that one plan); 3 the Run succeeded but its pane did not open. On 3 the agent keeps

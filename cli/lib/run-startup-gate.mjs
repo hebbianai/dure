@@ -2,6 +2,8 @@
 // prompt handed to its launch command: the folder-trust prompt of Claude and
 // Antigravity, Codex's sign-in screen and its question about hooks that are new
 // or changed, and Claude's one-time question whether to turn on Code Mode.
+import { dureCommandLine } from "./dure-command-line.mjs";
+
 const STARTUP_GATES = ["workspace_trust", "login", "code_mode", "hook_review"];
 
 /** The gate a prompt delivery that stopped at one names. */
@@ -11,6 +13,17 @@ const PROMPT_DELIVERY_GATES = {
   agent_spawn_prompt_behind_login: "login",
   agent_spawn_prompt_behind_workspace_trust: "workspace_trust",
 };
+
+/** What the agent shows a person at each gate. Only a person answers it. */
+const GATE_QUESTIONS = {
+  workspace_trust: "The agent is asking whether to trust this folder, and only a person decides that.",
+  login: "The agent is showing its sign-in screen, and only a person signs in there.",
+  code_mode: "The agent is asking once whether to turn on Code Mode, and only a person decides that.",
+  hook_review: "The agent is asking about hooks that are new or changed, and only a person decides that.",
+};
+
+/** The evidence of the Run's runtime launch. */
+const launchEvidence = (receipt) => receipt.completed.find((stage) => stage?.stage === "runtime_launch")?.evidence;
 
 /**
  * The first-run gate a Run that has not succeeded is stopped at: `login` (the
@@ -33,13 +46,54 @@ export function stoppedAtStartupGate(receipt) {
  * without a prompt succeeds while its provider still stands at one. */
 export function recordedStartupGate(receipt) {
   if (!Array.isArray(receipt?.completed)) return null;
-  const kind = receipt.completed.find((stage) => stage?.stage === "runtime_launch")
-    ?.evidence?.startup_gate?.kind ?? PROMPT_DELIVERY_GATES[receipt.recovery?.error_code];
+  const kind = launchEvidence(receipt)?.startup_gate?.kind ?? PROMPT_DELIVERY_GATES[receipt.recovery?.error_code];
   return STARTUP_GATES.includes(kind) ? kind : null;
+}
+
+/** The commands that show a person an Agent's waiting terminal: in a terminal
+ * of their own, or in a pane of the app's Space they choose. Neither answers
+ * anything. Without its Session, only the app can show it. */
+export function waitingTerminalCommands({ agentId, sessionId, workspaceId, backendProfileId }) {
+  const backend = backendProfileId ? ["--backend", backendProfileId] : [];
+  return [
+    ...(sessionId && workspaceId
+      ? [`${dureCommandLine(["attach", sessionId, "--workspace", workspaceId, ...backend])} in a terminal`] : []),
+    `${dureCommandLine(["runs", "open", agentId, "--space", "SPACE", ...backend])} in the app`,
+  ].join(", or ");
+}
+
+/** What becomes of the task once the person is past the gate. A gate the
+ * launch recorded stood before the prompt went in, so the provider or the
+ * Host holds the task behind it; for a gate only the delivery names, the
+ * backend's detail says. Null for a Run that does neither. */
+function taskPastGate(receipt, gate) {
+  if (receipt.recovery?.kind === "retry_required") {
+    return "Nothing was typed into it: once they're past it, run the same command again with " +
+      `--idempotency-key ${receipt.plan.request.idempotencyKey}, which sends the task.`;
+  }
+  if (receipt.recovery?.kind !== "do_not_replay_prompt") return null;
+  return launchEvidence(receipt)?.startup_gate?.kind === gate
+    ? "Once they're past it, the agent starts on the task by itself: do not send the task again."
+    : "The detail says what becomes of the task once they're past it.";
+}
+
+/** What `dure run` says about a Run stopped at a first-run gate: that only a
+ * person answers it, how to show them the agent's waiting terminal, unless its
+ * pane is open in the app, and what becomes of the task then. Null for any
+ * other Run. */
+export function startupGateGuidance({ receipt, source }, presentation = null) {
+  const gate = stoppedAtStartupGate(receipt);
+  const task = gate && taskPastGate(receipt, gate);
+  if (!task) return null;
+  const session = launchEvidence(receipt)?.session;
+  const where = presentation?.state === "opened" ? "Its pane is open in the app." : `Show it to them with ${
+    waitingTerminalCommands({ agentId: receipt.plan.agentId, sessionId: session?.sessionId,
+      workspaceId: session?.workspaceId, backendProfileId: source?.profileId })}.`;
+  return [`${GATE_QUESTIONS[gate]} ${where}`, task].join("\n");
 }
 
 /** What a person does about each listed Session whose Agent stands at its
  * provider's folder question. */
-export const folderQuestionNotices = (sessions) => sessions.flatMap(({ folderQuestion: question }) => question ? [
-  `${question.name} is waiting at the folder question. A person answers it in the agent's pane ` +
-    `(dure runs open ${question.agentId} --space SPACE --backend ${question.backendProfileId}).`] : []);
+export const folderQuestionNotices = (sessions) => sessions.flatMap(({ folderQuestion: question, sessionId, workspaceId }) =>
+  question ? [`${question.name} is waiting at the folder question, which only a person answers. Show it to them with ` +
+    `${waitingTerminalCommands({ ...question, sessionId, workspaceId })}.`] : []);
