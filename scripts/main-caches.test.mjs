@@ -25,7 +25,9 @@ afterEach(() => {
 });
 const workflowText = fs.readFileSync(CACHE_WORKFLOW, "utf8");
 const workflow = YAML.parse(workflowText);
-const planKey = (job) => `run${job.replace(/(^|-)(\w)/g, (_, __, letter) => letter.toUpperCase())}Checks`;
+// The plan output that selects a job.
+const planKey = (job) =>
+  /needs\.plan\.outputs\.(\w+) == 'true'/.exec(workflow.jobs[job].if)[1].replace(/_(\w)/g, (_, letter) => letter.toUpperCase());
 
 test("each cache step's key ends in the hash this module computes, named in the same job first", () => {
   const hashed = MAIN_CACHES.filter((cache) => cache.hash);
@@ -56,13 +58,14 @@ test("names the job that keeps each cache on main, and only main's runs keep the
     ["hub-protocol", "runSharedProtocolChecks"],
     ["mobile-rust", "runMobileRustChecks"],
     ["windows-check", "runWindowsChecks"],
-    ["app-core", "runAppChecks"],
+    ["linux-lints", "runLinuxLints"],
+    ["app-core", "runAppTests"],
     ["desktop", "runDesktopChecks"],
   ]);
   const main = "${{ github.ref == 'refs/heads/main' }}";
   // Two parts of the app core job share one copy, and one of them saves it.
   const oneOfMain = "${{ github.ref == 'refs/heads/main' && matrix.part == 'tests' }}";
-  for (const job of ["shared-protocol", "mobile-rust", "windows", "app", "desktop"]) {
+  for (const job of ["shared-protocol", "mobile-rust", "windows", "linux-lints", "app", "desktop"]) {
     const rust = workflow.jobs[job].steps.find((step) => step.uses?.startsWith("Swatinem/rust-cache@"));
     expect(MAIN_CACHES.some((cache) => cache.job === planKey(job) && cache.rustCache)).toBe(true);
     expect(rust.with["save-if"], job).toBe(job === "app" ? oneOfMain : main);
@@ -296,14 +299,15 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
   const created_at = "2026-12-14T12:00:00Z";
   const current = [
     { key: `hmux-ghostty-vt-proof-aarch64-apple-darwin-macOS-ARM64-${hashes["ghostty-proof"]}`, created_at },
-    ...["ubuntu-24.04", "windows-2025", "macos-15"].map((name) => ({ key: `v0-rust-hub-protocol-${name}-x-e-l`, created_at })),
-    ...["ubuntu-24.04", "macos-15"].map((name) => ({ key: `v0-rust-mobile-rust-${name}-x-e-l`, created_at })),
-    { key: "v0-rust-windows-check-windows-2025-x-e-l", created_at },
+    ...["ubuntu-24.04-Linux-x64", "windows-2025-Windows_NT-x64", "macos-15-Darwin-arm64"].map((system) => ({ key: `v0-rust-hub-protocol-${system}-e-l`, created_at })),
+    ...["ubuntu-24.04-Linux-x64", "macos-15-Darwin-arm64"].map((system) => ({ key: `v0-rust-mobile-rust-${system}-e-l`, created_at })),
+    { key: "v0-rust-windows-check-windows-2025-Windows_NT-x64-e-l", created_at },
+    { key: "v0-rust-linux-lints-Linux-x64-e-l", created_at },
     { key: "v0-rust-app-core-Linux-x64-e-l", created_at },
     { key: "v0-rust-desktop-Darwin-arm64-e-l", created_at },
   ];
   const routes = [];
-  const read = ({ head, lastRun, caches = current, broken = null }) =>
+  const read = ({ head, lastRun, caches = current, readable = true }) =>
     Object.fromEntries(
       readMainCaches({
         cwd: repo.root,
@@ -312,9 +316,7 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
         repository: "hebbianai/dure",
         api: (route) => {
           routes.push(route);
-          const prefix = decodeURIComponent(/key=([^&]*)/.exec(route)[1]);
-          if (prefix === broken) return {};
-          return { actions_caches: caches.filter((cache) => cache.key.startsWith(prefix)) };
+          return readable ? { actions_caches: caches } : {};
         },
       }).map((cache) => [cache.name, cache.error ? `${cache.stale}: ${cache.error}` : cache.stale]),
     );
@@ -324,21 +326,12 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
     "hub-protocol": false,
     "mobile-rust": false,
     "windows-check": false,
+    "linux-lints": false,
     "app-core": false,
     "desktop": false,
   });
-  expect(routes).toEqual(
-    [
-      "hmux-ghostty-vt-proof-",
-      "v0-rust-hub-protocol-",
-      "v0-rust-mobile-rust-",
-      "v0-rust-windows-check-",
-      "v0-rust-app-core-",
-      "v0-rust-desktop-",
-    ].map(
-      (prefix) => `repos/hebbianai/dure/actions/caches?key=${prefix}&ref=refs%2Fheads%2Fmain&sort=created_at&direction=desc&per_page=100`,
-    ),
-  );
+  // One listing for all of them: a GitHub that hangs holds the run only once.
+  expect(routes).toEqual(["repos/hebbianai/dure/actions/caches?ref=refs%2Fheads%2Fmain&sort=created_at&direction=desc&per_page=100"]);
   // A change to one cache's inputs makes only that cache stale.
   head = repo.commit({ "hmux/crates/terminal-core-ghostty/src/lib.rs": "ghostty 2\n" });
   expect(read({ head, lastRun: repo.first })).toEqual({
@@ -346,6 +339,7 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
     "hub-protocol": false,
     "mobile-rust": false,
     "windows-check": false,
+    "linux-lints": false,
     "app-core": false,
     "desktop": false,
   });
@@ -359,7 +353,7 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
   const phone = repo.commit({ "mobile/src-tauri/Cargo.lock": repo.lock("0.2.1", "0.2.180") });
   expect(read({ head: phone, lastRun: protocol })).toMatchObject({ "hub-protocol": false, "mobile-rust": true });
   const desktop = repo.commit({ "src-tauri/Cargo.lock": repo.lock("0.2.1", "0.2.180") });
-  expect(read({ head: desktop, lastRun: phone })).toMatchObject({ "mobile-rust": false, "windows-check": true, "app-core": false, "desktop": true });
+  expect(read({ head: desktop, lastRun: phone })).toMatchObject({ "mobile-rust": false, "windows-check": true, "linux-lints": true, "app-core": false, "desktop": true });
   // So does a change to the step's settings, but not to its comments.
   const workflowAt = (edit) => repo.commit({ [CACHE_WORKFLOW]: edit(fs.readFileSync(path.join(repo.root, CACHE_WORKFLOW), "utf8")) });
   const commented = workflowAt((text) => text.replace("shared-key: hub-protocol-", "# A note.\n          shared-key: hub-protocol-"));
@@ -369,23 +363,18 @@ test("reads main's caches by the hash their keys end in, and the Rust cache's in
   // So does a missing copy for one system, or an unknown last run.
   const noWindows = current.filter((cache) => !cache.key.includes("windows"));
   expect(read({ head: setting, lastRun: setting, caches: noWindows })["hub-protocol"]).toBe(true);
-  const noAppCore = current.filter((cache) => !cache.key.includes("app-core"));
+  // The copy of a cache whose name starts the same is no copy of this one.
+  const noAppCore = current.map((cache) => ({ ...cache, key: cache.key.replace("-app-core-", "-app-core-lints-") }));
   expect(read({ head: setting, lastRun: setting, caches: noAppCore })).toMatchObject({ "hub-protocol": false, "app-core": true });
   expect(read({ head: setting, lastRun: null })["hub-protocol"]).toBe(true);
-  // One cache that can't be read leaves the others as they are. A hashed one
-  // waits for the next push; the Rust cache refills, since that push's range
-  // would no longer hold the change.
-  expect(read({ head: setting, lastRun: setting, broken: "hmux-ghostty-vt-proof-" })).toEqual({
-    "ghostty-proof": "false: main_cache_listing_invalid: ghostty-proof",
-    "hub-protocol": false,
-    "mobile-rust": false,
-    "windows-check": false,
-    "app-core": false,
-    "desktop": false,
+  // When the caches can't be read, a hashed one waits for the next push. A Rust
+  // cache refills, since that push's range would no longer hold the change.
+  expect(read({ head: setting, lastRun: setting, readable: false })).toEqual({
+    ...Object.fromEntries(["ghostty-proof"].map((name) => [name, "false: main_cache_listing_invalid"])),
+    ...Object.fromEntries(
+      ["hub-protocol", "mobile-rust", "windows-check", "linux-lints", "app-core", "desktop"].map((name) => [name, "true: main_cache_listing_invalid"]),
+    ),
   });
-  expect(read({ head: setting, lastRun: setting, broken: "v0-rust-hub-protocol-" })["hub-protocol"]).toBe(
-    "true: main_cache_listing_invalid: hub-protocol",
-  );
 });
 
 // main's caches on 2026-12-20, when six of them were older copies of another.
