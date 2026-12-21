@@ -28,6 +28,7 @@ import {
   type TerminalPrefs,
 } from "@/lib/terminal/terminalPrefs";
 import { DEFAULT_UI_PREFS, type UiPrefs } from "@/lib/settings/uiPrefs";
+import { seenFirstStartHints } from "@/lib/onboarding/firstStartHistory";
 import { normalizeRailViewMarks } from "@/lib/sidebar/railViews";
 import { normalizeSpacesViewOptions } from "@/lib/spaces/spacesViewOptions";
 import { parseThemeDefinition, type ThemeDefinition } from "@/lib/theme/themeDefinition";
@@ -249,6 +250,8 @@ function normalizeCanonicalPersistedState(
       })
     : [];
   const uiPrefs = { ...recordValue(raw.uiPrefs) };
+  if (uiPrefs.firstStartHintsSeen !== undefined)
+    uiPrefs.firstStartHintsSeen = seenFirstStartHints({ firstStartHintsSeen: uiPrefs.firstStartHintsSeen, onboardingDismissed: uiPrefs.onboardingDismissed === true });
   const savedBeforeRailMarks = owns(raw, "uiPrefs") && !owns(uiPrefs, "railViews");
   uiPrefs.railViews = normalizeRailViewMarks(uiPrefs.railViews, savedBeforeRailMarks);
   delete uiPrefs.surfaceOpacity;

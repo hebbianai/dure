@@ -1,0 +1,94 @@
+// Production guidance, sidebar and composers over a disposable, read-only backend.
+import { directConversations } from "@/lib/team/direct/appDirectConversations";
+import { createRoot } from "react-dom/client";
+import { Sidebar } from "@/components/sidebar/Sidebar";
+import { WorkMain } from "@/components/work/WorkMain";
+import { DesktopWatermark } from "@/components/workspace/DesktopWatermark";
+import { LazyQuickDispatchOverlay } from "@/components/agents/quickDispatch/LazyQuickDispatchOverlay";
+import { useStore } from "@/store";
+import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { useComposerDrafts } from "@/lib/team/composerDrafts";
+import { NEW_AGENT_DRAFT } from "@/lib/work/newAgentDraft";
+import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
+import { ensureLangLoaded, langSettingFrom, resolveLang, setLang, t } from "@/lib/i18n";
+import "@/index.css";
+
+const params = new URLSearchParams(location.search);
+const scene = params.get("scene") ?? "new";
+const lang = resolveLang(langSettingFrom(params.get("lang") ?? "en"));
+await ensureLangLoaded(lang);
+setLang(lang);
+document.documentElement.lang = lang;
+document.documentElement.classList.toggle("dark", params.get("theme") === "dark");
+const bridge = (window as unknown as { __TAURI_INTERNALS__: { invoke(command: string, args?: Record<string, unknown>): Promise<unknown> } }).__TAURI_INTERNALS__;
+const original = bridge.invoke.bind(bridge);
+const route = testDureBackendRouteAuthority("qa-backend", "qa-generation");
+const answer = (result: unknown) => ({ schemaVersion: 1, backendId: route.backend.id, backendGeneration: route.backend.generation, routeAuthority: route, result });
+const ids = scene === "reply" || scene === "phone" ? ["target", "other"] : [];
+const messages = (id: string) => [
+ { id: `${id}-1`, conversation: `cnv-${id}`, seq: 1, author: "prn-person", body: t("onboarding.firstSteps.scene.note"), mentions: [], clientId: `start-${id}`, createdAtMs: Date.now() - 60000 },
+ { id: `${id}-2`, conversation: `cnv-${id}`, seq: 2, author: `prn-${id}`, body: t("onboarding.firstSteps.scene.question"), mentions: [], clientId: `answer-${id}`, createdAtMs: Date.now() - 30000 },
+ ...(scene === "phone" ? [{ id: `${id}-3`, conversation: `cnv-${id}`, seq: 3, author: "prn-person", body: t("onboarding.firstSteps.scene.reply"), mentions: [], clientId: `reply-${id}`, createdAtMs: Date.now() - 10000 }] : []),
+];
+bridge.invoke = async (command, args = {}) => {
+ if (command === "hub_devices") return [];
+ if (command === "hub_personal") {
+  const body = args.body as Record<string, any>;
+  if (args.operation === "status") return { schemaVersion: 1, personal: { on: true, organizationId: "org-qa", person: "prn-person", features: ["kept_notices.v1", "conversations.recent.v1", "conversations.ask.v1"] } };
+  if (args.operation === "watch") return body.cursor ? new Promise(() => {}) : { schemaVersion: 1, answer: { answer: "watched", with: { gap: true, events: [], cursor: "qa-1" } } };
+  if (args.operation === "agents") return { schemaVersion: 1, agents: ids.map(id => ({ agentId: id, principal: `prn-${id}` })) };
+  if (args.operation === "command") {
+   if (body.command.do === "post") throw new Error("Capture never sends a message");
+   return { schemaVersion: 1, reply: { reply: "done" } };
+  }
+  if (args.operation === "query") {
+   const q = body.query;
+   let value: unknown = {};
+   let kind = q.read;
+   if (q.read === "recent") value = { items: ids.map(id => { const last = messages(id).at(-1)!; return {
+    conversation: `cnv-${id}`, kind: "dm", with: [{ principal: `prn-${id}`, kind: "agent", agentId: id, name: id === "target" ? "find-slow-tests" : "review-cache", here: true }],
+    newest: { seq: last.seq, atMs: last.createdAtMs, author: last.author, text: last.body, files: 0 }, unread: id === "target" && scene === "reply" ? 1 : 0, lastReadSeq: 1,
+   }; }) };
+   if (q.read === "timeline") { kind = "messages"; value = { messages: messages(String(q.conversation).slice(4)), more: false }; }
+   if (q.read === "conversations") value = { items: ids.map(id => ({ conversation: { id: `cnv-${id}`, kind: "dm", visibility: "private", parties: ["prn-person", `prn-${id}`], lastSeq: messages(id).length }, lastReadSeq: 1, unread: 1, mentions: 0 })) };
+   if (q.read === "granted") value = ["message.post"];
+   return { schemaVersion: 1, answer: { answer: kind, with: value } };
+  }
+ }
+ if (command === "dure_backend_route_assert") return route;
+ if (command === "dure_backend_request") {
+  if (args.operation === "agent_spawn.start") throw new Error("Capture never starts an agent");
+  if (args.operation === "agent_spawn.suggest_name") return answer({ schemaVersion: 1, name: "find-slow-tests" });
+  if (args.operation === "provider_recovery.get") return answer({ schemaVersion: 1, providerId: "codex", policy: null, profiles: [{ schemaVersion: 1, providerId: "codex", referenceId: "codex-personal", credentialGeneration: "credential-1" }], logins: [{ credentialGeneration: "credential-1", signedIn: true }] });
+  if (args.operation === "provider_catalog.read") return answer({ schemaVersion: 1, models: [] });
+ }
+ return original(command, args);
+};
+await useStore.persist.rehydrate();
+useStore.setState(state => ({ projects: [], agents: [], sshHosts: [],
+ accounts: [{ id: "codex-personal", name: "Personal", provider: "codex", dir: "/qa/accounts/codex-personal" }],
+ installedAgents: ["codex"], activeAccounts: { codex: "codex-personal" },
+ uiPrefs: { ...state.uiPrefs, defaultProvider: "codex", onboardingDismissed: false, firstStartHintsSeen: [], interfaceMode: "pro" },
+}));
+useWindowSidebarStore.setState({ tab: scene === "new" || scene === "minimum" ? "spaces" : "work", open: true, width: scene === "minimum" ? 207 : 300 });
+useWorkNewStore.setState({ open: scene === "empty", choices: { projectId: null, hostId: null, provider: "codex", accountId: "codex-personal", model: null, effort: null, permission: "inherit", name: null, reportsTo: null } });
+useWorkConversationStore.setState({ selected: ids.length ? "local\nother" : null });
+useComposerDrafts.getState().change(NEW_AGENT_DRAFT, () => ({ body: "", files: [] }));
+function Fixture() {
+ const tab = useWindowSidebarStore(state => state.tab);
+ return <div className="flex h-screen bg-background text-foreground"><Sidebar /><main className="relative min-w-0 flex-1 m-2">{tab === "work" ? <WorkMain /> : <DesktopWatermark />}</main><LazyQuickDispatchOverlay /></div>;
+}
+const conversations = directConversations();
+conversations.setSources([{ profile: "local" }]);
+const stop = conversations.watch();
+await new Promise<void>(resolve => {
+ const unwatch = conversations.subscribe(() => {
+  if (conversations.getState().sources.every(source => source.state === "ready")) { unwatch(); resolve(); }
+ });
+});
+window.addEventListener("pagehide", stop, { once: true });
+createRoot(document.getElementById("root")!).render(<Fixture />);
+
+Object.assign(window, { firstStartFixture: () => ({ direct: directConversations().getState(), hydrated: useStore.persist.hasHydrated(), seen: useStore.getState().uiPrefs.firstStartHintsSeen, selected: useWorkConversationStore.getState().selected }) });

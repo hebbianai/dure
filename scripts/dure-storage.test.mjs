@@ -628,4 +628,67 @@ describe("dure storage refusals", () => {
     expect(status).toBe(2);
     expect(JSON.parse(text).error.remoteCode).toBe("backend_project_not_found");
   });
+
+  it("reports store migration backup space when present (#1997)", () => {
+    const withBackups = {
+      ...inspected,
+      storeBackups: { count: 2, bytes: 4.5 * GIB },
+    };
+    const text = formatStorage(withBackups, { backendId: "local" });
+    expect(text).toContain("Store backups 4.5 GiB in 2 migration backups");
+
+    const emptyProjectsWithBackup = {
+      schemaVersion: 1,
+      repositories: [],
+      storeBackups: { count: 1, bytes: 512 * 1024 * 1024 },
+    };
+    expect(formatStorage(emptyProjectsWithBackup, { backendId: "local" })).toBe(
+      "Store backups 512 MiB in 1 migration backup\nNo projects are registered on this backend.",
+    );
+  });
+
+  it("offers and reclaims ignored CACHEDIR.TAG build outputs of merged unused worktrees (#2685)", async () => {
+    const withBuildOutput = structuredClone(inspected);
+    const byHand = withBuildOutput.repositories[0].storage.checkouts.find((c) => c.branch === "by-hand");
+    byHand.reclaimableBuildOutputs = [
+      { checkoutPath: "/work/app/.worktrees/by-hand", relativePath: "target", sizeBytes: 24 * GIB },
+    ];
+    const fake = backend(withBuildOutput);
+    fake.requestBackend = vi.fn(async (_profile, request) => {
+      fake.requests.push(request);
+      if (request.operation === "storage.inspect") return { result: withBuildOutput };
+      if (request.operation === "storage.reclaim" && request.body.buildOutputs) {
+        return { result: { schemaVersion: 1, outcomes: [{ outcome: "removed", freedBytes: 24 * GIB }] } };
+      }
+      return { result: { schemaVersion: 1, outcomes: [{ outcome: "removed", freedBytes: 31 * GIB }] } };
+    });
+
+    expect(formatStorage(withBuildOutput, { backendId: "local" })).toContain(
+      "Reclaimable build output 1 folder, 24.0 GiB (merged, unused; code stays)",
+    );
+
+    const preview = await run(["reclaim"], fake);
+    expect(preview.status).toBe(0);
+    expect(preview.text).toContain("Reclaimable build output 1 folder, 24.0 GiB");
+    expect(preview.text).toContain(".worktrees/by-hand/target");
+    expect(preview.text).toContain("build output only · merged (code and commits stay)");
+
+    const previewJson = await run(["reclaim", "--json"], fake);
+    expect(previewJson.status).toBe(0);
+    expect(JSON.parse(previewJson.text).reclaimableBuildOutputs).toEqual([
+      {
+        projectId: "app",
+        checkoutPath: "/work/app/.worktrees/by-hand",
+        relativePath: "target",
+        branch: "by-hand",
+        sizeBytes: 24 * GIB,
+      },
+    ]);
+
+    const applied = await run(["reclaim", "--yes"], fake);
+    expect(applied.status).toBe(0);
+    expect(applied.text).toContain("removed .worktrees/by-hand/target (24.0 GiB)");
+    expect(applied.text).toContain("Removed 2 worktrees and 1 build output folder");
+    expect(fake.requests.some((request) => request.operation === "storage.reclaim" && request.body.buildOutputs?.length === 1)).toBe(true);
+  });
 });

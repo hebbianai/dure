@@ -386,7 +386,7 @@ export function CommitGraph({
               {actionErr && (
                 <>
                   <DropdownMenuLabel className="font-normal">
-                    <GitFailureNote failure={actionErr} />
+                    <GitFailureNote failure={actionErr} hostId={project.sshHostId} />
                   </DropdownMenuLabel>
                   <DropdownMenuSeparator />
                 </>
@@ -439,7 +439,7 @@ export function CommitGraph({
       </div>
 
       {loadErr ? (
-        <GitFailureScreen failure={loadErr} onRefresh={() => void load()} busy={loading} />
+        <GitFailureScreen failure={loadErr} hostId={project.sshHostId} onRefresh={() => void load()} busy={loading} />
       ) : (
         // viewportClassName px-1.5: 행의 hover 알약이 패널 양 끝에 닿지 않게
         // 6px을 비운다. 행이 자기 padding에서 그만큼 덜어가므로 글리프·제목의

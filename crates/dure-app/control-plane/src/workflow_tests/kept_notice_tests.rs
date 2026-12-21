@@ -663,3 +663,59 @@ async fn an_agents_notice_asks_and_a_question_it_cannot_ask_shows_nothing() {
         "{not_an_agent}"
     );
 }
+
+/// An agent's notice exposes per-step backend timings, keeps steady-state
+/// follow-up notices in the same conversation, and caps the desktop-receipt
+/// wait when the backend response budget is already spent so a kept message
+/// never times out the CLI (#3042).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_notice_reports_step_timings_and_caps_desktop_wait_on_spent_budget() {
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+
+    let first = notify(&state, from(LEAD, "First update")).await;
+    let first_result = &first["result"];
+    assert_ne!(first_result["kept"], Value::Null, "{first}");
+    for step in ["resolve", "keep", "admit", "alert", "total"] {
+        assert!(
+            first_result["timingsMs"][step].as_u64().is_some(),
+            "missing timingsMs.{step}: {first}"
+        );
+    }
+
+    // Second notice hits the single-transaction fast path and updates the
+    // kept conversation without creating a second DM.
+    let second = notify(&state, from(LEAD, "Second update")).await;
+    let second_result = &second["result"];
+    assert_eq!(
+        second_result["kept"]["conversation"], first_result["kept"]["conversation"],
+        "{second}"
+    );
+    assert_eq!(second_result["kept"]["seq"], json!(2), "{second}");
+    assert!(second_result["timingsMs"]["keep"].as_u64().is_some());
+
+    // With a silent subscribed desktop app and zero remaining response
+    // budget, the kept notice still delivers the feed event and answers
+    // promptly instead of blocking for the full 3 s RECEIPT_WAIT.
+    let (_subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+    state
+        .phone_hub
+        .notices
+        .cap_response_budget(std::time::Duration::ZERO);
+    let started = std::time::Instant::now();
+    let third = notify(&state, from(LEAD, "Third update")).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "kept notice waited too long ({elapsed:?}): {third}"
+    );
+    let third_result = &third["result"];
+    assert_eq!(third_result["status"], "kept", "{third}");
+    assert_eq!(third_result["desktop"]["status"], "unconfirmed", "{third}");
+    assert_eq!(third_result["kept"]["seq"], json!(3), "{third}");
+    let pushed = events
+        .recv()
+        .await
+        .expect("desktop feed must still receive the event");
+    assert_eq!(pushed.text, "Third update");
+}

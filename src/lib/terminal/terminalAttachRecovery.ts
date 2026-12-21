@@ -84,3 +84,21 @@ export function terminalReconnectAction(
 	if (!start) return reattach;
 	return async () => ((await start()) ? { state: "started" } : reattach());
 }
+
+/** The reconnect recovery contract a structured terminal passes to its status
+ * bar, preserving `startSession` so the bar knows a failed first start. */
+export function terminalReconnectRecovery(
+	recovery: TerminalAttachRecovery | undefined,
+	ownerKey: string,
+	fallbackContext: string,
+	reconnect: () => Promise<unknown>,
+): TerminalAttachRecovery {
+	return {
+		intent: "reconnect",
+		ownerKey,
+		resume: terminalReconnectAction(recovery, reconnect),
+		context: recovery?.context ?? fallbackContext,
+		transitioning: recovery?.transitioning,
+		...(recovery?.startSession ? { startSession: recovery.startSession } : {}),
+	};
+}

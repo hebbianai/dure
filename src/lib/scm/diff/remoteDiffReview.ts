@@ -34,9 +34,9 @@ printf '@target 5\\n%s\\0%s\\0%s\\0%s\\0%s\\0' "$root" "$gitdir" "$base" "$mb" "
 /** `$1` the captured root, `$2` its Git directory, `$3` the fork point. A
  * worktree that moved or became another checkout refuses the read rather
  * than answering for a different one. */
-const SNAPSHOT_SCRIPT = `${REMOTE_GIT_PRELUDE}${REMOTE_GIT_ROOT}[ "$root" = "$1" ] || { printf 'The review worktree path changed: %s → %s\\n' "$1" "$root" >&2; exit 5; }
-[ "$(g rev-parse --absolute-git-dir)" = "$2" ] || { echo 'The review worktree identity no longer matches' >&2; exit 5; }
-[ "$(g rev-parse --verify --quiet "$3^{commit}")" = "$3" ] || { echo 'Could no longer find the review base commit' >&2; exit 5; }
+const SNAPSHOT_SCRIPT = `${REMOTE_GIT_PRELUDE}${REMOTE_GIT_ROOT}[ "$root" = "$1" ] || { echo git_read:worktree_replaced >&2; exit 5; }
+[ "$(g rev-parse --absolute-git-dir)" = "$2" ] || { echo git_read:worktree_replaced >&2; exit 5; }
+[ "$(g rev-parse --verify --quiet "$3^{commit}")" = "$3" ] || { echo git_read:base_commit_missing >&2; exit 5; }
 ${REMOTE_GIT_PRIVATE_INDEX}section files --raw --numstat -z -M "$3" || exit 7
 d --no-color --no-ext-diff -M "$3" > "$out" || exit 8
 printf '@diff %s\\n' "$(wc -l < "$out")"

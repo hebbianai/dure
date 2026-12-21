@@ -132,7 +132,7 @@ describe("delegated workflow completion", () => {
       { encoding: "utf8", env: { PATH: process.env.PATH } },
     );
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("dure workflow — delegated workflow control");
+    expect(result.stderr).toContain("Usage: dure workflow done --task <id>");
   });
 
   it("rejects a non-Hmux caller before bootstrapping the local backend", () => {

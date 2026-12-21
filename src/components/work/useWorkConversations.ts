@@ -1,4 +1,4 @@
-import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { startedRowKey, useWorkNewStore } from "@/lib/work/workNewStore";
 import { useMemo, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useAgentsActivityAt } from "@/components/agents/useAgentActivityAt";
@@ -13,12 +13,14 @@ import {
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { workRowKeyOf } from "@/lib/work/agentInWork";
 import {
 	type ListAgent,
 	shownWorkRow,
 	type WorkConversationRow,
 	workConversationList,
+	workRowName,
 } from "@/lib/work/conversationList";
 import type { AppAgent } from "@/lib/work/directConversationView";
 import { workListAgents } from "@/lib/work/workListAgents";
@@ -33,7 +35,7 @@ export interface WorkListAgent extends ListAgent {
 	app: Agent;
 }
 
-export type WorkRow = WorkConversationRow<WorkListAgent>;
+export type WorkRow = WorkConversationRow<WorkListAgent, DirectConversation>;
 
 /** The new Work screen's one list (#2651), over the person's conversations
  * with their agents on every backend and the agents this app runs, and the
@@ -46,8 +48,7 @@ export function useWorkConversations() {
 	const needsPerson = useNeedsPerson();
 	const displayStates = useAgentAttention((state) => state.displayStates);
 	const activityTimes = useAgentsActivityAt(agents);
-	const started = useWorkNewStore((state) => state.started);
-	const startedKey = started ? `${started.profile}\n${started.agentId}` : undefined;
+	const startedKey = useWorkNewStore(startedRowKey);
 	const chosen = useWorkConversationStore((state) => state.selected);
 	const opening = useWorkConversationStore((state) => state.opening);
 	const base = useMemo(
@@ -77,7 +78,7 @@ export function useWorkConversations() {
 		organizationOf: (profile) => directConversations().workspaceOf(profile)?.organization,
 		reading: direct.sources.length === 0 || direct.sources.some(({ state }) => state === "reading"),
 	});
-	return { ...list, choices, selected, waiting };
+	return { ...list, choices, selected, waiting, direct };
 }
 
 export { workRowKeyOf };
@@ -90,9 +91,7 @@ export function setWorkRowPinned(row: WorkRow, pinned: boolean): void {
 /** What a row calls its agent: the app's title for it, else the name its
  * conversation gives it. */
 export function useRowName(row: WorkRow | undefined): string {
-	const title = useAgentTitle(row?.agent?.app);
-	const party = row?.direct?.with.find((each) => each.kind === "agent");
-	return title ?? party?.name ?? party?.agentId ?? "";
+	return workRowName(row, useAgentTitle(row?.agent?.app));
 }
 
 /** The name of the project an agent works in. */

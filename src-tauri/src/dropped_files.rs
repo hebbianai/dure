@@ -2,7 +2,7 @@ use crate::shell_words;
 use base64::Engine;
 use dure_private_files::{
     check_file_names, create_unique_directory, names::numbered_name, paste_root, PrivateFiles,
-    MAX_BYTES as MAX_DROPPED_BYTES, MAX_FILE_NAME_BYTES, MAX_FILES as MAX_DROPPED_FILES,
+    MAX_BYTES as MAX_DROPPED_BYTES, MAX_FILES as MAX_DROPPED_FILES, MAX_FILE_NAME_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -91,6 +91,40 @@ fn publish_staging_file_create(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+/// Strips the Windows verbatim prefix (`\\?\C:\...` -> `C:\...`,
+/// `\\?\UNC\server\share\...` -> `\\server\share\...`) that `fs::canonicalize`
+/// produces on Windows, leaving other forms (such as `\\?\Volume{...}\...` or
+/// Unix paths) untouched.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn strip_windows_verbatim_prefix(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return rest.to_string();
+        }
+    }
+    path.to_string()
+}
+
+fn format_saved_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        strip_windows_verbatim_prefix(&raw)
+    }
+    #[cfg(not(windows))]
+    {
+        raw.into_owned()
+    }
+}
+
 fn save_local_files(files: Vec<DecodedDroppedFile>) -> Result<Vec<String>, String> {
     let paths = PrivateFiles::for_a_paste()?.write_all(
         files
@@ -99,7 +133,7 @@ fn save_local_files(files: Vec<DecodedDroppedFile>) -> Result<Vec<String>, Strin
     )?;
     Ok(paths
         .into_iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| format_saved_path(&path))
         .collect())
 }
 
@@ -137,7 +171,9 @@ fn save_files_to_existing_directory(
     let directory = fs::canonicalize(directory)
         .map_err(|error| format!("dropped_files_destination_invalid: {error}"))?;
     if !directory.is_dir() {
-        return Err("dropped_files_destination_invalid: destination is not a directory".to_string());
+        return Err(
+            "dropped_files_destination_invalid: destination is not a directory".to_string(),
+        );
     }
 
     let staging = create_owned_publish_directory(&directory)?;
@@ -193,7 +229,7 @@ fn save_files_to_existing_directory(
 
     Ok(destination_paths
         .into_iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| format_saved_path(&path))
         .collect())
 }
 
@@ -214,11 +250,7 @@ fn parse_remote_publish_directory(output: &str) -> Result<(String, String), Stri
 /// the upload — or a later `rm -rf` — at a directory we did not create.
 fn parse_remote_directory(output: &str, prefix: &str) -> Result<(String, String), String> {
     let directory = output.trim();
-    if !directory.starts_with('/')
-        || directory
-            .chars()
-            .any(|character| character.is_control())
-    {
+    if !directory.starts_with('/') || directory.chars().any(|character| character.is_control()) {
         return Err("dropped_files_remote_directory_invalid: unsafe path".to_string());
     }
     let path = Path::new(directory);
@@ -535,7 +567,7 @@ fn save_for_viewing(root: &Path, file: &DecodedDroppedFile) -> Result<String, St
             .map(|path| {
                 // The file window can hand it to another app ("Open in default app").
                 mark_as_downloaded(&path);
-                path.to_string_lossy().into_owned()
+                format_saved_path(&path)
             })
             .ok_or_else(|| "dropped_files_empty_result: no path was created".to_string()),
         Err(error) => {
@@ -568,7 +600,7 @@ fn save_under_a_free_name(folder: &Path, file: DecodedDroppedFile) -> Result<Str
             .is_ok_and(|meta| meta.is_file() && meta.len() == data.len() as u64)
             && fs::read(&there).is_ok_and(|kept| kept == data);
         if same {
-            return Ok(there.to_string_lossy().into_owned());
+            return Ok(format_saved_path(&there));
         }
         let one = DecodedDroppedFile {
             data: data.clone(),
@@ -819,7 +851,12 @@ pub(crate) fn save_chat_attachments(
         return Err("chat_attachment_session_id_invalid".to_string());
     }
     let (root, _) = crate::app_home::app_root_resolution()?;
-    save_attachments(&root.join(CHAT_ATTACHMENTS_FOLDER).join(&interaction_session_id), files)
+    save_attachments(
+        &root
+            .join(CHAT_ATTACHMENTS_FOLDER)
+            .join(&interaction_session_id),
+        files,
+    )
 }
 
 /// Where the app keeps the files a person attaches to a message: a composer's
@@ -844,7 +881,7 @@ fn save_attachments(folder: &Path, files: Vec<DroppedFilePayload>) -> Result<Vec
     )?;
     Ok(paths
         .into_iter()
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| format_saved_path(&path))
         .collect())
 }
 
@@ -1129,8 +1166,7 @@ mod tests {
         );
 
         assert_eq!(
-            read_chat_attachment_under(&attachments, &root.path().join("outside.png"))
-                .unwrap_err(),
+            read_chat_attachment_under(&attachments, &root.path().join("outside.png")).unwrap_err(),
             "chat_attachment_outside_root"
         );
         assert_eq!(
@@ -1169,8 +1205,14 @@ mod tests {
         }
 
         let duplicates = vec![
-            DecodedDroppedFile { data: vec![], file_name: "same".to_string() },
-            DecodedDroppedFile { data: vec![], file_name: "same".to_string() },
+            DecodedDroppedFile {
+                data: vec![],
+                file_name: "same".to_string(),
+            },
+            DecodedDroppedFile {
+                data: vec![],
+                file_name: "same".to_string(),
+            },
         ];
         assert!(validate_publish_file_names(&duplicates).is_err());
     }
@@ -1217,9 +1259,15 @@ mod tests {
             data: data.to_vec(),
             file_name: name.to_string(),
         };
-        assert_eq!(received_kind(&file("notes.md", "# 한 줄".as_bytes())), "markdown");
+        assert_eq!(
+            received_kind(&file("notes.md", "# 한 줄".as_bytes())),
+            "markdown"
+        );
         assert_eq!(received_kind(&file("log.txt", b"ok\n")), "text");
-        assert_eq!(received_kind(&file("report.xlsx", b"PK\x03\x04\x00\x00")), "binary");
+        assert_eq!(
+            received_kind(&file("report.xlsx", b"PK\x03\x04\x00\x00")),
+            "binary"
+        );
         assert_eq!(received_kind(&file("notes.md", b"\xff\xfe#")), "binary");
         assert_eq!(received_kind(&file("shot.png", b"\x89PNG")), "image");
         // A character cut where the look ends is still text.
@@ -1241,7 +1289,10 @@ mod tests {
         assert!(second.ends_with("tool-2.zip"), "{second}");
         assert!(third.ends_with("tool-3.zip"), "{third}");
         // Opened again, the same bytes are the file saved before.
-        assert_eq!(save_under_a_free_name(root.path(), file(b"theirs")).unwrap(), second);
+        assert_eq!(
+            save_under_a_free_name(root.path(), file(b"theirs")).unwrap(),
+            second
+        );
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 3);
         assert_eq!(fs::read(root.path().join("tool.zip")).unwrap(), b"mine");
         assert_eq!(fs::read(&second).unwrap(), b"theirs");
@@ -1341,7 +1392,8 @@ mod tests {
         assert!(command.contains("${TMPDIR:-/tmp}/dure-drop.XXXXXX"));
 
         let (directory, _) =
-            parse_remote_directory("/tmp/dure-drop.aB123z\n", REMOTE_DROP_DIRECTORY_PREFIX).unwrap();
+            parse_remote_directory("/tmp/dure-drop.aB123z\n", REMOTE_DROP_DIRECTORY_PREFIX)
+                .unwrap();
         assert_eq!(directory, "/tmp/dure-drop.aB123z");
         assert_eq!(
             remote_drop_cleanup_command(&directory).unwrap(),
@@ -1388,16 +1440,20 @@ mod tests {
         .unwrap();
 
         assert_eq!(paths.len(), 1);
+        assert!(!paths[0].starts_with(r"\\?\"));
         let saved = Path::new(&paths[0]);
         // `DURE_HOME` is the override root directly (not `<override>/.dure`),
         // matching `app_root_resolution`'s `AppRootSource::EnvOverride` branch.
         // Canonicalize the expected prefix too: on macOS the tempdir root lives
         // under a `/var` -> `/private/var` symlink, and the destination path
-        // returned by `save_attachments` is already canonical.
-        let expected_prefix = fs::canonicalize(temporary.path())
-            .unwrap()
-            .join("quick-dispatch")
-            .join("qd_test-intent");
+        // returned by `save_attachments` is already canonical (with any Windows
+        // verbatim prefix stripped).
+        let expected_prefix = PathBuf::from(format_saved_path(
+            &fs::canonicalize(temporary.path())
+                .unwrap()
+                .join("quick-dispatch")
+                .join("qd_test-intent"),
+        ));
         assert!(saved.starts_with(&expected_prefix));
         assert_eq!(fs::read(saved).unwrap(), b"hello attachment");
     }
@@ -1444,14 +1500,15 @@ mod tests {
             .unwrap()
             .join("chat-attachments")
             .join("conversation-1");
-        assert_eq!(first, [folder.join("shot 1.png").to_string_lossy()]);
-        assert_eq!(second, [folder.join("notes.txt").to_string_lossy()]);
+        assert_eq!(first, [format_saved_path(&folder.join("shot 1.png"))]);
+        assert_eq!(second, [format_saved_path(&folder.join("notes.txt"))]);
+        assert!(!first[0].starts_with(r"\\?\"));
         let third = save_chat_attachments(
             "conversation-1".to_string(),
             vec![payload("shot 1.png", b"three")],
         )
         .unwrap();
-        assert_eq!(third, [folder.join("shot 1-2.png").to_string_lossy()]);
+        assert_eq!(third, [format_saved_path(&folder.join("shot 1-2.png"))]);
         assert_eq!(fs::read(folder.join("shot 1.png")).unwrap(), b"one");
 
         #[cfg(unix)]
@@ -1463,8 +1520,9 @@ mod tests {
             assert_eq!(mode(&folder.join("notes.txt")), 0o600);
         }
         // The conversation reads its thumbnails back from there.
-        let image = read_chat_attachment_under(folder.parent().unwrap(), &folder.join("shot 1.png"))
-            .unwrap();
+        let image =
+            read_chat_attachment_under(folder.parent().unwrap(), &folder.join("shot 1.png"))
+                .unwrap();
         assert_eq!(image.mime, "image/png");
     }
 
@@ -1569,5 +1627,33 @@ mod tests {
 
         assert!(reused_file.exists());
         assert_eq!(fs::read(nested.join("sub/keep.txt")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn strip_windows_verbatim_prefix_normalizes_drive_and_unc_paths() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\me\.dure\chat-attachments\s1\shot.png"),
+            r"C:\Users\me\.dure\chat-attachments\s1\shot.png"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\d:\work\image.png"),
+            r"d:\work\image.png"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\.dure\shot.png"),
+            r"\\server\share\.dure\shot.png"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\Volume{0a1b2c3d}\.dure\shot.png"),
+            r"\\?\Volume{0a1b2c3d}\.dure\shot.png"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"C:\Users\me\shot.png"),
+            r"C:\Users\me\shot.png"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/home/me/.dure/shot.png"),
+            "/home/me/.dure/shot.png"
+        );
     }
 }

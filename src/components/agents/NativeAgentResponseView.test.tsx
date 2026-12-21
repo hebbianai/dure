@@ -1239,7 +1239,7 @@ describe("Pro conversation view", () => {
 		expect(screen.getAllByText("Then the metrics")).toHaveLength(1);
 	});
 
-	it("keeps queued messages queued while the ended turn's Stop hooks run", async () => {
+	it("keeps queued messages queued while the Host holds the turn open for them", async () => {
 		mocks.inputWhileWorking = "accepted";
 		runtime("working", "1");
 		render(view());
@@ -1249,36 +1249,19 @@ describe("Pro conversation view", () => {
 		fireEvent.click(send());
 		await screen.findByText(t("agents.chat.queuedInput"));
 
-		// The Host counts the end before Claude Code records the message.
-		mocks.read.mockResolvedValue(
-			history([{ role: "agent", text: "The turn is over" }]),
-		);
-		runtime("waiting", "2", "epoch-one", true);
-		await screen.findByText("The turn is over");
-		expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
-		expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
-		// It holds nothing: the next message can go.
-		fireEvent.change(composer(), { target: { value: "Then the metrics" } });
-		expect(send().disabled).toBe(false);
-	});
-
-	it("keeps a message queued through Stop hooks longer than the idle grace", async () => {
-		mocks.inputWhileWorking = "accepted";
-		runtime("working", "1");
-		render(view());
-		showConversation();
-		await screen.findByText("First answer");
-		fireEvent.change(composer(), { target: { value: "Also check the logs" } });
-		fireEvent.click(send());
-		await screen.findByText(t("agents.chat.queuedInput"));
-
+		// The Host keeps activity at working until the queued prompt finishes
+		// (#1620 / #2362), even past the idle grace period.
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		try {
-			runtime("waiting", "2", "epoch-one", true);
+			mocks.read.mockResolvedValue(
+				history([{ role: "agent", text: "The turn is over" }]),
+			);
 			await act(async () => {
 				vi.advanceTimersByTime(NATIVE_AGENT_PENDING_IDLE_GRACE_MS * 2);
 			});
 			expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
+			expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
+			// It holds nothing: the next message queues behind it.
 			fireEvent.change(composer(), { target: { value: "Then the metrics" } });
 			fireEvent.click(send());
 			await waitFor(() =>
@@ -1286,36 +1269,51 @@ describe("Pro conversation view", () => {
 					2,
 				),
 			);
-			expect(screen.getAllByText("Also check the logs")).toHaveLength(1);
+			// Once the Host settles the queued turn, queued input clears.
+			runtime("waiting", "2");
+			await waitFor(() =>
+				expect(screen.queryByText(t("agents.chat.queuedInput"))).toBeNull(),
+			);
 		} finally {
 			vi.useRealTimers();
 		}
 	});
 
-	it("keeps a message queued behind a command typed in the terminal", async () => {
+	it("opens the composer and ends Responding when the program rests after an Escape interrupt", async () => {
 		mocks.inputWhileWorking = "accepted";
 		runtime("working", "1");
 		render(view());
 		showConversation();
 		await screen.findByText("First answer");
-		fireEvent.change(composer(), { target: { value: "Then the metrics" } });
-		fireEvent.click(send());
-		await screen.findByText(t("agents.chat.queuedInput"));
+		expect(screen.getByText(t("agents.chat.streaming"))).toBeTruthy();
 
-		// The turn ends, the command runs as its own, and its Stop hooks run
-		// before Claude Code takes the message up.
-		runtime("waiting", "2", "epoch-one", true);
-		const command = { role: "user", text: "/review x" } as const;
-		mocks.read.mockResolvedValue(history([command]));
-		runtime("working", "2");
-		await screen.findByText("/review x");
-		mocks.read.mockResolvedValue(
-			history([command, { role: "agent", text: "Reviewed" }]),
+		// Escape leaves Host activity at working while Claude Code reports idle (#1727).
+		act(() => {
+			useStore.setState({
+				sessionAgentRuntimeState: {
+					[agent.sessionId]: {
+						terminalEpoch: "epoch-one",
+						revision: "2",
+						observedThroughOutputSeq: "2",
+						source: "provider_event",
+						lifecycle: "running",
+						activity: "working",
+						attention: "none",
+						programStatus: { state: "idle" },
+						turnCompletedCount: "1",
+					},
+				},
+			});
+		});
+
+		await waitFor(() =>
+			expect(screen.queryByText(t("agents.chat.streaming"))).toBeNull(),
 		);
-		runtime("waiting", "3", "epoch-one", true);
-		await screen.findByText("Reviewed");
-		expect(screen.getByText(t("agents.chat.queuedInput"))).toBeTruthy();
-		expect(screen.getAllByText("Then the metrics")).toHaveLength(1);
+		expect(
+			screen.queryByText(t("agents.nativeChat.reason.unreported")),
+		).toBeNull();
+		fireEvent.change(composer(), { target: { value: "Continue from here" } });
+		expect(send().disabled).toBe(false);
 	});
 
 	it("says an input that leaves no entry is queued only until the agent rests", async () => {

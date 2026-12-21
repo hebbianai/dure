@@ -125,15 +125,9 @@ for (const project of Object.values(projects)) {
 
 const execute = promisify(execFile);
 const cli = path.join(repository, "cli/dure.mjs");
-/** The `dure` commands this driver runs. `dure run` takes the brief as its
- * argument, so its own line holds it while the Run starts; that is the
- * person's command, not the agent, and is counted apart. */
-const ownCommands = new Set();
 async function dure(...args) {
-  const running = execute(process.execPath, [cli, ...args, "--json"],
-    { env: environment, cwd: root, timeout: 180_000, maxBuffer: 16 * 1024 * 1024 });
-  ownCommands.add(String(running.child.pid));
-  const { stdout } = await running
+  const { stdout } = await execute(process.execPath, [cli, ...args, "--json"],
+    { env: environment, cwd: root, timeout: 180_000, maxBuffer: 16 * 1024 * 1024 })
     .catch((error) => {
       if (error.stdout?.trim().startsWith("{")) return { stdout: error.stdout };
       throw new Error(`dure ${args.join(" ")}\n${error.stdout}${error.stderr}`);
@@ -146,7 +140,6 @@ const hmuxJson = async (...args) => JSON.parse((await execute(hmux,
 
 /** Every process line that holds one of the live markers, read all along. */
 const exposures = [];
-let ownCommandLines = 0;
 const markers = new Set();
 let watching = true;
 const watcher = (async () => {
@@ -155,8 +148,7 @@ const watcher = (async () => {
     for (const line of stdout.split("\n")) {
       for (const marker of markers) {
         if (!line.includes(marker) || line.includes("/bin/ps")) continue;
-        if (ownCommands.has(line.trim().split(/\s+/u)[0])) ownCommandLines += 1;
-        else exposures.push({ marker, line: line.trim().slice(0, 400) });
+        exposures.push({ marker, line: line.trim().slice(0, 400) });
       }
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -191,10 +183,12 @@ async function start(name, { project, account, permission }) {
   const marker = `QA865-${name}-${randomUUID().slice(0, 8)}`;
   markers.add(marker);
   const brief = `Release check ${marker}. Run corepack pnpm exec vitest run src/release.test.ts and report.`;
+  const briefPath = path.join(root, `brief-${name}.txt`);
+  fs.writeFileSync(briefPath, brief, { mode: 0o600 });
   const started = Date.now();
   const run = await dure("run", "--project", path.basename(project), "--runtime", "terminal", "--account",
     `claude-${account}`, "--no-parent", "--name", `qa-${name}`,
-    ...(permission ? ["--permission-override", permission] : []), brief);
+    ...(permission ? ["--permission-override", permission] : []), "--prompt-file", briefPath);
   const summary = run.summary ?? {};
   agents.push(summary.agentId);
   return { marker, started, summary, sessionId: summary.sessionId, workspaceId: summary.workspaceId,
@@ -340,7 +334,7 @@ try {
   standin.close();
 }
 console.log(JSON.stringify({ claude: execFileSync(claude, ["--version"], { encoding: "utf8" }).trim(),
-  exposures: exposures.slice(0, 20), exposureCount: exposures.length, ownCommandLines }));
+  exposures: exposures.slice(0, 20), exposureCount: exposures.length }));
 assert.equal(exposures.length, 0, "a brief was on a process command line");
 assert.deepEqual(Object.entries(results).filter(([, result]) => result.problems.length)
   .map(([name, result]) => [name, result.problems]), [], "a scenario failed");
