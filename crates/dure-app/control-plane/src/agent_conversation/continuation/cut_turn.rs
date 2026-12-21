@@ -86,7 +86,7 @@ pub(super) async fn tell(
                 markdown: text(cut.step.as_ref()),
                 from: None,
                 hearing: Hearing::NextStep,
-                chat_notice: false,
+                chat_notice: None,
             },
         )
         .await
