@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use super::kept_notice_tests::{hosting, personal, timeline};
+use super::kept_notice_tests::{backend, hosting, personal, timeline};
 use super::native_session_lookup_tests::seed_native_owner;
 use super::*;
 use crate::phone_hub::personal_secret::{self, OPERATION, Peer};
@@ -25,7 +25,10 @@ const NOW_MS: i64 = 1_800_000_000_000;
 fn computer(state: &ServiceState) {
     *state.phone_hub.secrets.test() = personal_secret::TestComputer {
         now_ms: Some(NOW_MS),
-        roots: HashMap::from([(LEAD.to_string(), 100), (OTHER.to_string(), 500)]),
+        roots: HashMap::from([
+            (LEAD.to_string(), made_up(100).0),
+            (OTHER.to_string(), made_up(500).0),
+        ]),
         parents: Some(HashMap::from([
             (300, 200),
             (200, 100),
@@ -127,11 +130,16 @@ async fn the_value_goes_to_the_cards_command_in_the_agents_own_session_once() {
     let given = secret(&state, None, give(&card, MARKER)).await.unwrap();
     assert_eq!(given["given"]["state"], "held", "{given}");
     assert_eq!(given["given"]["untilMs"], NOW_MS + 3_600_000);
-    // The same give sent again is the first one.
-    let resent = secret(&state, None, give(&card, "another-value"))
-        .await
-        .unwrap();
-    assert_eq!(resent["given"], given["given"]);
+    // A second give is refused, with the same value or another: the first
+    // counts, and no answer says whether a value was the one held.
+    for again in [MARKER, "another-value"] {
+        let resent = secret(&state, None, give(&card, again)).await;
+        let refused = ("team_secret_refused".to_owned(), "given_already".to_owned());
+        assert_eq!(reason(resent), refused, "{again}");
+    }
+    let asked = json!({ "schemaVersion": 1, "held": { "conversation": card["conversation"] } });
+    let held = secret(&state, None, asked).await.unwrap();
+    assert_eq!(held["cards"][0], given["given"]);
     let messages = timeline(&state, &card["conversation"]).await;
     let answers: Vec<&Value> = messages
         .iter()
@@ -377,19 +385,17 @@ async fn the_caller_is_the_process_that_connected_and_its_session_root_a_parent(
         async move { personal_secret::dispatch(&state, Some(&peer), &lead_run()).await }
     };
 
-    state
-        .phone_hub
-        .secrets
-        .test()
-        .roots
-        .insert(LEAD.into(), not_a_parent);
+    state.phone_hub.secrets.test().roots.insert(
+        LEAD.into(),
+        exact_local_process_generation(not_a_parent).unwrap(),
+    );
     assert_eq!(reason(ask(Peer(own.clone())).await), refused);
     state
         .phone_hub
         .secrets
         .test()
         .roots
-        .insert(LEAD.into(), own.process_id);
+        .insert(LEAD.into(), own.clone());
     let asked = ask(Peer(own.clone())).await.unwrap();
     assert!(asked["asked"]["seq"].is_u64(), "{asked}");
     // Another process given the same ID later is not the one that connected.
@@ -401,14 +407,54 @@ async fn the_caller_is_the_process_that_connected_and_its_session_root_a_parent(
     child.kill().unwrap();
     child.wait().unwrap();
 
-    // Without a root a test gives, Hmux's catalog is asked: the agent has no
-    // session there.
+    // Without a root a test gives, the launcher is asked, never a file: it
+    // started no Host for this agent's session, as after a restart.
     state.phone_hub.secrets.test().roots.clear();
     let none = (
         "team_secret_refused".to_string(),
-        "not_in_a_terminal".to_string(),
+        "started_before".to_string(),
     );
     assert_eq!(reason(ask(Peer(own)).await), none);
+}
+
+/// The root is the Host the runtime this backend ran started for the
+/// lead's session, here this test process: a command it starts is the
+/// lead's, read from the OS hop by hop. The other agent, whose session this
+/// backend did not start, has no root at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_under_the_host_started_for_the_agents_session_is_the_agents() {
+    use crate::workflow_launch::HmuxWorkflowSessionLauncher;
+    use crate::workflow_launch::started_hosts::Generation;
+    let launcher = HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());
+    let lead_terminal = format!("terminal-{LEAD}");
+    let generation = Generation::new("lead-workspace", "lead-session", "host", &lead_terminal);
+    let host = exact_local_process_generation(std::process::id()).unwrap();
+    launcher.started_hosts().started(generation.clone(), host);
+    launcher.started_hosts().give(LEAD, &generation);
+    let (_root, mut state) = backend().await;
+    state.credential_aware_workflow_launcher = Arc::new(launcher);
+    state.phone_hub.host(std::sync::Weak::new()).await.unwrap();
+    let state = Arc::new(state);
+    seed_native_owner(&state, LEAD, "lead-session", "lead-workspace").await;
+    seed_native_owner(&state, OTHER, "other-session", "other-workspace").await;
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let command = Peer(exact_local_process_generation(child.id()).unwrap());
+
+    let asked = personal_secret::dispatch(&state, Some(&command), &lead_run()).await;
+    let other = run(OTHER, "NPM_TOKEN", "npm publish", "/work/site");
+    let others = personal_secret::dispatch(&state, Some(&command), &other).await;
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let asked = asked.unwrap();
+    assert!(asked["asked"]["seq"].is_u64(), "{asked}");
+    let none = (
+        "team_secret_refused".to_string(),
+        "started_before".to_string(),
+    );
+    assert_eq!(reason(others), none);
 }
 
 /// Until Dure's Work screen draws the card (#2843 PR 2b), this build

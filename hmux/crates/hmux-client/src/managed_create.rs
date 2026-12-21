@@ -1,7 +1,10 @@
 use crate::managed_create_reconcile::ManagedSessionCreateReconciler;
 use crate::recovery_journal::managed_create_ledger::{self, ManagedCreateSuccessorChainResolution};
 use crate::runtime_broker::RuntimeBroker;
-use crate::{ClientError, LocalSession, LocalSessionCatalog, SessionClass, SessionSelector};
+use crate::{
+    ClientError, LocalSession, LocalSessionCatalog, ProcessDescriptor, SessionClass,
+    SessionSelector,
+};
 pub use hmux_runtime_contract::ManagedCreateFailureDisposition;
 use hmux_runtime_contract::{
     DISCOVERY_REGISTRATION_CAPACITY_EXCEEDED_CODE, MANAGED_CONVERSATION_WRITER_CONFLICT_CODE,
@@ -72,6 +75,34 @@ impl std::error::Error for ManagedCreateError {
 pub struct CreatedManagedSession {
     session: LocalSession,
     receipt: ManagedCreateReceipt,
+    /// The Host the broker spawned for it, as the OS named it then: only
+    /// from the answer of the broker this process ran.
+    spawned_host: Option<ProcessDescriptor>,
+}
+
+/// A broker's answer, and the Host it spawned for it as its answer line
+/// names it (#2843). Only that line is read for a Host: a receipt read from
+/// a file never names one.
+struct Answered<T> {
+    response: T,
+    spawned_host: Option<ProcessDescriptor>,
+}
+
+impl<'de, T: serde::de::DeserializeOwned> serde::Deserialize<'de> for Answered<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let answer = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+        let spawned_host =
+            hmux_runtime_contract::spawned_host_in_answer(&answer).map(|host| ProcessDescriptor {
+                process_id: host.process_id,
+                start_marker: host.start_marker,
+            });
+        let response =
+            <T as serde::Deserialize>::deserialize(answer).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            response,
+            spawned_host,
+        })
+    }
 }
 
 impl CreatedManagedSession {
@@ -99,12 +130,24 @@ impl CreatedManagedSession {
             ));
         }
         validate_catalog_generation(descriptor, fence)?;
-        Ok(Self { session, receipt })
+        Ok(Self {
+            session,
+            receipt,
+            spawned_host: None,
+        })
     }
 
     #[must_use]
     pub fn session(&self) -> &LocalSession {
         &self.session
+    }
+
+    /// The Host the broker this process ran spawned for the session, as the
+    /// OS named it when it started: `None` for a session it did not start
+    /// itself, such as one read back from a ledger.
+    #[must_use]
+    pub fn spawned_host(&self) -> Option<&ProcessDescriptor> {
+        self.spawned_host.as_ref()
     }
 
     #[must_use]
@@ -257,7 +300,7 @@ impl ManagedSessionCreator {
         if let Some(discovery_root) = &self.discovery_root {
             command.env(crate::DISCOVERY_ROOT_ENV, discovery_root);
         }
-        let mut broker = RuntimeBroker::<ManagedCreateBrokerResponse>::spawn(
+        let mut broker = RuntimeBroker::<Answered<ManagedCreateBrokerResponse>>::spawn(
             &mut command,
             "managed Hmux create",
             "hmux_managed_runtime_failed",
@@ -272,18 +315,23 @@ impl ManagedSessionCreator {
             .map_err(ManagedCreateError::retryable)?;
         broker.finish().map_err(ManagedCreateError::retryable)?;
 
+        let Answered {
+            response,
+            spawned_host,
+        } = response;
         let receipt = match response {
             ManagedCreateBrokerResponse::Completed(receipt) => *receipt,
             ManagedCreateBrokerResponse::Refused(failure) => {
                 return Err(classify_managed_create_failure(failure));
             }
         };
-        self.open_created_for_request(receipt, &request, true)
+        self.open_created_for_request(receipt, spawned_host, &request, true)
     }
 
     fn open_created_for_request(
         &self,
         receipt: ManagedCreateReceipt,
+        spawned_host: Option<ProcessDescriptor>,
         request: &ManagedCreateRequest,
         require_current_policy: bool,
     ) -> Result<CreatedManagedSession, ManagedCreateError> {
@@ -337,7 +385,11 @@ impl ManagedSessionCreator {
                 }
             }
         }
-        Ok(CreatedManagedSession { session, receipt })
+        Ok(CreatedManagedSession {
+            session,
+            receipt,
+            spawned_host,
+        })
     }
 
     /// Executes one bounded runtime composition. The source request carries no
@@ -390,7 +442,7 @@ impl ManagedSessionCreator {
         if let Some(discovery_root) = &self.discovery_root {
             command.env(crate::DISCOVERY_ROOT_ENV, discovery_root);
         }
-        let mut broker = RuntimeBroker::<ManagedCreateAdvanceBrokerResponse>::spawn(
+        let mut broker = RuntimeBroker::<Answered<ManagedCreateAdvanceBrokerResponse>>::spawn(
             &mut command,
             "managed Hmux create advance",
             "hmux_managed_runtime_failed",
@@ -400,7 +452,10 @@ impl ManagedSessionCreator {
             .write(&advance)
             .map_err(ManagedCreateError::retryable)?;
         broker.close_input();
-        let response = broker
+        let Answered {
+            response,
+            spawned_host,
+        } = broker
             .read_response()
             .map_err(ManagedCreateError::retryable)?;
         broker.finish().map_err(ManagedCreateError::retryable)?;
@@ -411,7 +466,7 @@ impl ManagedSessionCreator {
 
         match response {
             ManagedCreateAdvanceBrokerResponse::Current(receipt) => self
-                .open_created_for_request(*receipt, &request, !replace_current)
+                .open_created_for_request(*receipt, spawned_host, &request, !replace_current)
                 .map(ManagedCreateAdvanceResolution::Current),
             ManagedCreateAdvanceBrokerResponse::Advanced(receipt) => {
                 if replace_current {
@@ -423,7 +478,7 @@ impl ManagedSessionCreator {
                     .retarget_identity(receipt.idempotency_key(), receipt.session_id())
                     .map_err(protocol_error)
                     .map_err(ManagedCreateError::retryable)?;
-                self.open_created_for_request(*receipt, &target, !replace_current)
+                self.open_created_for_request(*receipt, spawned_host, &target, !replace_current)
                     .map(ManagedCreateAdvanceResolution::Advanced)
             }
             ManagedCreateAdvanceBrokerResponse::Pending => {

@@ -163,6 +163,13 @@ describe("dure secret run (#2843)", () => {
     expect(runs).toEqual([]);
   });
 
+  it("an agent whose terminal this backend did not start is told to restart it", async () => {
+    const { call, output, runs } = secretRun({ answer: refusal("team_secret_refused", "started_before") });
+    expect(await call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
+    expect(output.stderr).toContain("This agent's terminal must be restarted to use held passwords.");
+    expect(runs).toEqual([]);
+  });
+
   it("an older backend reads as not available here, asked once", async () => {
     const before = secretRun({ capabilities: ["team.v1"], answer: () => { throw new Error("never asked"); } });
     expect(await before.call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);

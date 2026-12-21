@@ -28,6 +28,7 @@
 //! while any value is held, ends each at its time; nothing fetches a value
 //! past its time meanwhile.
 
+#[cfg(test)]
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -181,7 +182,7 @@ impl Given {
 #[derive(Default)]
 pub(crate) struct TestComputer {
     pub(crate) now_ms: Option<i64>,
-    pub(crate) roots: HashMap<String, u32>,
+    pub(crate) roots: HashMap<String, ProcessDescriptor>,
     pub(crate) parents: Option<HashMap<u32, u32>>,
 }
 
@@ -191,9 +192,12 @@ pub(crate) struct TestComputer {
 #[derive(Clone)]
 pub(crate) struct Peer(pub(crate) ProcessDescriptor);
 
-/// The process that connected over `stream`, read as it connects.
+/// The process that connected over `stream`, as the kernel names it, read
+/// as it connects.
 pub(crate) fn peer_of(stream: &UnixStream) -> Option<Peer> {
-    let process = u32::try_from(stream.peer_cred().ok()?.pid()?).ok()?;
+    use std::os::fd::AsFd as _;
+    let peer = hmux_local_platform::local_peer_identity::accepted_socket_peer_process;
+    let process = peer(stream.as_fd()).ok()?;
     hmux_client::exact_local_process_generation(process)
         .ok()
         .map(Peer)
@@ -276,12 +280,11 @@ impl Secrets {
     }
 
     /// Holds a value for its card, unless the card has one already: the
-    /// first give counts. Whether it held this one. Nobody fetches it until
-    /// [`Self::said`].
-    fn hold(&self, mut given: Given) -> Result<bool, &'static str> {
+    /// first give counts. Nobody fetches it until [`Self::said`].
+    fn hold(&self, mut given: Given) -> Result<(), &'static str> {
         let (mut kept, now_ms) = self.0.kept();
         if kept.iter().any(|it| it.is(&given.conversation, given.seq)) {
-            return Ok(false);
+            return Err("given_already");
         }
         if kept.len() >= MOST_KEPT {
             let ended = kept.iter().position(|it| it.ended.is_some());
@@ -296,7 +299,7 @@ impl Secrets {
             self.0.timers_started.fetch_add(1, Ordering::Relaxed);
             tokio::spawn(time_up(Arc::clone(&self.0)));
         }
-        Ok(true)
+        Ok(())
     }
 
     /// The card says it was given: its value may be fetched now.
@@ -389,7 +392,7 @@ impl Secrets {
     ) -> Result<(), &'static str> {
         let peer = peer.ok_or("not_the_agent")?.0.clone();
         #[cfg(test)]
-        let given = self.test().roots.get(agent.agent_id.as_str()).copied();
+        let given = self.test().roots.get(agent.agent_id.as_str()).cloned();
         #[cfg(not(test))]
         let given = None;
         let root = match given {
@@ -400,29 +403,45 @@ impl Secrets {
         let parents = self.test().parents.clone();
         #[cfg(test)]
         if let Some(parents) = parents {
-            let descended = descends(peer.process_id, root, &parents);
+            let descended = descends(peer.process_id, root.process_id, &parents);
             return descended.then_some(()).ok_or("not_the_agent");
         }
-        let descended = tokio::task::spawn_blocking(move || {
-            // The process that connected, not one given its ID since.
-            let now = hmux_client::exact_local_process_generation(peer.process_id);
-            if !now.is_ok_and(|now| now.start_marker == peer.start_marker) {
-                return Ok(false);
-            }
-            let sampler = hebbian_process_sampler::SharedProcessSampler::host_default();
-            let snapshot = sampler.and_then(|sampler| sampler.fresh_process_snapshot());
-            let snapshot = snapshot.map_err(|_| "processes_unreadable")?;
-            let parents: HashMap<u32, u32> = snapshot
-                .processes
-                .iter()
-                .map(|it| (it.pid, it.parent_pid))
-                .collect();
-            Ok::<_, &'static str>(descends(peer.process_id, root, &parents))
-        })
-        .await
-        .map_err(|_| "processes_unreadable")??;
+        let descended = tokio::task::spawn_blocking(move || descends_exactly(&peer, &root))
+            .await
+            .map_err(|_| "processes_unreadable")??;
         descended.then_some(()).ok_or("not_the_agent")
     }
+}
+
+/// The most parents a walk reads: a terminal session is never this deep.
+const MOST_PARENTS: usize = 64;
+
+/// Whether `root` is exactly `peer` or one of its parents, each read from
+/// the OS one at a time with its start, and `peer` the process that
+/// connected both before the walk and once it is done.
+fn descends_exactly(
+    peer: &ProcessDescriptor,
+    root: &ProcessDescriptor,
+) -> Result<bool, &'static str> {
+    // The process that connected, not one given its ID since.
+    let connected = || hmux_client::exact_local_process_generation(peer.process_id).ok();
+    if connected().as_ref() != Some(peer) {
+        return Ok(false);
+    }
+    let unreadable = |_| "processes_unreadable";
+    let mut at = peer.clone();
+    let mut found = false;
+    for _ in 0..MOST_PARENTS {
+        if at == *root {
+            found = true;
+            break;
+        }
+        match hmux_client::exact_local_process_parent(&at).map_err(unreadable)? {
+            Some(parent) => at = parent,
+            None => break,
+        }
+    }
+    Ok(found && connected().as_ref() == Some(peer))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -431,7 +450,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Whether `root` is `process` or one of its parents in `parents`.
+/// Whether `root` is `process` or one of its parents in `parents`: a
+/// test's made-up processes.
+#[cfg(test)]
 fn descends(process: u32, root: u32, parents: &HashMap<u32, u32>) -> bool {
     let mut at = process;
     for _ in 0..=parents.len() {
@@ -446,10 +467,14 @@ fn descends(process: u32, root: u32, parents: &HashMap<u32, u32>) -> bool {
     false
 }
 
-/// The root process of the agent's own terminal session, as Hmux started
-/// it there and still runs it: the same process, not one given its ID.
-async fn session_root(state: &ServiceState, agent: &Sender) -> Result<u32, &'static str> {
-    use hmux_client::{LocalSessionCatalog, SessionSelector, exact_local_process_generation};
+/// The Hmux Host of the agent's own terminal session, as the runtime this
+/// backend ran started it and named it from the OS. Nothing is read from a
+/// file: a session this backend did not start, such as one from before it
+/// restarted, has none.
+async fn session_root(
+    state: &ServiceState,
+    agent: &Sender,
+) -> Result<ProcessDescriptor, &'static str> {
     let CurrentBinding::Terminal(session) = current_binding(state, &agent.agent_id).await else {
         return Err("not_in_a_terminal");
     };
@@ -460,19 +485,16 @@ async fn session_root(state: &ServiceState, agent: &Sender) -> Result<u32, &'sta
         .ok()
         .flatten()
         .ok_or("not_in_a_terminal")?;
-    let discovery_root = state.hmux_identity.discovery_root.clone();
-    let found = tokio::task::spawn_blocking(move || {
-        let catalog = LocalSessionCatalog::new(&discovery_root);
-        let selector = SessionSelector::new(&session.session_id, Some(session.workspace_id));
-        let descriptor = catalog.find(&selector).ok()?;
-        let same = descriptor.exit.is_none()
-            && descriptor.host_instance_id == authority.host_instance_id
-            && descriptor.terminal_epoch == authority.terminal_epoch;
-        let provider = descriptor.provider_process;
-        let running = exact_local_process_generation(provider.process_id).ok()?;
-        (same && running.start_marker == provider.start_marker).then_some(provider.process_id)
-    });
-    found.await.ok().flatten().ok_or("not_in_a_terminal")
+    let generation = crate::workflow_launch::started_hosts::Generation::new(
+        &session.workspace_id,
+        &session.session_id,
+        &authority.host_instance_id,
+        &authority.terminal_epoch,
+    );
+    state
+        .credential_aware_workflow_launcher
+        .started_host(agent.agent_id.as_str(), &generation)
+        .ok_or("started_before")
 }
 
 #[derive(Deserialize)]
@@ -608,7 +630,7 @@ fn invalid(reason: &str) -> BackendDispatchError {
 }
 
 fn refused(reason: &str) -> BackendDispatchError {
-    // Refusal harm (access): a process outside the agent's own session would get the person's secret.
+    // Refusal harm (access): a process outside the agent's own session would get the person's secret, or a second give would swap the value the card held.
     BackendDispatchError::terminal("team_secret_refused")
         .with_details(json!({ "reasonCode": reason }))
 }
@@ -710,9 +732,11 @@ async fn give_value(state: &ServiceState, give: Give) -> Result<Value, BackendDi
         seq,
         value,
     } = give;
-    // The same give sent again, after a dropped connection: the first counts.
-    if let Some(held) = secrets.holds(&conversation, seq) {
-        return Ok(json!({ "schemaVersion": 1, "given": held }));
+    // Given before, from this window or another: the first value counts. A
+    // second is refused whatever it is, so that no answer says whether it
+    // was the value held; a window reads `held` for where the card stands.
+    if secrets.holds(&conversation, seq).is_some() {
+        return Err(refused("given_already"));
     }
     if !card.open {
         return Err(refused("settled"));
@@ -731,10 +755,7 @@ async fn give_value(state: &ServiceState, give: Give) -> Result<Value, BackendDi
         ended: None,
     };
     // Another give of the same card got here first: it counts.
-    if !secrets.hold(given).map_err(refused)? {
-        let held = secrets.holds(&conversation, seq);
-        return Ok(json!({ "schemaVersion": 1, "given": held }));
-    }
+    secrets.hold(given).map_err(refused)?;
     let client_id = given_client_id(&conversation, seq)?;
     let said = opened
         .say_given(&home, conversation.clone(), seq, card.agent, client_id)
@@ -839,27 +860,71 @@ mod tests {
         assert!(!descends(5, 7, &looped));
     }
 
-    /// The process table this computer has: a child descends from this
-    /// test, and this test from no child.
+    /// Each parent read from the OS: a child descends from this test, this
+    /// test from no child, and a root that no longer holds its ID is none.
     #[test]
-    fn the_computers_process_table_shows_a_childs_parents() {
+    fn a_child_descends_from_this_process_exactly() {
         let mut child = std::process::Command::new("sleep")
             .arg("5")
             .spawn()
             .expect("a child");
-        let snapshot = hebbian_process_sampler::SharedProcessSampler::host_default()
-            .and_then(|sampler| sampler.fresh_process_snapshot())
-            .expect("the process table");
-        let parents: HashMap<u32, u32> = snapshot
-            .processes
-            .iter()
-            .map(|it| (it.pid, it.parent_pid))
-            .collect();
-        let (own, theirs) = (std::process::id(), child.id());
-        assert!(descends(theirs, own, &parents));
-        assert!(!descends(own, theirs, &parents));
+        let exact = |process| hmux_client::exact_local_process_generation(process).expect("read");
+        let (own, theirs) = (exact(std::process::id()), exact(child.id()));
+        let stale = ProcessDescriptor {
+            start_marker: format!("{}-earlier", own.start_marker),
+            ..own.clone()
+        };
+        let answers = [
+            descends_exactly(&theirs, &own),
+            descends_exactly(&own, &theirs),
+            descends_exactly(&theirs, &stale),
+            descends_exactly(&own, &own),
+            // A caller given the same ID later is nobody's.
+            descends_exactly(&stale, &own),
+        ];
         child.kill().expect("stopped");
         child.wait().expect("reaped");
+        assert_eq!(
+            answers,
+            [Ok(true), Ok(false), Ok(false), Ok(true), Ok(false)]
+        );
+    }
+
+    /// The root is the Host the runtime this backend ran started for the
+    /// agent's session: a process under it is the agent's, read from the
+    /// OS, and nobody else's session has it.
+    #[test]
+    fn a_process_under_the_host_started_for_the_agent_is_the_agents() {
+        use crate::workflow_launch::CredentialAwareWorkflowSessionLauncher as _;
+        use crate::workflow_launch::HmuxWorkflowSessionLauncher;
+        use crate::workflow_launch::started_hosts::Generation;
+        let launcher =
+            HmuxWorkflowSessionLauncher::new("/nowhere/runtime".into(), "/nowhere".into());
+        let exact = |process| hmux_client::exact_local_process_generation(process).expect("read");
+        let host = exact(std::process::id());
+        let generation = Generation::new("lead-workspace", "lead-session", "host-1", "1");
+        launcher
+            .started_hosts()
+            .started(generation.clone(), host.clone());
+        launcher.started_hosts().give("lead", &generation);
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .expect("a child");
+        let command = exact(child.id());
+
+        let root = launcher.started_host("lead", &generation);
+        let under = root.as_ref().map(|root| descends_exactly(&command, root));
+        let later = Generation::new("lead-workspace", "lead-session", "host-1", "2");
+        let others = [
+            launcher.started_host("other", &generation),
+            launcher.started_host("lead", &later),
+        ];
+        child.kill().expect("stopped");
+        child.wait().expect("reaped");
+        assert_eq!(root, Some(host));
+        assert_eq!(under, Some(Ok(true)));
+        assert_eq!(others, [None, None]);
     }
 
     fn given(seq: u64) -> Given {
@@ -887,13 +952,20 @@ mod tests {
     }
 
     /// The socket names the process at its other end as it connected:
-    /// here, this test.
+    /// here, this test, dialing the backend's kind of socket, a path. A
+    /// socket with no path names nobody.
     #[tokio::test]
     async fn the_socket_names_the_process_that_connected_and_its_start() {
-        let (ours, _theirs) = UnixStream::pair().unwrap();
-        let peer = peer_of(&ours).expect("a peer");
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("backend.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let _dialed = UnixStream::connect(&path).await.unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        let peer = peer_of(&accepted).expect("a peer");
         let own = hmux_client::exact_local_process_generation(std::process::id()).unwrap();
         assert_eq!(peer.0, own);
+        let (unnamed, _theirs) = UnixStream::pair().unwrap();
+        assert!(peer_of(&unnamed).is_none());
     }
 
     /// A given value is fetched only once the host took the give and the
@@ -902,7 +974,7 @@ mod tests {
     async fn a_value_is_fetched_only_once_its_card_says_it_was_given() {
         let secrets = Secrets::default();
         let agent = AgentRef::new("bot").unwrap();
-        assert!(secrets.hold(given(4)).unwrap());
+        secrets.hold(given(4)).unwrap();
         assert!(secrets.value_for(&its_run(), &agent).is_none());
         assert_eq!(secrets.being_given(&its_run(), &agent).unwrap()["seq"], 4);
         secrets.said(&ResourceId::new("cnv-secret").unwrap(), 4);
@@ -910,7 +982,11 @@ mod tests {
         let (value, card) = secrets.value_for(&its_run(), &agent).unwrap();
         assert_eq!(value, "tok-3141-marker");
         assert_eq!(card["seq"], 4);
-        assert!(!secrets.hold(given(4)).unwrap(), "the first give counts");
+        assert_eq!(
+            secrets.hold(given(4)),
+            Err("given_already"),
+            "the first give counts"
+        );
     }
 
     fn timer_runs(secrets: &Secrets) -> bool {
@@ -927,7 +1003,7 @@ mod tests {
     async fn a_value_past_its_hour_is_wiped_with_nothing_reading_it() {
         let secrets = Secrets::default();
         secrets.test().now_ms = Some(1_000);
-        assert!(secrets.hold(given(4)).unwrap());
+        secrets.hold(given(4)).unwrap();
         secrets.said(&ResourceId::new("cnv-secret").unwrap(), 4);
         tokio::task::yield_now().await;
         secrets.test().now_ms = Some(1_000 + LASTS_MS);
@@ -940,7 +1016,7 @@ mod tests {
 
         let secrets = Secrets::default();
         secrets.test().now_ms = Some(1_000);
-        assert!(secrets.hold(given(4)).unwrap());
+        secrets.hold(given(4)).unwrap();
         tokio::task::yield_now().await;
         secrets.test().now_ms = Some(1_000 + LASTS_MS);
         tokio::time::sleep(TIME_UP_STEP + Duration::from_secs(1)).await;
@@ -961,8 +1037,8 @@ mod tests {
         assert!(!timer_runs(&secrets));
         assert_eq!(timers_started(&secrets), 0);
 
-        assert!(secrets.hold(given(4)).unwrap());
-        assert!(secrets.hold(given(5)).unwrap());
+        secrets.hold(given(4)).unwrap();
+        secrets.hold(given(5)).unwrap();
         tokio::task::yield_now().await;
         assert!(timer_runs(&secrets));
         assert_eq!(timers_started(&secrets), 1, "one timer for both");
@@ -974,7 +1050,7 @@ mod tests {
         tokio::time::sleep(TIME_UP_STEP + Duration::from_secs(1)).await;
         assert!(!timer_runs(&secrets), "the last value went");
 
-        assert!(secrets.hold(given(6)).unwrap());
+        secrets.hold(given(6)).unwrap();
         assert_eq!(timers_started(&secrets), 2, "a new value starts it again");
     }
 

@@ -63,6 +63,7 @@ const NOT_ASKED = {
 const REFUSED = {
   not_the_agent: "Only the agent's own shell, or a command it starts, runs dure secret run as that agent.",
   not_in_a_terminal: "dure secret run works for an agent in a terminal pane only, for now.",
+  started_before: "This agent's terminal must be restarted to use held passwords.",
   not_an_agent: "This process runs as no agent of this host's Dure backend.",
   processes_unreadable: "Dure could not read this computer's processes to tell whose shell this is: try again.",
 };

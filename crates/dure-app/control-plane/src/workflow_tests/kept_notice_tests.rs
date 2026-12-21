@@ -16,7 +16,7 @@ const LEAD: &str = "lead-agent";
 const WORKSPACE: &str = "lead-workspace";
 
 /// A backend whose notices are on, as every build's are, not hosting yet.
-async fn backend() -> (TempDir, ServiceState) {
+pub(super) async fn backend() -> (TempDir, ServiceState) {
     let (root, mut state) = goal_runtime_fixture().await;
     state.phone_hub.notices = Notices::new(root.path(), true);
     // A notice waits for its receipts in one request slot while the receipts

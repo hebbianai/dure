@@ -795,7 +795,12 @@ fn launch_managed_with_handoff_and_lineage(
                 ManagedCreateOutcome::Reused,
                 launched_host_process.as_ref(),
             )?;
-            return Ok(create_intent.complete(&receipt)?);
+            let completed = create_intent.complete(&receipt)?;
+            return Ok(spawned_by_this_broker(
+                completed,
+                &receipt,
+                launched_host_process,
+            ));
         }
         if launch_released && !launch_error.is_uncertain() {
             create_intent.reset_after_definite_pre_ready_failure()?;
@@ -810,7 +815,29 @@ fn launch_managed_with_handoff_and_lineage(
     )?;
     let completed = create_intent.complete(&receipt)?;
     inject_managed_create_fault("after_create_ledger_completed_before_broker_receipt");
-    Ok(completed)
+    Ok(spawned_by_this_broker(
+        completed,
+        &receipt,
+        launched_host_process,
+    ))
+}
+
+/// The receipt this broker answers with: with the Host it spawned, as the OS
+/// named it then, when the ledger kept this broker's own receipt. The ledger
+/// keeps none of it, so a receipt read back from there names no Host, and
+/// one that another broker completed first names none either.
+fn spawned_by_this_broker(
+    completed: ManagedCreateReceipt,
+    built: &ManagedCreateReceipt,
+    host: Option<ProcessDescriptor>,
+) -> ManagedCreateReceipt {
+    match host {
+        Some(host) if completed == *built => completed.with_spawned_host(ProcessProof {
+            process_id: host.process_id,
+            start_marker: host.start_marker,
+        }),
+        _ => completed,
+    }
 }
 
 /// The receipt of a released managed create whose exact Host got Ready, as
@@ -6243,6 +6270,38 @@ mod tests {
         ImpliedBy, OutputDelta, WireFrame,
     };
     use subscriber_delivery::{FrameQueue, OutboundRecord};
+
+    /// The broker names the Host it spawned only for the receipt it built
+    /// itself (#2843): a create the ledger completed with another receipt,
+    /// or one whose Host this broker did not launch, names none.
+    #[test]
+    fn a_broker_names_only_the_host_it_spawned_for_its_own_receipt() {
+        let receipt = |session: &str| {
+            ManagedCreateReceipt::new(
+                "create-1",
+                session,
+                "workspace-1",
+                "codex",
+                hmux_runtime_contract::PermissionMode::Default,
+                "/tmp/discovery",
+                ManagedCreateOutcome::Created,
+            )
+            .unwrap()
+        };
+        let built = receipt("session-1");
+        let host = ProcessDescriptor {
+            process_id: 4242,
+            start_marker: "made-up-start".into(),
+        };
+        let named = |completed, host| {
+            spawned_by_this_broker(completed, &built, host)
+                .spawned_host()
+                .map(|proof: &ProcessProof| proof.process_id)
+        };
+        assert_eq!(named(built.clone(), Some(host.clone())), Some(4242));
+        assert_eq!(named(receipt("session-2"), Some(host)), None);
+        assert_eq!(named(built.clone(), None), None);
+    }
 
     /// Readers before #2037 know no implied capabilities, so a Host keeps
     /// listing each one beside its parent until those readers are gone.
