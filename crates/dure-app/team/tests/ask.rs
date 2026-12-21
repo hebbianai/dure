@@ -194,6 +194,23 @@ impl Workspace {
             .expect("it asks")
     }
 
+    /// A secret's question, open, as the host keeps one: no agent asks one
+    /// before a client draws its card.
+    fn asks_secret(&mut self, body: &str) -> u64 {
+        let asked = self.asks(body, Question::default());
+        self.host.apply(vec![Change::SetAsk {
+            conversation: self.dm.clone(),
+            seq: asked,
+            ask: Box::new(Ask {
+                question: secret(),
+                state: AskState::Open,
+                settled_by: None,
+                settled_at_ms: None,
+            }),
+        }]);
+        asked
+    }
+
     fn set_ask(&mut self, caller: &Caller, seq: u64, to: AskTo) -> Result<Reply, Refusal> {
         let set = Command::SetAsk {
             conversation: self.dm.clone(),
@@ -324,7 +341,7 @@ fn with_several_open_nothing_is_guessed_and_the_agent_says_which_was_answered() 
 #[test]
 fn a_secret_is_never_answered_in_words() {
     let mut ws = workspace();
-    let asked = ws.asks("I need the deploy key.", secret());
+    let asked = ws.asks_secret("I need the deploy key.");
     let person = ws.person();
     let words = ws
         .post(&person, "here it is", None, None)
@@ -359,7 +376,7 @@ fn a_secret_is_never_answered_in_words() {
 #[test]
 fn nobody_says_a_secret_was_given_yet() {
     let mut ws = workspace();
-    let asked = ws.asks("I need the deploy key.", secret());
+    let asked = ws.asks_secret("I need the deploy key.");
     let given = Answers {
         seq: asked,
         value: Some(AskAnswer::Secret { given: true }),
@@ -454,6 +471,7 @@ fn what_cannot_be_asked_is_refused_with_why() {
         (password, "asks_for_secret"),
         (key, "key_in_command"),
         (default, "no_default_yet"),
+        (secret(), "no_secret_card_yet"),
     ] {
         let asked = ws.post(&agent, "?", Some(question), None);
         assert_eq!(asked, Err(Refusal::InvalidAsk(why.into())), "{why}");

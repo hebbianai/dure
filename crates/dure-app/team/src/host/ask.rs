@@ -87,6 +87,12 @@ impl Draft<'_> {
         question.check().map_err(refused)?;
         let question = question.redacted();
         question.check().map_err(refused)?;
+        // No client draws a secret's card yet. One that can't shows the
+        // question as words alone, and the person would type the value
+        // back as words, which go to the agent.
+        if matches!(question.response, Some(AskResponse::Secret { .. })) {
+            return Err(refused("no_secret_card_yet"));
+        }
         let open = self.host.facts.open_asks(&found.id, MAX_OPEN_ASKS);
         if open.len() >= MAX_OPEN_ASKS {
             return Err(refused("too_many_open"));
