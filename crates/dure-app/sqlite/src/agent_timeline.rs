@@ -2824,13 +2824,14 @@ pub(crate) async fn record_steer_intent(
     pool: &SqlitePool,
     intent: &AgentStartTurnIntentV1,
     origin: Option<dure_app::AgentInputOriginV1>,
+    notice: Option<&dure_app::AgentNoticeV1>,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     intent.validate()?;
     let mut connection = pool
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| map_sqlx("record_agent_steer_intent", error))?;
-    let result = record_steer_intent_on(&mut connection, intent).await?;
+    let result = record_steer_intent_on(&mut connection, intent, notice).await?;
     if result.newly_prepared {
         crate::agent_person_inputs::record_on(&mut connection, intent, origin).await?;
     }
@@ -2846,6 +2847,7 @@ pub(crate) async fn record_steer_intent(
 pub(crate) async fn record_steer_intent_on(
     connection: &mut SqliteConnection,
     intent: &AgentStartTurnIntentV1,
+    notice: Option<&dure_app::AgentNoticeV1>,
 ) -> Result<AgentTurnEffectReceiptV1, DomainStoreErrorV1> {
     if let Some(mut receipt) = turn_effect_on(
         connection,
@@ -2884,6 +2886,14 @@ pub(crate) async fn record_steer_intent_on(
             reason: "the steering target is no longer the active turn".into(),
         });
     }
+    // The row is checked as any notice is when it is appended.
+    let body = match notice {
+        Some(notice) => AgentTimelineItemBodyV1::Notice {
+            notice: notice.clone(),
+            markdown: intent.input.clone(),
+        },
+        None => crate::child_result_notices::input_body_on(connection, intent).await?,
+    };
     let user = AgentTimelineItemDraftV1 {
         item_id: stable_item_id(
             "user-message",
@@ -2895,7 +2905,7 @@ pub(crate) async fn record_steer_intent_on(
         turn_id: Some(intent.turn_id.clone()),
         client_message_id: Some(intent.client_message_id.clone()),
         provider_message_id: None,
-        body: crate::child_result_notices::input_body_on(connection, intent).await?,
+        body,
         created_at_ms: intent.requested_at_ms,
     };
     append_item_on(connection, &binding, &user).await?;
@@ -3522,6 +3532,12 @@ async fn read_on(
             .unwrap_or_else(|| request.cursor.as_ref().expect("validated cursor").clone()),
         AgentTimelineReadDirectionV1::Tail => latest_cursor,
     };
+    let rows = crate::remote_message_notices::project_replaced_steers(
+        connection,
+        &binding.interaction_session_id,
+        rows,
+    )
+    .await?;
     let live_text = live_text_for_session(connection, &binding.interaction_session_id).await?;
     let pending_requests = pending_for_runtime(
         connection,

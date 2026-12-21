@@ -152,6 +152,8 @@ describe("listUnlistedAgent", () => {
 			},
 			project,
 			{ agentId: "agent-lead" },
+			// When its Run started: the Agent keeps it.
+			1_797_000_000_000,
 		);
 		expect(using.presentTerminal).not.toHaveBeenCalled();
 	});
@@ -167,6 +169,8 @@ describe("listUnlistedAgent", () => {
 			expect.objectContaining({ worktree: { kind: "project_root" } }),
 			project,
 			{ agentId: "agent-lead" },
+			// When its Run started: the Agent keeps it.
+			1_797_000_000_000,
 		);
 	});
 
@@ -194,6 +198,8 @@ describe("listUnlistedAgent", () => {
 			expect.objectContaining({ permissionMode: "plan" }),
 			project,
 			{ agentId: "agent-lead" },
+			// When its Run started: the Agent keeps it.
+			1_797_000_000_000,
 		);
 	});
 

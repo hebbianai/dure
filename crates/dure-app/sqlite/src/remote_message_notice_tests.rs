@@ -45,6 +45,167 @@ async fn kept(store: &SqliteDomainStore) -> i64 {
 }
 
 #[tokio::test]
+async fn refused_remote_steer_keeps_both_rows_but_only_its_fallback_is_visible() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("refused-remote.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let steer = AgentStartTurnIntentV1 {
+        turn_id: start_turn().turn_id,
+        ..remote_input("remote-1")
+    };
+    store
+        .record_agent_steer_intent_from(&steer, None, Some(&AgentNoticeV1::remote_message(from())))
+        .await
+        .unwrap();
+    let before = tail(&store).await;
+    let failed_row = before.rows.last().unwrap();
+    assert!(
+        matches!(&failed_row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
+        if notice.kind == AgentNoticeKindV1::RemoteMessage)
+    );
+    store
+        .complete_agent_turn_effect(&dure_app::AgentCompleteTurnEffectV1 {
+            schema_version: 1,
+            interaction_session_id: steer.interaction_session_id.clone(),
+            runtime: steer.runtime.clone(),
+            client_message_id: steer.client_message_id.clone(),
+            state: AgentTurnEffectStateV1::Failed,
+            provider_receipt: Some(json!({"code": "turn_not_running"})),
+            updated_at_ms: 120,
+        })
+        .await
+        .unwrap();
+    // Failure alone keeps the input visible until its fallback exists.
+    assert!(
+        tail(&store)
+            .await
+            .rows
+            .iter()
+            .any(|row| row.cursor == failed_row.cursor
+                && matches!(row.item.body, AgentTimelineItemBodyV1::Notice { .. }))
+    );
+    store
+        .enqueue_agent_turn_from(&remote_input("remote-1-queued"), None, Some(&from()))
+        .await
+        .unwrap();
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_timeline_rows \
+        WHERE client_message_id IN ('remote-1', 'remote-1-queued')",
+    )
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stored, 2,
+        "the failed notice and queued input both stay stored"
+    );
+    let marked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_person_inputs")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        marked, 0,
+        "an agent's words are never marked as the person's"
+    );
+    let page = tail(&store).await;
+    assert_eq!(page.queued_inputs.inputs.len(), 1);
+    assert!(
+        !page
+            .rows
+            .iter()
+            .any(|row| matches!(row.item.body, AgentTimelineItemBodyV1::Notice { .. }))
+    );
+    // The fallback is outside this older page. Its index lookup still hides
+    // the failed attempt, and the cursor advances over that stored row.
+    let cursor = AgentTimelineCursorV1 {
+        sequence: failed_row.cursor.sequence + 1,
+        ..failed_row.cursor.clone()
+    };
+    let old = read_page(
+        &store,
+        AgentTimelineReadDirectionV1::Before,
+        Some(cursor),
+        1,
+    )
+    .await;
+    assert_eq!(old.rows.len(), 1);
+    assert_eq!(old.rows[0].item.item_id, failed_row.item.item_id);
+    assert_eq!(
+        old.rows[0].item.client_message_id,
+        failed_row.item.client_message_id
+    );
+    assert_eq!(old.rows[0].item.turn_id, failed_row.item.turn_id);
+    assert!(
+        matches!(&old.rows[0].item.body, AgentTimelineItemBodyV1::ProviderEvidence { namespace, kind, value }
+        if namespace == "dure.delivery" && kind == "refused_steer" && value["queuedClientMessageId"] == "remote-1-queued")
+    );
+    old.rows[0].item.body.validate().unwrap();
+    assert_eq!(old.final_cursor, failed_row.cursor);
+    assert!(old.has_more);
+
+    // Both probes use the existing composite primary keys, even on an old
+    // page with no queue state row to compare in memory.
+    use sqlx::Row as _;
+    let plan = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {}",
+        crate::remote_message_notices::REFUSED_WITH_FALLBACK
+    )))
+    .bind(steer.interaction_session_id.as_str())
+    .bind(steer.client_message_id.as_str())
+    .fetch_all(&store.pool)
+    .await
+    .unwrap();
+    let details: Vec<String> = plan.iter().map(|row| row.get("detail")).collect();
+    for table in ["agent_turn_effects", "agent_queued_turns"] {
+        assert!(
+            details
+                .iter()
+                .any(|line| line.contains(&format!("SEARCH {table} USING"))
+                    && line.contains("interaction_session_id=? AND client_message_id=?")),
+            "{details:?}"
+        );
+        assert!(
+            !details
+                .iter()
+                .any(|line| line.contains(&format!("SCAN {table}"))),
+            "{details:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_fallback_without_a_failed_effect_does_not_hide_a_remote_notice() {
+    let root = TempDir::new().unwrap();
+    let store = provision(&root.path().join("accepted-remote.sqlite")).await;
+    store
+        .record_agent_turn_intent(&start_turn(), None)
+        .await
+        .unwrap();
+    let steer = AgentStartTurnIntentV1 {
+        turn_id: start_turn().turn_id,
+        ..remote_input("remote-2")
+    };
+    store
+        .record_agent_steer_intent_from(&steer, None, Some(&AgentNoticeV1::remote_message(from())))
+        .await
+        .unwrap();
+    store
+        .enqueue_agent_turn_from(&remote_input("remote-2-queued"), None, Some(&from()))
+        .await
+        .unwrap();
+    assert!(
+        tail(&store)
+            .await
+            .rows
+            .iter()
+            .any(|row| matches!(row.item.body, AgentTimelineItemBodyV1::Notice { .. }))
+    );
+}
+
+#[tokio::test]
 async fn a_message_a_link_queued_is_dures_notice_of_who_it_is_from_until_a_turn_takes_it() {
     let root = TempDir::new().unwrap();
     let store = provision(&root.path().join("remote-message.sqlite")).await;

@@ -2,10 +2,9 @@
 //! started a Run. A terminal Session receives one durable Message through the
 //! same path as `dure send --track` and is woken to read it. A Chat Agent
 //! receives the text as input in its conversation. What Dure writes itself
-//! reaches a running turn at the provider's next step, and otherwise starts
-//! the next turn; text Dure didn't write, such as a remote backend's message
-//! (#1799), only starts a turn of its own once no turn runs and no question
-//! or approval waits. A running turn is never interrupted.
+//! reaches a running turn at the provider's next step, as messages from
+//! people and other agents do. What no running turn takes waits for the
+//! next turn. A message never answers an open request or interrupts a turn.
 //!
 //! Each Message carries IDs its sender derives from what it reports, which
 //! are also its idempotency keys: a restarted control plane that sends the
@@ -84,9 +83,9 @@ pub(crate) enum Hearing {
     /// At its next step: in the running turn, which the provider takes up at
     /// its next tool step, or in the next turn. For what Dure writes itself.
     NextStep,
-    /// Only in a turn of its own, once no turn runs and no question or
-    /// approval waits for an answer. For text Dure didn't write, which must
-    /// never answer one.
+    /// Other agents' words, with a backend-verified sender where available.
+    /// Like person input, they reach the next step or wait in the queue;
+    /// they never answer or close an open request.
     OwnTurn,
     /// The person's own input: text the person wrote for this agent
     /// elsewhere, such as a Work or channel message that mentions it
@@ -288,10 +287,9 @@ async fn open_message(
 
 /// Gives the conversation's agent one Message, heard at its next step
 /// ([`crate::agent_conversation_api::AgentConversationApi::deliver_input`])
-/// or only in a turn of its own
-/// ([`crate::agent_conversation_api::AgentConversationApi::queue_input`]).
-/// Input that waits waits as Dure's `notice`, when it is one; the agent's
-/// input is `input`, as this backend framed it.
+/// or in the queue when no running turn takes it. Input that is Dure's
+/// `notice` is kept as it, in the turn that takes it or while it waits; the
+/// agent's input is `input`, as this backend framed it.
 async fn give_input(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
@@ -303,8 +301,7 @@ async fn give_input(
     let intent = input_intent(binding, id, input)?;
     let conversations = &state.agent_conversations;
     let given = match hearing {
-        Hearing::NextStep => conversations.deliver_input(&intent, notice).await,
-        Hearing::OwnTurn => conversations.queue_input(&intent, notice, None).await,
+        Hearing::NextStep | Hearing::OwnTurn => conversations.deliver_input(&intent, notice).await,
         // The person's words reach the running turn as their typing does;
         // only what no turn takes waits for one of its own (#3132).
         Hearing::PersonsTurn => {

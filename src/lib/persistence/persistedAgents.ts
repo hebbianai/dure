@@ -71,6 +71,7 @@ export function normalizePersistedAgents(
 			muteHeld: rawMuteHeld,
 			nameSupplied: rawNameSupplied,
 			suggestedName: rawSuggestedName,
+			startedAtMs: rawStartedAtMs,
 			...persistedAgent
 		} = agent;
 		const canonicalSpawn = parseAgentCanonicalSpawnV1(rawCanonicalSpawn);
@@ -155,6 +156,12 @@ export function normalizePersistedAgents(
 			// Anything but a boolean is a fact not read yet.
 			...(typeof rawNameSupplied === "boolean"
 				? { nameSupplied: rawNameSupplied }
+				: {}),
+			// Anything but a time only leaves the Agent in the order it had.
+			...(typeof rawStartedAtMs === "number" &&
+			Number.isFinite(rawStartedAtMs) &&
+			rawStartedAtMs >= 0
+				? { startedAtMs: rawStartedAtMs }
 				: {}),
 			// Only an explicit true mutes; anything else reads as never muted.
 			...(rawNotificationsMuted === true

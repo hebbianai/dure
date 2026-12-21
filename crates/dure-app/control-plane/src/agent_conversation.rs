@@ -707,10 +707,28 @@ where
     where
         P: AgentProviderCommands + ?Sized,
     {
+        self.steer_turn_from(provider, intent, origin, None).await
+    }
+
+    /// [`Self::steer_turn`], with the steered row kept as Dure's `notice`
+    /// when the input is one.
+    pub(crate) async fn steer_turn_from<P>(
+        &self,
+        provider: &P,
+        intent: &AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&dure_app::AgentNoticeV1>,
+    ) -> Result<AgentTurnEffectReceiptV1, AgentConversationErrorV1>
+    where
+        P: AgentProviderCommands + ?Sized,
+    {
         if !provider.steers() {
             return Err(AgentConversationErrorV1::Provider(steer_unsupported()));
         }
-        let prepared = self.store.record_agent_steer_intent(intent, origin).await?;
+        let prepared = self
+            .store
+            .record_agent_steer_intent_from(intent, origin, notice)
+            .await?;
         self.execute_prepared_steer(provider, intent, prepared)
             .await
     }

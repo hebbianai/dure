@@ -1725,6 +1725,17 @@ pub trait AgentTimelineStore: Send + Sync {
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
+    ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1> {
+        self.record_agent_steer_intent_from(intent, origin, None)
+    }
+
+    /// The same steer journal, with the steered row kept as Dure's `notice`
+    /// when the input is one, such as a backend link's verified sender.
+    fn record_agent_steer_intent_from<'a>(
+        &'a self,
+        intent: &'a AgentStartTurnIntentV1,
+        origin: Option<AgentInputOriginV1>,
+        notice: Option<&'a crate::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentTurnEffectReceiptV1>;
 
     fn complete_agent_turn_effect<'a>(
