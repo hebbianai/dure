@@ -92,10 +92,19 @@ const head = () => document.querySelector("[data-slot='team-message'] time")?.pa
 
 beforeEach(() => {
 	vi.useFakeTimers();
+	// A picture is read once it is in view; none is here.
+	vi.stubGlobal(
+		"IntersectionObserver",
+		class {
+			observe() {}
+			disconnect() {}
+		},
+	);
 });
 afterEach(() => {
 	cleanup();
 	vi.useRealTimers();
+	vi.unstubAllGlobals();
 });
 
 describe("peopleRead", () => {
