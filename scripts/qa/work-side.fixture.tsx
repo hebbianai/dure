@@ -361,6 +361,24 @@ const isTeam = scene === "team";
 
 useStore.setState({
 	projects: [project],
+	agentRuntimeLaunchPresentation: {
+		[loginFix.id]: {
+			ownerKey: "owner-login-fix",
+			routeAuthority: {
+				schemaVersion: 1,
+				profileId: "local",
+				revision: `sha256:${"a".repeat(64)}`,
+				backend: { id: "dure-local", generation: "backend-1" },
+				target: { source: "local", hostId: "local" },
+			},
+			selectionRevision: 1,
+			launchSelection: {
+				model: "claude-opus-4-6",
+				effort: "high",
+				permissionMode: "default",
+			},
+		},
+	},
 	agents: [
 		leadAgent,
 		tokenMigration,

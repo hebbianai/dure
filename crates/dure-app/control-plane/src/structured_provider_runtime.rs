@@ -102,7 +102,7 @@ pub(crate) enum StructuredProviderTargetQuiescenceV1 {
     /// authority already owned by the transition remains authoritative.
     NoTarget,
     /// The adapter durably cleaned this exact published binding. It is dormant
-    /// lineage for one explicit repair/supersede, not a live process handle.
+    /// lineage for one explicit replacement, not a live process handle.
     ExactFailedBinding(Box<AgentInteractionBindingV1>),
 }
 

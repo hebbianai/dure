@@ -1373,7 +1373,7 @@ describe("background work line", () => {
   const whens = (container: HTMLElement) =>
     [...container.querySelectorAll(".chat__background-when")].map((each) => each.textContent);
   const onComputer = (elapsedMinutes: number) => [
-    t("chat.backgroundWork.runningFor", { elapsed: `${5 + elapsedMinutes}m` }),
+    t("chat.backgroundWork.runningFor", { elapsed: `${5 + elapsedMinutes} min` }),
     t("chat.backgroundWork.failedAgo", {
       age: relativeTime(COMPUTER_NOW - 3 * MINUTE, COMPUTER_NOW + elapsedMinutes * MINUTE),
     }),

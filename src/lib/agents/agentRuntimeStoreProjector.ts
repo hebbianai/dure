@@ -1,3 +1,7 @@
+import {
+	AmbiguousAgentRuntimeTargetError,
+	resolveBackendAgentTarget,
+} from "@/lib/agents/agentBackendProfile";
 import type { AgentRuntimeLaunchPresentation } from "@/lib/agents/agentRuntimeLaunchPresentation";
 import { agentRuntimePresentationOwnerKey } from "@/lib/agents/agentRuntimePresentationOwner";
 import {
@@ -8,18 +12,49 @@ import {
 import { agentRuntimeTransitionStatePatch } from "@/lib/agents/agentRuntimeStoreProjection";
 import { useStore } from "@/store";
 
+function resolveProjectedAgent(
+	snapshot: ReturnType<typeof useStore.getState>,
+	agentId: string,
+	transition: AgentRuntimeActionProjectionV1,
+	backendProfileId?: string,
+) {
+	const byId = snapshot.agents.filter((agent) => agent.id === agentId);
+	if (byId.length === 0) {
+		throw new Error("client_agent_runtime_transition_missing");
+	}
+	const effectiveProfileId =
+		backendProfileId ??
+		(byId.length > 1 ? transition.backendProfileId : undefined);
+	const resolved = resolveBackendAgentTarget(
+		snapshot.agents,
+		snapshot.projects,
+		agentId,
+		effectiveProfileId,
+	);
+	if (resolved.kind === "missing") {
+		throw new Error("client_agent_runtime_transition_missing");
+	}
+	if (resolved.kind === "ambiguous") {
+		throw new AmbiguousAgentRuntimeTargetError();
+	}
+	return resolved.agent;
+}
+
 /** Commits one complete backend runtime snapshot into the sole IDE Agent
  * projection path. Explicit actions and lifecycle recovery share this writer
  * so credentials, launch controls, and retired terminal records cannot drift. */
 export function projectAgentRuntimeTransition(
 	agentId: string,
 	transition: AgentRuntimeActionProjectionV1,
+	backendProfileId?: string,
 ): AgentRuntimeLaunchPresentation {
 	const snapshot = useStore.getState();
-	const current = snapshot.agents.find((agent) => agent.id === agentId);
-	if (!current) {
-		throw new Error("client_agent_runtime_transition_missing");
-	}
+	const current = resolveProjectedAgent(
+		snapshot,
+		agentId,
+		transition,
+		backendProfileId,
+	);
 	const currentLaunchPresentation =
 		snapshot.agentRuntimeLaunchPresentation[agentId];
 	const projectionContext =
@@ -57,8 +92,19 @@ export function projectAgentRuntimeTransition(
 	if (!patch.agents) return currentLaunchPresentation;
 	let projectionError: Error | undefined;
 	useStore.setState((state) => {
-		if (state.agents.find((agent) => agent.id === agentId) !== current) {
-			projectionError = new Error("client_agent_runtime_transition_conflict");
+		try {
+			if (
+				resolveProjectedAgent(state, agentId, transition, backendProfileId) !==
+				current
+			) {
+				projectionError = new Error("client_agent_runtime_transition_conflict");
+				return {};
+			}
+		} catch (error) {
+			projectionError =
+				error instanceof Error
+					? error
+					: new Error("client_agent_runtime_transition_conflict");
 			return {};
 		}
 		return patch;

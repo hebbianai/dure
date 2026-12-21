@@ -35,6 +35,7 @@ const WORK = [
 	["search-words", "work.html?scene=search&search=login"],
 	["computers", "work.html?scene=computers"],
 	["some", "work.html?scene=some"],
+	["open", "work.html?scene=open"],
 ];
 // `name=page` names a scene; a bare name picks the Work list's by name.
 const named = args.filter((arg) => arg.includes("=")).map((arg) => arg.split("=", 2));
@@ -126,7 +127,7 @@ try {
 				for (let attempt = 0; ; attempt++) {
 					await page.goto(url);
 					try {
-						await page.waitForSelector(".home__body", { timeout: 20_000, state: "attached" });
+						await page.waitForSelector(".home__body, .agent-chat-screen .chat__row", { timeout: 20_000, state: "attached" });
 						break;
 					} catch (error) {
 						if (attempt >= 3) throw error;

@@ -773,6 +773,63 @@ async fn an_empty_or_missing_journal_is_a_quiet_sweep() {
 }
 
 #[test]
+fn a_pending_operation_counts_the_sessions_its_source_was_rehosted_from() {
+    let completed = |(source, source_workspace): (&str, &str), target: &str| ManagedRehostEdge {
+        source_session_id: source.into(),
+        source_workspace_id: source_workspace.into(),
+        target_session_id: target.into(),
+        target_workspace_id: WORKSPACE.into(),
+    };
+    let pending = |source: &str| PendingManagedRehostOperation {
+        operation_id: OPERATION_ID.into(),
+        source_session_id: source.into(),
+        source_workspace_id: WORKSPACE.into(),
+        created_unix_ms: 0,
+        progress_checkpointed: true,
+        conversation: None,
+    };
+    let session = |session_id: &str| AgentSpawnParentV1 {
+        session_id: session_id.into(),
+        workspace_id: WORKSPACE.into(),
+    };
+    let none: [AgentSpawnParentV1; 0] = [];
+
+    let journal = [
+        completed(("s0", WORKSPACE), "s1"),
+        completed(("s1", WORKSPACE), "s2"),
+        completed(("unrelated", WORKSPACE), "elsewhere"),
+    ];
+    let created_by = replacements(&journal);
+    assert_eq!(
+        predecessors(&created_by, &pending("s2")),
+        [session("s1"), session("s0")]
+    );
+    assert_eq!(predecessors(&created_by, &pending("s0")), none);
+
+    // A predecessor keeps its own workspace.
+    let moved = [completed(("s0", "workspace-before"), "s1")];
+    assert_eq!(
+        predecessors(&replacements(&moved), &pending("s1")),
+        [AgentSpawnParentV1 {
+            session_id: "s0".into(),
+            workspace_id: "workspace-before".into(),
+        }]
+    );
+
+    // A journal that names a cycle still ends.
+    let cycle = [
+        completed(("a", WORKSPACE), "b"),
+        completed(("b", WORKSPACE), "c"),
+        completed(("c", WORKSPACE), "b"),
+    ];
+    assert_eq!(predecessors(&replacements(&cycle), &pending("a")), none);
+    assert_eq!(
+        predecessors(&replacements(&cycle), &pending("b")),
+        [session("c")]
+    );
+}
+
+#[test]
 fn disposition_forfeits_only_refusals_of_the_journaled_intent() {
     assert_eq!(disposition(&Ok(())), Disposition::Finished);
     let failure = |code: &str| {

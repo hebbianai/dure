@@ -149,4 +149,10 @@ export const work: Record<string, string> = {
 	"work.side.about.account": "Conta",
 	"work.side.about.runsOn": "Executa em",
 	"work.side.about.worksFor": "Trabalha para",
+	"work.side.about.stop": "Parar",
+	"work.side.about.stopWorkingQuestion": "Parar {name}? O turno atual termina. A conversa e a pasta permanecem, e Retomar inicia novamente.",
+	"work.side.about.stopFailed": "Não foi possível parar este agente.",
+	"work.side.about.resumeFailed": "Não foi possível retomar este agente.",
+	"work.side.about.chooseComputerQuestion": "Mais de um computador tem {name}. Em qual computador aplicar?",
+	"work.side.about.duplicateTarget": "Mais de uma entrada corresponde a este agente no mesmo computador. Atualize ou selecione-o novamente em Trabalho antes de alterá-lo.",
 };

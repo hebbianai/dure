@@ -841,6 +841,10 @@ CREATE TABLE IF NOT EXISTS agent_checkpoint_binding_authorities (
 )
 "#;
 
+// Nothing reads or writes agent_checkpoints or agent_checkpoint_receipts since
+// #3019. They stay because a backend from before #3019 (store 89 or older)
+// still reads them, and Stable may run one; a store step drops them once
+// Stable's oldest reader is past 89.
 const CREATE_AGENT_CHECKPOINTS: &str = r#"
 CREATE TABLE IF NOT EXISTS agent_checkpoints (
     agent_id TEXT PRIMARY KEY REFERENCES agents(agent_id) ON DELETE CASCADE,

@@ -375,6 +375,28 @@ pub(super) fn predecessor(
     Ok(found)
 }
 
+/// Every direct edge the index holds. A cold scan over every shard, like
+/// [`predecessor`]; the caller holds the recovery admission lock.
+pub(super) fn edges(recovery_directory: &Path) -> Result<Vec<ManagedRehostResolution>, String> {
+    let directory = index_directory(recovery_directory)?;
+    match fs::symlink_metadata(&directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => {
+            return Err(
+                "hmux_managed_rehost_successor_index_invalid: directory is unreadable".into(),
+            );
+        }
+        Ok(_) => validate_existing_private_directory(&directory)?,
+    }
+    let mut edges = Vec::new();
+    for index in 0..INDEX_SHARDS {
+        let shard: SuccessorIndexShard = read_shard_or_default(&shard_path(&directory, index))?;
+        validate_successor_shard(&shard, index)?;
+        edges.extend(shard.records.into_values());
+    }
+    Ok(edges)
+}
+
 fn lookup_launch_identity(
     recovery_directory: &Path,
     workspace_id: &str,

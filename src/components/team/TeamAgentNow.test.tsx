@@ -10,6 +10,7 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { TeamAgent, TeamListedConversation, TeamPrincipal } from "@/lib/team/teamModel";
+import { compactDuration } from "@/lib/ui/moment";
 import { useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
 
@@ -93,19 +94,19 @@ describe("TeamAgentNow", () => {
 		runsHere("working", { state: "working", message: "Reading files" });
 		shows();
 		expect(line()).toBe(
-			`${t("common.working")}·1m·${t("agents.row.programQuote", { message: "Reading files" })}`,
+			`${t("common.working")}·${compactDuration([[1, "minute"]])}·${t("agents.row.programQuote", { message: "Reading files" })}`,
 		);
 		cleanup();
 		runsHere("connecting");
 		shows();
-		expect(line()).toBe(`${t("common.connecting")}·1m`);
+		expect(line()).toBe(`${t("common.connecting")}·${compactDuration([[1, "minute"]])}`);
 	});
 
 	it("keeps counting once the agent wrote back and works on: since its Host showed the running turn start", () => {
 		said = [[viewer, 600], ["prn-helper", 65]];
 		runsHere("working", { state: "working" });
 		shows();
-		expect(line()).toBe(`${t("common.working")}·3m`);
+		expect(line()).toBe(`${t("common.working")}·${compactDuration([[3, "minute"]])}`);
 	});
 
 	it("says no time in a turn's first minute", () => {
@@ -125,7 +126,7 @@ describe("TeamAgentNow", () => {
 	it("says its Host has had no sign of activity for long, in the pane's own words, and stops moving", () => {
 		runsHere("working", { state: "working" }, true);
 		shows();
-		expect(line()).toBe(`${t("agents.progress.unconfirmed")}·1m`);
+		expect(line()).toBe(`${t("agents.progress.unconfirmed")}·${compactDuration([[1, "minute"]])}`);
 		expect(screen.getByText(t("agents.progress.unconfirmed")).getAttribute("title")).toBe(
 			t("agents.progress.unconfirmedDescription"),
 		);
@@ -186,7 +187,7 @@ describe("TeamAgentNow", () => {
 
 	it("reads an agent this app doesn't run as its workspace says", () => {
 		shows({ ...helper, state: "working" });
-		expect(line()).toBe(`${t("common.working")}·1m`);
+		expect(line()).toBe(`${t("common.working")}·${compactDuration([[1, "minute"]])}`);
 		cleanup();
 		shows({ ...helper, state: "needs_owner" });
 		expect(line()).toBe(t("agents.status.approvalRequired"));

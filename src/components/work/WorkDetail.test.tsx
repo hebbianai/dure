@@ -16,6 +16,7 @@ import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunc
 import type { AgentChatSessionView } from "@/lib/agents/chat/agentChatSessionView";
 import type { AgentPendingRequestV1 } from "@/lib/agents/chat/agentConversationContract";
 import { t } from "@/lib/i18n";
+import { compactDuration } from "@/lib/ui/moment";
 import { isUnclaimedEscape } from "@/lib/ui/unclaimedEscape";
 import type { BackgroundWorkList } from "@/lib/ipc/conversations";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
@@ -2140,7 +2141,7 @@ describe("the work an agent runs in its own session", () => {
 			],
 			[
 				"running",
-				`Watch CI${t("agents.backgroundWork.kind.shell")}${t("work.backgroundWork.runningFor", { elapsed: "4m" })}`,
+				`Watch CI${t("agents.backgroundWork.kind.shell")}${t("work.backgroundWork.runningFor", { elapsed: compactDuration([[4, "minute"]]) })}`,
 			],
 			[
 				"failed",
