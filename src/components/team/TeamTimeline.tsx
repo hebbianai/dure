@@ -1,5 +1,5 @@
 import { CircleSlash } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -144,16 +144,17 @@ export function TeamTimeline({
 		};
 		// `pagesRead`: the page that came is followed by the one before it.
 	}, [wanted, place, pagesRead, actions, conversation]);
-	// Earlier messages are read as the person scrolls up to the first one
-	// held, a page for each time they reach it. The rows on screen stay
-	// where they are: the timeline keeps its place when rows come before.
-	const [atStart, setAtStart] = useState(false);
+	// Earlier messages are read as the person scrolls up to the first row
+	// held: a page for each row they reach as the first, so a page that
+	// leaves them there is followed by the one before it, and one that
+	// could not be read is asked for again only when they come back.
+	const [startShown, setStartShown] = useState<string>();
 	useEffect(() => {
-		if (!atStart || !earlier) return;
+		if (startShown === undefined || !earlier) return;
 		void actions.showEarlier(conversation).then((outcome) => {
 			if (!outcome.taken) showToast(t(noticeKey(outcome.notice.reason)));
 		});
-	}, [atStart, earlier, actions, conversation]);
+	}, [startShown, earlier, actions, conversation]);
 	// Its own effect: taking the request above ends that one, and would end
 	// this timer with it.
 	useEffect(() => {
@@ -242,13 +243,20 @@ export function TeamTimeline({
 			};
 		});
 	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, marked, focusMarked]);
+	// The lines before the first message stand above the list, not in it.
+	// The list keeps the row at its top where it is when rows come before
+	// it, and a day's line stays first when earlier messages of that day
+	// are read: it would hold the top, and every message would move down.
+	const lead = rows.findIndex((row) => row.kind !== "day" && row.kind !== "missing");
+	const head = lead < 0 ? rows.length : lead;
 	const shown = useMemo(() => {
-		if (!extra) return items;
+		const listed = items.slice(head);
+		if (!extra) return listed;
 		const row = { key: extra.key, content: extra.content };
-		if (extra.beforeSeq === undefined) return [...items, row];
-		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq);
-		return at < 0 ? items : [...items.slice(0, at), row, ...items.slice(at)];
-	}, [items, rows, extra]);
+		if (extra.beforeSeq === undefined) return [...listed, row];
+		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq) - head;
+		return at < 0 ? listed : [...listed.slice(0, at), row, ...listed.slice(at)];
+	}, [items, rows, extra, head]);
 	const pictures = useMemo(
 		() =>
 			teamPictures(
@@ -262,10 +270,11 @@ export function TeamTimeline({
 		<MessagePictures pictures={pictures}>
 			<AgentChatVirtualTimeline
 				items={shown}
+				header={head > 0 && items.slice(0, head).map((item) => <Fragment key={item.key}>{item.content}</Fragment>)}
 				layout="start"
 				rowsAtEnd={rowsAtEnd}
 				onAtEndChange={onLatestShown}
-				onAtStartChange={setAtStart}
+				onStartShown={setStartShown}
 				showRow={showRow}
 			/>
 		</MessagePictures>
