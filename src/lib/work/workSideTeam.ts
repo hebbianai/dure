@@ -1,0 +1,414 @@
+// Pure job-row model for the Work conversation's Team tab (#2651):
+// one row per claimed job (or per unclaimed managed agent so nobody
+// disappears), grouped into Waits for you, In progress, and Finished.
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import type { WorkClaimRecordV1, WorkClaimV1 } from "@/lib/ipc/dureWorkClaims";
+import type { GitHubIssueSummary } from "@/lib/ipc/github";
+import {
+	parseClaimIssueNumber,
+	type TeamBranchPullRequest,
+} from "@/lib/work/workTeamGithub";
+import type { Provider } from "@/types";
+
+/** Finished jobs and ended agents drop out of the Team list after seven days;
+ * nothing is deleted, and search still finds them. */
+export const TEAM_FINISHED_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface TeamAgentFact {
+	readonly id: string;
+	readonly profile: string;
+	/** Selection key in `useWorkConversationStore` (`${profile}\n${id}`). */
+	readonly selectKey: string;
+	readonly title: string;
+	readonly provider: Provider;
+	readonly sessionId: string;
+	readonly worktreePath?: string;
+	/** Local checkout path suitable for desktop `gh` calls; absent for SSH. */
+	readonly localRepoPath?: string;
+	readonly displayState?: AgentDisplayState;
+	/** True when this agent waits for the person (approval, question, or unread
+	 * conversation). */
+	readonly waits: boolean;
+	/** The request's own words when waiting for the person. */
+	readonly waitingWords?: string;
+	/** Newest message or activity timestamp. */
+	readonly atMs?: number;
+}
+
+interface TeamJobPullRequest {
+	readonly number: number;
+	readonly state: "open" | "closed" | "merged";
+	readonly url?: string;
+}
+
+export interface TeamJobRow {
+	readonly key: string;
+	/** The job's primary headline: GitHub issue title, `#N`, claim note, or the
+	 * agent's own title when it has no claim. */
+	readonly title: string;
+	/** Second line: the waiting request's own words, or the claim's note when
+	 * `gh` had no answer for an issue claim. */
+	readonly subtitle?: string;
+	/** Issue number when this job is linked to a GitHub issue. */
+	readonly issueNumber?: number;
+	/** Issue URL when GitHub answered with one. */
+	readonly issueUrl?: string;
+	/** Names of the agents working on this job; omitted when the row is an
+	 * unclaimed agent whose title is already its name. */
+	readonly agentTitles: readonly string[];
+	/** Pull requests whose head branch matches a claim's branch on this job. */
+	readonly pullRequests: readonly TeamJobPullRequest[];
+	/** Representative provider and display state for the 14px glyph. */
+	readonly provider: Provider;
+	readonly glyphState?: AgentDisplayState;
+	readonly waits: boolean;
+	/** True when any agent on the job is actively working right now. */
+	readonly working: boolean;
+	/** Most recent timestamp for display and sorting. */
+	readonly atMs?: number;
+	/** Conversation key opened when this job row is clicked. */
+	readonly selectKey: string;
+	readonly bucket: "waiting" | "inProgress" | "finished";
+}
+
+export interface TeamJobsView {
+	readonly waiting: readonly TeamJobRow[];
+	readonly inProgress: readonly TeamJobRow[];
+	readonly finished: readonly TeamJobRow[];
+}
+
+export interface TeamGithubLookup {
+	issue(repoPath: string, number: number): GitHubIssueSummary | null | undefined;
+	pullRequest(
+		repoPath: string,
+		branch: string,
+	): TeamBranchPullRequest | null | undefined;
+}
+
+/** Normalizes a worktree path across platforms and trailing separators. */
+function normalizeWorktreePath(path: string | undefined): string | undefined {
+	if (!path) return undefined;
+	const normalized = path.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+	return normalized.length > 0 ? normalized : undefined;
+}
+
+/** Matches a work claim to one of `agents`: first by `sessionId`, else by
+ * normalized `worktree` path, NEVER by holder or agent name. */
+export function matchClaimToAgent<A extends Pick<TeamAgentFact, "sessionId" | "worktreePath">>(
+	claim: WorkClaimV1,
+	agents: readonly A[],
+): A | undefined {
+	if (claim.sessionId) {
+		const bySession = agents.find((agent) => agent.sessionId === claim.sessionId);
+		if (bySession) return bySession;
+	}
+	const claimWorktree = normalizeWorktreePath(claim.worktree);
+	if (claimWorktree) {
+		return agents.find(
+			(agent) => normalizeWorktreePath(agent.worktreePath) === claimWorktree,
+		);
+	}
+	return undefined;
+}
+
+/** Matches each claim record to at most one agent in `agents`. If an agent has
+ * multiple claims, the most recently updated claim wins. */
+export function matchClaimsByAgent(
+	claims: readonly WorkClaimRecordV1[],
+	agents: readonly TeamAgentFact[],
+): ReadonlyMap<string, WorkClaimRecordV1> {
+	const matched = new Map<string, WorkClaimRecordV1>();
+	for (const record of claims) {
+		const agent = matchClaimToAgent(record.claim, agents);
+		if (!agent) continue;
+		const previous = matched.get(agent.id);
+		if (!previous || record.updatedAtMs >= previous.updatedAtMs) {
+			matched.set(agent.id, record);
+		}
+	}
+	return matched;
+}
+
+/** Distinct issue numbers grouped by repository (for one `gh` call per repo)
+ * and distinct `(repoPath, branch)` lookups needed for the managed agents'
+ * claims. */
+export function collectTeamGithubTargets(
+	claimsByAgent: ReadonlyMap<string, WorkClaimRecordV1>,
+	agents: readonly TeamAgentFact[],
+): {
+	readonly issuesByRepo: readonly {
+		readonly repoPath: string;
+		readonly numbers: readonly number[];
+	}[];
+	readonly branches: readonly {
+		readonly repoPath: string;
+		readonly branch: string;
+	}[];
+} {
+	const issuesByRepoMap = new Map<string, Set<number>>();
+	const branchSeen = new Set<string>();
+	const branches: { repoPath: string; branch: string }[] = [];
+
+	for (const agent of agents) {
+		if (!agent.localRepoPath) continue;
+		const record = claimsByAgent.get(agent.id);
+		if (!record) continue;
+		const number = parseClaimIssueNumber(record.claim.issue);
+		if (number !== undefined) {
+			let set = issuesByRepoMap.get(agent.localRepoPath);
+			if (!set) {
+				set = new Set<number>();
+				issuesByRepoMap.set(agent.localRepoPath, set);
+			}
+			set.add(number);
+		}
+		if (record.claim.branch) {
+			const key = `${agent.localRepoPath}\0${record.claim.branch}`;
+			if (!branchSeen.has(key)) {
+				branchSeen.add(key);
+				branches.push({
+					repoPath: agent.localRepoPath,
+					branch: record.claim.branch,
+				});
+			}
+		}
+	}
+
+	const issuesByRepo = [...issuesByRepoMap.entries()]
+		.sort(([a], [b]) => a.localeCompare(b))
+		.map(([repoPath, set]) => ({
+			repoPath,
+			numbers: [...set].sort((a, b) => a - b),
+		}));
+	branches.sort(
+		(a, b) =>
+			a.repoPath.localeCompare(b.repoPath) || a.branch.localeCompare(b.branch),
+	);
+	return { issuesByRepo, branches };
+}
+
+interface JobGroup {
+	readonly key: string;
+	readonly issueNumber?: number;
+	readonly rawIssue?: string;
+	readonly entries: { readonly agent: TeamAgentFact; readonly record?: WorkClaimRecordV1 }[];
+}
+
+function normalizedIssueKey(issue: string | undefined): {
+	key: string;
+	number?: number;
+	raw: string;
+} | undefined {
+	if (!issue?.trim()) return undefined;
+	const number = parseClaimIssueNumber(issue);
+	if (number !== undefined) {
+		return { key: String(number), number, raw: `#${number}` };
+	}
+	const trimmed = issue.trim();
+	return { key: trimmed, raw: trimmed };
+}
+
+function representativeAgent(agents: readonly TeamAgentFact[]): TeamAgentFact {
+	return (
+		agents.find((agent) => agent.waits) ??
+		agents.find((agent) => agent.displayState === "working") ??
+		agents.find((agent) => agent.displayState !== "exited") ??
+		agents[0]
+	);
+}
+
+function glyphStateOf(
+	agents: readonly TeamAgentFact[],
+	waits: boolean,
+): AgentDisplayState | undefined {
+	if (waits) {
+		const waitingAgent = agents.find((agent) => agent.waits);
+		const state = waitingAgent?.displayState;
+		if (state === "blocked" || state === "input" || state === "signedOut") {
+			return state;
+		}
+		// Orange corner dot for any message or question that waits for the person.
+		return "input";
+	}
+	if (agents.some((agent) => agent.displayState === "working")) {
+		return "working";
+	}
+	if (agents.every((agent) => agent.displayState === "exited")) {
+		return "exited";
+	}
+	return "waiting";
+}
+
+function newestTimestamp(
+	entries: readonly { readonly agent: TeamAgentFact; readonly record?: WorkClaimRecordV1 }[],
+): number | undefined {
+	let best: number | undefined;
+	for (const { agent, record } of entries) {
+		const candidate = agent.atMs ?? record?.updatedAtMs;
+		if (candidate !== undefined && (best === undefined || candidate > best)) {
+			best = candidate;
+		}
+	}
+	return best;
+}
+
+/** Builds the Team tab's grouped job rows from direct managed agents, their
+ * matched work claims, and cached GitHub issue/PR lookups. */
+export function buildWorkTeamJobs({
+	agents,
+	claims,
+	github,
+	nowMs,
+}: {
+	agents: readonly TeamAgentFact[];
+	claims: readonly WorkClaimRecordV1[];
+	github: TeamGithubLookup;
+	nowMs: number;
+}): TeamJobsView {
+	const claimsByAgent = matchClaimsByAgent(claims, agents);
+	const groups = new Map<string, JobGroup>();
+
+	for (const agent of agents) {
+		const record = claimsByAgent.get(agent.id);
+		const issue = normalizedIssueKey(record?.claim.issue);
+		const key =
+			record && issue
+				? `issue:${record.claim.repository}\0${issue.key}`
+				: record
+					? `claim:${record.claim.repository}\0${record.claim.holder}`
+					: `agent:${agent.id}`;
+		const existing = groups.get(key);
+		if (existing) {
+			existing.entries.push({ agent, record });
+		} else {
+			groups.set(key, {
+				key,
+				...(issue?.number === undefined ? {} : { issueNumber: issue.number }),
+				...(issue ? { rawIssue: issue.raw } : {}),
+				entries: [{ agent, record }],
+			});
+		}
+	}
+
+	const waiting: TeamJobRow[] = [];
+	const inProgress: TeamJobRow[] = [];
+	const finished: TeamJobRow[] = [];
+
+	for (const group of groups.values()) {
+		const groupAgents = group.entries.map((entry) => entry.agent);
+		const hasClaim = group.entries.some((entry) => entry.record !== undefined);
+		const primary = representativeAgent(groupAgents);
+		const waits = groupAgents.some((agent) => agent.waits);
+		const working = groupAgents.some((agent) => agent.displayState === "working");
+		const allEnded = groupAgents.every((agent) => agent.displayState === "exited");
+		const atMs = newestTimestamp(group.entries);
+
+		// Look up cached GitHub issue title/open-closed from any local agent on the job.
+		let issueSummary: GitHubIssueSummary | null | undefined;
+		if (group.issueNumber !== undefined) {
+			for (const agent of groupAgents) {
+				if (!agent.localRepoPath) continue;
+				const looked = github.issue(agent.localRepoPath, group.issueNumber);
+				if (looked) {
+					issueSummary = looked;
+					break;
+				}
+			}
+		}
+
+		// Collect PRs matched strictly by head branch == claim.branch.
+		const prSeen = new Set<number>();
+		const pullRequests: TeamJobPullRequest[] = [];
+		for (const { agent, record } of group.entries) {
+			if (!agent.localRepoPath || !record?.claim.branch) continue;
+			const pr = github.pullRequest(agent.localRepoPath, record.claim.branch);
+			if (pr && !prSeen.has(pr.number)) {
+				prSeen.add(pr.number);
+				pullRequests.push({
+					number: pr.number,
+					state: pr.state,
+					...(pr.url ? { url: pr.url } : {}),
+				});
+			}
+		}
+
+		// Never guessed: only a closed issue, or an ended agent with no active claim,
+		// marks a job as finished. A merged PR or resting agent does not.
+		const isFinished =
+			issueSummary?.closed === true || (!hasClaim && allEnded);
+
+		if (
+			isFinished &&
+			atMs !== undefined &&
+			nowMs - atMs > TEAM_FINISHED_RETENTION_MS
+		) {
+			continue;
+		}
+
+		const claimNote = group.entries
+			.map((entry) => entry.record?.claim.note?.trim())
+			.find((note): note is string => Boolean(note));
+
+		let title: string;
+		let subtitle: string | undefined;
+		let showAgentLine = true;
+
+		if (group.rawIssue) {
+			if (issueSummary?.title) {
+				title = issueSummary.title;
+			} else {
+				title = group.rawIssue;
+				if (!waits && claimNote) subtitle = claimNote;
+			}
+		} else if (claimNote) {
+			title = claimNote;
+		} else {
+			title = primary.title;
+			showAgentLine = groupAgents.length > 1 || pullRequests.length > 0;
+		}
+
+		if (waits) {
+			const waitingWords = groupAgents.find((agent) => agent.waits && agent.waitingWords)?.waitingWords;
+			if (waitingWords) subtitle = waitingWords;
+		}
+
+		const bucket: TeamJobRow["bucket"] = isFinished
+			? "finished"
+			: waits
+				? "waiting"
+				: "inProgress";
+
+		const row: TeamJobRow = {
+			key: group.key,
+			title,
+			...(subtitle ? { subtitle } : {}),
+			...(group.issueNumber === undefined
+				? {}
+				: { issueNumber: group.issueNumber }),
+			...(issueSummary?.url ? { issueUrl: issueSummary.url } : {}),
+			agentTitles: showAgentLine ? groupAgents.map((agent) => agent.title) : [],
+			pullRequests,
+			provider: primary.provider,
+			glyphState: glyphStateOf(groupAgents, waits),
+			waits,
+			working,
+			...(atMs === undefined ? {} : { atMs }),
+			selectKey: primary.selectKey,
+			bucket,
+		};
+
+		if (bucket === "finished") finished.push(row);
+		else if (bucket === "waiting") waiting.push(row);
+		else inProgress.push(row);
+	}
+
+	const byRecent = (left: TeamJobRow, right: TeamJobRow) =>
+		Number(left.atMs === undefined) - Number(right.atMs === undefined) ||
+		(right.atMs ?? 0) - (left.atMs ?? 0);
+
+	waiting.sort(byRecent);
+	inProgress.sort(byRecent);
+	finished.sort(byRecent);
+
+	return { waiting, inProgress, finished };
+}

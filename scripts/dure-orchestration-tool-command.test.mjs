@@ -163,35 +163,36 @@ describe("dure orchestration tool", () => {
     expect(resolve(undefined)).toEqual({ provider: "claude", receiptPath: workspaceClaude });
   });
 
-  it("uses the receipt an agy launch Dure made carries, and never looks for an install", async () => {
+  it.each(["antigravity", "cursor"])("uses the receipt a %s launch carries, without an install", async (provider) => {
     const session = sessionFixture();
     installReceipt(session.home, "claude");
     installReceipt(session.home, "codex");
+    const variable = `DURE_${provider.toUpperCase()}_ORCHESTRATION`;
     const integrationReceipt = {
-      schemaVersion: 1, provider: "antigravity", version: "fixture-v1", digest: "b".repeat(64),
+      schemaVersion: 1, provider, version: "fixture-v1", digest: "b".repeat(64),
       channel: "test", capabilities: ["event_cursor_v1"],
     };
-    const launch = { DURE_ANTIGRAVITY_ORCHESTRATION: JSON.stringify({ schemaVersion: 1, receipt: integrationReceipt,
+    const launch = { [variable]: JSON.stringify({ schemaVersion: 1, receipt: integrationReceipt,
       mcp: { command: "/fixture/node", args: [] }, lifecycle: { command: "/fixture/node", args: [] } }) };
     const resolve = (provider, environment) => resolveOrchestrationToolReceipt({
       provider, environment, homeDirectory: session.home, workspaceRoot: session.workspace,
     });
-    expect(resolve(undefined, launch)).toEqual({ provider: "antigravity", integrationReceipt });
-    expect(resolve("antigravity", launch)).toEqual({ provider: "antigravity", integrationReceipt });
+    expect(resolve(undefined, launch)).toEqual({ provider, integrationReceipt });
+    expect(resolve(provider, launch)).toEqual({ provider, integrationReceipt });
     // An explicit installed provider, or Claude Code's own shell, still reads its install.
     expect(resolve("codex", launch).provider).toBe("codex");
     expect(resolve(undefined, { ...launch, CLAUDECODE: "1" }).provider).toBe("claude");
-    expect(() => resolve("antigravity", {})).toThrow(expect.objectContaining({ code: "orchestration_integration_missing" }));
+    expect(() => resolve(provider, {})).toThrow(expect.objectContaining({ code: "orchestration_integration_missing" }));
     // An older channel's launch inherits the variable but has no inbox.
-    const older = { ...launch, DURE_ANTIGRAVITY_HOOK_PATH: "/older/channel/hook.mjs" };
-    expect(() => resolve("antigravity", older)).toThrow(expect.objectContaining({ code: "orchestration_integration_missing" }));
+    const older = { ...launch, [`DURE_${provider.toUpperCase()}_HOOK_PATH`]: "/older/channel/hook.mjs" };
+    expect(() => resolve(provider, older)).toThrow(expect.objectContaining({ code: "orchestration_integration_missing" }));
     expect(() => resolve(undefined, older)).toThrow(expect.objectContaining({ code: "orchestration_tool_provider_ambiguous" }));
-    expect(() => resolve(undefined, { DURE_ANTIGRAVITY_ORCHESTRATION: "not json" }))
+    expect(() => resolve(undefined, { [variable]: "not json" }))
       .toThrow(expect.objectContaining({ code: "orchestration_tool_provider_ambiguous" }));
 
-    // The MCP handler gets that receipt, so the Session enrolls as an antigravity one.
+    // The MCP handler gets that receipt, so the Session enrolls as the selected provider.
     const request = vi.fn(async (_endpoint, operation) => {
-      expect(operation.body.session).toMatchObject({ sessionId: "worker-session", providerId: "antigravity" });
+      expect(operation.body.session).toMatchObject({ sessionId: "worker-session", providerId: provider });
       return { receipt: session.context };
     });
     const handle = vi.fn((message, environment, dependencies) =>

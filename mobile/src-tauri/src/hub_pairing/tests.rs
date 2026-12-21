@@ -194,6 +194,7 @@ fn empty_catalog() -> HubCatalog {
         ssh_key_asks: Vec::new(),
         ssh_key_answer: false,
         personal: None,
+        agent_spawn: None,
     }
 }
 

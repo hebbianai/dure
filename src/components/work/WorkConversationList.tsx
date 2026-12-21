@@ -1,6 +1,6 @@
 import { WorkNewRow } from "./WorkNewRow";
 import { useWorkNewStore } from "@/lib/work/workNewStore";
-import { Paperclip, TriangleAlert } from "lucide-react";
+import { Paperclip, Pin, TriangleAlert } from "lucide-react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
@@ -17,7 +17,7 @@ import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 
 /** The new Work screen's list (#2651): one row for each agent the person
- * works with, what waits for them first. While they search, every agent
+ * works with, including pinned conversations. While they search, every agent
  * and conversation that matches, with nothing folded away. */
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
@@ -118,6 +118,9 @@ function WorkConversationRow({
 					<span className={cn("min-w-0 flex-1 truncate text-xs", row.waits ? "font-medium text-foreground" : "text-foreground/90")}>
 						{name}
 					</span>
+					{row.agent?.pinned && (
+						<Pin aria-label={t("spaces.pane.pinned")} className="size-3 shrink-0 text-muted-foreground" />
+					)}
 					{row.direct?.notSent && (
 						<TriangleAlert
 							aria-label={t("work.conversations.notSent")}

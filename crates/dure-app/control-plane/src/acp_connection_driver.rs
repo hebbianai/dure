@@ -16,6 +16,7 @@
 use std::ffi::OsString;
 
 mod relay;
+pub(crate) use relay::{OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
 #[cfg(test)]
 mod tests;
 

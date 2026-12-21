@@ -8,6 +8,7 @@ import { useAgentTitle } from "@/components/agents/useAgentTitle";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentBackendProfileId } from "@/lib/agents/agentBackendProfile";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { isAgentPinned } from "@/lib/agents/agentPin";
 import { agentTitle } from "@/lib/agents/agentTitle";
 import {
 	conversationPresentationRevision,
@@ -44,6 +45,7 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 	waiting: boolean;
 } {
 	const direct = useDirectConversations();
+	const pins = useStore((state) => state.pinnedPanes);
 	const agents = useStore((state) => state.agents);
 	const relations = useAgentRelations();
 	const needsPerson = useNeedsPerson();
@@ -57,10 +59,12 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 		() =>
 			workConversationList(
 				agents.map((agent): WorkListAgent => {
-					const activityAt = activityTimes.get(agent.id);
+					const activityAt = activityTimes.get(agent);
+					const profile = agentBackendProfileId(agent);
 					return {
 						id: agent.id,
-						profile: agentBackendProfileId(agent),
+						profile,
+						pinned: isAgentPinned(pins, profile, agent.id),
 						managed: relations.managerOf(agent.id) !== undefined,
 						leads: relations.managedBy(agent.id).length > 0,
 						needsPerson: needsPerson.has(agent.id),
@@ -73,7 +77,7 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 				direct.rows,
 				startedKey,
 			),
-		[agents, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey],
+		[agents, pins, relations, needsPerson, displayStates, activityTimes, direct.rows, startedKey],
 	);
 	// One that search found stays the one that shows, though the list
 	// leaves it out.
@@ -87,6 +91,11 @@ export function useWorkConversations(): WorkConversationList<WorkListAgent> & {
 }
 
 export { workRowKeyOf };
+
+/** Work and the agent's pane share the pin on its backend. */
+export function setWorkRowPinned(row: WorkRow, pinned: boolean): void {
+	if (row.agent) useStore.getState().setAgentPinned(row.agent.profile, row.agent.id, pinned);
+}
 
 /** An agent this window can't reach, or hasn't yet, is not called ended. */
 function sessionOf(state: AgentDisplayState | undefined): ListAgent["session"] {
