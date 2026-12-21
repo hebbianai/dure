@@ -25,6 +25,7 @@ const usage = {
 	modelWeekly: [],
 	otherWindows: [],
 	groupWindows: [],
+	quotaGroups: [],
 	separateLimits: [],
 	credits: null,
 	resetWindows: [],

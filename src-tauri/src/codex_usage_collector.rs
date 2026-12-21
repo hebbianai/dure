@@ -3,8 +3,10 @@
 //! 세션 JSONL은 "그 계정을 사용한 뒤"에만 갱신된다. 이 reader는 공식 Codex
 //! App Server의 `account/rateLimits/read`를 각 CODEX_HOME에서 호출해, pane이나
 //! turn을 만들지 않고 비활성 계정도 갱신한다. The schedule, the account
-//! catalog and the owner-only cache are `account_usage_collector`'s.
+//! catalog and the owner-only cache are the shared check's
+//! (`dure_provider_profile::usage_check::collector`).
 
+use dure_provider_profile::usage_check::collector::{AccountUsageReader, UsageAccount};
 use hmux_client::TerminalEnvironment;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,7 +14,6 @@ use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
-use crate::account_usage_collector::{AccountUsageReader, UsageAccount};
 use crate::login_identity::{credential_file_stamp, StoredLoginStamp};
 use crate::usage::{CodexRateLimitUsage as CodexPolledRateLimit, CodexUsageReading};
 
@@ -438,8 +439,8 @@ async fn stop_probe(child: &mut Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account_usage_collector::apply_check as apply_probe_result;
     use crate::usage::CodexUsageSnapshot;
+    use dure_provider_profile::usage_check::collector::apply_check as apply_probe_result;
 
     /// A profile with a login, read by a stand-in `codex` whose App Server
     /// answers the initialize, then runs `answers`, a shell script that reads
