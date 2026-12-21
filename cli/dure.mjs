@@ -3953,7 +3953,7 @@ async function main() {
     }
     return;
   }
-  if (["notify", "secret"].includes(cmd === "help" ? rest[0] : cmd)) {
+  if (cmd === "notify" || cmd === "secret" || (cmd === "help" && ["notify", "secret"].includes(rest[0]))) {
     const [name, args] = cmd === "help" ? [rest[0], ["--help"]] : [cmd, rest];
     process.exitCode = name === "secret" ? await (await import("./lib/secret-run-command.mjs")).runSecretCommand(args) : await (await import("./lib/notify-command.mjs")).runNotifyCommand(args, { loadDescriptor: loadServer });
     return;

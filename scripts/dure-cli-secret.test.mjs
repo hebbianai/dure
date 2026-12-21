@@ -157,14 +157,14 @@ describe("dure secret run (#2843)", () => {
   });
 
   it("a process outside the agent's session is told so", async () => {
-    const { call, output, runs } = secretRun({ answer: refusal("team_secret_refused", "not_the_agent") });
+    const { call, output, runs } = secretRun({ answer: refusal("team_refused", "not_the_agent") });
     expect(await call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
     expect(output.stderr).toContain("Only the agent's own shell");
     expect(runs).toEqual([]);
   });
 
   it("an agent whose terminal this backend did not start is told to restart it", async () => {
-    const { call, output, runs } = secretRun({ answer: refusal("team_secret_refused", "started_before") });
+    const { call, output, runs } = secretRun({ answer: refusal("team_refused", "started_before") });
     expect(await call(["run", "NPM_TOKEN=npm token", "npm", "publish"])).toBe(1);
     expect(output.stderr).toContain("This agent's terminal must be restarted to use held passwords.");
     expect(runs).toEqual([]);

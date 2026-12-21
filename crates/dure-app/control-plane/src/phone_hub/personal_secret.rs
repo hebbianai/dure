@@ -625,14 +625,13 @@ fn secrets(state: &ServiceState) -> &Secrets {
 
 fn invalid(reason: &str) -> BackendDispatchError {
     // Refusal harm (data): a value with line breaks is not the one line the filter hides.
-    BackendDispatchError::terminal("team_secret_invalid")
+    BackendDispatchError::terminal("team_request_invalid")
         .with_details(json!({ "reasonCode": reason }))
 }
 
 fn refused(reason: &str) -> BackendDispatchError {
     // Refusal harm (access): a process outside the agent's own session would get the person's secret, or a second give would swap the value the card held.
-    BackendDispatchError::terminal("team_secret_refused")
-        .with_details(json!({ "reasonCode": reason }))
+    BackendDispatchError::terminal("team_refused").with_details(json!({ "reasonCode": reason }))
 }
 
 fn agent_ref(agent: &Sender) -> Result<AgentRef, BackendDispatchError> {

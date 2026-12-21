@@ -188,7 +188,7 @@ function refusedWords(error) {
   if (code === "backend_operation_unsupported") {
     return "This host's Dure backend can't hold a secret: update Dure on this host. Nothing was asked.";
   }
-  if (code === "team_secret_refused" && REFUSED[reason]) return REFUSED[reason];
+  if (code === "team_refused" && REFUSED[reason]) return REFUSED[reason];
   return `Dure's backend did not answer the run (${reason ?? code ?? error?.code ?? "unknown"}). Nothing was asked.`;
 }
 

@@ -134,7 +134,7 @@ async fn the_value_goes_to_the_cards_command_in_the_agents_own_session_once() {
     // counts, and no answer says whether a value was the one held.
     for again in [MARKER, "another-value"] {
         let resent = secret(&state, None, give(&card, again)).await;
-        let refused = ("team_secret_refused".to_owned(), "given_already".to_owned());
+        let refused = ("team_refused".to_owned(), "given_already".to_owned());
         assert_eq!(reason(resent), refused, "{again}");
     }
     let asked = json!({ "schemaVersion": 1, "held": { "conversation": card["conversation"] } });
@@ -174,10 +174,7 @@ async fn the_value_goes_to_the_cards_command_in_the_agents_own_session_once() {
     );
     let answer = answer.await.unwrap();
     assert!(answer.get("value").is_none(), "{answer}");
-    let refused = (
-        "team_secret_refused".to_string(),
-        "not_the_agent".to_string(),
-    );
+    let refused = ("team_refused".to_string(), "not_the_agent".to_string());
     assert_eq!(reason(secret(&state, Some(400), lead_run()).await), refused);
     assert_eq!(reason(secret(&state, Some(600), lead_run()).await), refused);
     assert_eq!(reason(secret(&state, None, lead_run()).await), refused);
@@ -256,7 +253,7 @@ async fn a_value_goes_when_taken_back_and_when_its_hour_is_up() {
 async fn the_person_gives_one_line_to_an_open_card_of_their_agents() {
     let (_root, state) = setup().await;
     let card = asked(&state).await;
-    let invalid = |why: &str| ("team_secret_invalid".to_string(), why.to_string());
+    let invalid = |why: &str| ("team_request_invalid".to_string(), why.to_string());
     for (value, why) in [
         ("two\nlines", "value_lines"),
         ("abc", "value"),
@@ -268,7 +265,7 @@ async fn the_person_gives_one_line_to_an_open_card_of_their_agents() {
     }
     let not_a_card = json!({ "conversation": card["conversation"], "seq": 999_999 });
     let refused = reason(secret(&state, None, give(&not_a_card, MARKER)).await);
-    assert_eq!(refused, ("team_secret_refused".into(), "not_a_card".into()));
+    assert_eq!(refused, ("team_refused".into(), "not_a_card".into()));
     // An unreadable body is refused without a word of it.
     let unread = secret(
         &state,
@@ -289,7 +286,7 @@ async fn the_person_gives_one_line_to_an_open_card_of_their_agents() {
         .unwrap();
     assert_eq!(answer["reply"]["reply"], "posted", "{answer}");
     let settled = reason(secret(&state, None, give(&card, MARKER)).await);
-    assert_eq!(settled, ("team_secret_refused".into(), "settled".into()));
+    assert_eq!(settled, ("team_refused".into(), "settled".into()));
     let after = secret(&state, Some(300), lead_run()).await.unwrap();
     assert!(after.get("value").is_none(), "{after}");
 }
@@ -376,10 +373,7 @@ async fn the_caller_is_the_process_that_connected_and_its_session_root_a_parent(
         .spawn()
         .unwrap();
     let not_a_parent = child.id();
-    let refused = (
-        "team_secret_refused".to_string(),
-        "not_the_agent".to_string(),
-    );
+    let refused = ("team_refused".to_string(), "not_the_agent".to_string());
     let ask = |peer: Peer| {
         let state = Arc::clone(&state);
         async move { personal_secret::dispatch(&state, Some(&peer), &lead_run()).await }
@@ -410,10 +404,7 @@ async fn the_caller_is_the_process_that_connected_and_its_session_root_a_parent(
     // Without a root a test gives, the launcher is asked, never a file: it
     // started no Host for this agent's session, as after a restart.
     state.phone_hub.secrets.test().roots.clear();
-    let none = (
-        "team_secret_refused".to_string(),
-        "started_before".to_string(),
-    );
+    let none = ("team_refused".to_string(), "started_before".to_string());
     assert_eq!(reason(ask(Peer(own)).await), none);
 }
 
@@ -450,10 +441,7 @@ async fn a_command_under_the_host_started_for_the_agents_session_is_the_agents()
     child.wait().unwrap();
     let asked = asked.unwrap();
     assert!(asked["asked"]["seq"].is_u64(), "{asked}");
-    let none = (
-        "team_secret_refused".to_string(),
-        "started_before".to_string(),
-    );
+    let none = ("team_refused".to_string(), "started_before".to_string());
     assert_eq!(reason(others), none);
 }
 
