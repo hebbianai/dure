@@ -72,6 +72,7 @@ function partyAgentId(direct: DirectConversation): string | undefined {
 export function workConversationList<A extends ListAgent>(
 	agents: readonly A[],
 	directs: readonly DirectConversation[],
+	startedKey?: string,
 ): WorkConversationList<A> {
 	const byAgent = new Map<string, DirectConversation>();
 	const unmatched: DirectConversation[] = [];
@@ -95,12 +96,12 @@ export function workConversationList<A extends ListAgent>(
 		const agentId = partyAgentId(direct);
 		rows.push(row<A>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
 	}
-	rows.sort(compareRows);
+	rows.sort((a, b) => compareRows(a, b, startedKey));
 	const waiting = rows.filter((each) => each.waits).length;
 	return {
 		rows,
 		shown: Math.min(rows.length, waiting + RESTING_SHOWN),
-		every: leftOut.length === 0 ? rows : [...rows, ...leftOut].sort(compareRows),
+		every: leftOut.length === 0 ? rows : [...rows, ...leftOut].sort((a, b) => compareRows(a, b, startedKey)),
 	};
 }
 
@@ -144,8 +145,9 @@ export function rowMarkState(
  * nothing yet: a session that goes on before one this app can't reach, then
  * agents that lead others, then the one active last. The sort is stable, so
  * the rest keep the order the agents started in. */
-function compareRows(a: WorkConversationRow, b: WorkConversationRow): number {
+function compareRows(a: WorkConversationRow, b: WorkConversationRow, startedKey?: string): number {
 	return (
+		Number(b.key === startedKey) - Number(a.key === startedKey) ||
 		Number(b.waits) - Number(a.waits) ||
 		Number(a.atMs === undefined) - Number(b.atMs === undefined) ||
 		(b.atMs ?? 0) - (a.atMs ?? 0) ||
