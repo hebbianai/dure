@@ -33,7 +33,6 @@ function fixture() {
   fs.writeFileSync(path.join(repo, "qa.autorun"), "preserve checkout scenario\n");
   fs.copyFileSync(fileURLToPath(new URL("./hmux-session-conversion-smoke.sh", import.meta.url)), path.join(qa, "hmux-session-conversion-smoke.sh"));
   executable(path.join(repo, "scripts", "build-hmux-product-runtime.sh"), `#!/bin/sh\nnode -e "${record("private-build")}"\n`);
-  fs.writeFileSync(path.join(qa, "managed-claude-hook-channel-handoff-smoke.mjs"), `import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); ${record("unowned-hook")}\n`);
   executable(path.join(qa, "lib", "tauri-app-runner.sh"), `#!/bin/sh\nnode -e "${record("runner", ",layer:process.env.DURE_QA_LAYER,unique:process.env.DURE_QA_UNIQUE_APP_CHANNEL,client:process.env.DURE_QA_CLIENT,setup:process.env.DURE_QA_HOME_SETUP,source:process.env.HEBBIAN_QA_REAL_CODEX_HOME")}"\nexit "\${FIXTURE_RUNNER_STATUS:-0}"\n`);
   fs.writeFileSync(path.join(repo, "scripts", "run-with-build-storage.mjs"), `
     import { createRequire } from 'node:module';
