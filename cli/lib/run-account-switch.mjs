@@ -40,6 +40,7 @@ export async function collectRunAccountSwitch({
   // account; the backend resumes that source's conversation, as in the app.
   const closed = agentRuntimeRestartableClosedSource(observation);
   const source = closed ? undefined : observation.receipt;
+  const sourceProfile = (closed ?? source)?.executionProfile;
   const mode = closed?.interactionProfile ?? source?.authority?.interactionProfile;
   const sourceRevision = closed?.selectionRevision ?? source?.selectionRevision;
   // What Apply restarts: a stable source's provider process, which takes the
@@ -94,7 +95,7 @@ export async function collectRunAccountSwitch({
   const accountAgentRan = profile?.agentRan;
   const target = mode === "native_cli" ? "terminal" : "chat";
   const sharesConversations = accountsToShare({ profiles, target: account,
-    sourceAccount: closed ? undefined : source.executionProfile?.reference_id ?? null,
+    sourceAccount: sourceProfile && (sourceProfile.reference_id ?? null),
     labelOf: (one) => registeredAccountLabel(profiles, one) });
   // A provider's one-time notices are dialogs in its terminal.
   const firstAgent = target === "terminal" && typeof accountAgentRan === "boolean" ? { accountAgentRan } : {};
@@ -108,7 +109,7 @@ export async function collectRunAccountSwitch({
     return { requestId: id, start, retry: [...start] };
   };
   let requestId = randomUUID();
-  const left = source?.executionProfile?.reference_id;
+  const left = sourceProfile?.reference_id;
   const names = await serversStaying({ providerId: run.providerId, from: left,
     to: profile?.referenceId, backend, requestBackend });
   const leftProfile = profiles.find(({ referenceId }) => referenceId === left);

@@ -814,15 +814,24 @@ describe("Run account switching", () => {
 
   it("says which servers stay on the account a switch leaves, and asks only this computer's backend", async () => {
     const capability = "provider_credential_profile.servers.v1";
-    const leaving = ({ servers = ["linear", "sen\u200btry"], kind = "local", from = "old", answers = true } = {}) => {
+    const leaving = ({ servers = ["linear", "sen\u200btry"], kind = "local", from = "old", answers = true,
+      stopped } = {}) => {
       const f = accountFixture("codex", kind);
       f.backend.profile.expected = { ...f.backend.profile.expected, capabilities: answers ? [capability] : [] };
       f.runtime.receipt.executionProfile = from
         ? { kind: "credential_reference", reference_id: from, credential_generation: "generation-1" }
         : { kind: "provider_default" };
+      // A stopped Agent, whose source names its account from a backend since
+      // #2733 (`stopped: "named"`) and not before.
+      const closed = stopped && { schemaVersion: 1, state: "closed", agentId: f.entry.agentId,
+        operationId: "close-operation", stage: "stopped", projectionContext: f.runtime.projectionContext,
+        source: { selectionRevision: 1, interactionProfile: f.runtime.receipt.authority.interactionProfile,
+          launchSelection: { model: null, effort: null, permissionMode: "default" },
+          ...(stopped === "named" ? { executionProfile: f.runtime.receipt.executionProfile } : {}) } };
       const answer = f.requestBackend.getMockImplementation();
       const asked = [];
       f.requestBackend.mockImplementation(async (profile, request, options) => {
+        if (closed && request.operation === "agent_runtime.projection.inspect") return { result: closed };
         if (!request.operation.includes(".servers.")) return answer(profile, request);
         // A backend that doesn't answer must not hold the switch up.
         expect(options.deadlineMs).toBeLessThanOrEqual(2500);
@@ -854,6 +863,16 @@ describe("Run account switching", () => {
       expect(report.accountSwitch).toMatchObject({ state: "completed" });
       expect(report.accountSwitch).not.toHaveProperty("serversStaying");
       expect(f.asked).toHaveLength(asked);
+    }
+    // A stopped Agent's switch names them as a running one's does (#2733),
+    // and from a backend that doesn't name its account, nothing is said.
+    for (const [options, shown] of [[{ stopped: "named" }, 1], [{ stopped: "unnamed" }, 0],
+      [{ stopped: "named", from: null }, 0]]) {
+      const f = leaving(options);
+      const report = await collectRunsCommand(f);
+      expect(report.accountSwitch).toMatchObject({ state: "preview", source: "stopped" });
+      expect(formatRunsCommand(report).split("\n").filter((said) => said === line)).toHaveLength(shown);
+      expect(f.asked).toHaveLength(shown);
     }
     const many = leaving({ servers: Array.from({ length: 23 }, (_, n) => `s${n}`) });
     expect(formatRunsCommand(await collectRunsCommand(many))).toMatch(/, s19 and 3 more$/m);
@@ -1060,7 +1079,7 @@ describe("Run account switching", () => {
       expect(text).not.toContain("The switch may have happened");
     });
 
-    it("names every account a stopped Agent may have run on, since the backend doesn't say which", async () => {
+    it("names every account a stopped Agent may have run on when its backend doesn't say which, and that one when it does", async () => {
       const f = sharingFixture({ own: ["home", "work"] });
       const closed = { schemaVersion: 1, state: "closed", agentId: f.entry.agentId, operationId: "close-operation",
         stage: "stopped", projectionContext: f.runtime.projectionContext,
@@ -1081,6 +1100,16 @@ describe("Run account switching", () => {
       expect(only.sharesConversations).toMatchObject([{ account: "home", possible: true }]);
       expect(possible).toContain(EXPLAINED);
       expect(possible).toContain("It changes the account this stopped Agent last ran on, if that is home.");
+      // A backend since #2733 names the account it ran on, and the switch says which.
+      const ranOn = { kind: "credential_reference", reference_id: "home", credential_generation: "generation-1" };
+      const named = await collectRunAccountSwitch({ run: f.entry, account: "work", backend: f.backend,
+        requestBackend: f.requestBackend, observation: { ...closed, source: { ...closed.source, executionProfile: ranOn } } });
+      expect(named.sharesConversations).toEqual([expect.objectContaining({ account: "home" }),
+        expect.objectContaining({ account: "work" })]);
+      expect(named.sharesConversations.some((one) => one.possible)).toBe(false);
+      const namedText = formatRunAccountSwitch(named, { agentId: f.entry.agentId, name: "worker", selector: "worker" });
+      expect(namedText).toContain("It changes: home, work.");
+      expect(namedText).not.toContain("if that is");
     });
 
     it("says that the sharing failed, not the new account's provider, when it parks the switch", async () => {
