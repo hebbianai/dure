@@ -236,7 +236,7 @@ function DetailArea({ target, onClose }: { target: DetailTarget; onClose: () => 
         </IconButton>
       </div>
       {failure ? (
-        <GitFailureScreen failure={failure} onRefresh={() => setAttempt((n) => n + 1)} />
+        <GitFailureScreen failure={failure} hostId={target.project.sshHostId} onRefresh={() => setAttempt((n) => n + 1)} />
       ) : text === null ? (
         <p className="px-3 py-2 text-xs text-muted-foreground">{t("common.loading")}</p>
       ) : (

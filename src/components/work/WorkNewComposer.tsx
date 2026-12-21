@@ -6,6 +6,7 @@ import { markOnboardingDismissed } from "@/lib/onboarding/onboardingEntry";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { readNewAgentAttempt } from "@/lib/work/newAgentAttempt";
 import { WorkNewRecovery } from "./WorkNewRecovery";
+import { WorkNewGreeting } from "./WorkNewGreeting";
 import {
 	type ReactNode,
 	useRef,
@@ -34,6 +35,8 @@ import {
 	DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { QuickDispatchFolderDialog } from "@/components/agents/quickDispatch/QuickDispatchFolderDialog";
+import { ProviderPreflightError } from "@/lib/agents/providerPreflight";
+import { preflightDisplay } from "@/lib/agents/providerPreflightStatus";
 import { t } from "@/lib/i18n";
 import {
 	draftAt,
@@ -56,6 +59,13 @@ import { WorkNewRunLine } from "./WorkNewRunLine";
 import { directConversations } from "@/lib/team/direct/appDirectConversations";
 import { inspectLocalProject } from "@/lib/spaces/projectAdd";
 import { useRowName } from "./useWorkConversations";
+
+function launchErrorText(cause: unknown): string {
+	if (cause instanceof ProviderPreflightError) {
+		return preflightDisplay(cause.preflight).detail ?? cause.message;
+	}
+	return cause instanceof Error ? cause.message : String(cause);
+}
 
 export function WorkNewComposer(props: {
 	launch?: StartNewAgent;
@@ -196,8 +206,10 @@ function NewComposer({
 				if (cause.draft)
 					changeDraft({ body: cause.draft.body, files: cause.draft.files });
 			}
-			setCause(cause instanceof NewAgentNotStarted ? cause.cause : cause);
-			setError(cause instanceof Error ? cause.message : String(cause));
+			const unwrapped =
+				cause instanceof NewAgentNotStarted ? cause.cause : cause;
+			setCause(unwrapped);
+			setError(launchErrorText(unwrapped));
 			changeDraft({ sending: false });
 		} finally {
 			setChecking(false);
@@ -241,6 +253,7 @@ function NewComposer({
 	};
 	return (
 		<>
+			{!shown.body.trim() && shown.files.length === 0 && !state.attempt && <WorkNewGreeting />}
 			<ChatComposerShell
 				onSubmit={() => void submit()}
 				notices={
@@ -298,9 +311,7 @@ function NewComposer({
 							onBusyChange={(sending) => changeDraft({ sending })}
 							onError={(cause) => {
 								setCause(cause);
-								setError(
-									cause instanceof Error ? cause.message : String(cause),
-								);
+								setError(launchErrorText(cause));
 							}}
 						/>
 						{state.lead && (

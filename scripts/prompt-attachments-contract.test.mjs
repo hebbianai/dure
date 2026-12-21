@@ -31,4 +31,17 @@ describe("a prompt with attached files", () => {
     expect(split.body).toBe(body);
     expect(split.attachments.map(({ path }) => path)).toEqual(paths);
   });
+
+  it("extracts file names from Windows drive, UNC, and Unix paths", () => {
+    const prompt = buildPromptWithAttachments("look", [
+      "C:\\Users\\a b\\.dure\\chat-attachments\\s1\\shot 1.png",
+      "\\\\server\\share\\.dure\\shot 2.jpg",
+      "/home/a/my\\shot 3.png",
+    ]);
+    expect(splitPromptAttachments(prompt).attachments.map(({ fileName }) => fileName)).toEqual([
+      "shot 1.png",
+      "shot 2.jpg",
+      "my\\shot 3.png",
+    ]);
+  });
 });

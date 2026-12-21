@@ -1296,15 +1296,19 @@ where
                 "details": { "disposition": "retry_same" }
             })),
             Ok(permit) => {
+                let started = std::time::Instant::now();
                 let opened =
                     timeout(REQUEST_DEADLINE, open(Arc::clone(&state), request.body)).await;
                 drop(permit);
                 match opened {
-                    Err(_) => error(json!({
-                        "code": "backend_request_deadline_exceeded",
-                        "message": "backend request deadline exceeded",
-                        "details": { "disposition": "retry_same" }
-                    })),
+                    Err(_) => {
+                        crate::log_request_deadline_exceeded(&request.operation, started.elapsed());
+                        error(json!({
+                            "code": "backend_request_deadline_exceeded",
+                            "message": "backend request deadline exceeded",
+                            "details": { "disposition": "retry_same" }
+                        }))
+                    }
                     Ok(Err(failure)) => error(backend_error_body(failure)),
                     Ok(Ok((result, opened))) => {
                         match Arc::clone(&state.subscription_slots).try_acquire_owned() {

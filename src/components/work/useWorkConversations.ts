@@ -13,6 +13,7 @@ import {
 	subscribeConversationPresentation,
 } from "@/lib/agents/chat/conversationPresentationState";
 import { directConversations, useDirectConversations } from "@/lib/team/direct/appDirectConversations";
+import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { workRowKeyOf } from "@/lib/work/agentInWork";
 import {
 	type ListAgent,
@@ -33,7 +34,7 @@ export interface WorkListAgent extends ListAgent {
 	app: Agent;
 }
 
-export type WorkRow = WorkConversationRow<WorkListAgent>;
+export type WorkRow = WorkConversationRow<WorkListAgent, DirectConversation>;
 
 /** The new Work screen's one list (#2651), over the person's conversations
  * with their agents on every backend and the agents this app runs, and the
@@ -76,7 +77,7 @@ export function useWorkConversations() {
 		organizationOf: (profile) => directConversations().workspaceOf(profile)?.organization,
 		reading: direct.sources.length === 0 || direct.sources.some(({ state }) => state === "reading"),
 	});
-	return { ...list, choices, selected, waiting };
+	return { ...list, choices, selected, waiting, direct };
 }
 
 export { workRowKeyOf };

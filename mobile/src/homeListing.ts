@@ -6,11 +6,10 @@
  */
 
 import type { RestSighting } from "@/lib/agents/agentIdle";
-import { recentList, recentKey } from "@/lib/team/recentConversations";
-import { type HubSessions, heldAgentKey, mergeLayouts, type UnifiedSource } from "./allSessions";
+import { recentKey, recentList } from "@/lib/team/recentConversations";
+import { type HubSessions, heldAgentKey, mergeLayouts, sourceOpenable, type UnifiedSource } from "./allSessions";
 import { mergeSessions } from "./census";
-import { homeRows, nextHomeRests } from "./homeProjection";
-import { agentWay } from "./homeTalks";
+import { type HomeRow, homeRows, markedAgentId, nextHomeRests } from "./homeProjection";
 import { heldAccounts, oneOfEachAccount } from "./hostAccounts";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import { hubTitle } from "./hubs";
@@ -18,6 +17,22 @@ import type { HubLayout, HubRow, ServerRow } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { createPersonalInbox } from "./personalInbox";
 import { watchCommands } from "./watchCommands";
+
+/** The way from a conversation to its agent: its project, and its session,
+ * where home lists the agent and its session opens. */
+function agentWay(
+	rows: readonly HomeRow[],
+	agentId: string,
+	open: (source: UnifiedSource) => void,
+): { readonly project?: string; readonly open?: () => void } {
+	const view = rows.find((row) => markedAgentId(row) === agentId);
+	if (!view) return {};
+	const { source } = view.row;
+	return {
+		...(view.projectName ? { project: view.projectName } : {}),
+		...(sourceOpenable(source) ? { open: () => open(source) } : {}),
+	};
+}
 
 /** What of the app's state home's list is made of. */
 interface ListingState {
@@ -72,7 +87,7 @@ export function createHomeListing(state: () => ListingState, said: (hubId: strin
 		rows: () => homeRows(current(), Date.now()).rows,
 		/** The way from a conversation to its agent (`agentWay`). */
 		agentWay: (agentId: string, open: (source: UnifiedSource) => void) =>
-			agentWay(homeRows(current(), Date.now()).rows, agentId, open),
+			agentWay(homeRows(current(), Date.now(), true).rows, agentId, open),
 		/** The key of an agent on a full Host's account, by the hub and session
 		 * its screen came from (`heldAgentKey`). */
 		heldAgent: (hubId: string, sessionId: string) => heldAgentKey(current(), hubId, sessionId),

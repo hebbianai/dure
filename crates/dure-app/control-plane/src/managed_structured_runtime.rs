@@ -1065,6 +1065,31 @@ where
         if current != *binding {
             return Err(conflict());
         }
+        // Validate a Codex account switch's target login before stopping the
+        // running Chat, so switching to a signed-out login retains the source
+        // instead of parking the agent in repair_required (#2816).
+        if self.configuration.provider.kind == ManagedProviderKind::Codex
+            && transition.intent.target_interaction_profile
+                == dure_app::AgentInteractionProfileV1::StructuredProtocol
+            && transition.intent.target_provider_id() == &binding.provider_id
+            && transition.intent.target_execution_profile != binding.execution_profile
+        {
+            let prepared = self
+                .prepare_credential(
+                    &binding.provider_id,
+                    &transition.intent.target_execution_profile,
+                )
+                .await
+                .map_err(Error::retaining_source)?;
+            if let Ok(executable) = self.configuration.provider.current() {
+                crate::codex_structured_connection::confirm_target_login(
+                    &executable,
+                    &prepared.environment,
+                    prepared.expected_home.as_deref(),
+                )
+                .await?;
+            }
+        }
         let mut target_binding = binding.clone();
         target_binding.runtime = transition_runtime(transition);
         let target_files = runtime_files(&self.configuration, &target_binding)?;
