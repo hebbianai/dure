@@ -131,6 +131,9 @@ mod tests {
         let hub = TestHub::start(|services| services.serving_agent_spawn(backend.clone()));
         let mut phone = hub.ask(HubRequest::AgentSpawnStartV1);
         hub.remove_phone();
+        // End the live permission as removal does, but keep the socket so the
+        // test observes the refusal after the body instead of a disconnect.
+        hub.connections().let_go_of_all();
         let body = json!({"schemaVersion":1,"idempotencyKey":"same","note":"Keep it","place":{"kind":"no_project"}});
         phone
             .write_all(&wire::encode_request(&body, Ask::Start).unwrap())
@@ -138,7 +141,8 @@ mod tests {
         phone.flush().unwrap();
         let answer = wire::read_answer(&mut phone).unwrap();
         assert!(
-            matches!(answer.outcome, Outcome::Error(Failure { code, .. }) if code == "phone_not_paired")
+            matches!(&answer.outcome, Outcome::Error(Failure { code, .. }) if code == "phone_not_paired"),
+            "{answer:?}"
         );
         assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
     }
