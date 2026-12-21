@@ -1,13 +1,13 @@
 //! What recovery does next with a runtime its account switch started, and
 //! when it looks at that runtime again.
 
-use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::collections::BTreeSet;
+use std::time::Duration;
 
 use dure_app::{AgentIdV1, AgentRecoveryStopV1};
 
 use crate::hmux_session_inspection::HmuxSessionInspection;
+use crate::host_pass::{HostReading, KeptInspections};
 
 /// What the Host shows of a runtime the account switch started.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,35 +92,30 @@ const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
 
 /// The runtimes recovery waits on and what their Hosts last showed.
 /// Recovery's reader of the Host pass compares them with what the pass
-/// reads, and wakes the owner for a change instead of on every pass. In
+/// reads through the shared [`KeptInspections`] record (#2172), and wakes
+/// the owner for a change or missing Host instead of on every pass. In
 /// memory only: a restarted backend looks at each once and waits again.
 #[derive(Default)]
-pub(crate) struct TargetWatches(Mutex<BTreeMap<AgentIdV1, TargetWatch>>);
+pub(crate) struct TargetWatches(KeptInspections<TargetWatch>);
 
 struct TargetWatch {
     terminal_epoch: String,
     /// The Host's runtime revision, or `None` while it has not answered.
     revision: Option<String>,
     engaged_after_turns: Option<u64>,
-    looked_at: Instant,
 }
 
 impl TargetWatches {
-    fn with<T>(&self, work: impl FnOnce(&mut BTreeMap<AgentIdV1, TargetWatch>) -> T) -> T {
-        work(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
     pub(super) fn engaged_after_turns(
         &self,
         agent_id: &AgentIdV1,
         terminal_epoch: &str,
     ) -> Option<u64> {
-        self.with(|watches| {
-            watches
-                .get(agent_id)
-                .filter(|watch| watch.terminal_epoch == terminal_epoch)?
-                .engaged_after_turns
-        })
+        self.0.inspect(agent_id, |watch, _| {
+            (watch.terminal_epoch == terminal_epoch)
+                .then_some(watch.engaged_after_turns)
+                .flatten()
+        })?
     }
 
     /// Waits on what the owner just saw. A Host that did not answer keeps
@@ -131,51 +126,65 @@ impl TargetWatches {
         terminal_epoch: &str,
         seen: Option<(&HmuxSessionInspection, TargetFacts)>,
     ) {
-        self.with(|watches| {
-            let before = watches
-                .remove(agent_id)
-                .filter(|watch| watch.terminal_epoch == terminal_epoch);
+        let engaged_now = seen
+            .filter(|(_, facts)| facts.awaits_person || facts.working)
+            .map(|(_, facts)| facts.completed_turns);
+        let seen_revision = seen
+            .and_then(|(inspection, _)| inspection.runtime_revision())
+            .map(str::to_owned);
+        self.0.upsert(agent_id.clone(), |before| {
+            let before = before.filter(|watch| watch.terminal_epoch == terminal_epoch);
             let (revision, engaged_after_turns) = before
                 .map(|watch| (watch.revision, watch.engaged_after_turns))
                 .unwrap_or_default();
-            let engaged_now = seen
-                .filter(|(_, facts)| facts.awaits_person || facts.working)
-                .map(|(_, facts)| facts.completed_turns);
-            watches.insert(
-                agent_id.clone(),
-                TargetWatch {
-                    terminal_epoch: terminal_epoch.to_owned(),
-                    revision: seen
-                        .and_then(|(inspection, _)| inspection.runtime_revision())
-                        .map(str::to_owned)
-                        .or(revision),
-                    engaged_after_turns: engaged_after_turns.or(engaged_now),
-                    looked_at: Instant::now(),
-                },
-            );
+            TargetWatch {
+                terminal_epoch: terminal_epoch.to_owned(),
+                revision: seen_revision.or(revision),
+                engaged_after_turns: engaged_after_turns.or(engaged_now),
+            }
         });
     }
 
     pub(super) fn settle(&self, agent_id: &AgentIdV1) {
-        self.with(|watches| watches.remove(agent_id));
+        self.0.remove(agent_id);
     }
 
     /// Whether the Host pass's reading decides when the owner looks again.
     pub(super) fn watches(&self, agent_id: &AgentIdV1, terminal_epoch: &str) -> bool {
-        self.with(|watches| {
-            watches.get(agent_id).is_some_and(|watch| {
-                watch.terminal_epoch == terminal_epoch && watch.looked_at.elapsed() < LOOK_AGAIN
+        self.0
+            .inspect(agent_id, |watch, held_at| {
+                watch.terminal_epoch == terminal_epoch && held_at.elapsed() < LOOK_AGAIN
             })
-        })
+            .unwrap_or(false)
     }
 
     /// Whether a probe of a watched Host shows what the owner already saw.
+    #[cfg(test)]
     pub(super) fn saw(&self, agent_id: &AgentIdV1, revision: &str) -> bool {
-        self.with(|watches| {
-            watches
-                .get(agent_id)
-                .is_some_and(|watch| watch.revision.as_deref() == Some(revision))
+        self.0
+            .inspect(agent_id, |watch, _| {
+                watch.revision.as_deref() == Some(revision)
+            })
+            .unwrap_or(false)
+    }
+
+    /// Compares a Host pass reading against the watched Host's kept revision.
+    /// Returns `true` when unchanged; marks the Agent due when changed.
+    pub(super) fn read(&self, reading: &HostReading) -> bool {
+        self.0.read(reading, |watch, reading| {
+            watch.terminal_epoch == reading.terminal_epoch()
+                && watch.revision.as_deref() == Some(reading.runtime.revision())
         })
+    }
+
+    /// Finishes one pass over watched Hosts using the shared complete-pass
+    /// rule, returning every watched Agent that is now due.
+    pub(super) fn finish(
+        &self,
+        unchanged: &BTreeSet<AgentIdV1>,
+        complete: bool,
+    ) -> BTreeSet<AgentIdV1> {
+        self.0.finish_and_drain_due(unchanged, complete)
     }
 }
 
@@ -272,8 +281,7 @@ mod tests {
         assert!(watches.watches(&agent, "terminal-1"));
         assert!(!watches.watches(&agent, "terminal-2"));
         assert!(!watches.saw(&agent, "3"), "anything it shows is news");
-        watches.with(|watches| {
-            let watch = watches.get_mut(&agent).unwrap();
+        watches.0.mutate_value(&agent, |watch| {
             watch.revision = Some("3".into());
             watch.engaged_after_turns = Some(1);
         });

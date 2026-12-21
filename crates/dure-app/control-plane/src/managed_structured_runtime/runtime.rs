@@ -1,6 +1,11 @@
 use super::*;
+use cloud::require_local;
 
 impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainStore> {
+    fn cloud_preflight(&self) -> StructuredProviderRuntimeFuture<'_, ()> {
+        Box::pin(cloud::preflight(&self.configuration.provider))
+    }
+
     fn begin_ending(&self) {
         self.begin_ending();
     }
@@ -37,6 +42,7 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         environment: ProviderStateEnvironment,
     ) -> StructuredProviderRuntimeFuture<'a, StructuredProviderWorkspaceOpenReceiptV1> {
         Box::pin(async move {
+            require_local(&self.store, &request.agent_id).await?;
             self.workspace_move_availability()?;
             if transition
                 .intent
@@ -88,7 +94,13 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         &self,
         request: StructuredProviderOpenRequestV1,
     ) -> StructuredProviderRuntimeFuture<'_, AgentInteractionBindingV1> {
-        Box::pin(self.open_runtime(request))
+        Box::pin(async move {
+            if let Some(run) = cloud::run(&self.store, &request.agent_id).await? {
+                let binding = self.ensure_binding(&request).await?;
+                return self.open_cloud(binding, run).await;
+            }
+            self.open_runtime(request).await
+        })
     }
 
     fn attach_existing<'a>(
@@ -96,7 +108,17 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         selection: &'a dure_app::AgentRuntimeSelectionV1,
         binding: &'a AgentInteractionBindingV1,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
-        Box::pin(self.attach_existing_runtime(selection, binding))
+        Box::pin(async move {
+            if let Some(run) = cloud::run(&self.store, &selection.agent_id).await? {
+                if selection.agent_id != binding.agent_id
+                    || selection.execution_profile != binding.execution_profile
+                {
+                    return Err(conflict());
+                }
+                return self.open_cloud(binding.clone(), run).await;
+            }
+            self.attach_existing_runtime(selection, binding).await
+        })
     }
 
     fn open_replacement<'a>(
@@ -105,7 +127,11 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         transition: &'a AgentRuntimeTransitionRecordV1,
         provider_state_environment: ProviderStateEnvironment,
     ) -> StructuredProviderRuntimeFuture<'a, AgentInteractionBindingV1> {
-        Box::pin(self.open_replacement_runtime(request, transition, provider_state_environment))
+        Box::pin(async move {
+            require_local(&self.store, &request.agent_id).await?;
+            self.open_replacement_runtime(request, transition, provider_state_environment)
+                .await
+        })
     }
 
     fn stop_replacement_source<'a>(
@@ -126,7 +152,12 @@ impl StructuredProviderRuntime for ManagedStructuredRuntimeManager<SqliteDomainS
         &'a self,
         binding: &'a AgentInteractionBindingV1,
     ) -> crate::structured_provider_runtime::StructuredStopFuture<'a> {
-        Box::pin(self.stop_binding(binding, false))
+        Box::pin(async move {
+            if cloud::run(&self.store, &binding.agent_id).await?.is_some() {
+                return self.stop_cloud(binding).await;
+            }
+            self.stop_binding(binding, false).await
+        })
     }
 
     fn source_activity<'a>(

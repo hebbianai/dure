@@ -7,6 +7,7 @@ import {
 } from "@/lib/agents/relations/shellRelationNodes";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
@@ -339,7 +340,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		}));
 
 		useWorkViewStore.setState({ ...WORK_VIEW_DEFAULT, selected: shellKey });
-		useWindowSidebarStore.getState().setTab("work");
+		openWorkColumnsForQa();
 		await settle(`The ${theme} Work view did not settle`, () => {
 			const facts = workFacts(shellKey);
 			lastFacts = facts;

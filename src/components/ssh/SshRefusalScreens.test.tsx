@@ -14,7 +14,10 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/ipc/dureWorkspaceEnvironment", () => ({
 	listEnvironments: async () => ({ proAvailable: true, environments: [ENVIRONMENT] }),
 }));
-vi.mock("@/lib/environments/connectWorkspaceEnvironment", () => ({ connectWorkspaceEnvironment: mocks.connect }));
+vi.mock("@/lib/environments/connectWorkspaceEnvironment", async (original) => ({
+	...(await original<typeof import("@/lib/environments/connectWorkspaceEnvironment")>()),
+	connectWorkspaceEnvironment: mocks.connect,
+}));
 vi.mock("@/lib/workspace/dock/typedCommandTerminal", () => ({ typedCommandTerminal: mocks.typed }));
 vi.mock("@tauri-apps/api/core", () => ({
 	invoke: mocks.invoke,
@@ -32,6 +35,7 @@ import { GitFailureNote } from "@/components/scm/GitFailureNote";
 import { EnvironmentsPage } from "@/components/settings/EnvironmentsPage";
 import { AddRemoteProjectDialog } from "@/components/ssh/SshHostDialogs";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { WorkspaceEnvironmentConnectError } from "@/lib/environments/connectWorkspaceEnvironment";
 import type { WorkspaceEnvironment } from "@/lib/environments/workspaceEnvironmentContract";
 import { setLang } from "@/lib/i18n";
 import { actionError } from "@/lib/scm/desktopGit";
@@ -171,6 +175,24 @@ it("a VM environment opened from Settings, which its key card needs out of the w
 	await waitFor(() => expect(mocks.connect).toHaveBeenCalledTimes(2));
 	expect(mocks.connect).toHaveBeenLastCalledWith(ENVIRONMENT);
 	expect(screen.queryByText(REASON)).toBeNull();
+});
+
+it("a VM environment opened from Settings offers Check in Dure even when another Host shares its address", async () => {
+	const second = { ...HOST, id: "h-2", name: "H2" } as SshHostConfig;
+	useStore.setState({ sshHosts: [HOST, second] });
+	mocks.connect
+		.mockReset()
+		.mockRejectedValueOnce(new WorkspaceEnvironmentConnectError(second.id, TEXT));
+	render(
+		<Dialog open>
+			<DialogContent>
+				<EnvironmentsPage onClose={vi.fn()} />
+			</DialogContent>
+		</Dialog>,
+	);
+	fireEvent.click(await screen.findByRole("button", { name: "Open workspace" }));
+	await expectNotice();
+	expect(screen.getByRole("button", { name: "Check in Dure" })).toBeTruthy();
 });
 
 it("a file dropped on the Files sidebar", async () => {

@@ -4,8 +4,8 @@ import { compareRecentActivity } from "@/lib/agents/agentIdle";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { matchesSpacesQuery, normalizeSpacesQuery } from "@/lib/spaces/spacesSearch";
-import type { DirectConversation } from "@/lib/team/direct/directConversations";
 import { waitsForPerson } from "@/lib/team/recentConversations";
+import type { TeamRecentConversation } from "@/lib/team/teamModel";
 import type { WorkOpening } from "@/lib/work/workConversationStore";
 
 /** What the list needs of one of the app's agents. */
@@ -13,8 +13,13 @@ export interface ListAgent {
 	id: string;
 	/** The backend that runs it, as a direct conversation's source names it. */
 	profile: string;
+	/** The person pinned it: its place among the pinned ones, from 0. */
+	pinned?: number;
 	/** It has a manager. */
 	managed: boolean;
+	/** The row (`agentKey`) of the agent that manages it. That one may run on
+	 * another backend: a server's worker under this computer's lead. */
+	lead?: string;
 	/** It has agents under it. */
 	leads: boolean;
 	/** A question or an approval in its own dialog that only the person can
@@ -30,11 +35,22 @@ export interface ListAgent {
 	startedAt?: number;
 }
 
+/** What the list needs of a conversation with the person: the desktop's
+ * `DirectConversation`, or the phone's conversation of a computer. */
+export interface ListDirect extends TeamRecentConversation {
+	/** Names it among all backends'. */
+	key: string;
+	/** The backend that keeps it. */
+	source: { profile: string };
+	/** Words the person sent that did not go out; the desktop keeps these. */
+	notSent?: boolean;
+}
+
 /** One row: an agent, its conversation with the person, or both. */
-export interface WorkConversationRow<A extends ListAgent = ListAgent> {
+export interface WorkConversationRow<A extends ListAgent = ListAgent, D extends ListDirect = ListDirect> {
 	key: string;
 	agent?: A;
-	direct?: DirectConversation;
+	direct?: D;
 	/** Something waits for the person: words not read yet, a question still
 	 * open, or a question or approval in the agent's own dialog. */
 	waits: boolean;
@@ -42,42 +58,58 @@ export interface WorkConversationRow<A extends ListAgent = ListAgent> {
 	atMs?: number;
 }
 
-export interface WorkConversationList<A extends ListAgent = ListAgent> {
-	rows: readonly WorkConversationRow<A>[];
-	/** How many of `rows` show before "Show all". */
-	shown: number;
+export interface WorkConversationList<A extends ListAgent = ListAgent, D extends ListDirect = ListDirect> {
+	rows: readonly WorkConversationRow<A, D>[];
 	/** `rows`, and the agents the list leaves out: ended ones that said
 	 * nothing. Search finds among these, and the one that shows is one of
 	 * them. In the same order. */
-	every: readonly WorkConversationRow<A>[];
+	every: readonly WorkConversationRow<A, D>[];
 }
 
-/** How many rows that don't wait show before "Show all". */
+/** How many rows of one group show before "Show all". */
 export const RESTING_SHOWN = 8;
 
 /** An agent among all backends': two may have the same id. */
+/** What the list calls a row: the app's `title` for its agent, else the name
+ * its conversation gives it. */
+export function workRowName(row: WorkConversationRow | undefined, title: string | undefined): string {
+	const party = row?.direct?.with.find((each) => each.kind === "agent");
+	return title ?? party?.name ?? party?.agentId ?? "";
+}
+
 export function agentKey(profile: string, agentId: string): string {
 	return `${profile}\n${agentId}`;
 }
 
 /** The agent a direct conversation is with, by its id on the
  * conversation's backend. */
-function partyAgentId(direct: DirectConversation): string | undefined {
+function partyAgentId(direct: ListDirect): string | undefined {
 	return direct.with.find((party) => party.kind === "agent" && party.agentId)?.agentId;
 }
 
+/** The person's conversation with the agent `agentId` of the backend
+ * `profile`: the newest, as its row shows it. */
+export function directOfAgent<D extends ListDirect>(
+	directs: readonly D[],
+	profile: string,
+	agentId: string,
+): D | undefined {
+	return directs.find((direct) => direct.source.profile === profile && partyAgentId(direct) === agentId);
+}
+
 /** Every agent whose session didn't end: the person can talk to it. Nothing
- * else decides, not who started it, its folder or whether it spoke yet. An
- * ended one stays while it has words for the person or waits for them. A
+ * else decides, not who started it, its folder or whether it spoke yet. A
+ * pinned agent stays even after its session ends, as does one with words
+ * for the person or a question waiting for them. A
  * conversation whose agent this app doesn't list stays in the list. In
  * `compareRows`' order. */
-export function workConversationList<A extends ListAgent>(
+export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	agents: readonly A[],
-	directs: readonly DirectConversation[],
+	directs: readonly D[],
 	startedKey?: string,
-): WorkConversationList<A> {
-	const byAgent = new Map<string, DirectConversation>();
-	const unmatched: DirectConversation[] = [];
+): WorkConversationList<A, D> {
+	const byAgent = new Map<string, D>();
+	const unmatched: D[] = [];
 	const known = new Set(agents.map((agent) => agentKey(agent.profile, agent.id)));
 	for (const direct of directs) {
 		const agentId = partyAgentId(direct);
@@ -85,24 +117,23 @@ export function workConversationList<A extends ListAgent>(
 		if (key !== undefined && known.has(key) && !byAgent.has(key)) byAgent.set(key, direct);
 		else unmatched.push(direct);
 	}
-	const rows: WorkConversationRow<A>[] = [];
-	const leftOut: WorkConversationRow<A>[] = [];
+	const rows: WorkConversationRow<A, D>[] = [];
+	const leftOut: WorkConversationRow<A, D>[] = [];
 	for (const agent of agents) {
 		const direct = byAgent.get(agentKey(agent.profile, agent.id));
-		const into = agent.session !== "ended" || direct || agent.needsPerson ? rows : leftOut;
+		const into =
+			agent.pinned !== undefined || agent.session !== "ended" || direct || agent.needsPerson ? rows : leftOut;
 		into.push(row(agentKey(agent.profile, agent.id), agent, direct));
 	}
 	// The same key as when the app lists its agent: a row stays the one
 	// chosen when the agent comes or goes.
 	for (const direct of unmatched) {
 		const agentId = partyAgentId(direct);
-		rows.push(row<A>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
+		rows.push(row<A, D>(agentId === undefined ? direct.key : agentKey(direct.source.profile, agentId), undefined, direct));
 	}
 	rows.sort((a, b) => compareRows(a, b, startedKey));
-	const waiting = rows.filter((each) => each.waits).length;
 	return {
 		rows,
-		shown: Math.min(rows.length, waiting + RESTING_SHOWN),
 		every: leftOut.length === 0 ? rows : [...rows, ...leftOut].sort((a, b) => compareRows(a, b, startedKey)),
 	};
 }
@@ -117,11 +148,11 @@ export interface RowAgentWords {
  * project, the name its conversation gives it, or the newest words said.
  * It matches as Spaces search does (`spacesSearch.ts`). Nothing to search
  * for finds every row. */
-export function findWorkConversations<A extends ListAgent>(
-	every: readonly WorkConversationRow<A>[],
+export function findWorkConversations<A extends ListAgent, D extends ListDirect>(
+	every: readonly WorkConversationRow<A, D>[],
 	query: string,
-	wordsOf: (row: WorkConversationRow<A>) => RowAgentWords,
-): readonly WorkConversationRow<A>[] {
+	wordsOf: (row: WorkConversationRow<A, D>) => RowAgentWords,
+): readonly WorkConversationRow<A, D>[] {
 	const normalized = normalizeSpacesQuery(query);
 	if (!normalized) return every;
 	return every.filter((each) => {
@@ -152,7 +183,9 @@ function placedAt(row: WorkConversationRow): number | undefined {
 
 /** The conversation the person just started (`startedKey`) comes before
  * all. Then what waits, then the newest words, a new agent among them by
- * when it was made. Among those that said nothing yet and whose making
+ * when it was made. A pin doesn't move a row here: the pinned ones get
+ * their own group (`organizeWorkRows`), after what waits. Among those that
+ * said nothing yet and whose making
  * wasn't recorded: a session that goes on before one this app can't reach,
  * then agents that lead others, then the one active last. The sort is
  * stable, so the rest keep the order the agents started in. */
@@ -170,11 +203,11 @@ function compareRows(a: WorkConversationRow, b: WorkConversationRow, startedKey?
 	);
 }
 
-function row<A extends ListAgent>(
+function row<A extends ListAgent, D extends ListDirect>(
 	key: string,
 	agent: A | undefined,
-	direct: DirectConversation | undefined,
-): WorkConversationRow<A> {
+	direct: D | undefined,
+): WorkConversationRow<A, D> {
 	const waits = agent?.needsPerson === true || (direct !== undefined && waitsForPerson(direct));
 	const atMs = direct?.newest.atMs;
 	return {

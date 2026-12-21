@@ -776,6 +776,7 @@ pub(super) fn listing_on(conversations: &[&Conversation], next: Option<ResourceI
 pub(super) fn messages_page(messages: Vec<Message>) -> Value {
     answered(Answer::Messages(MessagePage {
         messages,
+        receipts: Vec::new(),
         more: true,
         following: None,
     }))

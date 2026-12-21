@@ -1,13 +1,18 @@
-// The Work conversation's right side (#2651) with its tabs Work and About,
-// over the canned backend of `pnpm ui:capture`. `?scene=` picks the open tab:
-// `work` (the default) shows a real live session transcript with a running step
-// beside the conversation; `about` shows the agent's details and actions.
+// The Work conversation's right side (#2651) with its tabs Work, Team, Files,
+// and About, over the canned backend of `pnpm ui:capture`. `?scene=` picks what
+// shows: `work` (the default) shows a real live session transcript with a
+// running step; `about` shows the agent's details and actions; `team` shows a
+// lead agent's Team tab with one row per job (Waits for you, In progress, and
+// Finished folded); `files` shows the Files tab; `file-preview` shows an
+// in-side file preview; `restore` uses the window's saved state, including a
+// closed panel.
 import { useMemo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TeamChannelsProvider } from "@/components/team/TeamChannelsContext";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import type { WorkRow } from "@/components/work/useWorkConversations";
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { setLang } from "@/lib/i18n";
 import { exposeQaHarnessGlobals } from "@/lib/qa/qaHarnessGlobals";
 import { channelsActions, channelsSnapshot } from "@/lib/team/client/channelsSource";
@@ -25,10 +30,9 @@ setLang("en");
 exposeQaHarnessGlobals(window, useStore, undefined);
 
 const ORG = "org-personal";
-const CONVERSATION = "dm-login-fix";
 const PROVIDER_CONVERSATION_ID = "conv-login-fix-1";
 const TERMINAL_EPOCH = "epoch-login-fix-1";
-const NOW = Date.UTC(2026, 11, 21, 18, 44, 0);
+const NOW = Date.UTC(2026, 11, 21, 18, 45, 0);
 
 const project: Project = {
 	id: "proj-dure",
@@ -50,30 +54,40 @@ const leadAgent: Agent = {
 	branch: "main",
 };
 
-const workerAgent: Agent = {
-	id: "agent-login-fix",
-	name: "login-fix",
+const childOfLead = (
+	id: string,
+	name: string,
+	provider: Agent["provider"],
+	branch?: string,
+): Agent => ({
+	id,
+	name,
 	nameSupplied: true,
-	provider: "claude",
+	provider,
 	projectId: project.id,
-	sessionId: "session-login-fix",
+	sessionId: `session-${id}`,
 	sessionKind: "pty",
-	conversationId: PROVIDER_CONVERSATION_ID,
-	worktreePath: "/Users/dev/dure/.worktrees/login-fix",
-	branch: "login-fix",
+	worktreePath: `/Users/dev/dure/.worktrees/${name}`,
+	branch: branch ?? "",
 	accountId: "acc-work",
 	runParent: { agentId: leadAgent.id },
+});
+
+const tokenMigration = childOfLead("agent-token-migration", "token-migration", "claude", "agent/token-migration");
+const loginFix: Agent = {
+	...childOfLead("agent-login-fix", "login-fix", "claude", "login-fix"),
+	conversationId: PROVIDER_CONVERSATION_ID,
 	runtimeBinding: {
 		schemaVersion: 1,
 		runtime: "hmux_managed_v1",
 		source: "local",
 		hostId: "local",
-		sessionId: "session-login-fix",
+		sessionId: "session-agent-login-fix",
 		workspaceId: "workspace-dure",
 		conversationIdentity: {
 			schemaVersion: 1,
 			terminalEpoch: TERMINAL_EPOCH,
-			sessionId: "session-login-fix",
+			sessionId: "session-agent-login-fix",
 			workspaceId: "workspace-dure",
 			revision: "2",
 			observedThroughOutputSeq: "12",
@@ -83,11 +97,178 @@ const workerAgent: Agent = {
 		},
 	},
 };
+const benchRunner = childOfLead("agent-bench-runner", "bench-runner", "codex", "agent/faster-start");
+const loginTests = childOfLead("agent-login-tests", "login-tests", "codex", "agent/faster-start");
+const sessionCleanup = childOfLead("agent-session-cleanup", "session-cleanup", "claude", "agent/session-cleanup");
+const docsSite = childOfLead("agent-docs-site", "docs-site", "claude", "agent/docs-site");
+const finishedOne = childOfLead("agent-old-1", "token-audit", "claude");
+const finishedTwo = childOfLead("agent-old-2", "ci-cache", "codex");
+
+const TEAM_CLAIMS = [
+	{
+		schemaVersion: 1,
+		claimedAtMs: NOW - 2 * 3600_000,
+		updatedAtMs: NOW - 60_000,
+		claim: {
+			repository: "/Users/dev/dure/.git",
+			holder: "token-migration",
+			sessionId: tokenMigration.sessionId,
+			issue: "410",
+			branch: "agent/token-migration",
+			paths: [],
+		},
+	},
+	{
+		schemaVersion: 1,
+		claimedAtMs: NOW - 2 * 3600_000,
+		updatedAtMs: NOW - 2 * 60_000,
+		claim: {
+			repository: "/Users/dev/dure/.git",
+			holder: "login-fix",
+			sessionId: loginFix.sessionId,
+			issue: "412",
+			branch: "login-fix",
+			paths: [],
+		},
+	},
+	{
+		schemaVersion: 1,
+		claimedAtMs: NOW - 90 * 60_000,
+		updatedAtMs: NOW - 10_000,
+		claim: {
+			repository: "/Users/dev/dure/.git",
+			holder: "bench-runner",
+			sessionId: benchRunner.sessionId,
+			issue: "418",
+			branch: "agent/faster-start",
+			paths: [],
+		},
+	},
+	{
+		schemaVersion: 1,
+		claimedAtMs: NOW - 90 * 60_000,
+		updatedAtMs: NOW - 15_000,
+		claim: {
+			repository: "/Users/dev/dure/.git",
+			holder: "login-tests",
+			sessionId: loginTests.sessionId,
+			issue: "418",
+			paths: [],
+		},
+	},
+	{
+		schemaVersion: 1,
+		claimedAtMs: NOW - 60 * 60_000,
+		updatedAtMs: NOW - 20_000,
+		claim: {
+			repository: "/Users/dev/dure/.git",
+			holder: "session-cleanup",
+			sessionId: sessionCleanup.sessionId,
+			issue: "419",
+			paths: [],
+		},
+	},
+	{
+		schemaVersion: 1,
+		claimedAtMs: NOW - 24 * 3600_000,
+		updatedAtMs: NOW - 24 * 3600_000,
+		claim: {
+			repository: "/Users/dev/dure/.git",
+			holder: "docs-site",
+			sessionId: docsSite.sessionId,
+			issue: "409",
+			branch: "agent/docs-site",
+			paths: [],
+		},
+	},
+];
+
+const ISSUES: Record<
+	string,
+	{ number: number; title: string; state: string; url: string }
+> = {
+	"410": {
+		number: 410,
+		title: "Move the old sign-in tokens",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/issues/410",
+	},
+	"412": {
+		number: 412,
+		title: "Say what went wrong when sign-in fails",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/issues/412",
+	},
+	"418": {
+		number: 418,
+		title: "Start the app faster after signing in",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/issues/418",
+	},
+	"419": {
+		number: 419,
+		title: "Remove sessions nobody can open any more",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/issues/419",
+	},
+	"409": {
+		number: 409,
+		title: "Help page for signing in",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/issues/409",
+	},
+};
+
+const PRS: Record<
+	string,
+	{
+		number: number;
+		title: string;
+		state: string;
+		url: string;
+		isDraft: boolean;
+		baseRef: string;
+		requestedReviewers: string[];
+		reviewDecision: string;
+	}
+> = {
+	"login-fix": {
+		number: 414,
+		title: "fix: sign-in errors",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/pull/414",
+		isDraft: false,
+		baseRef: "main",
+		requestedReviewers: [],
+		reviewDecision: "",
+	},
+	"agent/faster-start": {
+		number: 420,
+		title: "perf: faster start",
+		state: "OPEN",
+		url: "https://github.com/hebbianai/dure/pull/420",
+		isDraft: false,
+		baseRef: "main",
+		requestedReviewers: [],
+		reviewDecision: "",
+	},
+	"agent/docs-site": {
+		number: 409,
+		title: "docs: sign-in help",
+		state: "MERGED",
+		url: "https://github.com/hebbianai/dure/pull/409",
+		isDraft: false,
+		baseRef: "main",
+		requestedReviewers: [],
+		reviewDecision: "",
+	},
+};
 
 const bridge = (window as unknown as {
 	__TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown) => Promise<unknown> };
 }).__TAURI_INTERNALS__;
 const canned = bridge.invoke.bind(bridge);
+
 bridge.invoke = (cmd, args) => {
 	if (cmd === "read_provider_conversation_transcript") {
 		return Promise.resolve({
@@ -134,75 +315,281 @@ bridge.invoke = (cmd, args) => {
 			],
 		});
 	}
+	if (cmd === "dure_backend_request") {
+		const req = args as { operation?: string } | undefined;
+		if (req?.operation === "work_claim.list") {
+			return Promise.resolve({
+				schemaVersion: 1,
+				backendId: "dure-local",
+				backendGeneration: "backend-1",
+				routeAuthority: {
+					schemaVersion: 1,
+					profileId: "local",
+					revision: `sha256:${"a".repeat(64)}`,
+					backend: { id: "dure-local", generation: "backend-1" },
+					target: { source: "local", hostId: "local" },
+				},
+				result: { schemaVersion: 1, complete: true, claims: TEAM_CLAIMS },
+			});
+		}
+	}
+	if (cmd === "agent_pull_request") {
+		const req = args as { branch?: string } | undefined;
+		const pr = req?.branch ? PRS[req.branch] : undefined;
+		return Promise.resolve(pr ? { kind: "open", ...pr } : { kind: "none" });
+	}
+	if (cmd === "gh_exec") {
+		const req = args as { args?: string[] } | undefined;
+		const argv = req?.args ?? [];
+		if (argv[0] === "api" && argv[1] === "graphql") {
+			const repository: Record<string, unknown> = {};
+			for (const [key, issue] of Object.entries(ISSUES)) {
+				repository[`i${key}`] = issue;
+			}
+			return Promise.resolve({
+				stdout: JSON.stringify({ data: { repository } }),
+				stderr: "",
+				code: 0,
+				timed_out: false,
+				missing: false,
+			});
+		}
+	}
 	return canned(cmd, args);
+};
+
+const isTeam = scene === "team";
+const isFiles =
+	scene === "files" || scene === "file-preview" || scene === "file-preview-log";
+
+const RELEASE_NOTES_TEXT = `# Dure 0.2.154
+
+## Sign-in recovery
+- Clear stale refresh cookies when the provider returns \`expired_token\`.
+- Surface a plain notice instead of looping on a silent 401.
+- Regression tests added in \`src/lib/auth/tokens.test.ts\`.
+
+## Verification
+- Verified local refresh recovery across two accounts.
+- Confirmed signed-out sessions prompt once and return cleanly.
+`;
+
+const AUTH_TRACE_TEXT = [
+	"18:30:10.041 INFO  auth.refresh  starting token refresh for account=work endpoint=https://auth.example.com/oauth/token?grant_type=refresh_token&client_id=dure-desktop",
+	"18:30:10.318 WARN  auth.refresh  provider returned status=401 error=expired_token request_id=req_01JFK7Q2V4R8P9W3X6M1N0B5C2",
+	"18:30:10.319 INFO  auth.session  clearing stale refresh cookie and marking account needs_reauth",
+	"18:30:10.322 INFO  auth.notice   emitted plain sign-in prompt to Work conversation conv-login-fix-1",
+	"18:30:11.104 INFO  auth.session  idle; waiting for fresh sign-in",
+	"18:30:12.008 INFO  auth.tests    tokens.test.ts: expired refresh cookie cleared without retry loop (passed)",
+	"18:30:12.019 INFO  auth.tests    tokens.test.ts: plain notice shown once on 401 (passed)",
+].join("\n");
+
+const RELEASE_NOTES_BYTES = new TextEncoder().encode(RELEASE_NOTES_TEXT);
+const AUTH_TRACE_BYTES = new TextEncoder().encode(AUTH_TRACE_TEXT);
+
+const RELEASE_NOTES_ATTACHMENT = {
+	id: "att-release-notes",
+	name: "0.2.154-release-notes.md",
+	mediaType: "text/plain",
+	bytes: RELEASE_NOTES_BYTES.length,
+	sha256: "1".repeat(64),
+};
+
+const AUTH_TRACE_ATTACHMENT = {
+	id: "att-auth-trace",
+	name: "token-refresh-trace.log",
+	mediaType: "text/plain",
+	bytes: AUTH_TRACE_BYTES.length,
+	sha256: "2".repeat(64),
 };
 
 useStore.setState({
 	projects: [project],
-	agents: [leadAgent, workerAgent],
+	agentRuntimeLaunchPresentation: {
+		[loginFix.id]: {
+			ownerKey: "owner-login-fix",
+			routeAuthority: {
+				schemaVersion: 1,
+				profileId: "local",
+				revision: `sha256:${"a".repeat(64)}`,
+				backend: { id: "dure-local", generation: "backend-1" },
+				target: { source: "local", hostId: "local" },
+			},
+			selectionRevision: 1,
+			launchSelection: {
+				model: "claude-opus-4-6",
+				effort: "high",
+				permissionMode: "default",
+			},
+		},
+	},
+	agents: [
+		leadAgent,
+		tokenMigration,
+		loginFix,
+		benchRunner,
+		loginTests,
+		sessionCleanup,
+		docsSite,
+		finishedOne,
+		finishedTwo,
+	],
 	accounts: [
 		{ id: "acc-work", provider: "claude", name: "Work", dir: "/Users/dev/.dure/accounts/claude-work" },
 		{ id: "acc-personal", provider: "claude", name: "Personal", dir: "/Users/dev/.dure/accounts/claude-personal" },
 	],
 	sessionAgentRuntimeState: {
-		[workerAgent.sessionId]: {
-			terminalEpoch: TERMINAL_EPOCH,
-			revision: "2",
-			observedThroughOutputSeq: "12",
+		[tokenMigration.sessionId]: {
+			terminalEpoch: "epoch-mig",
+			revision: "1",
+			observedThroughOutputSeq: "1",
 			source: "provider_event",
 			lifecycle: "running",
-			activity: "working",
-			attention: "none",
-			turnCompletedCount: "1",
+			activity: "waiting",
+			attention: "input_required",
+			attentionId: "att-mig",
+			questionRequest: {
+				questions: [
+					{ question: "Can I run the migration on the test database?", options: [] },
+				],
+			},
 		},
+		[loginFix.sessionId]: isTeam
+			? {
+					terminalEpoch: TERMINAL_EPOCH,
+					revision: "2",
+					observedThroughOutputSeq: "12",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "waiting",
+					attention: "input_required",
+					attentionId: "att-login",
+					questionRequest: {
+						questions: [
+							{ question: "Two things for the notice, and then I send it.", options: [] },
+						],
+					},
+				}
+			: {
+					terminalEpoch: TERMINAL_EPOCH,
+					revision: "2",
+					observedThroughOutputSeq: "12",
+					source: "provider_event",
+					lifecycle: "running",
+					activity: "working",
+					attention: "none",
+					turnCompletedCount: "1",
+				},
 	},
 });
 
-useWorkSideStore.setState({
-	open: true,
-	tab: scene === "about" ? "about" : "work",
+useAgentAttention.setState({
+	displayStates: {
+		[tokenMigration.id]: "input",
+		[loginFix.id]: isTeam ? "input" : "working",
+		[benchRunner.id]: "working",
+		[loginTests.id]: "working",
+		[sessionCleanup.id]: "working",
+		[docsSite.id]: "waiting",
+		[finishedOne.id]: "exited",
+		[finishedTwo.id]: "exited",
+	},
 });
+
+const shownAgent = isTeam ? leadAgent : loginFix;
+const conversationId = isTeam ? "dm-dure-lead" : "dm-login-fix";
+const principalId = isTeam ? "prn-dure-lead" : "prn-login-fix";
 
 const SEEDED: FakeOrganization = {
 	workspace: { id: ORG, name: "Personal", principal: "prn-me", personal: true },
 	granted: ["organization.read"],
 	people: [
 		{ kind: "person", id: "prn-me", name: "You", handle: "you" },
-		{ kind: "agent", id: "prn-login-fix", name: "login-fix", handle: "login-fix", agentId: workerAgent.id },
+		{
+			kind: "agent",
+			id: principalId,
+			name: shownAgent.name,
+			handle: shownAgent.name,
+			agentId: shownAgent.id,
+		},
 	],
 	conversations: [
 		{
-			conversation: { id: CONVERSATION, kind: "dm", visibility: "private", name: "login-fix", lastSeq: 2 },
-			members: ["prn-me", "prn-login-fix"],
-			messages: [
-				{
-					id: "m-1",
-					conversation: CONVERSATION,
-					seq: 1,
-					author: "prn-login-fix",
-					createdAtMs: NOW - 2 * 60_000,
-					body: "Two ways to fix the sign-in error after a token expires: keep the old tokens with a migration, or start fresh and sign everyone out once.",
-					mentions: [],
-					clientId: "cid-1",
-					replies: 0,
-					verified: "agent",
-					reactions: [],
-				},
-				{
-					id: "m-2",
-					conversation: CONVERSATION,
-					seq: 2,
-					author: "prn-me",
-					createdAtMs: NOW - 60_000,
-					body: "Start fresh. Keep the notice short and clear.",
-					mentions: [],
-					clientId: "cid-2",
-					replies: 0,
-					verified: "signed",
-					reactions: [],
-				},
-			],
-			lastReadSeq: 2,
+			conversation: { id: conversationId, kind: "dm", visibility: "private", name: shownAgent.name, lastSeq: isTeam ? 2 : 3 },
+			members: ["prn-me", principalId],
+			messages: isTeam
+				? [
+						{
+							id: "m-1",
+							conversation: conversationId,
+							seq: 1,
+							author: principalId,
+							createdAtMs: NOW - 5 * 60_000,
+							body: "The login work is split in three. login-fix does the error itself, token-migration the old tokens, docs-site the help page.",
+							mentions: [],
+							clientId: "cid-1",
+							replies: 0,
+							verified: "agent",
+							reactions: [],
+						},
+						{
+							id: "m-2",
+							conversation: conversationId,
+							seq: 2,
+							author: "prn-me",
+							createdAtMs: NOW - 2 * 60_000,
+							body: "Who checks the help page?",
+							mentions: [],
+							clientId: "cid-2",
+							replies: 0,
+							verified: "signed",
+							reactions: [],
+						},
+					]
+				: [
+						{
+							id: "m-1",
+							conversation: conversationId,
+							seq: 1,
+							author: principalId,
+							createdAtMs: NOW - 15 * 60_000,
+							body: "Two ways to fix https://github.com/hebbianai/dure/issues/412 after a token expires: keep the old tokens with a migration, or start fresh and sign everyone out once.",
+							mentions: [],
+							clientId: "cid-1",
+							replies: 0,
+							verified: "agent",
+							reactions: [],
+							attachments: [AUTH_TRACE_ATTACHMENT],
+						},
+						{
+							id: "m-2",
+							conversation: conversationId,
+							seq: 2,
+							author: "prn-me",
+							createdAtMs: NOW - 5 * 60_000,
+							body: "Start fresh. Keep the notice short and clear.",
+							mentions: [],
+							clientId: "cid-2",
+							replies: 0,
+							verified: "signed",
+							reactions: [],
+						},
+						{
+							id: "m-3",
+							conversation: conversationId,
+							seq: 3,
+							author: principalId,
+							createdAtMs: NOW - 60_000,
+							body: "Done — opened https://github.com/hebbianai/dure/pull/414 and attached the release notes draft.",
+							mentions: [],
+							clientId: "cid-3",
+							replies: 0,
+							verified: "agent",
+							reactions: [],
+							attachments: [RELEASE_NOTES_ATTACHMENT],
+						},
+					],
+			lastReadSeq: isTeam ? 2 : 3,
 			granted: ["conversation.read", "message.post"],
 		},
 	],
@@ -210,27 +597,27 @@ const SEEDED: FakeOrganization = {
 };
 
 const ROW: WorkRow = {
-	key: `local\n${workerAgent.id}`,
+	key: `local\n${shownAgent.id}`,
 	waits: false,
 	agent: {
-		id: workerAgent.id,
+		id: shownAgent.id,
 		profile: "local",
-		managed: true,
-		leads: false,
+		managed: !isTeam,
+		leads: isTeam,
 		needsPerson: false,
 		session: "live",
-		app: workerAgent,
+		app: shownAgent,
 	},
 	direct: {
-		key: `local\n${CONVERSATION}`,
-		conversation: CONVERSATION,
+		key: `local\n${conversationId}`,
+		conversation: conversationId,
 		kind: "dm",
-		with: [{ principal: "prn-login-fix", kind: "agent", agentId: workerAgent.id, name: workerAgent.name }],
+		with: [{ principal: principalId, kind: "agent", agentId: shownAgent.id, name: shownAgent.name }],
 		newest: {
 			seq: 2,
 			atMs: NOW - 60_000,
 			author: "prn-me",
-			text: "Start fresh. Keep the notice short and clear.",
+			text: isTeam ? "Who checks the help page?" : "Start fresh. Keep the notice short and clear.",
 			files: 0,
 		},
 		unread: 0,
@@ -240,10 +627,37 @@ const ROW: WorkRow = {
 	},
 };
 
+if (scene === "file-preview") {
+	useWorkSideStore.getState().openFilePreview(ROW.key, {
+		conversation: conversationKey(ORG, conversationId),
+		attachment: RELEASE_NOTES_ATTACHMENT,
+		seq: 3,
+	});
+} else if (scene === "file-preview-log") {
+	useWorkSideStore.getState().openFilePreview(ROW.key, {
+		conversation: conversationKey(ORG, conversationId),
+		attachment: AUTH_TRACE_ATTACHMENT,
+		seq: 1,
+	});
+} else if (scene !== "restore") {
+	useWorkSideStore
+		.getState()
+		.openTab(
+			ROW.key,
+			scene === "about"
+				? "about"
+				: isTeam
+					? "team"
+					: isFiles
+						? "files"
+						: "work",
+		);
+}
+
 const host = createFakeTeamHost([SEEDED]);
 const store = createTeamClientStore(host.client);
 await store.start();
-store.show(conversationKey(ORG, CONVERSATION));
+store.show(conversationKey(ORG, conversationId));
 await new Promise((done) => setTimeout(done, 50));
 
 function WorkSideFixture() {
@@ -251,9 +665,29 @@ function WorkSideFixture() {
 		(listener) => store.subscribe(listener),
 		() => store.getState(),
 	);
-	const actions = useMemo(() => channelsActions(store, host.client), []);
+	const actions = useMemo(() => {
+		const base = channelsActions(store, host.client);
+		return {
+			...base,
+			readAttachment: async (_key: unknown, attachment: { id: string; mediaType: string }) => ({
+				mime: attachment.mediaType,
+				dataB64: btoa(
+					attachment.id === RELEASE_NOTES_ATTACHMENT.id
+						? RELEASE_NOTES_TEXT
+						: AUTH_TRACE_TEXT,
+				),
+			}),
+			readAttachmentHead: async (_key: unknown, attachment: { id: string }) => ({
+				bytes:
+					attachment.id === RELEASE_NOTES_ATTACHMENT.id
+						? RELEASE_NOTES_BYTES
+						: AUTH_TRACE_BYTES,
+				whole: true,
+			}),
+		};
+	}, []);
 	const appAgents = useMemo(
-		() => new Map([[workerAgent.id, { provider: workerAgent.provider, title: workerAgent.name }]]),
+		() => new Map([[shownAgent.id, { provider: shownAgent.provider, title: shownAgent.name }]]),
 		[],
 	);
 	const snapshot = useMemo(

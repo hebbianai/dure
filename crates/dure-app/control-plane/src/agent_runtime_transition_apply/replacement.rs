@@ -59,10 +59,10 @@ pub(super) async fn admit_replacement(
 }
 
 /// `target_provider_id` names another provider the successor moves to,
-/// admitted as `provider_move::admit` admits it; a repair names none, and
+/// admitted as `provider_move::admit` admits it; without one the successor
 /// goes on with the source's own.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn corrected_successor_intent(
+async fn corrected_successor_intent(
     state: &ServiceState,
     current: &AgentRuntimeTransitionRecordV1,
     operation_id: OperationIdV1,

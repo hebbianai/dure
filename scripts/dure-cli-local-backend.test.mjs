@@ -91,9 +91,9 @@ function catalog(root) {
           },
           capabilities: [
             "agent_checkpoint.binding.ensure",
-            "agent_checkpoint.observe",
-            "agent_checkpoint.read",
-            "agent_checkpoint.write",
+            "agent_runtime.hibernate",
+            "agent_runtime.inspect",
+            "agent_runtime.stop",
             "client_view.authority.read",
             "client_view.generation.advance",
             "client_view.read",
@@ -114,7 +114,7 @@ function catalog(root) {
         user: "runner",
         endpointPort: 4317,
         auth: identityFileAuth("remote"),
-        capabilities: ["agent_checkpoint.read", "agent_checkpoint.write"],
+        capabilities: ["agent_runtime.inspect", "agent_runtime.stop"],
       }),
     ],
   };
@@ -445,6 +445,69 @@ describe("backend profile selection", () => {
     expect(replacementIntentForDescriptor({
       ...named, targetDescriptor: { ...staged, hmuxRuntimeExecutableSha256: "d".repeat(64) },
     })).toBeNull();
+
+    // After a remount changes only mount-assigned device numbers (#1999):
+    // a stopped descriptor matches its journaled intent while a running one
+    // keeps its exact check, and retrying ensureLocalBackendReplacementIntent
+    // converges on the same target generation with updated device numbers.
+    const remountedControlPlane = { ...targetControlPlaneIdentity, executableDevice: "88" };
+    const remountedHmux = {
+      ...targetHmuxIdentity,
+      executableDevice: "99",
+      runtimeExecutableDevice: "100",
+      discoveryDevice: "101",
+    };
+    const remountedDescriptor = {
+      ...staged,
+      controlPlaneIdentity: remountedControlPlane,
+      hmuxExecutableDevice: remountedHmux.executableDevice,
+      hmuxRuntimeExecutableDevice: remountedHmux.runtimeExecutableDevice,
+      hmuxDiscoveryDevice: remountedHmux.discoveryDevice,
+    };
+    expect(replacementIntentForDescriptor({
+      ...named,
+      targetControlPlaneIdentity: remountedControlPlane,
+      targetHmuxIdentity: remountedHmux,
+      targetDescriptor: remountedDescriptor,
+      running: true,
+    })).toBeNull();
+    expect(replacementIntentForDescriptor({
+      ...named,
+      targetControlPlaneIdentity: remountedControlPlane,
+      targetHmuxIdentity: remountedHmux,
+      targetDescriptor: remountedDescriptor,
+      running: false,
+    })).toEqual(intent);
+
+    expect(replacementIntentForDescriptor({
+      ...named,
+      targetControlPlaneIdentity: remountedControlPlane,
+      targetHmuxIdentity: remountedHmux,
+      targetDescriptor: { ...remountedDescriptor, hmuxRuntimeExecutableSha256: "d".repeat(64) },
+      running: false,
+    })).toBeNull();
+
+    const executable = join(root, "fake-generation-lock");
+    const retry = () => ensureLocalBackendReplacementIntent({
+      root,
+      sourceDescriptor: {
+        generation: named.sourceGeneration,
+        buildId: "dure-control-plane/v3-exact-observe",
+      },
+      sourceGeneration: named.sourceGeneration,
+      targetBuildId: named.targetBuildId,
+      targetControlPlaneIdentity: remountedControlPlane,
+      targetHmuxIdentity: remountedHmux,
+      executable,
+    });
+    writeFileSync(executable, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    expect(retry).toThrowError(expect.objectContaining({ code: "recovering" }));
+    expect(replacementIntentForDescriptor({ ...named, targetDescriptor: staged })).toEqual(intent);
+    writeFileSync(executable, "#!/bin/sh\nexit 0\n");
+    const retried = retry();
+    expect(retried.target.generation).toBe(intent.target.generation);
+    expect(retried.target.controlPlaneIdentity.executableDevice).toBe("88");
+    expect(retried.target.hmuxIdentity.discoveryDevice).toBe("101");
   });
 });
 

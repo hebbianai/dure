@@ -58,6 +58,8 @@ mod managed_create_resolution;
 #[path = "hmux/managed_provider_launch.rs"]
 mod managed_provider_launch;
 #[cfg(windows)]
+mod menu_bar;
+#[cfg(windows)]
 mod native_title_bar;
 #[cfg(windows)]
 #[path = "provider_preflight_windows.rs"]

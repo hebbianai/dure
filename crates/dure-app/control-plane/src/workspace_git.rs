@@ -265,7 +265,8 @@ pub(crate) async fn validate_preview_policy(
             branch_mode,
             ..
         } => (base_commit_sha, branch, branch_mode),
-        AgentSpawnWorktreePolicyV1::ProjectRoot
+        AgentSpawnWorktreePolicyV1::Cloud { .. }
+        | AgentSpawnWorktreePolicyV1::ProjectRoot
         | AgentSpawnWorktreePolicyV1::ExistingCheckout { .. }
         | AgentSpawnWorktreePolicyV1::ExistingWorkspace { .. } => return Ok(()),
     };

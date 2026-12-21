@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type HubHostState, IN_APP_HOST } from "@/lib/hub/hostState";
+import { type HubHostState, WAITING_HOST } from "@/lib/hub/hostState";
 import { en } from "@/locales/en";
 import {
 	HUB_NOTICES,
@@ -136,41 +136,35 @@ describe("mobilePageBody", () => {
 	const read = { stage: undefined, loaded: true, deviceCount: 0, readFailed: false };
 	const backend: HubHostState = { route: "backend", notice: null };
 
-	it("draws the page as before while the app hosts the hub", () => {
-		expect(mobilePageBody({ ...read, host: IN_APP_HOST })).toBe("install");
-		expect(mobilePageBody({ ...read, host: IN_APP_HOST, deviceCount: 2 })).toBe("devices");
-		expect(mobilePageBody({ ...read, host: IN_APP_HOST, loaded: false })).toBe("loading");
-		expect(
-			mobilePageBody({ ...read, host: IN_APP_HOST, loaded: false, stage: "pair" }),
-		).toBe("pair");
-		// A failed read before the handover still falls back to the wizard.
-		expect(mobilePageBody({ ...read, host: IN_APP_HOST, readFailed: true })).toBe("install");
-	});
-
-	it("shows a failed read after the handover instead of the wizard", () => {
-		expect(mobilePageBody({ ...read, host: backend, readFailed: true })).toBe("readFailed");
-		expect(mobilePageBody({ ...read, host: backend })).toBe("install");
-		expect(mobilePageBody({ ...read, host: backend, deviceCount: 1 })).toBe("devices");
-	});
-
-	it.each([
-		{ cause: "copied" },
-		{ cause: "broken", reason: "the device list is unreadable" },
-		{ cause: "backend_unsupported" },
-	] as const)("shows only the $cause notice, even over an open pairing step", (notice) => {
+	it("offers nothing but the waiting line while nothing serves the phones", () => {
 		for (const stage of [undefined, "install", "pair"] as const) {
-			expect(
-				mobilePageBody({ ...read, host: { route: "in_app", notice }, stage, deviceCount: 3 }),
-			).toBe("notice");
+			for (const readFailed of [false, true]) {
+				expect(
+					mobilePageBody({ ...read, host: WAITING_HOST, stage, readFailed, deviceCount: 2 }),
+				).toBe("waiting");
+			}
 		}
 	});
 
-	it("keeps the page beside a failed handover, where the app hosts again", () => {
-		const host: HubHostState = {
-			route: "in_app",
-			notice: { cause: "handover_failed", reason: "the backend did not answer" },
-		};
-		expect(mobilePageBody({ ...read, host, deviceCount: 1 })).toBe("devices");
+	it("draws the backend's list, and a failed read instead of the wizard", () => {
+		expect(mobilePageBody({ ...read, host: backend })).toBe("install");
+		expect(mobilePageBody({ ...read, host: backend, deviceCount: 2 })).toBe("devices");
+		expect(mobilePageBody({ ...read, host: backend, loaded: false })).toBe("loading");
+		expect(mobilePageBody({ ...read, host: backend, loaded: false, stage: "pair" })).toBe(
+			"pair",
+		);
+		expect(mobilePageBody({ ...read, host: backend, readFailed: true })).toBe("readFailed");
+	});
+
+	it.each([
+		{ route: "backend", notice: { cause: "copied" } },
+		{ route: "backend", notice: { cause: "broken", reason: "the device list is unreadable" } },
+		{ route: "waiting", notice: { cause: "backend_unsupported" } },
+		{ route: "waiting", notice: { cause: "handover_failed", reason: "disk full" } },
+	] as const)("shows only the $notice.cause notice, even over an open pairing step", (host) => {
+		for (const stage of [undefined, "install", "pair"] as const) {
+			expect(mobilePageBody({ ...read, host, stage, deviceCount: 3 })).toBe("notice");
+		}
 	});
 
 	it("asks before the two actions that cost phones their connection", () => {

@@ -163,7 +163,6 @@ describe("agent tooling update source", () => {
 			notices: [
 				{
 					title: { key: "common.agentToolingUpdateRequired" },
-					details: expect.stringContaining("codex orchestration integration"),
 					primaryAction: {
 						label: { key: "common.openSettings" },
 						completion: "retain",
@@ -171,6 +170,20 @@ describe("agent tooling update source", () => {
 				},
 			],
 		});
+		expect(
+			resolveText(updateNoticeSnapshot().notices[0]?.description ?? ""),
+		).toBe("Durable orchestration integration · Codex");
+		expect(drawnDetails()).toContain(
+			"Durable orchestration integration · Codex · /provider/codex",
+		);
+		setLang("ko");
+		expect(
+			resolveText(updateNoticeSnapshot().notices[0]?.description ?? ""),
+		).toBe("Durable orchestration 연동 · Codex");
+		expect(drawnDetails()).toContain(
+			"Durable orchestration 연동 · Codex · /provider/codex",
+		);
+		setLang("en");
 
 		await performUpdateNoticeAction("dure.agent-tooling");
 
@@ -193,7 +206,6 @@ describe("agent tooling update source", () => {
 					// `dure skills update --all --global`, which leaves removed skills
 					// removed on purpose.
 					title: { key: "common.agentToolingInstallRequired" },
-					details: "Dure skills · dure skills install --global",
 					primaryAction: {
 						label: { key: "common.openSettings" },
 						completion: "retain",
@@ -201,6 +213,7 @@ describe("agent tooling update source", () => {
 				},
 			],
 		});
+		expect(drawnDetails()).toBe("Dure skills · dure skills install --global");
 
 		projectAgentToolingUpdateNotice(skillsSnapshot("current"));
 		expect(updateNoticeSnapshot().unresolvedCount).toBe(0);

@@ -25,7 +25,10 @@
 //!   that runs it, which every backend hosts. Only the sender's own budget
 //!   can stop that; this computer's pace and day, alerts turned off or a
 //!   muted agent only hold back the alert, and the answer says which limit
-//!   held it and for how long. An answer to the person's own message alerts
+//!   held it and for how long. Past the day limit, a summary of kept
+//!   messages can alert once every ten minutes. A restart forgets the
+//!   summary window, like the pace bucket, leaving the v1 day intact.
+//!   An answer to the person's own message alerts
 //!   whatever this computer's pace and day stand at, and spends neither
 //!   (#3151): they asked, and wait for it. A server's answer relayed for the
 //!   phones is not marked so, and this computer charges it as any relay. It
@@ -85,11 +88,18 @@ const MAX_SUBSCRIBERS: usize = 8;
 const QUEUE: usize = 8;
 /// How long a notice waits for the apps it told.
 const RECEIPT_WAIT: Duration = Duration::from_secs(3);
+/// Total backend time budget for a kept agent notice before cutting the
+/// desktop-receipt wait short, leaving margin inside the CLI's 10 s
+/// transport wait so a kept message never returns as a timeout error (#3042).
+const NOTICE_RESPONSE_BUDGET: Duration = Duration::from_secs(7);
+/// Agent notices taking at least this long log their per-step timings (#3042).
+const SLOW_NOTICE_LOG_MS: u64 = 1_000;
 
 /// The hub's count of today's notices, beside the backend's own state.
 pub(crate) const DAY_FILE: &str = "phone-hub-notices.json";
 /// The notices a hub admits in one UTC day.
 pub(crate) const DAY_LIMIT: u32 = 100;
+const SUMMARY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const DAY_VERSION: u16 = 1;
 const MAX_DAY_FILE_BYTES: u64 = 1024;
 
@@ -131,6 +141,9 @@ pub(crate) struct Notices {
     /// Tests hold a push for less than [`PHONE_WAIT`].
     #[cfg(test)]
     phone_wait: Mutex<Option<Duration>>,
+    /// Tests cap the kept-notice response budget without sleeping seconds.
+    #[cfg(test)]
+    response_budget: Mutex<Option<Duration>>,
 }
 
 struct Admission {
@@ -143,7 +156,41 @@ struct Admission {
 struct Day {
     path: PathBuf,
     date: String,
+    /// An unreadable day admits neither individual alerts nor summaries.
+    count: Option<u32>,
+    summary: Option<SummaryWindow>,
+}
+
+/// Only the monotonic deadline gates alerts. The wall time is for receipts.
+struct SummaryWindow {
+    due: Instant,
+    at: SystemTime,
+    pending: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Summary {
     count: u32,
+    at: SystemTime,
+    /// None when this notice itself raises the summary.
+    pending_until: Option<Instant>,
+}
+
+impl Summary {
+    fn json(self) -> Value {
+        json!({
+            "count": self.count,
+            "atMs": chrono::DateTime::<chrono::Utc>::from(self.at).timestamp_millis(),
+            "pending": self.pending_until.is_some(),
+        })
+    }
+
+    fn text(self) -> String {
+        match self.count {
+            1 => "1 new message in Work".into(),
+            n => format!("{n} new messages in Work"),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -180,6 +227,7 @@ struct Relayed {
 #[derive(Clone)]
 pub(crate) struct FeedEvent {
     pub(crate) id: String,
+    pub(crate) summary_count: Option<u32>,
     /// Its beginning, as the alert shows it.
     pub(crate) text: String,
     pub(crate) sender: Option<Sender>,
@@ -402,7 +450,7 @@ enum ComputerLimit {
     /// Its notices at once ([`HUB_PACE`]) are spent for this long.
     Pace(Duration),
     /// Its notices of this UTC day ([`DAY_LIMIT`]) are spent for this long.
-    Day(Duration),
+    Day(Duration, Option<Summary>),
     /// The day's count could not be kept.
     Unavailable,
 }
@@ -414,7 +462,7 @@ impl ComputerLimit {
     fn json(&self) -> Value {
         let (limit, most, wait) = match self {
             Self::Pace(wait) => ("pace", HUB_PACE.burst, wait),
-            Self::Day(wait) => ("day", DAY_LIMIT, wait),
+            Self::Day(wait, _) => ("day", DAY_LIMIT, wait),
             Self::Unavailable => return Value::Null,
         };
         json!({ "limit": limit, "most": most, "againInMs": millis(*wait) })
@@ -438,6 +486,8 @@ impl Notices {
             phone_takes_relays: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             phone_wait: Mutex::new(None),
+            #[cfg(test)]
+            response_budget: Mutex::new(None),
         }
     }
 
@@ -485,6 +535,26 @@ impl Notices {
         PHONE_WAIT
     }
 
+    #[cfg(test)]
+    pub(crate) fn cap_response_budget(&self, budget: Duration) {
+        *self
+            .response_budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(budget);
+    }
+
+    fn response_budget(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(budget) = *self
+            .response_budget
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+        {
+            return budget;
+        }
+        NOTICE_RESPONSE_BUDGET
+    }
+
     /// The person read `conversation` through `seq` on a desktop: a push of
     /// it held back up to there is not sent.
     pub(super) fn read_on_desktop(&self, conversation: &dure_team::id::ResourceId, seq: u64) {
@@ -528,11 +598,11 @@ impl Notices {
 
     /// Charge this computer's pace and day: what a kept notice's alert
     /// takes.
-    async fn admit_computer(&self, now: Instant, wall: SystemTime) -> Result<(), ComputerLimit> {
+    async fn admit_computer(&self, muted: bool) -> Result<(), ComputerLimit> {
         let admission = Arc::clone(&self.admission);
         tokio::task::spawn_blocking(move || {
             let mut admission = admission.lock().unwrap_or_else(PoisonError::into_inner);
-            admission.admit_computer(now, wall)
+            admission.admit_computer(Instant::now(), SystemTime::now(), muted)
         })
         .await
         .unwrap_or(Err(ComputerLimit::Unavailable))
@@ -571,11 +641,19 @@ impl Notices {
     /// The best of what the apps `told` answered within [`RECEIPT_WAIT`]: one
     /// that showed it first. `not_sent` when no app was told, `unconfirmed`
     /// when none showed it and one has not answered.
+    #[cfg(test)]
     async fn desktop(&self, told: Option<Told<'_>>) -> DesktopReceipt {
+        self.desktop_within(told, RECEIPT_WAIT).await
+    }
+
+    /// Like [`Self::desktop`], waiting at most `wait` for the apps `told`.
+    async fn desktop_within(&self, told: Option<Told<'_>>, wait: Duration) -> DesktopReceipt {
         let Some(mut told) = told else {
             return DesktopReceipt::not_sent("no_app");
         };
-        let _ = tokio::time::timeout(RECEIPT_WAIT, told.receiver.wait_for(|left| *left == 0)).await;
+        if !wait.is_zero() {
+            let _ = tokio::time::timeout(wait, told.receiver.wait_for(|left| *left == 0)).await;
+        }
         let wait = self.feed().waits.remove(&told.id);
         let (silent, answers) = wait.map_or((true, Vec::new()), |wait| {
             (!wait.awaiting.is_empty(), wait.answers)
@@ -745,12 +823,20 @@ fn busy() -> Value {
 }
 
 impl Admission {
-    /// Charges this computer's pace and day together, or neither: then the
-    /// one that holds it back longer.
-    fn admit_computer(&mut self, now: Instant, wall: SystemTime) -> Result<(), ComputerLimit> {
+    /// A full day bundles kept messages independently of the burst bucket.
+    /// Otherwise charge both budgets together or neither.
+    fn admit_computer(
+        &mut self,
+        now: Instant,
+        wall: SystemTime,
+        muted: bool,
+    ) -> Result<(), ComputerLimit> {
         let (pace, day) = (self.hub.wait("hub", now), self.day.wait(wall));
-        if day > pace {
-            return Err(ComputerLimit::Day(day));
+        if !day.is_zero() {
+            // A muted agent must neither start a window for other agents
+            // nor add to a summary that will be shown under another name.
+            let summary = (!muted && self.day.count.is_some()).then(|| self.day.bundle(now, wall));
+            return Err(ComputerLimit::Day(day, summary));
         }
         if !pace.is_zero() {
             return Err(ComputerLimit::Pace(pace));
@@ -783,14 +869,15 @@ impl Day {
     fn open(path: PathBuf, wall: SystemTime) -> Self {
         let today = utc_date(wall);
         let count = match read_day(&path) {
-            Ok(Some(record)) if record.date == today => record.count,
-            Ok(_) => 0,
-            Err(()) => DAY_LIMIT,
+            Ok(Some(record)) if record.date == today => Some(record.count),
+            Ok(_) => Some(0),
+            Err(()) => None,
         };
         Self {
             path,
             date: today,
             count,
+            summary: None,
         }
     }
 
@@ -799,15 +886,24 @@ impl Day {
         let today = utc_date(wall);
         if self.date != today {
             self.date = today;
-            self.count = 0;
+            self.count = Some(0);
+            // An earlier day's pending timer can still tell the person.
+            // The new day has its own full budget of individual alerts.
+            if self
+                .summary
+                .as_ref()
+                .is_some_and(|window| window.pending == 0)
+            {
+                self.summary = None;
+            }
         }
         // Another process of this home may have counted too.
         if let Ok(Some(record)) = read_day(&self.path)
             && record.date == self.date
         {
-            self.count = self.count.max(record.count);
+            self.count = self.count.map(|count| count.max(record.count));
         }
-        if self.count < DAY_LIMIT {
+        if self.count.is_some_and(|count| count < DAY_LIMIT) {
             return Duration::ZERO;
         }
         until_tomorrow(wall)
@@ -818,13 +914,48 @@ impl Day {
         let record = DayRecord {
             version: DAY_VERSION,
             date: self.date.clone(),
-            count: self.count + 1,
+            count: self.count.ok_or(())? + 1,
         };
         private_record::write(&self.path, &record).map_err(|error| {
             eprintln!("[phone-hub] Could not keep the count of today's notices: {error}");
         })?;
-        self.count += 1;
+        self.count = Some(record.count);
         Ok(())
+    }
+
+    /// A notice arriving at the deadline can win the race with the timer.
+    /// Both take the count under the admission lock, including this notice.
+    fn bundle(&mut self, now: Instant, wall: SystemTime) -> Summary {
+        if let Some(window) = &mut self.summary {
+            window.pending = window.pending.saturating_add(1);
+            if now < window.due {
+                return Summary {
+                    count: window.pending,
+                    at: window.at,
+                    pending_until: Some(window.due),
+                };
+            }
+        }
+        self.start_summary(now, wall)
+    }
+
+    fn start_summary(&mut self, now: Instant, wall: SystemTime) -> Summary {
+        let previous = self.summary.replace(SummaryWindow {
+            due: now + SUMMARY_INTERVAL,
+            at: wall + SUMMARY_INTERVAL,
+            pending: 0,
+        });
+        Summary {
+            count: previous.map_or(1, |window| window.pending),
+            at: wall,
+            pending_until: None,
+        }
+    }
+
+    fn flush(&mut self, due: Instant, now: Instant, wall: SystemTime) -> Option<Summary> {
+        let window = self.summary.as_ref()?;
+        (window.due == due && now >= due && window.pending > 0)
+            .then(|| self.start_summary(now, wall))
     }
 }
 
@@ -935,11 +1066,13 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
             Ok(with_keeping(answer, &Keeping::NotKept("relayed", None)))
         }
         (claim, None) => {
+            let started = Instant::now();
             let sender = match claim {
                 Some(claim) if !claim.is_valid() => return Err(invalid("sender")),
                 Some(claim) => resolve(state, &claim).await,
                 None => None,
             };
+            let resolve_ms = elapsed_ms(started.elapsed());
             let Some(sender) = sender else {
                 if !attachments.is_empty() {
                     return Err(invalid("attachments"));
@@ -971,7 +1104,7 @@ async fn notify(state: &ServiceState, body: &Value) -> Result<Value, BackendDisp
                 attachments,
                 ask,
             };
-            from_agent(state, said, sender).await
+            from_agent(state, said, sender, started, resolve_ms).await
         }
     }
 }
@@ -985,6 +1118,40 @@ fn check_short(text: &str) -> Result<(), BackendDispatchError> {
     check_notice_text(text).map_err(|refusal| invalid(refusal_name(refusal)))
 }
 
+/// Per-step timings of one agent notice in the backend (#3042).
+struct NoticeTimings {
+    resolve_ms: u64,
+    keep_ms: u64,
+    admit_ms: u64,
+    alert_ms: u64,
+    total_ms: u64,
+}
+
+impl NoticeTimings {
+    fn json(&self) -> Value {
+        json!({
+            "resolve": self.resolve_ms,
+            "keep": self.keep_ms,
+            "admit": self.admit_ms,
+            "alert": self.alert_ms,
+            "total": self.total_ms,
+        })
+    }
+
+    fn log_if_slow(&self) {
+        if self.total_ms >= SLOW_NOTICE_LOG_MS {
+            eprintln!(
+                "[phone-hub] Agent notice took {}ms (resolve={}ms keep={}ms admit={}ms alert={}ms)",
+                self.total_ms, self.resolve_ms, self.keep_ms, self.admit_ms, self.alert_ms
+            );
+        }
+    }
+}
+
+fn elapsed_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// An agent's notice: kept for the person unless the sender's own budget
 /// is spent, then alerted as this computer's pace and day allow, or
 /// whatever they stand at when it answers the person. What
@@ -996,13 +1163,24 @@ async fn from_agent(
     state: &ServiceState,
     said: Said,
     sender: Sender,
+    started: Instant,
+    resolve_ms: u64,
 ) -> Result<Value, BackendDispatchError> {
     let notices = &state.phone_hub.notices;
     let key = sender.agent_id.as_str().to_string();
     let now = Instant::now();
     let wait = notices.sender_wait(&key, now);
     if !wait.is_zero() {
-        let answer = rate_limited(wait, sender.json());
+        let mut answer = rate_limited(wait, sender.json());
+        let timings = NoticeTimings {
+            resolve_ms,
+            keep_ms: 0,
+            admit_ms: 0,
+            alert_ms: 0,
+            total_ms: elapsed_ms(started.elapsed()),
+        };
+        timings.log_if_slow();
+        answer["timingsMs"] = timings.json();
         return Ok(with_keeping(
             answer,
             &Keeping::NotKept("rate_limited", None),
@@ -1013,38 +1191,23 @@ async fn from_agent(
     // Files go only with a notice that is kept, and so does a question: one
     // shown as words alone would be answered without its choices.
     let whole = shown == redacted && said.attachments.is_empty() && said.ask.is_none();
+    let keep_started = Instant::now();
     let keeping = keep_notice(state, &sender, said).await;
+    let keep_ms = elapsed_ms(keep_started.elapsed());
+    let mut admit_ms = 0;
+    let mut alert_ms = 0;
     let mut answer = match &keeping {
         Keeping::Kept(at) => {
             notices.spend_sender(&key, now);
-            // The person asked and waits for the answer: this computer's
-            // limits bound only what agents say unasked.
-            let admitted = if at.answers_the_person {
-                Ok(())
-            } else {
-                notices.admit_computer(now, SystemTime::now()).await
-            };
-            match admitted {
-                Ok(()) => {
-                    let id = at.notice();
-                    let kept = Some(at.clone());
-                    let (desktop, phone) =
-                        alert(state, &id, &shown, Some(&sender), None, kept).await;
-                    alerted(&id, sender.json(), &desktop, &phone)
-                }
-                // Kept all the same: this computer's limits hold back only
-                // its alert, and the answer says which and for how long.
-                Err(limit) => {
-                    let held = DesktopReceipt::not_sent("computer_limit");
-                    let phone = PhonePart::NotSent("computer_limit");
-                    let mut answer = alerted(&at.notice(), sender.json(), &held, &phone);
-                    let limit = limit.json();
-                    if !limit.is_null() {
-                        answer["computerLimit"] = limit;
-                    }
-                    answer
-                }
-            }
+            let admit_started = Instant::now();
+            let limit = kept_limit(state, &sender, at).await;
+            admit_ms = elapsed_ms(admit_started.elapsed());
+            let desktop_wait =
+                RECEIPT_WAIT.min(notices.response_budget().saturating_sub(started.elapsed()));
+            let alert_started = Instant::now();
+            let answer = kept_alert(state, &sender, &shown, at, limit, desktop_wait).await;
+            alert_ms = elapsed_ms(alert_started.elapsed());
+            answer
         }
         // Not kept, and an alert would carry only its beginning, none of
         // its files, or its question without the choices: nothing is shown,
@@ -1055,20 +1218,153 @@ async fn from_agent(
             let held = DesktopReceipt::not_sent("not_kept");
             alerted(&id, sender.json(), &held, &PhonePart::NotSent("not_kept"))
         }
-        Keeping::NotKept(..) => match notices.admit(key, now, SystemTime::now()).await {
-            Ok(()) => {
-                let id = format!("n.{}", random_hex()?);
-                let (desktop, phone) = alert(state, &id, &shown, Some(&sender), None, None).await;
-                alerted(&id, sender.json(), &desktop, &phone)
+        Keeping::NotKept(..) => {
+            let admit_started = Instant::now();
+            let admitted = notices.admit(key, now, SystemTime::now()).await;
+            admit_ms = elapsed_ms(admit_started.elapsed());
+            match admitted {
+                Ok(()) => {
+                    let id = format!("n.{}", random_hex()?);
+                    let alert_started = Instant::now();
+                    let (desktop, phone) = alert(state, &id, &shown, Some(&sender), None).await;
+                    alert_ms = elapsed_ms(alert_started.elapsed());
+                    alerted(&id, sender.json(), &desktop, &phone)
+                }
+                Err(Refused::RateLimited(wait)) => rate_limited(wait, sender.json()),
+                Err(Refused::Unavailable) => return Err(day_unavailable()),
             }
-            Err(Refused::RateLimited(wait)) => rate_limited(wait, sender.json()),
-            Err(Refused::Unavailable) => return Err(day_unavailable()),
-        },
+        }
     };
-    if answer["status"] != "rate_limited" {
+    if answer["status"] != "rate_limited" && answer.get("summary").is_none() {
         answer["shown"] = json!(shown);
     }
+    let timings = NoticeTimings {
+        resolve_ms,
+        keep_ms,
+        admit_ms,
+        alert_ms,
+        total_ms: elapsed_ms(started.elapsed()),
+    };
+    timings.log_if_slow();
+    answer["timingsMs"] = timings.json();
     Ok(with_keeping(answer, &keeping))
+}
+
+/// Alerts once for a newly kept automatic reply. The caller's transaction
+/// decides whether this reply was new, so a retry never reaches this path.
+pub(crate) async fn alert_kept(state: &ServiceState, sender: &Sender, text: &str, at: KeptAt) {
+    let notices = &state.phone_hub.notices;
+    let now = Instant::now();
+    if !notices.sender_wait(sender.agent_id.as_str(), now).is_zero() {
+        return;
+    }
+    notices.spend_sender(sender.agent_id.as_str(), now);
+    let shown = beginning(&redact(text).text, RECENT_TEXT_CHARACTERS);
+    let limit = kept_limit(state, sender, &at).await;
+    kept_alert(state, sender, &shown, &at, limit, RECEIPT_WAIT).await;
+}
+
+/// Replies the person asked for still bypass both computer limits.
+async fn kept_limit(state: &ServiceState, sender: &Sender, at: &KeptAt) -> Option<ComputerLimit> {
+    if at.answers_the_person {
+        return None;
+    }
+    let muted = state.agent_mutes.held(sender.agent_id.as_str()) == Some(true);
+    state.phone_hub.notices.admit_computer(muted).await.err()
+}
+
+/// Keep the individual message in Work regardless of the computer's limit.
+async fn kept_alert(
+    state: &ServiceState,
+    sender: &Sender,
+    shown: &str,
+    at: &KeptAt,
+    limit: Option<ComputerLimit>,
+    desktop_wait: Duration,
+) -> Value {
+    let id = at.notice();
+    let summary = match &limit {
+        Some(ComputerLimit::Day(_, summary)) => *summary,
+        _ => None,
+    };
+    let text = summary.map(Summary::text);
+    let (desktop, phone) = if limit.is_none() || summary.is_some_and(|s| s.pending_until.is_none())
+    {
+        let event = FeedEvent {
+            id: id.clone(),
+            text: text.as_deref().unwrap_or(shown).to_string(),
+            sender: Some(sender.clone()),
+            kept: Some(at.clone()),
+            summary_count: summary.map(|s| s.count),
+        };
+        alert_within(state, event, None, desktop_wait).await
+    } else {
+        if let Some(Summary {
+            count: 1,
+            pending_until: Some(due),
+            ..
+        }) = summary
+        {
+            schedule_summary(state, due, sender.clone(), at.clone()).await;
+        }
+        (
+            DesktopReceipt::not_sent("computer_limit"),
+            PhonePart::NotSent("computer_limit"),
+        )
+    };
+    let mut answer = alerted(&id, sender.json(), &desktop, &phone);
+    if let Some(limit) = limit
+        && limit != ComputerLimit::Unavailable
+    {
+        answer["computerLimit"] = limit.json();
+    }
+    if let Some(summary) = summary {
+        answer["summary"] = summary.json();
+        // An app from before the feed may show this through the CLI.
+        answer["shown"] = json!(text);
+    }
+    answer
+}
+
+/// One timer for the first waiting message. It opens that conversation
+/// even if no more messages arrive. A newer window invalidates this timer.
+async fn schedule_summary(state: &ServiceState, due: Instant, sender: Sender, at: KeptAt) {
+    let hosting = state.phone_hub.hosting.lock().await;
+    let Some(host) = hosting.as_ref() else {
+        return;
+    };
+    let backend = host.backend.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep_until(due.into()).await;
+        let Some(state) = backend.upgrade() else {
+            return;
+        };
+        if state.phone_hub.hosting.lock().await.is_none() {
+            return;
+        }
+        let summary = state
+            .phone_hub
+            .notices
+            .admission
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .day
+            .flush(
+                due,
+                tokio::time::Instant::now().into_std(),
+                SystemTime::now(),
+            );
+        if let Some(summary) = summary {
+            let event = FeedEvent {
+                id: at.notice(),
+                text: summary.text(),
+                sender: Some(sender),
+                kept: Some(at),
+                summary_count: Some(summary.count),
+            };
+            alert_within(&state, event, None, RECEIPT_WAIT).await;
+        }
+    });
 }
 
 /// An answer that also says whether the notice was kept, and whether it
@@ -1283,7 +1579,7 @@ async fn send(
         Err(Refused::Unavailable) => return Err(day_unavailable()),
     }
     let id = format!("n.{}", random_hex()?);
-    let (desktop, phone) = alert(state, &id, &text, sender.as_ref(), relayed, None).await;
+    let (desktop, phone) = alert(state, &id, &text, sender.as_ref(), relayed).await;
     Ok(alerted(&id, agent, &desktop, &phone))
 }
 
@@ -1294,23 +1590,36 @@ async fn alert(
     text: &str,
     sender: Option<&Sender>,
     relayed: Option<&Origin>,
-    kept: Option<KeptAt>,
 ) -> (DesktopReceipt, PhonePart) {
-    let notices = &state.phone_hub.notices;
     let event = FeedEvent {
         id: id.to_string(),
         text: text.to_string(),
         sender: sender.cloned(),
-        kept,
+        kept: None,
+        summary_count: None,
     };
+    alert_within(state, event, relayed, RECEIPT_WAIT).await
+}
+
+/// Like [`alert`], waiting at most `desktop_wait` for the subscribed apps'
+/// receipts.
+async fn alert_within(
+    state: &ServiceState,
+    event: FeedEvent,
+    relayed: Option<&Origin>,
+    desktop_wait: Duration,
+) -> (DesktopReceipt, PhonePart) {
+    let notices = &state.phone_hub.notices;
+    let sender = event.sender.as_ref();
     // A relayed notice is told to no app: the one that relayed it shows it.
     let told = match relayed {
         Some(_) => None,
         None => notices.tell(&event),
     };
     let phone = state.phone_hub.notice_to_phones(PhoneNotice {
-        id,
-        text,
+        id: &event.id,
+        text: &event.text,
+        summary_count: event.summary_count,
         server: relayed.map(|origin| origin.server.as_str()),
         key: match relayed {
             Some(origin) => origin.key.as_deref(),
@@ -1322,7 +1631,7 @@ async fn alert(
     });
     let desktop = match relayed {
         Some(_) => DesktopReceipt::not_sent("relayed"),
-        None => notices.desktop(told).await,
+        None => notices.desktop_within(told, desktop_wait).await,
     };
     (desktop, phone)
 }
@@ -1369,6 +1678,7 @@ fn day_unavailable() -> BackendDispatchError {
 pub(crate) struct PhoneNotice<'a> {
     pub(crate) id: &'a str,
     pub(crate) text: &'a str,
+    pub(crate) summary_count: Option<u32>,
     pub(crate) server: Option<&'a str>,
     /// The key the phone lists the sender under. None for a command.
     pub(crate) key: Option<&'a str>,
@@ -1419,14 +1729,15 @@ impl PhoneHubService {
         // sentence, with nothing for them to read: only an agent's is kept,
         // and only for the phones it is pushed to.
         if let Some(subject) = &subject {
-            self.notices.store.keep(
-                notice.id,
-                notice.text,
-                notice.server,
-                subject.as_str(),
-                phones,
-                Instant::now(),
+            let mut answer = dure_hub_protocol::notice::HubNoticeAnswer::found(
+                notice.text.to_string(),
+                notice.server.map(str::to_string),
+                subject.as_str().to_string(),
             );
+            answer.summary_count = notice.summary_count;
+            self.notices
+                .store
+                .keep_answer(notice.id, answer, phones, Instant::now());
         }
         let alert = Alert {
             event_id,
@@ -1631,7 +1942,7 @@ async fn stream(
         // The subscriber each event is for, so an app whose feed opened again
         // answers under the subscriber it is now. It is a random id, read
         // only by this backend's own user, and printed nowhere.
-        let body = json!({
+        let mut body = json!({
             "schemaVersion": 1,
             "topic": TOPIC,
             "subscriptionRequestId": request_id,
@@ -1643,6 +1954,9 @@ async fn stream(
                 "kept": event.kept.as_ref().map_or(Value::Null, KeptAt::json),
             },
         });
+        if let Some(count) = event.summary_count {
+            body["notice"]["summaryCount"] = json!(count);
+        }
         write_subscription_event(&mut writer, &state, body).await?;
     }
 }

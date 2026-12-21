@@ -263,6 +263,9 @@ statements! {
     MESSAGE = message_where!("conversation = ?1 AND seq = ?2");
     MESSAGE_BY_ID = message_where!("id = ?1");
     MESSAGE_BY_CLIENT = message_where!("author = ?1 AND client_id = ?2");
+    LAST_MESSAGE_BY = message_where!(
+        "conversation = ?1 AND author = ?2 ORDER BY seq DESC LIMIT 1"
+    );
     /// The messages under one root, or with none, the top-level ones.
     MESSAGES_AFTER = message_where!(
         "conversation = ?1 AND thread_root IS ?2 AND seq > ?3 ORDER BY seq LIMIT ?4"

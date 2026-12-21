@@ -226,10 +226,84 @@ async fn past_this_computers_limits_an_agents_notice_is_kept_without_an_alert() 
     }
 }
 
+#[tokio::test]
+async fn the_101st_notice_alerts_once_for_work_and_the_next_sender_joins_the_summary() {
+    let (root, state) = backend().await;
+    let state = Arc::new(state);
+    state.phone_hub.host(Arc::downgrade(&state)).await.unwrap();
+    for agent in [LEAD, "agent-two"] {
+        seed_native_owner(&state, agent, &format!("{agent}-session"), WORKSPACE).await;
+    }
+    let today = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+        .date_naive()
+        .to_string();
+    let day = root.path().join(notices::DAY_FILE);
+    let almost = json!({ "version": 1, "date": today, "count": notices::DAY_LIMIT - 1 });
+    crate::private_record::write(&day, &almost).unwrap();
+    let last = notify(&state, from(LEAD, "Starting")).await;
+    assert_eq!(last["result"].get("summary"), None);
+    let (subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+    let app = tokio::spawn({
+        let state = Arc::clone(&state);
+        async move {
+            let event = events.recv().await.unwrap();
+            let receipt = json!({
+                "schemaVersion": 1,
+                "notice": event.id,
+                "subscriber": subscriber,
+                "desktop": { "status": "shown" },
+            });
+            request_over_test_connection(state, notices::RECEIPT, "phone_hub.v1", receipt).await;
+            (event, events)
+        }
+    });
+    let first = notify(&state, from(LEAD, "Ready for review")).await;
+    let sent = &first["result"];
+    assert_eq!(sent["alerted"], true, "{first}");
+    assert_eq!(sent["kept"]["seq"], 2);
+    assert_eq!(sent["summary"]["count"], 1);
+    assert_eq!(sent["summary"]["pending"], false);
+    let (event, mut events) = app.await.unwrap();
+    assert_eq!(event.text, "1 new message in Work");
+    assert_eq!(event.summary_count, Some(1));
+    assert_eq!(sent["shown"], event.text);
+    assert_eq!(sent["kept"], event.kept.unwrap().json());
+    assert_eq!(sent["notice"], event.id);
+    assert_eq!(event.sender.unwrap().agent_id.as_str(), LEAD);
+
+    let second = notify(&state, from("agent-two", "Tests passed")).await;
+    let held = &second["result"];
+    assert_eq!(held["status"], "kept", "{second}");
+    assert_eq!(held["desktop"]["reason"], "computer_limit");
+    assert_eq!(held["summary"]["pending"], true);
+    assert_eq!(held["summary"]["count"], 1);
+    assert_eq!(
+        held["summary"]["atMs"].as_u64().unwrap(),
+        sent["summary"]["atMs"].as_u64().unwrap() + 600_000
+    );
+    assert!(events.try_recv().is_err());
+    for (result, text) in [(sent, "Ready for review"), (held, "Tests passed")] {
+        let messages = timeline(&state, &result["kept"]["conversation"]).await;
+        assert_eq!(messages.last().unwrap()["body"], text);
+    }
+
+    // Even without another arrival the promised summary actually goes.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(600)).await;
+    let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+        .await
+        .expect("the summary timer fired")
+        .unwrap();
+    assert_eq!(event.text, "1 new message in Work");
+    assert_eq!(event.id, held["notice"]);
+    assert_eq!(event.kept.unwrap().json(), held["kept"]);
+    assert!(events.try_recv().is_err());
+}
+
 /// The person wrote to an agent and waits for its answer (#3151): its first
 /// three messages since alert past this computer's spent day, and spend
-/// none of it. Its next one, and another agent's, are kept without an
-/// alert, and their answers say the day held them and until when.
+/// none of it. Another agent starts a summary and the fourth joins the
+/// next one. Their answers still name the day limit.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     use super::team_personal_tests::{command, post};
@@ -250,7 +324,8 @@ async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     let unasked = notify(&state, from("agent-two", "Done with the tests.")).await;
     let held = &unasked["result"];
     assert_eq!(held["status"], "kept", "{unasked}");
-    assert_eq!(held["desktop"]["reason"], "computer_limit", "{unasked}");
+    assert_eq!(held["desktop"]["reason"], "no_app", "{unasked}");
+    assert_eq!(held["summary"]["count"], 1);
     assert_eq!(held["computerLimit"]["limit"], "day", "{unasked}");
     assert_eq!(held["computerLimit"]["most"], 100, "{unasked}");
     let until_midnight = held["computerLimit"]["againInMs"].as_u64().unwrap();
@@ -267,6 +342,7 @@ async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     assert_eq!(answer["status"], "kept", "{checking}");
     assert_eq!(answer["desktop"]["reason"], "no_app", "{checking}");
     assert_eq!(answer.get("computerLimit"), None, "{checking}");
+    assert_eq!(answer.get("summary"), None, "{checking}");
     // Its second and third say more, as the agent itself.
     for (index, text) in ["The second one.", "It ships today."].iter().enumerate() {
         let said = post(&conversation, text, &format!("c-more-{index}"));
@@ -276,6 +352,7 @@ async fn an_answer_to_the_person_alerts_past_this_computers_day() {
     assert_eq!(fourth["result"]["status"], "kept", "{fourth}");
     assert_eq!(fourth["result"]["desktop"]["reason"], "computer_limit");
     assert_eq!(fourth["result"]["computerLimit"]["limit"], "day");
+    assert_eq!(fourth["result"]["summary"]["pending"], true);
     let day = std::fs::read_to_string(root.path().join(notices::DAY_FILE)).unwrap();
     assert!(day.contains("\"count\":100"), "{day}");
     let messages = timeline(&state, &json!(conversation)).await;
@@ -838,4 +915,59 @@ async fn a_question_s_project_is_its_repository_and_one_without_a_name_goes_out(
             "{ask}"
         );
     }
+
+/// An agent's notice exposes per-step backend timings, keeps steady-state
+/// follow-up notices in the same conversation, and caps the desktop-receipt
+/// wait when the backend response budget is already spent so a kept message
+/// never times out the CLI (#3042).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_notice_reports_step_timings_and_caps_desktop_wait_on_spent_budget() {
+    let (_root, state) = hosting().await;
+    seed_native_owner(&state, LEAD, "lead-session", WORKSPACE).await;
+
+    let first = notify(&state, from(LEAD, "First update")).await;
+    let first_result = &first["result"];
+    assert_ne!(first_result["kept"], Value::Null, "{first}");
+    for step in ["resolve", "keep", "admit", "alert", "total"] {
+        assert!(
+            first_result["timingsMs"][step].as_u64().is_some(),
+            "missing timingsMs.{step}: {first}"
+        );
+    }
+
+    // Second notice hits the single-transaction fast path and updates the
+    // kept conversation without creating a second DM.
+    let second = notify(&state, from(LEAD, "Second update")).await;
+    let second_result = &second["result"];
+    assert_eq!(
+        second_result["kept"]["conversation"], first_result["kept"]["conversation"],
+        "{second}"
+    );
+    assert_eq!(second_result["kept"]["seq"], json!(2), "{second}");
+    assert!(second_result["timingsMs"]["keep"].as_u64().is_some());
+
+    // With a silent subscribed desktop app and zero remaining response
+    // budget, the kept notice still delivers the feed event and answers
+    // promptly instead of blocking for the full 3 s RECEIPT_WAIT.
+    let (_subscriber, mut events) = state.phone_hub.notices.join().unwrap();
+    state
+        .phone_hub
+        .notices
+        .cap_response_budget(std::time::Duration::ZERO);
+    let started = std::time::Instant::now();
+    let third = notify(&state, from(LEAD, "Third update")).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "kept notice waited too long ({elapsed:?}): {third}"
+    );
+    let third_result = &third["result"];
+    assert_eq!(third_result["status"], "kept", "{third}");
+    assert_eq!(third_result["desktop"]["status"], "unconfirmed", "{third}");
+    assert_eq!(third_result["kept"]["seq"], json!(3), "{third}");
+    let pushed = events
+        .recv()
+        .await
+        .expect("desktop feed must still receive the event");
+    assert_eq!(pushed.text, "Third update");
 }

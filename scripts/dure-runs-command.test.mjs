@@ -11,6 +11,7 @@ import { MANAGED_REHOST_RUNNING_EXIT_CODE, formatManagedRehostNamed } from "../c
 import { CONVERSATION_RESOLVE_CAPABILITY } from "../cli/lib/conversation-holders.mjs";
 import { collectRunsCommand, formatRunsCommand, parseRunsOptions, runsCommandExitCode } from "../cli/lib/runs-command.mjs";
 import { collectRunAccountSwitch, formatRunAccountSwitch } from "../cli/lib/run-account-switch.mjs";
+import { formatConversationAgentResume } from "../cli/lib/conversation-agent-resume.mjs";
 import { AGENT_RUNTIME_PRESENTATION_CAPABILITY, agentRuntimePresentationRequest, APP_HOST_TARGET_FEATURE,
   currentRunPresentationPlan, presentAgentRuntime, registerAgentRunInBackground, RUN_BACKGROUND_CAPABILITY,
   runPresentationRequest } from "../cli/lib/run-presentation.mjs";
@@ -18,6 +19,7 @@ import { canonicalNativeReceipt, request as spawnRequest, succeededNativeReceipt
 import { runOf, sendBackend } from "./fixtures/send-backend.mjs";
 import { NATIVE_SESSION_RESOLVE_CAPABILITY } from "../cli/lib/run-agent-selection.mjs";
 import { retryWhileSourceBusy, withSourceBusyGuidance } from "../cli/lib/runtime-source-busy.mjs";
+import { hmuxSession } from "./lib/dure-session-test-fixture.mjs";
 import { AGENT_MANAGER_CAPABILITY, AGENT_MANAGER_SERVERS_CAPABILITY } from "../cli/lib/agent-manager-choice.mjs";
 
 function fixture() {
@@ -202,8 +204,66 @@ describe("durable Run commands", () => {
     const f = fixture();
     const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
     expect(report).toMatchObject({ ok: true, runs: [f.entry], nextCursor: null });
-    expect(f.requestBackend).toHaveBeenCalledOnce();
+    expect(operations(f)).toEqual(["agent_spawn.list", "sessions.list", "agent_runtime.projection.inspect"]);
+    expect(report.runs[0]).toMatchObject({ recovery: "unknown", liveness: "unknown" });
     expect(formatRunsCommand(report)).toContain("not liveness");
+  });
+  it.each([
+    [false, undefined, "healthy", "alive", "on"],
+    [true, "pinned", "exited", "exited", "off"],
+    [false, "unlisted", "exited", "exited", "off"],
+    [false, undefined, "exited", "exited", "on"],
+  ])("lists recovery and current liveness in JSON and text (%s/%s/%s)", async (pinned, kept, health, live, recovery) => {
+    const f = fixture();
+    f.backend.profile.expected = { capabilities: ["account_recovery.boundary.v1"] };
+    const authority = f.runtime.receipt.authority.authority;
+    // The original launch session can be different after an account switch.
+    f.entry.sessionId = "old-launch-session";
+    const row = hmuxSession(1, { session_id: authority.binding.sessionId, workspace_id: authority.runtimeWorkspaceId,
+      runner_principal: authority.runnerPrincipal, runner_instance: authority.runnerInstance,
+      channel_epoch: authority.channelEpoch, host_instance_id: authority.hostInstanceId, terminal_epoch: authority.terminalEpoch,
+      health, ...(health === "exited" ? { lifecycle: "exited", effectiveLifecycle: "exited", manifestLifecycle: "exited" } : {}) });
+    f.requestBackend.mockImplementation(async (_profile, request) => ({ result:
+      request.operation === "agent_spawn.list" ? f.page :
+      request.operation === "sessions.list" ? { schemaVersion: 1, complete: true, sessions: [row] } :
+      request.operation === "agent_recovery.pin.get" ? { schemaVersion: 1, agentId: f.entry.agentId, pinned,
+        pinnedAtMs: pinned ? 100 : null, ...(kept ? { kept } : {}) } : f.runtime }));
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(report.runs[0]).toMatchObject({ recovery, liveness: live });
+    expect(formatRunsCommand(report)).toContain(`${f.entry.name}\t${f.entry.providerId}\t${recovery}\t${live}\t`);
+    expect(operations(f).every((operation) => ["agent_spawn.list", "sessions.list", "agent_recovery.pin.get",
+      "agent_runtime.projection.inspect"].includes(operation))).toBe(true);
+  });
+  it.each(["alive", "exited", "unknown"])("reads Chat liveness as %s without waking it", async (live) => {
+    const f = fixture();
+    const receipt = succeededStructuredReceipt();
+    const binding = receipt.completed.find((step) => step.stage === "structured_launch").evidence.binding;
+    f.runtime.receipt.authority = { interactionProfile: "structured_protocol", binding };
+    const chatRuntime = { agentId: binding.agentId, interactionSessionId: binding.interactionSessionId,
+      timelineEpoch: binding.timelineEpoch, lifecycle: "running", activity: "waiting", attention: "none",
+      turnCompletedSequence: "1", executionProfile: binding.executionProfile };
+    const rows = [{ item: { itemId: "exit", body: { type: "lifecycle", state: "session_exited", detail: null } } }];
+    if (live === "unknown") rows.push({ item: { itemId: "ready", body: { type: "lifecycle", state: "session_ready" } } });
+    f.requestBackend.mockImplementation(async (_profile, request) => ({ result:
+      request.operation === "agent_spawn.list" ? f.page :
+      request.operation === "sessions.list" ? { schemaVersion: 1, complete: true,
+        sessions: live === "alive" ? [hmuxSession(1, { chatRuntime })] : [] } :
+      request.operation === "agent_conversation.read" ? { read: { type: "page", page: { binding, rows } } } : f.runtime }));
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(report.runs[0].liveness).toBe(live);
+    expect(formatRunsCommand(report)).toContain(`\tunknown\t${live}\t`);
+    expect(operations(f)).not.toContain("agent_runtime.wake");
+  });
+  it("keeps a Run visible with unknown facts when observation fails", async () => {
+    const f = fixture();
+    f.backend.profile.expected = { capabilities: ["account_recovery.boundary.v1"] };
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      throw new Error("backend unavailable");
+    });
+    const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
+    expect(report).toMatchObject({ ok: true, runs: [{ recovery: "unknown", liveness: "unknown" }] });
+    expect(formatRunsCommand(report)).toContain("\tunknown\tunknown\t");
   });
   it("lists each Run's observed pull request and the repositories it cannot observe", async () => {
     const f = fixture();
@@ -219,8 +279,8 @@ describe("durable Run commands", () => {
     ];
     const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
     expect(formatRunsCommand(report, now).split("\n")).toEqual([
-      "NAME\tPROVIDER\tLAUNCH STATE (not liveness)\tPULL REQUEST",
-      `${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t#12 merged +1`,
+      "NAME\tPROVIDER\tRECOVERY\tLIVE\tLAUNCH STATE (not liveness)\tPULL REQUEST",
+      `${f.entry.name}\t${f.entry.providerId}\tunknown\tunknown\t${f.entry.launchState}\t#12 merged +1`,
       "Pull requests in /work/app are not observed: the GitHub CLI is not signed in on the backend's host; run gh auth login there (since 10m ago).",
       "Pull requests in /work/big are not observed: the GitHub API rate limit is spent until it resets (since just now).",
     ]);
@@ -235,7 +295,7 @@ describe("durable Run commands", () => {
     f.page.pullRequestObservation = [{ reason: "failed" }, "nonsense"];
     const report = await collectRunsCommand({ ...f, opts: { rest: ["list"] } });
     expect(formatRunsCommand(report).split("\n").slice(1)).toEqual([
-      `${f.entry.name}\t${f.entry.providerId}\t${f.entry.launchState}\t-`,
+      `${f.entry.name}\t${f.entry.providerId}\tunknown\tunknown\t${f.entry.launchState}\t-`,
     ]);
   });
   it("shows the backend's selected source without a registry", async () => {
@@ -358,6 +418,153 @@ describe("durable Run commands", () => {
       expect(text).not.toContain("Retry after checking status");
       expect(hmux.calls.map(([subcommand]) => subcommand)).not.toContain("managed-rehost-start");
     });
+  /** A backend for a Resume Hmux refuses because `newer` wrote the
+   * conversation after the Agent's own session (#2958). `owners` are bound to
+   * `newer`; `boundTo` gives each one's current terminal session. */
+  function laterWriter(f, { owners, boundTo = () => newerSession }) {
+    const backend = { profile: { ...f.backend.profile, expected: { capabilities: [NATIVE_SESSION_RESOLVE_CAPABILITY] } } };
+    const source = f.runtime.receipt.authority.authority;
+    f.requestBackend.mockImplementation(async (_profile, request) => {
+      if (request.operation === "agent_spawn.list") return { result: f.page };
+      if (request.operation === "agent_runtime.projection.inspect") {
+        const { agentId } = request.body;
+        if (agentId === f.entry.agentId) return { result: f.runtime };
+        const session = boundTo(agentId);
+        const projectionContext = { ...f.runtime.projectionContext, agent: { ...f.runtime.projectionContext.agent, agentId } };
+        return { result: { ...f.runtime, projectionContext, receipt: { ...f.runtime.receipt, agentId, authority: { ...f.runtime.receipt.authority,
+          authority: { ...source, runtimeWorkspaceId: session.workspaceId,
+            binding: { ...source.binding, agentId, sessionId: session.sessionId } } } } } };
+      }
+      if (request.operation === NATIVE_SESSION_RESOLVE_CAPABILITY) {
+        return { result: { schemaVersion: 1, sessionId: request.body.sessionId, complete: true,
+          agents: owners.map((agentId, index) => ({ agentId, workspaceId: "workspace-1", bindingGeneration: index + 1 })) } };
+      }
+      throw new Error(`Unexpected operation: ${request.operation}`);
+    });
+    return backend;
+  }
+  const newerSession = { sessionId: "session-newer", workspaceId: "workspace-newer" };
+  const writerRefusal = { kind: "nonzero", stdout: JSON.stringify({ schema: "hmux-managed-rehost-v1", schemaVersion: 1,
+    state: "refused", error: { code: "hmux_managed_rehost_target_conflict",
+      message: "hmux_managed_rehost_target_conflict: hmux_managed_conversation_writer_conflict: provider claude " +
+        `conversation is already reserved by managed session ${newerSession.workspaceId}/${newerSession.sessionId}` } }) };
+  /** Hmux here, refusing any rehost for the later writer and showing that
+   * writer's session as `shown` (undefined: no answer). */
+  const refusingHmux = (hmux, shown) => vi.fn(async (argv) => {
+    if (["managed-rehost-start", "managed-rehost-reconcile"].includes(argv[1])) return writerRefusal;
+    if (argv[3] === "show" && argv[4] === newerSession.sessionId) {
+      return shown ? { kind: "success", stdout: JSON.stringify(shown) } : { kind: "timeout" };
+    }
+    return hmux.run(argv);
+  });
+  // Each step names the backend when the command was given one.
+  it.each([
+    ["running", { health: "healthy" }, (b) => [`Open: dure runs open agent-holder${b} --space <space-id>`],
+      "runs this conversation now"],
+    ["ended", { health: "exited" }, (b) => [`Resume: dure runs resume agent-holder --confirm-restart${b}`],
+      "Its session ended; resume that Agent instead"],
+    // No answer is no proof that the session ended: never Resume alone.
+    ["unknown", undefined, (b) => [`Status: dure runs show agent-holder${b}`,
+      `Open: dure runs open agent-holder${b} --space <space-id>`],
+    "Hmux didn't say whether that session still runs"],
+  ])("leads a Resume Hmux refused for a later writer to the Agent that has the conversation (%s)",
+    async (state, shown, steps, says) => {
+      const f = fixture();
+      // The resumed Agent itself is never its own conversation's holder.
+      const backend = laterWriter(f, { owners: [f.entry.agentId, "agent-holder"] });
+      const run = refusingHmux(fakeHmuxJournal(), shown);
+      const refused = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+        opts: { rest: ["resume", f.entry.name], confirmRestart: true }, command: "hmux", run, settle: fakeClock() });
+      expect(refused).toMatchObject({ ok: false, recovery: { state: "refused", nativeExecution: "refused",
+        publication: "not_requested", writer: newerSession,
+        heldBy: { agentId: "agent-holder", ...newerSession, state } } });
+      expect(runsCommandExitCode(refused)).toBe(2);
+      // Nothing was published, and the one native call that could start anything was refused.
+      expect(f.requestBackend.mock.calls.map(([, request]) => request.operation)).toEqual([
+        "agent_spawn.list", "agent_runtime.projection.inspect", NATIVE_SESSION_RESOLVE_CAPABILITY,
+        "agent_runtime.projection.inspect"]);
+      expect(run.mock.calls.filter(([argv]) => !readOnlyNative(argv)).map(([argv]) => argv[1]))
+        .toEqual(["managed-rehost-start"]);
+      const text = formatRunsCommand(refused);
+      expect(text).toContain(`Agent agent-holder ${state === "running" ? "runs" : "has"} this conversation now: ` +
+        `its session ${newerSession.workspaceId}/${newerSession.sessionId} wrote it after this Agent's`);
+      expect(text).toContain(says);
+      expect(text).toContain(`${f.entry.name}: refused (native refused)`);
+      expect(text).toContain(steps("").join("\n"));
+      expect(text).not.toContain(state === "ended" ? "Open: " : "Resume: ");
+      expect(text).not.toContain("Operation outcome is unknown");
+      expect(text).not.toContain("Retry after checking status");
+      // dure hmux rehost --name gives the same steps, and no command that retries.
+      const named = formatManagedRehostNamed(refused.recovery, "local");
+      expect(named).toContain(steps(" --backend local").join("\n"));
+      expect(named).not.toContain("Retry the original request");
+    });
+  it("leaves a held operation refused for a later writer with nothing to finish", async () => {
+    const f = fixture();
+    const backend = laterWriter(f, { owners: ["agent-holder"] });
+    const hmux = fakeHmuxJournal();
+    const source = f.runtime.receipt.authority.authority;
+    hmux.journal.set(`${source.runtimeWorkspaceId}\0${source.binding.sessionId}`,
+      { operationId: "held-operation", state: "applying" });
+    const run = refusingHmux(hmux, { health: "healthy" });
+    const refused = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["resume", f.entry.name], confirmRestart: true }, command: "hmux", run, settle: fakeClock() });
+    expect(refused).toMatchObject({ ok: false, recovery: { state: "refused", heldBy: { agentId: "agent-holder" },
+      continuation: { operationId: "held-operation" } } });
+    expect(run.mock.calls.filter(([argv]) => !readOnlyNative(argv)).map(([argv]) => argv[1]))
+      .toEqual(["managed-rehost-reconcile"]);
+    expect(refused.recovery.continuation.finish).toBeUndefined();
+    const text = formatRunsCommand(refused);
+    expect(text).not.toContain("Finish");
+    expect(text).not.toContain("still applying");
+    expect(text).toContain("Open: dure runs open agent-holder --space <space-id>");
+  });
+  it("names only the session when no single Agent is bound to it now", async () => {
+    // The only binding of that session is one an Agent that moved on left behind.
+    const f = fixture();
+    const backend = laterWriter(f, { owners: ["agent-moved"], boundTo: () => ({ sessionId: "session-later",
+      workspaceId: "workspace-later" }) });
+    const run = refusingHmux(fakeHmuxJournal(), { health: "healthy" });
+    const refused = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["resume", f.entry.name], confirmRestart: true }, command: "hmux", run, settle: fakeClock() });
+    expect(refused).toMatchObject({ ok: false, recovery: { state: "refused", nativeExecution: "refused" } });
+    expect(refused.recovery.heldBy).toBeUndefined();
+    const text = formatRunsCommand(refused);
+    expect(text).toContain("Another session workspace-newer/session-newer wrote this conversation after this " +
+      "Agent's, so Hmux started nothing here. Find the Agent bound to it with dure ls.");
+    expect(text).not.toContain("agent-moved");
+    expect(text).not.toContain("Retry after checking status");
+    // Another conflict of the target keeps the uncertain answer it had.
+    const other = vi.fn(async (argv) => argv[1] === "managed-rehost-start"
+      ? { kind: "nonzero", stdout: JSON.stringify({ schema: "hmux-managed-rehost-v1", schemaVersion: 1,
+        state: "refused", error: { code: "hmux_managed_rehost_target_conflict",
+          message: "hmux_managed_rehost_target_conflict: managed rehost target logical session is retired" } }) }
+      : fakeHmuxJournal().run(argv));
+    const unknown = await collectRunsCommand({ ...f, resolveBackend: async () => backend,
+      opts: { rest: ["resume", f.entry.name], confirmRestart: true }, command: "hmux", run: other, settle: fakeClock() });
+    expect(unknown).toMatchObject({ ok: false, recovery: { state: "unknown", nativeExecution: "unknown" } });
+    expect(unknown.recovery.writer).toBeUndefined();
+  });
+  it("leads a switch and a conversation resume refused for a later writer to the Agent that has it", () => {
+    const reference = { agentId: "agent-1", name: "worker", selector: "worker", backendId: "local" };
+    const heldBy = { agentId: "agent-holder", ...newerSession, state: "running" };
+    const error = { code: "rehost_start_nonzero", message: "Agent agent-holder runs this conversation now." };
+    const restart = { ok: false, state: "refused", nativeExecution: "refused", publication: "not_requested",
+      writer: newerSession, heldBy, error, continuation: { operationId: "operation-1" } };
+    // A switch whose target exited, and whose restart Hmux refused: only the holder continues.
+    const exited = formatRunAccountSwitch({ state: "exited", account: "work", restart, error }, reference);
+    expect(exited).toContain("Open: dure runs open agent-holder --backend local --space <space-id>");
+    expect(exited).not.toContain("Resume: dure runs resume worker");
+    expect(formatRunAccountSwitch({ state: "exited", account: "work", error,
+      restart: { ...restart, state: "unknown", writer: undefined, heldBy: undefined } }, reference))
+      .toContain("Resume: dure runs resume worker --confirm-restart --backend local");
+    // A resume by conversation no longer says the Agent keeps a conversation Hmux says went on.
+    const resumed = formatConversationAgentResume({ providerId: "claude", conversationId: "conversation-1",
+      state: "refused", agentId: "agent-1", selector: "worker", backendProfileId: "local", recovery: restart, error });
+    expect(resumed).toContain("Agent: worker\n");
+    expect(resumed).not.toContain("has this conversation and keeps it");
+    expect(resumed).toContain("Open: dure runs open agent-holder --backend local --space <space-id>");
+  });
   it("does not report a restart as finished while Hmux still applies the confirmed rehost", async () => {
     const f = fixture();
     const source = f.runtime.receipt.authority.authority;
@@ -3073,7 +3280,7 @@ describe("Agents the app lists, selected by name", () => {
   it("lists Runs by name, with no Agent ID", async () => {
     const f = listedFixture({ others: [namesake] });
     const text = formatRunsCommand(await f.collect(["list"]));
-    expect(text.split("\n")[1]).toBe("app/claude-1\tclaude\tsucceeded\t-");
+    expect(text.split("\n")[1]).toBe("app/claude-1\tclaude\tunknown\tunknown\tsucceeded\t-");
     expect(rawIds(text)).toEqual([]);
   });
 
@@ -4292,6 +4499,16 @@ describe("dure runs show prints the agent's manager", () => {
       { managerChoice: { runParent: true }, runParent: { sessionId: "session-shell", workspaceId: "workspace-1" } },
       { sessionId: "session-shell", workspaceId: "workspace-1" },
       "Manager: the shell in Session session-shell --workspace workspace-1"],
+    ["the plain shell by the beginnings that read and send take (#2924)",
+      { managerChoice: { runParent: true }, runParent: { sessionId: `session-${"12345678".repeat(4)}`,
+        workspaceId: `workspace-${"5e5e5e01".repeat(4)}` } },
+      { sessionId: `session-${"12345678".repeat(4)}`, workspaceId: `workspace-${"5e5e5e01".repeat(4)}` },
+      "Manager: the shell in Session 12345678 --workspace 5e5e5e01"],
+    ["the plain shell whose Session shares 8 characters with the Agent's own, as the lines beside it tell them apart",
+      { managerChoice: { runParent: true }, runParent: { sessionId: `session-01234567${"f".repeat(24)}`,
+        workspaceId: `workspace-${"5e5e5e01".repeat(4)}` } },
+      { sessionId: `session-01234567${"f".repeat(24)}`, workspaceId: `workspace-${"5e5e5e01".repeat(4)}` },
+      "Manager: the shell in Session 01234567f --workspace 5e5e5e01"],
     ["nobody, when the backend records nothing", undefined, null, "Manager: none"],
   ])("prints %s", async (_case, link, manager, line) => {
     const report = await collectRunsCommand(managed({ link }));

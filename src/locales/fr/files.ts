@@ -17,6 +17,7 @@ export const files: Record<string, string> = {
 		"Impossible d’envoyer le fichier au serveur : Dure pour Windows ne peut pas encore le faire dans un terminal qui exécute SSH. Copiez-le autrement, par exemple avec scp.",
 	"files.message.more": "Plus",
 	"files.message.saveFailed": "Impossible d’enregistrer le fichier",
+	"files.message.cut": "Seuls les premiers {size} sont affichés. Enregistrez le fichier pour le lire en entier.",
 	"files.reveal.finder": "Afficher dans le Finder",
 	"files.reveal.explorer": "Afficher dans l’Explorateur",
 	"files.reveal.folder": "Afficher dans le dossier",

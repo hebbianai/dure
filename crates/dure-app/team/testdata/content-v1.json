@@ -1,6 +1,6 @@
 {
   "about": {
-    "cases": "A message body, hostile ones among them, and the typed tree the one content parser (src/lib/team/messageContent.ts) gives it (design v2 section 12, #3014). Raw HTML is never interpreted, links survive only for https, http and mailto, a remote image is never fetched, and a heading, a table or a line of marks past the parser's bounds stays the text it was. The tree never leaves the client that reads it: a client that reads bodies with this parser is checked against this table."
+    "cases": "A message body, hostile ones among them, and the typed tree the one content parser (src/lib/team/messageContent.ts) gives it (design v2 section 12, #3014). Raw HTML is never interpreted, links survive only for https, http and mailto, a bracketed link to what reads as a file is a file link that only Dure's file viewer opens and never an address, a remote image is never fetched, and a heading, a table or a line of marks past the parser's bounds stays the text it was. The tree never leaves the client that reads it: a client that reads bodies with this parser is checked against this table."
   },
   "cases": [
     {
@@ -128,6 +128,34 @@
             {
               "type": "text",
               "text": "snake_case_name and file_name.ts"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two underscores are a name, never a marker",
+      "body": "call __init__ and __main__, but _this_ leans",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "call __init__ and __main__, but "
+            },
+            {
+              "type": "emphasis",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "this"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " leans"
             }
           ]
         }
@@ -263,6 +291,324 @@
             {
               "type": "text",
               "text": "[x](/settings)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a link to a file",
+      "body": "See [the parser](src/lib/team/messageContent.ts).",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "See "
+            },
+            {
+              "type": "file_link",
+              "file": "src/lib/team/messageContent.ts",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "the parser"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a link to a file at a line",
+      "body": "[app](src/app.ts:12:3) and [notes](docs/notes.md#L4)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "file_link",
+              "file": "src/app.ts:12:3",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "app"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "file_link",
+              "file": "docs/notes.md#L4",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "notes"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a link to a file from home, beside the folder or by its name alone",
+      "body": "[notes](~/notes) [build](./scripts/build) [README.md](README.md)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "file_link",
+              "file": "~/notes",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "notes"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "file_link",
+              "file": "./scripts/build",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "build"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "file_link",
+              "file": "README.md",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "README.md"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a file address and a Windows path are links to their files",
+      "body": "[report](file:///tmp/out/report.csv) [a](C:\\Users\\me\\a.txt)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "file_link",
+              "file": "file:///tmp/out/report.csv",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "report"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "file_link",
+              "file": "C:\\Users\\me\\a.txt",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "a"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a file link's words hold no link or mention",
+      "body": "[@theo https://example.com `code` **b**](src/a.ts)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "file_link",
+              "file": "src/a.ts",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "@theo https://example.com "
+                },
+                {
+                  "type": "code",
+                  "text": "code"
+                },
+                {
+                  "type": "text",
+                  "text": " "
+                },
+                {
+                  "type": "strong",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "b"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a cell holds a link to a file",
+      "body": "| [x](src/a.ts) |\n|---|\n| **[y](b.md)** |",
+      "blocks": [
+        {
+          "type": "table",
+          "align": [
+            null
+          ],
+          "head": [
+            [
+              {
+                "type": "file_link",
+                "file": "src/a.ts",
+                "children": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          ],
+          "rows": [
+            [
+              [
+                {
+                  "type": "strong",
+                  "children": [
+                    {
+                      "type": "file_link",
+                      "file": "b.md",
+                      "children": [
+                        {
+                          "type": "text",
+                          "text": "y"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a picture of a file is a link to it, never an image",
+      "body": "![shot](out/shot.png)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "!"
+            },
+            {
+              "type": "file_link",
+              "file": "out/shot.png",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "shot"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a destination that reads as no file is text",
+      "body": "[a](src/) [b](#top) [c](Makefile) [d](/api/v1/users) [e](x) [f](src/*.ts)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[a](src/) [b](#top) [c](Makefile) [d](/api/v1/users) [e](x) [f](src/*.ts)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a destination of another scheme or a host is text",
+      "body": "[a](ftp://a.example/x.txt) [b](tel:12) [c](localhost:3000) [d](example.com/a.html)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[a](ftp://a.example/x.txt) [b](tel:12) [c](localhost:3000) [d](example.com/a.html)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a file on a network share is text",
+      "body": "[x](//server/share/a.txt)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[x](//server/share/a.txt)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a path with a control character is text",
+      "body": "[x](a%0Ab.txt)",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "[x](a%0Ab.txt)"
             }
           ]
         }
@@ -662,6 +1008,146 @@
       ]
     },
     {
+      "name": "a fence's info string may hold more than its language",
+      "body": "```ts title=\"a.ts\"\nconst a = 1;\n```\nAfter",
+      "blocks": [
+        {
+          "type": "code_block",
+          "language": "ts",
+          "text": "const a = 1;"
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "After"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a longer fence holds a shorter one",
+      "body": "````md\nExample:\n```python\nprint(1)\n```\n````\nDone",
+      "blocks": [
+        {
+          "type": "code_block",
+          "language": "md",
+          "text": "Example:\n```python\nprint(1)\n```"
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Done"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a fence closes only on a line of its marks",
+      "body": "```\na\n```python\nb\n```",
+      "blocks": [
+        {
+          "type": "code_block",
+          "text": "a\n```python\nb"
+        }
+      ]
+    },
+    {
+      "name": "a tilde fence closes with tildes",
+      "body": "~~~\n```\n~~~~",
+      "blocks": [
+        {
+          "type": "code_block",
+          "text": "```"
+        }
+      ]
+    },
+    {
+      "name": "three backticks inside a line are code, not a fence",
+      "body": "```inline``` text",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "code",
+              "text": "inline"
+            },
+            {
+              "type": "text",
+              "text": " text"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an indented fence takes its indent off its lines",
+      "body": "1. Run:\n\n   ```sh\n   gh auth login\n     --web\n   ```",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": true,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "Run:"
+              }
+            ]
+          ]
+        },
+        {
+          "type": "code_block",
+          "language": "sh",
+          "text": "gh auth login\n  --web"
+        }
+      ]
+    },
+    {
+      "name": "a code span of two backticks holds one",
+      "body": "``a `b` c`` and `` `x` ``",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "code",
+              "text": "a `b` c"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "code",
+              "text": "`x`"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "an unmatched run of backticks is text",
+      "body": "``a` and ```",
+      "blocks": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "``a` and ```"
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "a fence keeps markup as text",
       "body": "```\n**not bold** [x](https://a.example)\n```",
       "blocks": [
@@ -816,6 +1302,56 @@
               {
                 "type": "text",
                 "text": "second"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a list item keeps its indented lines",
+      "body": "- one\n- two\n  more\n\n3. three\n4) four",
+      "blocks": [
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "one"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "two"
+              },
+              {
+                "type": "break"
+              },
+              {
+                "type": "text",
+                "text": "more"
+              }
+            ]
+          ]
+        },
+        {
+          "type": "list",
+          "ordered": true,
+          "start": 3,
+          "items": [
+            [
+              {
+                "type": "text",
+                "text": "three"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "four"
               }
             ]
           ]
@@ -1674,15 +2210,15 @@
       ]
     },
     {
-      "name": "three tildes are text",
-      "body": "~~~a~~~",
+      "name": "three tildes inside a line are text",
+      "body": "a ~~~b~~~ c",
       "blocks": [
         {
           "type": "paragraph",
           "children": [
             {
               "type": "text",
-              "text": "~~~a~~~"
+              "text": "a ~~~b~~~ c"
             }
           ]
         }

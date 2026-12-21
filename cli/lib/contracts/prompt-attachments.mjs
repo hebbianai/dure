@@ -15,7 +15,14 @@ export function buildPromptWithAttachments(text, attachmentPaths) {
 	return body ? `${body}\n\n${references}` : references;
 }
 
-const ATTACHMENT_REFERENCE = /^Read the attached image \d+ before starting: (\/.+)$/;
+const ATTACHMENT_REFERENCE =
+	/^Read the attached image \d+ before starting: ((?:\/|[A-Za-z]:[\\/]|\\\\).+)$/;
+
+function attachmentFileName(path) {
+	if (path.startsWith("/")) return path.slice(path.lastIndexOf("/") + 1);
+	const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+	return path.slice(separator + 1);
+}
 
 /** Recovers the user's own text and the referenced attachment paths from a
  * delivered prompt. Only the trailing reference block the builder appends is
@@ -31,7 +38,7 @@ export function splitPromptAttachments(text) {
 		const path = match[1];
 		references.unshift({
 			path,
-			fileName: path.slice(path.lastIndexOf("/") + 1),
+			fileName: attachmentFileName(path),
 		});
 		end -= 1;
 	}

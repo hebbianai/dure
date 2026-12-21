@@ -2149,6 +2149,7 @@ fn to_phones_but(
     service.notice_to_phones(notices::PhoneNotice {
         id,
         text: "canary-phone-7d2e",
+        summary_count: None,
         server: None,
         key,
         sender: key.map(|_| &sender),
@@ -2189,10 +2190,11 @@ async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
     };
     let (read, unread) = (kept("cnv-read"), kept("cnv-unread"));
     let sender = notice_sender();
-    let held = |at: &KeptAt| {
+    let held = |at: &KeptAt, summary_count| {
         service.notice_to_phones(notices::PhoneNotice {
             id: &at.notice(),
-            text: "canary-phone-7d2e",
+            text: "2 new messages in Work",
+            summary_count,
             server: None,
             key: Some("managed_1"),
             sender: Some(&sender),
@@ -2201,8 +2203,8 @@ async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
         })
     };
     let began = std::time::Instant::now();
-    assert_eq!(held(&read), notices::PhonePart::Queued);
-    assert_eq!(held(&unread), notices::PhonePart::Queued);
+    assert_eq!(held(&read, None), notices::PhonePart::Queued);
+    assert_eq!(held(&unread, Some(2)), notices::PhonePart::Queued);
     service.notices.read_on_desktop(&read.conversation, 1);
     // A computer that would relay either leaves this phone out at once.
     for at in [&read, &unread] {
@@ -2223,6 +2225,21 @@ async fn a_held_push_goes_after_its_wait_unless_a_desktop_read_it() {
     assert!(began.elapsed() >= wait, "it waited");
     tokio::time::sleep(wait).await;
     events.extend(push.take().into_iter().filter_map(|sent| sent.event));
+    // Only the paired phone's private read carries the count.
+    let answer = service
+        .notices
+        .store
+        .answer(&unread.notice(), &phone, std::time::Instant::now());
+    assert_eq!(answer.summary_count, Some(2));
+    assert_eq!(
+        events[0],
+        json!({
+            "kind": "message",
+            "eventId": format!("notify:{}", unread.notice()),
+            "sessionId": "managed_1",
+            "notice": unread.notice(),
+        })
+    );
     let notices: Vec<_> = events.iter().map(|event| &event["notice"]).collect();
     assert_eq!(
         notices,

@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DureLoader } from "@/components/ui/dure-loader";
 import { Titled } from "@/components/ui/tooltip";
 import type { IDockviewPanelProps } from "dockview-react";
@@ -13,7 +13,7 @@ import {
   Send,
   X,} from "lucide-react";
 import { vcsStatusTone } from "@/lib/scm/status/vcsStatusTone";
-import type { ReviewSnapshotV1 } from "@/lib/ipc";
+import type { AgentDiffStat, ReviewSnapshotV1 } from "@/lib/ipc";
 import { clampPanelWidth, panelWidthCeiling } from "@/lib/workspace/panelResize";
 import { statLabel, statTotals } from "@/lib/scm/diff/diffReview";
 import type { GitReadFailureView } from "@/lib/scm/diff/gitReadFailure";
@@ -47,9 +47,29 @@ import {
  * managed agent는 코멘트→프롬프트 회신도 제공하고 standalone은 읽기 전용이다.
  */
 export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
+  const revealed = usePaneFirstReveal(props.api);
+  const [id] = useState(newDiffReviewId);
+  const { params, api } = props;
+  useEffect(() => {
+    if (!params.reviewId && typeof api.updateParameters === "function") {
+      api.updateParameters({ ...params, reviewId: id });
+    }
+  }, [api, params, id]);
+  return <DiffReview params={params} reviewId={params.reviewId ?? id} paneId={api.id} revealed={revealed} />;
+}
+
+/** A review can also open beside a conversation or in its own window.
+ * Only a dock pane persists its review id in a layout. */
+export function DiffReview(props: {
+  params: DiffReviewPanelParams;
+  reviewId: string;
+  paneId: string;
+  revealed?: boolean;
+  onStat?: (stat: AgentDiffStat | undefined) => void;
+  lineAction?: (file: string, patch: string, line: number) => ReactNode;
+}) {
+  const { reviewId, paneId, revealed = true, onStat, lineAction } = props;
   const parameterReviewId = props.params.reviewId;
-  const fallbackReviewIdRef = useRef(parameterReviewId ?? newDiffReviewId());
-  const reviewId = parameterReviewId ?? fallbackReviewIdRef.current;
   const legacyAgentId = props.params.agentId;
   const standaloneCwd = props.params.cwd;
   const {
@@ -79,10 +99,10 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
   // 파일 목록 표시 여부는 pane마다 따로 잡는다 — 설정은 "열 때의 기본값"이지
   // 이미 열린 pane을 되돌리는 값이 아니다(설정을 바꾸는 순간 보던 목록이
   // 사라지면 그게 더 놀랍다).
-  const [showFileList, setShowFileList] = useState(defaultDiffFileTree === "shown");
+  const [showFileList, setShowFileList] = useState(!!lineAction || defaultDiffFileTree === "shown");
   // 인라인/나란히도 같은 규칙 — 설정은 여는 시점의 기본값이고, pane 안에서는
   // 헤더 토글로 바꾼다.
-  const [diffView, setDiffView] = useState(defaultDiffView);
+  const [diffView, setDiffView] = useState(lineAction ? "inline" as const : defaultDiffView);
   const listResizing = useRef(false);
   const listBounds = () => ({
     min: 160,
@@ -131,7 +151,6 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
   const refreshSeqRef = useRef(0);
 
   // pane-open 지연 계측: 마운트 → 에디터(lazy CodeMirror) 준비까지.
-  const paneId = props.api.id;
   useEffect(() => {
     workspacePerformance.beginPaneOpen(paneId, "diff");
   }, [paneId]);
@@ -145,19 +164,6 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
   useEffect(() => {
     if (diffView === "split") workspacePerformance.markPaneReady(paneId);
   }, [diffView, paneId]);
-
-  // 구버전 layout의 {agentId}/{cwd} pane에도 먼저 안정적인 id를 부여한다.
-  // create 재시도나 StrictMode remount가 다른 durable review를 만들지 않는다.
-  useEffect(() => {
-    if (parameterReviewId) return;
-    // Dockview는 이 메서드를 제공하지만, 단독 창이나 구버전 host의 최소
-    // 어댑터에는 없을 수 있다. fallback ref만으로도 현재 창 수명은 안정적이다.
-    if (typeof props.api.updateParameters !== "function") return;
-    props.api.updateParameters({
-      ...props.params,
-      reviewId,
-    });
-  }, [parameterReviewId, props.api, props.params, reviewId]);
 
   const refresh = useCallback(async () => {
     const seq = ++refreshSeqRef.current;
@@ -195,10 +201,13 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
 
   // 숨은 탭·오프스크린 데스크탑에서 마운트만으로 diff(index 사본 + merge-base
   // + full diff)를 만들지 않는다 — 첫 조회는 실제로 보일 때(P0-c).
-  const revealed = usePaneFirstReveal(props.api);
   useEffect(() => {
     if (revealed) refresh();
   }, [revealed, refresh]);
+
+  useEffect(() => {
+    onStat?.(stat);
+  }, [onStat, stat]);
 
   const sections = useMemo(
     () => new Map(splitDiffSections(diffText).filter((s) => s.file !== null).map((s) => [s.file, s.text])),
@@ -270,7 +279,7 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
   };
 
   return (
-    <div className="flex h-full flex-col bg-glass-pane">
+    <div className="flex h-full min-w-0 flex-1 flex-col bg-glass-pane">
       {/* A refused read leaves nothing for this line to name or toggle, and
           the refusal carries its own Refresh: the line returns with the next
           read that succeeds. */}
@@ -334,14 +343,14 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
         readFailure === null ? (
           <LoadingStatus className="min-h-0 flex-1" />
         ) : (
-          <GitFailureScreen failure={readFailure} onRefresh={refresh} busy={busy} />
+          <GitFailureScreen failure={readFailure} hostId={sshHostId} onRefresh={refresh} busy={busy} />
         )
       ) : (
       <div className="flex min-h-0 flex-1">
         {showFileList && (
         <div
           className="shrink-0 overflow-auto border-r py-1"
-          style={{ width: listWidth }}
+          style={{ width: listWidth, maxWidth: lineAction ? "40%" : undefined }}
         >
           <button type="button"
             className={cn(
@@ -368,7 +377,7 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
                   "flex w-full items-center gap-2 px-2 py-1 text-left font-mono text-xs hover:bg-accent",
                   selected === f.path && "bg-accent",
                 )}
-                onClick={() => setSelected(f.path)}
+                onClick={() => { setSelected(f.path); setCursorLine(1); }}
                 aria-label={f.path}
               >
                 <span className={cn("w-3 shrink-0", vcsStatusTone(f.status))}>{f.status}</span>
@@ -422,7 +431,9 @@ export function DiffPanel(props: IDockviewPanelProps<DiffReviewPanelParams>) {
 
       {/* 리뷰 코멘트 루프는 수신 agent binding이 있을 때만 제공한다. standalone
           worktree diff는 안전한 1차 범위에서 읽기 전용이다. */}
-      {feedbackAgentId && agent && markdownReviewNotes && (
+      {stat && !busy && selected && diffView === "inline" && sections.has(selected) &&
+        lineAction?.(selected, shownDiff, cursorLine)}
+      {!lineAction && feedbackAgentId && agent && markdownReviewNotes && (
         <div className="shrink-0 border-t">
           {list.length > 0 && (
             <ul className="max-h-28 overflow-auto px-2 py-1">

@@ -38,7 +38,9 @@ use dure_team_sqlite::{HomeRecords, Ports, Staged, StoreError, Stored, TeamStore
 mod delivery;
 mod direct;
 mod files;
+mod replies;
 mod route;
+mod stretch;
 
 pub(crate) use direct::Said;
 pub(crate) use files::{Beginning, Carried, UploadError};
@@ -324,7 +326,7 @@ impl PersonalWorkspace {
     /// agent ever spoke to. Whatever it logs wakes whoever watches: its
     /// windows on this computer ([`Opened::watch`]) and the person's phones.
     /// So does what its log leaves out and a list still shows: what was read,
-    /// and what became of an answer. A delivery it makes wakes its route.
+    /// and what became of an answer. A new or taken delivery wakes its route.
     fn ports(&self) -> Ports {
         let cursors = self.home.cursor_key().map_or_else(
             |error| {
@@ -344,10 +346,18 @@ impl PersonalWorkspace {
             }) {
                 wake.rise();
             }
-            if changes
-                .iter()
-                .any(|change| matches!(change, Change::AddDelivery(_)))
-            {
+            // The first Run note is held before its agent launches. Its
+            // successful delivery must rediscover that agent afterwards.
+            if changes.iter().any(|change| {
+                matches!(
+                    change,
+                    Change::AddDelivery(_)
+                        | Change::SettleDelivery {
+                            state: DeliveryState::Taken,
+                            ..
+                        }
+                )
+            }) {
                 route.notify_one();
             }
         };

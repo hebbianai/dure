@@ -1,7 +1,8 @@
 // What the agent of a conversation is doing now, for the one line under its
 // last message in the new Work screen (#2967). Read from the app's one
 // display state and the runtime it already holds; nothing of its own.
-import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
+import { type AgentDisplayState, hostTurnRuns } from "@/lib/agents/agentStateModel";
+import { formatWorkedDuration } from "@/lib/agents/chat/chatFormat";
 import { waitsForPerson } from "@/lib/agents/needsPerson";
 import {
 	readableProgramMessage,
@@ -10,11 +11,13 @@ import {
 } from "@/lib/agents/programStatus";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
 import type { PrincipalId, TeamMessage } from "@/lib/team/teamModel";
+import { compactDuration } from "@/lib/ui/moment";
 
 export type AgentNow =
-	/** It works: what its program reports it is doing, and since when the
-	 * person's message waits for its answer, where the app knows them. */
-	| { kind: "responding"; reported?: string; sinceMs?: number }
+	/** It works, as its mark names it: what its program reports it is doing
+	 * and since when it works, where the app knows them. `unconfirmed` while
+	 * its Host has had no sign of activity for long: it may be stuck. */
+	| { kind: "responding"; display: "working" | "connecting"; reported?: string; sinceMs?: number; unconfirmed?: true }
 	/** It waits for its person: the wait as its mark names it, and the
 	 * program's own words for it when they say something. */
 	| { kind: "waits"; display: AgentDisplayState; reported?: string }
@@ -24,18 +27,37 @@ export type AgentNow =
 
 /** What the app holds of the agent. */
 export interface AgentNowFacts {
-	runtime?: Pick<HmuxAgentRuntimeState, "lifecycle" | "programStatus">;
+	runtime?: Pick<HmuxAgentRuntimeState, "lifecycle" | "programStatus"> &
+		Partial<Pick<HmuxAgentRuntimeState, "activity" | "backgroundWork" | "progress">>;
 	/** Whether a live stream supports `runtime`; without one its program's
 	 * last report may be long over and its words are not repeated. */
 	observed?: boolean;
 	/** When the person's message it has yet to answer was sent. */
 	askedAtMs?: number;
+	/** Its session's activity time, as the store holds it (`sessionActivity`):
+	 * for a session its Host runs, when this window saw its turn start or end
+	 * (`hostTurnMoved`). A Chat's moves while its words arrive. */
+	activityAtMs?: number;
 }
+
+/** Since when a working agent works: the person's message it has yet to
+ * answer, so their wait never starts over; once it wrote back and works on,
+ * when this window saw its Host start the turn that runs. Only a turn its
+ * Host shows running under a live stream is dated: a Chat's activity time
+ * moves while its words arrive, and counts for nothing here. */
+function workingSinceMs({ runtime, observed, askedAtMs, activityAtMs }: AgentNowFacts): number | undefined {
+	if (askedAtMs !== undefined) return askedAtMs;
+	return runtime !== undefined && observed !== false && runs(runtime) ? activityAtMs : undefined;
+}
+
+const runs = (runtime: NonNullable<AgentNowFacts["runtime"]>) =>
+	runtime.lifecycle === "running" &&
+	runtime.activity !== undefined &&
+	hostTurnRuns({ activity: runtime.activity, backgroundWork: runtime.backgroundWork });
 
 /** When the person's message the agent has yet to answer was sent: the
  * conversation's newest message, when it is theirs. The Chat counts from its
- * turn's message the same way; a Host's turn start is not held, and its last
- * activity moves within a turn. */
+ * turn's message the same way. */
 export function unansweredSinceMs(
 	messages: readonly Pick<TeamMessage, "author" | "createdAtMs" | "threadRoot">[] | undefined,
 	viewer: PrincipalId,
@@ -48,17 +70,37 @@ export function unansweredSinceMs(
 	return undefined;
 }
 
+/** How long a working agent has worked, for a list's row: the line's own
+ * time without its seconds ("9 min", "1 hr 5 min" in English), and nothing in
+ * its first minute. A row is read at a glance and its clock ticks twice a minute. */
+export function workedFor(sinceMs: number | undefined, nowMs: number): string {
+	const ms = sinceMs === undefined ? 0 : nowMs - sinceMs;
+	if (ms < 60_000) return "";
+	return ms < 3_600_000 ? compactDuration([[Math.floor(ms / 60_000), "minute"]]) : formatWorkedDuration(ms);
+}
+
 /** At rest there is no line. */
 export function agentNow(
 	display: AgentDisplayState,
-	{ runtime, observed, askedAtMs }: AgentNowFacts = {},
+	facts: AgentNowFacts = {},
 ): AgentNow | undefined {
+	const { runtime, observed } = facts;
 	if (display === "working" || display === "connecting") {
 		const reported = workingProgramMessage(runtime, observed);
+		const sinceMs = workingSinceMs(facts);
+		// As the pane's own badge reads it, and never from a snapshot no live
+		// stream supports.
+		const unconfirmed =
+			observed !== false &&
+			runtime?.lifecycle === "running" &&
+			runtime.activity === "working" &&
+			runtime.progress?.progress_unconfirmed === true;
 		return {
 			kind: "responding",
+			display,
 			...(reported ? { reported } : {}),
-			...(askedAtMs !== undefined ? { sinceMs: askedAtMs } : {}),
+			...(sinceMs !== undefined ? { sinceMs } : {}),
+			...(unconfirmed ? { unconfirmed: true } : {}),
 		};
 	}
 	if (waitsForPerson(display)) {

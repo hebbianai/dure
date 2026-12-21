@@ -4,6 +4,7 @@ import { BACKEND_WORKFLOW_DEADLINE_MS, performBackendProfileRequest } from "./ba
 import { agentDisplayName } from "./client-registry.mjs";
 import { PROVIDERS } from "./contracts/provider-catalog.mjs";
 import { collectSessionQuery } from "./session-query.mjs";
+import { shortIds } from "./short-id.mjs";
 import {
   WORKFLOW_COMPLETION_API_VERSION,
   WORKFLOW_COMPLETION_SCHEMA_VERSION,
@@ -398,12 +399,16 @@ function taskArguments(report) {
 }
 
 export function formatWorkflowDelegation(report) {
+  // The worker by the beginnings that read takes (#2924); the task, dispatch
+  // and generation whole, as wait and workflow show take them.
+  const { sessionId, workspaceId } = report.worker;
+  const show = shortIds([sessionId, workspaceId]);
   return [
     `\x1b[32m✓\x1b[0m ${report.taskId} delegated to a new ${report.providerId} worker (${report.status})`,
-    `worker\t${report.worker.sessionId} (workspace ${report.worker.workspaceId})`,
+    `worker\t${show(sessionId)} (workspace ${show(workspaceId)})`,
     `wait\tdure wait ${taskArguments(report)}`,
     `result\tdure workflow show ${taskArguments(report)}`,
-    `watch\tdure read ${report.worker.sessionId} --workspace ${report.worker.workspaceId}`,
+    `watch\tdure read ${show(sessionId)} --workspace ${show(workspaceId)}`,
   ].join("\n");
 }
 

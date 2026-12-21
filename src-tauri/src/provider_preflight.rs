@@ -27,7 +27,36 @@ const PATH_SUPPLEMENT_REUSE: Duration = Duration::from_secs(30);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const MAX_ENVIRONMENT_OUTPUT: usize = 256 * 1024;
 const MAX_VERSION_OUTPUT: usize = 8 * 1024;
+const MAX_MESSAGE_BYTES: usize = 512;
 const MAX_SYMLINK_DEPTH: usize = 40;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum InteractiveEnvironmentStatus {
+    Timeout,
+    Failed,
+}
+
+fn serialize_redacted_message<S: serde::Serializer>(
+    text: &str,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let redacted = dure_team::redact::redact(text).text;
+    serializer.serialize_str(&bound_message(&redacted, MAX_MESSAGE_BYTES))
+}
+
+fn bound_message(text: &str, max_bytes: usize) -> std::borrow::Cow<'_, str> {
+    if text.len() <= max_bytes {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    const ELLIPSIS: &str = "…";
+    let limit = max_bytes.saturating_sub(ELLIPSIS.len());
+    let mut end = limit.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    std::borrow::Cow::Owned(format!("{}{ELLIPSIS}", &text[..end]))
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,8 +66,10 @@ pub struct ProviderPreflight {
     ready: bool,
     status: &'static str,
     /// Can quote a shell's or a CLI's own output, and the app shows it.
-    #[serde(serialize_with = "dure_team::redact::serialize_redacted")]
+    #[serde(serialize_with = "serialize_redacted_message")]
     message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interactive_environment: Option<InteractiveEnvironmentStatus>,
     shell: String,
     cwd: String,
     environment_source: &'static str,
@@ -162,6 +193,7 @@ impl ProviderPreflight {
             ready: false,
             status: "environment_failed",
             message: "provider environment preflight did not complete".to_string(),
+            interactive_environment: None,
             shell: shell.to_string_lossy().into_owned(),
             cwd: cwd.to_string_lossy().into_owned(),
             environment_source: "login_shell",
@@ -231,7 +263,8 @@ pub fn run(
     result.environment_source = spawn.environment_source;
 
     let mut result = inspect_command(result, &cwd, &spawn.environment, include_version);
-    if let Some(failure) = spawn.interactive_failure.filter(|_| !result.executable) {
+    if let Some((kind, failure)) = spawn.interactive_failure.filter(|_| !result.executable) {
+        result.interactive_environment = Some(kind);
         result.message = format!("{}; {failure}", result.message);
     }
     Ok(result)
@@ -434,7 +467,7 @@ struct SpawnEnvironment {
     environment: BTreeMap<String, String>,
     path_supplement: Option<String>,
     environment_source: &'static str,
-    interactive_failure: Option<String>,
+    interactive_failure: Option<(InteractiveEnvironmentStatus, String)>,
 }
 
 /// What a provider launch appends after the login PATH to run one command.
@@ -510,15 +543,19 @@ fn capture_spawn_environment(
                 ),
                 Err(CommandFailure::Timeout) => (
                     None,
-                    Some(format!(
-                        "the interactive shell environment did not resolve within {} ms",
-                        interactive_timeout.as_millis()
+                    Some((
+                        InteractiveEnvironmentStatus::Timeout,
+                        format!(
+                            "the interactive shell environment did not resolve within {} ms",
+                            interactive_timeout.as_millis()
+                        ),
                     )),
                 ),
                 Err(CommandFailure::Failed(message)) => (
                     None,
-                    Some(format!(
-                        "the interactive shell environment was unavailable: {message}"
+                    Some((
+                        InteractiveEnvironmentStatus::Failed,
+                        format!("the interactive shell environment was unavailable: {message}"),
                     )),
                 ),
             };
@@ -1087,6 +1124,110 @@ mod tests {
             message.starts_with("login shell environment exited with exit status: 1"),
             "{message}"
         );
+        assert!(json.get("interactiveEnvironment").is_none());
+    }
+
+    #[test]
+    fn a_long_message_is_redacted_and_bounded_on_a_char_boundary() {
+        let mut result = ProviderPreflight::base(
+            "qwen-code",
+            "qwen",
+            Path::new("/bin/zsh"),
+            Path::new("/"),
+            None,
+        );
+        let tail = "가".repeat(300);
+        result.message = format!(
+            "http://alice:hunter2@proxy.test:3128 refused: {tail}"
+        );
+        let json = serde_json::to_value(&result).unwrap();
+        let message = json["message"].as_str().unwrap();
+        assert!(!message.contains("hunter2"), "{message}");
+        assert!(message.len() <= MAX_MESSAGE_BYTES, "len={}", message.len());
+        assert!(message.ends_with('…'), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_or_failing_interactive_shell_reports_typed_status() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(fixture.path()).unwrap();
+        let quote = |path: &Path| crate::shell_words::quote(path.to_str().unwrap());
+
+        let slow_shell = root.join("slow-shell");
+        fs::write(
+            &slow_shell,
+            format!(
+                "#!/bin/sh\n\
+                 HOME={home}\n\
+                 PATH=/usr/bin:/bin\n\
+                 export HOME PATH\n\
+                 if [ \"$1\" = -i ]; then exec /bin/sleep 2; fi\n\
+                 for script; do :; done\n\
+                 exec /bin/sh -c \"$script\"\n",
+                home = quote(&root.join("home")),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&slow_shell, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let spawn = capture_spawn_environment(
+            "missing-provider-cli",
+            &slow_shell,
+            &root,
+            &TerminalEnvironment::default(),
+            (ENVIRONMENT_TIMEOUT, Duration::from_millis(80)),
+            PathSupplementReuse::Fresh,
+        )
+        .unwrap();
+        assert!(matches!(
+            spawn.interactive_failure,
+            Some((InteractiveEnvironmentStatus::Timeout, _))
+        ));
+
+        let failing_shell = root.join("failing-shell");
+        fs::write(
+            &failing_shell,
+            format!(
+                "#!/bin/sh\n\
+                 HOME={home}\n\
+                 PATH=/usr/bin:/bin\n\
+                 export HOME PATH\n\
+                 if [ \"$1\" = -i ]; then printf 'bad rc\\n' >&2; exit 1; fi\n\
+                 for script; do :; done\n\
+                 exec /bin/sh -c \"$script\"\n",
+                home = quote(&root.join("home")),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&failing_shell, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let spawn = capture_spawn_environment(
+            "missing-provider-cli",
+            &failing_shell,
+            &root,
+            &TerminalEnvironment::default(),
+            (ENVIRONMENT_TIMEOUT, INTERACTIVE_ENVIRONMENT_TIMEOUT),
+            PathSupplementReuse::Fresh,
+        )
+        .unwrap();
+        assert!(matches!(
+            spawn.interactive_failure,
+            Some((InteractiveEnvironmentStatus::Failed, _))
+        ));
+        let mut preflight = ProviderPreflight::base(
+            "codex",
+            "missing-provider-cli",
+            &failing_shell,
+            &root,
+            None,
+        );
+        if let Some((kind, failure)) = spawn.interactive_failure {
+            preflight.interactive_environment = Some(kind);
+            preflight.message = failure;
+        }
+        let json = serde_json::to_value(&preflight).unwrap();
+        assert_eq!(json["interactiveEnvironment"].as_str(), Some("failed"));
     }
 
     #[cfg(unix)]

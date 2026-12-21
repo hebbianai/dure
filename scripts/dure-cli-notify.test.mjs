@@ -476,6 +476,34 @@ describe("dure notify for an agent, whose message is kept (#2651)", () => {
     expect(words.output.stdout).toBe("Kept for the person and delivered from Builder: desktop shown, phone queued.\n");
   });
 
+  it("names the Work summary time, including when an app handles the desktop part", async () => {
+    const atMs = Date.parse("2026-12-21T13:10:00Z");
+    const result = {
+      status: "kept", kept, agent: builder, alerted: false,
+      desktop: notSent("computer_limit"), phone: notSent("computer_limit"),
+      computerLimit: { limit: "day", most: 100, againInMs: 39_000_000 },
+      summary: { count: 2, atMs, pending: true },
+    };
+    const waiting = withBackend({ answer: () => ({ result }), app: APP });
+    expect(await waiting.run(["hi"])).toBe(0);
+    expect(waiting.appRequests).toEqual([]);
+    expect(waiting.output.stdout).toBe(
+      "Kept for the person from Builder. Alert bundled in the Work summary scheduled for 13:10:00 UTC.\n");
+
+    const summary = { count: 2, atMs, pending: false };
+    const noApp = { ...result, summary, desktop: notSent("no_app"), phone: notSent("no_phone"),
+      shown: "2 new messages in Work" };
+    const alone = withBackend({ answer: () => ({ result: noApp }) });
+    expect(await alone.run(["hi"])).toBe(0);
+    expect(alone.output.stdout).toContain("Work summary at 13:10:00 UTC. Desktop not sent (no_app), phone not sent (no_phone).");
+    const shown = withBackend({ answer: () => ({ result: noApp }), app: APP });
+    expect(await shown.run(["--json", "hi"])).toBe(0);
+    expect(shown.appRequests[0].body.message).toBe(noApp.shown);
+    expect(JSON.parse(shown.output.stdout)).toMatchObject({
+      status: "delivered", alerted: true, summary, computerLimit: result.computerLimit,
+    });
+  });
+
   it("says when nothing was kept, and why", async () => {
     const spent = { status: "rate_limited", retryAfterMs: 4_000, kept: null, notKept: "rate_limited", agent: builder,
       desktop: notSent("rate_limited"), phone: notSent("rate_limited") };
@@ -844,8 +872,8 @@ describe("dure notify asks the person (#2843)", () => {
 describe("notify message option placement", () => {
   it.each(["--json", "--file", "--help", "-h", "--option", "--field", "--many"])("refuses trailing %s before sending anything", async (flag) => {
     const { run, requests } = await fixture();
-    for (const separator of [[], ["--"]]) {
-      const result = await run([...separator, "수정 완료", flag]);
+    for (const message of [["--", "수정 완료"], ["수정 완료", "--"]]) {
+      const result = await run([...message, flag]);
       expect(result.code).toBe(2);
       expect(result.stderr).toBe(`${flag} came after the message; put options before the message or before --\n`);
     }
@@ -854,8 +882,9 @@ describe("notify message option placement", () => {
 
   it.each([
     [["--json", "use --json here"], "use --json here"],
+    [["use --json here", "--json"], "use --json here"],
     [["--json", "--", "-dash", "--unknown"], "-dash --unknown"],
-  ])("keeps message text with leading options: %j", async (args, message) => {
+  ])("keeps message text with options before or after it: %j", async (args, message) => {
     const { run, requests } = await fixture();
     expect((await run(args)).code).toBe(0);
     expect(requests[0].body.message).toBe(message);

@@ -29,9 +29,3 @@ pub mod session_host;
 pub mod tab_stop_repaint;
 #[cfg(feature = "session-host")]
 pub mod terminal_replay;
-
-#[cfg(all(
-    feature = "session-host",
-    not(any(feature = "ghostty-core", feature = "alacritty-core"))
-))]
-compile_error!("the session host needs a terminal core: enable `ghostty-core`");

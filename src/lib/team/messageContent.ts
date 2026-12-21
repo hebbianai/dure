@@ -3,10 +3,14 @@
 // never HTML. The subset is what chat needs: paragraphs and line breaks,
 // headings, strong, emphasis, strikethrough, inline code, fenced code,
 // quotes, lists, tables, rules, links and mentions (#3014). Links survive
-// only for https, http and mailto; anything else stays the text it was.
+// only for https, http and mailto. A bracketed link to what reads as a
+// file is a link to that file (#2908), which only Dure's file viewer
+// opens; anything else stays the text it was.
 // The tree never leaves the client that reads it: each client parses the
 // body it receives. The hostile inputs and the tree each one gives are in
 // crates/dure-app/team/testdata/content-v1.json.
+
+import { fileLocationFromHref, isOnAnotherShare, readsAsFile } from "@/lib/files/fileLocation";
 
 export type ContentInline =
 	| { type: "text"; text: string }
@@ -15,6 +19,10 @@ export type ContentInline =
 	| { type: "strike"; children: ContentInline[] }
 	| { type: "code"; text: string }
 	| { type: "link"; href: string; children: ContentInline[] }
+	/** A link to a file on its author's computer: the destination as written
+	 * (`src/app.ts:12`, `~/notes.md#L4`), which `fileLocationFromHref` reads.
+	 * Never an `href`: the window goes nowhere for it. */
+	| { type: "file_link"; file: string; children: ContentInline[] }
 	| { type: "mention"; handle: string }
 	| { type: "break" };
 
@@ -53,8 +61,9 @@ const MAX_LINK = 2048;
 const BARE_LINK = new RegExp(`(?:https?:\\/\\/|mailto:)[^\\s<>]{1,${MAX_LINK + 1}}`, "iy");
 const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?/;
 const MAX_HANDLE = 64;
-const FENCE = /^ {0,3}```\s*([A-Za-z0-9_+#.-]{1,32})?\s*$/;
-const FENCE_CLOSE = /^ {0,3}```\s*$/;
+/** A fence: three or more backticks or tildes, then its info string. */
+const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+const LANGUAGE = /^[A-Za-z0-9_+#.-]{1,32}$/;
 const BULLET = /^ {0,3}[-*+] +(.*)$/;
 const ORDERED = /^ {0,3}(\d{1,9})[.)] +(.*)$/;
 const QUOTE = /^ {0,3}> ?(.*)$/;
@@ -74,6 +83,16 @@ export function isAllowedLink(href: string): boolean {
 	return LINK_SCHEME.test(href);
 }
 
+/** Whether a bracketed link's destination names a file: one the agent's
+ * Chat reads as a file, written as a path among the words is (`app.ts`,
+ * `src/app:3`, `~/notes`), so `[x](/settings)` and `[i](x)` stay text. A
+ * network share is never one: the body says nothing of the folder it was
+ * written in. */
+function isFileLink(destination: string): boolean {
+	const location = fileLocationFromHref(destination);
+	return location !== null && readsAsFile(location) && !isOnAnotherShare(location.path);
+}
+
 export function parseMessageContent(body: string): ContentBlock[] {
 	return parseBlocks(body.replace(/\r\n?/g, "\n").split("\n"), true);
 }
@@ -87,18 +106,20 @@ function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] 
 			index += 1;
 			continue;
 		}
-		const fence = FENCE.exec(line);
+		const fence = fenceOf(line);
 		if (fence) {
+			// An unclosed fence runs to the end: an agent cut off mid-block
+			// still shows its code as code.
 			const text: string[] = [];
 			index += 1;
-			while (index < lines.length && !FENCE_CLOSE.test(lines[index])) {
-				text.push(lines[index]);
+			while (index < lines.length && !closesFence(lines[index], fence.marker)) {
+				text.push(unindented(lines[index], fence.indent));
 				index += 1;
 			}
 			index += 1;
 			blocks.push({
 				type: "code_block",
-				...(fence[1] ? { language: fence[1] } : {}),
+				...(fence.language ? { language: fence.language } : {}),
 				text: text.join("\n"),
 			});
 			continue;
@@ -134,12 +155,16 @@ function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] 
 		const ordered = ORDERED.exec(line);
 		if (ordered || BULLET.test(line)) {
 			const pattern = ordered ? ORDERED : BULLET;
-			const items: ContentInline[][] = [];
+			const items: string[] = [];
 			while (index < lines.length) {
-				const match = pattern.exec(lines[index]);
+				const next = lines[index];
+				const match = pattern.exec(next);
 				// `- - -` is a rule, not an item.
-				if (!match || isRule(lines[index])) break;
-				items.push(parseInlines(match[ordered ? 2 : 1]));
+				if (match && !isRule(next)) items.push(match[ordered ? 2 : 1]);
+				// An indented line under an item continues it.
+				else if ((next[0] === " " || next[0] === "\t") && !startsBlock(lines, index, quotes))
+					items[items.length - 1] += `\n${trimSpaces(next)}`;
+				else break;
 				index += 1;
 			}
 			const start = ordered ? Number(ordered[1]) : 1;
@@ -147,7 +172,7 @@ function parseBlocks(lines: readonly string[], quotes: boolean): ContentBlock[] 
 				type: "list",
 				ordered: Boolean(ordered),
 				...(start !== 1 ? { start } : {}),
-				items,
+				items: items.map(parseInlines),
 			});
 			continue;
 		}
@@ -176,13 +201,44 @@ function startsBlock(lines: readonly string[], index: number, quotes: boolean): 
 function endsTable(line: string, quotes: boolean): boolean {
 	return (
 		line.trim() === "" ||
-		FENCE.test(line) ||
+		fenceOf(line) !== undefined ||
 		(quotes && QUOTE.test(line)) ||
 		BULLET.test(line) ||
 		ORDERED.test(line) ||
 		HEADING.test(line) ||
 		isRule(line)
 	);
+}
+
+/** The fence a line opens: its marks, how far it is indented, and the
+ * language its info string names first. After backticks the info string
+ * holds no backtick, which tells a fence from a line of inline code. */
+function fenceOf(line: string): { indent: number; marker: string; language?: string } | undefined {
+	const fence = FENCE.exec(line);
+	if (!fence) return undefined;
+	const [, indent, marker, info] = fence;
+	if (marker[0] === "`" && info.includes("`")) return undefined;
+	const word = trimSpaces(info).split(/[ \t]/, 1)[0];
+	return { indent: indent.length, marker, ...(LANGUAGE.test(word) ? { language: word } : {}) };
+}
+
+/** Whether `line` closes a fence of `marker`: at least as many of its
+ * marks and nothing else, after at most three spaces. A ```` ```python ````
+ * line inside the block is its content. */
+function closesFence(line: string, marker: string): boolean {
+	let at = 0;
+	while (at < 3 && line[at] === " ") at += 1;
+	let marks = 0;
+	while (line[at + marks] === marker[0]) marks += 1;
+	return marks >= marker.length && trimSpaces(line.slice(at + marks)) === "";
+}
+
+/** A code line without the spaces its fence was indented by, as far as it
+ * has them. */
+function unindented(line: string, indent: number): string {
+	let at = 0;
+	while (at < indent && line[at] === " ") at += 1;
+	return line.slice(at);
 }
 
 /** A heading's level and its words, without the marks that may close it
@@ -436,15 +492,23 @@ class InlineParser {
 				continue;
 			}
 			if (char === "`") {
+				// Code runs from a run of backticks to the next run as long,
+				// on its line; a run with none stays the text it is.
+				let ticks = 1;
+				while (index + ticks < to && text[index + ticks] === "`") ticks += 1;
 				const lineEnd = text.indexOf("\n", index);
 				const end = lineEnd < 0 || lineEnd > to ? to : lineEnd;
-				const close = this.find("`", index + 1, end, always);
-				if (close > index + 1) {
-					flush();
-					out.push({ type: "code", text: text.slice(index + 1, close) });
-					index = close + 1;
-					continue;
+				const run = "`".repeat(ticks);
+				const close = this.find(run, index + ticks, end, (at) => text[at - 1] !== "`" && text[at + ticks] !== "`");
+				flush();
+				if (close >= 0) {
+					out.push({ type: "code", text: codeSpan(text.slice(index + ticks, close)) });
+					index = close + ticks;
+				} else {
+					pushText(out, run);
+					index += ticks;
 				}
+				continue;
 			}
 			if (depth < MAX_INLINE_DEPTH) {
 				const delimiter = this.opener(index, to);
@@ -514,7 +578,8 @@ class InlineParser {
 		if (!delimiter) return undefined;
 		const next = text[index + delimiter.length];
 		if (index + delimiter.length >= to || next === undefined || /\s/.test(next)) return undefined;
-		if (delimiter === "_" && WORD.test(text[index - 1] ?? " ")) return undefined;
+		// `__init__` is a name: two underscores are never a marker.
+		if (delimiter === "_" && (next === "_" || WORD.test(text[index - 1] ?? " "))) return undefined;
 		if (delimiter === "~~" && (next === "~" || text[index - 1] === "~")) return undefined;
 		return delimiter;
 	}
@@ -526,7 +591,7 @@ class InlineParser {
 			if (delimiter === "*" && (text[at + 1] === "*" || text[at - 1] === "*"))
 				return false;
 			if (delimiter === "~~" && (text[at + 2] === "~" || text[at - 1] === "~")) return false;
-			if (delimiter === "_" && WORD.test(text[at + 1] ?? " ")) return false;
+			if (delimiter === "_" && (text[at - 1] === "_" || WORD.test(text[at + 1] ?? " "))) return false;
 			return true;
 		});
 	}
@@ -543,9 +608,12 @@ class InlineParser {
 		const end = linkEnd(text, close + 2, to);
 		if (end < 0) return undefined;
 		const href = text.slice(close + 2, end);
-		if (!href || /\s/.test(href) || !isAllowedLink(href)) return undefined;
+		if (!href || /\s/.test(href)) return undefined;
+		const web = isAllowedLink(href);
+		if (!web && !isFileLink(href)) return undefined;
+		const children = this.linkText(index + 1, close, depth + 1);
 		return {
-			node: { type: "link", href, children: this.linkText(index + 1, close, depth + 1) },
+			node: web ? { type: "link", href, children } : { type: "file_link", file: href, children },
 			end: end + 1,
 		};
 	}
@@ -573,6 +641,13 @@ class InlineParser {
 }
 
 const always = () => true;
+
+/** A code span's text: one space at each end is taken away when both are
+ * there and it holds more than spaces, so a span of two backticks can begin
+ * or end with one. */
+function codeSpan(text: string): string {
+	return text.startsWith(" ") && text.endsWith(" ") && text.trim() !== "" ? text.slice(1, -1) : text;
+}
 
 function isHandleNeighbour(char: string | undefined): boolean {
 	return char !== undefined && (WORD.test(char) || char === "." || char === "-" || char === "@");
@@ -627,7 +702,7 @@ function pushText(out: ContentInline[], text: string) {
 function flattenLinks(nodes: ContentInline[]): ContentInline[] {
 	const out: ContentInline[] = [];
 	for (const node of nodes) {
-		if (node.type === "link") {
+		if (node.type === "link" || node.type === "file_link") {
 			for (const child of flattenLinks(node.children)) pushNode(out, child);
 		} else if (node.type === "mention") {
 			pushText(out, `@${node.handle}`);

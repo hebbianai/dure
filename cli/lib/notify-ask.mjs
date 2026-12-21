@@ -129,7 +129,8 @@ export async function withdrawQuestion({ backend, requestBackend, sender, seq })
     return { code: found.refused.code, message: `Dure could not find your conversation with the person (${found.refused.code}).` };
   }
   if (!found.conversation) {
-    return { code: "notify_conversation_unknown", message: "You have no conversation with the person to withdraw a question from." };
+    // No conversation means no such message: the host's own unknown_message, as a withdrawal it refused.
+    return { code: "unknown_message", message: notWithdrawnWords({ code: "unknown_message" }, seq) };
   }
   const withdrawn = decided(await send("team.personal_command", "command", {
     do: "set_ask", conversation: found.conversation, seq, to: { state: "withdrawn" },

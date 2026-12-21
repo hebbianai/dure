@@ -7,6 +7,9 @@ import {
 	nextUpEntries,
 	nextUpTarget,
 } from "@/lib/agents/nextUp";
+import { workOpensAgent } from "@/lib/work/agentInWork";
+import { openAgentInWork } from "@/lib/work/openWorkConversation";
+import { workPreviewOn } from "@/lib/work/workPreview";
 import { openAgentPanelOnDesktop } from "@/lib/workspace/dock";
 import { dockPanelReference } from "@/lib/workspace/dock/dockPanelParameters";
 import { getDockview, mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
@@ -87,6 +90,12 @@ function currentRevealFacts(): AgentRevealFacts {
 	};
 }
 
+/** Resolve once when opening a window, without focusing or restoring a pane. */
+export function agentSourcePaneOwnerId(agentId: string): string | undefined {
+	const target = agentRevealTargets([agentId], currentRevealFacts()).get(agentId);
+	return target?.kind === "pane" ? `${target.desktopId}:${target.panelId}` : undefined;
+}
+
 /** Brings an agent forward. Bringing its pane into view is also what
  * acknowledges its unread episode. */
 export function revealAgent(agentId: string): boolean {
@@ -98,6 +107,24 @@ export function revealAgent(agentId: string): boolean {
 	if (target.kind === "pane") navigateToPanel(target.desktopId, target.panelId);
 	else openAgentPanelOnDesktop(target.desktopId, agent);
 	return true;
+}
+
+/** Opens an agent that waits for the person, from the list of what waits or
+ * its shortcut: its row in Work while Work shows conversations and answers
+ * what it asks, with the card that takes the answer, as a click on its alert
+ * does (#3113); otherwise its pane. */
+export function openWaitingAgent(agentId: string): boolean {
+	const state = useStore.getState();
+	const agent = state.agents.find((candidate) => candidate.id === agentId);
+	if (
+		agent &&
+		workPreviewOn() &&
+		workOpensAgent(agent, state.sessionAgentRuntimeState[agent.sessionId])
+	) {
+		void openAgentInWork(agent);
+		return true;
+	}
+	return revealAgent(agentId);
 }
 
 /** The next-up order as the stores hold it now, for readers outside React. */
@@ -124,7 +151,7 @@ export function hasNextUp(): boolean {
  * nothing is waiting, so the caller can leave the key alone. */
 export function goToNextUp(): boolean {
 	const target = nextUpTarget(nextUpEntries(readNextUp()), focusedAgentId());
-	return target ? revealAgent(target.agentId) : false;
+	return target ? openWaitingAgent(target.agentId) : false;
 }
 
 function focusedAgentId(): string | undefined {

@@ -210,4 +210,25 @@ describe("SettingsDialog", () => {
       useStore.setState({ uiPrefs: held });
     }
   });
+
+  it("folds navigation into a single-column back toggle on narrow windows and returns to the page on pick", () => {
+    render(<SettingsDialog onClose={vi.fn()} />);
+
+    const layout = document.querySelector('[data-slot="settings-dialog-layout"]');
+    const nav = document.querySelector('[data-slot="settings-dialog-nav"]');
+    const page = document.querySelector('[data-slot="settings-dialog-page"]');
+    expect(layout?.getAttribute("data-narrow-nav")).toBe("closed");
+    expect(nav?.className).toContain("hidden");
+    expect(nav?.className).toContain("sm:flex");
+    expect(page?.className).toContain("flex");
+
+    fireEvent.click(screen.getByRole("button", { name: t("settings.dialog.title") }));
+    expect(layout?.getAttribute("data-narrow-nav")).toBe("open");
+    expect(nav?.className).not.toContain("hidden");
+    expect(page?.className).toContain("hidden");
+
+    fireEvent.click(screen.getByRole("tab", { name: t("settings.nav.phone") }));
+    expect(layout?.getAttribute("data-narrow-nav")).toBe("closed");
+    expect(screen.getByText("Mobile page body")).toBeTruthy();
+  });
 });

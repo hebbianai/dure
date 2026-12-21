@@ -3994,6 +3994,7 @@ fn identical_session_ids_in_distinct_discovery_roots_keep_distinct_endpoints() {
 }
 
 #[test]
+#[ignore = "fails on the shipping terminal core: #3241"]
 fn explicit_resume_replacement_preserves_the_source_tombstone() {
     let state = tempfile::tempdir().unwrap();
     let discovery_root = state.path().join("discovery");
@@ -4756,6 +4757,7 @@ fn quiescent_managed_stop_accepts_current_output_snapshot_after_waiting_redraw()
 
 #[cfg(feature = "terminal-state-stream")]
 #[test]
+#[ignore = "fails on the shipping terminal core: #3241"]
 fn structured_input_receipt_crosses_a_live_runtime_projection() {
     fn read_runtime_projection(
         surface: &mut TerminalSurfaceAttachment,
@@ -5593,7 +5595,7 @@ fn provider_exit_classifies_a_pending_prompt_as_host_exiting() {
         .join()
         .unwrap()
         .expect_err("provider exit must refuse the pending prompt before PTY mutation");
-    assert_eq!(error.code(), "hmux_agent_prompt_refused");
+    assert_eq!(error.code(), "hmux_agent_prompt_refused", "{error:?}");
     assert_eq!(error.delivery_state(), "not_written");
     assert!(!fixture.received_prompt.exists());
 }

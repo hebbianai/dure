@@ -4,6 +4,9 @@ import type { Agent, AgentRuntimeBindingV1 } from "@/types";
 const mocks = vi.hoisted(() => ({
 	begin: vi.fn(),
 	openAgentPanel: vi.fn(),
+	getDockview: vi.fn(),
+	openTerminal: vi.fn(),
+	prepareRemoteAccountLogin: vi.fn(),
 }));
 
 vi.mock("@/lib/sessions/launch/managedRuntimeEnsure", () => ({
@@ -15,6 +18,20 @@ vi.mock("@/lib/sessions/managed/managedAgentRuntime", () => ({
 vi.mock("@/lib/workspace/dock", () => ({
 	openAgentPanel: mocks.openAgentPanel,
 }));
+vi.mock("@/lib/workspace/dock/dockRegistry", () => ({
+	getDockview: mocks.getDockview,
+}));
+vi.mock("@/lib/workspace/dock/terminalOpen", () => ({
+	openTerminal: mocks.openTerminal,
+}));
+vi.mock("@/lib/agents/remoteAccountOverlay", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("@/lib/agents/remoteAccountOverlay")>();
+	return {
+		...actual,
+		prepareRemoteAccountLogin: mocks.prepareRemoteAccountLogin,
+	};
+});
 
 import {
 	managedAgentAwaitsFirstStart,
@@ -186,6 +203,79 @@ describe("Resume from the Spaces list", () => {
 		).toMatchObject({
 			state: "error",
 			reason: "Claude Code isn't installed on Build box",
+		});
+	});
+
+	it("opens Host sign-in when Resume from Spaces fails with remote_credential_unavailable", async () => {
+		const host = {
+			id: "host-1",
+			name: "Build box",
+			host: "build.example",
+			port: 22,
+			user: "dev",
+			auth: "key" as const,
+		};
+		const account = {
+			id: "acct-work",
+			name: "Work",
+			provider: "claude" as const,
+			dir: "/tmp/acct-work",
+		};
+		const project = {
+			id: "proj-ssh",
+			name: "Repo",
+			path: "/srv/repo",
+			isRepo: true,
+			kind: "ssh" as const,
+			sshHostId: host.id,
+		};
+		const agentNeedingSignIn = agentFixture({
+			id: "agent-1",
+			projectId: project.id,
+			provider: "claude",
+			sessionId: "agent-1",
+			sessionKind: "ssh",
+			worktreePath: "/srv/repo/.worktrees/agent-1",
+			credentialId: account.id,
+			runtimeBinding: sshBinding,
+		});
+		const dockview = { id: "dock-1" };
+		useStore.setState({
+			agents: [agentNeedingSignIn],
+			projects: [project],
+			sshHosts: [host],
+			accounts: [account],
+		});
+		mocks.openAgentPanel.mockReturnValue("agent:agent-1");
+		mocks.getDockview.mockReturnValue(dockview);
+		mocks.prepareRemoteAccountLogin.mockResolvedValue("claude login");
+		mocks.openTerminal.mockResolvedValue(undefined);
+		mocks.begin.mockReturnValue({
+			source: "ssh",
+			receipt: Promise.reject(
+				new Error("remote_credential_unavailable: no login on Host"),
+			),
+		});
+
+		await resumeAgentPanel("desktop-signin", agentNeedingSignIn);
+
+		expect(mocks.prepareRemoteAccountLogin).toHaveBeenCalledExactlyOnceWith(
+			host,
+			agentNeedingSignIn.worktreePath,
+			account,
+		);
+		expect(mocks.openTerminal).toHaveBeenCalledExactlyOnceWith(dockview, {
+			kind: "ssh",
+			hostId: host.id,
+			hostName: host.name,
+			commandLine: "claude login",
+			title: expect.stringContaining(account.name),
+		});
+		expect(
+			getHmuxPaneHealth(hmuxPaneHealthId("desktop-signin", "agent:agent-1")),
+		).toMatchObject({
+			state: "error",
+			reason: "remote_credential_unavailable: no login on Host",
 		});
 	});
 

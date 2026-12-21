@@ -1,9 +1,9 @@
 use dure_app::{
     AgentCancelQueuedTurnV1, AgentClientMessageIdV1, AgentIdV1, AgentInputOriginV1,
     AgentInputReceiptV1, AgentInteractionBindingV1, AgentInteractionProfileV1,
-    AgentInteractionSessionIdV1, AgentProviderRuntimeFenceV1, AgentQueuedInputPageV1,
-    AgentQueuedInputV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1, AgentQueuedTurnStore,
-    AgentRuntimeSelectionV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
+    AgentInteractionSessionIdV1, AgentNoticeKindV1, AgentProviderRuntimeFenceV1,
+    AgentQueuedInputPageV1, AgentQueuedInputV1, AgentQueuedTurnRecordV1, AgentQueuedTurnStateV1,
+    AgentQueuedTurnStore, AgentRuntimeSelectionV1, AgentStartTurnIntentV1, AgentTimelineItemBodyV1,
     AgentTimelineItemDraftV1, AgentTimelineItemIdV1, AgentTurnEffectReceiptV1, DomainStoreErrorV1,
     DomainStoreFuture,
 };
@@ -104,7 +104,7 @@ pub(crate) async fn pending_on(
     let has_more = rows.len() > 64;
     let notices = crate::child_result_notices::waiting_notices_on(connection, session).await?;
     let from_remote = crate::remote_message_notices::waiting_on(connection, session).await?;
-    let inputs = rows
+    let mut inputs = rows
         .into_iter()
         .take(64)
         .map(|row| {
@@ -135,6 +135,17 @@ pub(crate) async fn pending_on(
             })
         })
         .collect::<Result<Vec<_>, DomainStoreErrorV1>>()?;
+    for input in &mut inputs {
+        if input.notice.is_none()
+            && let Some(read) =
+                crate::child_result_refused::read_on(connection, session, &input.client_message_id)
+                    .await?
+            && let Some((notice, text)) = read.notice
+        {
+            input.notice = Some(notice);
+            input.preview = text.chars().take(PREVIEW_CHARS).collect();
+        }
+    }
     let next_after = has_more.then(|| inputs.last().expect("full queue page").sequence);
     Ok(AgentQueuedInputPageV1 {
         interaction_session_id: session.clone(),
@@ -366,7 +377,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
         &'a self,
         intent: &'a AgentStartTurnIntentV1,
         origin: Option<AgentInputOriginV1>,
-        from: Option<&'a dure_app::AgentNoticeSenderV1>,
+        notice: Option<&'a dure_app::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, AgentQueuedTurnRecordV1> {
         Box::pin(async move {
             intent.validate()?;
@@ -412,12 +423,12 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             )
             .await?;
             crate::agent_person_inputs::record_on(&mut tx, intent, origin).await?;
-            if let Some(from) = from {
+            if let Some(notice) = notice {
                 crate::remote_message_notices::put_on(
                     &mut tx,
                     &intent.interaction_session_id,
                     &intent.client_message_id,
-                    from,
+                    notice,
                 )
                 .await?;
             }
@@ -468,7 +479,7 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             // Withdrawn as it reads now, before what waits in it is heard.
             receipt.intent =
                 crate::child_result_notices::as_it_reads_on(&mut tx, receipt.intent).await?;
-            // A remote message's notice never changes while it waits: the
+            // Dure's other notices never change while they wait: the
             // revision a person saw is its own, and no child's.
             let seen = request.notice_revision.as_deref();
             let seen = match crate::remote_message_notices::notice_on(
@@ -596,18 +607,19 @@ impl AgentQueuedTurnStore for SqliteDomainStore {
             if let Some((_, text)) = &taken {
                 queued.input.clone_from(text);
             }
-            // A link's input is Dure's notice of who it is from, read before
-            // it leaves the queue; the agent's input is the framed message.
+            // Dure's other notices wait beside their input, read before it
+            // leaves the queue: a link's input is its notice of who it is
+            // from, and the agent's input the framed message. One a newer
+            // Dure left is recorded as the input it is, never written back.
             let taken = match taken {
                 Some((notice, _)) => Some(notice),
-                None => {
-                    crate::remote_message_notices::notice_on(
-                        &mut tx,
-                        session,
-                        &queued.client_message_id,
-                    )
-                    .await?
-                }
+                None => crate::remote_message_notices::notice_on(
+                    &mut tx,
+                    session,
+                    &queued.client_message_id,
+                )
+                .await?
+                .filter(|notice| notice.kind != AgentNoticeKindV1::Unknown),
             };
             record_state_on(
                 &mut tx,

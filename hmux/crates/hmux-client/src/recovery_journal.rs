@@ -41,8 +41,10 @@ pub use managed_rehost_observation::{
     read_managed_rehost_predecessor, resolve_managed_rehost_operation_identity,
 };
 pub use managed_rehost_pending::{
-    ManagedRehostExpiry, ManagedRehostExpiryCause, PendingManagedRehostOperation,
-    expire_pending_managed_rehost, pending_managed_rehost_operations,
+    CompletedManagedRehostOperation, ManagedRehostEdge, ManagedRehostExpiry,
+    ManagedRehostExpiryCause, ManagedRehostOperations, PendingManagedRehostOperation,
+    expire_pending_managed_rehost, managed_rehost_edges, managed_rehost_operations,
+    pending_managed_rehost_operations,
 };
 pub use managed_rehost_resolution::resolve_managed_rehost_current;
 

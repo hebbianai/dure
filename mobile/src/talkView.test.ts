@@ -90,6 +90,16 @@ describe("talkView", () => {
 		await settle();
 	};
 
+	it.each([{ receipts: undefined }, { receipts: [{ seq: 1, status: "newer-state" }] }])("renders an old or newer receipt page: %j", async ({ receipts }) => {
+		query.mockResolvedValue({ result: { answer: { answer: "messages", with: {
+			messages: [mine(1, "My question")], more: false, ...(receipts ? { receipts } : {}),
+		} } } });
+		open();
+		await settle();
+		expect(words()).toContain("My question");
+		expect(host.textContent).toContain(t("talk.receipt.sent"));
+	});
+
 	beforeEach(() => {
 		names = 0;
 		left = undefined;
@@ -98,6 +108,49 @@ describe("talkView", () => {
 		query.mockReset().mockResolvedValue(page([mine(1, "Fix it."), message(2, "A or B?")]));
 		command.mockReset().mockResolvedValue(DONE);
 		host = document.body.appendChild(document.createElement("div"));
+	});	it("shows one receipt on the last equal-status message and keeps its delivery wait separate", async () => {
+		query.mockResolvedValue({
+			result: {
+				answer: {
+					answer: "messages",
+					with: {
+						messages: [
+							mine(1, "First line"),
+							mine(2, "Second line"),
+							mine(3, "One more", {
+								notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+							}),
+						],
+						more: false,
+						receipts: [
+							{ seq: 1, status: "answered" },
+							{ seq: 2, status: "answered" },
+							{ seq: 3, status: "sent" },
+						],
+					},
+				},
+			},
+		});
+		open();
+		await settle();
+		const captions = [...host.querySelectorAll(".chat__meta-text > span")].map(
+			(each) => each.textContent,
+		);
+		expect(
+			captions.filter((text) =>
+				text?.startsWith(`${t("talk.receipt.answered")} · `),
+			),
+		).toHaveLength(1);
+		expect(
+			captions.some((text) => text?.startsWith(`${t("talk.receipt.sent")} · `)),
+		).toBe(true);
+		expect(
+			captions.some(
+				(text) =>
+					text?.includes("current step ends") &&
+					!text.includes(t("talk.receipt.sent")),
+			),
+		).toBe(true);
 	});
 	afterEach(() => {
 		view?.dispose();
@@ -105,18 +158,23 @@ describe("talkView", () => {
 		vi.useRealTimers();
 	});
 
-	it("clears a delivery wait between watch notices and stops rereading", async () => {
+	it.each([
+		["agent.step", "talk.delivery.step"],
+		["delivery.waiting", "talk.delivery.other"],
+		["delivery.unconfirmed", "talk.delivery.unconfirmed"],
+	] as const)("clears %s between watch notices and stops rereading", async (limit, key) => {
 		vi.useFakeTimers();
 		query.mockResolvedValueOnce(page([mine(1, "While you work", {
-			notDelivered: [{ agent: AGENT, limit: "agent.step" }],
+			notDelivered: [{ agent: AGENT, limit }],
 		})]));
 		open();
 		await settle();
-		expect(host.textContent).toContain("reads this when its current step ends");
+		const wait = t(key, { agent: "login-fix" });
+		expect(host.textContent).toContain(wait);
 		query.mockResolvedValue(page([mine(1, "While you work")]));
 		await vi.advanceTimersByTimeAsync(6_000);
 		expect(query).toHaveBeenCalledTimes(2);
-		expect(host.textContent).not.toContain("reads this when its current step ends");
+		expect(host.textContent).not.toContain(wait);
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(query).toHaveBeenCalledTimes(2);
 	});
@@ -222,6 +280,27 @@ describe("talkView", () => {
 		expect(sent("mark_read")).toHaveLength(1);
 	});
 
+	it("says its agent works under the last message, and not of a computer that can't be reached", async () => {
+		open();
+		await settle();
+		const status = () => host.querySelector<HTMLElement>(".chat__status")!;
+		expect(status().hidden).toBe(true);
+
+		view?.agentWorks(true);
+		expect(status().hidden).toBe(false);
+		expect(status().textContent).toBe(t("chat.status.working"));
+		view?.agentWorks(false);
+		expect(status().hidden).toBe(true);
+
+		view?.agentWorks(true);
+		query.mockRejectedValue(new Error("no route"));
+		view?.told();
+		await settle();
+		// What it read stays; nothing is said of now.
+		expect(words()).toEqual(["Fix it.", "A or B?"]);
+		expect(status().hidden).toBe(true);
+	});
+
 	it("reads and marks nothing while it isn't shown", async () => {
 		open();
 		view?.setVisible(false);
@@ -296,6 +375,24 @@ describe("talkView", () => {
 		await settle();
 		expect(note().textContent).toBe(t("talk.refused.unsent"));
 		expect(host.querySelector(".chat__hint")?.textContent).toContain("Laptop");
+	});
+
+	it("leaves an unconfirmed message for the person to send again by hand", async () => {
+		query.mockResolvedValue(page([mine(1, "Please check the build", {
+			notDelivered: [{ agent: AGENT, limit: "delivery.unconfirmed" }],
+		})]));
+		open();
+		await settle();
+		expect(host.textContent).toContain(t("talk.delivery.unconfirmed", { agent: "login-fix" }));
+		expect(host.textContent).not.toContain(t("talk.delivery.other", { agent: "login-fix" }));
+		expect(sent("post")).toEqual([]);
+		view?.told();
+		await settle();
+		expect(sent("post")).toEqual([]);
+		await write("Please check the build");
+		expect(sent("post")).toEqual([
+			{ do: "post", conversation: "cnv-1", body: "Please check the build", clientId: "answer-1" },
+		]);
 	});
 
 	it("sends an unconfirmed answer again under its own name, and other words under another once it isn't there", async () => {
@@ -431,6 +528,37 @@ describe("talkView", () => {
 		answer(DONE);
 		await settle();
 		expect(left).toEqual({ text: "And a test." });
+	});
+
+	it("draws what the agent asks between the messages and the box, again only where it changed (#3113)", async () => {
+		let card: HTMLElement | undefined;
+		const asks = vi.fn(() => card?.cloneNode(true) as HTMLElement | undefined);
+		const ask = (text: string) => {
+			const item = document.createElement("li");
+			item.dataset.request = text;
+			item.append(Object.assign(document.createElement("button"), { textContent: text }));
+			return item;
+		};
+		open({ asks });
+		await settle();
+		const slot = () => host.querySelector<HTMLElement>(".talk__asks")!;
+		expect(slot().hidden).toBe(true);
+		expect(slot().nextElementSibling?.classList.contains("chat__note")).toBe(true);
+
+		card = ask("Allow once");
+		view?.asked();
+		expect(slot().hidden).toBe(false);
+		const shown = slot().querySelector("button");
+		expect(shown?.textContent).toBe("Allow once");
+		view?.asked();
+		// The same card: the button under the finger stays the one drawn.
+		expect(slot().querySelector("button")).toBe(shown);
+
+		card = undefined;
+		view?.asked();
+		expect(slot().hidden).toBe(true);
+		expect(slot().children).toHaveLength(0);
+		expect(words()).toEqual(["Fix it.", "A or B?"]);
 	});
 
 	describe("with files", () => {

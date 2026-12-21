@@ -722,6 +722,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             managed_structured_runtime::ManagedProviderKind::Codex,
             managed_structured_runtime::ManagedProviderKind::OpenCode,
             managed_structured_runtime::ManagedProviderKind::Pi,
+            managed_structured_runtime::ManagedProviderKind::Antigravity,
         ] {
             let runtime = structured_provider_composition::prepare_managed_structured_runtime(
                 structured_provider_composition::ManagedStructuredRuntimePreparation {
@@ -871,6 +872,7 @@ pub async fn prepare_with_agent_conversation_runtimes(
             .join("Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
+        wake_watch: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),
         agent_manager_changes: crate::agent_manager::changes_topic(),
         agent_read_changes: crate::agent_read::changes_topic(),

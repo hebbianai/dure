@@ -1317,10 +1317,20 @@ fn antigravity_serves_each_quota_of_a_dure_account_and_nothing_for_the_person_s_
         observe_at(Some(&profile), &["acc-out"]).signed_in,
         Some(false)
     );
-    // A login in the account's folder now is a sign-in since that check.
+    // A login in the account's folder now is a sign-in since that check, only
+    // once both of agy's unified login files are present (#2645).
     let login = profile.join(".gemini/antigravity-cli/antigravity-oauth-token-unified");
     fs::create_dir_all(login.parent().unwrap()).unwrap();
     fs::write(&login, b"fixture").unwrap();
+    assert_eq!(
+        observe_at(Some(&profile), &["acc-out"]).signed_in,
+        Some(false)
+    );
+    fs::write(
+        profile.join(".gemini/antigravity-cli/antigravity-oauth-token-unified-session"),
+        b"",
+    )
+    .unwrap();
     assert_eq!(observe_at(Some(&profile), &["acc-out"]).signed_in, None);
     assert_eq!(observe_at(None, &[]), ProviderLoginObservationV1::default());
 }

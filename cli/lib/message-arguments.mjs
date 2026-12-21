@@ -1,13 +1,14 @@
-/** Feedback's options-before-text rule, shared by argv messages and prompts.
- * Option values and leading selectors are not message words. After --, only
+/** The shared argv message boundary. Options the command still parses may
+ * follow text; feedback keeps its existing closed, options-before-text grammar.
+ * Option values and leading selectors are not message words. In literal text, only
  * an exact own option following a message word is refused; other dashes stay
  * text. Never split an argv entry to inspect words inside a quoted message.
  * `options` maps each accepted spelling to the number of values it consumes.
  */
 export function classifyMessageArgs(args, {
-  options, leadingPositionals = 0, closed = false, help = false, inlineValues = false, parseOptsImpl,
+  options, leadingPositionals = 0, closed = false, help = false, inlineValues = false,
+  literal = false, helpAfterMessage = false, parseOptsImpl,
 }) {
-  let literal = false;
   let sawMessage = false;
   const text = [];
   for (let index = 0; index < args.length; index++) {
@@ -17,11 +18,20 @@ export function classifyMessageArgs(args, {
       continue;
     }
     const own = Object.hasOwn(options, token);
-    if (own && sawMessage) return { outcome: "error", token };
+    if (own && sawMessage && (literal || closed)) return { outcome: "error", token };
     if (!literal) {
       if (own) {
-        if (help && (token === "--help" || token === "-h")) return { outcome: "help" };
-        index += options[token];
+        const acceptsHelp = help && (!sawMessage || helpAfterMessage);
+        if (acceptsHelp && (token === "--help" || token === "-h")) return { outcome: "help" };
+        const consume = options[token];
+        if (acceptsHelp && consume > 0) {
+          for (let step = 1; step <= consume; step++) {
+            if (args[index + step] === "--help" || args[index + step] === "-h") {
+              return { outcome: "help" };
+            }
+          }
+        }
+        index += consume;
         continue;
       }
       // Node's parseArgs also accepts --file=PATH. It is not an exact option

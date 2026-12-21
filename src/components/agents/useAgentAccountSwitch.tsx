@@ -37,7 +37,7 @@ import {
 } from "@/lib/agents/providers";
 import { t } from "@/lib/i18n";
 import type { TerminalPaneBindingV1 } from "@/lib/terminal/terminalBinding";
-import type { AccountProfile, Agent } from "@/types";
+import { type AccountProfile, type Agent, PROVIDERS } from "@/types";
 
 /** Where a surface runs an Agent's credential moves. */
 export interface AgentAccountPort {
@@ -163,11 +163,13 @@ export function useAgentAccountSwitch({
 			? agent.pendingCredentialSwitch
 			: undefined;
 	// Over SSH without a backend a provider with Chat still moves its
-	// conversation; one that finds it by its account can't.
+	// conversation; one that finds it by its account can't, Chat or not.
 	const identityBlock =
 		backendManaged &&
 		(!structuredRuntimeActionsAvailable ||
-			(switchesWithoutBackend(agent) && !supportsStructuredChat(agent.provider)))
+			(switchesWithoutBackend(agent) &&
+				(!supportsStructuredChat(agent.provider) ||
+					PROVIDERS[agent.provider].accountsThroughDure === true)))
 			? managedCredentialSwitchIdentityBlock(agent, agentRuntimeState)
 			: undefined;
 	const openAccountRecovery = (recovery: CredentialProfileRecovery) => {

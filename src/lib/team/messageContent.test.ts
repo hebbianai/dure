@@ -72,6 +72,13 @@ describe("parseMessageContent", () => {
 			"#\n",
 			"- - \n",
 			"\\| ",
+			// Fences of either mark, runs of backticks, indented list lines.
+			"``a ",
+			"` `` ",
+			"~~~\n",
+			"````\n```\n",
+			"- a\n  b\n",
+			"__a ",
 		]) {
 			const short = median(of(unit, 8 * 1024));
 			const long = median(of(unit, 32 * 1024));
@@ -121,6 +128,12 @@ describe("messagePreview", () => {
 		expect(messagePreview("pay \u202eusd 01\u202c now\u0007")).toBe("pay usd 01 now");
 		expect(messagePreview("a\u200b\u2066b\u2069\tc")).toBe("ab c");
 		expect(messagePreview("\u202e\u200f\nnext")).toBe("next");
+	});
+
+	it("reads a link to a file as its words", () => {
+		expect(messagePreview("Changed [the parser](src/lib/parser.ts#L12) and [x](/settings).")).toBe(
+			"Changed the parser and [x](/settings).",
+		);
 	});
 
 	it("is empty when no line has words", () => {

@@ -1685,7 +1685,8 @@ fn validate_stage_evidence(
             lease,
         } => {
             match &plan.request.worktree {
-                AgentSpawnWorktreePolicyV1::ProjectRoot
+                AgentSpawnWorktreePolicyV1::Cloud { .. }
+                | AgentSpawnWorktreePolicyV1::ProjectRoot
                 | AgentSpawnWorktreePolicyV1::ExistingCheckout { .. } => {
                     if *disposition != AgentSpawnStageDispositionV1::AdoptedExisting
                         || lease.is_some()
@@ -2277,7 +2278,8 @@ mod tests {
                                 .unwrap(),
                         ),
                     ),
-                    AgentSpawnWorktreePolicyV1::ProjectRoot
+                    AgentSpawnWorktreePolicyV1::Cloud { .. }
+                    | AgentSpawnWorktreePolicyV1::ProjectRoot
                     | AgentSpawnWorktreePolicyV1::ExistingCheckout { .. }
                     | AgentSpawnWorktreePolicyV1::ExistingWorkspace { .. } => {
                         (AgentSpawnStageDispositionV1::AdoptedExisting, None)

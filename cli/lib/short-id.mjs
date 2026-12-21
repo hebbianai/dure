@@ -43,6 +43,11 @@ export function beginsWith(id, beginning) {
   return beginning.kind ? id.startsWith(beginning.text) : part.startsWith(beginning.part);
 }
 
+/** Whether `typed` selects `id`: it is that ID, or a beginning (shortForm)
+ * that `id` starts with. Whether it selects only that one is the caller's to
+ * tell among the IDs it has. */
+export const idFits = (id, typed) => id === typed || (shortForm(typed) && beginsWith(id, idBeginning(typed)));
+
 const sharedLength = (left, right) => {
   let length = 0;
   while (right !== undefined && length < left.length && left[length] === right[length]) length += 1;
@@ -51,12 +56,15 @@ const sharedLength = (left, right) => {
 
 /** How text shows the IDs among `ids`: a function that gives each generated
  * one as the first 8 characters of its random part, more where 8 fit another
- * random part among them, and any other ID whole. IDs with the same random
- * part show the same. */
-export function shortIds(ids) {
-  const parts = [...new Set([...ids].map(randomPart).filter((part) => part !== null))].sort();
-  const lengths = new Map(parts.map((part, index) => [part,
-    Math.max(SHORT_ID_LENGTH, 1 + Math.max(sharedLength(part, parts[index - 1]), sharedLength(part, parts[index + 1])))]));
+ * random part among them or begin one of the `besides` words, and any other
+ * ID whole. IDs with the same random part show the same. */
+export function shortIds(ids, besides = []) {
+  const parts = [...new Set([...ids].map(randomPart).filter((part) => part !== null))];
+  const words = besides.map((word) => idBeginning(word)?.part).filter((part) => part !== undefined);
+  // Sorted, each part shares the most characters with a neighbour.
+  const sorted = [...new Set([...parts, ...words])].sort();
+  const lengths = new Map(sorted.map((part, index) => [part,
+    Math.max(SHORT_ID_LENGTH, 1 + Math.max(sharedLength(part, sorted[index - 1]), sharedLength(part, sorted[index + 1])))]));
   return (id) => {
     const part = randomPart(id);
     return part === null ? id : part.slice(0, lengths.get(part) ?? SHORT_ID_LENGTH);
@@ -69,3 +77,11 @@ export const shortId = (id) => shortIds([id])(id);
 /** A name as text shows it: as `show` gives `id` when the name is that ID,
  * as it is for an Agent known only by its ID. */
 export const nameOrShortId = (name, id, show = shortId) => (name === id ? show(id) : name);
+
+/** How a SESSION column shows each of `sessions`, the Sessions its rows are
+ * bound to: `workspace/session`, each by the beginning that read, attach and
+ * send take among them (#2924), or `-` for none. */
+export function sessionCells(sessions) {
+  const show = shortIds(sessions.flatMap((session) => (session ? [session.workspaceId, session.sessionId] : [])));
+  return (session) => (session ? `${show(session.workspaceId)}/${show(session.sessionId)}` : "-");
+}

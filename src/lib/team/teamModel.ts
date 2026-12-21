@@ -335,6 +335,8 @@ export interface TeamMessage {
 	body: string;
 	mentions: readonly PrincipalId[];
 	clientId: string;
+	/** A personal page's projection of the backend's existing receipts. */
+	receipt?: "sent" | "read" | "answered";
 	createdAtMs: number;
 	editedAtMs?: number;
 	deletedAtMs?: number;
@@ -570,6 +572,15 @@ export interface TeamChannelsActions {
 		attachment: TeamAttachment,
 		seq: number,
 	): Promise<{ mime: string; dataB64: string }>;
+	/** At most the first `limit` bytes of one attachment of message `seq`,
+	 * for a text file's preview; `whole` when they are all of it. Rejects
+	 * when they cannot be read; the file keeps its chip then. */
+	readAttachmentHead(
+		conversation: ConversationKey,
+		attachment: TeamAttachment,
+		seq: number,
+		limit: number,
+	): Promise<{ bytes: Uint8Array; whole: boolean }>;
 	/** Puts one attachment of message `seq` in front of the person. Rejects
 	 * when it can't; its chip says so. */
 	openAttachment(conversation: ConversationKey, attachment: TeamAttachment, seq: number): Promise<void>;
@@ -613,6 +624,27 @@ export interface TeamChannelsActions {
 export interface TeamChannelsSource {
 	snapshot: TeamChannelsSnapshot;
 	actions: TeamChannelsActions;
+}
+
+/** Whether the people were read: they always name the viewer. Until then a
+ * name that is not held is on its way; after it, the people don't say it. */
+export function peopleRead(snapshot: Pick<TeamChannelsSnapshot, "directory" | "viewer">): boolean {
+	return snapshot.directory.has(snapshot.viewer);
+}
+
+/** Who a sender nobody names is, as far as its place says: the viewer
+ * themself; an agent, where the host vouches for its message or only agents
+ * write besides the person; else someone. */
+export type UnnamedSender = "you" | "agent" | "someone";
+
+/** Who wrote `message`, for when nobody names them. */
+export function unnamedAuthor(
+	message: Pick<TeamMessage, "author" | "shownAs">,
+	viewer: PrincipalId,
+	organization: { personal?: boolean } | undefined,
+): UnnamedSender {
+	if (message.author === viewer) return "you";
+	return message.shownAs === "agent" || organization?.personal ? "agent" : "someone";
 }
 
 /** The name of `id`; none until the people who say it are read, and never

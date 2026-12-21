@@ -1,6 +1,8 @@
 // What a running OpenCode process is doing, folded from its plugin events.
 // Kept apart from the plugin file because OpenCode calls every function that
 // file exports as a plugin.
+import { httpStatusLimit } from "./managed-hook-report.mjs";
+
 const fenceKeys = ["workspace_id", "session_id", "runner_principal", "runner_instance",
   "channel_epoch", "host_instance_id", "terminal_epoch"];
 const ownerVariable = "DURE_OPENCODE_REPORTER_PID";
@@ -24,7 +26,10 @@ export function claimOpenCodeReporter(environment, pid) {
 }
 
 export function createOpenCodeActivity() {
-  return { busy: new Set(), children: new Set(), pending: new Map(), failed: false, aborted: false, reported: undefined };
+  return {
+    busy: new Set(), children: new Set(), pending: new Map(), failed: false, limit: undefined, aborted: false,
+    reported: undefined,
+  };
 }
 
 /** Folds one event. Returns whether it finished the agent's last open turn. */
@@ -48,6 +53,7 @@ export function applyOpenCodeEvent(state, event) {
       if (properties.status?.type !== "idle") {
         state.busy.add(sessionId);
         state.failed = false;
+        state.limit = undefined;
         state.aborted = false;
         return false;
       }
@@ -60,7 +66,13 @@ export function applyOpenCodeEvent(state, event) {
     case "session.error":
       if (child || !state.busy.has(sessionId)) return false;
       if (properties.error?.name === "MessageAbortedError") state.aborted = true;
-      else state.failed = true;
+      else {
+        state.failed = true;
+        // OpenCode names no limit error of its own: a provider's refusal is
+        // an APIError with its HTTP status.
+        state.limit = properties.error?.name === "APIError"
+          ? httpStatusLimit(properties.error.data?.statusCode) : undefined;
+      }
       return false;
     // A subagent's prompt still needs the person, so these count for any session.
     case "permission.asked":
@@ -90,7 +102,8 @@ function currentAttention(state) {
 export function nextOpenCodeReport(state, fence, completed, requestId) {
   const attention = currentAttention(state);
   const activity = attention === "none" && state.busy.size > 0 ? "working" : "waiting";
-  const key = `${activity}/${attention}`;
+  const turnFailure = attention === "error" ? state.limit : undefined;
+  const key = `${activity}/${attention}/${turnFailure ?? ""}`;
   const turnCompleted = completed && activity === "waiting" && attention === "none";
   if (key === state.reported && !turnCompleted) return undefined;
   state.reported = key;
@@ -100,6 +113,7 @@ export function nextOpenCodeReport(state, fence, completed, requestId) {
       request_id: requestId, identity_only: false, activity, attention, turn_completed: turnCompleted,
       // The process owns this lease: its exit ends the session's state.
       ...(activity === "working" ? { working_ttl_ms: "86400000" } : {}),
+      ...(turnFailure ? { turn_failure: turnFailure } : {}),
     },
   };
 }

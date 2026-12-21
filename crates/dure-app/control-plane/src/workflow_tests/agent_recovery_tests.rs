@@ -434,6 +434,314 @@ async fn wait_for_accepted(
     }).await
 }
 
+async fn end_recovery_source(
+    state: &ServiceState,
+    runtime: &RecoveryRuntime,
+    agent_id: &AgentIdV1,
+) {
+    let binding = state
+        .store
+        .agent_interaction_for_agent(agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    runtime
+        .registry
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    state
+        .agent_conversations
+        .commit_provider_event(&dure_app::AgentProviderEventCommitV1 {
+            schema_version: 1,
+            interaction_session_id: binding.interaction_session_id,
+            event: dure_app::AgentProviderEventIdentityV1 {
+                runtime: binding.runtime,
+                sequence: 2,
+            },
+            source_fingerprint: "source-exited".into(),
+            recorded_at_ms: now_ms().unwrap(),
+            mutations: vec![dure_app::AgentTimelineMutationV1::Append {
+                item: dure_app::AgentTimelineItemDraftV1 {
+                    item_id: dure_app::AgentTimelineItemIdV1::new("source-exited").unwrap(),
+                    turn_id: None,
+                    client_message_id: None,
+                    provider_message_id: None,
+                    body: dure_app::AgentTimelineItemBodyV1::Lifecycle {
+                        state: dure_app::AgentTimelineLifecycleStateV1::SessionExited,
+                        detail: None,
+                    },
+                    created_at_ms: now_ms().unwrap(),
+                },
+            }],
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_ended_chat_rebinds_after_a_limit_without_starting_or_resending() {
+    let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
+    end_recovery_source(&state, &runtime, &agent_id).await;
+    crate::agent_recovery::advance(&state, &agent_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        runtime.opens.load(Ordering::SeqCst),
+        0,
+        "an ended Run must stay down"
+    );
+    assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+    let transition = state
+        .store
+        .active_agent_runtime_transition(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(transition.is_dormant());
+    let record = state
+        .store
+        .prepare_agent_recovery(&agent_id, now_ms().unwrap(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        transition.intent.target_execution_profile,
+        record.target().unwrap().execution_profile()
+    );
+    assert!(transition.intent.continues_turn_stopped_by.is_none());
+    assert_eq!(record.stopped(), Some(&AgentRecoveryStopV1::Superseded));
+
+    // A new backend reads the saved target but neither its startup recovery
+    // nor account recovery may launch it. Re-driving the journal stays put.
+    let mut reopened = reopen_goal_runtime_fixture(&state, state.store.database_path()).await;
+    reopened.structured_runtimes = state.structured_runtimes.clone();
+    assert!(
+        reopened
+            .store
+            .agent_runtime_startup_recovery_candidates()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        reopened
+            .store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    crate::agent_recovery::advance(&reopened, &agent_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        agent_runtime_transition_apply::drive_locked(&reopened, transition.clone())
+            .await
+            .unwrap(),
+        agent_runtime_transition_apply::TransitionDriveOutcome::Deferred
+    ));
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+
+    // A later explicit start uses that account, without replaying the old
+    // failure. The old recovery attempt remains settled after the wake.
+    agent_runtime_transition_apply::deferred::wake(
+        &reopened,
+        "person-starts",
+        agent_runtime_transition_apply::deferred::WakeBodyV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+            operation_id: transition.intent.operation_id,
+            expected_journal_revision: transition.journal_revision,
+            expected_provider_conversation_ref: None,
+        },
+    )
+    .await
+    .unwrap();
+    crate::agent_recovery::advance(&reopened, &agent_id)
+        .await
+        .unwrap();
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+    assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+    assert_eq!(
+        reopened
+            .store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_profile,
+        record.target().unwrap().execution_profile()
+    );
+}
+
+#[tokio::test]
+async fn an_unavailable_chat_is_not_assumed_exited_or_started_by_account_recovery() {
+    let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
+    let binding = state
+        .store
+        .agent_interaction_for_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    runtime
+        .registry
+        .retire(&binding.interaction_session_id, &binding.runtime)
+        .unwrap();
+    assert_eq!(
+        crate::agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap_err(),
+        "agent_recovery_host_unavailable"
+    );
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+    assert!(
+        state
+            .store
+            .active_agent_runtime_transition(&agent_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_ended_chat_with_recovery_off_keeps_its_account_and_stays_down() {
+    let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
+    end_recovery_source(&state, &runtime, &agent_id).await;
+    let pinned = request_over_test_connection(
+        Arc::clone(&state),
+        "agent_recovery.pin.put",
+        "account_recovery.boundary.v1",
+        json!({"schemaVersion": 1, "agentId": agent_id, "pinned": true}),
+    )
+    .await;
+    assert_eq!(pinned["result"]["pinned"], true);
+    assert_eq!(
+        crate::agent_recovery::advance(&state, &agent_id)
+            .await
+            .unwrap_err(),
+        "agent_recovery_accounts_exhausted"
+    );
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.stops.load(Ordering::SeqCst), 0);
+    assert!(
+        state
+            .store
+            .active_agent_runtime_transition(&agent_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .store
+            .agent_runtime_selection(&agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .execution_profile,
+        AgentExecutionProfileV1::ProviderDefault
+    );
+    assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn closing_an_ended_chat_discards_its_deferred_recovery_account() {
+    let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
+    end_recovery_source(&state, &runtime, &agent_id).await;
+    crate::agent_recovery::advance(&state, &agent_id)
+        .await
+        .unwrap();
+    let transition = state
+        .store
+        .active_agent_runtime_transition(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    crate::agent_runtime_close_apply::apply(
+        &state,
+        "close-deferred",
+        crate::agent_runtime_close_apply::AgentRuntimeStopBodyV1 {
+            schema_version: 1,
+            agent_id: agent_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    crate::agent_recovery::advance(&state, &agent_id)
+        .await
+        .unwrap();
+    // The close supersedes the deferred choice. The old journal remains
+    // as history, but startup and a stale explicit wake cannot apply it.
+    assert!(matches!(
+        crate::agent_runtime_projection::read_locked(&state, &agent_id)
+            .await
+            .unwrap(),
+        crate::agent_runtime_projection::AgentRuntimeObservedV1::Closed { .. }
+    ));
+    assert!(
+        state
+            .store
+            .agent_runtime_incomplete_recovery_candidates()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        agent_runtime_transition_apply::deferred::wake(
+            &state,
+            "old-start",
+            agent_runtime_transition_apply::deferred::WakeBodyV1 {
+                schema_version: 1,
+                agent_id,
+                operation_id: transition.intent.operation_id,
+                expected_journal_revision: transition.journal_revision,
+                expected_provider_conversation_ref: None,
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 0);
+    assert!(runtime.commands.inputs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn queued_work_still_starts_an_ended_chat_on_the_recovered_account() {
+    let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
+    end_recovery_source(&state, &runtime, &agent_id).await;
+    let source = state
+        .store
+        .agent_interaction_for_agent(&agent_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let message = AgentStartTurnIntentV1 {
+        schema_version: 1,
+        interaction_session_id: source.interaction_session_id.clone(),
+        runtime: source.runtime,
+        turn_id: dure_app::AgentTurnIdV1::new("queued-turn").unwrap(),
+        client_message_id: dure_app::AgentClientMessageIdV1::new("queued-message").unwrap(),
+        input: "Continue with the new task".into(),
+        requested_at_ms: now_ms().unwrap(),
+    };
+    state
+        .agent_conversations
+        .queue_input(&message, None, Some(dure_app::AgentInputOriginV1::Person))
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        crate::agent_conversation::continuation::advance(&state, &agent_id, None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(runtime.opens.load(Ordering::SeqCst), 1);
+    let inputs = runtime.commands.inputs.lock().unwrap();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0].input, message.input);
+}
+
 #[tokio::test]
 async fn account_recovery_worker_starts_without_any_mounted_client() {
     let (_root, state, runtime, agent_id) = recovery_fixture(false).await;
@@ -646,10 +954,43 @@ async fn a_persons_switch_continues_the_chat_turn_its_limit_stopped() {
             continue;
         }
         assert_eq!(queued.len(), 1, "{queued:?}");
+        // A person sees Dure's notice of the move, naming no account, never
+        // their own message.
+        let moved =
+            dure_app::AgentNoticeV1::account_move(dure_app::AgentTurnFailureReasonV1::UsageLimit);
+        assert_eq!(queued[0].notice.as_ref(), Some(&moved));
         // The continuation loop's step for the Agent starts it.
         crate::agent_conversation::continuation::advance(&state, &agent_id, None)
             .await
             .unwrap();
+        let dure_app::AgentTimelineReadV1::Page { page } = state
+            .store
+            .read_agent_timeline(&dure_app::AgentTimelineReadRequestV1 {
+                schema_version: 1,
+                interaction_session_id: binding.interaction_session_id.clone(),
+                direction: dure_app::AgentTimelineReadDirectionV1::Tail,
+                cursor: None,
+                limit: 128,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("the conversation reads");
+        };
+        let taken: Vec<_> = page
+            .rows
+            .iter()
+            .filter(|row| row.item.client_message_id == Some(queued[0].client_message_id.clone()))
+            .filter(|row| row.item.body.is_turn_input())
+            .map(|row| &row.item.body)
+            .collect();
+        assert!(
+            matches!(
+                taken.as_slice(),
+                [dure_app::AgentTimelineItemBodyV1::Notice { notice, .. }] if *notice == moved
+            ),
+            "{taken:?}"
+        );
         let inputs = runtime.commands.inputs.lock().unwrap();
         assert_eq!(inputs.len(), 1);
         assert_eq!(inputs[0].runtime.runtime_generation, "recovery-target");

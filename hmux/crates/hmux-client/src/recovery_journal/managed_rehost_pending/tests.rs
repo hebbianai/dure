@@ -410,11 +410,13 @@ fn completed_and_unknown_operations_are_not_pending() {
         .unwrap();
     drop(reservation);
 
-    assert!(
-        pending_managed_rehost_operations(root.path())
-            .unwrap()
-            .is_empty()
+    // A refused precondition replaced nothing: it is not a completed rehost,
+    // and no session came from its source.
+    assert_eq!(
+        managed_rehost_operations(root.path()).unwrap(),
+        ManagedRehostOperations::default()
     );
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
     assert_eq!(
         expire_at(root.path(), u64::MAX / 2),
         ManagedRehostExpiry::NotPending
@@ -427,6 +429,98 @@ fn completed_and_unknown_operations_are_not_pending() {
                 digest(&identity().recovery_id)
             ))
             .exists()
+    );
+}
+
+/// The record `hmux managed-rehost` leaves once the stranded fixture ran to
+/// its receipt. The receipts are fixture values: listing never reads them.
+fn write_completed(root: &Path, completed_unix_ms: u64) {
+    let directory = root.join(".recovery");
+    ensure_private_directory(&directory).unwrap();
+    let payload = stranded_payload();
+    let record = RecoveryRecord {
+        schema_version: RECOVERY_SCHEMA_VERSION,
+        recovery_id: identity().recovery_id,
+        source_session_id: SOURCE_SESSION.into(),
+        source_workspace_id: WORKSPACE.into(),
+        request_fingerprint: request_fingerprint(&[payload.as_str()]),
+        action: MANAGED_REHOST_RECOVERY_ACTION.into(),
+        created_unix_ms: completed_unix_ms - 1_000,
+        state: RecoveryRecordState::Completed {
+            target_session_id: REPLACEMENT.into(),
+            target_workspace_id: WORKSPACE.into(),
+            target_build_id: "0.0.0+fixture".into(),
+            outcome: "rehosted".into(),
+            resume_checkpoint: None,
+            operation_checkpoint: Some(RecoveryOperationCheckpoint {
+                canonical_payload: payload,
+                source_stop_receipt: Some(json!({ "kind": "managed_stop_fixture" }).to_string()),
+                replacement_receipt: Some(json!({ "kind": "managed_create_fixture" }).to_string()),
+            }),
+            completed_unix_ms: Some(completed_unix_ms),
+        },
+    };
+    validate_stored_record(&record).unwrap();
+    let path = directory.join(format!("operation_{}.json", digest(&record.recovery_id)));
+    write_record(&directory, &path, &record).unwrap();
+}
+
+#[test]
+fn a_rehost_that_ran_to_its_receipt_is_listed_as_completed() {
+    let root = private_root();
+    let before = unix_time_ms();
+    write_completed(root.path(), before);
+
+    let operations = managed_rehost_operations(root.path()).unwrap();
+    assert!(operations.pending.is_empty());
+    let [completed] = operations.completed.as_slice() else {
+        panic!("one completed rehost: {:?}", operations.completed)
+    };
+    assert_eq!(completed.operation_id, OPERATION_ID);
+    assert_eq!(completed.source_session_id, SOURCE_SESSION);
+    assert_eq!(completed.source_workspace_id, WORKSPACE);
+    assert_eq!(
+        completed
+            .conversation
+            .as_ref()
+            .map(ProviderConversationIdentitySeed::conversation_id),
+        Some(CONVERSATION)
+    );
+    let completed_at = completed
+        .completed_unix_ms
+        .expect("a completion keeps its time");
+    assert_eq!(completed_at, before);
+    assert_eq!(completed.age(completed_at + 1_000), Duration::from_secs(1));
+    assert_eq!(completed.age(completed_at - 1), Duration::ZERO);
+    // A record from before completions kept their time ages from admission.
+    let legacy = CompletedManagedRehostOperation {
+        completed_unix_ms: None,
+        ..completed.clone()
+    };
+    assert_eq!(
+        legacy.age(legacy.created_unix_ms + 2_000),
+        Duration::from_secs(2)
+    );
+}
+
+#[test]
+fn a_completion_the_index_has_not_seen_yet_is_an_edge() {
+    let root = private_root();
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
+    // Pending, it made no edge yet.
+    drop(strand(root.path()));
+    assert!(managed_rehost_edges(root.path()).unwrap().is_empty());
+
+    let root = private_root();
+    write_completed(root.path(), unix_time_ms());
+    assert_eq!(
+        managed_rehost_edges(root.path()).unwrap(),
+        [ManagedRehostEdge {
+            source_session_id: SOURCE_SESSION.into(),
+            source_workspace_id: WORKSPACE.into(),
+            target_session_id: REPLACEMENT.into(),
+            target_workspace_id: WORKSPACE.into(),
+        }]
     );
 }
 

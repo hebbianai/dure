@@ -204,10 +204,10 @@ fn target_edges() -> BTreeSet<LocalEdge> {
         edge("hmux-host", "hmux-session-protocol"),
         edge("hmux-host", "hmux-local-platform"),
         edge("hmux-local-platform", "hmux-session-protocol"),
-        // The session host's shipping terminal core, behind `ghostty-core`.
+        // The session host's terminal core, behind `session-host`.
         optional_edge("hmux-host", "terminal-core-ghostty"),
         optional_edge("hmux-host", "terminal-state-protocol"),
-        // Test runs enable a terminal core on the crate itself, so its own
+        // Test runs enable the terminal core on the crate itself, so its own
         // tests build the session host while consumers stay core-free.
         dev_edge("hmux-host", "hmux-host"),
         // The provider-owned reading of a Claude hook event (serde_json/std

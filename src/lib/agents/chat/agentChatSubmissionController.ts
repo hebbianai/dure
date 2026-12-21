@@ -68,9 +68,8 @@ interface AgentChatRetention {
 }
 
 /** What the person types and sends at the composer is their own message,
- * and the backend is told so: it lifts a goal pause they caused. Text sent
- * again (a resend of the last message) and a sender's input (`dure send`
- * the app carries) are not the person's new message. */
+ * and the backend is told so: it lifts a goal pause they caused. A sender's
+ * input (`dure send` the app carries) is not the person's new message. */
 const TYPED_INPUT_ORIGIN: DureBackendInputOriginV1 = "person";
 
 function deliveryUnconfirmed(details?: Record<string, unknown>) {
@@ -163,13 +162,6 @@ export class AgentChatSubmissionController {
 			(text) => this.newTurn("start", text, TYPED_INPUT_ORIGIN),
 			restore,
 		);
-	}
-
-	/** Text the session sends again, such as the last message after an
-	 * account handoff: delivered and retained as the composer's input is, but
-	 * not the person's new message. */
-	async resend(input: string): Promise<void> {
-		await this.sendFromSession(input, (text) => this.newTurn("start", text));
 	}
 
 	/** The composer's input for the conversation's queue, behind any turn. */

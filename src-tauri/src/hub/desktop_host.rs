@@ -1,4 +1,5 @@
-//! The desktop app as the hub's host (`host.rs`).
+//! What the hub its backend hosts reaches on this desktop, through the app as
+//! its screen (`host.rs`, `screen_answers.rs`).
 //!
 //! Each seam is answered the way the app reads the same facts for its own
 //! views: this box's sessions from the product discovery root (`hmux`), the
@@ -13,13 +14,10 @@ use dure_hub_protocol::session_file::SessionFileResult;
 use dure_phone_hub::agent_chat::{BackendFailure, ChatBackend, ChatChanges};
 use dure_phone_hub::catalog::remote_entry_from;
 use dure_phone_hub::conversation::LocalConversations;
-use dure_phone_hub::host::{
-    ChatAgents, ListedBox, LocalBox, NoUnplacedAgents, RemoteBoxes, RemoteGateway,
-};
-use dure_phone_hub::layout::{LayoutState, RemoteHost};
+use dure_phone_hub::host::{ListedBox, LocalBox, RemoteBoxes, RemoteGateway};
+use dure_phone_hub::layout::RemoteHost;
 use dure_phone_hub::permission::{Asks, PhonePermission};
 use dure_phone_hub::remote_rows::RemoteRows;
-use dure_phone_hub::server::LocalSessions;
 use dure_phone_hub::session_file::{route_refusal, PasteTarget};
 use hmux_client::SessionFence;
 use hmux_client::{ClientError, LocalSessionCatalog, SessionDescriptor};
@@ -267,35 +265,10 @@ fn opened(ssh: Result<SshTransportHalves, SshTransportError>) -> Result<RemoteGa
 
 /// The remote boxes this desktop reaches, remembered per box ([`RemoteRows`]),
 /// so a box that is asleep answers from memory rather than holding every
-/// catalog. One memory for every hub that lists them: the one this desktop
-/// hosts, and its backend's, which asks through this screen.
+/// catalog. The backend's hub asks for them through this screen.
 pub fn remembered_boxes() -> Arc<RemoteRows> {
     static REMOTE_BOXES: OnceLock<Arc<RemoteRows>> = OnceLock::new();
     Arc::clone(REMOTE_BOXES.get_or_init(|| Arc::new(RemoteRows::new(Arc::new(ThisDesktop)))))
-}
-
-/// This desktop's own sessions, placed by the layout its screen publishes.
-pub fn local_sessions(
-    layout: Arc<LayoutState>,
-    box_id: String,
-    box_label: String,
-) -> LocalSessions {
-    LocalSessions {
-        box_id,
-        box_label,
-        chats: Arc::clone(&layout) as Arc<dyn ChatAgents>,
-        layout,
-        local: Arc::new(ThisDesktop),
-        remotes: remembered_boxes(),
-        // The screen seats every agent this desktop knows.
-        unplaced: Arc::new(NoUnplacedAgents),
-        // The screen publishes each row's approval and state itself.
-        rows: None,
-        live_states: false,
-        recovery: Arc::new(dure_phone_hub::host::NoAgentRecovery),
-        // The screen says how far the rows it holds were read.
-        reads: None,
-    }
 }
 
 /// The conversations of this desktop's own agents, read where the desktop's
