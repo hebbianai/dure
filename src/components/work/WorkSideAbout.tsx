@@ -26,6 +26,7 @@ import {
 	useWorkSideRunsOn,
 	useWorkSideStop,
 } from "@/components/work/useWorkSideAbout";
+import { AmbiguousAgentRuntimeTargetError } from "@/lib/agents/agentBackendProfile";
 import { agentCredentialPort } from "@/lib/agents/agentCredentialPort";
 import { openAgentUpdate } from "@/lib/agents/agentUpdateRun";
 import { revealAgent } from "@/lib/agents/nextUpNavigation";
@@ -165,8 +166,7 @@ export function WorkSideAbout({ agent }: { agent: Agent }) {
 			setConfirmingStop(false);
 			setPendingChoice(null);
 			setActionError(
-				error instanceof Error &&
-					error.message === "client_agent_runtime_transition_ambiguous"
+				error instanceof AmbiguousAgentRuntimeTargetError
 					? t("work.side.about.duplicateTarget")
 					: error instanceof Error && error.message.trim()
 						? error.message

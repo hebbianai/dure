@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveBackendAgentTarget } from "@/lib/agents/agentBackendProfile";
+import {
+	AmbiguousAgentRuntimeTargetError,
+	resolveBackendAgentTarget,
+} from "@/lib/agents/agentBackendProfile";
 import { projectAgentRuntimeTransition } from "@/lib/agents/agentRuntimeStoreProjector";
 import { t } from "@/lib/i18n";
 import {
@@ -250,7 +253,7 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 	it("surfaces a clear message when transitionAgentRuntime declines an ambiguous target", async () => {
 		const transition = vi
 			.fn()
-			.mockRejectedValue(new Error("client_agent_runtime_transition_ambiguous"));
+			.mockRejectedValue(new AmbiguousAgentRuntimeTargetError());
 		const outcome = await updateAgentLaunchSelection(
 			"agent-a",
 			"model",
@@ -260,7 +263,7 @@ describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
 		);
 		expect(outcome).toEqual({
 			error: t("work.side.about.duplicateTarget"),
-			errorTitle: "client_agent_runtime_transition_ambiguous",
+			errorTitle: "client_agent_runtime_transition_conflict",
 		});
 	});
 });
@@ -526,7 +529,7 @@ describe("stopAndKeepAgent", () => {
 		};
 		await expect(
 			stopAndKeepAgent(remoteWithoutProfile, createClient as never),
-		).rejects.toThrow("client_agent_runtime_transition_ambiguous");
+		).rejects.toThrow(AmbiguousAgentRuntimeTargetError);
 	});
 
 	it("no-ops when the runtime is already closed", async () => {
