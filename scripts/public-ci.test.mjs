@@ -169,6 +169,7 @@ function results(
   return {
     PLAN_RESULT: "success",
     DOCUMENTATION_RESULT: "success",
+    GIVE_WAY_RESULT: "skipped",
     ...Object.fromEntries(Object.entries(plans).map(([key, value]) => [key, String(value)])),
     ...Object.fromEntries(
       Object.entries(codeResults).map(([key, plan]) => [key, plans[plan] ? "success" : "skipped"]),
@@ -236,11 +237,13 @@ describe("public CI main pushes", () => {
     const replaced = workflow.jobs.plan.steps.find((step) => step.name === "Stop if GitHub replaced this merge queue entry");
     // And what its pull request's own run passed.
     const passed = workflow.jobs.plan.steps.find((step) => step.id === "passed");
-    // The only other step with the token cancels the run, in a job that checks nothing out.
+    // The only other steps with the token cancel the run, in jobs that check nothing out:
+    // a merge queue run that can't compile, and a run after the merge that gave way (#2866).
     const [cancel] = workflow.jobs["stop-early"].steps;
+    const [cancelAfterMerge] = workflow.jobs["give-way"].steps;
     for (const [name, job] of Object.entries(workflow.jobs)) {
       for (const step of job.steps ?? []) {
-        if (![lookup, labels, cache, giveWay, replaced, passed, cancel].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
+        if (![lookup, labels, cache, giveWay, replaced, passed, cancel, cancelAfterMerge].includes(step)) expect(JSON.stringify(step), name).not.toContain("github.token");
       }
     }
     expect(lookup["continue-on-error"]).toBeUndefined();
@@ -929,7 +932,9 @@ describe("public CI workflow wiring", () => {
     // Hosted macOS jobs also wait their turn (hosted-macos-turn.test.mjs).
     const macosTurn = job["runs-on"].startsWith("macos-") ? ["macos-turn"] : [];
     expect([job.needs].flat()).toEqual(["plan", ...macosTurn]);
-    expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true' }}`);
+    // Not when a run after the merge stopped waiting for its turn (#2866).
+    const stopped = macosTurn.length > 0 ? " && needs.macos-turn.outputs.stop == ''" : "";
+    expect(job.if).toBe(`\${{ needs.plan.outputs.${output} == 'true'${stopped} }}`);
     // The desktop job checks its stand-in, keeps a cache and tests the process
     // sampler on macOS after the gate; the others end with it.
     const gateAt = job.steps.findIndex((step) => step.run === `pnpm ${gate}`);
@@ -975,8 +980,9 @@ describe("public CI workflow wiring", () => {
         run: 'gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"',
       },
     ]);
+    // The other writer cancels a run after the merge that gave way (hosted-macos-turn.test.mjs).
     const writers = Object.entries(workflow.jobs).filter(([, other]) => Object.values(other.permissions ?? {}).includes("write"));
-    expect(writers.map(([name]) => name)).toEqual(["stop-early"]);
+    expect(writers.map(([name]) => name)).toEqual(["give-way", "stop-early"]);
   });
 
   it("stops a merge queue run before it fans out, once GitHub replaced its entry", () => {
@@ -1214,15 +1220,17 @@ describe("public CI workflow wiring", () => {
     const job = workflow.jobs[name];
     // It runs without a turn when its macOS part is left to the merge queue, but
     // never past a turn that failed, or in a cancelled run.
-    const runs = (selected, planned, result, cancelled = false) =>
+    const runs = (selected, planned, result, cancelled = false, stop = "") =>
       evaluateExpression(job.if, {
         cancelled: () => cancelled,
         needs: {
           plan: { outputs: { [planOutput(key)]: selected, run_macos_turn: planned } },
-          "macos-turn": { result },
+          "macos-turn": { result, outputs: { stop } },
         },
       });
     expect(runs("true", "true", "success")).toBe(true);
+    // Not after a run after the merge stopped waiting for its turn (#2866).
+    for (const stop of ["failed", "gave-way"]) expect(runs("true", "true", "success", false, stop), stop).toBe(false);
     expect(runs("true", "false", "skipped")).toBe(true);
     for (const result of ["failure", "cancelled", "skipped"]) expect(runs("true", "true", result), result).toBe(false);
     expect(runs("true", "false", "skipped", true)).toBe(false);
@@ -1241,13 +1249,14 @@ describe("public CI workflow wiring", () => {
     expect(workflow.jobs["macos-turn"].if).toBe("${{ needs.plan.outputs.run_macos_turn == 'true' }}");
     // Every job that needs the turn is one the plan counts for it. Otherwise its
     // skipped turn would skip it too, and the required result would fail.
+    // give-way reads only the turn's `stop`, and checks nothing.
     const needTurn = Object.entries(workflow.jobs)
-      .filter(([name, job]) => name !== "public-repository" && [job.needs].flat().includes("macos-turn"))
+      .filter(([name, job]) => !["public-repository", "give-way"].includes(name) && [job.needs].flat().includes("macos-turn"))
       .map(([, job]) => job.if.match(/outputs\.(\w+) == 'true'/)[1]);
     expect(needTurn.sort()).toEqual(HOSTED_MACOS_JOBS.map(planOutput).sort());
     // The others run on macOS alone, so a pull request can leave them out whole.
     for (const [name, job] of Object.entries(workflow.jobs)) {
-      if (name === "public-repository" || ![job.needs].flat().includes("macos-turn")) continue;
+      if (["public-repository", "give-way"].includes(name) || ![job.needs].flat().includes("macos-turn")) continue;
       const key = HOSTED_MACOS_JOBS.find((selected) => job.if.includes(`outputs.${planOutput(selected)} ==`));
       expect(/^macos-/.test(job["runs-on"]), name).toBe(!PARTLY_MACOS_JOBS.includes(key));
     }
@@ -1743,6 +1752,12 @@ describe("public CI required result", () => {
       }
     },
   );
+
+  it("never accepts a run after the merge that gave way, whatever its other results (#2866)", () => {
+    for (const status of ["success", "failure", "cancelled", ""]) {
+      expect(runRequiredCheck({ ...results(true), GIVE_WAY_RESULT: status }).status, status).toBe(1);
+    }
+  });
 
   it.each(Object.keys(codeResults))("never accepts a failed, cancelled or missing %s", (key) => {
     for (const runCodeChecks of [true, false]) {
