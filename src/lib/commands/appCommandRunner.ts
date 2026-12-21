@@ -15,11 +15,17 @@ import { requestPinpointBrowser } from "@/lib/design/pinpointBrowserActivation";
 import { openTokenInspectorPanel } from "@/lib/design/tokenInspectorPane";
 import { requestFeedback } from "@/lib/feedback/feedbackActivation";
 import { openOnboardingPanel } from "@/lib/onboarding/onboardingEntry";
+import { resolveLang } from "@/lib/i18n";
+import {
+	type DurePluginViewContainer,
+	pluginLocalizedText,
+} from "@/lib/plugins/durePlugins";
+import { pluginSidebarContainerKey } from "@/lib/plugins/pluginSidebarSelection";
 import { openSettingsPage } from "@/lib/settings/settingsBus";
 import { DEFAULT_UI_PREFS } from "@/lib/settings/uiPrefs";
 import {
 	RAIL_VIEWS,
-	type RailViewId,
+	railView,
 	railViewAvailable,
 	railViewShownTab,
 } from "@/lib/sidebar/railViews";
@@ -44,14 +50,18 @@ import { closeActivePane } from "@/lib/workspace/window/windowShortcutHooks";
 import { isMainWindow } from "@/lib/workspace/window/windows";
 import { useStore } from "@/store";
 
-/** The app's facts at the moment the palette opens. `teamSpace` is whether
- * the team space shows, which only its React provider knows. */
+/** The app's facts at the moment the palette opens. What only React knows
+ * comes in: whether the team space shows, and the plugin views the person
+ * can see (usePluginViewsShown). */
 export function readAppCommandContext({
 	teamSpace,
+	pluginViews,
 }: {
 	readonly teamSpace: boolean;
+	readonly pluginViews: readonly DurePluginViewContainer[];
 }): AppCommandContext {
 	const state = useStore.getState();
+	const lang = resolveLang(state.language);
 	const mode = resolveEffectiveInterfaceMode(state.uiPrefs?.interfaceMode).mode;
 	const host = { mode, teamSpace, mainWindow: isMainWindow() };
 	const sidebar = useWindowSidebarStore.getState();
@@ -68,10 +78,21 @@ export function readAppCommandContext({
 		hasNextUp: hasNextUp(),
 		devBuild: import.meta.env.DEV,
 		proInterface: mode === "pro",
-		views: RAIL_VIEWS.filter((view) => railViewAvailable(view, host)).map(
-			(view) => view.id,
-		),
-		shownView: sidebar.open ? railViewShownTab(sidebar.tab, host) : null,
+		views: [
+			...RAIL_VIEWS.filter((view) => railViewAvailable(view, host)).map(
+				(view) => ({ key: view.id, name: view.label(), keywords: view.keywords }),
+			),
+			...pluginViews.map((contribution) => ({
+				key: pluginSidebarContainerKey(contribution),
+				name: pluginLocalizedText(contribution.container.title, lang),
+				keywords: [pluginLocalizedText(contribution.container.title, "en")],
+			})),
+		],
+		shownView: !sidebar.open
+			? null
+			: sidebar.tab === "plugin"
+				? (sidebar.pluginSelection?.containerKey ?? null)
+				: railViewShownTab(sidebar.tab, host),
 	};
 }
 
@@ -135,8 +156,13 @@ const SPACE_RUNNERS: Record<SpaceCommandId, (spaceId: string) => void> = {
 
 // A view asked for by name opens its panel. The rail stays as the person
 // arranged it; "More" carries the chip while the view is off the rail.
-const VIEW_RUNNERS: Record<ViewCommandId, (view: RailViewId) => void> = {
-	"open-view": (view) => useWindowSidebarStore.getState().showTab(view),
+const VIEW_RUNNERS: Record<ViewCommandId, (key: string) => void> = {
+	"open-view": (key) => {
+		const sidebar = useWindowSidebarStore.getState();
+		const view = railView(key);
+		if (view) sidebar.showTab(view.id);
+		else sidebar.openPluginView({ containerKey: key, viewId: null });
+	},
 };
 
 export function runAppCommand(request: AppCommandRequest): void {
