@@ -1326,11 +1326,27 @@ describe("StructuredAgentPanel mount", () => {
 	});
 
 	it.each([
-		[true, { choosesAccountAgain: true as const }],
-		[false, {}],
+		[
+			"a login registered again",
+			"managed_provider_credential_stale",
+			"lifecycle-2",
+			true,
+		],
+		[
+			"a login that can't be used",
+			"managed_provider_credential_unavailable",
+			"lifecycle-2",
+			false,
+		],
+		[
+			"a refusal of an earlier exit",
+			"managed_provider_credential_stale",
+			"lifecycle-1",
+			false,
+		],
 	])(
-		"takes the current account again at a ready Chat: %s for a Resume refused for its login (#2662)",
-		(again, choice) => {
+		"takes the current account again at a ready Chat for a Resume refused for %s: %s (#2662)",
+		(_case, loginFailure, exitItemId, again) => {
 			mocks.chatHook.mockReturnValue({
 				phase: "ready",
 				reconnecting: false,
@@ -1338,13 +1354,32 @@ describe("StructuredAgentPanel mount", () => {
 				interrupting: false,
 				answeringRequestId: undefined,
 				activeTurn: undefined,
+				page: {
+					rows: [
+						{
+							cursor: { epoch: "timeline-1", sequence: 2 },
+							item: {
+								itemId: "lifecycle-2",
+								turnId: null,
+								clientMessageId: null,
+								providerMessageId: null,
+								createdAtMs: 2,
+								body: {
+									type: "lifecycle",
+									state: "session_exited",
+									detail: null,
+								},
+							},
+						},
+					],
+				},
 				providerResume: {
-					exitItemId: "lifecycle-2",
+					exitItemId,
 					state: "failed",
 					refusal: {
 						code: "agent_conversation_conflict",
 						message: "refused",
-						...choice,
+						loginFailure,
 					},
 				},
 			});

@@ -56,21 +56,20 @@ export function ownLoginCause(
 }
 
 /** A Resume refused for the session's own login, when the backend names it
- * as its reason (#2662): the cause, and whether choosing its account again
- * clears it, which reads that login anew. A Resume doesn't by itself: what
- * was added under the account may be another account. Undefined for any
- * other reason, which reads as before. */
+ * as its reason (#2662): the failure, and its cause with choosing the
+ * account again when that clears it, which reads that login anew. A Resume
+ * doesn't by itself: what was added under the account may be another
+ * account. Undefined for any other reason, which reads as before. */
 export function resumeLoginRefusal(
 	reasonCode: unknown,
-): { message: string; choosesAccountAgain: boolean } | undefined {
+): { failure: string; message: string } | undefined {
 	const failure = resumeLoginFailure(reasonCode);
 	const reason = causeOf(failure);
-	if (!reason) return undefined;
-	const choosesAccountAgain = clearsBySwitchingAgain(failure);
+	if (!failure || !reason) return undefined;
 	return {
-		message: choosesAccountAgain
+		failure,
+		message: clearsBySwitchingAgain(failure)
 			? t("agents.chat.resumeLoginChanged", { reason })
 			: reason,
-		choosesAccountAgain,
 	};
 }

@@ -4696,8 +4696,8 @@ fn agent_conversation_disposition(
         AgentConversationApiErrorV1::Conflict => BackendFailureDispositionV1::StaleGeneration,
         AgentConversationApiErrorV1::RuntimeUnavailable
         | AgentConversationApiErrorV1::StoreFailed => BackendFailureDispositionV1::RetrySame,
-        AgentConversationApiErrorV1::OwnLogin { answers_as, .. } => {
-            agent_conversation_disposition(answers_as)
+        AgentConversationApiErrorV1::OwnLogin { failure, .. } => {
+            agent_conversation_disposition(&failure.answers_as())
         }
     }
 }

@@ -4,6 +4,7 @@ import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-rea
 import { clearsBySwitchingAgain, ownLoginFailure, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { runCommandLine } from "./run-reference.mjs";
 
 /** Guidance for a busy source. The backend sends a typed `reasonCode`
  * naming its Host evidence and, when the provider's records show it, the
@@ -149,32 +150,31 @@ export function ownLoginReason(error) {
   return failure && LOGIN_FAILURES[failure];
 }
 
-/** What helps a Resume refused for the session's own login, by its failure.
- * A login that can come back takes the same step as any other change. A
- * login registered again stays old until the Agent is switched to its
- * account again, which reads that login anew; a Resume doesn't switch by
- * itself, since what was added under the account may be another account
- * (#2662, #2877). A Codex session on another account folder has no step: a
- * switch to the account it names answers that nothing changed. */
-const resumeLoginNext = (failure, agentId) => {
-  if (clearsBySwitchingAgain(failure)) {
-    return [`Switch it to that account again to resume with it: dure runs switch-account ${agentId} ` +
-      "--account ACCOUNT --confirm-restart"];
-  }
-  return Object.hasOwn(OWN_LOGIN_NEXT, failure) ? [OWN_LOGIN_NEXT[failure]] : [];
-};
-
 /** A Resume the backend refused for the session's own login, in its words:
- * why, that nothing was restarted, and what helps. The command it prints
- * names the Agent by its exact ID, which `dure runs` text names as the
- * person did (`namedMessage`). Undefined for any other refusal, which reads
- * as before (#2662). */
-export function withResumeLoginGuidance(error, agentId) {
+ * why, that nothing was restarted, and what helps. A login that can come
+ * back takes the same step as any other change. A login registered again
+ * stays old until the Agent is switched to its account again, which reads
+ * that login anew; a Resume doesn't switch by itself, since what was added
+ * under the account may be another account (#2662, #2877). That step is
+ * `switchesAccountAgain`, whose command `resumeLoginSteps` prints. A Codex
+ * session on another account folder has no step: a switch to the account it
+ * names answers that nothing changed. Undefined for any other refusal, which
+ * reads as before. */
+export function withResumeLoginGuidance(error) {
   const failure = resumeLoginFailure(error?.reasonCode);
   if (!failure) return undefined;
-  return { ...error, message: [LOGIN_FAILURES[failure], "Nothing was restarted.",
-    ...resumeLoginNext(failure, agentId)].join(" ") };
+  const again = clearsBySwitchingAgain(failure);
+  const next = again ? ["Switch it to that account again to resume with it."]
+    : Object.hasOwn(OWN_LOGIN_NEXT, failure) ? [OWN_LOGIN_NEXT[failure]] : [];
+  return { ...error, message: [LOGIN_FAILURES[failure], "Nothing was restarted.", ...next].join(" "),
+    ...(again ? { switchesAccountAgain: true } : {}) };
 }
+
+/** The command a Resume refused for a login registered again names, for the
+ * Agent `reference` selects on the backend the person chose. */
+export const resumeLoginSteps = (error, reference) => error?.switchesAccountAgain
+  ? [`Switch account: ${runCommandLine(reference, "switch-account", "--account", "ACCOUNT", "--confirm-restart")}`]
+  : [];
 
 /** Whether the login a change was refused for can come back, as
  * OWN_LOGIN_NEXT says: once its account can be used again, the same change

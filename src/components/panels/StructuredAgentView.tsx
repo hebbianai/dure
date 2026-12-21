@@ -284,8 +284,7 @@ function StructuredAgentViewContent({
 							hostName={remoteHost?.name ?? backend?.profileId}
 							accountBusy={presentation.accountBusy}
 							allowCurrentAccountReselect={
-								session.phase !== "ready" ||
-								resumeChoosesAccountAgain(session.providerResume)
+								session.phase !== "ready" || resumeChoosesAccountAgain(session)
 							}
 							disabled={presentation.accountMovesLocked || locked}
 							disabledTitle={sourceUnavailableTitle ?? t("common.paneAccount")}

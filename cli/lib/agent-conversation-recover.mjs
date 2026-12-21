@@ -16,7 +16,7 @@ const REFUSAL_GUIDANCE = {
   agent_conversation_conflict:
     "This Agent's runtime changed since it was read, for example it switched mode or another client recovered it. Inspect it with the Status command, then run Recover again.",
   agent_conversation_runtime_unavailable:
-    "The backend could not relaunch this Agent's provider now. Check its account in Dure's account settings and inspect it with the Status command, then run Recover again.",
+    "The backend could not relaunch this Agent's provider now. Inspect it with the Status command, then run Recover again.",
 };
 
 function withRecoverGuidance(error, profile) {
@@ -53,7 +53,7 @@ export async function recoverAgentConversation({
     );
   } catch (error) {
     const failure = backendRequestFailure(error, backend.profile);
-    const refused = withResumeLoginGuidance(failure, expectedBinding.agentId);
+    const refused = withResumeLoginGuidance(failure);
     return refused ? { ok: false, refused: true, error: refused }
       : { ok: false, error: withRecoverGuidance(failure, backend.profile) };
   }

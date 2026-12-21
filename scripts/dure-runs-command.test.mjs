@@ -3609,8 +3609,7 @@ describe("Chat Agents", () => {
   });
 
   const STALE = "The session's account was registered again since the session started";
-  const CHOOSE_AGAIN = (f) => "Nothing was restarted. Switch it to that account again to resume with it: " +
-    `dure runs switch-account ${f.entry.name} --account ACCOUNT --confirm-restart`;
+  const CHOOSE_AGAIN = () => "Nothing was restarted. Switch it to that account again to resume with it.";
   const MISSING = "its folder is missing from the accounts in this backend's Dure home";
   const ONCE_USABLE = () => "Nothing was restarted. Once that account can be used again, run the same command again.";
   // A switch to the account a Codex session names answers that nothing changed.
@@ -3637,14 +3636,20 @@ describe("Chat Agents", () => {
       const text = formatRunsCommand(report);
       expect(text).toContain(why);
       expect(text).toContain(next(f));
-      if (next === NO_STEP) expect(text).not.toContain("switch-account");
+      if (next === CHOOSE_AGAIN) {
+        expect(text).toContain(`Switch account: dure runs switch-account ${f.entry.name} --account ACCOUNT --confirm-restart`);
+      } else expect(text).not.toContain("switch-account");
       expect(text).not.toContain(reasonCode);
       // `dure hmux rehost <chat> --confirm-restart` prints the same refusal,
-      // with no restart now to offer.
-      const rehost = formatManagedRehostNamed(report.recovery);
+      // with no restart now to offer, and the switch on the backend chosen.
+      const rehost = formatManagedRehostNamed(report.recovery, "build-box");
       expect(rehost).toContain(why);
       expect(rehost).toContain("Backend execution: refused. Binding publication: unchanged.");
       expect(rehost).not.toContain("Restart now");
+      if (next === CHOOSE_AGAIN) {
+        expect(rehost).toContain(`Switch account: dure runs switch-account ${f.entry.agentId} --account ACCOUNT ` +
+          "--confirm-restart --backend build-box");
+      } else expect(rehost).not.toContain("switch-account");
       expect(text).not.toContain("runtime changed since it was read");
       expect(text).not.toContain("sign in again");
       expect(text).not.toContain("Retry after checking status");

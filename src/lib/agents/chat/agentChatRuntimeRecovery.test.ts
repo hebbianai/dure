@@ -278,6 +278,12 @@ describe("resumeExitedProvider", () => {
 			);
 		const changed = (reason: string) =>
 			t("agents.chat.resumeLoginChanged", { reason: t(reason) });
+		/** Claude's Resume codes name the managed failures of the same kind. */
+		const CLAUDE_AS_MANAGED: Record<string, string> = {
+			claude_conversation_credential_stale: "managed_provider_credential_stale",
+			claude_conversation_credential_unavailable:
+				"managed_provider_credential_unavailable",
+		};
 
 		it.each([
 			[
@@ -333,10 +339,22 @@ describe("resumeExitedProvider", () => {
 					refusal: {
 						code,
 						message: words,
-						...(again && { choosesAccountAgain: true }),
+						loginFailure: CLAUDE_AS_MANAGED[reason] ?? reason,
 					},
 				});
-				expect(resumeChoosesAccountAgain(current().providerResume)).toBe(again);
+				expect(resumeChoosesAccountAgain(current())).toBe(again);
+				// A later exit says nothing about this refusal.
+				expect(
+					resumeChoosesAccountAgain({
+						...current(),
+						page: page(
+							lifecycle(1, "session_ready"),
+							lifecycle(2, "session_exited"),
+							lifecycle(3, "session_ready"),
+							lifecycle(4, "session_exited"),
+						),
+					}),
+				).toBe(false);
 				const shown = presentProviderExit(
 					{ itemId: "lifecycle-2", reason: null },
 					current().providerResume,

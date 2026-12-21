@@ -18,9 +18,9 @@ type AgentChatSessionPhase = "detached" | "connecting" | "ready" | "error";
 export interface AgentChatRefusal {
 	readonly code: string;
 	readonly message: string;
-	/** Choosing the session's account again clears it: a Resume refused for
-	 * a login registered again since the session started (#2662). */
-	readonly choosesAccountAgain?: true;
+	/** The session's own login failure a Resume was refused for, one of
+	 * `AGENT_LOGIN_FAILURES` (#2662). */
+	readonly loginFailure?: string;
 }
 
 /** The person's Resume of the provider behind an exited conversation, for

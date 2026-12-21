@@ -125,14 +125,33 @@ pub enum AgentConversationApiErrorV1 {
     /// The provider history the read named could not be read: its
     /// transcript, or the credential profile holding it, is gone or changed.
     HistoryUnavailable,
-    /// The runtime's own login failed (#2662): it can't be used, or the
-    /// session no longer runs on the login its account names. It answers
-    /// with the code and disposition of `answers_as`, as that failure always
-    /// did, and names the runtime's code beside it for the clients' words.
+    /// The runtime's own login failed (#2662). It answers as its failure
+    /// always did and names the runtime's code beside it for the clients'
+    /// words.
     OwnLogin {
-        answers_as: Box<AgentConversationApiErrorV1>,
+        failure: OwnLoginFailureV1,
         reason_code: String,
     },
+}
+
+/// How the runtime's own login failed (#2662).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OwnLoginFailureV1 {
+    /// The session no longer runs on the login its account names.
+    Stale,
+    /// The login can't be used.
+    Unavailable,
+}
+
+impl OwnLoginFailureV1 {
+    /// The error this failure answered as before it named its reason, whose
+    /// code and disposition it keeps.
+    pub fn answers_as(self) -> AgentConversationApiErrorV1 {
+        match self {
+            Self::Stale => AgentConversationApiErrorV1::Conflict,
+            Self::Unavailable => AgentConversationApiErrorV1::RuntimeUnavailable,
+        }
+    }
 }
 
 impl AgentConversationApiErrorV1 {
@@ -146,7 +165,7 @@ impl AgentConversationApiErrorV1 {
             Self::ProviderFailed(_) => "agent_conversation_provider_failed",
             Self::StoreFailed => "agent_conversation_store_failed",
             Self::HistoryUnavailable => "agent_conversation_history_unavailable",
-            Self::OwnLogin { answers_as, .. } => answers_as.code(),
+            Self::OwnLogin { failure, .. } => failure.answers_as().code(),
         }
     }
 }
