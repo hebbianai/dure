@@ -121,8 +121,11 @@ dure-private-files = { path = "../crates/dure-app/private-files" }
 # stays off the common `tauri` line above, the macos-private-api allowlist
 # contract that tauri-build and scripts/linux-desktop-contract.test.mjs read;
 # tauri-build leaves `tray-icon` out of that check (tauri-build 2.7.4
-# src/manifest.rs), and the tray exists on desktops alone.
-tauri = { version = "2", features = ["tray-icon"] }
+# src/manifest.rs), and the tray exists on desktops alone. `tauri build`
+# writes the configuration's allowlist features into every `tauri` line,
+# this one too, so it names macos-private-api as well: otherwise each app
+# build changes this file and the Dure CLI staging refuses the checkout.
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
 # The quick message box's system-wide shortcut (`src/quick_message.rs`). Only
 # that module's commands hold a shortcut: no capability grants a page the
 # plugin's own commands.
