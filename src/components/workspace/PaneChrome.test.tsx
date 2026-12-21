@@ -97,6 +97,9 @@ vi.mock("@/lib/agents/agentUpdateBackend", () => ({
     check: vi.fn(),
     startAgain: vi.fn(),
     host: () => updateMocks.host,
+    asks: () => ({}),
+    setAsk: vi.fn(),
+    message: vi.fn(),
     focused: () => new Set(),
     watchHosts: (wake: () => void) => {
       updateMocks.wake = wake;

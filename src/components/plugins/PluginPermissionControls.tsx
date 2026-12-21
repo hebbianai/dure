@@ -7,7 +7,7 @@ import {
 	publishPluginPermissionSnapshot,
 	refreshPluginPermissionWorkspace,
 	usePluginPermissionWorkspace,
-} from "@/components/plugins/usePluginPermissionWorkspace";
+} from "@/lib/plugins/usePluginPermissionWorkspace";
 import { Button } from "@/components/ui/button";
 import { ErrorText } from "@/components/ui/error-text";
 import { t } from "@/lib/i18n";

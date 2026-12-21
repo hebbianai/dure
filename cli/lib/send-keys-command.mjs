@@ -6,6 +6,7 @@ import { ambiguousSelectionText, listedAgentsAmbiguity } from "./run-agent-selec
 import { controllableHmuxBinding, managedInputFenceJson } from "./managed-input-binding.mjs";
 import { supportsHmuxCapability } from "./runtime-diagnostics.mjs";
 import { extractKeysDraftGuard, warnUnguardedDelivery } from "./draft-guard-options.mjs";
+import { sessionCensus, wholeSessionPair } from "./session-pair.mjs";
 
 /** `hmux command-input` guards each submitting key of a batch, with the keys
  * before it, as one write with --draft-guard-wait-ms. */
@@ -195,11 +196,15 @@ async function sendKeys(args, { loadRegistry, hmuxCommand, channel }) {
     parsed = parseArgs({ args: guard.remaining, allowPositionals: true,
       options: { json: { type: "boolean" }, workspace: { type: "string" } } });
   } catch (error) { return failure("invalid_arguments", error.message); }
-  const [name, ...keys] = parsed.positionals;
-  if (!name || keys.length < 1 || keys.length > 64 || parsed.values.workspace?.trim() === "") {
+  const [typed, ...keys] = parsed.positionals;
+  if (!typed || keys.length < 1 || keys.length > 64 || parsed.values.workspace?.trim() === "") {
     return failure("invalid_arguments", "Specify one recipient and 1..64 keys. See dure send-keys --help.");
   }
-  const workspaceId = parsed.values.workspace;
+  // A Session and workspace as `dure ls` shows them, by their beginnings.
+  const pair = parsed.values.workspace === undefined ? { sessionId: typed }
+    : await wholeSessionPair({ sessionId: typed, workspaceId: parsed.values.workspace, list: sessionCensus });
+  if (pair.error) return failure("target_not_unique", pair.error.message);
+  const { sessionId: name, workspaceId } = pair;
   const registry = workspaceId === undefined ? loadRegistry() : undefined;
   const matches = registry ? matchingAgents(registry, name, { callerSessionId: process.env.HMUX_SESSION_ID }) : [];
   if (matches.length > 1) {

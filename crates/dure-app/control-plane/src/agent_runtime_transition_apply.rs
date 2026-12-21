@@ -35,6 +35,8 @@ mod account_conversations;
 mod admission;
 mod inspection;
 pub(crate) mod project_move;
+mod provider_handover;
+mod provider_move;
 #[cfg(test)]
 pub(crate) use inspection::AgentRuntimeInspectObservationV1;
 use inspection::inspect_projection_locked;
@@ -90,9 +92,25 @@ pub(crate) struct AgentRuntimeTransitionApplyBodyV1 {
     pub(crate) share_conversations: bool,
     #[serde(default)]
     pub(crate) target_execution_profile: Option<AgentExecutionProfileV1>,
+    /// Another provider the Agent goes on with, on `target_execution_profile`,
+    /// one of that provider's logins (#2857). A backend that takes it
+    /// declares `agent_runtime.transition.provider_move.v1`; one that
+    /// predates it refuses the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) target_provider_id: Option<ProviderIdV1>,
     /// Complete target launch selection; absent inherits the source values.
     #[serde(default)]
     pub(crate) target_launch_selection: Option<AgentRuntimeLaunchSelectionV1>,
+}
+
+impl AgentRuntimeTransitionApplyBodyV1 {
+    /// The provider this change moves an Agent on `source` to: none when it
+    /// names none, or the source's own.
+    pub(crate) fn provider_move_from(&self, source: &ProviderIdV1) -> Option<&ProviderIdV1> {
+        self.target_provider_id
+            .as_ref()
+            .filter(|provider| *provider != source)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -466,6 +484,7 @@ pub(crate) async fn repair(
                     *target_interaction_profile,
                     target_execution_profile.clone(),
                     target_launch_selection.clone(),
+                    None,
                 )
                 .await?;
                 // A repair carries no agreement to share conversations.
@@ -654,7 +673,7 @@ fn transition_receipt(
 ) -> Result<AgentRuntimeTransitionApplyReceiptV1, String> {
     let receipt = runtime_receipt(selection, authority, Some(transition))?;
     authority
-        .validate_for_transition_target(selection, &transition.intent.provider_conversation_ref)
+        .validate_for_transition_target(selection, &transition.intent.target_conversation_plan())
         .map_err(store_error)?;
     Ok(receipt)
 }
@@ -876,7 +895,7 @@ async fn start_structured_target(
 ) -> Result<AgentRuntimeTransitionRecordV1, TargetStartFailure> {
     let runtime = state
         .structured_runtimes
-        .resolve(&transition.intent.source.provider_id)
+        .resolve(transition.intent.target_provider_id())
         .ok_or_else(|| {
             TargetStartFailure::retryable("agent_runtime_structured_profile_unavailable")
         })?;
@@ -906,7 +925,7 @@ async fn start_structured_target(
         effort: launch.effort,
         provider_conversation_ref: transition
             .intent
-            .provider_conversation_ref
+            .target_conversation_plan()
             .as_option()
             .map(str::to_owned),
     };

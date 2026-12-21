@@ -26,3 +26,17 @@ fn the_backend_executable_stays_well_under_the_identity_bound() {
         mib(MINIMUM_HEADROOM_BYTES),
     );
 }
+
+/// A Linux debug build links its debug sections compressed (build.rs), which
+/// a backtrace must still read to name the file and line.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_backtrace_still_names_the_file_and_line() {
+    let (backtrace, line) = (std::backtrace::Backtrace::force_capture(), line!());
+    let backtrace = backtrace.to_string();
+    let here = format!("executable_size_headroom.rs:{line}:");
+    assert!(
+        backtrace.contains(&here),
+        "a backtrace should name {here}, and reads:\n{backtrace}"
+    );
+}

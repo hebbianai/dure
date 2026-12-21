@@ -1,0 +1,26 @@
+//! Hmux owns this process and an Agent Client Protocol (ACP) agent's stdio
+//! across control-plane connections (#1925), as [`crate::stdio_connection_driver`]
+//! runs it. The agent keeps the conversation, and a control plane that
+//! connects again replays it from the agent (`session/load`); the driver
+//! keeps only what that replay can't give: how each prompt it sent ended, and
+//! the agent's requests nobody has answered yet ([`relay`]). Nothing in it is
+//! specific to one agent.
+//!
+//! The control plane speaks the agent's JSON-RPC messages, plus:
+//! - `session/prompt` carries a `clientMessageId`, which the driver keeps
+//!   and takes off before the agent sees the prompt;
+//! - `_dure/prompt_status` says what became of the prompt with a
+//!   `clientMessageId`: `missing`, `pending`, or `answered` with its answer;
+//! - `_dure/open_requests` lists the agent's requests nobody has answered.
+
+use std::ffi::OsString;
+
+mod relay;
+#[cfg(test)]
+mod tests;
+
+pub async fn run_from_arguments(
+    arguments: impl Iterator<Item = OsString>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    crate::stdio_connection_driver::run("ACP agent", arguments, relay::AcpRelay::default()).await
+}

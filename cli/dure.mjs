@@ -24,6 +24,7 @@ import { isDureSlugV1 } from "./lib/contracts/protocol-identity.mjs";
 import { runWhoamiCommand, WHOAMI_HELP } from "./lib/whoami-command.mjs";
 import { RUN_ACCOUNT_HELP } from "./lib/run-account-help.mjs";
 import { RUN_HEADLESS_HELP } from "./lib/run-headless-help.mjs";
+import { RUN_PROMPT_HELP } from "./lib/run-prompt.mjs";
 import { hasLaunchSelection, invalidLaunchSelection, RUN_LAUNCH_SELECTION_HELP } from "./lib/run-launch-selection.mjs";
 import { CHILD_RESULT_NOTIFY_MODES } from "./lib/run-child-results.mjs";
 import { assertNoConversationProjectOptions } from "./lib/conversation-project-options.mjs";
@@ -50,6 +51,7 @@ import {
   versionReport,
 } from "./lib/runtime-diagnostics.mjs";
 import { hmuxCommand } from "./lib/hmux-command.mjs";
+import { sessionPairOptions } from "./lib/session-pair.mjs";
 import { inspectHubRuns } from "./lib/hub-run-records.mjs";
 import {
   inspectRuntimeIdentity,
@@ -1748,11 +1750,8 @@ async function cmdAgentSpawn(sub, opts) {
         "        dure spawn status (--operation-id ID | --idempotency-key KEY) [--backend ID] [--json] [--verbose]",
     );
   }
-  const {
-    agentSpawnQueryExitCode,
-    collectAgentSpawnQuery,
-    formatAgentSpawnQuery,
-  } = await import("./lib/agent-spawn-query.mjs");
+  const { agentSpawnQueryExitCode, collectAgentSpawnQuery } = await import("./lib/agent-spawn-query.mjs");
+  const { formatAgentSpawnQuery } = await import("./lib/spawn-receipt-text.mjs");
   const backend = await backendProfileQueryContext(opts);
   // A preview records the same parent `dure run` would.
   let runParent = { parent: undefined };
@@ -1891,14 +1890,7 @@ Exit 0 the Run succeeded; 1 its receipt did not succeed; 2 the backend or reques
 before a receipt confirmed a Run (retry with the same --idempotency-key, which resumes
 that one plan); 3 the Run succeeded but its pane did not open. On 3 the agent keeps
 working headlessly: do not start it again; reopen a pane with dure runs open AGENT_ID --space ID|NAME.
---lead starts a lead Run: the prompt is the goal, and the CLI prepends the bundled lead
-brief, which sends the agent to dure skills get dure-lead — split the goal into tracked
-issues, start one worker Run per item in its own worktree, watch them, merge what passes
-and report. Only the prompt changes; no other state is created. spawn rejects --lead.
---merge-policy sets how worker pull requests merge: auto (default) lets each worker merge
-its own green pull request; review holds every one for a person's approval (a GitHub
-approval, or the lead:approved label on the pull request) before the lead merges it, and
-puts that rule in every worker brief from the first dispatch. It requires --lead.
+${RUN_PROMPT_HELP}
 Run from inside an agent's terminal pane on the local backend, the new Run records that
 agent's exact Session as its parent (summary.parent in --json); run from a Chat agent's
 tool shell, it records that agent's ID (summary.parentAgent). --no-parent records none.
@@ -2116,7 +2108,6 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
       : prompt || undefined;
   const {
     failedRunPresentation,
-    formatRunPresentation,
     hasPresentableAgentRuntime,
     presentAgentRunRuntime,
     registerAgentRunInBackground,
@@ -2285,7 +2276,7 @@ async function cmdRun(opts, { legacySpawn = false } = {}) {
   process.stdout.write(
     opts.json
       ? `${JSON.stringify(output)}\n`
-      : `${formatAgentRun(report)}\n${formatRunPresentation(presentation)}\n${registration?.state === "failed" ? `registration\tfailed (${registration.error.code}); inspect with dure runs show ${report.receipt.plan.agentId}\n` : ""}`,
+      : `${formatAgentRun(report, { presentation, registration })}\n`,
   );
   process.exitCode = runCommandExitCode(runExitCode, presentation);
 }
@@ -3567,7 +3558,7 @@ ${formatGroupRows(SESSIONS_COMMANDS)}
   dure send <name> (--file PATH | --stdin) [--no-enter] [--json]
                                       Send exact UTF-8 text; JSON describes delivery, not task completion
                                       --idempotency-key applies to the running app broker path
-                                      Uncertain app-independent delivery is not retried automatically
+                                      Uncertain app-independent delivery is checked in Chat, never sent twice
   dure notify <message...> [--file PATH]... [--json]
                                       Send the person a message, and an agent's files: alert and phone
   dure enter <name> [--draft-wait SECONDS] [--ignore-draft]
@@ -4054,7 +4045,7 @@ async function main() {
     const { resolveRunPresentationTarget } = await import("./lib/run-presentation.mjs");
     const interruption = opts.whenIdle ? captureInterruption() : undefined; // ends a --when-idle wait between tries
     const report = await collectRunsCommand({ opts,
-      resolveBackend: () => backendProfileQueryContext(opts), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
+      resolveBackend: (options) => backendProfileQueryContext(opts, options), resolveAppBackend: appBackendContext, descriptor: loadServer, command: hmuxCommand(),
       resolveTarget: (spaceSelector) => resolveRunPresentationTarget({ spaceSelector, registry: loadClientProjection() }),
       loadRegistry: loadClientProjection, signal: interruption?.signal }).finally(() => interruption?.dispose());
     process.stdout.write(`${opts.json ? JSON.stringify(report) : formatRunsCommand(report)}\n`);
@@ -4099,7 +4090,7 @@ async function main() {
         .nativeTargetExited({ receipt, command: hmuxCommand() }),
       requestId: opts.idempotencyKey,
       operationId: opts.operationId,
-      conversationId: opts.conversationId,
+      conversationId: opts.conversationId, provider: opts.provider,
       account: opts.account, shareConversations: opts.shareConversations, loadRegistry: loadRegistryOptional,
       expectedOperationId: opts.expectedOperationId,
       credentialGeneration: opts.credentialGeneration, onlyIfEnded: opts.onlyIfEnded, wakeAfterStop: opts.wakeAfterStop,
@@ -4225,6 +4216,7 @@ async function main() {
   }
   let opts;
   opts = cmd === "workflow" ? parseWorkflowOpts(rest) : parseOpts(rest);
+  opts = await sessionPairOptions(cmd, opts, (load) => sessionQueryContext(opts, load), fail);
   if (
     cmd === "whoami" &&
     (opts.rest[0] === "help" || opts.rest[0] === "-h" || opts.rest[0] === "--help")

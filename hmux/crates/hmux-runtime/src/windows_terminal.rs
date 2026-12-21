@@ -8,8 +8,7 @@ use hmux_host::terminal_replay::{ViewProjection, WheelIntentRoute, WheelPtySink}
 use hmux_runtime_contract::{
     TERMINAL_INPUT_INTENT_CAPABILITY, TERMINAL_STATE_BASE_PROTOCOL_MINOR,
     TERMINAL_VIEWPORT_MULTIPART_CAPABILITY, selected_terminal_base_protocol_minor,
-    terminal_default_colors_permitted, terminal_viewport_multipart_permitted,
-    terminal_viewport_wheel_permitted,
+    terminal_viewport_multipart_permitted, terminal_viewport_wheel_permitted,
 };
 use terminal_state_protocol::{
     InputRefusalReason, ResizeAppliedToTerminal, ResizeFailed, ResizeFailureReason, ResizeReceipt,
@@ -30,7 +29,6 @@ pub(crate) struct WindowsTerminalSurface {
     viewport_multipart: bool,
     input: bool,
     wheel: bool,
-    default_colors: bool,
     history_find: bool,
     agent_prompt: Option<AgentPromptCapabilitySelection>,
     process_observed_agent_prompt: bool,
@@ -56,7 +54,6 @@ impl WindowsTerminalSurface {
             .iter()
             .any(|capability| capability == TERMINAL_INPUT_INTENT_CAPABILITY);
         let wheel = terminal_viewport_wheel_permitted(selected_capabilities);
-        let default_colors = terminal_default_colors_permitted(selected_capabilities);
         let history_find =
             hmux_runtime_contract::terminal_history_find_permitted(selected_capabilities);
         let process_observed_agent_prompt = selected_capabilities
@@ -82,7 +79,6 @@ impl WindowsTerminalSurface {
             viewport_multipart,
             input,
             wheel,
-            default_colors,
             history_find,
             agent_prompt,
             process_observed_agent_prompt,
@@ -171,7 +167,6 @@ impl WindowsTerminalSurface {
                 attention_response_input: self.attention_response_input,
                 draft_resolution_input: self.draft_resolution_input,
                 wheel: self.wheel,
-                default_colors: self.default_colors,
                 history_find: self.history_find,
                 base_protocol_minor: self.base_protocol_minor,
                 host_provider_id,

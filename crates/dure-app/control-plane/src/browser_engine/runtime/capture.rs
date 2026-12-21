@@ -45,6 +45,28 @@ pub(crate) struct CapturedImage {
     pub(crate) viewport: Value,
     pub(crate) snapshot: Option<BrowserSnapshotIdentity>,
     pub(crate) annotations: Vec<Value>,
+    media: Option<MediaObservation>,
+}
+
+/// What a live frame tells the person about the page's media: a video this
+/// browser can't play, and media playing with sound, which the pane doesn't
+/// carry. An observation of the captured document, never input authority.
+#[derive(Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+struct MediaObservation {
+    unplayable: bool,
+    sound: bool,
+}
+
+impl MediaObservation {
+    /// A malformed reading shows no notice; it never fails the frame. Only an
+    /// object is a reading: serde would also fill the fields from an array.
+    fn read(value: &Value) -> Self {
+        if !value.is_object() {
+            return Self::default();
+        }
+        Self::deserialize(value).unwrap_or_default()
+    }
 }
 
 pub(crate) struct CapturedFile {
@@ -112,7 +134,12 @@ impl Execution<'_> {
         // getter in our isolated world; the page cannot lower this allocation
         // bound by replacing window.devicePixelRatio in its own world.
         let context = observed.cdp.isolated_context(&session).await?;
-        let window = observed.cdp.request("Runtime.evaluate",json!({"expression":"({density:window.devicePixelRatio,width:window.innerWidth,height:window.innerHeight})","contextId":context,"returnByValue":true,"throwOnSideEffect":true}),Some(&session)).await?;
+        let expression = if live {
+            include_str!("capture/live_view.js")
+        } else {
+            "({density:window.devicePixelRatio,width:window.innerWidth,height:window.innerHeight})"
+        };
+        let window = observed.cdp.request("Runtime.evaluate",json!({"expression":expression,"contextId":context,"returnByValue":true,"throwOnSideEffect":true}),Some(&session)).await?;
         let positive = |value: &Value| {
             value
                 .as_f64()
@@ -120,6 +147,7 @@ impl Execution<'_> {
                 .ok_or("browser_capture_dimensions_invalid")
         };
         let window = &window["result"]["value"];
+        let media = live.then(|| MediaObservation::read(&window["media"]));
         let density = positive(&window["density"])?;
         let viewport = &metrics["cssVisualViewport"];
         let page_scale = positive(&viewport["scale"])?;
@@ -299,6 +327,7 @@ impl Execution<'_> {
             viewport,
             snapshot,
             annotations: data,
+            media,
         })
     }
 
@@ -347,9 +376,14 @@ impl Execution<'_> {
             format: ImageFormat::Jpeg,
             ..ImageCapture::default()
         };
-        let CapturedImage { file, viewport, .. } = self.capture_view(page, &options, true).await?;
+        let CapturedImage {
+            file,
+            viewport,
+            media,
+            ..
+        } = self.capture_view(page, &options, true).await?;
         Ok(
-            json!({"page":file.page,"mimeType":file.mime_type,"base64":STANDARD.encode(file.bytes),"viewport":viewport}),
+            json!({"page":file.page,"mimeType":file.mime_type,"base64":STANDARD.encode(file.bytes),"viewport":viewport,"media":media}),
         )
     }
 

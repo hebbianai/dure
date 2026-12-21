@@ -133,6 +133,7 @@ fn transition_intent() -> AgentRuntimeTransitionIntentV1 {
         requested_at_ms: 110,
         pending_scheduled_prompts: None,
         continues_turn_stopped_by: None,
+        target_provider_id: None,
     }
 }
 
@@ -892,6 +893,7 @@ async fn admitted_close_fences_interaction_reopen_replacement_and_commands() {
                 target_execution_profile: AgentExecutionProfileV1::ProviderDefault,
                 provider_conversation_ref: Some("thread-1".into()),
                 replaced_at_ms: 120,
+                target_provider_id: None,
             })
             .await,
         Err(DomainStoreErrorV1::IdentityConflict { .. })

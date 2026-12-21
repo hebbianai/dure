@@ -179,6 +179,7 @@ export function agentRuntimeSettingActions({
 						: {}),
 				}),
 		);
+	// A pending change waits for a turn or the switch: only its request fences it.
 	const pendingAction = (
 		description: string,
 		run: (() => Promise<PaneActionExecution>) | undefined,
@@ -189,14 +190,13 @@ export function agentRuntimeSettingActions({
 				parameters: { expectedRequestId: { type: "string" } },
 				current: launch.pending ? { requestId: launch.pending.requestId } : {},
 				unavailable:
-					unavailable ??
-					(!launch.pending || !run
+					!launch.pending || !run
 						? {
 								code: "settings_pending_missing",
 								message: "There is no pending settings change.",
 								retryable: false,
 							}
-						: undefined),
+						: undefined,
 			},
 			async ({ expectedRequestId }) => {
 				if (

@@ -28,6 +28,7 @@ fn live_pi_preserves_conversation_across_settings_busy_turns_and_reconnect() {
                 &endpoint,
                 &root.join("workspace-0"),
                 &first,
+                Default::default(),
             )
             .await
             .unwrap();

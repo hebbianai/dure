@@ -76,6 +76,28 @@ impl ProviderRecoveryGroupV1 {
     }
 }
 
+/// Whether an agent's work may leave a login of `source`'s organization for
+/// one of `target`'s without a person naming both: the same organization, or
+/// both on personal plans (one implicit group, since no company owns
+/// either). An organization or plan that is not known is never shared, so a
+/// company's work never goes to a personal login or another company. Moves
+/// to another provider follow it too (#2857); a person's groups name one
+/// provider's accounts only.
+#[must_use]
+pub fn organizations_share(
+    source: Option<&ProviderOrganizationV1>,
+    target: Option<&ProviderOrganizationV1>,
+) -> bool {
+    match (source, target) {
+        (Some(source), Some(target)) => {
+            source.id == target.id
+                || (source.kind == Some(ProviderOrganizationKindV1::Personal)
+                    && target.kind == Some(ProviderOrganizationKindV1::Personal))
+        }
+        _ => false,
+    }
+}
+
 /// One login on either side of a recovery move: the login an agent runs on,
 /// and the organization its provider reports for it, when it reports one.
 #[derive(Clone, Copy, Debug)]
@@ -151,15 +173,7 @@ impl ProviderRecoveryPolicyV1 {
         source: ProviderRecoveryLoginV1<'_>,
         target: ProviderRecoveryLoginV1<'_>,
     ) -> bool {
-        let shared = match (source.organization, target.organization) {
-            (Some(source), Some(target)) => {
-                source.id == target.id
-                    || (source.kind == Some(ProviderOrganizationKindV1::Personal)
-                        && target.kind == Some(ProviderOrganizationKindV1::Personal))
-            }
-            _ => false,
-        };
-        shared
+        organizations_share(source.organization, target.organization)
             || self
                 .groups
                 .iter()

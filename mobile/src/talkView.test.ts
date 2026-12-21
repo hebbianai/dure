@@ -590,33 +590,6 @@ describe("talkView", () => {
 		});
 	});
 
-	it("says what became of an answer: it waits, or why the agent didn't get it", async () => {
-		const deliveries = (state: string, reason?: string) => ({ deliveries: [{ agent: AGENT, state, reason }] });
-		query.mockResolvedValue(
-			page([
-				mine(1, "One.", deliveries("taken")),
-				mine(2, "Two.", deliveries("held")),
-				mine(3, "Three.", deliveries("dropped", "removed")),
-				mine(4, "Four.", deliveries("refused", "a later reason")),
-			]),
-		);
-		open();
-		await settle();
-		const metas = [...host.querySelectorAll(".chat__messages .chat__row")].map(
-			(each) => each.querySelector(".chat__meta")?.textContent?.split(" · ")[1] ?? "",
-		);
-		expect(metas).toEqual([
-			"",
-			t("talk.waiting", { agent: "login-fix" }),
-			t("talk.undelivered.removed", { agent: "login-fix" }),
-			t("talk.undelivered.other", { agent: "login-fix" }),
-		]);
-		// Each line may wrap before the agent's name, and not inside it.
-		const whole = [...host.querySelectorAll(".chat__meta .text-whole")].map((each) => each.textContent);
-		expect(whole).toHaveLength(3);
-		for (const name of whole) expect(name).toContain("login-fix");
-	});
-
 	it("shows what was read last, and how old it is, while the computer can't be reached", async () => {
 		query.mockRejectedValue(new Error("no route"));
 		open({

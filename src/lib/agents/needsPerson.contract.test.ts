@@ -38,10 +38,12 @@ describe("needs-person coverage", () => {
 		expect(source("lib/agents/nextUpNavigation.ts")).toContain("readNeedsPerson()");
 		expect(source("lib/agents/appIconBadge.ts")).toContain("readNextUp()");
 		expect(source("components/agents/useNextUp.ts")).toContain("useNeedsPerson()");
-		// The rail badge.
-		expect(source("components/sidebar/ActivityRail.tsx")).toContain(
-			"useNeedsPerson().size",
-		);
+		// The rail badge: the authority's map, counted whole, or on Work less
+		// the agents whose unread words count there instead (#2970).
+		const rail = source("components/sidebar/ActivityRail.tsx");
+		expect(rail).toContain("const needsPerson = useNeedsPerson();");
+		expect(rail).toContain("needYouOnly(needsPerson.keys(), teamUnread)");
+		expect(rail).toContain(": needsPerson.size;");
 		// The Spaces rows carry the authority's verdict, and the heading rollups
 		// and status groups read only that.
 		expect(source("components/spaces/useSpaces.ts")).toContain("useNeedsPerson()");

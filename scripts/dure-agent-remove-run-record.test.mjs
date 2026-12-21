@@ -92,6 +92,56 @@ describe("removing a Run the app has not opened", () => {
     ]);
   });
 
+  // dure ls and dure run show an Agent by the beginning of its ID (#2924).
+  it("asks the app for the whole Agent ID a beginning selects, and refuses one that fits several", async () => {
+    const part = (head) => head.padEnd(32, "0");
+    const recorded = (head) => ({ ...run, agentId: `agent-${part(head)}`, operationId: `spawn-${part(head)}`,
+      name: `worker-${head}` });
+    const names = [];
+    const requestApp = async (url, init) => {
+      names.push(JSON.parse(init.body).name);
+      return new Response(JSON.stringify({ ok: true, agent: { id: JSON.parse(init.body).name },
+        dispatchStop: { status: "workspace_preserved" } }), { status: 200 });
+    };
+    const runs = [recorded("12345678"), recorded("970661a0"), recorded("970661ff")];
+    // The backend lists Runs by name or ID, or in operation order after a cursor.
+    const requestBackend = vi.fn(async (_profile, { operation, body }) => {
+      expect(operation).toBe("agent_spawn.list");
+      return { result: { schemaVersion: 1, nextCursor: null, runs: runs.filter((entry) => (body.selector
+        ? [entry.name, entry.agentId, entry.operationId].includes(body.selector) : entry.operationId > body.after)) } };
+    });
+    const remove = (selector, registry = { state: "available", agents: [] }) => collectAgentRemoval({ selector,
+      appServer: { port: 4321, token: "app-token" }, registry, resolveBackend: async () => backend, requestApp,
+      requestBackend });
+    expect(await remove("123456")).toMatchObject({ ok: true, agent: { id: `agent-${part("12345678")}` } });
+    const refused = await remove("970661");
+    expect(refused).toMatchObject({ ok: false, error: { code: "run_selector_ambiguous" } });
+    expect(formatAgentRemovalReport(refused, "970661").split("\n")).toEqual([
+      "run_selector_ambiguous: 2 Runs match 970661. Retry with one of them:",
+      // Text retries by the beginning that selects only it, which remove takes, as above.
+      "  worker-970661a0\tdure\tsucceeded", "    dure remove 970661a0 --yes",
+      "  worker-970661ff\tdure\tsucceeded", "    dure remove 970661ff --yes",
+    ]);
+    // A name in the app's list that looks like a beginning goes to the app as it is.
+    expect(await remove("970661", { state: "available", agents: [{ id: "agent-named", name: "970661" }] }))
+      .toMatchObject({ ok: true });
+    // An Agent of the app's list on another backend: the app removes it there.
+    const remote = { id: `agent-${part("abcdef12")}`, name: "remote", sessionId: `session-${part("abcdef12")}`,
+      runtimeBinding: { source: "ssh", hostId: "host-1", backendProfileId: "devbox" } };
+    expect(await remove("abcdef", { state: "available", agents: [remote] })).toMatchObject({ ok: true });
+    expect(names).toEqual([`agent-${part("12345678")}`, "970661", remote.id]);
+  });
+
+  it("asks the app with the beginning as typed when the backend can't be reached, and reports what it says", async () => {
+    const requestApp = async () => new Response(JSON.stringify(appReceipt), { status: 409 });
+    for (const resolveBackend of [async () => { throw new Error("no profile"); }, async () => ({ error: { code: "x" } })]) {
+      const report = await collectAgentRemoval({ selector: "970661", appServer: { port: 4321, token: "t" },
+        registry: { state: "available", agents: [] }, resolveBackend, requestApp,
+        requestBackend: async () => { throw new Error("unreachable"); } });
+      expect(report).toMatchObject({ apiVersion: "dure.agent-stop/v1", ok: false });
+    }
+  });
+
   it("resumes an authorized stop at its recorded revision without planning another", async () => {
     const f = stopWith({
       "dispatch.stop.status": stopResult({ status: "authorized", runtimeCloseOperationId: "close-1" }, 2),

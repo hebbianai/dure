@@ -25,7 +25,7 @@ use super::{
     runtime_workspace, stop_identity, store_error, validate_source_observation,
 };
 use crate::agent_runtime_stop_boundary::SourceStopFailure;
-use crate::hmux_session_inspection::HmuxSessionInspectionFailure;
+use crate::hmux_session_inspection::{AgentBusyReason, HmuxSessionInspectionFailure};
 use crate::provider_credential_profile::PreparedProviderCredentialLaunchV1;
 use crate::structured_provider_runtime::{
     StructuredProviderRuntimeErrorKindV1, StructuredProviderRuntimeErrorV1,
@@ -71,22 +71,7 @@ pub(super) async fn stop_source(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
 ) -> Result<AgentRuntimeTransitionRecordV1, SourceStopFailure> {
-    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
-        &transition.intent.source_authority
-    else {
-        return Err(SourceStopFailure::Failed(
-            "agent_runtime_native_authority_stale".into(),
-        ));
-    };
-    let current_authority = state
-        .store
-        .agent_checkpoint_binding_authority(&transition.intent.source.agent_id)
-        .await
-        .map_err(store_error)?
-        .ok_or(SourceStopFailure::SourceRetained(None))?;
-    if current_authority != *authority {
-        return Err(SourceStopFailure::SourceRetained(None));
-    }
+    let authority = bound_source(state, transition).await?;
     let (_, workspace) = runtime_workspace(state, &transition.intent.source)
         .await
         .map_err(|error| source_context_failure(error.into()))?;
@@ -192,6 +177,31 @@ pub(super) async fn stop_source(
         }
     }
     finish_source_stop(state, transition, authority).await
+}
+
+/// The native source a transition stops, while its Agent is still bound to
+/// it. A binding that moved on since admission keeps whatever runs now.
+async fn bound_source<'a>(
+    state: &ServiceState,
+    transition: &'a AgentRuntimeTransitionRecordV1,
+) -> Result<&'a AgentCheckpointBindingAuthorityV1, SourceStopFailure> {
+    let AgentRuntimeBindingAuthorityV1::NativeCli { authority } =
+        &transition.intent.source_authority
+    else {
+        return Err(SourceStopFailure::Failed(
+            "agent_runtime_native_authority_stale".into(),
+        ));
+    };
+    let current_authority = state
+        .store
+        .agent_checkpoint_binding_authority(&transition.intent.source.agent_id)
+        .await
+        .map_err(store_error)?
+        .ok_or(SourceStopFailure::SourceRetained(None))?;
+    if current_authority != *authority {
+        return Err(SourceStopFailure::SourceRetained(None));
+    }
+    Ok(authority)
 }
 
 /// What each look at a source must show before the stop may end it: the
@@ -353,7 +363,7 @@ async fn source_stop_fence(
     let Some(admitted) = &intent.pending_scheduled_prompts else {
         return inspection
             .managed_stop_quiescence_fence()
-            .map_err(|_| SourceStopFailure::SourceRetained(None));
+            .map_err(|_| kept_busy(inspection));
     };
     match super::only_scheduled_prompts(
         state,
@@ -365,6 +375,18 @@ async fn source_stop_fence(
     {
         Some((fence, prompts)) if prompts == *admitted => Ok(fence),
         _ => Err(SourceStopFailure::SourceRetained(None)),
+    }
+}
+
+/// A source kept at a look that is no idle boundary. When its Host reports
+/// what keeps it busy, such as a turn that started after admission, the
+/// refusal names that, the reason admission gives, so a command that waits
+/// for idle waits on (hebbianai/dure#2881). Without such a report it names
+/// nothing, as before.
+fn kept_busy(inspection: &HmuxSessionInspection) -> SourceStopFailure {
+    match inspection.busy_reason() {
+        AgentBusyReason::StateUnavailable => SourceStopFailure::SourceRetained(None),
+        reason => SourceStopFailure::SourceRetained(Some(reason.code().to_owned())),
     }
 }
 
@@ -770,25 +792,53 @@ struct NativeTargetLaunch {
 /// between. Only a switch that hands its conversation over describes its
 /// target this early; a target that can't be described yet leaves the switch
 /// as it was, and its start then meets the same failure.
+///
+/// When another session holds the conversation, Hmux would refuse the
+/// target's create, so a source that still runs is kept as it is: nothing
+/// stops and nothing starts (hebbianai/dure#2880). A source that has exited,
+/// or whose Host does not answer, goes on to its stop as before.
 pub(crate) async fn hand_off_before_stop(
     state: &ServiceState,
     transition: &AgentRuntimeTransitionRecordV1,
     prepared_profile: &PreparedProviderCredentialLaunchV1,
-) {
+) -> Result<(), SourceStopFailure> {
     if !handoff::applies(state, transition).await {
-        return;
+        return Ok(());
     }
     let Ok(target) = target_launch(state, transition, prepared_profile).await else {
-        return;
+        return Ok(());
     };
-    handoff::prepare(
+    let Some(other) = handoff::prepare(
         state,
         transition,
         &target.launch,
         &target.environment,
         target.presentation_predecessor.as_ref(),
     )
-    .await;
+    .await
+    else {
+        return Ok(());
+    };
+    // The same first looks as the stop's, which would come next.
+    let authority = bound_source(state, transition).await?;
+    match observe_source(state, &transition.intent.source, authority).await? {
+        SourceObservation::Inspected(inspection) if !inspection.is_exited_exact() => {}
+        _ => return Ok(()),
+    }
+    match &other {
+        handoff::OtherWriter::Holds(holder) => tracing::info!(
+            workspace = holder.workspace_id(),
+            session = holder.session_id(),
+            "a runtime switch keeps its source: another session holds its conversation"
+        ),
+        handoff::OtherWriter::Unknown(error) => tracing::info!(
+            error = %error,
+            "a runtime switch keeps its source: another session may still hold its conversation"
+        ),
+    }
+    Err(SourceStopFailure::SourceRetained(Some(
+        handoff::OtherWriter::REASON.to_owned(),
+    )))
 }
 
 pub(super) async fn start_target(
@@ -804,6 +854,8 @@ pub(super) async fn start_target(
     } = target_launch(state, transition, &prepared_profile).await?;
     // Again with the request as it now stands: the handoff names its exact
     // digest, which a launch default changed since the stop also changes.
+    // The source has stopped, so another holder found here changes nothing:
+    // the target's create meets Hmux's own answer.
     handoff::prepare(
         state,
         transition,

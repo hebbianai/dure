@@ -19,7 +19,8 @@ fn moved_conversation<'a>(
         .filter(|_| source.execution_profile.reference_id() != target.reference_id())
 }
 
-/// Admission: nothing has stopped yet.
+/// Admission: nothing has stopped yet. A move to another provider starts a
+/// new conversation (`conversation` is fresh), so no account shares one.
 pub(super) async fn admit(
     state: &ServiceState,
     source: &AgentRuntimeSelectionV1,
@@ -70,7 +71,7 @@ pub(super) async fn admit_stopped(
         state,
         &intent.source,
         &intent.target_execution_profile,
-        &intent.provider_conversation_ref,
+        &intent.target_conversation_plan(),
         true,
         agreed,
     )
@@ -84,10 +85,11 @@ pub(super) async fn share(
     transition: &AgentRuntimeTransitionRecordV1,
 ) -> Result<(), TargetStartFailure> {
     let intent = &transition.intent;
+    let target_conversation = intent.target_conversation_plan();
     let Some(moving) = moved_conversation(
         &intent.source,
         &intent.target_execution_profile,
-        &intent.provider_conversation_ref,
+        &target_conversation,
     ) else {
         return Ok(());
     };

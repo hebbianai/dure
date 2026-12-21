@@ -1,11 +1,12 @@
 //! What a restarted conversation is told first when its change recorded
 //! something the new session must know: that its account had stopped its
 //! turn, which it continues on the new one (`continues_turn_stopped_by`,
-//! #2790), or which of its provider's scheduled prompts carried over
-//! (`scheduled_prompts_notice`). It also says how that reaches the new
-//! session. A move automatic recovery made is not told to continue here:
-//! recovery's own prompt does that once the target is ready
-//! ([`crate::agent_recovery`]).
+//! #2790), or which of its provider's scheduled prompts carried over, and the
+//! wakeup to set again (`scheduled_prompts_notice`). It also says how that
+//! reaches the new session. A move automatic recovery made is not told to
+//! continue here: recovery's own prompt does that once the target is ready
+//! ([`crate::agent_recovery`]). A move to another provider is told its
+//! handover instead ([`super::provider_handover`]).
 //!
 //! A Chat takes it as Dure's own input, as it takes a child's result: queued
 //! input its conversation starts a turn with once its new runtime is idle.
@@ -30,11 +31,13 @@ use dure_app::{
     OperationIdV1, RuntimeKindIdV1, WorkflowPromptDeliveryIntentV1,
     WorkflowPromptDeliveryRequestV1, WorkflowSessionGenerationV1,
 };
+use dure_provider_profile::background_work::PendingWakeup;
 use sha2::{Digest, Sha256};
 
 use super::ServiceState;
 use super::native::target_attempt_operation_id;
-use super::source_background_work::scheduled_prompts_notice;
+use super::provider_handover;
+use super::source_background_work::{dropped_wakeup, scheduled_prompts_notice};
 use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, InboxMessageIds};
 use crate::agent_recovery::ACCOUNT_MOVE_ENDED;
 use crate::workflow_launch::WORKFLOW_PROMPT_HELD_FOR_START;
@@ -49,10 +52,13 @@ struct SuccessorNotice {
 
 /// The notice of everything `intent` recorded for its target, in this
 /// order, under the title of the first; none when it recorded nothing. The
-/// stopped turn is left out when `recovery_continues` it.
+/// stopped turn is left out when `recovery_continues` it. `wakeup` is what
+/// the source's records say of the wakeup it had set, as of `now_unix_ms`.
 fn successor_notice(
     intent: &AgentRuntimeTransitionIntentV1,
     recovery_continues: bool,
+    wakeup: Option<&PendingWakeup>,
+    now_unix_ms: u64,
 ) -> Option<SuccessorNotice> {
     notice_of(
         intent.target_interaction_profile,
@@ -60,15 +66,19 @@ fn successor_notice(
             .continues_turn_stopped_by
             .filter(|_| !recovery_continues),
         intent.pending_scheduled_prompts.as_deref(),
+        wakeup,
+        now_unix_ms,
     )
 }
 
-/// The notice a `target` of this kind is told. Cron jobs carry over only to
-/// a terminal: a Chat's receipt alone names them.
+/// The notice a `target` of this kind is told. Cron jobs and the wakeup
+/// carry over only to a terminal: a Chat's receipt alone names them.
 fn notice_of(
     target: AgentInteractionProfileV1,
     stopped_turn: Option<AgentTurnFailureReasonV1>,
     scheduled_prompts: Option<&[AgentRuntimeScheduledPromptV1]>,
+    wakeup: Option<&PendingWakeup>,
+    now_unix_ms: u64,
 ) -> Option<SuccessorNotice> {
     let parts = [
         stopped_turn.map(|reason| {
@@ -82,7 +92,7 @@ fn notice_of(
             .map(|prompts| {
                 (
                     "Your cron jobs carried over to this session",
-                    scheduled_prompts_notice(prompts),
+                    scheduled_prompts_notice(prompts, wakeup, now_unix_ms),
                 )
             }),
     ];
@@ -110,10 +120,37 @@ pub(super) async fn tell_committed_target(
     state: &ServiceState,
     committed: &AgentRuntimeTransitionRecordV1,
 ) {
-    let recovery_continues = committed.intent.continues_turn_stopped_by.is_some()
-        && recovery_continues(state, &committed.intent).await;
+    if committed.intent.moves_provider() {
+        tell_moved_target(state, committed).await;
+        return;
+    }
+    let intent = &committed.intent;
+    let recovery_continues =
+        intent.continues_turn_stopped_by.is_some() && recovery_continues(state, intent).await;
+    // Read now that the source has stopped, so the prompt it sets never
+    // goes into the transition's journal; only the notice carries it. Only
+    // a terminal is told of its scheduled prompts.
+    let wakeup = match (
+        intent.target_interaction_profile,
+        &intent.pending_scheduled_prompts,
+        intent.provider_conversation_ref.as_option(),
+    ) {
+        (AgentInteractionProfileV1::NativeCli, Some(_), Some(conversation)) => {
+            let as_of = u64::try_from(intent.requested_at_ms).unwrap_or_default();
+            dropped_wakeup(state, &intent.source, conversation, as_of).await
+        }
+        _ => None,
+    };
+    let now_unix_ms = crate::now_ms().ok().and_then(|now| u64::try_from(now).ok());
+    // Without the time, a wakeup is covered as one the records don't name.
+    let wakeup = now_unix_ms.and(wakeup);
     let (Some(notice), Some(target)) = (
-        successor_notice(&committed.intent, recovery_continues),
+        successor_notice(
+            intent,
+            recovery_continues,
+            wakeup.as_ref(),
+            now_unix_ms.unwrap_or_default(),
+        ),
         committed.target_authority.as_ref(),
     ) else {
         return;
@@ -134,22 +171,62 @@ pub(super) async fn tell_committed_target(
             .await;
         }
         AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding } => {
-            if !still_stopped(state, binding).await {
-                return;
-            }
-            let title = notice.title;
-            if let Err(error) = AgentInbox::Conversation(binding.clone())
-                .deliver(state, inbox_message(notice, operation_id))
-                .await
-            {
-                eprintln!(
-                    "Runtime change {} could not tell its new conversation {} \"{title}\": {}",
-                    operation_id.as_str(),
-                    binding.interaction_session_id.as_str(),
-                    error.code,
-                );
+            if still_stopped(state, binding).await {
+                tell_conversation(state, binding, notice, operation_id).await;
             }
         }
+    }
+}
+
+/// Hands the work over to the provider `committed` moved the Agent to
+/// (#2857), also after a message the person sent meanwhile: that provider
+/// knows nothing of the conversation otherwise. Where the turn stopped is
+/// part of the handover.
+async fn tell_moved_target(state: &ServiceState, committed: &AgentRuntimeTransitionRecordV1) {
+    let Some(AgentRuntimeBindingAuthorityV1::StructuredProtocol { binding }) =
+        committed.target_authority.as_ref()
+    else {
+        return;
+    };
+    let rows = provider_handover::read(state, binding).await;
+    let intent = &committed.intent;
+    let notice = SuccessorNotice {
+        title: "Your work goes on here",
+        text: provider_handover::text(
+            intent.source.provider_id.as_str(),
+            intent.target_provider_id().as_str(),
+            intent.source.agent_id.as_str(),
+            rows.as_deref(),
+        ),
+    };
+    tell_conversation(
+        state,
+        binding,
+        notice,
+        target_attempt_operation_id(committed),
+    )
+    .await;
+}
+
+/// Gives `notice` to the Chat as Dure's own input; the backend's log says
+/// when it could not.
+async fn tell_conversation(
+    state: &ServiceState,
+    binding: &AgentInteractionBindingV1,
+    notice: SuccessorNotice,
+    operation_id: &OperationIdV1,
+) {
+    let title = notice.title;
+    if let Err(error) = AgentInbox::Conversation(binding.clone())
+        .deliver(state, inbox_message(notice, operation_id))
+        .await
+    {
+        eprintln!(
+            "Runtime change {} could not tell its new conversation {} \"{title}\": {}",
+            operation_id.as_str(),
+            binding.interaction_session_id.as_str(),
+            error.code,
+        );
     }
 }
 
@@ -284,8 +361,15 @@ mod tests {
         let stopped = Some(AgentTurnFailureReasonV1::UsageLimit);
         let chat = AgentInteractionProfileV1::StructuredProtocol;
         let terminal = AgentInteractionProfileV1::NativeCli;
-        assert!(notice_of(chat, None, Some(&prompts)).is_none());
-        let told = notice_of(chat, stopped, Some(&prompts)).unwrap();
+        let pending = PendingWakeup {
+            prompt: "check the deploy".into(),
+            reason: None,
+            due_unix_ms: 60_000,
+        };
+        assert!(notice_of(chat, None, Some(&prompts), None, 0).is_none());
+        // Nor is a Chat handed a wakeup to set again.
+        assert!(notice_of(chat, None, Some(&prompts), Some(&pending), 0).is_none());
+        let told = notice_of(chat, stopped, Some(&prompts), Some(&pending), 0).unwrap();
         assert_eq!(
             told.title,
             "Continue the turn your previous account stopped"
@@ -294,9 +378,9 @@ mod tests {
             told.text,
             stopped_turn_notice(AgentTurnFailureReasonV1::UsageLimit)
         );
-        let told = notice_of(terminal, None, Some(&prompts)).unwrap();
+        let told = notice_of(terminal, None, Some(&prompts), None, 0).unwrap();
         assert_eq!(told.title, "Your cron jobs carried over to this session");
-        let told = notice_of(terminal, stopped, Some(&prompts)).unwrap();
+        let told = notice_of(terminal, stopped, Some(&prompts), Some(&pending), 0).unwrap();
         assert_eq!(
             told.title,
             "Continue the turn your previous account stopped"
@@ -306,7 +390,7 @@ mod tests {
             format!(
                 "{}\n\n{}",
                 stopped_turn_notice(AgentTurnFailureReasonV1::UsageLimit),
-                scheduled_prompts_notice(&prompts)
+                scheduled_prompts_notice(&prompts, Some(&pending), 0)
             )
         );
     }

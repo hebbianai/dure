@@ -61,6 +61,7 @@
 mod alerts;
 mod chat_watch;
 mod chats;
+mod held_pushes;
 mod home;
 mod inbox_wakes;
 mod kept_boxes;

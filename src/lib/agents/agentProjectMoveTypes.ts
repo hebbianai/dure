@@ -1,10 +1,7 @@
 import type { AgentProjectMovePlan } from "../../../cli/lib/contracts/agent-project-move.mjs";
+import type { AgentRuntimeChangeOutcome as AgentProjectMoveStatus } from "../../../cli/lib/contracts/agent-runtime.mjs";
 
-export type AgentProjectMoveStatus =
-	| "completed"
-	| "repair_required"
-	| "unconfirmed"
-	| "not_submitted";
+export type { AgentProjectMoveStatus };
 
 /** One prepared move: the destinations it offers, a plan the backend journal
  * recovered, and the steps that act on a reviewed plan. */

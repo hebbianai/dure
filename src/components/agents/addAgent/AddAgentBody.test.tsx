@@ -585,6 +585,18 @@ describe("location", () => {
 		expect(screen.getByRole("switch", { name: t("agents.worktree.isolateDedicated") }).getAttribute("aria-checked")).toBe("true");
 	});
 
+	it("offers no VM choice, so it asks the backend for no environment recipes, even in Beta (#2838)", async () => {
+		renderBody();
+		await screen.findByRole("switch", { name: t("agents.worktree.isolateDedicated") });
+		await waitForSubmitEnabled();
+		const environmentRequests = invokeMock.mock.calls.filter(
+			([command, arguments_]) =>
+				command === "dure_backend_request" &&
+				(arguments_ as { operation?: string }).operation === "workspace_environment.invoke",
+		);
+		expect(environmentRequests).toEqual([]);
+	});
+
 	it("routes an empty SSH host location control to that host browser", () => {
 		const remote: SshHostConfig = {
 			id: "host-remote",

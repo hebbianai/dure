@@ -22,7 +22,7 @@ import { agentUpdateStatusText } from "@/lib/agents/agentUpdateText";
 import { t } from "@/lib/i18n";
 
 /** In the main window: the reads of which Dure each agent's Host runs, and
- * "Update agents after each update". It shows nothing. */
+ * the agents the run takes by itself. It shows nothing. */
 export function AgentUpdateAutomatic() {
 	useAgentHostBuildReads();
 	useAutomaticAgentUpdate();

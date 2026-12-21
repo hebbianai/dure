@@ -20,7 +20,10 @@ import {
 	terminalInputLatency,
 } from "@/lib/terminal/interaction/terminalInputLatency";
 import { t } from "@/lib/i18n";
+import { installCatalogShortcuts } from "@/lib/settings/catalogShortcuts";
+import { isTerminalInput } from "@/lib/terminal/interaction/terminalInputMarker";
 import { remoteHmuxStandaloneBinding } from "@/lib/terminal/terminalBinding";
+import { useStore } from "@/store";
 import {
 	registerDockview,
 	unregisterDockview,
@@ -2821,6 +2824,39 @@ describe("StructuredTerminalView resize transaction", () => {
 });
 
 describe("terminal editing chords and external file drop", () => {
+	it("marks its input as a terminal's, so Terminal first leaves it the chords it sends", async () => {
+		const { view } = await bootTerminalWithFrame();
+		const input = terminalInput(view);
+		input.focus();
+		const run = vi.fn();
+		const remove = installCatalogShortcuts("capture", [
+			{ id: "quick-dispatch", yieldTo: ["terminal-first"], run },
+		]);
+		const prefs = useStore.getState().uiPrefs;
+		const terminalFirstBefore = prefs.shortcutTerminalFirst;
+		registerTestCleanup(() => {
+			remove();
+			prefs.shortcutTerminalFirst = terminalFirstBefore;
+		});
+		const press = (init: { ctrlKey?: boolean; metaKey?: boolean }) =>
+			fireEvent.keyDown(input, { key: "n", code: "KeyN", ...init });
+		expect(isTerminalInput(input)).toBe(true);
+
+		press({ ctrlKey: true });
+		expect(run).toHaveBeenCalledOnce();
+
+		prefs.shortcutTerminalFirst = true;
+		mocks.send.mockClear();
+		press({ ctrlKey: true });
+		await waitFor(() => expect(sentInputIntents("key")).toHaveLength(1));
+		expect(run).toHaveBeenCalledOnce();
+
+		// The terminal sends no ⌘ chord to its session, so ⌘N stays with Dure.
+		press({ metaKey: true });
+		expect(run).toHaveBeenCalledTimes(2);
+		expect(sentInputIntents("key")).toHaveLength(1);
+	});
+
 	it("sends the catalog control sequence for the terminal editing chords", async () => {
 		const { view } = await bootTerminalWithFrame();
 		const input = terminalInput(view);
