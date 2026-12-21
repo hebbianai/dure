@@ -38,6 +38,7 @@ export function TeamAvatar({
 	if (principal?.kind === "agent") {
 		const glyph = (
 			<AgentActivityGlyph
+				agent
 				provider={principal.provider}
 				activity={live ? agentDisplayState(state) : undefined}
 				size={14}
