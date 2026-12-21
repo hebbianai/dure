@@ -954,6 +954,7 @@ async fn dispatch_stop_cancels_an_admitted_replacement_before_stopping_the_sourc
             requested_at_ms: 120,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1045,6 +1046,7 @@ async fn dispatch_stop_terminalizes_a_source_stopped_transition_without_starting
             requested_at_ms: 120,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1201,6 +1203,7 @@ async fn dispatch_stop_closes_an_exact_repair_required_transition() {
             requested_at_ms: 120,
             pending_scheduled_prompts: None,
             continues_turn_stopped_by: None,
+            target_provider_id: None,
         })
         .await
         .unwrap();
@@ -1761,6 +1764,7 @@ async fn fresh_exact_preview_supersedes_a_stale_plan_without_effects() {
             target_execution_profile: source.execution_profile.clone(),
             provider_conversation_ref: Some("dispatch-conversation-successor".into()),
             replaced_at_ms: source.updated_at_ms + 1,
+            target_provider_id: None,
         })
         .await
         .unwrap();

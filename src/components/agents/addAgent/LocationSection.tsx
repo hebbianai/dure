@@ -8,8 +8,6 @@ import { SelectField, SelectOption } from "@/components/ui/select-field";
 import { cn } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 import type { Project } from "@/types";
-import { EnvironmentLauncher } from "./EnvironmentLauncher";
-import { useInterfaceMode } from "@/components/workspace/useInterfaceMode";
 
 export function LocationSection({
   projects,
@@ -18,7 +16,6 @@ export function LocationSection({
   homePath,
   onSelect,
   onBrowse,
-  onEnvironmentReady,
 }: {
   projects: readonly Project[];
   selected: Project | null;
@@ -28,9 +25,7 @@ export function LocationSection({
   onSelect: (project: Project) => void;
   /** 목록에 없는 폴더 고르기 — 로컬은 네이티브 선택, 원격은 SSH 브라우저 */
   onBrowse: () => void;
-  onEnvironmentReady?: (project: Project) => void;
 }) {
-  const mode = useInterfaceMode();
   const label = (project: Project) =>
     project.kind === "local" && project.path === homePath
       ? t("agents.location.home")
@@ -102,10 +97,6 @@ export function LocationSection({
           </SelectField>
         )}
       </div>
-
-      {mode === "pro" && selected?.kind === "local" && selected.isRepo && onEnvironmentReady && (
-        <EnvironmentLauncher key={selected.id} project={selected} onReady={onEnvironmentReady} />
-      )}
 
       {/* 2256:29046 Tag Section — 최근 위치 칩 */}
       {recents.length > 0 && (

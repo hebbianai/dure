@@ -126,6 +126,68 @@ describe("Dure agent conversation client", () => {
 		]);
 	});
 
+	it("asks the backend where one input goes, without a runtime, and throws a refused turn", async () => {
+		const turn = {
+			schemaVersion: 1 as const,
+			interactionSessionId: "interaction-1",
+			runtime: read().page.binding.runtime,
+			turnId: "turn-1",
+			clientMessageId: "input-1",
+			input: "Write it to the other folder instead.",
+			requestedAtMs: 10,
+		};
+		const { runtime: _, ...asked } = turn;
+		const answer = (
+			delivery: string,
+			providerReceipt: unknown = null,
+			intent: object = turn,
+		) =>
+			envelope({
+				delivery,
+				input: { kind: "turn", receipt: { intent, providerReceipt } },
+			});
+		const invokeCommand = vi.fn(
+			async (_command: string, _arguments: Record<string, unknown>) =>
+				answer("steered"),
+		);
+		const client = createDureAgentConversationClient({ invokeCommand });
+		expect(await client.deliverInput(turn, routeAuthority(), "person")).toBe(
+			"steered",
+		);
+		const [, sent] = invokeCommand.mock.calls[0]!;
+		expect(sent).toMatchObject({
+			operation: "agent_conversation.deliver_input",
+			body: asked,
+			inputOrigin: "person",
+		});
+		expect(sent.body).not.toHaveProperty("runtime");
+
+		invokeCommand.mockResolvedValueOnce(
+			answer("refused", { errorCode: "usage_limit", errorDetail: "Wait." }),
+		);
+		await expect(
+			client.deliverInput(turn, routeAuthority()),
+		).rejects.toMatchObject({
+			code: "agent_conversation_provider_failed",
+			details: { providerCode: "usage_limit" },
+		});
+		// Kept under its second ID after a refused steer.
+		const queued = { ...turn, clientMessageId: "input-1-queued" };
+		invokeCommand.mockResolvedValueOnce(answer("queued", null, queued));
+		expect(await client.deliverInput(turn, routeAuthority())).toBe("queued");
+		for (const wrong of [
+			answer("delivered"),
+			answer("started", null, { ...turn, clientMessageId: "input-2" }),
+			answer("started", null, { ...turn, interactionSessionId: "other" }),
+			answer("started", null, { ...turn, input: "Something else." }),
+		]) {
+			invokeCommand.mockResolvedValueOnce(wrong);
+			await expect(
+				client.deliverInput(turn, routeAuthority()),
+			).rejects.toMatchObject({ code: "agent_conversation_receipt_invalid" });
+		}
+	});
+
 	it("retains the provider explanation and terminal disposition without replaying a failed command", async () => {
 		const failure = {
 			code: "agent_conversation_provider_failed",

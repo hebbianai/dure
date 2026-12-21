@@ -258,16 +258,67 @@ Release again:
 gh workflow run public-repository.yml --repo hebbianai/dure --ref main
 ```
 
+A Beta doesn't wait for a run of every suite on its commit (#2866). It needs
+main's checks to have reached its source and workflow commits, as main's push
+runs plan from them (`mainChecksReach` in `scripts/public-ci.mjs`): a successful
+push or dispatch run of main on the commit, or, above main's newest such run
+below it, the merge queue's successful check of every commit on top of its
+parent. Each of those runs planned the checks of what its change touched, the
+long tests of sensitive ground among them, so a red job elsewhere on main
+doesn't hold a Beta, and a commit put on main outside the queue holds it until
+main's run on that commit or a later one succeeds. A change to the checks
+themselves since the version the Beta follows, the files `decidesChecks` in
+`scripts/lib/push-gate-scope.mjs` names, judged its own queue run, so then the
+Beta's commit needs the evidence a `full` version needs. That evidence also lets
+a Beta through from a commit main's checks don't reach, such as one on another
+branch. Otherwise the source job refuses with `release_beta_ci_required` and
+names where main's checks reach. Publication relies on that source job, which it
+requires to have succeeded, and doesn't read main's runs again. A Beta's tag
+commit differs from its source only in the version files, which the release
+proves byte for byte, so its publication doesn't wait for the tag's own run.
+Main's runs and the tag's run still decide whether a version reaches Stable.
+
 `verification` names what a version passes before publication (#2865):
 
 - `beta` is the short check, the rule for every Beta version, whatever its
-  number. It needs no authorization of its own. It skips only the full
-  regression, and the public notes say so and that the full regression comes
-  before a version reaches Stable. Source CI, normal admission, Apple signing
-  and notarization, the updater signature, artifact integrity, packaged
-  acceptance and cleanup all still apply.
+  number. It needs no authorization of its own. It skips the full regression and
+  takes its source CI from the merge queue, as above, and the public notes say
+  that the full regression comes before a version reaches Stable. Source CI,
+  normal admission, Apple signing and notarization, the updater signature,
+  artifact integrity, packaged acceptance and cleanup all still apply.
 - `full`, the default, adds the full regression, remote `pnpm verify:release`.
   A version needs it before it reaches Stable.
+
+A Beta version, a 0.3.x patch included, skips these parts of the full
+regression. Each runs on `main` every night instead, in the
+[full verification of main](../../.github/workflows/full-verification-of-main.yml):
+
+| Skipped | Why | What each change still passes |
+| --- | --- | --- |
+| App core and script tests on a Mac, and every suite in the release's isolated environment | hosted Macs are the scarcest runners, and the whole regression takes over an hour on six machines | the same suites on Linux, where tests that need macOS are skipped |
+| The bounded process crate, the feedback service, the terminal-state protocol's own checks, Hmux's client as the phone links it, the syntax of the QA and media tools | no public check runs them | the suites of the programs that use them |
+| Hmux, desktop, sampler, shared protocol and phone Rust checks on a Mac | a change that affects them already ran them there | the same checks, in the merge queue |
+
+The nightly run takes the commands of `full` on the newest commit of `main`, in
+parts that run at the same time
+([`scripts/full-verification.mjs`](../../scripts/full-verification.mjs)): two
+on hosted Macs once its [hosted macOS turn](ci.md#the-line-for-hosted-macos-runners)
+comes, and four on Linux. Every gate runs in one part, so a command added to a
+gate runs there without a change. A part can also run a package script that the
+release does not, after the release's commands, in a row marked night only: the
+Mac part with the app core serves a phone from real Hmux with no app
+(`pnpm test:hmux-phone-hub-native`). The script tests start processes and use the
+file system, so they run on the Macs as in the release; the interface tests and
+the static checks run on Linux. It publishes nothing, and no merge and no Beta
+version waits for it. A night with a failed check opens an issue, and later
+nights comment on it; a night that ended before its checks did says so in an
+issue of its own. Fix a failure on `main` soon: the next version for Stable
+needs every one of these checks but the night-only ones. To run it at another
+time:
+
+```sh
+gh workflow run full-verification-of-main.yml --repo hebbianai/dure --ref main
+```
 
 Releases of 0.2.x made before this rule recorded the short check as
 `emergency-0.2`. The release tooling still reads those records and notes, and

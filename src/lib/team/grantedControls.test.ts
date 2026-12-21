@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	composerControls,
 	messageControls,
+	NO_MESSAGE_CONTROLS,
 	organizationControls,
 } from "@/lib/team/grantedControls";
 import type { TeamMessage } from "@/lib/team/teamModel";
@@ -38,6 +39,7 @@ describe("messageControls", () => {
 		expect(messageControls(ALL, message(), "mina", false, CHANNEL)).toEqual({
 			react: true,
 			reply: true,
+			copy: true,
 			edit: true,
 			remove: true,
 			takeDown: false,
@@ -48,17 +50,26 @@ describe("messageControls", () => {
 		});
 		expect(
 			messageControls(ALL, message({ deletedAtMs: 1, body: "" }), "mina", false, CHANNEL),
-		).toEqual({ react: false, reply: false, edit: false, remove: false, takeDown: false });
+		).toEqual(NO_MESSAGE_CONTROLS);
+	});
+
+	it("offers to copy any live message that has words, whatever the host grants", () => {
+		const copies = (extra: Partial<TeamMessage>) => messageControls([], message(extra), "ray", false, CHANNEL).copy;
+		expect(copies({})).toBe(true);
+		// Files alone.
+		expect(copies({ body: " " })).toBe(false);
+		expect(copies({ deletedAtMs: 1, body: "" })).toBe(false);
+	});
+
+	it("keeps a question and a chosen answer as they were sent, and an answer in words editable", () => {
+		const edits = (extra: Partial<TeamMessage>) => messageControls(ALL, message(extra), "mina", false, CHANNEL).edit;
+		expect(edits({ ask: { state: "open" } })).toBe(false);
+		expect(edits({ answers: { seq: 1, value: { kind: "select", optionIds: ["o1"] } } })).toBe(false);
+		expect(edits({ answers: { seq: 1 } })).toBe(true);
 	});
 
 	it("shows nothing the host did not grant", () => {
-		expect(messageControls([], message(), "mina", false, CHANNEL)).toEqual({
-			react: false,
-			reply: false,
-			edit: false,
-			remove: false,
-			takeDown: false,
-		});
+		expect(messageControls([], message(), "mina", false, CHANNEL)).toEqual({ ...NO_MESSAGE_CONTROLS, copy: true });
 	});
 
 	it("offers an owner to take someone else's live message down in a channel only", () => {

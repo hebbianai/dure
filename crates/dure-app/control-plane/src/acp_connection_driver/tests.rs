@@ -388,7 +388,7 @@ async fn connect(
         if driver.is_finished() {
             panic!("the ACP driver ended: {:?}", driver.await);
         }
-        match JsonRpcSocketClient::connect(endpoint).await {
+        match JsonRpcSocketClient::connect(endpoint, Default::default()).await {
             Ok(connection) => return connection,
             Err(_) if Instant::now() < deadline => sleep(Duration::from_millis(20)).await,
             Err(error) => panic!("connect to the ACP driver: {error}"),
