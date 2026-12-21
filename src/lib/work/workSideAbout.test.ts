@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
 import { t } from "@/lib/i18n";
 import {
+	inspectAgentLaunchSelection,
 	resolveAboutLaunchFacts,
 	resolveAboutSummary,
 	stopAndKeepAgent,
+	updateAgentLaunchSelection,
 } from "@/lib/work/workSideAbout";
 import type { Agent } from "@/types";
 
@@ -17,27 +18,6 @@ const AGENT: Agent = {
 	sessionKind: "pty",
 	worktreePath: "/repo/.worktrees/login-fix",
 	branch: "agent/login-fix",
-};
-
-const BASE_PRESENTATION: AgentLaunchSelectionPresentationV1 = {
-	loaded: true,
-	hydrationError: false,
-	model: "claude-opus-4-6",
-	effort: "high",
-	permissionMode: "default",
-	switching: false,
-	error: null,
-	observedModel: null,
-	catalog: { offered: true, status: "idle" },
-	modelOptions: [
-		{ value: "claude-opus-4-6", label: "Opus 4.6" },
-		{ value: "claude-sonnet-4-6", label: "Sonnet 4.6" },
-	],
-	effortOptions: [
-		{ value: "high", label: "High" },
-		{ value: "medium", label: "Medium" },
-	],
-	permissionOptions: [],
 };
 
 describe("resolveAboutSummary", () => {
@@ -75,8 +55,28 @@ describe("resolveAboutSummary", () => {
 });
 
 describe("resolveAboutLaunchFacts", () => {
-	it("returns editable Model and Effort pickers when the pane publishes options", () => {
-		const facts = resolveAboutLaunchFacts({ presentation: BASE_PRESENTATION });
+	it("returns editable Model and Effort pickers from backend selection and catalog without a pane", () => {
+		const facts = resolveAboutLaunchFacts({
+			provider: "claude",
+			selection: { model: "claude-opus-4-6", effort: "high" },
+			catalog: {
+				models: [
+					{
+						value: "claude-opus-4-6",
+						displayName: "Opus 4.6",
+						supportsEffort: true,
+						supportedEffortLevels: ["low", "medium", "high"],
+					},
+					{
+						value: "claude-sonnet-4-6",
+						displayName: "Sonnet 4.6",
+						supportsEffort: true,
+						supportedEffortLevels: ["low", "medium", "high"],
+					},
+				],
+			},
+			editable: true,
+		});
 		expect(facts.model).toMatchObject({
 			display: "Opus 4.6",
 			editable: true,
@@ -94,9 +94,11 @@ describe("resolveAboutLaunchFacts", () => {
 		});
 	});
 
-	it("falls back to plain text from stored launch selection when the pane is not open here, and omits unknown facts", () => {
+	it("renders read-only plain text when not backend-editable and omits unknown facts", () => {
 		const facts = resolveAboutLaunchFacts({
-			fallbackSelection: { model: "claude-opus-4-6", effort: "high" },
+			provider: "claude",
+			selection: { model: "claude-opus-4-6", effort: "high" },
+			editable: false,
 		});
 		expect(facts.model).toMatchObject({
 			display: "Opus 4.6",
@@ -107,7 +109,77 @@ describe("resolveAboutLaunchFacts", () => {
 			editable: false,
 		});
 
-		expect(resolveAboutLaunchFacts({})).toEqual({});
+		expect(
+			resolveAboutLaunchFacts({ provider: "claude", editable: false }),
+		).toEqual({});
+	});
+});
+
+describe("inspectAgentLaunchSelection & updateAgentLaunchSelection", () => {
+	it("reads committed launchSelection from a stable or closed backend runtime", async () => {
+		const inspect = vi
+			.fn()
+			.mockResolvedValueOnce({
+				state: "stable",
+				launchSelection: {
+					model: "claude-opus-4-6",
+					effort: "high",
+					permissionMode: "default",
+				},
+			})
+			.mockResolvedValueOnce({
+				state: "closed",
+				source: {
+					selectionRevision: 2,
+					interactionProfile: "native_cli",
+					launchSelection: {
+						model: "claude-sonnet-4-6",
+						effort: null,
+						permissionMode: "default",
+					},
+				},
+			});
+		const createClient = vi.fn().mockReturnValue({ inspect });
+
+		expect(
+			await inspectAgentLaunchSelection("agent-a", "local", createClient as never),
+		).toEqual({
+			model: "claude-opus-4-6",
+			effort: "high",
+			permissionMode: "default",
+		});
+		expect(
+			await inspectAgentLaunchSelection("agent-a", "local", createClient as never),
+		).toEqual({
+			model: "claude-sonnet-4-6",
+			effort: null,
+			permissionMode: "default",
+		});
+	});
+
+	it("updates model or effort via transitionAgentRuntime without an open pane", async () => {
+		const transition = vi.fn().mockResolvedValue(undefined);
+		const outcome = await updateAgentLaunchSelection(
+			"agent-a",
+			"model",
+			"claude-sonnet-4-6",
+			transition as never,
+		);
+		expect(outcome).toEqual({});
+		expect(transition).toHaveBeenCalledTimes(1);
+		const request = transition.mock.calls[0][0];
+		expect(request.agentId).toBe("agent-a");
+		expect(
+			request.targetLaunchSelectionUpdate({
+				model: "claude-opus-4-6",
+				effort: "high",
+				permissionMode: "default",
+			}),
+		).toEqual({
+			model: "claude-sonnet-4-6",
+			effort: "high",
+			permissionMode: "default",
+		});
 	});
 });
 

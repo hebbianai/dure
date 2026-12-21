@@ -44,6 +44,7 @@ export const work: Record<string, string> = {
 	"work.conversations.yours": "나: {text}",
 	"work.conversations.files": "파일 있음",
 	"work.conversations.unread": "읽지 않음 {count}개",
+	"work.conversations.notSent": "보내지 못한 답이 있음",
 	"work.conversation.showWork": "작업 보기",
 	"work.conversation.nothingYet": "아직 아무것도 없습니다. 이 에이전트가 하는 말이 여기에 표시됩니다.",
 	"work.conversation.reading": "읽는 중…",
@@ -71,5 +72,7 @@ export const work: Record<string, string> = {
 	"work.side.about.runsOn": "실행 위치",
 	"work.side.about.worksFor": "담당",
 	"work.side.about.stop": "중지",
+	"work.side.about.stopWorkingQuestion": "{name}을(를) 중지할까요? 진행 중인 턴이 끝납니다. 대화와 폴더는 그대로 남으며, 재개로 다시 시작할 수 있습니다.",
 	"work.side.about.stopFailed": "이 에이전트를 중지하지 못했습니다.",
+	"work.side.about.resumeFailed": "이 에이전트를 재개하지 못했습니다.",
 };

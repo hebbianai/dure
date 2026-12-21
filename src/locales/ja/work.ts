@@ -44,6 +44,7 @@ export const work: Record<string, string> = {
 	"work.conversations.yours": "あなた: {text}",
 	"work.conversations.files": "ファイルあり",
 	"work.conversations.unread": "未読 {count} 件",
+	"work.conversations.notSent": "送信できなかった返信あり",
 	"work.conversation.showWork": "作業を表示",
 	"work.conversation.nothingYet": "まだ何もありません。このエージェントからのメッセージはここに表示されます。",
 	"work.conversation.reading": "読み込み中…",
@@ -71,5 +72,7 @@ export const work: Record<string, string> = {
 	"work.side.about.runsOn": "実行先",
 	"work.side.about.worksFor": "担当先",
 	"work.side.about.stop": "停止",
+	"work.side.about.stopWorkingQuestion": "{name} を停止しますか？進行中のターンは終了します。会話とフォルダーは残り、「再開」でもう一度起動できます。",
 	"work.side.about.stopFailed": "このエージェントを停止できませんでした。",
+	"work.side.about.resumeFailed": "このエージェントを再開できませんでした。",
 };

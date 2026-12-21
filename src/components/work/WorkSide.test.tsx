@@ -12,8 +12,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import type { WorkRow } from "@/components/work/useWorkConversations";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
-import type { AgentLaunchSelectionSurface } from "@/lib/agents/agentLaunchSelectionSurface";
 import { t } from "@/lib/i18n";
+import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 import type { WorkClaimListResultV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
 import { useWorkSideStore } from "@/lib/work/workSideStore";
@@ -34,8 +34,10 @@ const mocks = vi.hoisted(() => ({
 			numbers: readonly number[],
 		) => Promise<ReadonlyMap<number, GitHubIssueSummary> | null>
 	>(),
-	launchSurface: undefined as AgentLaunchSelectionSurface | undefined,
+	inspectLaunch: vi.fn<() => Promise<DureAgentRuntimeLaunchSelectionV1 | undefined>>(),
+	updateLaunch: vi.fn<() => Promise<{ error?: string }>>(),
 	stopAndKeepAgent: vi.fn<() => Promise<{ alreadyStopped: boolean }>>(),
+	resumeAgent: vi.fn<() => Promise<void>>(),
 }));
 
 vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => {
@@ -123,28 +125,23 @@ vi.mock("@/lib/ipc/github", async (importOriginal) => {
 	};
 });
 
-vi.mock(
-	"@/components/workspace/useAgentSessionWindowLaunchSelection",
-	async (importOriginal) => {
-		const actual =
-			await importOriginal<
-				typeof import("@/components/workspace/useAgentSessionWindowLaunchSelection")
-			>();
-		return {
-			...actual,
-			useAgentPaneLaunchSelection: () => mocks.launchSurface,
-		};
-	},
-);
-
 vi.mock("@/lib/work/workSideAbout", async (importOriginal) => {
 	const actual =
 		await importOriginal<typeof import("@/lib/work/workSideAbout")>();
 	return {
 		...actual,
+		inspectAgentLaunchSelection: () => mocks.inspectLaunch(),
+		updateAgentLaunchSelection: () => mocks.updateLaunch(),
 		stopAndKeepAgent: () => mocks.stopAndKeepAgent(),
 	};
 });
+
+vi.mock("@/components/sessions/useEndedSessionRecovery", () => ({
+	useEndedSessionRecovery: () => ({
+		recovery: { resume: () => mocks.resumeAgent() },
+		signInRequired: false,
+	}),
+}));
 
 const project: Project = {
 	id: "proj-1",
@@ -223,9 +220,14 @@ describe("WorkSide right panel", () => {
 		mocks.readWorkClaims.mockResolvedValue({ claims: [], complete: true });
 		mocks.ghIssueSummaries.mockReset();
 		mocks.ghIssueSummaries.mockResolvedValue(new Map());
-		mocks.launchSurface = undefined;
+		mocks.inspectLaunch.mockReset();
+		mocks.inspectLaunch.mockResolvedValue(undefined);
+		mocks.updateLaunch.mockReset();
+		mocks.updateLaunch.mockResolvedValue({});
 		mocks.stopAndKeepAgent.mockReset();
 		mocks.stopAndKeepAgent.mockResolvedValue({ alreadyStopped: false });
+		mocks.resumeAgent.mockReset();
+		mocks.resumeAgent.mockResolvedValue(undefined);
 		useWorkSideStore.setState({ open: false, tab: "work" });
 		useAgentAttention.setState({ displayStates: {} });
 		useStore.setState({
@@ -349,7 +351,7 @@ describe("WorkSide right panel", () => {
 		expect(within(aside).queryByRole("button", { name: t("agents.update.open") })).toBeNull();
 	});
 
-	it("shows the claimed task summary, Model and Effort rows, and Stop-and-keep in About (and hides Stop when exited)", async () => {
+	it("shows the claimed task summary, backend-owned Model and Effort rows without an open pane, immediate Stop when resting, confirm when working, and Resume after Stop", async () => {
 		mocks.readWorkClaims.mockResolvedValue({
 			complete: true,
 			claims: [
@@ -379,24 +381,29 @@ describe("WorkSide right panel", () => {
 				],
 			]),
 		);
-		mocks.launchSurface = {
-			presentation: {
-				loaded: true,
-				hydrationError: false,
-				model: "claude-opus-4-6",
-				effort: "high",
-				permissionMode: "default",
-				switching: false,
-				error: null,
-				observedModel: null,
-				catalog: { offered: true, status: "idle" },
-				modelOptions: [{ value: "claude-opus-4-6", label: "Opus 4.6" }],
-				effortOptions: [{ value: "high", label: "High" }],
-				permissionOptions: [],
+		useStore.setState({
+			agentRuntimeLaunchPresentation: {
+				[agentA.id]: {
+					ownerKey: "owner-1",
+					routeAuthority: {
+						schemaVersion: 1,
+						profileId: "local",
+						revision: `sha256:${"a".repeat(64)}`,
+						backend: { id: "dure-local", generation: "gen-1" },
+						target: { source: "local", hostId: "local" },
+					},
+					selectionRevision: 1,
+					launchSelection: {
+						model: "claude-opus-4-6",
+						effort: "high",
+						permissionMode: "default",
+					},
+				},
 			},
-			run: vi.fn().mockResolvedValue(undefined),
-		};
+		});
 
+		// While working, Stop asks once before stopping.
+		useAgentAttention.setState({ displayStates: { [agentA.id]: "working" } });
 		useWorkSideStore.setState({ open: true, tab: "about" });
 		const { rerender } = renderConversation(directRow(agentA));
 
@@ -407,24 +414,39 @@ describe("WorkSide right panel", () => {
 		expect(within(aside).getByText("Opus 4.6")).toBeTruthy();
 		expect(within(aside).getByText("High")).toBeTruthy();
 
-		// Stop calls stopAndKeepAgent (dure stop --keep).
-		const stopButton = within(aside).getByRole("button", {
-			name: t("work.side.about.stop"),
-		});
-		fireEvent.click(stopButton);
-		await waitFor(() => {
-			expect(mocks.stopAndKeepAgent).toHaveBeenCalledTimes(1);
-		});
+		fireEvent.click(
+			within(aside).getByRole("button", { name: t("work.side.about.stop") }),
+		);
+		expect(mocks.stopAndKeepAgent).not.toHaveBeenCalled();
+		const confirmDialog = within(aside).getByRole("alertdialog");
+		expect(confirmDialog.textContent).toContain(
+			t("work.side.about.stopWorkingQuestion", { name: agentA.name }),
+		);
+		fireEvent.click(
+			within(confirmDialog).getByRole("button", { name: t("common.cancel") }),
+		);
+		expect(within(aside).queryByRole("alertdialog")).toBeNull();
 
-		// Once exited, Stop is hidden.
-		useAgentAttention.setState({ displayStates: { [agentA.id]: "exited" } });
+		// When resting, Stop runs immediately and Resume takes its place.
+		useAgentAttention.setState({ displayStates: { [agentA.id]: "waiting" } });
 		rerender(
 			<TooltipProvider>
 				<WorkDirectConversation row={directRow(agentA)} />
 			</TooltipProvider>,
 		);
-		expect(
-			within(aside).queryByRole("button", { name: t("work.side.about.stop") }),
-		).toBeNull();
+		fireEvent.click(
+			within(aside).getByRole("button", { name: t("work.side.about.stop") }),
+		);
+		await waitFor(() => {
+			expect(mocks.stopAndKeepAgent).toHaveBeenCalledTimes(1);
+		});
+
+		const resumeButton = await within(aside).findByRole("button", {
+			name: t("common.resumeContinue"),
+		});
+		fireEvent.click(resumeButton);
+		await waitFor(() => {
+			expect(mocks.resumeAgent).toHaveBeenCalledTimes(1);
+		});
 	});
 });

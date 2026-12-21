@@ -44,6 +44,7 @@ export const work: Record<string, string> = {
 	"work.conversations.yours": "你：{text}",
 	"work.conversations.files": "有文件",
 	"work.conversations.unread": "{count} 条未读",
+	"work.conversations.notSent": "有未发送的回复",
 	"work.conversation.showWork": "查看其工作",
 	"work.conversation.nothingYet": "这里还没有内容。此智能体发给你的消息会显示在这里。",
 	"work.conversation.reading": "正在读取…",
@@ -71,5 +72,7 @@ export const work: Record<string, string> = {
 	"work.side.about.runsOn": "运行于",
 	"work.side.about.worksFor": "隶属于",
 	"work.side.about.stop": "停止",
+	"work.side.about.stopWorkingQuestion": "要停止 {name} 吗？当前轮次将结束。对话和文件夹会保留，点击恢复即可重新启动。",
 	"work.side.about.stopFailed": "无法停止此智能体。",
+	"work.side.about.resumeFailed": "无法恢复此智能体。",
 };

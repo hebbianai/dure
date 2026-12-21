@@ -14,7 +14,7 @@ export type ChannelsPanel =
 
 /** A one-shot request to scroll a conversation's timeline to a message row and
  * briefly highlight it (shared by Files preview and message replies, #2651). */
-export interface TeamMessageJump {
+interface TeamMessageJump {
 	readonly conversation: ConversationKey;
 	readonly seq: number;
 	readonly id: number;

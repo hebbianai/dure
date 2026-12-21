@@ -24,7 +24,7 @@ export interface WorkSideLinkItem {
 	readonly createdAtMs: number;
 }
 
-export interface WorkSideFilesModel {
+interface WorkSideFilesModel {
 	readonly files: readonly WorkSideFileItem[];
 	readonly links: readonly WorkSideLinkItem[];
 }

@@ -45,6 +45,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.conversations.yours": "You: {text}",
 	"work.conversations.files": "Has files",
 	"work.conversations.unread": "{count} unread",
+	"work.conversations.notSent": "An answer of yours wasn't sent",
 	"work.conversation.showWork": "Show its work",
 	"work.conversation.nothingYet": "Nothing here yet. What this agent tells you shows here.",
 	"work.conversation.reading": "Reading…",
@@ -72,5 +73,7 @@ export const workEnglishTranslations: Record<string, string> = {
 	"work.side.about.runsOn": "Runs on",
 	"work.side.about.worksFor": "Works for",
 	"work.side.about.stop": "Stop",
+	"work.side.about.stopWorkingQuestion": "Stop {name}? Its current turn ends. The conversation and folder stay, and Resume starts it again.",
 	"work.side.about.stopFailed": "Could not stop this agent.",
+	"work.side.about.resumeFailed": "Could not resume this agent.",
 };

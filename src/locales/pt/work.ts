@@ -44,6 +44,7 @@ export const work: Record<string, string> = {
 	"work.conversations.yours": "Você: {text}",
 	"work.conversations.files": "Tem arquivos",
 	"work.conversations.unread": "{count} não lidas",
+	"work.conversations.notSent": "Uma resposta sua não foi enviada",
 	"work.conversation.showWork": "Ver o trabalho",
 	"work.conversation.nothingYet": "Nada ainda. O que este agente disser a você aparece aqui.",
 	"work.conversation.reading": "Lendo…",
@@ -71,5 +72,7 @@ export const work: Record<string, string> = {
 	"work.side.about.runsOn": "Executa em",
 	"work.side.about.worksFor": "Trabalha para",
 	"work.side.about.stop": "Parar",
+	"work.side.about.stopWorkingQuestion": "Parar {name}? O turno atual termina. A conversa e a pasta permanecem, e Retomar inicia novamente.",
 	"work.side.about.stopFailed": "Não foi possível parar este agente.",
+	"work.side.about.resumeFailed": "Não foi possível retomar este agente.",
 };

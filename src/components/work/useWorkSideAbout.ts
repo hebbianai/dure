@@ -1,20 +1,34 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { useAgentServerName } from "@/components/agents/useAgentRowFacts";
-import { useAgentRevealTargets } from "@/components/agents/useNextUp";
-import { useAgentPaneLaunchSelection } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
+import { useProviderCatalog } from "@/components/agents/useProviderCatalog";
+import { useEndedSessionRecovery } from "@/components/sessions/useEndedSessionRecovery";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
+import { agentRuntimeTransitionBackendProfileId } from "@/lib/agents/agentRuntimeProfileSwitch";
+import { revealAgent } from "@/lib/agents/nextUpNavigation";
+import { agentProviderCatalogSource } from "@/lib/agents/providerModelCatalogSource";
 import { t } from "@/lib/i18n";
+import type { DureAgentRuntimeLaunchSelectionV1 } from "@/lib/ipc/dureAgentRuntime";
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import {
 	readWorkClaims,
 	workClaimUnsupported,
 	type WorkClaimV1,
 } from "@/lib/ipc/dureWorkClaims";
+import { checkForAppUpdatesInSettings } from "@/lib/platform/updater";
+import { useWorkConversationStore } from "@/lib/work/workConversationStore";
 import {
 	type AboutLaunchFacts,
+	inspectAgentLaunchSelection,
 	resolveAboutLaunchFacts,
 	resolveAboutSummary,
+	updateAgentLaunchSelection,
 } from "@/lib/work/workSideAbout";
 import { matchClaimToAgent } from "@/lib/work/workSideTeam";
 import {
@@ -23,6 +37,8 @@ import {
 } from "@/lib/work/workTeamGithub";
 import { useStore } from "@/store";
 import type { Agent } from "@/types";
+
+type WorkSideAgentRunState = "working" | "resting" | "ended";
 
 /** This computer, or the server the agent runs on by its name. */
 export function useWorkSideRunsOn(agent: Agent): string {
@@ -102,47 +118,147 @@ export function useWorkSideAboutSummary(agent: Agent): string | undefined {
 	}, [claim, localRepoPath, issueNumber, githubVersion]);
 }
 
-/** Model and Effort rows for About: interactive pickers when the agent's pane
- * is open in this window, plain text from the store's last committed launch
- * selection otherwise, and omitted when unknown. */
+/** Model and Effort rows for About, driven directly by the owning backend's
+ * runtime selection change (`transitionAgentRuntime`) and provider catalog —
+ * works whether or not the agent has an open pane in Spaces. */
 export function useWorkSideAboutLaunch(agent: Agent): {
 	readonly facts: AboutLaunchFacts;
-	readonly run:
-		| NonNullable<ReturnType<typeof useAgentPaneLaunchSelection>>["run"]
-		| undefined;
-	readonly catalogOffered: boolean;
+	readonly error?: string;
+	readonly errorTitle?: string;
+	readonly onOpenCatalog: () => void;
+	readonly onSelectField: (
+		field: "model" | "effort",
+		value: string | null,
+	) => Promise<void>;
+	readonly onCheckUpdates: () => void;
 } {
-	const agentIds = useMemo(() => [agent.id], [agent.id]);
-	const target = useAgentRevealTargets(agentIds).get(agent.id);
-	const paneId = target?.kind === "pane" ? target.panelId : undefined;
-	const surface = useAgentPaneLaunchSelection(paneId);
-	const fallbackSelection = useStore(
+	const project = useStore((state) =>
+		state.projects.find((each) => each.id === agent.projectId),
+	);
+	const accounts = useStore((state) => state.accounts);
+	const storedSelection = useStore(
 		(state) => state.agentRuntimeLaunchPresentation[agent.id]?.launchSelection,
 	);
+	const profileId = agentRuntimeTransitionBackendProfileId(agent, project);
+	const editable = profileId !== undefined;
 
+	const [inspectedSelection, setInspectedSelection] = useState<
+		DureAgentRuntimeLaunchSelectionV1 | undefined
+	>(undefined);
+	const [switching, setSwitching] = useState(false);
+	const [failure, setFailure] = useState<{
+		error?: string;
+		errorTitle?: string;
+	}>({});
+
+	useEffect(() => {
+		setInspectedSelection(undefined);
+		setFailure({});
+		if (!profileId) return;
+		let cancelled = false;
+		void inspectAgentLaunchSelection(agent.id, profileId)
+			.then((selection) => {
+				if (!cancelled && selection) setInspectedSelection(selection);
+			})
+			.catch(() => {
+				// Best-effort read; stored selection or Auto still applies.
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [agent.id, profileId]);
+
+	const catalogSource = useMemo(
+		() =>
+			editable ? agentProviderCatalogSource(agent, project, accounts) : undefined,
+		[editable, agent, project, accounts],
+	);
+	const catalog = useProviderCatalog(catalogSource);
+
+	const selection = storedSelection ?? inspectedSelection;
 	const facts = useMemo(
 		() =>
 			resolveAboutLaunchFacts({
-				presentation: surface?.presentation,
-				fallbackSelection,
+				provider: agent.provider,
+				selection,
+				catalog: catalog.catalog,
+				catalogLoading: catalog.loading,
+				catalogError: catalog.error,
+				editable,
+				busy: switching,
 			}),
-		[surface?.presentation, fallbackSelection],
+		[
+			agent.provider,
+			selection,
+			catalog.catalog,
+			catalog.loading,
+			catalog.error,
+			editable,
+			switching,
+		],
 	);
+
+	const onOpenCatalog = () => {
+		void catalog.refresh();
+	};
+
+	const onSelectField = useCallback(
+		async (field: "model" | "effort", value: string | null) => {
+			if (!editable || switching) return;
+			setSwitching(true);
+			setFailure({});
+			const outcome = await updateAgentLaunchSelection(agent.id, field, value);
+			setSwitching(false);
+			if (outcome.error) {
+				setFailure(outcome);
+			} else if (profileId) {
+				void inspectAgentLaunchSelection(agent.id, profileId)
+					.then((next) => {
+						if (next) setInspectedSelection(next);
+					})
+					.catch(() => {});
+			}
+		},
+		[agent.id, editable, switching, profileId],
+	);
+
+	const onCheckUpdates = useCallback(() => {
+		void checkForAppUpdatesInSettings();
+	}, []);
 
 	return {
 		facts,
-		run: surface?.run,
-		catalogOffered: surface?.presentation.catalog.offered === true,
+		error: failure.error,
+		errorTitle: failure.errorTitle,
+		onOpenCatalog,
+		onSelectField,
+		onCheckUpdates,
 	};
 }
 
-/** True when the agent's session is live and can be stopped-and-kept. */
-export function useWorkSideCanStop(agent: Agent): boolean {
+/** Whether the agent is actively working (Stop asks once), resting (Stop runs
+ * at once), or ended (Resume takes Stop's place). */
+export function useWorkSideAgentRunState(agent: Agent): WorkSideAgentRunState {
 	const displayState = useAgentAttention(
 		(state) => state.displayStates[agent.id],
 	);
 	const lifecycle = useStore(
 		(state) => state.sessionAgentRuntimeState[agent.sessionId]?.lifecycle,
 	);
-	return displayState !== "exited" && lifecycle !== "exited";
+	if (displayState === "exited" || lifecycle === "exited") return "ended";
+	if (displayState === "working") return "working";
+	return "resting";
+}
+
+/** Existing resume action for an ended/stopped agent, working with or without
+ * an open pane. */
+export function useWorkSideResume(agent: Agent): () => Promise<void> {
+	const selectConversation = useWorkConversationStore((state) => state.select);
+	const profile = agentManagerBackendProfileId(agent) ?? LOCAL_BACKEND_PROFILE;
+	const { recovery } = useEndedSessionRecovery(agent, {
+		showAgent: (id) => selectConversation(`${profile}\n${id}`),
+		signIn: () => void revealAgent(agent.id),
+		close: () => {},
+	});
+	return recovery.resume;
 }

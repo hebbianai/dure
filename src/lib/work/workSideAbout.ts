@@ -1,7 +1,16 @@
-// Pure About-tab model and stop-and-keep command for the Work right side (#2651).
+// Pure About-tab model and backend runtime actions for the Work right side (#2651).
+// Model/Effort edits go straight through the backend runtime selection change
+// (`transitionAgentRuntime` + `agentProviderCatalogSource`) so About never
+// depends on an open pane in Spaces.
 import { agentManagerBackendProfileId } from "@/lib/agents/agentChangeWatch";
-import type { AgentLaunchSelectionPresentationV1 } from "@/lib/agents/agentLaunchSelectionSurface";
-import { humanizeModelId } from "@/lib/agents/providerModels";
+import { agentRuntimeLaunchFailure } from "@/lib/agents/agentRuntimeLaunchSelection";
+import { transitionAgentRuntime } from "@/lib/agents/agentRuntimeTransitionAction";
+import {
+	catalogEffortOptions,
+	catalogModelMenu,
+	humanizeModelId,
+	type ObservedProviderCatalogV1,
+} from "@/lib/agents/providerModels";
 import { t } from "@/lib/i18n";
 import {
 	createDureAgentRuntimeClient,
@@ -10,14 +19,12 @@ import {
 import { LOCAL_BACKEND_PROFILE } from "@/lib/ipc/dureProtocolIdentity";
 import type { WorkClaimV1 } from "@/lib/ipc/dureWorkClaims";
 import type { GitHubIssueSummary } from "@/lib/ipc/github";
-import type { Agent } from "@/types";
+import type { Agent, Provider } from "@/types";
 
 interface AboutLaunchOption {
 	readonly value: string | null;
 	readonly label: string;
 	readonly unavailableReason?: string;
-	readonly restarts?: true;
-	readonly restartsBecause?: string;
 }
 
 export interface AboutLaunchField {
@@ -27,17 +34,12 @@ export interface AboutLaunchField {
 	readonly options: readonly AboutLaunchOption[];
 	readonly busy: boolean;
 	readonly status?: string;
-	readonly effect?: string;
-	readonly warning?: string;
-	readonly waiting?: string;
 	readonly footerNote?: string;
 }
 
 export interface AboutLaunchFacts {
 	readonly model?: AboutLaunchField;
 	readonly effort?: AboutLaunchField;
-	readonly error?: string;
-	readonly errorTitle?: string;
 }
 
 /** One-line task summary shown at the top of About: the claimed issue's title
@@ -64,175 +66,138 @@ function humanizeEffort(effort: string): string {
 	return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
-/** Resolves the Model and Effort rows for the About tab from the pane's live
- * launch selection surface, falling back to plain read-only text from the
- * store's last committed launch selection when the pane is not mounted here.
- * Any unknown fact is omitted. */
+/** Resolves the Model and Effort rows for the About tab from the backend's
+ * committed launch selection and on-demand provider catalog, with no dependency
+ * on an open pane. Any unknown fact is omitted. */
 export function resolveAboutLaunchFacts({
-	presentation,
-	fallbackSelection,
+	provider,
+	selection,
+	catalog,
+	catalogLoading = false,
+	catalogError = false,
+	editable,
+	busy = false,
 }: {
-	presentation?: AgentLaunchSelectionPresentationV1;
-	fallbackSelection?: Pick<DureAgentRuntimeLaunchSelectionV1, "model" | "effort">;
+	provider: Provider;
+	selection?: Pick<DureAgentRuntimeLaunchSelectionV1, "model" | "effort">;
+	catalog?: ObservedProviderCatalogV1;
+	catalogLoading?: boolean;
+	catalogError?: boolean;
+	editable: boolean;
+	busy?: boolean;
 }): AboutLaunchFacts {
-	if (!presentation) {
-		const model = fallbackSelection?.model
-			? {
-					display: humanizeModelId(fallbackSelection.model),
-					editable: false,
-					checkedValue: fallbackSelection.model,
-					options: [],
-					busy: false,
-				}
-			: undefined;
-		const effort = fallbackSelection?.effort
-			? {
-					display: humanizeEffort(fallbackSelection.effort),
-					editable: false,
-					checkedValue: fallbackSelection.effort,
-					options: [],
-					busy: false,
-				}
-			: undefined;
-		return {
-			...(model ? { model } : {}),
-			...(effort ? { effort } : {}),
-		};
-	}
-
-	const selection = presentation.pending
-		? { ...presentation.pending.selection, loaded: true }
-		: presentation;
-	const busy = presentation.switching || presentation.busy === true;
-	const catalogStatus =
-		presentation.catalog.status === "loading"
-			? t("agents.runtime.modelsLoading")
-			: presentation.catalog.status === "failed"
-				? t("agents.runtime.modelsLoadFailed")
-				: undefined;
-
-	const autoOption = (label: string, current: string | null): AboutLaunchOption => ({
-		value: null,
-		label,
-		...(presentation.restartsAfterTurn !== undefined
-			? { unavailableReason: presentation.restartsAfterTurn }
-			: presentation.nextTurn && selection.loaded && current !== null
-				? { restarts: true as const }
-				: {}),
-	});
-
-	const restarts = presentation.keepsConversation
-		? t("agents.runtime.pickRestarts")
-		: t("agents.runtime.pickRestartsAgent");
-	const turnSettingEffect = presentation.nextTurn
-		? t("agents.runtime.pickAppliesNextTurn")
-		: restarts;
-	const pickNote = presentation.nextTurn
-		? {
-				next_turn: t("agents.runtime.fromNextTurn"),
-				this_turn: t("agents.runtime.fromThisTurn"),
-				not_taken: t("agents.runtime.pickNotTaken"),
-			}[presentation.nextTurn.state]
-		: undefined;
-	const pickNotTaken = presentation.nextTurn?.state === "not_taken";
-
-	const selectedEffort = presentation.effortOptions.find(
-		(option) => option.value === selection.effort,
+	const models = catalog?.models ?? [];
+	const modelMenu = catalogModelMenu(
+		provider,
+		models,
+		catalog?.chatRuntimeVersion,
 	);
-	const selectedEffortLabel = selectedEffort?.label ?? selection.effort;
-	const selectedModel = presentation.modelOptions.find(
-		(option) => option.value === selection.model,
+	const selectedModelValue = selection?.model ?? null;
+	const effortOptions = catalogEffortOptions(
+		provider,
+		models,
+		selectedModelValue,
 	);
+	const catalogStatus = catalogLoading
+		? t("agents.runtime.modelsLoading")
+		: catalogError
+			? t("agents.runtime.modelsLoadFailed")
+			: undefined;
 
-	const hasModel =
-		presentation.modelOptions.length > 0 ||
-		presentation.catalog.offered ||
-		selection.model !== null ||
-		presentation.observedModel !== null;
-	const modelEditable =
-		presentation.modelOptions.length > 0 || presentation.catalog.offered;
-	const modelWaiting = presentation.nextTurn?.modelWaiting;
+	const selectedModelOption = modelMenu.options.find(
+		(option) => option.value === selectedModelValue,
+	);
+	const hasModel = editable || selectedModelValue !== null;
 	const model: AboutLaunchField | undefined = hasModel
 		? {
-				display: selection.loaded
-					? (selectedModel?.label ??
-						(selection.model !== null
-							? humanizeModelId(selection.model)
-							: presentation.observedModel !== null
-								? humanizeModelId(presentation.observedModel)
-								: t("agents.quickDispatch.autoModel")))
-					: presentation.observedModel !== null
-						? humanizeModelId(presentation.observedModel)
-						: t("agents.quickDispatch.autoModel"),
-				editable: modelEditable,
-				checkedValue: selection.loaded ? selection.model : null,
+				display:
+					selectedModelOption?.label ??
+					(selectedModelValue !== null
+						? humanizeModelId(selectedModelValue)
+						: t("agents.quickDispatch.autoModel")),
+				editable,
+				checkedValue: selectedModelValue,
 				options: [
-					autoOption(t("agents.quickDispatch.autoModel"), selection.model),
-					...presentation.modelOptions.map((option) =>
-						option.restarts && selectedEffortLabel !== null
-							? {
-									...option,
-									restartsBecause: t("agents.runtime.optionRestartsEffort", {
-										effort: selectedEffortLabel,
-									}),
-								}
-							: option,
-					),
+					{ value: null, label: t("agents.quickDispatch.autoModel") },
+					...modelMenu.options,
 				],
 				busy,
-				status: presentation.pending
-					? t("agents.runtime.settingsPending")
-					: catalogStatus,
-				effect: modelWaiting ? undefined : turnSettingEffect,
-				warning:
-					presentation.modelQuotaNote ??
-					(modelWaiting && pickNotTaken ? pickNote : undefined),
-				waiting: modelWaiting && !pickNotTaken ? pickNote : undefined,
-				footerNote: presentation.modelRuntimeNote,
+				...(catalogStatus ? { status: catalogStatus } : {}),
+				...(modelMenu.runtimeNote ? { footerNote: modelMenu.runtimeNote } : {}),
 			}
 		: undefined;
 
+	const selectedEffortValue = selection?.effort ?? null;
+	const selectedEffortOption = effortOptions.find(
+		(option) => option.value === selectedEffortValue,
+	);
+	// Offer Effort when editable and either an effort is set, the catalog hasn't
+	// ruled it out yet, or the loaded catalog supports effort for this model.
+	const catalogRulesOutEffort =
+		catalog !== undefined && effortOptions.length === 0;
 	const hasEffort =
-		presentation.effortOptions.length > 0 ||
-		selection.effort !== null ||
-		presentation.catalog.offered;
-	const effortEditable =
-		presentation.effortOptions.length > 0 || presentation.catalog.offered;
-	const effortWaiting = presentation.nextTurn?.effortWaiting;
+		selectedEffortValue !== null || (editable && !catalogRulesOutEffort);
 	const effort: AboutLaunchField | undefined = hasEffort
 		? {
-				display: selection.loaded
-					? (selectedEffort?.label ??
-						(selection.effort !== null
-							? humanizeEffort(selection.effort)
-							: t("agents.quickDispatch.autoEffort")))
-					: t("agents.quickDispatch.autoEffort"),
-				editable: effortEditable,
-				checkedValue: selection.loaded ? selection.effort : null,
+				display:
+					selectedEffortOption?.label ??
+					(selectedEffortValue !== null
+						? humanizeEffort(selectedEffortValue)
+						: t("agents.quickDispatch.autoEffort")),
+				editable: editable && !catalogRulesOutEffort,
+				checkedValue: selectedEffortValue,
 				options: [
-					autoOption(t("agents.quickDispatch.autoEffort"), selection.effort),
-					...presentation.effortOptions,
+					{ value: null, label: t("agents.quickDispatch.autoEffort") },
+					...effortOptions,
 				],
 				busy,
-				status: presentation.pending
-					? t("agents.runtime.settingsPending")
-					: catalogStatus,
-				effect: effortWaiting ? undefined : turnSettingEffect,
-				warning: effortWaiting && pickNotTaken ? pickNote : undefined,
-				waiting: effortWaiting && !pickNotTaken ? pickNote : undefined,
+				...(catalogStatus ? { status: catalogStatus } : {}),
 			}
 		: undefined;
 
 	return {
 		...(model ? { model } : {}),
 		...(effort ? { effort } : {}),
-		...(presentation.error
-			? {
-					error: presentation.errorMessage ?? t("agents.runtime.switchFailed"),
-					errorTitle: presentation.error,
-				}
-			: {}),
 	};
+}
+
+/** Reads an agent's committed launch selection directly from its owning
+ * backend without requiring an open pane. */
+export async function inspectAgentLaunchSelection(
+	agentId: string,
+	profileId: string,
+	createClient: typeof createDureAgentRuntimeClient = createDureAgentRuntimeClient,
+): Promise<DureAgentRuntimeLaunchSelectionV1 | undefined> {
+	const inspected = await createClient({ profileId }).inspect(agentId);
+	if (inspected.state === "stable") return inspected.launchSelection;
+	if (inspected.state === "closed") return inspected.source?.launchSelection;
+	if (inspected.state === "repair_required") {
+		return inspected.sourceLaunchSelection;
+	}
+	return undefined;
+}
+
+/** Updates an agent's model or effort through the shared backend runtime
+ * selection change (`transitionAgentRuntime`), independent of any open pane. */
+export async function updateAgentLaunchSelection(
+	agentId: string,
+	field: "model" | "effort",
+	value: string | null,
+	transition: typeof transitionAgentRuntime = transitionAgentRuntime,
+): Promise<{ readonly error?: string; readonly errorTitle?: string }> {
+	try {
+		await transition({
+			agentId,
+			targetLaunchSelectionUpdate: (source) => ({
+				...source,
+				[field]: value,
+			}),
+		});
+		return {};
+	} catch (error) {
+		const failure = agentRuntimeLaunchFailure(error);
+		return { error: failure.message, errorTitle: failure.detail };
+	}
 }
 
 /** Stops an agent's session while keeping the agent, its conversation, and its
