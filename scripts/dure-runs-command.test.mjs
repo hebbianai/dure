@@ -866,8 +866,9 @@ describe("Run account switching", () => {
     }
     // A stopped Agent's switch names them as a running one's does (#2733),
     // and from a backend that doesn't name its account, nothing is said.
-    for (const [stopped, shown] of [["named", 1], ["unnamed", 0]]) {
-      const f = leaving({ stopped });
+    for (const [options, shown] of [[{ stopped: "named" }, 1], [{ stopped: "unnamed" }, 0],
+      [{ stopped: "named", from: null }, 0]]) {
+      const f = leaving(options);
       const report = await collectRunsCommand(f);
       expect(report.accountSwitch).toMatchObject({ state: "preview", source: "stopped" });
       expect(formatRunsCommand(report).split("\n").filter((said) => said === line)).toHaveLength(shown);

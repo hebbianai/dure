@@ -319,13 +319,9 @@ mod tests {
                 "selectionRevision"
             ]
         );
-        let debug = format!("{snapshot:?}");
-        assert!(
-            debug.contains(
-                "execution_profile: CredentialReference { reference_id: \"work\", \
-                 credential_generation: Some(\"generation-2\") }"
-            ),
-            "{debug}"
+        assert_eq!(
+            format!("{:?}", snapshot.execution_profile),
+            "CredentialReference { reference_id: \"work\", credential_generation: Some(\"generation-2\") }"
         );
     }
 }

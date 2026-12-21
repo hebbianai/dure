@@ -172,7 +172,8 @@ export function parseAgentRuntimeRepairIntent(
 export function agentRuntimeRestartableClosedSource(
   value: unknown,
 ): { readonly selectionRevision: number; readonly interactionProfile: RuntimeInteractionProfile;
-  readonly executionProfile?: Readonly<Record<string, unknown>> } | undefined;
+  readonly executionProfile?: { readonly kind: string; readonly reference_id?: string;
+    readonly credential_generation?: string | null } } | undefined;
 
 export interface AgentRuntimeFence {
   readonly runtimeGeneration: string;
