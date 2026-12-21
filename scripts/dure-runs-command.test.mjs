@@ -814,15 +814,24 @@ describe("Run account switching", () => {
 
   it("says which servers stay on the account a switch leaves, and asks only this computer's backend", async () => {
     const capability = "provider_credential_profile.servers.v1";
-    const leaving = ({ servers = ["linear", "sen\u200btry"], kind = "local", from = "old", answers = true } = {}) => {
+    const leaving = ({ servers = ["linear", "sen\u200btry"], kind = "local", from = "old", answers = true,
+      stopped } = {}) => {
       const f = accountFixture("codex", kind);
       f.backend.profile.expected = { ...f.backend.profile.expected, capabilities: answers ? [capability] : [] };
       f.runtime.receipt.executionProfile = from
         ? { kind: "credential_reference", reference_id: from, credential_generation: "generation-1" }
         : { kind: "provider_default" };
+      // A stopped Agent, whose source names its account from a backend since
+      // #2733 (`stopped: "named"`) and not before.
+      const closed = stopped && { schemaVersion: 1, state: "closed", agentId: f.entry.agentId,
+        operationId: "close-operation", stage: "stopped", projectionContext: f.runtime.projectionContext,
+        source: { selectionRevision: 1, interactionProfile: f.runtime.receipt.authority.interactionProfile,
+          launchSelection: { model: null, effort: null, permissionMode: "default" },
+          ...(stopped === "named" ? { executionProfile: f.runtime.receipt.executionProfile } : {}) } };
       const answer = f.requestBackend.getMockImplementation();
       const asked = [];
       f.requestBackend.mockImplementation(async (profile, request, options) => {
+        if (closed && request.operation === "agent_runtime.projection.inspect") return { result: closed };
         if (!request.operation.includes(".servers.")) return answer(profile, request);
         // A backend that doesn't answer must not hold the switch up.
         expect(options.deadlineMs).toBeLessThanOrEqual(2500);
@@ -854,6 +863,15 @@ describe("Run account switching", () => {
       expect(report.accountSwitch).toMatchObject({ state: "completed" });
       expect(report.accountSwitch).not.toHaveProperty("serversStaying");
       expect(f.asked).toHaveLength(asked);
+    }
+    // A stopped Agent's switch names them as a running one's does (#2733),
+    // and from a backend that doesn't name its account, nothing is said.
+    for (const [stopped, shown] of [["named", 1], ["unnamed", 0]]) {
+      const f = leaving({ stopped });
+      const report = await collectRunsCommand(f);
+      expect(report.accountSwitch).toMatchObject({ state: "preview", source: "stopped" });
+      expect(formatRunsCommand(report).split("\n").filter((said) => said === line)).toHaveLength(shown);
+      expect(f.asked).toHaveLength(shown);
     }
     const many = leaving({ servers: Array.from({ length: 23 }, (_, n) => `s${n}`) });
     expect(formatRunsCommand(await collectRunsCommand(many))).toMatch(/, s19 and 3 more$/m);
