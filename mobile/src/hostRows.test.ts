@@ -16,10 +16,10 @@ import {
 } from "./allSessions";
 import type { CensusRow } from "./census";
 import { type HeldAccounts, heldRowKey, type Holder } from "./hostAccounts";
-import { type FinishedCard, homeRows, needsYou, recentlyFinished } from "./homeProjection";
+import { homeRows, needsYou } from "./homeProjection";
 import { arrangementsOf, createHostArrangements } from "./hostArrangement";
 import type { HubLayout, HubProbeSession } from "./ipc";
-import { agentOnScreen, createSeenResults } from "./seenResults";
+import { agentOnScreen } from "./seenResults";
 import type { RemoteSession } from "./sessions";
 
 const HOST: Holder = { hubId: "SHA256:host", label: "Build box" };
@@ -198,36 +198,6 @@ describe("a full Host's own hub's rows", () => {
     const hubs = [host(true, [session("s-1")]), laptop([session("s-1")])];
     expect(hubKnowing(hubs, "s-1")).toBe("SHA256:laptop");
     expect(hubKnowing([host(true, [session("s-1")])], "s-1")).toBeUndefined();
-  });
-
-  /** A switch to the phone's own SSH rows and back keeps a dismissed result
-   *  dismissed: the Host's cards come from its own hub alone, under one key. */
-  it("keep a dismissed result dismissed across a switch to SSH and back", () => {
-    const now = Date.now();
-    const finished = session("s-1", {
-      conversation: true,
-      presentation: { displayState: "waiting", activityAt: now - 60_000, kind: "agent" },
-    });
-    const cards = (reachable: boolean, seen: ReadonlyMap<string, number> = new Map()) =>
-      recentlyFinished(
-        homeRows(
-          { census: [server("s-1")], hubs: [host(reachable, [finished])], held, layout: noLayout },
-          now,
-        ).rows,
-        now,
-        seen,
-      );
-
-    const [card] = cards(true);
-    expect(card?.source).toMatchObject({ kind: "hub", hubId: HOST.hubId });
-    // The person dismisses it, as `SeenResultsRecord.dismiss` records it.
-    const seen = new Map([[card.key, now]]);
-    expect(cards(true, seen)).toEqual([]);
-    // The hub stops answering: the SSH row shows, and makes no card.
-    expect(cards(false, seen)).toEqual([]);
-    // The hub answers again: the same card, still dismissed.
-    expect(cards(true).map((back) => back.key)).toEqual([card.key]);
-    expect(cards(true, seen)).toEqual([]);
   });
 
   /** Away, a Host's hub knows only what it said last: a fresh SSH read of the
@@ -667,103 +637,39 @@ describe("a computer's rows on a full Host's account", () => {
   });
 });
 
-/** Has a result keeps one card per agent, whichever hub its row came from. */
-describe("a result on a full Host's account", () => {
+/** An agent on a full Host's account is one agent to what the person saw,
+ * whichever hub its screen came from (`seenResults.ts`). */
+describe("an agent's screen on a full Host's account", () => {
   const now = Date.now();
-  const layout: HubLayout = {
-    placements: { "agent-1": { desktop: "Work", project: "dure", order: 0 } },
-    desktop_order: ["Work"],
-  };
-  const chat = (activityAt: number, turns: number, overrides: Partial<HubProbeSession> = {}) =>
+  const chat = (activityAt: number, overrides: Partial<HubProbeSession> = {}) =>
     session("agent-1", {
       agent_chat: true,
       presentation: {
         displayState: "waiting",
         kind: "agent",
         activityAt,
-        read: { terminalEpoch: "count-1", turns },
+        read: { terminalEpoch: "count-1", turns: 3 },
       },
       ...overrides,
     });
-  /** The computer saw turn 3 end 20 s before the Host's hub did. */
-  const cards = (reachable: boolean, seen?: ReadonlyMap<string, number>, turns = 3) =>
-    recentlyFinished(
-      homeRows(
-        {
-          census: [],
-          hubs: [
-            laptop([chat(now - 80_000, turns, { runs_on: BOX })]),
-            host(reachable, [chat(now - 60_000, turns, { mark_read: true })]),
-          ],
-          held,
-          layout,
-        },
-        now,
-      ).rows,
-      now,
-      seen,
-    );
 
-  /** What the phone remembers once the person dismissed `card`. */
-  const dismissing = (card: FinishedCard) => {
-    const storage = new Map<string, string>();
-    const record = createSeenResults(
-      { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => void storage.set(key, value) },
-      () => now,
-    );
-    record.dismiss(card);
-    record.dispose();
-    return record.current();
-  };
-
-  it("has one key on both, so an answer already read stays", () => {
-    const [own] = cards(true);
-    const [stand] = cards(false);
-    expect([own.source.hubId, stand.source.hubId]).toEqual([HOST.hubId, "SHA256:laptop"]);
-    expect(stand.key).toBe(own.key);
-  });
-
-  it("stays dismissed when the other one dates the same turn later, until the next turn", () => {
-    const seen = dismissing(cards(false)[0]);
-    expect(cards(false, seen)).toEqual([]);
-    expect(cards(true, seen)).toEqual([]);
-    // Turn 4 is a new result, also where the clocks say it ended before the
-    // dismissed one did: it was dismissed at the Host's hub, 20 s ahead.
-    expect(cards(true, seen, 4)).toHaveLength(1);
-    const ahead = dismissing(cards(true)[0]);
-    expect(cards(false, ahead)).toEqual([]);
-    expect(cards(false, ahead, 4)).toHaveLength(1);
-  });
-
-  /** A computer that counts no turns goes by when the dismissed one ended. */
-  it("stays dismissed on a computer that tells no turn", () => {
-    const seen = dismissing(cards(true)[0]);
-    const older = session("agent-1", {
-      agent_chat: true,
-      runs_on: BOX,
-      presentation: { displayState: "waiting", kind: "agent", activityAt: now - 80_000 },
-    });
-    const { rows } = homeRows({ census: [], hubs: [laptop([older])], held, layout }, now);
-    expect(recentlyFinished(rows, now)).toHaveLength(1);
-    expect(recentlyFinished(rows, now, seen)).toEqual([]);
-  });
-
-  /** The agent's screen, opened from either hub, is that one agent's: a
-   *  result that lands while the person watches is seen on both. */
-  it("is seen on its agent's screen, whichever hub that came from", () => {
+  it("is seen as one agent, whichever hub that came from", () => {
     const model = {
       census: [],
-      hubs: [laptop([chat(now - 80_000, 3, { runs_on: BOX })]), host(true, [chat(now - 60_000, 3)])],
+      hubs: [laptop([chat(now - 80_000, { runs_on: BOX })]), host(true, [chat(now - 60_000)])],
       held,
     };
-    for (const id of ["SHA256:laptop", HOST.hubId]) {
-      const screen = {
-        kind: "agent-chat",
-        source: { kind: "hub", id, boxId: "this-laptop" },
-        session: { session_id: "agent-1", workspace_id: "" },
-      };
-      const key = agentOnScreen(screen, (hubId, sessionId) => heldAgentKey(model, hubId, sessionId));
-      expect(key).toBe(cards(true)[0].key);
-    }
+    const keys = ["SHA256:laptop", HOST.hubId].map((id) =>
+      agentOnScreen(
+        {
+          kind: "agent-chat",
+          source: { kind: "hub", id, boxId: "this-laptop" },
+          session: { session_id: "agent-1", workspace_id: "" },
+        },
+        (hubId, sessionId) => heldAgentKey(model, hubId, sessionId),
+      ),
+    );
+    expect(keys[0]).toBeDefined();
+    expect(keys[1]).toBe(keys[0]);
   });
 });

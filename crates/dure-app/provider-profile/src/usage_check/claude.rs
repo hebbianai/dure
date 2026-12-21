@@ -13,9 +13,9 @@ use serde_json::Value;
 use super::snapshot::{
     ClaudeExtraUsage, ClaudeUsageReading, ClaudeUsageWindow, ClaudeUsageWindowKind,
 };
-use super::stored_login::claude_oauth_login;
+use super::stored_login::{StoredLoginUnreadable, claude_oauth_login};
 
-pub const USAGE_ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
+const USAGE_ENDPOINT: &str = "https://api.anthropic.com/api/oauth/usage";
 /// The API accepts a Claude login's OAuth bearer under this beta.
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 /// The request did not get a response: no network, or the service did not
@@ -26,18 +26,20 @@ const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 /// The stored access token is past its expiry.
 pub const LOGIN_EXPIRED: &str = "claude_usage_login_expired";
 /// The stored login could not be read, so it says nothing.
-pub const CREDENTIAL_UNREADABLE: &str = "claude_usage_credential_unreadable";
+const CREDENTIAL_UNREADABLE: &str = "claude_usage_credential_unreadable";
 /// No Claude login is stored.
-pub const NOT_SIGNED_IN: &str = "claude_usage_not_signed_in";
+const NOT_SIGNED_IN: &str = "claude_usage_not_signed_in";
 
 /// One GET of the usage check, as the host's HTTP client sends it: no
 /// redirects, a deadline, and the token marked sensitive where the client
 /// can mark it.
 pub trait UsageHttp: Send + Sync {
-    /// GET `url` with `bearer` as its bearer token and `headers`, reading at
-    /// most `max_bytes + 1` bytes of the body. A port may stop sooner with
-    /// [`UsageHttpBody::OverLimit`], and may leave the body of a response
-    /// that did not succeed unread. `Err` when no response came.
+    /// GET `url` with `bearer` as its bearer token and `headers`. The answer
+    /// holds at most `max_bytes + 1` bytes of the body in
+    /// [`UsageHttpBody::Read`], or [`UsageHttpBody::OverLimit`] once the body
+    /// is known to be larger than `max_bytes`. For a status outside
+    /// 200..=299 the port may answer an empty `Read` without reading the
+    /// body. `Err` when no response came or its body could not be read.
     fn get<'a>(
         &'a self,
         url: &'a str,
@@ -67,13 +69,17 @@ pub enum UsageHttpBody {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Unreachable;
 
-/// The account's usage, read with the Claude login a stored credential
-/// holds, at `now_ms`. The credential is dropped before the request goes out.
+/// The account's usage, read at `now_ms` with the Claude login the host read
+/// from the account's stores (`Ok(None)` when none holds one). The
+/// credential is dropped before the request goes out.
 pub async fn read_usage<H: UsageHttp>(
     http: &H,
-    credential: Vec<u8>,
+    stored: Result<Option<Vec<u8>>, StoredLoginUnreadable>,
     now_ms: u64,
 ) -> Result<ClaudeUsageReading, &'static str> {
+    let credential = stored
+        .map_err(|StoredLoginUnreadable| CREDENTIAL_UNREADABLE)?
+        .ok_or(NOT_SIGNED_IN)?;
     let token = access_token(&credential, now_ms)?;
     drop(credential);
     let response = request_usage(http, &token).await?;
@@ -500,7 +506,7 @@ mod tests {
             200,
             UsageHttpBody::Read(br#"{"seven_day":{"utilization":5,"resets_at":null}}"#.to_vec()),
         );
-        let reading = run(read_usage(&http, signed_in(), 1_000)).unwrap();
+        let reading = run(read_usage(&http, Ok(Some(signed_in())), 1_000)).unwrap();
         assert_eq!(
             kinds(&reading),
             [("seven_day", ClaudeUsageWindowKind::Weekly, None)]
@@ -547,29 +553,40 @@ mod tests {
         ] {
             let http = FakeHttp::answering(status, body);
             assert_eq!(
-                run(read_usage(&http, signed_in(), 1_000)),
+                run(read_usage(&http, Ok(Some(signed_in())), 1_000)),
                 Err(expected),
                 "{status}"
             );
         }
+        // A body of exactly the cap is read.
+        let mut at_cap = br#"{"seven_day":{"utilization":5,"resets_at":null}}"#.to_vec();
+        at_cap.resize(MAX_RESPONSE_BYTES, b' ');
+        let http = FakeHttp::answering(200, UsageHttpBody::Read(at_cap));
+        assert!(run(read_usage(&http, Ok(Some(signed_in())), 1_000)).is_ok());
         let http = FakeHttp {
             answer: Err(Unreachable),
             asked: std::sync::Mutex::default(),
         };
         assert_eq!(
-            run(read_usage(&http, signed_in(), 1_000)),
+            run(read_usage(&http, Ok(Some(signed_in())), 1_000)),
             Err(SERVICE_UNREACHABLE)
         );
     }
 
     #[test]
-    fn an_expired_login_sends_nothing() {
+    fn a_missing_unreadable_or_expired_login_sends_nothing() {
         let http = FakeHttp::answering(200, UsageHttpBody::Read(b"{}".to_vec()));
         let expired = serde_json::to_vec(
             &json!({"claudeAiOauth": {"accessToken": "fixture-token", "expiresAt": 1_000}}),
         )
         .unwrap();
-        assert_eq!(run(read_usage(&http, expired, 1_000)), Err(LOGIN_EXPIRED));
+        for (stored, expected) in [
+            (Ok(Some(expired)), LOGIN_EXPIRED),
+            (Ok(None), NOT_SIGNED_IN),
+            (Err(StoredLoginUnreadable), CREDENTIAL_UNREADABLE),
+        ] {
+            assert_eq!(run(read_usage(&http, stored, 1_000)), Err(expected));
+        }
         assert!(http.asked.lock().unwrap().is_empty());
     }
 

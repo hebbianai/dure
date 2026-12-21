@@ -36,6 +36,7 @@ export interface ServerPhonesRow {
 export function useServerPhones(shown: boolean) {
 	const hosts = useStore((state) => state.sshHosts);
 	const [servers, setServers] = useState<readonly PhoneServer[]>([]);
+	const [loaded, setLoaded] = useState(false);
 	const [reads, setReads] = useState<ByServer<ServerPhonesRead>>({});
 	const [removing, setRemoving] = useState<ByServer<string>>({});
 	/** Stays until a list shows that the phone is gone, or the person tries
@@ -94,11 +95,13 @@ export function useServerPhones(shown: boolean) {
 	}, []);
 
 	useEffect(() => {
-		if (!shown || !hostsCanHaveBackends()) return;
+		if (!shown) return;
+		if (!hostsCanHaveBackends()) { setLoaded(true); return; }
 		let current = true;
+		setLoaded(false);
 		void listDureBackendProfilesIfAny().then(
 			(profiles) => {
-				if (current) setServers(phoneServers(profiles, hosts));
+				if (current) { setServers(phoneServers(profiles, hosts)); setLoaded(true); }
 			},
 			// Settings → Backends says why they can't be read.
 			() => {},
@@ -147,5 +150,5 @@ export function useServerPhones(shown: boolean) {
 		removing: removing[server.profileId],
 		unconfirmed: unconfirmed[server.profileId],
 	}));
-	return { rows, devices, read, expectChange, retry, remove };
+	return { rows, loaded, devices, read, expectChange, retry, remove };
 }

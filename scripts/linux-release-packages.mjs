@@ -9,7 +9,9 @@
 //       checkout helper (they crash on start). Put their exact source bytes
 //       back and add the staged Dure CLI payload, repack the AppDir once with
 //       the same AppImage output plugin Tauri used, and check the repacked
-//       image holds those bytes and that payload.
+//       image holds those bytes and that payload. A finish that stopped
+//       part way leaves the AppDir edited beside Tauri's image: finishing or
+//       collecting that bundle is refused until `tauri build` writes it again.
 //     - Debian package: add the staged Dure CLI payload through dpkg-deb.
 //     - Both packages: every entry is packed with the packaged modes (0755
 //       for directories and executables, 0644 for data), and each finished
@@ -81,6 +83,18 @@ const DURE_CLI = `resources/${LINUX_BACKEND_PAYLOAD_ROOT}`;
 const DURE_CLI_EXECUTABLES = ["node", "dure-control-plane", "dure-claude-process-relay", "hmux", "hmux-runtime"];
 
 const digest = (algorithm, file) => createHash(algorithm).update(fs.readFileSync(file)).digest("hex");
+// The file at one path, as `tauri build` writes it anew: the marker beside it never needs to tell two filesystems apart.
+const fileIdentity = (file) => {
+  const stat = fs.statSync(file);
+  return `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+};
+
+// Finishing edits the AppDir in place, so a finish that stopped leaves an
+// AppDir that looks finished beside the image Tauri wrote. From its first
+// edit until the finished image replaces Tauri's, this marker names that image.
+const FINISH_PENDING = ".finish-pending";
+const stoppedFinish = (directory) =>
+  `a finish of ${directory} stopped before it wrote the AppImage; run tauri build again, then finish`;
 
 /** A package must be a regular, nonempty file, never a link or a stub. */
 function requirePackageFile(file) {
@@ -291,10 +305,17 @@ export function finishAppImage({
     throw new Error(`expected one AppDir and one AppImage in ${directory}`);
   }
   const appDir = path.join(directory, appDirs[0]);
+  const image = path.join(directory, images[0]);
+  const pending = path.join(directory, FINISH_PENDING);
+  const tauriImage = fileIdentity(image);
+  if (fs.existsSync(pending) && fs.readFileSync(pending, "utf8") === tauriImage) throw new Error(stoppedFinish(directory));
+  // Written right before each edit, so a refusal that changed nothing leaves none.
+  const editing = () => fs.writeFileSync(pending, tauriImage);
   const product = appDirs[0].slice(0, -".AppDir".length);
   const cliTarget = path.join(appDir, "usr/lib", product, DURE_CLI);
   // The payload goes in before the executables are listed, so its own
   // executables are checked in the repacked image like every other one.
+  if (!fs.lstatSync(cliTarget, { throwIfNoEntry: false })) editing();
   const addedCli = placeDureCli(cli, cliTarget);
   const executables = bundledExecutables(root, appDir, product, arch);
   if (!executables.some(([, target]) => target === path.join(appDir, "usr/bin/hmux-runtime"))) {
@@ -302,17 +323,19 @@ export function finishAppImage({
   }
   const changed = executables.filter(([source, target]) =>
     !fs.readFileSync(source).equals(fs.readFileSync(target)));
+  if (changed.length > 0) editing();
   for (const [source, target] of changed) {
     fs.copyFileSync(source, target);
     fs.chmodSync(target, 0o755);
   }
   const restored = changed.map(([, target]) => path.relative(appDir, target)).sort();
   // The image keeps the AppDir's modes; linuxdeploy copies some files with modes no package should carry.
+  editing();
   const settledModes = settlePackagedModes(appDir).length;
   if (restored.length === 0 && !addedCli && settledModes === 0) {
+    fs.rmSync(pending);
     return { restored, addedDureCli: false, settledModes };
   }
-  const image = path.join(directory, images[0]);
   const repacked = path.join(directory, `.${images[0]}.repacked`);
   fs.rmSync(repacked, { force: true });
   repack(appDir, repacked, arch);
@@ -340,6 +363,7 @@ export function finishAppImage({
     fs.rmSync(scratch, { recursive: true, force: true });
   }
   fs.renameSync(repacked, image);
+  fs.rmSync(pending);
   return { restored, addedDureCli: addedCli, settledModes };
 }
 
@@ -477,6 +501,8 @@ export async function finishLinuxPackages({ root = process.cwd(), bundleRoot, ar
 
 export function collectLinuxPackages({ root = process.cwd(), bundleRoot, arch, output }) {
   assertArchitecture(arch);
+  const appimage = path.join(bundleRoot, FORMATS.appimage.directory);
+  if (fs.existsSync(path.join(appimage, FINISH_PENDING))) throw new Error(stoppedFinish(appimage));
   const { version } = readConfig(root);
   fs.mkdirSync(output);
   for (const entry of packagesFor(version, arch)) {
