@@ -127,7 +127,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.showBackends": "查看后端",
 	"agents.nativeChat.reason.request": "回答上面的请求后即可继续。",
 	"agents.nativeChat.approval.title": "允许 {tool}？",
-	"agents.nativeChat.approval.inTerminal": "请在终端中回答此请求。只有终端中完整显示了请求、且之后没有输入任何内容时，Dure 才会在这里回答。",
+	"agents.nativeChat.approval.inTerminal": "请在终端中回答此请求。Dure 只在这里回答能与终端核对的请求，而这个请求无法核对。",
 	"agents.nativeChat.answer.openTerminal": "打开终端",
 	"agents.nativeChat.question.inTerminal": "请在终端中回答此问题。",
 	"agents.nativeChat.approval.unshown.file_change": "仅显示文件路径。更改内容在终端中。",

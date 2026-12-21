@@ -127,7 +127,7 @@ export const agents: Record<string, string> = {
 	"agents.nativeChat.error.showBackends": "バックエンドを表示",
 	"agents.nativeChat.reason.request": "上のリクエストに答えると続行します。",
 	"agents.nativeChat.approval.title": "{tool} を許可しますか？",
-	"agents.nativeChat.approval.inTerminal": "このリクエストにはターミナルで回答してください。Dure がここで回答するのは、ターミナルにリクエスト全体が表示され、その後何も入力されていない場合だけです。",
+	"agents.nativeChat.approval.inTerminal": "このリクエストにはターミナルで回答してください。Dure がここで回答するのは、ターミナルと照らし合わせて確認できるリクエストだけで、このリクエストは確認できません。",
 	"agents.nativeChat.answer.openTerminal": "ターミナルを開く",
 	"agents.nativeChat.question.inTerminal": "この質問にはターミナルで回答してください。",
 	"agents.nativeChat.approval.unshown.file_change": "ファイルのパスだけが表示されています。変更内容はターミナルにあります。",

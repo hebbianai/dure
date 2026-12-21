@@ -283,7 +283,7 @@ export const ko: Record<string, string> = {
   "chat.approval.approve_always": "항상 허용",
   "chat.approval.alwaysSaves": "항상 허용하면 이 프로젝트에 다음 규칙이 저장됩니다:",
   "chat.approval.deny": "거부",
-  "chat.approval.inTerminal": "이 요청은 터미널에서 답하세요. Dure는 터미널에 요청 전체가 보이고 그 뒤로 아무것도 입력되지 않았을 때만 여기서 답합니다.",
+  "chat.approval.inTerminal": "이 요청은 터미널에서 답하세요. Dure는 터미널과 대조해 확인할 수 있는 요청에만 여기서 답하며, 이 요청은 확인할 수 없습니다.",
   "chat.approval.unshown.file_change": "파일 경로만 표시됩니다. 변경 내용은 터미널에 있습니다.",
   "chat.approval.unshown.other": "요청 전체는 터미널에 있습니다.",
   "chat.approval.changed": "보내지 않았습니다. 이 요청은 이미 답했거나 터미널에 다른 화면이 떠 있습니다. 터미널을 확인하세요.",
