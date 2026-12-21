@@ -35,6 +35,7 @@ import { WorkAgentAsks } from "@/components/work/WorkAgentAsks";
 import { useWorkAgentStepsRow } from "@/components/work/WorkAgentSteps";
 import { WorkConversationArea } from "@/components/work/WorkConversationArea";
 import { WorkDetailColumn } from "@/components/work/WorkDetail";
+import { WorkConversationTitle } from "@/components/work/WorkRowMenu";
 import { WorkSide } from "@/components/work/WorkSide";
 import { WorkWriteFirst } from "@/components/work/WorkWriteFirst";
 import {
@@ -204,22 +205,10 @@ function WorkConversationHead({
 	return (
 		<header
 			ref={headRef}
-			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline pr-2 pl-4"
+			className="@container/chat flex h-10 shrink-0 items-center gap-2 border-b border-glass-hairline px-2"
 		>
-			<h1 className="m-0 min-w-0 truncate text-xs font-medium text-foreground">
-				{onOpenAbout ? (
-					<button
-						type="button"
-						onClick={onOpenAbout}
-						className="max-w-full cursor-pointer truncate rounded-sm text-left outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/50"
-					>
-						{name}
-					</button>
-				) : (
-					name
-				)}
-			</h1>
-			{project && <span className="min-w-0 truncate text-meta text-muted-foreground">{project}</span>}
+			<WorkConversationTitle row={row} name={name} onOpenAbout={onOpenAbout} />
+			{project && <span className="max-w-1/4 shrink-0 truncate text-meta text-muted-foreground">{project}</span>}
 			{(working > 0 || agent || onShowWork) && (
 				<div className="ml-auto flex shrink-0 items-center gap-2">
 					{working > 0 && onOpenTeam && (
