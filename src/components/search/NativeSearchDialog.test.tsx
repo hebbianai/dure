@@ -86,6 +86,7 @@ vi.mock("@/lib/commands/appCommandRunner", () => ({
 import { NativeSearchDialog } from "@/components/search/NativeSearchDialog";
 import { t } from "@/lib/i18n";
 import { resolveShortcuts } from "@/lib/settings/shortcutBindings";
+import { setDesktopPlatform } from "@/test/desktopPlatform";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useStore } from "@/store";
@@ -263,7 +264,7 @@ describe("NativeSearchDialog", () => {
 						const row = await screen.findByRole("option", {
 							name: containing(t("search.appCommand.switchToSpace", { name })),
 						});
-						expect(keysOf(row)).toEqual(["⌘", digit]);
+						expect(keysOf(row)).toEqual(["Ctrl", digit]);
 					}
 					continue;
 				}
@@ -428,6 +429,13 @@ describe("NativeSearchDialog", () => {
 					"native-search": { mod: true, shift: true, alt: false, key: "k" },
 				},
 			});
+			const view = render(
+				<NativeSearchDialog request={{ revision: 1, initialQuery: "" }} />,
+			);
+			expect(await screen.findByText("Ctrl+Shift+K")).toBeTruthy();
+			view.unmount();
+
+			setDesktopPlatform("macos");
 			render(<NativeSearchDialog request={{ revision: 1, initialQuery: "" }} />);
 			expect(await screen.findByText("⌘⇧K")).toBeTruthy();
 			useStore.setState({ shortcutOverrides: {} });

@@ -22,15 +22,22 @@ gh variable set QUEUE_RUNNERS --body self --repo hebbianai/dure
 gh variable set QUEUE_RUNNERS --body hosted --repo hebbianai/dure
 ```
 
-The lead's Mac runs a launchd watchdog every minute. After five minutes without
-any registered queue runner confirmed online, it sets the variable to `hosted`
-and logs the flip. Jobs already assigned to a queue label retain that selection:
+The lead's Mac runs a launchd watchdog every minute. It reads the runner labels
+from main's workflow and its local reusable workflows at the same commit.
+After successful API reads show no online runner for a selected label for five
+minutes, it checks the runner services over SSH. Only confirmed inactive services
+trigger a switch to `hosted`. Failed API or SSH reads reset the offline timer
+and leave health unknown. They never trigger a switch, cancellation or rerun.
+Unused standby labels do not affect the decision. Every flip is logged.
+Jobs already assigned to a queue label retain that selection. To move them,
 the watchdog cancels affected trusted runs and reruns them with hosted routing.
-It reruns a main push only if it is still the newest push run for that workflow;
-an older push is cancelled without a rerun because the newer run covers it.
+It reruns a main push only if it is still the newest push run for that workflow.
+An older push is cancelled without a rerun because the newer run covers it.
 Each cancellation and rerun is logged and reported to the lead. It never cancels
-pull request runs. Queue waits over 15 minutes also require switching to hosted. A cancelled queue
-entry may need to be queued again. The watchdog never enables the switch.
+pull request runs. Queue waits over 15 minutes on main's selected labels also
+require switching to hosted. The watchdog reports older labels separately
+until their jobs finish. A cancelled queue entry may need to be queued again.
+The watchdog never enables the switch.
 
 The runner service has a root-owned pre-job hook, outside the runner's writable
 directory, that validates GitHub's event payload and runner-owned context before
@@ -41,22 +48,31 @@ for all outside contributors' fork runs. An organization runner group restricted
 to the main-ref workflow files provides a stronger access boundary; configuring
 that requires an organization administrator's decision and credentials.
 
-Each of the five runner services is limited to three CPU cores and 5 GiB of
-memory, with no swap and `CARGO_BUILD_JOBS=3`. Each runs as a separate unprivileged account, with sudo
-only to its paired unprivileged script-test account. No job needs Docker. Node
-and pnpm follow the repository pins, and Rust follows `rust-toolchain.toml`.
+One runner service has 12 GiB for the app core control-plane matrix part,
+and two have 7 GiB each for the other Linux jobs. Two additional
+services remain stopped as standby. Every active service is limited to three
+CPU cores, with no swap and `CARGO_BUILD_JOBS=3`. The 26 GiB combined memory cap
+leaves headroom for the operating system. Each runs as a separate unprivileged
+account, with sudo only to its paired unprivileged script-test account.
+No job needs Docker. Node and pnpm follow the repository pins, and Rust
+follows `rust-toolchain.toml`.
 The machine is provisioned with the Tauri/WebKitGTK development packages,
-build tools, zsh, Python, OpenSSH and the GitHub CLI before runners start;
-jobs do not install system packages. Cargo and package-manager downloads stay
-in each account's home; runner tool caches and Cargo build output are retained
-between trusted jobs. Existing workflow cache steps still apply.
+build tools, zsh, Python, OpenSSH and the GitHub CLI before runners start.
+Jobs do not install system packages. Cargo and package-manager downloads stay
+in each account's home. Runner tool caches and Cargo build output persist
+between trusted jobs. The Rust cache action runs only on hosted machines
+to protect the persistent runners' Cargo and Rustup binaries during cleanup.
+The app core test step sets `CARGO_INCREMENTAL=0` on both kinds of runner.
 
-The current route uses `dure-queue-v2`. The original three runners retain the
-`dure-queue` label while older jobs drain: those commits accept only paired test
-accounts 1–3. The two added runners receive only the new label. The installed
-root-owned hook is outside every checkout and is updated manually only after
-the lead approves it. Runner auto-update is disabled; the watchdog reports a
-new release to the lead for review before an administrator installs it.
+The current route uses `dure-queue-large` only for the control-plane part and
+`dure-queue-v3` for other Linux jobs. During migration the 12 GiB runner also
+serves `dure-queue` and `dure-queue-v2` until older jobs drain. The 7 GiB runners
+have neither legacy label, so an older control-plane job cannot reach them.
+Remove the legacy labels after draining, leaving the large runner dedicated
+to its matrix part. The installed root-owned hook is outside every checkout
+and is updated manually only after the lead approves it. Runner auto-update
+is disabled. The watchdog reports a new release to the lead for review before
+an administrator installs it.
 
 Run `pnpm exec vitest run scripts/ci-queue-runners.test.mjs` to check every
 workflow's runner selection and the hook's payload validation. Keep registration
@@ -121,8 +137,9 @@ one goes on at the latest 15 minutes after it started.
 
 Pull requests leave their macOS checks to the merge queue, and the Windows
 installer to the nightly build, unless they have the label `ci: macos`
-([rule](ci.md#macos-checks-on-a-pull-request)). While the repository has the
-label `ci: macos on every pull request`, every pull request runs both itself
+([rule](ci.md#macos-checks-on-a-pull-request)). A maintainer's pull request also
+leaves its other Rust jobs to the queue. While the repository has the label
+`ci: macos on every pull request`, every pull request runs all of them itself
 again.
 
 ```sh

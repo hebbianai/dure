@@ -22,6 +22,7 @@ export const team: Record<string, string> = {
 	"team.timeline.new": "새 메시지",
 	"team.agent.yours": "내 에이전트",
 	"team.someone": "알 수 없는 멤버",
+	"team.agent.unnamed": "에이전트",
 	"team.agent.of": "{owner}의 에이전트",
 	"team.list.separator": ", ",
 	"team.message.forPeople": "{names} 대신",

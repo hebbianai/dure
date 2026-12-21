@@ -51,8 +51,11 @@ export type WorkShellEntry = {
 	readonly panelId: string;
 	readonly sessionId: string;
 	readonly title: string;
-	/** Its mark's state, which every shell row has (shellPaneState). */
+	/** Its mark's state, which every shell row has (shellPaneMark). */
 	readonly state: AgentDisplayState;
+	/** Whether the Host reported that state (a provider's state or an exit).
+	 * False for a plain shell known only to be running. */
+	readonly stateReported: boolean;
 	/** Whether a provider runs in it. A shell without one is listed only for
 	 * the agents it started, so it has no state of its own to end with. */
 	readonly runsProvider: boolean;
@@ -101,6 +104,7 @@ function shellEntries(
 			sessionId: row.sessionId,
 			title: row.title,
 			state: row.shellState,
+			stateReported: row.shellStateReported === true,
 			runsProvider,
 			...(row.activityAt === undefined ? {} : { activityAt: row.activityAt }),
 			...(row.needsPerson ? { needsPerson: row.needsPerson } : {}),
@@ -126,6 +130,7 @@ export function workShellRowFacts(
 		agentId: shell.key,
 		title: shell.title,
 		state: shell.state,
+		...(shell.stateReported ? {} : { stateUnreported: true as const }),
 		...(shell.needsPerson ? { needsPerson: { reason: shell.needsPerson } } : {}),
 		...(shell.projectName ? { projectName: shell.projectName } : {}),
 		...(shell.spaceName ? { spaceName: shell.spaceName } : {}),

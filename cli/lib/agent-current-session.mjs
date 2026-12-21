@@ -1,5 +1,7 @@
 import { collectAgentRuntimeCommand } from "./agent-runtime-command.mjs";
+import { agentDisplayName } from "./client-registry.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
+import { shortIds } from "./short-id.mjs";
 
 const AGENT_ID = /^agent-[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 const SUCCESSOR_LOOKUP_DEADLINE_MS = 10_000;
@@ -41,6 +43,16 @@ export async function currentAgentSessionSuccessor({
   return current && (current.sessionId !== binding.sessionId || current.workspaceId !== binding.workspaceId)
     ? { current }
     : { observation: report.result, backendProfileId: report.backendProfileId };
+}
+
+/** The note that a registry Agent now runs in the Session `current`, which
+ * `doing` follows, by the beginnings that read and send take (#2924). */
+export function successorNote(agent, current, doing) {
+  // The Agent's ID too, which read and send take by its beginning as well.
+  const show = shortIds([current.sessionId, current.workspaceId, agent.sessionId, agent.id].filter(Boolean));
+  return `${agentDisplayName(agent)} now runs in Session ${show(current.sessionId)} ` +
+    `(workspace ${show(current.workspaceId)}); the app's agent registry still lists ` +
+    `${show(agent.sessionId)}. ${doing}\n`;
 }
 
 /** Read a registry Agent's screen. Only when its registered Session can no

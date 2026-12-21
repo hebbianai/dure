@@ -1701,6 +1701,7 @@ fn a_window_is_told_a_watched_reply_with_its_root_and_place() {
         json!({ "frame": "answer", "document": serde_json::to_value(
             dure_team::host::Answer::Messages(dure_team::host::MessagePage {
                 messages: vec![root],
+                receipts: Vec::new(),
                 more: false,
                 following: None,
             })

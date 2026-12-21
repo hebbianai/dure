@@ -242,6 +242,30 @@ describe("resolveAgentState — 결정표", () => {
       "unknown",
     ],
     [
+      "an error waiting on automatic account recovery reads as waiting",
+      {
+        hmux: {
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "error",
+        },
+        continuesAtMs: 9_000,
+      },
+      "waiting",
+    ],
+    [
+      "an approval or question still needs the person even while a recovery wait is recorded",
+      {
+        hmux: {
+          lifecycle: "running",
+          activity: "waiting",
+          attention: "approval_required",
+        },
+        continuesAtMs: 9_000,
+      },
+      "blocked",
+    ],
+    [
       "an agent nobody observes presents the unobserved default",
       {},
       UNOBSERVED_AGENT_ACTIVITY,
