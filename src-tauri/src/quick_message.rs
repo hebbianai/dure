@@ -17,6 +17,9 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::Shortcut;
 
+// The box's window, whose page is `index.html?quickMessage=1`. Its label
+// lives in the file the quit-confirmation example builds on its own.
+pub(crate) use crate::durable_window_exit::QUICK_MESSAGE_LABEL;
 use crate::full_window::FullWindows;
 
 #[cfg(target_os = "macos")]
@@ -27,8 +30,6 @@ mod shortcut;
 use placement::{fitted_height, spot};
 use shortcut::{held_or_taken, let_go, shortcuts, this_session_holds_none, wanted, Wanted};
 
-/// The box's window, whose page is `index.html?quickMessage=1`.
-pub(crate) const QUICK_MESSAGE_LABEL: &str = "quick-message";
 /// Told to the box each time it is shown or brought forward: its page then
 /// asks a full window for fresh state.
 const SHOWN_EVENT: &str = "quick-message:shown";
@@ -444,26 +445,6 @@ fn alone<'a>(labels: impl IntoIterator<Item = &'a str>) -> bool {
         quick = true;
     }
     quick
-}
-
-/// Whether the box is the only one of the app's windows on screen: a click on
-/// the macOS Dock icon brings the app's window back then.
-#[cfg(target_os = "macos")]
-pub(crate) fn shows_alone<R: Runtime>(app: &AppHandle<R>) -> bool {
-    shown_alone(
-        app.webview_windows()
-            .iter()
-            .map(|(label, window)| (label.as_str(), window.is_visible().unwrap_or(false))),
-    )
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn shown_alone<'a>(windows: impl IntoIterator<Item = (&'a str, bool)>) -> bool {
-    alone(
-        windows
-            .into_iter()
-            .filter_map(|(label, visible)| visible.then_some(label)),
-    )
 }
 
 /// How the box's window is drawn.
@@ -913,21 +894,6 @@ mod tests {
         assert!(!alone([QUICK_MESSAGE_LABEL, MAIN_WINDOW_LABEL]));
         assert!(!alone(["win-popout-desk-a"]));
         assert!(!alone(["win-diff-agent-a", QUICK_MESSAGE_LABEL]));
-    }
-
-    #[test]
-    fn the_dock_brings_main_back_while_the_box_alone_shows() {
-        assert!(shown_alone([(QUICK_MESSAGE_LABEL, true)]));
-        assert!(shown_alone([
-            (QUICK_MESSAGE_LABEL, true),
-            (MAIN_WINDOW_LABEL, false)
-        ]));
-        assert!(!shown_alone([
-            (QUICK_MESSAGE_LABEL, true),
-            (MAIN_WINDOW_LABEL, true)
-        ]));
-        assert!(!shown_alone([(QUICK_MESSAGE_LABEL, false)]));
-        assert!(!shown_alone([]));
     }
 
     #[test]
