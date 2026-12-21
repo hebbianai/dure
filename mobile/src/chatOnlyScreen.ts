@@ -19,6 +19,7 @@ import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
 import { type RemoteSession, sessionTitle } from "./sessions";
+import { type TalkAskApp, talkAskCard } from "./talkAsk";
 import { seenPictures } from "./talkFiles";
 import { createTalkView } from "./talkView";
 
@@ -40,6 +41,8 @@ interface ChatOnlyController {
   setVisible(visible: boolean): void;
   /** Its computer told of a change in what agents said to the person. */
   told?(): void;
+  /** What its agent asks the person may have changed. */
+  asked?(): void;
   /** Whether the agent of its conversation works now. */
   agentWorks?(works: boolean): void;
   /** Settles once what it sends went, or didn't. None: nothing is on its way. */
@@ -47,7 +50,9 @@ interface ChatOnlyController {
   dispose(): void;
 }
 
-function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+function talkOf(talk: RecentListRow, deps: ChatOnlyDeps): ChatOnlyController {
+  const { source, row } = talk;
+  const asks = deps.asks;
   return createTalkView({
     row,
     computer: source.label,
@@ -63,6 +68,7 @@ function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyCon
     showFile: personalCommands.showReceivedFile,
     pictures: seenPictures,
     holdBack: deps.holdBack,
+    ...(asks ? { asks: () => talkAskCard(asks, talk) } : {}),
   });
 }
 
@@ -103,6 +109,9 @@ interface ChatOnlyDeps {
   ) => { readonly project?: string; readonly open?: () => void; readonly works?: true };
   /** A conversation with an agent of this computer is open, or none. */
   readonly talking: (hubId: string | undefined) => void;
+  /** What the card above a conversation's box reads and acts through: what
+   * its agent asks the person now (`talkAsk.ts`). */
+  readonly asks?: TalkAskApp;
 }
 
 /**
@@ -186,6 +195,9 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     sync(screen: ChatOnlyScreen | undefined, visible = true): void {
       if (!screen || kept?.key !== keyOf(screen)) letGo();
       kept?.chat.setVisible(visible);
+      // A render follows each listing its computers send and each answer
+      // given: what the agent asks is drawn from them.
+      kept?.chat.asked?.();
     },
     dispose(): void {
       letGo();

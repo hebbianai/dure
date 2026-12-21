@@ -36,7 +36,7 @@ pub(crate) async fn project_replaced_steers(
 ) -> Result<Vec<AgentTimelineRowV1>, DomainStoreErrorV1> {
     for row in &mut rows {
         if matches!(&row.item.body, AgentTimelineItemBodyV1::Notice { notice, .. }
-            if notice.kind == AgentNoticeKindV1::RemoteMessage)
+            if matches!(notice.kind, AgentNoticeKindV1::RemoteMessage | AgentNoticeKindV1::ChildResults | AgentNoticeKindV1::AccountMove))
             && let Some(id) = &row.item.client_message_id
             && sqlx::query_scalar::<_, bool>(REFUSED_WITH_FALLBACK)
                 .bind(session.as_str())

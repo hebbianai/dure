@@ -32,14 +32,18 @@ export function repositoryProject(
 	return project && { id: project.id, name: project.name };
 }
 
-/** The rows under one heading: a section the person made, the agents of one
- * project, or the conversations whose project this app doesn't know. */
+/** The rows under one heading: the ones the person pinned, a section the
+ * person made, the agents of one project, or the conversations whose project
+ * this app doesn't know. */
 export interface WorkGroup<R> {
 	key: string;
-	/** A section's or a project's name; absent where the project isn't known. */
+	/** A section's or a project's name; absent for the pinned ones and where
+	 * the project isn't known. */
 	name?: string;
 	/** The person made it. */
 	section: boolean;
+	/** The rows the person pinned, in the order they pinned them. */
+	pinned?: true;
 	rows: readonly R[];
 	/** The rows that stand under their lead, the row before them. */
 	under: ReadonlySet<string>;
@@ -100,17 +104,19 @@ export function rowChoices(row: WorkConversationRow, choices: WorkListChoices) {
 }
 
 /** Questions and unread messages stay at the top, out of their group. The
- * rest stands in groups: the person's sections by name, then each project
- * by name with its agents, then the conversations of no known project. A
- * row is in one place only: its section if the person gave it one, else its
- * project. A move out of a search result makes that row visible. `rows` is
- * all of it in that order; search keeps its own. */
+ * rest stands in groups: the agents the person pinned, in the order they
+ * were pinned, the person's sections by name, then each project by name
+ * with its agents, then the conversations of no known project. A row is in
+ * one place only: pinned, else its section if the person gave it one, else
+ * its project. A pin or a move out of a search result makes that row
+ * visible. `rows` is all of it in that order; search keeps its own. */
 export function organizeWorkRows<R extends WorkConversationRow>(
 	list: { rows: readonly R[]; every: readonly R[] },
 	choices: WorkListChoices,
 	projectOf: (row: R) => WorkRowProject | undefined = () => undefined,
 ) {
 	const listed = new Set(list.rows.map((row) => row.key));
+	const pins: R[] = [];
 	const urgent: R[] = [];
 	const hidden: R[] = [];
 	const sections = new Map<string, R[]>();
@@ -120,6 +126,7 @@ export function organizeWorkRows<R extends WorkConversationRow>(
 		if (section && !sections.has(section)) sections.set(section, []);
 		if (hide) hidden.push(row);
 		else if (row.waits || markedUnread) urgent.push(row);
+		else if (row.agent?.pinned !== undefined) pins.push(row);
 		else if (section) sections.get(section)?.push(row);
 		else if (listed.has(row.key)) {
 			const project = projectOf(row);
@@ -131,6 +138,10 @@ export function organizeWorkRows<R extends WorkConversationRow>(
 	}
 	const names = [...sections.keys()].sort((a, b) => a.localeCompare(b));
 	const groups: WorkGroup<R>[] = [];
+	if (pins.length) {
+		pins.sort((a, b) => (a.agent?.pinned ?? 0) - (b.agent?.pinned ?? 0));
+		groups.push({ key: PINNED_GROUP, section: false, pinned: true, rows: pins, under: new Set() });
+	}
 	for (const name of names) {
 		const rows = sections.get(name);
 		if (rows?.length) groups.push({ key: `section:${name}`, name, section: true, ...leadsFirst(rows) });
@@ -145,6 +156,8 @@ export function organizeWorkRows<R extends WorkConversationRow>(
 
 /** The group of the conversations whose project this app doesn't know. */
 const OTHER_GROUP = "other";
+/** The group of the rows the person pinned. */
+const PINNED_GROUP = "pinned";
 
 /** The key of a project's group; of the last group without one. */
 function projectGroupKey(project: WorkRowProject | undefined): string {
@@ -170,7 +183,7 @@ export function groupDropChange<R extends WorkConversationRow>(
  * list (hidden, or left to search). `key` is the group's own (the one its
  * fold has): two projects of one name are two groups. */
 export type WorkRowPlace =
-	| { readonly kind: "waiting" | "other" | "not_shown" }
+	| { readonly kind: "waiting" | "pinned" | "other" | "not_shown" }
 	| { readonly kind: "section" | "project"; readonly key: string; readonly name: string };
 
 /** Every row with its place, in the list's order: what waits, then group by
@@ -183,9 +196,12 @@ export function placedWorkRows<R extends WorkConversationRow>(
 	const { urgent, groups } = organizeWorkRows(list, choices, projectOf);
 	const placed = [
 		...urgent.map((row) => ({ row, place: { kind: "waiting" } as WorkRowPlace })),
-		...groups.flatMap(({ key, name, section, rows }) => {
-			const place: WorkRowPlace =
-				name === undefined ? { kind: "other" } : { kind: section ? "section" : "project", key, name };
+		...groups.flatMap(({ key, name, section, pinned: pins, rows }) => {
+			const place: WorkRowPlace = pins
+				? { kind: "pinned" }
+				: name === undefined
+					? { kind: "other" }
+					: { kind: section ? "section" : "project", key, name };
 			return rows.map((row) => ({ row, place }));
 		}),
 	];
