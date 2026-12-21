@@ -446,6 +446,15 @@ pub(crate) async fn pass(
             match super::personal_replies::finish(state, opened, &home, &agent_id).await {
                 Ok(finished) => {
                     passed.moved |= finished.posted;
+                    if finished.unanswered
+                        && !finished.posted
+                        && matches!(&reading, Reading::Waiting { .. })
+                    {
+                        match super::personal_nudges::give(state, opened, &home, &agent_id).await {
+                            Ok(sent) => passed.moved |= sent,
+                            Err(_) => passed.waiting = true,
+                        }
+                    }
                     if finished.waiting {
                         route.replying.insert(agent.clone());
                     } else {
