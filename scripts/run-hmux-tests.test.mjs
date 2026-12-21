@@ -648,8 +648,12 @@ describe("Hmux test guardian", () => {
     const scripts = packageJson.scripts;
     // The local gate runs both halves; CI runs the workspace on Linux and the
     // Ghostty half, with the tests of the code that differs on macOS, on a Mac.
+    // There the workspace run no longer builds the CLI first, which the Ghostty
+    // half's SSH rehost test, its fault matrix and the guardian's cleanup start.
     expect(scripts["hmux:test"]).toBe("pnpm hmux:test:workspace && pnpm hmux:test:ghostty");
-    expect(scripts["hmux:verify:ci"]).toBe("pnpm hmux:test:ghostty && pnpm hmux:test:macos && pnpm hmux:clippy");
+    expect(scripts["hmux:verify:ci"]).toBe(
+      "cargo build --locked --manifest-path hmux/Cargo.toml -p hmux-cli --bin hmux && pnpm hmux:test:ghostty && pnpm hmux:test:macos && pnpm hmux:clippy",
+    );
     expect(scripts["hmux:test:workspace"]).toBe(
       "node scripts/run-hmux-tests.mjs -- cargo test --locked --manifest-path hmux/Cargo.toml --workspace",
     );

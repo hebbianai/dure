@@ -114,8 +114,9 @@ anyway, instead of a job that would take another.
 Hmux checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux links. They run what needs that Mac (`pnpm
-hmux:verify:ci`): the tests that link the Ghostty core, the tests of the modules
-whose code differs on macOS, and the lints, which also read that code. The job
+hmux:verify:ci`): the tests that link the Ghostty core, with the `hmux` CLI
+that some of them start, the tests of the modules whose code differs on macOS,
+and the lints, which also read that code. The job
 `Hmux tests on Linux` runs the rest of the workspace's tests (`pnpm
 hmux:test:workspace`); the local `pnpm hmux:test` runs both halves. The desktop
 checks run the desktop app's tests on macOS without either Hmux program:
