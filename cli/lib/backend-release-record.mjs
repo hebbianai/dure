@@ -36,15 +36,15 @@ const CHAT_HANDOVER_RELEASE = "0.2.147";
 /** What can still end when a backend is replaced, after
  * [`BACKEND_REPLACEMENT_EFFECT`] (#3099). The next backend keeps a Chat it
  * can't reattach running for 15 minutes (`FAILED_ATTACH_KEEP` in
- * `managed_structured_runtime/launch_failures.rs`). With `previousRelease`,
- * the release the host had: what an older one does on its way out, when it
- * is one. */
+ * `managed_structured_runtime/launch_failures.rs`). Given `previousRelease`,
+ * the release the host had, it names what that release ends when it is
+ * replaced only if it is older than the handover. */
 export function backendReplacementLimits(previousRelease) {
   const older = comparePackageVersions(previousRelease, CHAT_HANDOVER_RELEASE) === -1;
   return [
     "A Chat that can't be reattached keeps running for up to 15 minutes, then restarts, and commands it started end then.",
     ...(previousRelease === undefined || older
-      ? [`A backend older than ${CHAT_HANDOVER_RELEASE} ends its Chats' turns and commands on its way out.`]
+      ? [`A backend older than ${CHAT_HANDOVER_RELEASE} ends its Chats' turns and the commands they started when it is replaced.`]
       : []),
   ];
 }

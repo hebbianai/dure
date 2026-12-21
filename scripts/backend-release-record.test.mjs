@@ -144,12 +144,12 @@ describe("the help of a command that replaces a backend", () => {
     // And what can still end (#3099).
     expect(help).toContain(
       `${EFFECT}. A Chat that can't be reattached keeps running for up to 15 minutes, then restarts, ` +
-        "and commands it started end then. A backend older than 0.2.147 ends its Chats' turns and commands on its way out.",
+        "and commands it started end then. A backend older than 0.2.147 ends its Chats' turns and the commands they started when it is replaced.",
     );
   });
 
-  it("names what an older backend ends on its way out only for a release before the handover", () => {
-    const older = "A backend older than 0.2.147 ends its Chats' turns and commands on its way out.";
+  it("names what an older backend ends when it is replaced only for a release before the handover", () => {
+    const older = "A backend older than 0.2.147 ends its Chats' turns and the commands they started when it is replaced.";
     expect(backendReplacementLimits("0.2.146")).toContain(older);
     expect(backendReplacementLimits("0.2.147")).not.toContain(older);
     expect(backendReplacementLimits("0.3.4")).toHaveLength(1);
