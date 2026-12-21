@@ -311,7 +311,7 @@ async function check(request, context, report) {
  * names the environment by its short ID, which --id takes; --json keeps the
  * whole one (#2924). */
 function environmentDoctorLine({ step, ok, recipe, code, detail, retry, environment }) {
-  const shown = (text) => (environment ? text.replaceAll(environment, shortId(environment)) : text);
+  const shown = (text) => (environment && typeof text === "string" ? text.replaceAll(environment, shortId(environment)) : text);
   return `${ok ? "✓" : "✗"} ${step}${recipe ? ` ${recipe}` : ""} — ${code ? `${code}: ` : ""}${shown(detail)}` +
     `${retry ? `\n    retry: ${shown(retry)}` : ""}`;
 }

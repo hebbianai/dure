@@ -27,13 +27,19 @@ test("--id takes the beginning of an environment's ID, as text shows it, and sen
       resolveBackend: async () => ({ profile: { id: "local" } }),
       requestBackend: async (_profile, request) => {
         requests.push(request.body);
-        return { result: request.body.action === "list" ? { schemaVersion: 1, environments } : { schemaVersion: 1, ok: true } };
+        if (request.body.action === "list") return { result: { schemaVersion: 1, environments } };
+        // The backend refuses an ID it has not.
+        if (!environments.some(({ id }) => id === request.body.id)) {
+          throw new BackendTransportError("backend_transport_remote_error", { details: { code: "environment_not_found",
+            remoteMessage: "environment not found" } });
+        }
+        return { result: { schemaVersion: 1, ok: true } };
       },
       output: (line) => output.push(JSON.parse(line)),
     });
     return { ok, requests, report: output[0] };
   };
-  for (const typed of ["711e9f", "env-711e9f4d", cloud]) {
+  for (const typed of ["711e9f", "env-711e9f4d", `env-${"711e9f4d".repeat(3)}`, cloud]) {
     const { ok, requests } = await destroy(typed);
     assert.equal(ok, true, typed);
     assert.deepEqual(requests.at(-1), { schemaVersion: 1, action: "transition", operation: "destroy", id: cloud,
@@ -43,13 +49,21 @@ test("--id takes the beginning of an environment's ID, as text shows it, and sen
   }
   const several = await destroy("4cce08");
   assert.equal(several.ok, false);
-  assert.deepEqual(several.report.error, { code: "environment_request_invalid",
+  assert.deepEqual(several.report.error, { code: "backend_transport_remote_error", remoteCode: "environment_request_invalid",
     message: '2 environments\' IDs begin with 4cce08. Retry with one of them: 4cce086b ("vm"), 4cce08ff ("box").' });
+  // A beginning that fits none is refused as the backend refuses an unknown whole ID.
   const none = await destroy("abcdef12");
-  assert.equal(none.report.error.code, "environment_not_found");
-  // Neither sent anything but the list.
+  const unknown = await destroy(`env-${"abcdef12".repeat(8)}`);
+  assert.deepEqual({ ...none.report, error: { ...none.report.error, message: "" } },
+    { ...unknown.report, error: { ...unknown.report.error, message: "" } });
+  assert.equal(none.report.error.remoteCode, "environment_not_found");
+  assert.equal(none.report.error.message, "No environment's ID begins with abcdef12. dure environment list shows them.");
+  // Neither beginning sent anything but the list.
   assert.deepEqual([...several.requests, ...none.requests].map(({ action }) => action), ["list", "list"]);
-  assert.throws(() => parseEnvironmentCommand(["destroy", "--id", "711e9", "--revision", "3"]));
+  // Fewer than 6, and another kind's ID, are no environment's beginning.
+  for (const typed of ["711e9", "env-711e9", "agent-711e9f"]) {
+    assert.throws(() => parseEnvironmentCommand(["destroy", "--id", typed, "--revision", "3"]), undefined, typed);
+  }
 });
 
 test("routes to the local backend and returns retry identity on an uncertain result", async () => {
@@ -189,6 +203,10 @@ test("doctor --provision creates, logs in with the returned details and destroys
   assert.deepEqual(report.steps.map(({ step, ok: passed }) => `${step}:${passed}`),
     ["recipes:true", "recipe:true", "create:true", "result:true", "ssh:true", "destroy:true"]);
   assert.match(report.steps[3].detail, /^dure@127\.0\.0\.1:2222 with key \/keys\/id, project root \/home\/dure\/project$/u);
+  // --json keeps the whole ID that text shows by its beginning.
+  const whole = `env-${"d".repeat(64)}`;
+  assert.deepEqual(report.steps.find(({ step }) => step === "destroy"),
+    { step: "destroy", ok: true, environment: whole, detail: `${whole} is destroyed` });
 });
 
 test("a failed create reports the backend's destroy and logs in nowhere", async () => {
