@@ -3,6 +3,7 @@ import {
 	useEffect,
 	useLayoutEffect,
 	useMemo,
+	useRef,
 	useState,
 	useSyncExternalStore,
 } from "react";
@@ -14,6 +15,11 @@ import {
 	nativeAgentChatPendingIdleDeadline,
 	nativeAgentChatPendingReleased,
 } from "@/lib/agents/chat/nativeAgentChat";
+import {
+	type NativeAgentChatOwned,
+	type NativeAgentChatOwner,
+	nativeAgentChatOwnedStates,
+} from "@/lib/agents/chat/nativeAgentChatOwned";
 import type { NativeAgentInputFailure } from "@/lib/agents/chat/nativeAgentInputFailure";
 import type { NativeAgentRequestAnswer } from "@/lib/agents/chat/nativeAgentPendingRequest";
 import type { NativeAgentChatRest } from "@/lib/agents/chat/nativeAgentComposer";
@@ -21,12 +27,41 @@ import { nativeTranscriptReads } from "@/lib/agents/chat/nativeTranscriptReads";
 
 const NONE_SENT: readonly NativeAgentChatPendingPrompt[] = [];
 
+/** The window's shared state of one conversation owner
+ * (`nativeAgentChatOwnedStates`), held while this surface shows it. A write
+ * made for an owner this surface has since left is dropped. */
+function useNativeAgentChatOwned(ownerKey: string) {
+	const held = useRef<{ key: string; owner: NativeAgentChatOwner }>(undefined);
+	useLayoutEffect(() => {
+		const owner = nativeAgentChatOwnedStates.hold(ownerKey);
+		// Kept after the surface lets go: a send still on its way then tells
+		// the surfaces that stay how it ended.
+		held.current = { key: ownerKey, owner };
+		return owner.release;
+	}, [ownerKey]);
+	const values = useSyncExternalStore(
+		nativeAgentChatOwnedStates.subscribe,
+		useCallback(() => nativeAgentChatOwnedStates.read(ownerKey), [ownerKey]),
+	);
+	const set = useCallback(
+		(patch: NativeAgentChatOwned) => {
+			if (held.current?.key === ownerKey) held.current.owner.set(patch);
+		},
+		[ownerKey],
+	);
+	return [values, set] as const;
+}
+
 /** The conversation's runtime-owned state, kept by the surface that shows
  * it (the pane, a Work column) rather than by the view: hiding the view or a
  * brief runtime drop (reconnect, a transition) must not forget a sent prompt
  * and offer the composer for it again. The owner is one conversation of one
  * terminal generation (`nativeAgentChatOwnerKey`); a new owner starts empty,
- * and a late write from an older one is dropped. The transcript read is the
+ * and a late write from an older one is dropped. What was sent, a send on
+ * its way and a send that failed are the window's for that owner
+ * (`nativeAgentChatOwnedStates`): every surface that shows the conversation
+ * holds the same, so a prompt one sent is sent for all. The answer to a
+ * request stays this surface's own. The transcript read is the
  * window's one for that owner (`nativeTranscriptReads`), which the surface
  * keeps while it shows the conversation. */
 export function useNativeAgentChatState(
@@ -43,8 +78,13 @@ export function useNativeAgentChatState(
 		nativeTranscriptReads.subscribe,
 		useCallback(() => nativeTranscriptReads.readFailure(ownerKey), [ownerKey]),
 	);
-	const [sent = NONE_SENT, setPending] =
-		useRuntimeOwnedValue<readonly NativeAgentChatPendingPrompt[]>(ownerKey);
+	const [owned, setOwned] = useNativeAgentChatOwned(ownerKey);
+	const sent = owned.sent ?? NONE_SENT;
+	const setPending = useCallback(
+		(next: readonly NativeAgentChatPendingPrompt[] | undefined) =>
+			setOwned({ sent: next }),
+		[setOwned],
+	);
 	// What a read showed is kept: a long conversation's later reads start
 	// further on. Kept before the composer's effects, which write after it.
 	const pending = useMemo(
@@ -54,9 +94,16 @@ export function useNativeAgentChatState(
 	useLayoutEffect(() => {
 		if (pending !== sent) setPending(pending);
 	}, [pending, sent, setPending]);
-	const [sendError, setSendError] =
-		useRuntimeOwnedValue<NativeAgentInputFailure>(ownerKey);
-	const [sending, setSending] = useRuntimeOwnedValue<boolean>(ownerKey);
+	const { sendError, sending } = owned;
+	const setSendError = useCallback(
+		(next: NativeAgentInputFailure | undefined) =>
+			setOwned({ sendError: next }),
+		[setOwned],
+	);
+	const setSending = useCallback(
+		(next: boolean | undefined) => setOwned({ sending: next }),
+		[setOwned],
+	);
 	// This chat's answer to the approval or question the agent waits on.
 	const [requestAnswer, setRequestAnswer] =
 		useRuntimeOwnedValue<NativeAgentRequestAnswer>(ownerKey);

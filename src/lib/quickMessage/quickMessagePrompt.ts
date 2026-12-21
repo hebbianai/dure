@@ -1,0 +1,169 @@
+// The quick message box's way to an agent whose box in Work is the agent's
+// own composer (#3098): a terminal agent's conversation, which takes a
+// prompt. The box's host (quickMessageHost.ts) keeps no composer of its own.
+// While the box is open with such an agent chosen, the main window runs that
+// agent's composer with nothing drawn (QuickMessagePromptSender.tsx) and
+// hands the host what it says and its Send. The draft is the composer's own,
+// in the app's chat drafts, so the pane, Work and the box show one.
+import { create } from "zustand";
+import {
+	type AgentChatDraft,
+	type AgentChatDraftIdentity,
+	agentChatDraftKey,
+	EMPTY_CHAT_DRAFT,
+} from "@/lib/agents/chat/agentChatDraftStoreSlice";
+import {
+	nativeAgentChatDraftIdentity,
+	nativeAgentChatOwnerKey,
+	nativeAgentChatRefreshCursor,
+} from "@/lib/agents/chat/nativeAgentChat";
+import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
+import type { LiveNativeConversationRecordV1 } from "@/lib/agents/nativeConversationView";
+import { type DroppedFilePayload, draftFileBytes, draftFilesToAdd } from "@/lib/files/externalFileDrop";
+import type { QuickDraft, QuickFailure, QuickFileAdded } from "@/lib/quickMessage/quickMessageProtocol";
+import { isHmuxPaneBinding } from "@/lib/terminal/terminalBinding";
+import type { Agent } from "@/types";
+
+/** The app's agent a `prompt` recipient is. */
+export interface QuickPromptAgent {
+	/** Its id and its session: two backends may run one id (#3259). */
+	agentId: string;
+	sessionId: string;
+	/** Where its composer keeps its draft. */
+	draft: AgentChatDraftIdentity;
+	/** The read of its conversation that shows whether Work has its composer
+	 * (`quickPromptRead`). */
+	read: string;
+	/** Its session takes files with a prompt. */
+	files: boolean;
+}
+
+/** The agent of a row whose column in Work can show the agent's own
+ * composer for `record` (`workPromptRecord`). */
+export function quickPromptAgent(agent: Agent, record: LiveNativeConversationRecordV1): QuickPromptAgent {
+	return {
+		agentId: agent.id,
+		sessionId: agent.sessionId,
+		draft: nativeAgentChatDraftIdentity(agent),
+		read: quickPromptRead(agent, record),
+		files: isHmuxPaneBinding(agent.runtimeBinding),
+	};
+}
+
+/** Names one read of the agent's conversation as Work's column makes it: of
+ * one owner, at one refresh of it (a turn the Host completed, work starting
+ * or stopping). What a read showed of the composer holds until the next. */
+export function quickPromptRead(agent: Agent, record: LiveNativeConversationRecordV1): string {
+	return JSON.stringify([
+		nativeAgentChatOwnerKey(agent),
+		nativeAgentChatRefreshCursor({
+			conversationId: record.source.conversationId,
+			terminalEpoch: record.terminalEpoch,
+			turnCompletedCount: record.runtime.turnCompletedCount,
+			working: record.working,
+		}),
+	]);
+}
+
+/** What the agent's composer, run for the box, hands the host. */
+export interface QuickPromptPort {
+	/** The recipient it is the composer of. */
+	row: string;
+	/** The composer takes no prompt now, in its own words; empty where it has
+	 * none for it, or has not read the conversation yet. Absent while Send is
+	 * open. */
+	held?: string;
+	/** What it says of a send, or of files, that failed. */
+	failure?: QuickFailure;
+	/** A send is on its way, from here or from another of its surfaces. */
+	sending: boolean;
+	/** The composer's Send, of its draft as it is now. Nothing where it took
+	 * no send. */
+	submit(): Promise<NativeAgentPromptSent | undefined>;
+	/** The person changed the draft: what it said of its files is over. */
+	edited(): void;
+}
+
+interface QuickPromptStore {
+	/** The recipient whose composer the box needs now. The host says so only
+	 * while the box is open with it chosen. */
+	wanted?: QuickPromptAgent & { row: string };
+	/** That composer, once it runs. */
+	port?: QuickPromptPort;
+	/** Recipient → the read of its conversation at which Work showed no
+	 * composer for it: the terminal alone. It opens in Dure until the next
+	 * read. */
+	none: Readonly<Record<string, string>>;
+	want(wanted: (QuickPromptAgent & { row: string }) | undefined): void;
+	hand(port: QuickPromptPort | undefined): void;
+	/** Work shows no composer for `row` at `read`. */
+	refuse(row: string, read: string): void;
+}
+
+/** What the host and the composer the main window runs for it tell each
+ * other. One per window; only the window that keeps the host uses it. */
+export const useQuickPrompt = create<QuickPromptStore>()((set) => ({
+	none: {},
+	want: (wanted) =>
+		set((state) => {
+			const now = state.wanted;
+			if (wanted?.row === now?.row && wanted?.agentId === now?.agentId && wanted?.sessionId === now?.sessionId) {
+				return state;
+			}
+			// Another recipient's composer says nothing of this one.
+			return { wanted, port: undefined };
+		}),
+	hand: (port) => set((state) => (port !== undefined && port.row !== state.wanted?.row ? state : { port })),
+	refuse: (row, read) => set((state) => (state.none[row] === read ? state : { none: { ...state.none, [row]: read } })),
+}));
+
+/** The composer's draft of an agent, in `drafts` (the app's chat drafts). */
+export function quickPromptDraftAt(
+	drafts: Readonly<Record<string, Readonly<Record<string, AgentChatDraft>> | undefined>>,
+	identity: AgentChatDraftIdentity,
+): AgentChatDraft {
+	return drafts[identity.agentId]?.[agentChatDraftKey(identity)] ?? EMPTY_CHAT_DRAFT;
+}
+
+/** The agent's draft as the box shows it, with what its composer says of
+ * Send. Until the composer runs, Send is off without words: nothing says
+ * yet that it takes a prompt. */
+export function quickPromptDraft(
+	draft: AgentChatDraft,
+	{ fileId, port }: { fileId(file: DroppedFilePayload): string; port: QuickPromptPort | undefined },
+): QuickDraft {
+	const held = port ? port.held : "";
+	return {
+		body: draft.text,
+		files: draft.attachments.map((file) => ({
+			id: fileId(file),
+			fileName: file.fileName,
+			// The composer keeps a file's name and bytes; its prompt names it.
+			mediaType: "",
+			bytes: draftFileBytes(file),
+		})),
+		sending: port?.sending === true,
+		...(held === undefined ? {} : { held }),
+		...(port?.failure ? { failure: port.failure } : {}),
+	};
+}
+
+/** The box's files as the agent's draft takes them, under the draft's limits
+ * (which throw), each `named` by the box's own id unless the draft has one
+ * such. */
+export function quickPromptFilesToAdd(
+	current: readonly DroppedFilePayload[],
+	added: readonly QuickFileAdded[],
+	idOf: (file: DroppedFilePayload) => string,
+): { files: DroppedFilePayload[]; named: [DroppedFilePayload, string][] } {
+	const files = draftFilesToAdd(
+		current,
+		added.map(({ fileName, dataB64 }): DroppedFilePayload => ({ fileName, dataB64 })),
+	);
+	const used = new Set(current.map(idOf));
+	const named = files.flatMap((file, at): [DroppedFilePayload, string][] => {
+		const id = added[at]?.id;
+		return id === undefined || used.has(id) ? [] : [[file, id]];
+	});
+	return { files, named };
+}

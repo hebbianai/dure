@@ -34,6 +34,30 @@ describe("readQuickMessageState", () => {
 		});
 	});
 
+	it("reads what an agent's own composer says of its draft", () => {
+		const prompt: QuickMessageState = {
+			...state,
+			recipients: [{ id: "local\ncodex", name: "Codex", waits: false, kind: "prompt", files: true }],
+			chosen: "local\ncodex",
+			draft: {
+				body: "Ship it",
+				files: [],
+				sending: false,
+				held: "",
+				failure: { message: "The backend did not answer.", detail: "backend_unreachable", cause: "timed out", atMs: 5, over: true },
+			},
+		};
+		expect(readQuickMessageState(JSON.parse(JSON.stringify(prompt)))).toEqual(prompt);
+		for (const draft of [
+			{ ...prompt.draft, held: 3 },
+			{ ...prompt.draft, failure: "failed" },
+			{ ...prompt.draft, failure: { detail: "backend_unreachable" } },
+			{ ...prompt.draft, failure: { message: "Failed.", over: false } },
+		]) {
+			expect(readQuickMessageState({ ...prompt, draft })).toBeUndefined();
+		}
+	});
+
 	it("leaves out a provider it does not know, and drops what does not read", () => {
 		const unknown = { ...state, recipients: [{ ...state.recipients[0], provider: "made-up" }] };
 		expect(readQuickMessageState(unknown)?.recipients[0]?.provider).toBeUndefined();

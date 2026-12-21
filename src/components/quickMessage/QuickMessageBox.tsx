@@ -1,8 +1,13 @@
 import { Paperclip } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { ActionErrorText } from "@/components/agents/chat/ActionErrorText";
 import { ChatComposerAttachments } from "@/components/agents/chat/ChatAttachments";
 import { ChatAlert } from "@/components/agents/chat/ChatAlert";
-import { ChatComposerSendButton, ChatComposerShell } from "@/components/agents/chat/ChatComposerShell";
+import {
+	ChatComposerReason,
+	ChatComposerSendButton,
+	ChatComposerShell,
+} from "@/components/agents/chat/ChatComposerShell";
 import { usePromptAttachments } from "@/components/agents/usePromptAttachments";
 import { useAreaFileDrops } from "@/components/files/FileDropArea";
 import { QuickMessageQuote, QuickMessageTo } from "@/components/quickMessage/QuickMessageParts";
@@ -28,7 +33,9 @@ interface QuickChip {
 /** The quick message box (#3098): Work's box for one recipient, drawn in a
  * window of its own. The words are typed here at once and kept by the main
  * window, which sends them as Work's box does; this only shows its state
- * and tells it what the person did. */
+ * and tells it what the person did. For an agent whose box in Work is its
+ * own composer, that state is the composer's: while it takes no prompt the
+ * box says why in the composer's words, with Send off and the words kept. */
 export function QuickMessageBox({
 	session,
 	shown = 0,
@@ -48,6 +55,10 @@ export function QuickMessageBox({
 	const recipient = state?.recipients.find((each) => each.id === mirror.to);
 	const draft = mirror.to !== null && state?.chosen === mirror.to ? state.draft : null;
 	const sending = draft?.sending === true;
+	// The agent's own composer takes no prompt for now: it says when it does.
+	const held = draft?.held;
+	const failure = draft?.failure;
+	const reasonId = useId();
 	// While the words are on their way, what goes with them stays as shown,
 	// and so does whom they go to.
 	const locked = mirrorSending(mirror, state);
@@ -86,7 +97,7 @@ export function QuickMessageBox({
 
 	const send = () => {
 		const now = session.latest();
-		if (readOnly || now.to === null) return;
+		if (readOnly || now.to === null || held !== undefined) return;
 		// A file still being read goes with it: this comes back once it is in.
 		if (attachments.deferSubmit()) return;
 		// Files the box shows count, the main window's and its own on their way.
@@ -170,6 +181,11 @@ export function QuickMessageBox({
 								<TeamNoticeText notice={draft.notice} />
 							</ChatAlert>
 						)}
+						{failure && to !== null && (
+							<ChatAlert tone={failure.over ? "neutral" : "destructive"} role="alert" className="mb-2 items-center">
+								<ActionErrorText presentation={failure} />
+							</ChatAlert>
+						)}
 					</>
 				}
 				to={
@@ -200,6 +216,7 @@ export function QuickMessageBox({
 					// Read-only, not disabled, while it waits: the focus stays.
 					readOnly,
 					"aria-busy": sending || undefined,
+					"aria-describedby": held ? reasonId : undefined,
 					onValueChange: (body) => {
 						if (!readOnly) session.write(body);
 					},
@@ -213,20 +230,28 @@ export function QuickMessageBox({
 					...attachments.inputProps,
 				}}
 				controls={
-					recipient?.files && (
-						<IconButton
-							title={t("team.composer.attach")}
-							disabled={locked}
-							onClick={() => fileInput.current?.click()}
-						>
-							<Paperclip aria-hidden="true" />
-						</IconButton>
-					)
+					<>
+						{recipient?.files && (
+							<IconButton
+								title={t("team.composer.attach")}
+								disabled={locked}
+								onClick={() => fileInput.current?.click()}
+							>
+								<Paperclip aria-hidden="true" />
+							</IconButton>
+						)}
+						{held && (
+							// Only a send on its way moves, as in the composer.
+							<ChatComposerReason id={reasonId} active={sending}>
+								{held}
+							</ChatComposerReason>
+						)}
+					</>
 				}
 				action={
 					<ChatComposerSendButton
 						label={t("agents.chat.send")}
-						disabled={readOnly || (!mirror.body.trim() && chips.length === 0)}
+						disabled={readOnly || held !== undefined || (!mirror.body.trim() && chips.length === 0)}
 					/>
 				}
 			/>

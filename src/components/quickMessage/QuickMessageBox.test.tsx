@@ -299,4 +299,54 @@ describe("the quick message box (#3098)", () => {
 		expect(quickWindow.hide).not.toHaveBeenCalled();
 		expect(quickAsks().filter((ask) => ask.kind !== "write")).toEqual([]);
 	});
+
+	it("says in the composer's own words why an agent takes no prompt now, with Send off and the words kept, until it does", async () => {
+		const codex: QuickRecipient = { id: "local\ncodex", name: "codex", waits: false, kind: "prompt", files: true };
+		const working = t("agents.nativeChat.reason.working");
+		const shown = (held?: string) =>
+			state({ recipients: [lead, codex], chosen: codex.id, draft: draft({ body: "Next, the tests", ...(held === undefined ? {} : { held }) }) });
+		await show(shown(working));
+		const send = screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement;
+		const reason = screen.getByRole("status");
+		expect(reason.textContent).toBe(working);
+		expect(field("codex").getAttribute("aria-describedby")).toBe(reason.id);
+		expect(send.disabled).toBe(true);
+		// The words stay to be changed, and Enter sends none of them.
+		expect(field("codex")).toHaveProperty("readOnly", false);
+		fireEvent.keyDown(field("codex"), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([]);
+		expect(field("codex")).toHaveProperty("value", "Next, the tests");
+		// Send off without words: the composer has not said yet, or says it
+		// elsewhere.
+		await answerQuickWindow(shown(""));
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(send.disabled).toBe(true);
+		// It takes a prompt again: Send is back by itself.
+		await answerQuickWindow(shown());
+		expect(send.disabled).toBe(false);
+		fireEvent.keyDown(field("codex"), { key: "Enter" });
+		await settleQuickWindow();
+		expect(quickAsks()).toEqual([{ kind: "send", seq: 1, to: codex.id, body: "Next, the tests" }]);
+	});
+
+	it("says what the agent's composer says of a send that failed, with its token", async () => {
+		const codex: QuickRecipient = { id: "local\ncodex", name: "codex", waits: false, kind: "prompt", files: true };
+		await show(
+			state({
+				recipients: [lead, codex],
+				chosen: codex.id,
+				draft: draft({
+					body: "Ship it",
+					held: "",
+					failure: { message: "The agent's terminal did not take the message.", detail: "hmux_agent_prompt_refused" },
+				}),
+			}),
+		);
+		const alert = screen.getByRole("alert");
+		expect(alert.textContent).toContain("The agent's terminal did not take the message.");
+		expect(alert.textContent).toContain("hmux_agent_prompt_refused");
+		expect(field("codex")).toHaveProperty("value", "Ship it");
+		expect((screen.getByRole("button", { name: t("agents.chat.send") }) as HTMLButtonElement).disabled).toBe(true);
+	});
 });

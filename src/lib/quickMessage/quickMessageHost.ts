@@ -1,9 +1,14 @@
 // The main window's half of the quick message box (#3098). The box is a small
 // floating window that reaches no backend; this window holds the one draft
 // and the one Send, Work's own (useComposerDrafts, sendComposerDraft,
-// sendWriteFirstDraft), and tells the box what to show. The window that shows
-// the app's alerts keeps it, beside the menu bar item
-// (alertingWindowServices.ts).
+// sendWriteFirstDraft), and tells the box what to show. An agent whose box
+// in Work is its own composer keeps its draft there (the app's chat drafts)
+// and is sent to by that composer, which this window runs for the box
+// (quickMessagePrompt.ts). The window that shows the app's alerts keeps it,
+// beside the menu bar item (alertingWindowServices.ts).
+import type { AgentChatDraft } from "@/lib/agents/chat/agentChatDraftStoreSlice";
+import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
+import type { DroppedFilePayload } from "@/lib/files/externalFileDrop";
 import { isTauri } from "@/lib/ipc/core";
 import { onQuickMessageIntent, quickMessageHide, quickMessagePublish } from "@/lib/ipc/quickMessage";
 import { openQuickConversations, type QuickConversations } from "@/lib/quickMessage/quickMessageConversation";
@@ -14,8 +19,15 @@ import {
 	quickQuote,
 	quickFilesToAdd,
 } from "@/lib/quickMessage/quickMessageModel";
+import {
+	type QuickPromptAgent,
+	quickPromptDraft,
+	quickPromptDraftAt,
+	quickPromptFilesToAdd,
+	useQuickPrompt,
+} from "@/lib/quickMessage/quickMessagePrompt";
 import type { QuickFileAdded, QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
-import { openNewAgent, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
+import { followQuickTargets, openNewAgent, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
 import { disposableListener } from "@/lib/platform/disposableListener";
 import { type DraftPlace, draftAt, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { sendComposerDraft } from "@/lib/team/composerSend";
@@ -25,7 +37,7 @@ import { nameInWords } from "@/lib/team/principalLine";
 import { conversationKey, type TeamDraftFile, type TeamNotice, type TeamOutcome } from "@/lib/team/teamModel";
 import { openWorkRow } from "@/lib/work/openWorkRow";
 import { sendWriteFirstDraft } from "@/lib/work/sendWriteFirst";
-import { followWorkListedRows } from "@/lib/work/workListedRows";
+import { useStore } from "@/store";
 
 /** What a post the device keeps says in the box, which lists no kept posts:
  * its words went from the box and go again once the host answers. */
@@ -70,7 +82,7 @@ export function installQuickMessageHost({
 	onIntent = onQuickMessageIntent,
 	hide = quickMessageHide,
 	read = readQuickTargets,
-	follow = followWorkListedRows,
+	follow = followQuickTargets,
 	conversations: openConversations = openQuickConversations,
 	clientOf = (profile) => directConversations().workspaceOf(profile)?.client,
 	sendFirst = sendWriteFirstDraft,
@@ -94,11 +106,14 @@ export function installQuickMessageHost({
 	let following: (() => void) | undefined;
 	/** The workspace written into while one of its conversations is chosen. */
 	let held: { profile: string; conversations: QuickConversations; read?: string; stop: () => void } | undefined;
+	/** The `prompt` recipient whose composer was asked to send and has not
+	 * answered: its draft is on its way, as the box shows it. */
+	let going: string | undefined;
 	/** What the box says of a post the device keeps, by recipient. */
 	const kept = new Map<string, TeamNotice>();
-	const ids = new WeakMap<TeamDraftFile, string>();
+	const ids = new WeakMap<TeamDraftFile | DroppedFilePayload, string>();
 	let files = 0;
-	const fileId = (file: TeamDraftFile) => {
+	const fileId = (file: TeamDraftFile | DroppedFilePayload) => {
 		let id = ids.get(file);
 		if (id === undefined) {
 			files += 1;
@@ -139,7 +154,19 @@ export function installQuickMessageHost({
 		}
 	};
 
+	/** The composer the main window runs for a `prompt` recipient, once it
+	 * does. */
+	const portOf = (target: QuickTarget) => {
+		const { port } = useQuickPrompt.getState();
+		return port?.row === target.recipient.id ? port : undefined;
+	};
+	const promptDraft = (prompt: QuickPromptAgent) => quickPromptDraftAt(useStore.getState().chatDrafts, prompt.draft);
+
 	const view = (target: QuickTarget) => {
+		if (target.prompt) {
+			const draft = quickPromptDraft(promptDraft(target.prompt), { fileId, port: portOf(target) });
+			return going === target.recipient.id ? { ...draft, sending: true } : draft;
+		}
 		if (!target.place) return null;
 		const draft = draftAt(useComposerDrafts.getState(), target.place);
 		const there = held?.profile === target.profile ? held.conversations : undefined;
@@ -165,6 +192,8 @@ export function installQuickMessageHost({
 		}
 		const { targets, target } = current();
 		hold(target);
+		// The chosen agent's own composer runs while the box shows it.
+		useQuickPrompt.getState().want(target?.prompt ? { ...target.prompt, row: target.recipient.id } : undefined);
 		const state: QuickMessageState = {
 			host,
 			rev: 0,
@@ -205,7 +234,17 @@ export function installQuickMessageHost({
 	const opens = () => {
 		if (open) return;
 		open = true;
-		const stops = [follow(sync), useComposerDrafts.subscribe(sync)];
+		const stops = [
+			follow(sync),
+			useComposerDrafts.subscribe(sync),
+			// The draft of an agent's own composer, and what that composer says.
+			useStore.subscribe((state, previous) => {
+				if (state.chatDrafts !== previous.chatDrafts) sync();
+			}),
+			useQuickPrompt.subscribe((state, previous) => {
+				if (state.port !== previous.port || state.none !== previous.none) sync();
+			}),
+		];
 		following = () => {
 			for (const stop of stops) stop();
 		};
@@ -215,6 +254,7 @@ export function installQuickMessageHost({
 		following?.();
 		following = undefined;
 		release();
+		useQuickPrompt.getState().want(undefined);
 	};
 	const hideBox = async () => {
 		close();
@@ -266,6 +306,25 @@ export function installQuickMessageHost({
 		sync();
 	};
 
+	/** Sends the chosen agent's draft by its own composer's Send. */
+	const sendPrompt = async (target: QuickTarget) => {
+		const port = portOf(target);
+		// Its composer takes no prompt now, or does not run yet: the draft stays.
+		if (!port || port.held !== undefined || going !== undefined) return;
+		let sent: NativeAgentPromptSent | undefined;
+		going = target.recipient.id;
+		try {
+			sent = await port.submit();
+		} catch (error) {
+			console.warn("[quick-message] the agent's composer could not send", error);
+		} finally {
+			going = undefined;
+		}
+		// One picked while it went is the newer choice: it stays, as above.
+		if (sent === "sent" && open && last === target.recipient.id) await hideBox();
+		else sync();
+	};
+
 	const edit = (intent: { from: string; seq: number }) => {
 		applied = { from: intent.from, seq: intent.seq };
 	};
@@ -279,6 +338,35 @@ export function installQuickMessageHost({
 	const idle = (to: string) => {
 		const here = shown(to);
 		return here && !draftAt(useComposerDrafts.getState(), here.place).sending ? here : undefined;
+	};
+	/** The chosen `prompt` recipient, when the box still shows it. */
+	const shownPrompt = (to: string) => {
+		const { target } = current();
+		return target?.recipient.id === to && target.prompt ? { target, prompt: target.prompt } : undefined;
+	};
+	/** Changes the agent's draft where its composer keeps it, as that
+	 * composer may: not while a send of it is on its way (what goes is what
+	 * the box showed at Send), nor while it moves between windows. */
+	const changePrompt = (
+		here: { target: QuickTarget; prompt: QuickPromptAgent },
+		change: (draft: AgentChatDraft) => AgentChatDraft,
+	) => {
+		const port = portOf(here.target);
+		const store = useStore.getState();
+		if (port?.sending || going === here.target.recipient.id || store.chatDraftMoves[here.prompt.agentId]) return;
+		store.updateChatDraft(here.prompt.draft, change);
+		port?.edited();
+	};
+	/** Adds the box's files to the agent's draft by the box's own ids. */
+	const attachPrompt = (here: { target: QuickTarget; prompt: QuickPromptAgent }, added: readonly QuickFileAdded[]) => {
+		try {
+			const { files, named } = quickPromptFilesToAdd(promptDraft(here.prompt).attachments, added, fileId);
+			for (const [file, id] of named) ids.set(file, id);
+			changePrompt(here, (draft) => ({ ...draft, attachments: [...draft.attachments, ...files] }));
+		} catch (error) {
+			// The box checked the same limits against the files it showed.
+			console.warn("[quick-message] files the draft can't take", error);
+		}
 	};
 	/** Adds the box's files to the draft by the box's own ids for them. */
 	const attach = (place: DraftPlace, added: readonly QuickFileAdded[]) => {
@@ -313,13 +401,22 @@ export function installQuickMessageHost({
 			case "choose": {
 				edit(intent);
 				const target = read().find((each) => each.recipient.id === intent.id);
-				if (target?.place) last = intent.id;
+				if (target?.place || target?.prompt) last = intent.id;
 				sync();
 				return;
 			}
 			case "write":
 			case "send": {
 				edit(intent);
+				const prompt = shownPrompt(intent.to);
+				if (prompt) {
+					if (promptDraft(prompt.prompt).text !== intent.body) {
+						changePrompt(prompt, (draft) => ({ ...draft, text: intent.body }));
+					}
+					if (intent.kind === "send") void sendPrompt(prompt.target);
+					sync();
+					return;
+				}
 				const here = shown(intent.to);
 				if (here && !draftAt(useComposerDrafts.getState(), here.place).sending) {
 					change(here.place, () => ({ body: intent.body }));
@@ -332,12 +429,22 @@ export function installQuickMessageHost({
 				// Answered either way: the box stops showing what it added once
 				// the draft has it, or did not take it.
 				edit(intent);
+				const prompt = shownPrompt(intent.to);
+				if (prompt?.target.recipient.files) attachPrompt(prompt, intent.files);
 				const here = shown(intent.to);
 				if (here?.target.recipient.files) attach(here.place, intent.files);
 				sync();
 				return;
 			}
 			case "detach": {
+				const prompt = shownPrompt(intent.to);
+				if (prompt) {
+					changePrompt(prompt, (draft) => ({
+						...draft,
+						attachments: draft.attachments.filter((file) => fileId(file) !== intent.id),
+					}));
+					return;
+				}
 				const here = idle(intent.to);
 				if (here) change(here.place, (draft) => ({ files: draft.files.filter((file) => fileId(file) !== intent.id) }));
 				return;

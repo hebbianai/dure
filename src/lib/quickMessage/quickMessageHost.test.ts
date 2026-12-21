@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { NativeAgentPromptSent } from "@/lib/agents/chat/nativeAgentDraft";
 import type { QuickConversations } from "@/lib/quickMessage/quickMessageConversation";
 import { installQuickMessageHost } from "@/lib/quickMessage/quickMessageHost";
 import type { QuickTarget } from "@/lib/quickMessage/quickMessageModel";
+import { type QuickPromptPort, quickPromptDraftAt, useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
 import type { QuickMessageIntent, QuickMessageState } from "@/lib/quickMessage/quickMessageProtocol";
 import { draftAt, draftPlace, useComposerDrafts } from "@/lib/team/composerDrafts";
 import { conversationKey, type TeamMessage, type TeamOutcome } from "@/lib/team/teamModel";
 import { writeFirstPlace } from "@/lib/work/sendWriteFirst";
+import { useStore } from "@/store";
 
 const LEAD_AT = { organization: "org-1", conversation: "cnv-lead" };
 const LEAD_PLACE = draftPlace(conversationKey(LEAD_AT.organization, LEAD_AT.conversation));
@@ -29,6 +32,33 @@ const pi: QuickTarget = {
 	profile: "local",
 	agentId: "agent-pi",
 };
+
+/** An agent whose box in Work is its own composer, and where that composer
+ * keeps its draft. */
+const CODEX_DRAFT = { agentId: "agent-codex", backendProfileId: "local", interactionSessionId: "native:agent-codex" };
+const codex: QuickTarget = {
+	recipient: { id: "local\nagent-codex", name: "Codex", provider: "codex", waits: false, kind: "prompt", files: true },
+	profile: "local",
+	agentId: "agent-codex",
+	prompt: { agentId: "agent-codex", sessionId: "session-codex", draft: CODEX_DRAFT, read: "read-1", files: true },
+};
+const codexDraft = () => quickPromptDraftAt(useStore.getState().chatDrafts, CODEX_DRAFT);
+const WORKING = "The agent is working. You can send when the current turn ends.";
+
+/** Codex's composer as the main window runs it for the box: what it says
+ * now is `say`, and each Send it is asked for waits for `answer`. */
+function composer() {
+	const answers: ((sent: NativeAgentPromptSent | undefined) => void)[] = [];
+	const submit = vi.fn(() => new Promise<NativeAgentPromptSent | undefined>((resolve) => answers.push(resolve)));
+	const edited = vi.fn();
+	return {
+		submit,
+		edited,
+		say: (said: Partial<QuickPromptPort> = {}) =>
+			useQuickPrompt.getState().hand({ row: codex.recipient.id, sending: false, submit, edited, ...said }),
+		answer: (sent: NativeAgentPromptSent | undefined) => answers.shift()?.(sent),
+	};
+}
 
 const message = (seq: number, author: string, body: string): TeamMessage => ({
 	id: `m-${seq}`,
@@ -120,6 +150,8 @@ function rig() {
 
 afterEach(() => {
 	useComposerDrafts.setState(useComposerDrafts.getInitialState());
+	useQuickPrompt.setState(useQuickPrompt.getInitialState(), true);
+	useStore.setState({ chatDrafts: {} });
 });
 
 describe("installQuickMessageHost", () => {
@@ -372,6 +404,177 @@ describe("installQuickMessageHost", () => {
 		host.changed();
 		await host.flush();
 		expect(host.states).toHaveLength(told);
+	});
+
+	it("wants an agent's own composer only while the box is open with that agent chosen", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const wanted = () => useQuickPrompt.getState().wanted;
+		await host.tell({ kind: "opened" });
+		expect(wanted()).toBeUndefined();
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		expect(wanted()).toEqual({ ...codex.prompt, row: codex.recipient.id });
+		await host.tell({ kind: "choose", seq: 2, id: lead.recipient.id });
+		expect(wanted()).toBeUndefined();
+		await host.tell({ kind: "choose", seq: 3, id: codex.recipient.id });
+		expect(wanted()?.row).toBe(codex.recipient.id);
+		await host.tell({ kind: "closed" });
+		expect(wanted()).toBeUndefined();
+		// Shown again, it is the one last chosen, and wanted again.
+		await host.tell({ kind: "opened" });
+		expect(host.last().chosen).toBe(codex.recipient.id);
+		expect(wanted()?.row).toBe(codex.recipient.id);
+		host.stop();
+		expect(wanted()).toBeUndefined();
+	});
+
+	it("shows the draft the agent's own composer keeps, words and files, and writes the box's there", async () => {
+		useStore.getState().updateChatDraft(CODEX_DRAFT, () => ({
+			text: "Typed in Work",
+			attachments: [{ fileName: "shot.png", dataB64: "dGVzdA==" }],
+		}));
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		// At once, before the composer runs: Send is off until it says.
+		expect(host.states.find((state) => state.chosen === codex.recipient.id)?.draft).toEqual({
+			body: "Typed in Work",
+			files: [{ id: "file-1", fileName: "shot.png", mediaType: "", bytes: 4 }],
+			sending: false,
+			held: "",
+		});
+		codexComposer.say();
+		await host.flush();
+		expect(host.last().draft?.held).toBeUndefined();
+		await host.tell({ kind: "write", seq: 2, to: codex.recipient.id, body: "Typed in the box" });
+		expect(codexDraft().text).toBe("Typed in the box");
+		expect(codexComposer.edited).toHaveBeenCalledOnce();
+		expect(host.last()).toMatchObject({ draft: { body: "Typed in the box" }, applied: { from: "box-1", seq: 2 } });
+		// Typed in the pane's or Work's composer, the box shows it.
+		useStore.getState().updateChatDraft(CODEX_DRAFT, (draft) => ({ ...draft, text: "Typed in the pane" }));
+		await host.flush();
+		expect(host.last().draft?.body).toBe("Typed in the pane");
+		// Files go into the same draft, by the box's ids, and come out by id.
+		await host.tell({ kind: "attach", seq: 3, to: codex.recipient.id, files: [file("box-1:3:0", "a.txt")] });
+		expect(host.last().draft?.files.map((each) => [each.id, each.fileName])).toEqual([
+			["file-1", "shot.png"],
+			["box-1:3:0", "a.txt"],
+		]);
+		expect(JSON.stringify(host.last())).not.toContain("dGVzdA==");
+		await host.tell({ kind: "detach", to: codex.recipient.id, id: "file-1" });
+		expect(codexDraft().attachments).toEqual([{ fileName: "a.txt", dataB64: "dGVzdA==" }]);
+		// No other draft took any of it.
+		expect(draftAt(useComposerDrafts.getState(), LEAD_PLACE).body).toBe("");
+	});
+
+	it("sends by the agent's own composer, once for two Sends, then remembers the agent and hides", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		codexComposer.say();
+		await host.tell({ kind: "send", seq: 2, to: codex.recipient.id, body: "Ship it" });
+		await host.tell({ kind: "send", seq: 3, to: codex.recipient.id, body: "Ship it" });
+		expect(codexComposer.submit).toHaveBeenCalledOnce();
+		// The words the composer sends are the draft's, written before it is asked.
+		expect(codexDraft().text).toBe("Ship it");
+		expect(host.last().draft).toMatchObject({ body: "Ship it", sending: true });
+		// What goes is what the box showed at Send.
+		await host.tell({ kind: "write", seq: 4, to: codex.recipient.id, body: "Ship it now" });
+		expect(codexDraft().text).toBe("Ship it");
+		expect(host.post).not.toHaveBeenCalled();
+		expect(host.deps.sendFirst).not.toHaveBeenCalled();
+		codexComposer.answer("sent");
+		await vi.waitFor(() => expect(host.deps.hide).toHaveBeenCalledOnce());
+		await host.tell({ kind: "opened" });
+		expect(host.last().chosen).toBe(codex.recipient.id);
+	});
+
+	it("keeps the draft and says why, with no Send, while the agent's composer takes no prompt, until it does", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		codexComposer.say({ held: WORKING });
+		await host.tell({ kind: "send", seq: 2, to: codex.recipient.id, body: "Next, the tests" });
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(host.last()).toMatchObject({
+			chosen: codex.recipient.id,
+			draft: { body: "Next, the tests", sending: false, held: WORKING },
+			applied: { from: "box-1", seq: 2 },
+		});
+		// The agent stays the one written to: it is listed as before.
+		expect(host.last().recipients.find((each) => each.id === codex.recipient.id)?.kind).toBe("prompt");
+		expect(host.deps.hide).not.toHaveBeenCalled();
+		// Its turn ended: Send is back by itself, and nothing was sent meanwhile.
+		codexComposer.say();
+		await host.flush();
+		expect(host.last().draft).toEqual({ body: "Next, the tests", files: [], sending: false });
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		await host.tell({ kind: "send", seq: 3, to: codex.recipient.id, body: "Next, the tests" });
+		expect(codexComposer.submit).toHaveBeenCalledOnce();
+	});
+
+	it("keeps the box open, with what the composer says failed, on a send that was not taken", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		codexComposer.say();
+		await host.tell({ kind: "send", seq: 2, to: codex.recipient.id, body: "Ship it" });
+		// It may have been written: the composer holds Send and says so.
+		codexComposer.say({ held: "", failure: { message: "The backend did not answer.", detail: "backend_request_deadline_exceeded" } });
+		codexComposer.answer("unconfirmed");
+		await host.flush();
+		expect(host.deps.hide).not.toHaveBeenCalled();
+		expect(host.last().draft).toEqual({
+			body: "Ship it",
+			files: [],
+			sending: false,
+			held: "",
+			failure: { message: "The backend did not answer.", detail: "backend_request_deadline_exceeded" },
+		});
+		await host.tell({ kind: "send", seq: 3, to: codex.recipient.id, body: "Ship it" });
+		expect(codexComposer.submit).toHaveBeenCalledOnce();
+	});
+
+	it("takes nothing from a composer that is another agent's, or that went with the choice", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		const codexComposer = composer();
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		codexComposer.say();
+		await host.tell({ kind: "choose", seq: 2, id: lead.recipient.id });
+		expect(useQuickPrompt.getState().port).toBeUndefined();
+		// One still standing for the agent chosen before says nothing here.
+		codexComposer.say();
+		expect(useQuickPrompt.getState().port).toBeUndefined();
+		await host.tell({ kind: "send", seq: 3, to: lead.recipient.id, body: "Ship it" });
+		expect(codexComposer.submit).not.toHaveBeenCalled();
+		expect(codexDraft().text).toBe("");
+	});
+
+	it("chooses nobody once Work shows the chosen agent no composer, and lists it as opening in Dure", async () => {
+		const host = rig();
+		host.setTargets([lead, codex]);
+		await host.tell({ kind: "opened" });
+		await host.tell({ kind: "choose", seq: 1, id: codex.recipient.id });
+		await host.tell({ kind: "write", seq: 2, to: codex.recipient.id, body: "Kept" });
+		host.setTargets([
+			lead,
+			{ recipient: { ...codex.recipient, kind: "opensInDure", files: false }, profile: "local", agentId: "agent-codex" },
+		]);
+		await host.flush();
+		expect(host.last()).toMatchObject({ chosen: null, draft: null });
+		expect(useQuickPrompt.getState().wanted).toBeUndefined();
+		// The words stay where its composer keeps them.
+		expect(codexDraft().text).toBe("Kept");
 	});
 
 	it("holds the chosen conversation's workspace only while the box is open", async () => {

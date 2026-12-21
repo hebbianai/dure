@@ -28,14 +28,19 @@ vi.mock("@/lib/team/direct/appDirectConversations", () => {
 	};
 });
 
+import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { agentTitle } from "@/lib/agents/agentTitle";
+import { nativeAgentChatDraftIdentity } from "@/lib/agents/chat/nativeAgentChat";
 import { t } from "@/lib/i18n";
-import { readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
+import type { HmuxAgentRuntimeState } from "@/lib/ipc";
+import { useQuickPrompt } from "@/lib/quickMessage/quickMessagePrompt";
+import { followQuickTargets, readQuickTargets } from "@/lib/quickMessage/quickMessageWork";
 import { draftPlace } from "@/lib/team/composerDrafts";
 import { conversationKey } from "@/lib/team/teamModel";
 import { useWorkListChoices } from "@/lib/work/workListStore";
 import { useStore } from "@/store";
-import { agentFixture } from "@/test/agentFixtures";
+import { agentFixture, managedAgentFixture, managedBindingFixture, stopFenceFixture } from "@/test/agentFixtures";
 import type { Agent } from "@/types";
 
 /** The agent `id` as the backend `profile` runs it. */
@@ -67,6 +72,46 @@ function conversation(profile: string): DirectConversation {
 	};
 }
 
+/** A local terminal agent the person has no conversation with, whose
+ * provider's conversation is recorded for the terminal generation
+ * `epoch-1`: Work shows its own work. */
+const codex = managedAgentFixture({
+	id: "codex",
+	name: "codex",
+	provider: "codex",
+	sessionId: "session-codex",
+	runtimeBinding: managedBindingFixture({
+		sessionId: "session-codex",
+		conversationIdentity: {
+			...stopFenceFixture({ terminalEpoch: "epoch-1" }),
+			schemaVersion: 1,
+			sessionId: "session-codex",
+			workspaceId: "workspace-1",
+			revision: "1",
+			observedThroughOutputSeq: "1",
+			source: "provider_event",
+			providerId: "codex",
+			conversationId: "conversation-1",
+		},
+	}),
+});
+const running: HmuxAgentRuntimeState = {
+	terminalEpoch: "epoch-1",
+	revision: "1",
+	observedThroughOutputSeq: "1",
+	source: "provider_event",
+	lifecycle: "running",
+	activity: "waiting",
+	attention: "none",
+	turnCompletedCount: "3",
+};
+/** Codex as its Host and the app's watcher report it. */
+function codexIs(state: AgentDisplayState | undefined, runtime: HmuxAgentRuntimeState | undefined = running) {
+	useAgentAttention.setState({ displayStates: state ? { codex: state } : {} });
+	useStore.setState({ sessionAgentRuntimeState: runtime ? { [codex.sessionId]: runtime } : {} });
+}
+const codexTarget = () => readQuickTargets().find((each) => each.agentId === "codex");
+
 const initialAgents = useStore.getState().agents;
 
 beforeEach(() => {
@@ -75,7 +120,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	useStore.setState({ agents: initialAgents });
+	useStore.setState({ agents: initialAgents, sessionAgentRuntimeState: {} });
+	useAgentAttention.setState({ displayStates: {} });
+	useQuickPrompt.setState(useQuickPrompt.getInitialState(), true);
 	useWorkListChoices.setState(useWorkListChoices.getInitialState(), true);
 	direct.rows = [];
 });
@@ -107,5 +154,70 @@ describe("the quick message box's recipients (#3098)", () => {
 		expect(readQuickTargets().map((each) => each.recipient.id)).toContain("local\nray");
 		useWorkListChoices.setState({ hidden: { "local\nray": "no-message" } });
 		expect(readQuickTargets().map((each) => each.recipient.id)).toEqual(["local\nlead", "build\nlead"]);
+	});
+
+	it("write to an agent's own work through its composer while Work shows one, also while that composer takes no prompt", () => {
+		useStore.setState({ agents: [codex] });
+		codexIs("waiting");
+		expect(codexTarget()).toMatchObject({
+			recipient: { id: "local\ncodex", kind: "prompt", files: true },
+			prompt: { agentId: "codex", sessionId: "session-codex", draft: nativeAgentChatDraftIdentity(codex), files: true },
+		});
+		expect(codexTarget()?.place).toBeUndefined();
+		// Working, waiting on an approval, a turn that failed: Send is off for
+		// now, and the agent stays the same recipient.
+		for (const state of ["working", "blocked", "input", "error"] as const) {
+			codexIs(state, { ...running, activity: state === "working" ? "working" : "waiting" });
+			expect(codexTarget()?.recipient.kind).toBe("prompt");
+		}
+	});
+
+	it("open in Dure an agent whose own work Work shows without its composer", () => {
+		useStore.setState({ agents: [codex] });
+		const kind = () => codexTarget()?.recipient.kind;
+		// Signed out: the composer's place says so instead.
+		codexIs("signedOut");
+		expect(kind()).toBe("opensInDure");
+		// Ended: its last conversation, read only.
+		codexIs("exited", { ...running, lifecycle: "exited" });
+		expect(kind()).toBe("opensInDure");
+		// Not reported yet, or another terminal generation's conversation:
+		// the terminal alone.
+		codexIs(undefined, undefined);
+		expect(kind()).toBe("opensInDure");
+		codexIs("waiting", { ...running, terminalEpoch: "epoch-2" });
+		expect(kind()).toBe("opensInDure");
+		expect(codexTarget()?.prompt).toBeUndefined();
+		codexIs("waiting");
+		expect(kind()).toBe("prompt");
+	});
+
+	it("open in Dure an agent whose conversation, read, showed the terminal alone, until it is read again", () => {
+		useStore.setState({ agents: [codex] });
+		codexIs("waiting");
+		const read = codexTarget()?.prompt?.read as string;
+		useQuickPrompt.getState().refuse("local\ncodex", read);
+		expect(codexTarget()).toMatchObject({ recipient: { kind: "opensInDure", files: false } });
+		expect(codexTarget()?.prompt).toBeUndefined();
+		// The Host completed a turn: Work's column reads the conversation again.
+		codexIs("waiting", { ...running, turnCompletedCount: "4" });
+		expect(codexTarget()?.recipient.kind).toBe("prompt");
+		expect(codexTarget()?.prompt?.read).not.toBe(read);
+	});
+
+	it("are followed when an agent's composer comes or goes with its Host's runtime, not with each of its reports", () => {
+		useStore.setState({ agents: [codex] });
+		codexIs("waiting");
+		const changed = vi.fn();
+		const stop = followQuickTargets(changed);
+		changed.mockClear();
+		// Another report of the same turn, at the same terminal generation.
+		useStore.setState({ sessionAgentRuntimeState: { [codex.sessionId]: { ...running, revision: "2" } } });
+		expect(changed).not.toHaveBeenCalled();
+		useStore.setState({ sessionAgentRuntimeState: { [codex.sessionId]: { ...running, lifecycle: "exited" } } });
+		expect(changed).toHaveBeenCalledOnce();
+		stop();
+		useStore.setState({ sessionAgentRuntimeState: { [codex.sessionId]: running } });
+		expect(changed).toHaveBeenCalledOnce();
 	});
 });
