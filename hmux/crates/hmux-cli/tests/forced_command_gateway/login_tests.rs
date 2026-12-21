@@ -112,8 +112,8 @@ impl Account {
         std::fs::create_dir_all(lab.path("tmp")).unwrap();
         // What `$HOME/.local/bin/hmux` in the pairing line runs: this build,
         // with its runtime beside it, as the installer links both
-        // (scripts/install-hmux.sh). On macOS the gateway looks for the
-        // runtime beside the path hmux was started from, link included.
+        // (scripts/install-hmux.sh). On macOS `current_exe()` keeps the link's
+        // path, so the gateway looks for the runtime in this folder.
         std::os::unix::fs::symlink(hmux(), home.join(".local/bin/hmux")).unwrap();
         std::os::unix::fs::symlink(runtime_executable(), home.join(".local/bin/hmux-runtime"))
             .unwrap();
