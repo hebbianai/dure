@@ -29,7 +29,7 @@ describe("existing Add Agent callers open New", () => {
 		expect(mocks.show).toHaveBeenCalledOnce();
 		expect(mocks.change).toHaveBeenCalledWith({});
 		expect(onClose).toHaveBeenCalledOnce();
-		expect(container).toBeEmptyDOMElement();
+		expect(container.childElementCount).toBe(0);
 	});
 	it("carries the caller's folder, computer and provider into an empty New draft", () => {
 		render(
