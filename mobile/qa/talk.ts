@@ -6,6 +6,9 @@
  * - `long`: two days of them, with a list, code and files;
  * - `files`: pictures and other files, from both; `files-opening`: one is being
  *   read; `files-failed`: each reason why one did not open;
+ * - `markdown`: an answer with a heading, a list, a command, a table and a
+ *   link (#3014); `&picture`: and a picture and a file with it; `&scrolled`:
+ *   its table scrolled to the end;
  * - `unreachable`: the computer can't be reached, and an answer was refused;
  * - `gone`: the agent was removed; `gone-away`: and its computer can't be
  *   reached;
@@ -15,10 +18,8 @@
  *   go; `sending`: they are on their way; `attach-refused`: the computer is too
  *   old to take them; `attach-lost`: the app ended before they were sent;
  * - `delivery`: messages waiting for a step, approval, question or unknown reason;
- * - `empty`: nothing was read yet and the computer can't be reached;
- * - `markdown`: an answer with a heading, a list, a command, a table and a
- *   link (#3014); `&picture`: and a picture and a file with it; `&scrolled`:
- *   its table scrolled to the end.
+ * - `unconfirmed`: a message whose arrival is unknown, with a manual way to send again;
+ * - `empty`: nothing was read yet and the computer can't be reached.
  */
 import "../src/styles.css";
 import { renderAgentChatScreen } from "../src/agentChatView";
@@ -40,7 +41,7 @@ document.documentElement.setAttribute("data-screen", "session");
 
 const MINUTE = 60_000;
 const scene = query.get("case") ?? "question";
-const computer = scene === "delivery" ? "Laptop" : "MacBook Pro";
+const computer = ["delivery", "unconfirmed"].includes(scene) ? "Laptop" : "MacBook Pro";
 const now = Date.now();
 let seq = 0;
 const said = (author: string, minutesAgo: number, body: string, more: object = {}) => {
@@ -71,6 +72,12 @@ const question = [
 	agent(3, "Two ways to fix it:\n\n- **A** keeps the old tokens valid for a week.\n- **B** is simpler, but signs everyone out once.\n\nWhich one?"),
 ];
 const SCENES: Record<string, () => object[] | Promise<object[]>> = {
+	unconfirmed: () => [
+		agent(4, "I am checking the build."),
+		said("me", 1, "Please check the phone layout too.", {
+			notDelivered: [{ agent: "agent", limit: "delivery.unconfirmed" }],
+		}),
+	],
 	delivery: () => [
 		agent(4, "I am running the checks."),
 		...["step", "approval", "question", "future"].map((reason, index) =>

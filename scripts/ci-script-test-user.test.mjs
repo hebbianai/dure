@@ -45,18 +45,19 @@ afterEach(() => {
 });
 
 describe("isolated script test user", () => {
-  test("refuses an arbitrary sudo target before running anything", () => {
-    const result = runHelper(["prepare"], { GITHUB_ACTIONS: "true", DURE_CI_TEST_USER: "root" });
+  test.each(["root", "queue-test-", "queue-test-0", "queue-test-2-root", "queue-test-2/root"])("refuses invalid sudo target %s before running anything", (user) => {
+    const result = runHelper(["prepare"], { GITHUB_ACTIONS: "true", DURE_CI_TEST_USER: user });
     expect(result.status).toBe(1);
     expect(result.sudoCalls).toEqual([]);
   });
 
-  test("uses only the paired unprivileged account on a queue runner", () => {
-    const result = runHelper(["run", "true"], { GITHUB_ACTIONS: "true", DURE_CI_TEST_USER: "queue-test-2" });
+  test.each([2, 5, 8, 12])("uses paired unprivileged account %s on a queue runner", (number) => {
+    const user = `queue-test-${number}`;
+    const result = runHelper(["run", "true"], { GITHUB_ACTIONS: "true", DURE_CI_TEST_USER: user });
     expect(result.status).toBe(0);
     expect(result.sudoCalls).toEqual([
-      "--user=queue-test-2", "--set-home", "env", `PATH=${result.PATH}`, "CI=true",
-      "DURE_CI_TEST_USER=queue-test-2", "sh", "/home/queue-test-2/source/scripts/ci-script-test-user.sh",
+      `--user=${user}`, "--set-home", "env", `PATH=${result.PATH}`, "CI=true",
+      `DURE_CI_TEST_USER=${user}`, "sh", `/home/${user}/source/scripts/ci-script-test-user.sh`,
       "run-as-user", "true",
     ]);
   });

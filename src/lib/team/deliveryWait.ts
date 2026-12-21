@@ -1,6 +1,12 @@
 import type { TeamMessage } from "@/lib/team/teamModel";
 
-const WAITING = new Set(["agent.step", "agent.approval", "agent.question"]);
+const WAITING = new Set([
+	"agent.step",
+	"agent.approval",
+	"agent.question",
+	"delivery.waiting",
+	"delivery.unconfirmed",
+]);
 
 export function hasDeliveryWait(messages: readonly TeamMessage[]): boolean {
 	return messages.some((message) => message.notDelivered?.some(({ reason }) => WAITING.has(reason)));

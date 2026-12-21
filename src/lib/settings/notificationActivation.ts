@@ -72,28 +72,29 @@ const OPENERS: {
 
 /**
  * What a click on an agent's alert opens, the one rule for every agent
- * alert (#3105): the agent's pane, as before, and for its message kept in
- * the person's conversation with it, that conversation in Work while Work
- * shows conversations (`workShown`). The conversation rides beside the
- * pane, so a build before this reads the pane alone and opens it; an agent
- * with no pane names the conversation alone, where its alert named nothing
- * before.
+ * alert (#3105): the agent's pane, as before, and the person's conversation
+ * with the agent in Work while Work shows conversations (`workShown`), where
+ * the alert names one (`work`): the one its message is kept in, or the one
+ * that shows its request with the card that answers it (#3113). The
+ * conversation rides beside the pane, so a build before this reads the pane
+ * alone and opens it; an agent with no pane names the conversation alone,
+ * where its alert named nothing before.
  */
 export function agentAlertTarget({
 	pane,
-	kept,
+	work: place,
 	windowLabel,
 	workShown,
 }: {
 	pane?: Pick<NotificationPaneTarget, "desktopId" | "panelId">;
-	kept?: { organization: string; conversation: string };
+	work?: { organization: string; conversation: string };
 	/** The window that sends the alert. */
 	windowLabel: string;
 	workShown: boolean;
 }): NotificationTarget | undefined {
 	const work =
-		kept && workShown
-			? { organization: kept.organization, conversation: kept.conversation }
+		place && workShown
+			? { organization: place.organization, conversation: place.conversation }
 			: undefined;
 	if (pane) {
 		return {
