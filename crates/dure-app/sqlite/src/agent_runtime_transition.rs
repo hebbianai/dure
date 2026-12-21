@@ -254,7 +254,12 @@ pub(crate) async fn advance_on(
         .await?;
         workspace_move::commit(connection, &next).await?;
         update_selection(connection, &current.intent.source, &target).await?;
-        crate::agent_runtime_dispatch::rebind_committed_transition_on(connection, &next).await?;
+        crate::agent_runtime_dispatch::rebind_committed_transition_on(
+            connection,
+            &next,
+            current.updated_at_ms,
+        )
+        .await?;
     }
     if next.state == AgentRuntimeTransitionStateV1::SourceRetained {
         // The selection stays, so no `update_selection` settles the input the
