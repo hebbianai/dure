@@ -70,6 +70,9 @@ export const lastQueueRemoval = (pull) => pull.timelineItems.nodes.at(-1) ?? nul
 /** The state of an entry that no run checks yet. Every other state is further on. */
 export const WAITING_ENTRY = "QUEUED";
 
+/** The state of an entry that conflicts with main or with an entry ahead of it. */
+export const UNMERGEABLE_ENTRY = "UNMERGEABLE";
+
 const QUEUE_ENTRIES = `query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     mergeQueue(branch: "main") {

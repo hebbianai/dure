@@ -1113,12 +1113,14 @@ enforced settings.
 Pull requests reach `main` through GitHub's merge queue. Once the checks pass, a
 maintainer chooses **Merge when ready** or runs
 `node scripts/enqueue-pull-request.mjs <number>`, which waits until the pull
-request is merged or comes back with the reason. The queue runs the required
-checks again on the pull request combined with the latest `main` and the entries
-ahead of it, then puts exactly that commit on `main`. So a branch that is only
-behind `main` needs no update; merge `main` into it when it conflicts, or when
-the queue gives it back because the combination failed. Every entry must pass by
-itself, because each run checks only what its own pull request changed.
+request is merged or comes back with the reason. When `main` moves so that the
+entry conflicts, the script takes it out at once: the queue would give it back
+only on reaching it, and check the entries behind it again. The queue runs the
+required checks again on the pull request combined with the latest `main` and the
+entries ahead of it, then puts exactly that commit on `main`. So a branch that is
+only behind `main` needs no update; merge `main` into it when it conflicts, or
+when the queue gives it back because the combination failed. Every entry must pass
+by itself, because each run checks only what its own pull request changed.
 
 Contributors remain responsible for everything they submit, including work
 prepared with AI tools. Check the diff, verify claims, and describe any testing
