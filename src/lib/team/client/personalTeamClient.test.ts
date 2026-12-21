@@ -138,9 +138,10 @@ describe("the personal workspace's client", () => {
 			limit: 50,
 		});
 		if (!("answer" in read) || read.answer !== "messages") throw new Error(`no messages: ${JSON.stringify(read)}`);
-		// A state this build has no word for is not read as a settled question.
+		// A form or a state this build has no word for is read as unknown: never
+		// as a card it would draw half of, nor as a settled question.
 		expect(read.messages.map((each) => [each.ask, each.answers])).toEqual([
-			[ask, undefined],
+			[{ ...ask, response: { kind: "unknown" } }, undefined],
 			[undefined, answers],
 			[{ state: "unknown" }, undefined],
 		]);
