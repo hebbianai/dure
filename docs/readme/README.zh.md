@@ -60,7 +60,7 @@ dure run --provider codex --worktree readme-review \
   "Review the README against the code. Do not change files."
 
 # 智能体有事要告诉你时运行的命令：
-dure notify "The README review is done. Two links are broken." --file ./review.md
+dure notify --file ./review.md "The README review is done. Two links are broken."
 ```
 
 [用负责人智能体带领团队 →](https://docs.dureai.dev/cn/lead-agent-team) · [CLI 运行与计划](https://docs.dureai.dev/cn/cli-and-automation) · [消息与决策](https://docs.dureai.dev/cn/orchestration)

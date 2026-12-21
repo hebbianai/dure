@@ -106,8 +106,8 @@ Exit 0 when the message was kept for the person, shown, or queued for a phone;
 it, or an app that did not say in time whether it did: "unconfirmed"); 2 for a
 usage error.
 --json prints the receipt; put -- before a message that starts with -.
-Put options before the message or before --. A separate own option after the
-message is refused even after --; quote it inside the message to send it as text.`;
+Options may follow the message before --. After --, a separate own option
+following message text is refused; put options before -- or quote them inside the message.`;
 
 /** The app's admission rules, checked first so a mistake is reported at
  *  once: an agent's message, which this host's backend keeps, may be longer.
