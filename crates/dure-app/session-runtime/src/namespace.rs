@@ -5,13 +5,18 @@ use std::path::{Path, PathBuf};
 /// Only existing ancestors are canonicalized; a missing ordinary suffix stays
 /// part of the identity. This neither creates a root nor proves runtime absence.
 pub(crate) fn runtime_namespace(root: &Path) -> io::Result<String> {
-    namespace_path(root)?
+    canonical_namespace_path(root)?
         .into_os_string()
         .into_string()
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 runtime namespace"))
 }
 
-fn namespace_path(root: &Path) -> io::Result<PathBuf> {
+/// Resolve existing ancestors without creating a missing ordinary suffix.
+///
+/// # Errors
+/// Returns the filesystem error when an ancestor cannot be resolved, including
+/// a dangling link or a component that is not a directory.
+pub fn canonical_namespace_path(root: &Path) -> io::Result<PathBuf> {
     match root.canonicalize() {
         Ok(canonical) => Ok(canonical),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -27,7 +32,7 @@ fn namespace_path(root: &Path) -> io::Result<PathBuf> {
                 .parent()
                 .filter(|path| !path.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
-            Ok(namespace_path(parent)?.join(name))
+            Ok(canonical_namespace_path(parent)?.join(name))
         }
         Err(error) => Err(error),
     }

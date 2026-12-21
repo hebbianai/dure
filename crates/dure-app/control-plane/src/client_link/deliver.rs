@@ -23,10 +23,10 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use dure_app::{
-    AgentIdV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1, ClientLinkConsentV1,
-    ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkRunV1, ClientLinkScopeV1,
-    ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1, ClientOutboxRecipientV1,
-    DomainStore,
+    AgentIdV1, AgentRecordV1, CLIENT_LINK_MAX_AGENTS_NAMED_V1, CLIENT_OUTBOX_ENTRY_TTL_MS_V1,
+    ClientLinkConsentV1, ClientLinkDeliveryOutcomeV1, ClientLinkDeliveryV1, ClientLinkRunV1,
+    ClientLinkScopeV1, ClientOutboxContentV1, ClientOutboxEntryV1, ClientOutboxOutcomeV1,
+    ClientOutboxRecipientV1, DomainStore,
 };
 use tokio::time::Instant;
 
@@ -35,7 +35,7 @@ use super::link::Gate;
 use super::message::{EntryKey, Kind, frame, frame_child_result, remote_sender, waiting_patterns};
 use super::reach::{account_of, profile_ids};
 use crate::ServiceState;
-use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage};
+use crate::agent_inbox::{AgentInbox, Hearing, InboxMessage, remote_notice};
 use crate::agent_runtime_projection::{AgentRuntimeObservedV1, read_unwaited};
 use crate::capability_wire::clock;
 use crate::child_result_delivery::ChildParent;
@@ -339,6 +339,7 @@ pub(crate) async fn decide(
     if *open != generation {
         return Decision::Stop;
     }
+    let from = InteractionSender::remote(remote_sender(&consent.profile_id, &entry.sender));
     let given = inbox
         .deliver(
             state,
@@ -346,12 +347,11 @@ pub(crate) async fn decide(
                 ids: key.ids_for(&recipient, kind),
                 title,
                 markdown,
-                from: Some(InteractionSender::remote(remote_sender(
-                    &consent.profile_id,
-                    &entry.sender,
-                ))),
+                chat_notice: matches!(entry.content, ClientOutboxContentV1::Message { .. })
+                    .then(|| remote_notice(&from))
+                    .flatten(),
+                from: Some(from),
                 hearing: Hearing::OwnTurn,
-                chat_notice: matches!(entry.content, ClientOutboxContentV1::Message { .. }),
             },
         )
         .await;
@@ -530,6 +530,11 @@ async fn recorded_parent(
 /// first, then the one agent with that name, only among agents that run or
 /// can resume, and only those the consent opens up. With none of those, the
 /// one with that name that may be launching, then the one being removed.
+/// When no agent the consent opens up has that name, the beginning of an
+/// Agent ID, as `dure` text shows one (#2924), reaches the one agent the
+/// consent opens up that it fits, whether it runs, may be launching or is
+/// being removed; one that fits several reaches nobody, as one that fits
+/// none does.
 /// `Err` when the store can't be read now.
 async fn resolve(
     state: &ServiceState,
@@ -552,20 +557,24 @@ async fn resolve(
             found => return Ok(found),
         }
     }
-    let named = state.store.agents_named(named).await.map_err(|_| ())?;
-    // A full page: more may share the name, which names none of them.
-    if named.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
+    let named_here = state.store.agents_named(named).await.map_err(|_| ())?;
+    let Some(mut fits) = in_scope(state, consent, named_here).await? else {
         return Ok(Recipient::NotHere);
+    };
+    if fits.iter().all(Vec::is_empty)
+        && let Some(beginning) = agent_id_beginning(named)
+    {
+        let begun = state
+            .store
+            .agents_with_id_beginning(&beginning)
+            .await
+            .map_err(|_| ())?;
+        fits = match in_scope(state, consent, begun).await? {
+            Some(fits) if fits.iter().map(Vec::len).sum::<usize>() <= 1 => fits,
+            _ => return Ok(Recipient::NotHere),
+        };
     }
-    let (mut found, mut launching, mut leaving) = (Vec::new(), Vec::new(), Vec::new());
-    for record in named {
-        match reachable_in_scope(state, consent, record.agent_id).await? {
-            Recipient::Agent(agent_id) => found.push(agent_id),
-            Recipient::Launching(agent_id) => launching.push(agent_id),
-            Recipient::Leaving(agent_id) => leaving.push(agent_id),
-            Recipient::NotHere => {}
-        }
-    }
+    let [found, launching, leaving] = fits;
     Ok(
         match (found.as_slice(), launching.as_slice(), leaving.as_slice()) {
             ([agent_id], _, _) => Recipient::Agent(agent_id.clone()),
@@ -574,6 +583,41 @@ async fn resolve(
             _ => Recipient::NotHere,
         },
     )
+}
+
+/// The agents among `records` the consent opens up: those that run or can
+/// resume, those that may be launching and those being removed. `None` for
+/// a full page, where more may fit, which then names none of them.
+async fn in_scope(
+    state: &ServiceState,
+    consent: &ClientLinkConsentV1,
+    records: Vec<AgentRecordV1>,
+) -> Result<Option<[Vec<AgentIdV1>; 3]>, ()> {
+    if records.len() >= CLIENT_LINK_MAX_AGENTS_NAMED_V1 {
+        return Ok(None);
+    }
+    let mut fits: [Vec<AgentIdV1>; 3] = Default::default();
+    for record in records {
+        match reachable_in_scope(state, consent, record.agent_id).await? {
+            Recipient::Agent(agent_id) => fits[0].push(agent_id),
+            Recipient::Launching(agent_id) => fits[1].push(agent_id),
+            Recipient::Leaving(agent_id) => fits[2].push(agent_id),
+            Recipient::NotHere => {}
+        }
+    }
+    Ok(Some(fits))
+}
+
+/// The start of the Agent IDs a typed beginning stands for: 6 to 31 hex
+/// characters of the random part of an `agent-` ID, with or without
+/// `agent-`, as `dure` text shows one (#2924). A whole random part is a whole
+/// ID, which only the exact lookup finds.
+fn agent_id_beginning(text: &str) -> Option<String> {
+    let part = text.strip_prefix("agent-").unwrap_or(text);
+    let hex = part
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    ((6..32).contains(&part.len()) && hex).then(|| format!("agent-{part}"))
 }
 
 /// `agent_id`, while it runs or can resume and the consent opens it up: an

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileKindLabel, inlineImage, showsInline } from "@/lib/team/attachmentKind";
+import { fileKindLabel, inlineImage, showsInline, textPreviewOf } from "@/lib/team/attachmentKind";
 
 const b64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes));
 const PNG = b64([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13]);
@@ -45,5 +45,24 @@ describe("a file's kind on its chip", () => {
 		expect(fileKindLabel("Makefile")).toBeUndefined();
 		expect(fileKindLabel(".env")).toBeUndefined();
 		expect(fileKindLabel("archive.backup-old")).toBeUndefined();
+	});
+});
+
+describe("a text file's first lines in its message", () => {
+	const file = (name: string, mediaType = "text/plain", bytes = 120) => ({ name, mediaType, bytes });
+
+	it("shows for what the host read as text, as Markdown, code or text by its name", () => {
+		expect(textPreviewOf(file("notes.md"))).toBe("markdown");
+		expect(textPreviewOf(file("main.rs"))).toBe("code");
+		expect(textPreviewOf(file("server.log"))).toBe("text");
+		// HTML and SVG the host read as text show as their text, never drawn.
+		expect(textPreviewOf(file("page.html"))).toBe("code");
+	});
+
+	it("never shows for an empty file, or one the host did not read as text", () => {
+		expect(textPreviewOf(file("empty.md", "text/plain", 0))).toBeUndefined();
+		expect(textPreviewOf(file("notes.md", "application/octet-stream"))).toBeUndefined();
+		expect(textPreviewOf(file("archive.zip", "application/zip"))).toBeUndefined();
+		expect(textPreviewOf(file("photo.png", "image/png"))).toBeUndefined();
 	});
 });

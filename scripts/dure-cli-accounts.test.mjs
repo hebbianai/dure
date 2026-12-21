@@ -271,7 +271,7 @@ test("list --json returns each provider's summarized logins", async () => {
   assert.deepEqual(JSON.parse(f.output[0]), { schemaVersion: 1, kind: "dure.accounts.list", backend: "vm",
     providers: [{ providerId: "codex", policy: null, loginsObserved: true, registeredAccounts: [
       { referenceId: "codex-work", aliasReferenceIds: [], credentialGeneration: "credential-v2-work",
-        name: null, profileName: null, signedIn: true, usage: null, organization: null, agentRan: null }] }] });
+        name: null, profileName: null, signedIn: true, usage: null, organization: null, agentRan: null, recoveryListed: null }] }] });
 
   const { logins: _, ...unobserved } = listed("codex", []);
   const older = fixture(() => ({ result: unobserved }));
@@ -359,7 +359,7 @@ test("remove says why the backend refused it", async () => {
     { details: { code: "backend_operation_unsupported" } }); });
   assert.equal(await runAccountsCommand(["remove", "antigravity", "--account", "antigravity-work"],
     older.options), false);
-  assert.deepEqual(older.errors, ["Backend vm predates dure accounts remove. Update Dure on that host, then run `dure backend activate` there (its agents keep running; a Chat reply in progress can be lost)."]);
+  assert.deepEqual(older.errors, ["Backend vm predates dure accounts remove. Update Dure on that host, then run `dure backend activate` there (its agents keep running, and Chats keep their turn and the commands they started)."]);
 
   assert.throws(() => parseAccountsCommand(["remove", "antigravity"]), { message: ACCOUNTS_HELP });
 });

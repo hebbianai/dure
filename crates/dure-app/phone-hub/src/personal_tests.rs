@@ -90,6 +90,26 @@ fn serving(backend: &Arc<Backend>) -> TestHub {
     TestHub::start(move |services| services.serving_personal(backend))
 }
 
+#[test]
+fn personal_pages_relay_optional_and_unknown_receipt_fields_unchanged() {
+    for with in [
+        json!({ "messages": [], "more": false }),
+        json!({ "messages": [{ "seq": 1 }], "more": false,
+            "receipts": [{ "seq": 1, "status": "newer-state", "future": true }],
+            "futurePageField": { "value": 7 } }),
+    ] {
+        let said = json!({ "schemaVersion": 1, "answer": { "answer": "messages", "with": with } });
+        let backend = Backend::saying(Ok(said.clone()));
+        let hub = serving(&backend);
+        let timeline =
+            json!({ "read": "timeline", "conversation": "cnv-1", "range": "latest", "limit": 20 });
+        assert_eq!(
+            answered(&hub, query(BOX_ID), &timeline),
+            HubPersonalAnswer::result(said)
+        );
+    }
+}
+
 fn watch() -> HubRequest {
     HubRequest::PersonalWatchV1 {
         box_id: BOX_ID.into(),
@@ -132,6 +152,26 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
         "do": "post", "conversation": "cnv-1", "body": "B, please.", "clientId": "c-1", "readThrough": 9,
     });
     let read = json!({ "do": "mark_read", "conversation": "cnv-1", "seq": 9 });
+    let file = json!({ "conversation": "cnv-1", "seq": 9, "attachment": "att-1", "offset": 7, "limit": 5 });
+    let begin = json!({
+        "conversation": "cnv-1", "name": "plan.txt", "clientId": "c-1-f0", "bytes": 9, "sha256": "0f",
+    });
+    let part = json!({ "upload": "0f1e", "offset": 7, "data": "AAAA" });
+    let named = json!({ "upload": "0f1e" });
+    // As the phone names the step, or as the backend does.
+    let step = |name: &str, of: &Value| {
+        let mut document = of.clone();
+        document["do"] = name.into();
+        if !name.starts_with("upload_") {
+            document["schemaVersion"] = 1.into();
+        }
+        document
+    };
+    let with = |name: &str, value: Value| {
+        let mut document = file.clone();
+        document[name] = value;
+        document
+    };
     let cases = [
         (
             query(BOX_ID),
@@ -144,6 +184,12 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
             timeline.clone(),
             "team.personal_query",
             json!({ "schemaVersion": 1, "query": timeline }),
+        ),
+        (
+            query(BOX_ID),
+            with("read", "file".into()),
+            "team.personal_file",
+            with("schemaVersion", 1.into()),
         ),
         (
             command(BOX_ID),
@@ -163,6 +209,30 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
             "team.personal_command",
             json!({ "schemaVersion": 1, "command": read }),
         ),
+        (
+            command(BOX_ID),
+            step("upload_begin", &begin),
+            "team.personal_upload",
+            step("begin", &begin),
+        ),
+        (
+            command(BOX_ID),
+            step("upload_part", &part),
+            "team.personal_upload",
+            step("part", &part),
+        ),
+        (
+            command(BOX_ID),
+            step("upload_end", &named),
+            "team.personal_upload",
+            step("end", &named),
+        ),
+        (
+            command(BOX_ID),
+            step("upload_cancel", &named),
+            "team.personal_upload",
+            step("cancel", &named),
+        ),
     ];
     for (request, document, operation, body) in cases {
         let writes = matches!(request, HubRequest::PersonalCommandV1 { .. });
@@ -171,6 +241,135 @@ fn a_question_and_a_command_reach_the_backend_as_its_own_operations() {
         let asked = (operation.into(), body, writes);
         assert_eq!(backend.asked(), [asked], "{document}");
     }
+}
+
+/// A backend that keeps one file and gives it in pieces, as the real one does.
+struct Keeps {
+    file: Vec<u8>,
+    /// What each request asked for: from where, and how much.
+    asked: Mutex<Vec<(u64, u64)>>,
+}
+
+const PIECE: usize = 128 * 1024;
+
+fn piece_of(file: &[u8], offset: u64, limit: usize) -> Value {
+    let rest = &file[usize::try_from(offset).unwrap().min(file.len())..];
+    let bytes = &rest[..rest.len().min(limit).min(PIECE)];
+    json!({
+        "schemaVersion": 1,
+        "file": { "id": "att-1", "name": "plan.pdf", "bytes": file.len() },
+        "data": STANDARD.encode(bytes),
+        "more": bytes.len() < rest.len(),
+    })
+}
+
+impl PersonalBackend for Keeps {
+    fn has_any(&self) -> bool {
+        true
+    }
+
+    fn request(
+        &self,
+        operation: &str,
+        body: Value,
+        _: Duration,
+        _: Asks<'_>,
+    ) -> Result<Value, BackendFailure> {
+        assert_eq!(operation, "team.personal_file");
+        let [offset, limit] = ["offset", "limit"].map(|name| body[name].as_u64().unwrap());
+        self.asked.lock().unwrap().push((offset, limit));
+        let limit = usize::try_from(limit).unwrap();
+        Ok(piece_of(&self.file, offset, limit))
+    }
+
+    fn changes(&self, _: Duration) -> Result<ChatChanges, BackendFailure> {
+        Err(failure("team_not_hosted"))
+    }
+}
+
+/// One answer brings many of the backend's pieces, and never more than
+/// [`MAX_FILE_PART_BYTES`], whatever a phone asks for. The answers together are
+/// the file.
+#[test]
+fn a_file_comes_in_few_answers_of_many_pieces() {
+    let most = MAX_FILE_PART_BYTES as usize;
+    let file: Vec<u8> = (0..2 * most + 5).map(|at| (at % 251) as u8).collect();
+    let backend = Arc::new(Keeps {
+        file: file.clone(),
+        asked: Mutex::default(),
+    });
+    let hub = {
+        let backend = Arc::clone(&backend);
+        TestHub::start(move |services| services.serving_personal(backend))
+    };
+    let mut came: Vec<u8> = Vec::new();
+    for (bytes, more) in [(most, true), (most, true), (5, false)] {
+        let part = json!({
+            "read": "file", "conversation": "cnv-1", "seq": 9, "attachment": "att-1",
+            "offset": came.len(), "limit": u32::MAX,
+        });
+        let PersonalOutcome::Result(answer) = answered(&hub, query(BOX_ID), &part).outcome else {
+            panic!("no answer from {}", came.len());
+        };
+        let data = STANDARD.decode(answer["data"].as_str().unwrap()).unwrap();
+        assert_eq!((data.len(), &answer["more"]), (bytes, &json!(more)));
+        assert_eq!(answer["file"]["name"], "plan.pdf");
+        came.extend(data);
+    }
+    assert!(came == file, "the answers are not the file");
+    let asked = backend.asked.lock().unwrap();
+    assert_eq!(asked.len(), 2 * most / PIECE + 1);
+    assert!(asked.iter().all(|(_, limit)| *limit <= most as u64));
+}
+
+/// Where a piece is missing, refused or none of that file, the answer ends with
+/// the bytes before it and says that more follow.
+#[test]
+fn a_file_ends_where_the_next_piece_does_not_follow() {
+    let file = vec![7; 4 * PIECE];
+    let changed = |name: &str, value: Value| {
+        let mut piece = piece_of(&file, 2 * PIECE as u64, PIECE);
+        piece[name] = value;
+        Ok(piece)
+    };
+    let too_much = STANDARD.encode(vec![7; 3 * PIECE]);
+    for third in [
+        Err(failure("backend_request_deadline_exceeded")),
+        Ok(json!({ "schemaVersion": 1, "refused": { "refused": "not_found" } })),
+        changed("file", json!({ "id": "att-2" })),
+        changed("data", "not base64".into()),
+        changed("data", "".into()),
+        changed("data", too_much.into()),
+    ] {
+        let mut asked = Vec::new();
+        let answer = joined(0, 4 * PIECE as u32, |offset, limit| {
+            asked.push(offset);
+            match asked.len() {
+                3 => third.clone(),
+                _ => Ok(piece_of(&file, offset, limit)),
+            }
+        })
+        .unwrap();
+        let data = STANDARD.decode(answer["data"].as_str().unwrap()).unwrap();
+        assert_eq!(data.len(), 2 * PIECE, "{third:?}");
+        assert_eq!(answer["more"], true, "{third:?}");
+        assert_eq!(asked, [0, PIECE as u64, 2 * PIECE as u64], "{third:?}");
+    }
+}
+
+/// A refusal of the file is the phone's answer as the backend wrote it.
+#[test]
+fn a_refused_file_is_answered_with_the_refusal() {
+    let refusal =
+        json!({ "schemaVersion": 1, "refused": { "refused": "not_found" }, "more": true });
+    let mut asked = 0;
+    let answer = joined(0, 9, |_, _| {
+        asked += 1;
+        Ok(refusal.clone())
+    });
+    assert_eq!((answer.unwrap(), asked), (refusal, 1));
+    let failed = joined(0, 9, |_, _| Err(failure("team_not_hosted")));
+    assert_eq!(failed.unwrap_err().code, "team_not_hosted");
 }
 
 /// What a phone may not ask reaches nobody: not what the wire refuses, not a
@@ -328,4 +527,112 @@ fn a_quiet_watch_is_let_go_as_the_hub_stops() {
         assert!(Instant::now() < until, "its thread sleeps on");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// A backend that takes an upload's pieces, until it answers one with `stops`.
+struct Takes {
+    pieces: Mutex<Vec<(u64, Vec<u8>)>>,
+    stops: Option<(usize, Result<Value, BackendFailure>)>,
+}
+
+impl Takes {
+    /// What a phone is answered to a part of `bytes` from `offset`, and the
+    /// pieces that came.
+    fn part(
+        stops: Option<(usize, Result<Value, BackendFailure>)>,
+        offset: u64,
+        data: String,
+    ) -> (PersonalOutcome, Vec<(u64, Vec<u8>)>) {
+        let backend = Self {
+            pieces: Mutex::default(),
+            stops,
+        };
+        let part = PersonalCommand::UploadPart {
+            upload: "0f1e".into(),
+            offset,
+            data,
+        };
+        let permission = PhonePermission::always();
+        let answer = answer_command(&backend, BoxRoute::Local, Ok(part), &permission);
+        (answer.outcome, backend.pieces.into_inner().unwrap())
+    }
+}
+
+impl PersonalBackend for Takes {
+    fn has_any(&self) -> bool {
+        true
+    }
+
+    fn request(
+        &self,
+        operation: &str,
+        body: Value,
+        _: Duration,
+        asks: Asks<'_>,
+    ) -> Result<Value, BackendFailure> {
+        assert_eq!(operation, "team.personal_upload");
+        assert!(matches!(asks, Asks::Writes(_)));
+        let (offset, bytes) = (body["offset"].as_u64().unwrap(), bytes_of(&body).unwrap());
+        let received = offset + bytes.len() as u64;
+        let mut pieces = self.pieces.lock().unwrap();
+        pieces.push((offset, bytes));
+        match &self.stops {
+            Some((at, answer)) if *at == pieces.len() => answer.clone(),
+            _ => Ok(json!({ "schemaVersion": 1, "received": received })),
+        }
+    }
+
+    fn changes(&self, _: Duration) -> Result<ChatChanges, BackendFailure> {
+        Err(failure("team_not_hosted"))
+    }
+}
+
+/// A phone's long part reaches the backend whole and in order, as many bytes at
+/// a time as it takes. The phone hears how many came in all.
+#[test]
+fn a_long_part_reaches_the_backend_in_its_pieces() {
+    let long: Vec<u8> = (0..8 * PIECE + 5).map(|at| (at % 251) as u8).collect();
+    let from = 3 * 1024 * 1024;
+    let (answer, pieces) = Takes::part(None, from, STANDARD.encode(&long));
+    let there = from + long.len() as u64;
+    let said = json!({ "schemaVersion": 1, "received": there });
+    assert_eq!(answer, PersonalOutcome::Result(said));
+    let places: Vec<u64> = pieces.iter().map(|(at, _)| at - from).collect();
+    assert_eq!(
+        places,
+        (0..9).map(|at| at * PIECE as u64).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        pieces
+            .into_iter()
+            .flat_map(|(_, piece)| piece)
+            .collect::<Vec<_>>(),
+        long
+    );
+}
+
+/// The first piece that is not taken ends the part, and the phone hears why as
+/// the backend said it. An upload the backend no longer knows has a name of its
+/// own, since the phone begins that one again.
+#[test]
+fn a_part_ends_with_the_piece_that_is_not_taken() {
+    let long = || STANDARD.encode(vec![7; 8 * PIECE]);
+    let refused = json!({ "schemaVersion": 1, "refused": { "refused": "denied" } });
+    for (stop, told) in [
+        (Ok(refused.clone()), PersonalOutcome::Result(refused)),
+        (
+            Err(failure("team_upload_lost")),
+            PersonalOutcome::Failed(PersonalFailure::UploadLost),
+        ),
+        (
+            Err(failure("team_upload_busy")),
+            PersonalOutcome::Failed(PersonalFailure::Unavailable),
+        ),
+    ] {
+        let (answer, pieces) = Takes::part(Some((3, stop)), 0, long());
+        assert_eq!((answer, pieces.len()), (told, 3));
+    }
+    let (answer, pieces) = Takes::part(None, 0, "not base64".into());
+    let invalid = PersonalOutcome::Failed(PersonalFailure::InvalidRequest);
+    assert_eq!((answer, pieces.len()), (invalid, 0));
 }

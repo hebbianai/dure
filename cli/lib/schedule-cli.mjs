@@ -1,9 +1,17 @@
 import { randomUUID } from "node:crypto";
 
+export const SCHEDULE_MESSAGE_OPTIONS = {
+  "--id": 1, "--name": 1, "--project": 1, "-p": 1, "--path": 1, "--provider": 1,
+  "--cron": 1, "--timezone": 1, "--model": 1, "--effort": 1, "--no-worktree": 0,
+  "--base-commit": 1, "--credential-reference": 1, "--credential-generation": 1,
+  "--expected-revision": 1, "--disabled": 0, "--idempotency-key": 1, "--prompt": 1,
+  "--skip-permissions": 0, "--backend": 1, "--json": 0, "--help": 0, "-h": 0,
+};
+
 const SCHEDULE_HELP = `dure schedule — detached automation runs
 
 Usage:
-  dure schedule create [--id ID] [--name NAME] [--project ID | --path PATH]
+  dure schedule create [--id ID] [--name NAME] [--project PROJECT | --path PATH]
                        [--provider ID] --cron "M H D M W" [--timezone IANA]
                        [--model MODEL] [--effort EFFORT]
                        [--no-worktree | --base-commit SHA] [--credential-reference ID --credential-generation GENERATION]
@@ -20,6 +28,8 @@ Usage:
   dure schedule prune <id> [--yes]
 
 All commands support --backend ID and --json. Runs use an isolated Git worktree by default.
+Options may follow the prompt before --. After --, a separate own option
+following prompt text is refused; put options before -- or quote them inside the prompt.
 A scheduled agent hibernates after 30 minutes of confirmed idle. Once it has stopped, its
 worktree is removed only if it is clean and every commit is on the default branch.
 Runs start on the provider's chat runtime when the host has one, like a new agent in the app;
@@ -100,9 +110,12 @@ export async function runScheduleCli(sub, opts, { backendProfileQueryContext, ba
       `schedule-${action}-${randomUUID().replaceAll("-", "").slice(0, 12)}`
     : undefined;
   if (action !== "inspect") announceRetryKey(idempotencyKey, opts);
-  const { collectScheduleCommand } = await import("./schedule-client.mjs");
+  const { collectScheduleCommand, errorReport } = await import("./schedule-client.mjs");
+  const { wholeProjectId } = await import("./project-selector.mjs");
   const backend = await backendProfileQueryContext(opts);
-  const report = await collectScheduleCommand({
+  // A project as people type it (project-selector.mjs); the schedule names its whole ID.
+  const project = action === "put" && opts.projectSpecified ? await wholeProjectId(opts.project, { backend }) : {};
+  const report = project.error ? errorReport(action, project.error.code, Date.now(), 0, project.error) : await collectScheduleCommand({
     action,
     scheduleId,
     expectedRevision,
@@ -114,8 +127,7 @@ export async function runScheduleCli(sub, opts, { backendProfileQueryContext, ba
     enabled: action === "put" ? !opts.disabled : undefined,
     expression: action === "put" ? opts.cron : undefined,
     timezone: action === "put" ? opts.timezone || "UTC" : undefined,
-    projectId:
-      action === "put" && opts.projectSpecified ? opts.project : undefined,
+    projectId: project.projectId,
     projectPath:
       action === "put" && !opts.projectSpecified
         ? backendProjectPathSelector(opts, backend, true)

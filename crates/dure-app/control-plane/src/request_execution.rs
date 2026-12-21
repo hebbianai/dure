@@ -89,6 +89,7 @@ pub(super) fn policy_for(
         "workflow.delegate_once"
         | "browser.resource"
         | "dispatch.stop.apply"
+        | "agent_spawn.start"
         | "agent_spawn.apply"
         | "agent_runtime.native_rehost.reconcile"
         | "agent_runtime.native_resume.publish"

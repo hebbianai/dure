@@ -42,7 +42,8 @@ vi.mock("@/lib/ipc/git", () => ({
 		code: 0,
 	}),
 }));
-vi.mock("@/lib/ipc/dureBackend", () => ({
+vi.mock("@/lib/ipc/dureBackend", async (original) => ({
+	...(await original<object>()),
 	createDureBackendRequester: () => backendRequest,
 	resolveSelectedDureBackendRouteAuthority: resolveRoute,
 }));
@@ -575,6 +576,7 @@ describe("canonical Run without a pane target", () => {
 			expect.objectContaining({ agentId: "agent-1" }),
 			{
 				projectPath: "/tmp/p",
+				startedAtMs: expect.any(Number),
 				route: routeAuthority,
 				presentationWorktree: {
 					kind: "dedicated",
@@ -629,6 +631,7 @@ describe("canonical Run without a pane target", () => {
 			expect.objectContaining({ interactionSessionId: "interaction-chat-1" }),
 			{
 				projectPath: "/tmp/p",
+				startedAtMs: expect.any(Number),
 				executionTarget: routeAuthority.target,
 				presentationWorktree: { kind: "project_root" },
 			},
@@ -721,6 +724,7 @@ describe("runCanonicalAddAgentPresenting", () => {
 				expect.objectContaining({ interactionSessionId: "interaction-chat-1" }),
 				{
 					projectPath: "/tmp/p",
+					startedAtMs: expect.any(Number),
 					executionTarget: routeAuthority.target,
 					presentationWorktree: { kind: "project_root" },
 					spaceId: "space-1",
@@ -750,6 +754,7 @@ describe("runCanonicalAddAgentPresenting", () => {
 			expect.objectContaining({ agentId: "agent-1" }),
 			{
 				projectPath: "/tmp/p",
+				startedAtMs: expect.any(Number),
 				route: routeAuthority,
 				presentationWorktree: {
 					kind: "dedicated",
@@ -850,7 +855,12 @@ describe("runCanonicalAddAgentPresenting", () => {
 		);
 		expect(presentManagedRunInBackground).toHaveBeenCalledWith(
 			expect.objectContaining({ agentId: "agent-history-1" }),
-			{ projectPath: "/tmp/p", route: routeAuthority, presentationWorktree },
+			{
+				projectPath: "/tmp/p",
+				startedAtMs: expect.any(Number),
+				route: routeAuthority,
+				presentationWorktree,
+			},
 		);
 	});
 

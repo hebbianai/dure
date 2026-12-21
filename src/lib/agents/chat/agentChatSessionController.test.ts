@@ -14,6 +14,7 @@ import type {
 	DureAgentConversationClient,
 } from "@/lib/ipc/dureAgentConversation";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import { backendWithoutDeliverInput } from "@/test/agentConversationClientFixture";
 import { testDureBackendRouteAuthority } from "@/test/dureBackendRouteFixtures";
 import {
 	type AgentChatSubmission,
@@ -220,6 +221,11 @@ function client(
 			throw new Error("Unexpected automatic continuation in this fixture");
 		},
 		startTurn: vi.fn(async () => "accepted" as const),
+		deliverInput: vi.fn<DureAgentConversationClient["deliverInput"]>(
+			async () => {
+				throw backendWithoutDeliverInput();
+			},
+		),
 		steerTurn: vi.fn(async () => {}),
 		answerPending: vi.fn(async () => {}),
 		interruptTurn: vi.fn(async () => {}),
@@ -3394,28 +3400,16 @@ describe("whose message the backend is told an input is", () => {
 		expect(origins(boundary.transport.enqueueTurn)).toEqual(["person"]);
 	});
 
-	it("sends text again unmarked, and Retry keeps each retained input's origin", async () => {
-		// The last message after an account handoff, which an agent's pane
-		// action can send too.
-		const resent = client();
-		await (await started(resent)).resend("finish the report");
-		expect(origins(resent.transport.startTurn)).toEqual([undefined]);
-		for (const [action, origin] of [
-			["send", "person"],
-			["resend", undefined],
-		] as const) {
-			const fixture = client();
-			vi.mocked(fixture.transport.startTurn).mockRejectedValueOnce(
-				new Error("response lost"),
-			);
-			const controller = await started(fixture);
-			await expect(controller[action]("first")).rejects.toThrow(
-				"response lost",
-			);
-			await controller.retryTurn();
-			expect(origins(fixture.transport.startTurn)).toEqual([origin, origin]);
-			controller.stop();
-		}
+	it("Retry keeps the retained input's origin", async () => {
+		const fixture = client();
+		vi.mocked(fixture.transport.startTurn).mockRejectedValueOnce(
+			new Error("response lost"),
+		);
+		const controller = await started(fixture);
+		await expect(controller.send("first")).rejects.toThrow("response lost");
+		await controller.retryTurn();
+		expect(origins(fixture.transport.startTurn)).toEqual(["person", "person"]);
+		controller.stop();
 	});
 
 	it("never marks input from a sender outside the pane, such as dure send", async () => {
@@ -4053,5 +4047,202 @@ describe("goal observation and writes", () => {
 		).toBe(true);
 		expect(controller.getSnapshot().page?.goal).toEqual(next.page.goal);
 		controller.stop();
+	});
+});
+
+describe("input whose backend decides where it goes (deliver_input)", () => {
+	/** The input each `deliver_input` request carried, without the runtime. */
+	const asked = (fixture: ReturnType<typeof client>) =>
+		vi
+			.mocked(fixture.transport.deliverInput)
+			.mock.calls.map(([{ turnId, clientMessageId, input }, , origin]) => ({
+				turnId,
+				clientMessageId,
+				input,
+				origin,
+			}));
+	const untouched = (fixture: ReturnType<typeof client>) => {
+		const { startTurn, steerTurn, enqueueTurn, answerPending } =
+			fixture.transport;
+		for (const write of [startTurn, steerTurn, enqueueTurn, answerPending])
+			expect(write).not.toHaveBeenCalled();
+	};
+
+	it("asks the backend once for each input and reports where it went", async () => {
+		for (const [page, answer, reported] of [
+			[read(), "started", "sent"],
+			[running(), "steered", "steered"],
+			[running(), "queued", "queued"],
+			[read(), "relaunching", "queued"],
+		] as const) {
+			const fixture = client(page);
+			vi.mocked(fixture.transport.deliverInput).mockResolvedValue(answer);
+			const controller = await started(fixture);
+			expect(await controller.deliverFromSender("hello")).toBe(reported);
+			await controller.send("from the person");
+			expect(asked(fixture)).toMatchObject([
+				{ input: "hello", origin: undefined },
+				{ input: "from the person", origin: "person" },
+			]);
+			// Each is a new input with IDs of its own, even while a turn runs.
+			const [first, second] = asked(fixture);
+			expect(second!.clientMessageId).not.toBe(first!.clientMessageId);
+			expect(first!.turnId).not.toBe("turn-1");
+			untouched(fixture);
+			expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+			controller.stop();
+		}
+	});
+
+	it("asks again under the same IDs on Retry when it could not confirm the input", async () => {
+		for (const unknown of [
+			new Error("response lost"),
+			"unconfirmed" as const,
+		]) {
+			const fixture = client(running());
+			const deliver = vi.mocked(fixture.transport.deliverInput);
+			if (unknown instanceof Error) deliver.mockRejectedValueOnce(unknown);
+			else deliver.mockResolvedValueOnce(unknown);
+			deliver.mockResolvedValueOnce("steered");
+			const controller = await started(fixture);
+			await expect(controller.send("hello")).rejects.toThrow();
+			expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+			expect(storedSubmissions.size).toBe(1);
+
+			await controller.retryTurn();
+			const [first, again] = asked(fixture);
+			expect(again).toEqual(first);
+			expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+			expect(storedSubmissions.size).toBe(0);
+			untouched(fixture);
+			controller.stop();
+		}
+	});
+
+	it("settles a lost answer by what the backend kept: a steer, or a copy the person withdrew", async () => {
+		// Steered: the backend keeps it under the running turn's ID.
+		const steered = client(running());
+		const lost = vi.mocked(steered.transport.deliverInput);
+		lost.mockRejectedValueOnce(new Error("response lost"));
+		const controller = await started(steered);
+		await expect(controller.send("hello")).rejects.toThrow("response lost");
+		const [request] = lost.mock.calls[0]!;
+		vi.mocked(steered.transport.inspectInput).mockResolvedValue({
+			kind: "turn",
+			intent: { ...request, turnId: "turn-1" },
+			state: "accepted",
+		});
+		await controller.retryTurn();
+		expect(lost).toHaveBeenCalledOnce();
+		expect(storedSubmissions.size).toBe(0);
+		controller.stop();
+
+		// Queued under its second ID after a refused steer, then withdrawn.
+		const withdrawn = client(running());
+		vi.mocked(withdrawn.transport.deliverInput)
+			.mockRejectedValueOnce(new Error("response lost"))
+			.mockResolvedValueOnce("withdrawn");
+		const again = await started(withdrawn);
+		await expect(again.send("hello")).rejects.toThrow("response lost");
+		await again.retryTurn();
+		expect(withdrawn.transport.deliverInput).toHaveBeenCalledTimes(2);
+		expect(again.getSnapshot().retryTurnAvailable).toBe(false);
+		expect(storedSubmissions.size).toBe(0);
+		untouched(withdrawn);
+	});
+
+	it("asks again under the same IDs for an input retained before the app restarted", async () => {
+		const retained: AgentChatSubmission = {
+			agentId: "agent-1",
+			kind: "start",
+			routeAuthority: ROUTE_AUTHORITY,
+			inputOrigin: "person",
+			request: {
+				schemaVersion: 1,
+				interactionSessionId: "interaction-1",
+				runtime: { runtimeGeneration: "runtime-1", providerEpoch: "query-1" },
+				turnId: "chat-turn-earlier",
+				clientMessageId: "chat-message-earlier",
+				input: "sent before the restart",
+				requestedAtMs: 1,
+			},
+		};
+		storedSubmissions.set(agentChatSubmissionKey(retained), retained);
+		const fixture = client();
+		vi.mocked(fixture.transport.deliverInput).mockResolvedValue("started");
+		const controller = await started(fixture);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(true);
+
+		await controller.retryTurn();
+		expect(asked(fixture)).toEqual([
+			{
+				turnId: "chat-turn-earlier",
+				clientMessageId: "chat-message-earlier",
+				input: "sent before the restart",
+				origin: "person",
+			},
+		]);
+		expect(storedSubmissions.size).toBe(0);
+		untouched(fixture);
+	});
+
+	it("does not send again an input the person withdrew from the queue", async () => {
+		const fixture = client();
+		const deliver = vi.mocked(fixture.transport.deliverInput);
+		deliver.mockRejectedValueOnce(new Error("response lost"));
+		const controller = await started(fixture);
+		await expect(controller.send("hello")).rejects.toThrow("response lost");
+		// The backend had queued it, and the person took it back.
+		const [request] = deliver.mock.calls[0]!;
+		fixture.queued.set(request.clientMessageId, {
+			intent: request,
+			state: "canceled",
+			timelineCursor: { epoch: "timeline-1", sequence: 9 },
+		});
+
+		await controller.retryTurn();
+		expect(deliver).toHaveBeenCalledOnce();
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+		untouched(fixture);
+	});
+
+	it("leaves an approval that waits to the person", async () => {
+		const page = running();
+		if (page.type !== "page") throw new Error("expected page");
+		page.page.pendingRequests = [
+			{
+				interactionSessionId: "interaction-1",
+				runtime: page.page.binding.runtime,
+				request: {
+					requestId: "approval-1",
+					kind: "permission",
+					turnId: "turn-1",
+					clientMessageId: "message-1",
+					payload: {},
+					createdAtMs: 1,
+				},
+			},
+		];
+		const fixture = client(page);
+		vi.mocked(fixture.transport.deliverInput).mockResolvedValue("queued");
+		const controller = await started(fixture);
+		await controller.send("yes, go ahead");
+		expect(asked(fixture)).toMatchObject([{ input: "yes, go ahead" }]);
+		expect(controller.getSnapshot().page?.pendingRequests).toHaveLength(1);
+		untouched(fixture);
+	});
+
+	it("follows the client's own rule on a backend without the operation, and retains nothing twice", async () => {
+		const busy = client(running());
+		const controller = await started(busy);
+		await controller.send("also");
+		expect(busy.transport.deliverInput).toHaveBeenCalledOnce();
+		expect(inputs(busy.transport.steerTurn)).toEqual(["also"]);
+		expect(controller.getSnapshot().retryTurnAvailable).toBe(false);
+		expect(storedSubmissions.size).toBe(0);
+		const idle = client();
+		await (await started(idle)).send("hello");
+		expect(inputs(idle.transport.startTurn)).toEqual(["hello"]);
+		expect(storedSubmissions.size).toBe(0);
 	});
 });

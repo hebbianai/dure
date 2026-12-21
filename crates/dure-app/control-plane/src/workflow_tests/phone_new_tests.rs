@@ -1,0 +1,154 @@
+//! The approved hub bridge checks against the real Run journal.
+use super::*;
+use crate::phone_hub::test_support;
+use dure_hub_protocol::agent_spawn::{Ask, Failure};
+use dure_phone_hub::agent_spawn::AgentSpawnBackend;
+use dure_phone_hub::permission::{Asks, PhonePermission};
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, Ordering},
+};
+
+struct Started(FakeLauncher);
+impl workflow_launch::CredentialAwareWorkflowSessionLauncher for Started {
+    fn launch_with_provider_state(
+        &self,
+        request: WorkflowSessionLaunchRequestV1,
+        environment: hmux_client::ProviderStateEnvironment,
+        predecessor: Option<hmux_client::PresentationCheckpointPredecessor>,
+    ) -> WorkflowSessionLaunchFutureV1 {
+        workflow_launch::CredentialAwareWorkflowSessionLauncher::launch_with_provider_state(
+            &self.0,
+            request,
+            environment,
+            predecessor,
+        )
+    }
+    fn observe_launch_prompt(
+        &self,
+        _: WorkflowSessionGenerationV1,
+        _: workflow_launch::LaunchPromptWatch,
+    ) -> workflow_launch::LaunchPromptObservationFuture<'_> {
+        Box::pin(async { Some(workflow_launch::LaunchPromptObservation::TakenUp) })
+    }
+}
+
+async fn backend() -> (TempDir, Arc<ServiceState>, FakeLauncher) {
+    let (root, mut state, launcher, _) = fixture(vec![LaunchOutcome::Succeed]).await;
+    state.credential_aware_workflow_launcher = Arc::new(Started(launcher.clone()));
+    make_fixture_mutation_authority(&mut state);
+    state.phone_hub.host(Weak::new()).await.unwrap();
+    (root, Arc::new(state), launcher)
+}
+async fn ask(
+    state: &Arc<ServiceState>,
+    kind: Ask,
+    body: Value,
+    permission: PhonePermission,
+) -> Result<Value, Failure> {
+    let bridge = test_support::new_agents(state);
+    tokio::task::spawn_blocking(move || {
+        bridge.request(
+            kind,
+            body,
+            None,
+            Duration::from_secs(30),
+            if kind == Ask::Start {
+                Asks::Writes(&permission)
+            } else {
+                Asks::Reads
+            },
+        )
+    })
+    .await
+    .unwrap()
+}
+fn note() -> Value {
+    json!({"schemaVersion":1,"idempotencyKey":"phone-new-one","note":"Write release notes","providerId":"codex",
+        "place":{"kind":"no_project"}})
+}
+fn status() -> Value {
+    json!({"schemaVersion":1,"idempotencyKey":"phone-new-one","includeStart":true})
+}
+
+#[tokio::test]
+async fn new_is_offered_by_the_running_backend_that_declares_its_capability() {
+    let (_root, state, _, _) = fixture(vec![]).await;
+    assert!(
+        control_plane_capabilities()
+            .iter()
+            .any(|cap| cap == "agent_spawn.start.v1")
+    );
+    let state = Arc::new(state);
+    let bridge = test_support::new_agents(&state);
+    assert!(bridge.offered());
+    drop(state);
+    assert!(!bridge.offered());
+}
+
+#[tokio::test]
+async fn revocation_between_offer_and_start_prevents_all_effects() {
+    let (_root, state, launcher) = backend().await;
+    let paired = Arc::new(AtomicBool::new(true));
+    let permission = PhonePermission::told_by({
+        let paired = Arc::clone(&paired);
+        move || paired.load(Ordering::SeqCst)
+    });
+    assert!(test_support::new_agents(&state).offered());
+    ask(
+        &state,
+        Ask::Offer,
+        json!({"schemaVersion":1}),
+        permission.clone(),
+    )
+    .await
+    .unwrap();
+    paired.store(false, Ordering::SeqCst);
+    let failure = ask(&state, Ask::Start, note(), permission)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, "phone_not_paired");
+    assert!(launcher.requests().is_empty());
+    assert!(!state.agent_directory_root.exists());
+}
+
+#[tokio::test]
+async fn a_same_key_retry_returns_the_same_agent_and_conversation() {
+    let (_root, state, launcher) = backend().await;
+    let first = ask(&state, Ask::Start, note(), PhonePermission::always())
+        .await
+        .unwrap();
+    assert_eq!(first["receipt"]["state"], "succeeded", "{first}");
+    let again = ask(&state, Ask::Start, note(), PhonePermission::always())
+        .await
+        .unwrap();
+    assert_eq!(
+        first["receipt"]["plan"]["agentId"],
+        again["receipt"]["plan"]["agentId"]
+    );
+    assert_eq!(first["conversation"], again["conversation"]);
+    assert_eq!(launcher.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn status_before_and_after_first_note_commit_keeps_its_identity() {
+    let (_root, state, _) = backend().await;
+    let before = ask(&state, Ask::Status, status(), PhonePermission::always())
+        .await
+        .unwrap();
+    assert!(before["receipt"].is_null());
+    assert!(before["conversation"].is_null());
+    let sent = ask(&state, Ask::Start, note(), PhonePermission::always())
+        .await
+        .unwrap();
+    let after = ask(&state, Ask::Status, status(), PhonePermission::always())
+        .await
+        .unwrap();
+    assert_eq!(
+        after["receipt"]["plan"]["agentId"],
+        sent["receipt"]["plan"]["agentId"]
+    );
+    assert_eq!(after["conversation"], sent["conversation"]);
+    assert_eq!(after["place"], sent["place"]);
+    assert!(after["conversation"]["seq"].as_u64().is_some());
+}

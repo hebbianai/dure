@@ -19,6 +19,7 @@ import { type HubProbeSession, ipc } from "./ipc";
 import { personalCommands } from "./personalCommands";
 import { keepDraft, keepTalk, keptDraft, keptTalk, putBack, type Unsent } from "./personalKept";
 import { type RemoteSession, sessionTitle } from "./sessions";
+import { seenPictures } from "./talkFiles";
 import { createTalkView } from "./talkView";
 
 /** The computer's row a chat-only screen opened from. */
@@ -39,6 +40,8 @@ interface ChatOnlyController {
   setVisible(visible: boolean): void;
   /** Its computer told of a change in what agents said to the person. */
   told?(): void;
+  /** Settles once what it sends went, or didn't. None: nothing is on its way. */
+  sent?(): Promise<void> | undefined;
   dispose(): void;
 }
 
@@ -55,6 +58,9 @@ function talkOf({ source, row }: RecentListRow, deps: ChatOnlyDeps): ChatOnlyCon
       write: (draft) => keepDraft(localStorage, source.id, row.conversation, draft),
     },
     copyText: deps.copyText,
+    showFile: personalCommands.showReceivedFile,
+    pictures: seenPictures,
+    holdBack: deps.holdBack,
   });
 }
 
@@ -98,7 +104,9 @@ interface ChatOnlyDeps {
 /**
  * The chat of the chat-only screen that is up: made when its screen is
  * drawn, kept across renders while that row's screen stays up, and let go
- * once another screen is up.
+ * once another screen is up. One left while an answer is on its way, which
+ * with files takes a while, goes on until that went, and is the one that shows
+ * again when its row is opened meanwhile.
  */
 export function createChatOnlyScreens(deps: ChatOnlyDeps) {
   let kept: { readonly key: string; readonly hubId: string; readonly chat: ChatOnlyController } | undefined;
@@ -106,11 +114,24 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     "talk" in screen
       ? screen.talk.key
       : JSON.stringify([screen.source.id, screen.source.boxId, screen.session.session_id]);
+  /** Those left while an answer is on its way, by their rows' keys. */
+  const leaving = new Map<string, ChatOnlyController>();
   const letGo = () => {
     if (!kept) return;
-    kept.chat.dispose();
+    const { key, chat } = kept;
     kept = undefined;
     deps.talking(undefined);
+    const sent = chat.sent?.();
+    if (!sent) return chat.dispose();
+    chat.setVisible(false);
+    leaving.set(key, chat);
+    void sent.then(() => end(key, chat));
+  };
+  /** Ends one that was left, unless its row was opened again. */
+  const end = (key: string, chat = leaving.get(key)) => {
+    if (!chat || leaving.get(key) !== chat) return;
+    leaving.delete(key);
+    chat.dispose();
   };
   return {
     render(screen: ChatOnlyScreen, back: () => void): HTMLElement {
@@ -118,7 +139,8 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       if (kept?.key !== key) {
         letGo();
         const { source } = "talk" in screen ? screen.talk : screen;
-        kept = { key, hubId: source.id, chat: chatOf(screen, deps) };
+        kept = { key, hubId: source.id, chat: leaving.get(key) ?? chatOf(screen, deps) };
+        leaving.delete(key);
         if ("talk" in screen) deps.talking(source.id);
       }
       const { chat } = kept;
@@ -142,9 +164,12 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
     },
     /** An answer typed on an alert was not sent: it goes into the conversation's
      * field. One that is open is made again, to show it. */
-    putBack(hubId: string, conversation: string, unsent: Unsent): void {
-      if (kept?.key === recentKey(hubId, conversation)) letGo();
+    putBack(hubId: string, conversation: string, unsent: Unsent): boolean {
+      const key = recentKey(hubId, conversation);
+      if (kept?.key === key) letGo();
+      end(key);
       putBack(localStorage, hubId, conversation, unsent);
+      return keptDraft(localStorage, hubId, conversation)?.text.includes(unsent.text) === true;
     },
     /** This computer told of a change in what agents said to the person. */
     told(hubId: string): void {
@@ -156,6 +181,9 @@ export function createChatOnlyScreens(deps: ChatOnlyDeps) {
       if (!screen || kept?.key !== keyOf(screen)) letGo();
       kept?.chat.setVisible(true);
     },
-    dispose: letGo,
+    dispose(): void {
+      letGo();
+      for (const key of [...leaving.keys()]) end(key);
+    },
   };
 }

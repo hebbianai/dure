@@ -49,13 +49,27 @@ pub(crate) trait Relay {
     fn on_agent(&mut self, message: Value) -> Result<Vec<Output>, Error>;
 }
 
-/// Runs `--endpoint <PATH> -- <AGENT> [ARGS...]` until the agent exits.
+/// Runs `[--account <PROVIDER>] --endpoint <PATH> -- <AGENT> [ARGS...]` until
+/// the agent exits. With `--account`, an agent launched on one of
+/// `PROVIDER`'s Dure accounts runs on it, as every process Dure starts on the
+/// account does (`provider_account_process::apply_account_invocation`).
 pub(crate) async fn run(
     agent: &str,
     mut arguments: impl Iterator<Item = OsString>,
     mut relay: impl Relay,
 ) -> Result<(), Error> {
-    if arguments.next().as_deref() != Some(OsStr::new("--endpoint")) {
+    let mut flag = arguments.next();
+    let mut account = None;
+    if flag.as_deref() == Some(OsStr::new("--account")) {
+        account = Some(
+            arguments
+                .next()
+                .and_then(|provider| provider.into_string().ok())
+                .ok_or_else(|| format!("{agent} account provider missing"))?,
+        );
+        flag = arguments.next();
+    }
+    if flag.as_deref() != Some(OsStr::new("--endpoint")) {
         return Err(format!("{agent} driver requires --endpoint").into());
     }
     let endpoint = PathBuf::from(
@@ -75,7 +89,11 @@ pub(crate) async fn run(
         return Err(format!("{agent} executable must be absolute").into());
     }
     crate::private_driver_socket::validate_socket_target(&endpoint)?;
-    let mut child = Command::new(executable)
+    let mut command = Command::new(executable);
+    if let Some(provider) = account {
+        on_account(&mut command, &provider)?;
+    }
+    let mut child = command
         .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -169,6 +187,21 @@ pub(crate) async fn run(
     writer.abort();
     crate::private_driver_socket::cleanup_socket(&endpoint);
     result
+}
+
+/// Moves `command` onto the account of `provider` that the launch's state
+/// environment selects, if any. Hmux keeps only folder variables there, so
+/// the account row's other variables are this driver's to add.
+fn on_account(command: &mut Command, provider: &str) -> Result<(), Error> {
+    let invocation = dure_app::provider_account_invocation_v1(provider)
+        .ok_or_else(|| format!("{provider} has no account invocation"))?;
+    let variable = invocation.state_variable();
+    let values = std::env::var(variable)
+        .map(|folder| BTreeMap::from([(variable.to_owned(), folder)]))
+        .unwrap_or_default();
+    let environment = hmux_client::ProviderStateEnvironment::new(values)?;
+    crate::provider_account_process::apply_account_invocation(command, provider, &environment);
+    Ok(())
 }
 
 async fn deliver(

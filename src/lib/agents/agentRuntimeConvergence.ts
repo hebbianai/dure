@@ -1,49 +1,24 @@
-import type { AgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
-import { sameAgentExecutionProfileV1 } from "@/lib/agents/chat/agentConversationContract";
-import type {
-	DureAgentRuntimeInspectResultV1,
-	DureAgentRuntimeLaunchSelectionTargetV1,
+import {
+	DureAgentRuntimeChangeRefusal,
+	type DureAgentRuntimeInspectResultV1,
 } from "@/lib/ipc/dureAgentRuntime";
-
-interface RuntimeConvergenceTarget {
-	interactionProfile: "native_cli" | "structured_protocol";
-	executionProfile?: AgentExecutionProfileV1;
-	launchSelection?: DureAgentRuntimeLaunchSelectionTargetV1;
-}
+import type { DureAgentRuntimeObservationClient } from "@/lib/ipc/dureAgentRuntimeObservationClient";
+import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
+import type { DureBackendRouteAuthorityV1 } from "@/lib/ipc/dureBackendRoute";
+import {
+	clearsBySwitchingAgain,
+	ownLoginFailure,
+} from "../../../cli/lib/contracts/agent-login-failures.mjs";
+import type {
+	AgentRuntimeChange,
+	AgentRuntimeChangeOutcome,
+} from "../../../cli/lib/contracts/agent-runtime.mjs";
 
 interface RuntimeConvergenceOptions {
-	target?: RuntimeConvergenceTarget;
 	/** Explicit reads must not wait forever on a backend transition. */
 	maxInspections?: number;
 	shouldContinue?: () => boolean;
 	wait?: (milliseconds: number) => Promise<void>;
-	onTransitioning?: (
-		observation: Extract<
-			DureAgentRuntimeInspectResultV1,
-			{ state: "transitioning" }
-		>,
-	) => void;
-}
-
-function matchesTarget(
-	observation: Extract<DureAgentRuntimeInspectResultV1, { state: "stable" }>,
-	target: RuntimeConvergenceTarget,
-) {
-	const requestedLaunch = target.launchSelection;
-	return (
-		observation.interactionProfile === target.interactionProfile &&
-		(!target.executionProfile ||
-			sameAgentExecutionProfileV1(
-				observation.executionProfile,
-				target.executionProfile,
-			)) &&
-		(!requestedLaunch ||
-			(observation.launchSelection.model === requestedLaunch.model &&
-				observation.launchSelection.effort === requestedLaunch.effort &&
-				(requestedLaunch.permissionMode === undefined ||
-					observation.launchSelection.permissionMode ===
-						requestedLaunch.permissionMode)))
-	);
 }
 
 const defaultWait = (milliseconds: number) =>
@@ -71,7 +46,6 @@ export async function observeRuntimeConvergence<
 		inspections += 1;
 		if (!shouldContinue()) return undefined;
 		if (observation.state === "transitioning") {
-			options.onTransitioning?.(observation);
 			if (inspections >= maxInspections) return undefined;
 			await wait(retryDelayMs);
 			retryDelayMs = Math.min(retryDelayMs * 2, 1_000);
@@ -82,12 +56,59 @@ export async function observeRuntimeConvergence<
 	return undefined;
 }
 
-export function runtimeObservationMatchesTarget(
-	observation: DureAgentRuntimeInspectResultV1,
-	target: RuntimeConvergenceTarget,
-): observation is Extract<
-	DureAgentRuntimeInspectResultV1,
-	{ state: "stable" }
-> {
-	return observation.state === "stable" && matchesTarget(observation, target);
+/** What a change that `failure` left unconfirmed became, read as above, by
+ * the classifier `dure` reads it with (#2662, #2877): its runtime once that
+ * is the change's result. Otherwise it rejects: with the backend's refusal as
+ * a DureAgentRuntimeChangeRefusal when the runtime is still where the change
+ * was asked from, so nothing changed; with `failure` as it is when the change
+ * may still finish, or the backend did not answer, as a request lost on its
+ * way may still run. */
+export async function observeRuntimeChange(
+	client: Pick<DureAgentRuntimeObservationClient, "inspectChange">,
+	read: { agentId: string; routeAuthority: DureBackendRouteAuthorityV1 },
+	change: AgentRuntimeChange,
+	failure: unknown,
+	maxInspections: number,
+) {
+	const last: { outcome: AgentRuntimeChangeOutcome } = { outcome: "unknown" };
+	const converged = await observeRuntimeConvergence(
+		{
+			inspect: async () => {
+				const answer = await client.inspectChange(
+					read.agentId,
+					read.routeAuthority,
+					change,
+				);
+				last.outcome = answer.outcome;
+				return answer.observed;
+			},
+		},
+		read.agentId,
+		{ maxInspections },
+	).catch(() => {
+		last.outcome = "unknown";
+		return undefined;
+	});
+	if (converged?.state === "stable" && last.outcome === "completed") {
+		return converged;
+	}
+	if (
+		last.outcome === "not_changed" &&
+		failure instanceof DureBackendRequestError &&
+		failure.failure.kind === "operation"
+	) {
+		throw new DureAgentRuntimeChangeRefusal(failure);
+	}
+	throw failure;
 }
+
+/** Sends a change that names a login, and once more when the backend refused
+ * that login as added again since the change read it, and nothing changed:
+ * #2877's "changed since I looked". Sent anew, it reads the login anew (#2662). */
+export const sendOnceMoreForANewLogin = <T>(send: () => Promise<T>) =>
+	send().catch((error: unknown) =>
+		error instanceof DureAgentRuntimeChangeRefusal &&
+		clearsBySwitchingAgain(ownLoginFailure(error.code))
+			? send()
+			: Promise.reject(error),
+	);

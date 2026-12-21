@@ -39,6 +39,7 @@ mod agent_mutes;
 mod agent_names;
 mod agent_person_inputs;
 mod agent_queue;
+mod agent_queued_steer;
 mod agent_read_marks;
 mod agent_recovery;
 mod agent_recovery_pin;
@@ -101,6 +102,7 @@ pub use orchestration::{
     OrchestrationDispatchContextResolutionV1, OrchestrationDispatchGenerationV1,
     OrchestrationDispatchSessionInspectionReceiptV1, OrchestrationDispatchSessionRebindReceiptV1,
     OrchestrationDispatchSessionRebindRequestV1, OrchestrationManagedCreateKeyStateV1,
+    message_progress::OrchestrationMessageProgressV1,
     session_identity as orchestration_session_identity, wake_messages::WokenInteractionV1,
     wake_retries::QueuedOrchestrationWakeV1,
 };
@@ -771,13 +773,14 @@ impl AgentTimelineStore for SqliteDomainStore {
         ))
     }
 
-    fn record_agent_steer_intent<'a>(
+    fn record_agent_steer_intent_from<'a>(
         &'a self,
         intent: &'a dure_app::AgentStartTurnIntentV1,
         origin: Option<dure_app::AgentInputOriginV1>,
+        notice: Option<&'a dure_app::AgentNoticeV1>,
     ) -> DomainStoreFuture<'a, dure_app::AgentTurnEffectReceiptV1> {
         Box::pin(agent_timeline::record_steer_intent(
-            &self.pool, intent, origin,
+            &self.pool, intent, origin, notice,
         ))
     }
 

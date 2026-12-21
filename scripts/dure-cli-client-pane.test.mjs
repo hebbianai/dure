@@ -259,45 +259,94 @@ describe("Dure Space creation CLI", () => {
   });
 });
 
-describe("Dure Chat failed-message action", () => {
+describe("Dure Chat failed-turn action", () => {
   it.each(["sent", "refused", "unavailable"])("runs the real CLI through the shared action handler (%s)", async (outcome) => {
     let calls = 0;
-    const paneId = "pane-retained-message";
+    const paneId = "pane-failed-turn";
     const remove = registerPaneActions({
       ...chatPaneActionEntry(
-        { paneId, agentId: "agent-resend", interactionSessionId: "chat-resend" },
+        { paneId, agentId: "agent-handoff", interactionSessionId: "chat-handoff" },
         { phase: "ready", reconnecting: false, activeTurn: undefined, interrupting: false, locked: false, error: undefined },
-        { interrupt: async () => {}, ...(outcome === "unavailable" ? {} : { resendLastMessage: {
-          failureId: "failure-retained",
-          run: async () => {
-            calls++;
-            if (outcome === "refused") throw new Error("agent_chat_turn_already_pending");
-          },
+        { interrupt: async () => {}, ...(outcome === "unavailable" ? {} : { handoff: async () => {
+          calls++;
+          if (outcome === "refused") throw new Error("credential_reference_unavailable");
         } }) },
       ), owner: {},
     });
     try {
       const fixture = await fixtureClient(async ({ body }) => {
         let response;
-        await dispatchCliPaneActionRequest({ reqId: "resend-process", action: "pane.act", params: body }, {
+        await dispatchCliPaneActionRequest({ reqId: "handoff-process", action: "pane.act", params: body }, {
           claim: async () => true, complete: async (_id, result) => { response = result; },
           isFallbackWindow: () => false, delay: async () => {},
         });
         return { status: 200, body: response };
       });
-      const result = await runCli(["client", "pane", "act", paneId, "resend_last_message", "--idempotency-key", "resend-exact-1", "--json"], fixture.environment);
+      const result = await runCli(["client", "pane", "act", paneId, "handoff", "--idempotency-key", "handoff-exact-1", "--json"], fixture.environment);
       expect(fixture.requests).toEqual([expect.objectContaining({ url: "/pane/act", body: {
-        targetPanelId: paneId, actionId: "resend_last_message", idempotencyKey: "resend-exact-1",
+        targetPanelId: paneId, actionId: "handoff", idempotencyKey: "handoff-exact-1",
       } })]);
       expect(calls).toBe(outcome === "unavailable" ? 0 : 1);
       if (outcome === "sent") {
         expect(result.code, result.stderr).toBe(0);
-        expect(JSON.parse(result.stdout).pane).toMatchObject({ paneId, invoked: "resend_last_message" });
+        expect(JSON.parse(result.stdout).pane).toMatchObject({ paneId, invoked: "handoff" });
       } else {
         expect(result.code).toBe(2);
         expect(JSON.parse(result.stderr).error.code).toBe(outcome === "refused" ? "pane_action_failed" : "pane_action_unavailable");
       }
     } finally { remove(); }
+  });
+});
+
+describe("Work list commands", () => {
+  const agentId = "agent-12345678aaaaaaaa";
+  const conversationId = "cnv-123456789bbbbbbb";
+  const row = { profile: "server", agentId, conversationId, hidden: false, unread: true, pinned: true };
+
+  it("uses a single connected-client call, with short IDs in text and full IDs in JSON", async () => {
+    const fixture = await fixtureClient(({ body }) => ({ status: 200, body: {
+      ok: true, work: { schemaVersion: 1, operation: body.operation, rows: [{ ...row, section: body.section }] },
+    } }), ["work.list_v1"]);
+    const list = await runCli(["client", "work", "list"], fixture.environment);
+    expect(list.code, list.stderr).toBe(0);
+    expect(list.stdout).toContain("agent 12345678a · conversation 123456789");
+    expect(list.stdout).not.toContain(agentId);
+    expect(list.stdout).toContain("pinned");
+    const move = await runCli(["client", "work", "set", "123456789", "--section", "My work", "--profile", "server", "--json"], fixture.environment);
+    expect(move.code, move.stderr).toBe(0);
+    expect(JSON.parse(move.stdout)).toMatchObject({ work: { rows: [{ ...row, section: "My work" }] } });
+    expect(fixture.requests).toMatchObject([
+      { url: "/work/list", body: { schemaVersion: 1, operation: "list" } },
+      { url: "/work/list", body: { schemaVersion: 1, operation: "move", id: "123456789", profile: "server", section: "My work" } },
+    ]);
+  });
+
+  it("does not report a different target or retry an uncertain change", async () => {
+    const fixture = await fixtureClient(() => ({ status: 200, body: {
+      ok: true, work: { schemaVersion: 1, operation: "hide", rows: [row] },
+    } }), ["work.list_v1"]);
+    const wrong = await runCli(["client", "work", "set", "aaaaaaaa", "--hide", "--json"], fixture.environment);
+    expect(JSON.parse(wrong.stderr)).toMatchObject({ error: { code: "client_response_invalid" } });
+    expect(fixture.requests).toHaveLength(1);
+  });
+
+  it("maps one change per request and never guesses between two writes", () => {
+    const parse = (...flags) => parseClientPresentationCommand(["work", "set", agentId, ...flags]);
+    for (const [flag, operation] of Object.entries({
+      "--pin": "pin", "--no-pin": "unpin", "--ungroup": "ungroup", "--hide": "hide",
+      "--show": "restore", "--read": "read", "--unread": "unread",
+    })) expect(parse(flag).body).toEqual({ schemaVersion: 1, id: agentId, operation });
+    expect(() => parse("--pin", "--no-pin")).toThrow("one change");
+    expect(() => parse("--section", "Build", "--read")).toThrow("one change");
+  });
+
+  it("sends nothing for a missing change or an older app", async () => {
+    const fixture = await fixtureClient(undefined, []);
+    const missing = await runCli(["client", "work", "set", agentId, "--json"], fixture.environment);
+    expect(missing.code).toBe(2);
+    const old = await runCli(["client", "work", "set", conversationId, "--read", "--json"], fixture.environment);
+    expect(JSON.parse(old.stderr)).toMatchObject({ kind: "dure.client_work.error", error: { code: "client_capability_missing" } });
+    expect(fixture.requests).toHaveLength(0);
   });
 });
 

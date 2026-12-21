@@ -236,3 +236,12 @@ impl Phone {
             .unwrap()
     }
 }
+
+/// The New bridge, admitted on the same phone slots as conversation commands.
+pub(crate) fn new_agents(
+    state: &Arc<crate::ServiceState>,
+) -> impl dure_phone_hub::agent_spawn::AgentSpawnBackend + use<> {
+    super::new_agents::NewAgents::new(Arc::new(super::chats::BackendChats::new(Arc::downgrade(
+        state,
+    ))))
+}

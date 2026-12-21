@@ -20,6 +20,8 @@ fn a_command_keeps_its_shape() {
         mentions: vec![principal("prn-theo")],
         attachments: Vec::new(),
         client_id: ClientId::new("c-1").expect("valid"),
+        ask: None,
+        answers: None,
         signed: None,
     };
     let document = json!({
@@ -125,6 +127,8 @@ fn a_field_a_newer_peer_adds_is_ignored_and_one_it_omits_takes_its_default() {
             mentions: Vec::new(),
             attachments: Vec::new(),
             client_id: ClientId::new("c-1").expect("valid"),
+            ask: None,
+            answers: None,
             signed: None,
         }
     );
@@ -644,6 +648,8 @@ fn what_files_add_keeps_its_shape_and_no_document_is_an_upload() {
         mentions: Vec::new(),
         attachments: vec![file.clone()],
         client_id: ClientId::new("c-1").expect("valid"),
+        ask: None,
+        answers: None,
         signed: None,
     };
     let document = json!({
@@ -1290,6 +1296,7 @@ fn a_refusal_and_an_answer_say_what_they_are() {
     // A timeline's page does not say whether a thread is followed.
     let timeline = MessagePage {
         messages: Vec::new(),
+        receipts: Vec::new(),
         more: false,
         following: None,
     };

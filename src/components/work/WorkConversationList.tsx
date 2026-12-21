@@ -1,45 +1,79 @@
-import { Bot, Paperclip } from "lucide-react";
+import { ChevronRight, Paperclip, Pin, TriangleAlert } from "lucide-react";
+import { useMemo, useState } from "react";
 import { AgentActivityGlyph } from "@/components/agents/AgentActivityGlyph";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
-import { SectionHeaderRow } from "@/components/sidebar/SidebarItems";
 import { SidebarScrollArea } from "@/components/ui/scroll-area";
+import { WorkListHead } from "@/components/work/WorkListHead";
+import { WorkNewRow } from "@/components/work/WorkNewRow";
+import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
+import { useWorkFound } from "@/components/work/useWorkFound";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { dayLabel } from "@/lib/team/teamTime";
 import { clockTime, daysBefore } from "@/lib/ui/moment";
 import { cn } from "@/lib/utils";
+import { rowMarkState } from "@/lib/work/conversationList";
 import { useWorkConversationStore } from "@/lib/work/workConversationStore";
+import { workShortIds } from "@/lib/work/workIdentity";
+import { clearWorkReminder } from "@/lib/work/workListActions";
+import { useWorkNewStore } from "@/lib/work/workNewStore";
+import { rowChoices } from "@/lib/work/workSections";
 
 /** The new Work screen's list (#2651): one row for each agent the person
- * works with, what waits for them first. */
+ * works with, including pinned conversations. While they search, every agent
+ * and conversation that matches, with nothing folded away. */
 export function WorkConversationList({ className }: { className?: string }) {
 	const list = useWorkConversations();
+	const newOpen = useWorkNewStore((state) => state.open);
 	const all = useWorkConversationStore((state) => state.all);
 	const showAll = useWorkConversationStore((state) => state.showAll);
 	const select = useWorkConversationStore((state) => state.select);
 	// Times say "Yesterday" from midnight on.
 	useLocalDayTick();
-	const rows = all ? list.rows : list.rows.slice(0, list.shown);
+	const found = useWorkFound(list);
+	const [showHidden, setShowHidden] = useState(false);
+	const shortId = useMemo(() => workShortIds(list.every), [list.every]);
+	const rows = found ?? (all ? list.rows : list.rows.slice(0, list.shown));
+	const hasHidden = !found && list.hidden.length > 0;
+	const renderRow = (row: WorkRow) => {
+		const heading = !found ? list.headings.get(row.key) : undefined;
+		return (
+			<li key={row.key}>
+				{heading !== undefined && (
+					<h3 className="truncate px-2 pt-3 pb-1 text-meta font-medium text-muted-foreground" title={heading ?? undefined}>
+						{heading ?? t("work.row.ungrouped")}
+					</h3>
+				)}
+				<WorkRowMenu row={row} names={list.names} choices={list.choices} shortId={shortId}>
+					<WorkConversationRow
+						row={row}
+						markedUnread={rowChoices(row, list.choices).markedUnread}
+						selected={!newOpen && row.key === list.selected?.key}
+						onSelect={() => {
+							useWorkNewStore.getState().close();
+							clearWorkReminder(row);
+							select(row.key);
+						}}
+					/>
+				</WorkRowMenu>
+			</li>
+		);
+	};
 	return (
 		<div data-slot="work-conversations" className={cn("flex min-h-0 min-w-0 flex-col", className)}>
-			<SectionHeaderRow as="h2" className="shrink-0" label={t("work.title")} />
-			{list.rows.length === 0 ? (
-				<p className="px-3 py-2 text-meta text-muted-foreground">{t("work.list.empty")}</p>
+			<WorkListHead />
+			<WorkNewRow />
+			{rows.length === 0 && !hasHidden ? (
+				<p className="px-3 py-2 text-meta text-muted-foreground">
+					{t(found ? "work.conversations.noMatches" : "work.list.empty")}
+				</p>
 			) : (
 				<SidebarScrollArea edgeFade className="min-h-0 flex-1" viewportClassName="pb-3">
 					<ul className="flex flex-col gap-px px-1.5">
-						{rows.map((row) => (
-							<li key={row.key}>
-								<WorkConversationRow
-									row={row}
-									selected={row.key === list.selected?.key}
-									onSelect={() => select(row.key)}
-								/>
-							</li>
-						))}
+						{rows.map(renderRow)}
 					</ul>
-					{!all && list.shown < list.rows.length && (
+					{!found && !all && list.shown < list.rows.length && (
 						<button
 							type="button"
 							className="mx-1.5 mt-1 rounded-md px-2 py-1 text-left text-meta text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground"
@@ -47,6 +81,20 @@ export function WorkConversationList({ className }: { className?: string }) {
 						>
 							{t("work.conversations.showAll", { count: list.rows.length })}
 						</button>
+					)}
+					{hasHidden && (
+						<>
+							<button
+								type="button"
+								aria-expanded={showHidden}
+								className="mx-1.5 mt-1 flex items-center gap-1 rounded-md px-2 py-1 text-meta text-muted-foreground hover:bg-glass-tint-hover hover:text-foreground"
+								onClick={() => setShowHidden(!showHidden)}
+							>
+								<ChevronRight aria-hidden className={cn("size-3", showHidden && "rotate-90")} />
+								{t("work.row.hidden", { count: list.hidden.length })}
+							</button>
+							{showHidden && <ul className="flex flex-col gap-px px-1.5">{list.hidden.map(renderRow)}</ul>}
+						</>
 					)}
 				</SidebarScrollArea>
 			)}
@@ -69,18 +117,21 @@ function rowTime(atMs: number, nowMs: number): string {
 
 function WorkConversationRow({
 	row,
+	markedUnread,
 	selected,
 	onSelect,
 }: {
 	row: WorkRow;
+	markedUnread: boolean;
 	selected: boolean;
 	onSelect(): void;
 }) {
 	const name = useRowName(row);
-	const activity = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
+	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
 	const words = rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
-	const unread = row.direct?.unread ?? 0;
+	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
+	const waits = row.waits || markedUnread;
 	return (
 		<button
 			type="button"
@@ -91,21 +142,29 @@ function WorkConversationRow({
 			)}
 			onClick={onSelect}
 		>
-			{row.agent ? (
-				<AgentActivityGlyph
-					size={14}
-					provider={row.agent.app.provider}
-					activity={activity}
-					className="h-4 items-center"
-				/>
-			) : (
-				<Bot aria-hidden="true" className="mt-px size-3.5 shrink-0 text-muted-foreground" />
-			)}
+			{/* An agent this app doesn't list has no provider to show, and
+			    the same dot while it waits. */}
+			<AgentActivityGlyph
+				agent
+				size={14}
+				provider={row.agent?.app.provider}
+				activity={rowMarkState(waits, session)}
+				className="h-4 items-center"
+			/>
 			<span className="flex min-w-0 flex-1 flex-col gap-0.5">
 				<span className="flex min-w-0 items-center gap-1.5">
-					<span className={cn("min-w-0 flex-1 truncate text-xs", row.waits ? "font-medium text-foreground" : "text-foreground/90")}>
+					<span className={cn("min-w-0 flex-1 truncate text-xs", waits ? "font-medium text-foreground" : "text-foreground/90")}>
 						{name}
 					</span>
+					{row.agent?.pinned && (
+						<Pin aria-label={t("spaces.pane.pinned")} className="size-3 shrink-0 text-muted-foreground" />
+					)}
+					{row.direct?.notSent && (
+						<TriangleAlert
+							aria-label={t("work.conversations.notSent")}
+							className="size-3 shrink-0 text-status-error"
+						/>
+					)}
 					{files > 0 && (
 						<Paperclip
 							aria-label={t("work.conversations.files", { count: files })}
@@ -123,7 +182,7 @@ function WorkConversationRow({
 						<span
 							className={cn(
 								"min-w-0 flex-1 text-meta [overflow-wrap:anywhere]",
-								row.waits ? "line-clamp-2 text-foreground/90" : "truncate text-muted-foreground",
+								waits ? "line-clamp-2 text-foreground/90" : "truncate text-muted-foreground",
 							)}
 						>
 							{words}
@@ -136,23 +195,22 @@ function WorkConversationRow({
 	);
 }
 
-/** What the person has not read yet, under the row's time in the accent of
- * the timeline's "New" line: a dot, with the number when there is more than
- * one (#2970). A screen reader hears the number with "unread". */
+/** How many words the person has not read yet, under the row's time in the
+ * accent of the timeline's "New" line, from two up (#2970). One unread has no
+ * second sign: the dot on the row's mark says it already. A screen reader
+ * hears the number with "unread" either way. */
 function UnreadMark({ count }: { count: number }) {
+	const said = <span className="sr-only">, {t("work.conversations.unread", { count })}</span>;
+	if (count < 2) return said;
 	return (
 		<span className="flex h-4 shrink-0 items-center">
-			{count > 1 ? (
-				<span
-					aria-hidden="true"
-					className="min-w-4 rounded-full bg-status-warn px-1 text-center text-[10px] leading-4 font-medium text-background tabular-nums"
-				>
-					{count > 99 ? "99+" : count}
-				</span>
-			) : (
-				<span aria-hidden="true" className="size-2 rounded-full bg-status-warn" />
-			)}
-			<span className="sr-only">, {t("work.conversations.unread", { count })}</span>
+			<span
+				aria-hidden="true"
+				className="min-w-4 rounded-full bg-status-warn px-1 text-center text-[10px] leading-4 font-medium text-background tabular-nums"
+			>
+				{count > 99 ? "99+" : count}
+			</span>
+			{said}
 		</span>
 	);
 }

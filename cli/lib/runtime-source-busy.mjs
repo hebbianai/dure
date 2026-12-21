@@ -1,9 +1,10 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatBackgroundWork } from "./background-work-summary.mjs";
 import { isSourceBusyRefusal as isBusyRefusal } from "./contracts/agent-busy-reasons.mjs";
-import { ownLoginFailure } from "./contracts/agent-login-failures.mjs";
+import { clearsBySwitchingAgain, ownLoginFailure, resumeLoginFailure } from "./contracts/agent-login-failures.mjs";
 import { agentRuntimeTerminalSession } from "./contracts/agent-runtime.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { runCommandLine } from "./run-reference.mjs";
 
 /** Guidance for a busy source. The backend sends a typed `reasonCode`
  * naming its Host evidence and, when the provider's records show it, the
@@ -23,6 +24,8 @@ const REASONS = {
   agent_state_unavailable: "The session has not reported that it is idle.",
   controller_input_pending: "The session has typed input that was not submitted.",
   agent_observation_changed: "The session changed after it was observed idle.",
+  // A backend before #2662's limit rule waits out the limit for a restart;
+  // a newer one restarts at once and tells the session what was dropped.
   agent_provider_limit: "The session stopped at its account's usage limit. A restart could lose a wakeup it " +
     "scheduled, which can't be seen while it is at the limit, so it restarts only after its next turn.",
 };
@@ -99,12 +102,14 @@ const LOGIN_FAILURES = {
 const LOGIN_KEPT = "The session was kept as it was, still running on that login. Nothing was stopped or changed. " +
   `Once that account can be used again, make the change again ${AS_NEW_REQUEST}`;
 
-/** What helps a change refused before anything stopped because the session's
- * own login can't be used, by its failure. A login registered again since the
- * session started has no step yet: its account can be used, and only the
- * session's login is old. */
+/** What helps a change refused because the session's own login can't be
+ * used, by its failure: before anything stopped, or a Resume that started
+ * nothing. A login registered again since the session started has no step
+ * here: its account can be used, and only the session's login is old. */
+const ONCE_USABLE = "Once that account can be used again, run the same command again.";
 const OWN_LOGIN_NEXT = {
-  managed_provider_credential_unavailable: "Once that account can be used again, run the same command again.",
+  managed_provider_credential_unavailable: ONCE_USABLE,
+  codex_app_server_credential_unavailable: ONCE_USABLE,
 };
 
 /** Why a switch kept a session whose conversation another session holds,
@@ -144,6 +149,32 @@ export function ownLoginReason(error) {
   const failure = ownLoginFailure(error?.remoteCode ?? error?.code);
   return failure && LOGIN_FAILURES[failure];
 }
+
+/** A Resume the backend refused for the session's own login, in its words:
+ * why, that nothing was restarted, and what helps. A login that can come
+ * back takes the same step as any other change. A login registered again
+ * stays old until the Agent is switched to its account again, which reads
+ * that login anew; a Resume doesn't switch by itself, since what was added
+ * under the account may be another account (#2662, #2877). That step is
+ * `switchesAccountAgain`, whose command `resumeLoginSteps` prints. A Codex
+ * session on another account folder has no step: a switch to the account it
+ * names answers that nothing changed. Undefined for any other refusal, which
+ * reads as before. */
+export function withResumeLoginGuidance(error) {
+  const failure = resumeLoginFailure(error?.reasonCode);
+  if (!failure) return undefined;
+  const again = clearsBySwitchingAgain(failure);
+  const next = again ? ["Switch it to that account again to resume with it."]
+    : Object.hasOwn(OWN_LOGIN_NEXT, failure) ? [OWN_LOGIN_NEXT[failure]] : [];
+  return { ...error, message: [LOGIN_FAILURES[failure], "Nothing was restarted.", ...next].join(" "),
+    ...(again ? { switchesAccountAgain: true } : {}) };
+}
+
+/** The command a Resume refused for a login registered again names, for the
+ * Agent `reference` selects on the backend the person chose. */
+export const resumeLoginSteps = (error, reference) => error?.switchesAccountAgain
+  ? [`Switch account: ${runCommandLine(reference, "switch-account", "--account", "ACCOUNT", "--confirm-restart")}`]
+  : [];
 
 /** Whether the login a change was refused for can come back, as
  * OWN_LOGIN_NEXT says: once its account can be used again, the same change

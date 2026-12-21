@@ -1,5 +1,4 @@
-import { Expand } from "lucide-react";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { AgentChatPendingAnswer } from "@/components/agents/chat/AgentChatPendingAnswer";
 import { TranscriptContents } from "@/components/agents/chat/AgentChatTimelineRows";
 import { AgentChatTranscript } from "@/components/agents/chat/AgentChatTranscript";
@@ -24,7 +23,7 @@ import { PanelStatus } from "@/components/common/PanelStatus";
 import { DismissContinuedNote } from "@/components/sessions/ContinuedConversationNote";
 import { useContinuedConversationNote } from "@/components/sessions/useContinuedConversationNote";
 import { StructuredTerminalRecoveryStatus } from "@/components/terminal/structured/StructuredTerminalRecoveryStatus";
-import { Button } from "@/components/ui/button";
+import { TerminalView } from "@/components/terminal/TerminalView";
 import { useWorkEndedRecovery } from "@/components/work/useWorkEndedRecovery";
 import { useAgentPaneLaunchSelection } from "@/components/workspace/useAgentSessionWindowLaunchSelection";
 import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
@@ -45,15 +44,14 @@ import type { Agent } from "@/types";
  * through the window's shared session, and a local terminal's provider
  * transcript (`nativeConversationRecord`): while it runs, with the native
  * composer on the Host's prompt path, and once its session has ended,
- * the last conversation it recorded, read only. Otherwise a note that there
- * is none. It never mounts a terminal, so showing it or sending from it
- * never changes a terminal's size, and it never takes focus on its own:
- * what the composer cannot answer goes to the large window. */
+ * the last conversation it recorded, read only. A terminal agent without
+ * readable history shows its existing session in place. */
 export function WorkConversation({
 	agent,
 	paneId,
 	launchPaneId = paneId,
 	onOpenLargeWindow,
+	readOnly = false,
 }: {
 	agent: Agent;
 	/** The agent's pane in a Space of this window; absent when it has none. */
@@ -63,6 +61,9 @@ export function WorkConversation({
 	launchPaneId?: string;
 	/** Absent when the agent has no large window. */
 	onOpenLargeWindow?: () => void;
+	/** Read-only session view beside a direct conversation: omits the second
+	 * composer while keeping pending requests answerable where they appear. */
+	readOnly?: boolean;
 }) {
 	const target = agentSessionWindowTarget(agent);
 	return (
@@ -76,14 +77,16 @@ export function WorkConversation({
 					<WorkChatConversation
 						agent={agent}
 						profile={target.profile}
-						launchPaneId={launchPaneId}
+						launchPaneId={readOnly ? undefined : launchPaneId}
+						readOnly={readOnly}
 					/>
 				) : (
 					<WorkNativeConversation
 						agent={agent}
 						paneId={paneId}
-						launchPaneId={launchPaneId}
+						launchPaneId={readOnly ? undefined : launchPaneId}
 						onOpenLargeWindow={onOpenLargeWindow}
+						readOnly={readOnly}
 					/>
 				)}
 			</ChatFileLinks>
@@ -95,10 +98,12 @@ function WorkChatConversation({
 	agent,
 	profile,
 	launchPaneId,
+	readOnly,
 }: {
 	agent: Agent;
 	profile: AgentStructuredInteractionProfileV1;
 	launchPaneId?: string;
+	readOnly: boolean;
 }) {
 	// The window's shared lease on the session: the pane, its large window
 	// and this column read and send through the same controller.
@@ -130,7 +135,7 @@ function WorkChatConversation({
 			session={session}
 			typography={{ fontSize, lineHeight }}
 			attachmentTarget={attachmentTarget}
-			offersModelPicker={launchSelection !== undefined}
+			offersModelPicker={!readOnly && launchSelection !== undefined}
 			renderPending={(pending) => (
 				<AgentChatPendingAnswer session={session} pending={pending} />
 			)}
@@ -139,14 +144,16 @@ function WorkChatConversation({
 				key={`${identity.backendProfileId}:${identity.agentId}:${identity.interactionSessionId}`}
 				session={session}
 			/>
-			<ChatComposer
-				session={session}
-				disabled={false}
-				attachmentTarget={attachmentTarget}
-				runtimeRepair={runtimeRepair}
-				launchSelection={launchSelection}
-				onOpenLaunchPane={() => revealAgent(agent.id)}
-			/>
+			{!readOnly && (
+				<ChatComposer
+					session={session}
+					disabled={false}
+					attachmentTarget={attachmentTarget}
+					runtimeRepair={runtimeRepair}
+					launchSelection={launchSelection}
+					onOpenLaunchPane={() => revealAgent(agent.id)}
+				/>
+			)}
 		</AgentChatTranscript>
 	);
 }
@@ -156,15 +163,20 @@ function WorkNativeConversation({
 	paneId,
 	launchPaneId,
 	onOpenLargeWindow,
+	readOnly,
 }: {
 	agent: Agent;
 	paneId?: string;
 	launchPaneId?: string;
 	onOpenLargeWindow?: () => void;
+	readOnly: boolean;
 }) {
 	// The Host's runtime and display state, as the pane's own Conversation
 	// view reads them.
-	const { runtime, state } = useNativeAgentResponseState(agent);
+	const { runtime, observed, state: display } = useNativeAgentResponseState(agent);
+	// An unobserved agent's display defaults to "exited". That alone cannot
+	// select ended history or suppress the terminal on first open.
+	const state = observed ? display : "unknown";
 	// The column keeps the conversation's runtime-owned state for as long as
 	// it shows the agent, under the pane's owner key, so a momentary drop of
 	// the runtime projection does not forget a sent prompt.
@@ -195,10 +207,19 @@ function WorkNativeConversation({
 			paneId={paneId}
 			launchSelection={launchSelection}
 			onOpenLargeWindow={onOpenLargeWindow}
+			readOnly={readOnly}
 		/>
 	) : (
 		<>
-			<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
+			{state === "exited" ? (
+				<WorkEndedSession agent={agent} paneId={paneId} />
+			) : (
+				<WorkTerminal
+					agent={agent}
+					paneId={paneId}
+					inputDisabled={readOnly}
+				/>
+			)}
 			<WorkContinuedNote agent={agent} />
 			{held}
 		</>
@@ -214,6 +235,7 @@ function WorkNativeTranscript({
 	paneId,
 	launchSelection,
 	onOpenLargeWindow,
+	readOnly,
 }: {
 	agent: Agent;
 	record: NativeConversationRecordV1;
@@ -226,6 +248,7 @@ function WorkNativeTranscript({
 	 * them the composer offers the way to that pane. */
 	launchSelection?: AgentLaunchSelectionSurface;
 	onOpenLargeWindow?: () => void;
+	readOnly: boolean;
 }) {
 	const { ownerKey, snapshot, readFailure, livePending } = chat;
 	const live = record.kind === "live" ? record : undefined;
@@ -242,55 +265,54 @@ function WorkNativeTranscript({
 		pending: live ? livePending : undefined,
 	});
 	const { fontSize, lineHeight } = useChatContentTypography();
-	// Under the transcript: a live session takes a prompt, also when its
-	// record can't be read. The terminal lives in the large window: what the
-	// composer cannot answer continues there.
+	// Keep following the provider while the terminal is showing. A readable
+	// first page replaces it without reopening the side view.
+	if (!page || (!page.rows.length && !page.liveText.length && !page.hasMore)) {
+		const pending = page === undefined && !readFailure;
+		if (live) {
+			return (
+				<>
+					<WorkTerminal
+						agent={agent}
+						paneId={paneId}
+						pending={pending}
+						inputDisabled={readOnly}
+					/>
+					<WorkContinuedNote agent={agent} />
+					{held}
+				</>
+			);
+		}
+		if (pending) return <PanelStatus role="status">{t("common.loading")}</PanelStatus>;
+		return (
+			<>
+				{readFailure && readFailure !== "missing" && (
+					<PanelStatus role="alert">{t("agents.nativeChat.transcriptUnavailable")}</PanelStatus>
+				)}
+				<WorkEndedSession agent={agent} paneId={paneId} />
+			</>
+		);
+	}
 	const prompt = live ? (
 		<>
 			<WorkContinuedNote agent={agent} />
-			{held ?? (
-				<NativeAgentChatComposer
-					agent={agent}
-					runtime={live.runtime}
-					state={state}
-					chat={chat}
-					paneId={paneId}
-					launchSelection={launchSelection}
-					onOpenLaunchPane={() => revealAgent(agent.id)}
-					onContinueInTerminal={onOpenLargeWindow}
-				/>
-			)}
+			{held ??
+				(!readOnly && (
+					<NativeAgentChatComposer
+						agent={agent}
+						runtime={live.runtime}
+						state={state}
+						chat={chat}
+						paneId={paneId}
+						launchSelection={launchSelection}
+						onOpenLaunchPane={() => revealAgent(agent.id)}
+						onContinueInTerminal={onOpenLargeWindow}
+					/>
+				))}
 		</>
 	) : (
 		<WorkEndedSession agent={agent} paneId={paneId} />
 	);
-	if (page === undefined && !readFailure) {
-		return <PanelStatus role="status">{t("common.loading")}</PanelStatus>;
-	}
-	if (!page && !live) {
-		// A provider may delete an ended session's history: there is then no
-		// record to show, which is not a failure to report.
-		return readFailure === "missing" ? (
-			<WorkNoConversation onOpenLargeWindow={onOpenLargeWindow} />
-		) : (
-			<PanelStatus role="alert">
-				{t("agents.nativeChat.transcriptUnavailable")}
-			</PanelStatus>
-		);
-	}
-	if (!page) {
-		return (
-			<div
-				className="@container/chat flex min-h-0 flex-1 flex-col"
-				style={{ fontSize, lineHeight }}
-			>
-				<PanelStatus role="alert" className="h-auto min-h-0 flex-1">
-					{t("agents.nativeChat.transcriptUnavailable")}
-				</PanelStatus>
-				{prompt}
-			</div>
-		);
-	}
 	return (
 		<div
 			className="@container/chat flex min-h-0 flex-1 flex-col"
@@ -367,27 +389,47 @@ function WorkEndedSession({ agent, paneId }: { agent: Agent; paneId?: string }) 
 	);
 }
 
-/** An agent whose provider keeps no conversation record Dure can read, or
- * one whose record is not readable now. Its live view is still a click
- * away. It needs only its own lines, so the Work detail gives the agents
- * above it the rest (WorkDetail's `work-no-conversation` room). */
-function WorkNoConversation({
-	onOpenLargeWindow,
+/** The pane's renderer, with a separate surface and no pane ownership. Never
+ * start another session or infer a binding from a project or session ID. */
+function WorkTerminal({
+	agent,
+	paneId,
+	pending = false,
+	inputDisabled = false,
 }: {
-	onOpenLargeWindow?: () => void;
+	agent: Agent;
+	paneId?: string;
+	pending?: boolean;
+	inputDisabled?: boolean;
 }) {
+	const { recovery } = useWorkEndedRecovery(agent, paneId);
+	const target = agentSessionWindowTarget(agent);
+	// Do not attach and resize a live terminal for a fast first read. A slow
+	// read still gives the person the session, even if it never resolves.
+	const [waiting, setWaiting] = useState(pending);
+	useEffect(() => {
+		if (!pending) return;
+		const timer = window.setTimeout(() => setWaiting(false), 150);
+		return () => window.clearTimeout(timer);
+	}, [pending]);
+	if (pending && waiting) return <PanelStatus role="status">{t("common.loading")}</PanelStatus>;
+	if (target?.kind !== "terminal") {
+		return <PanelStatus role="status">{t("agents.chat.error.runtimeUnavailable")}</PanelStatus>;
+	}
+	const { binding } = target;
 	return (
-		<div
-			data-slot="work-no-conversation"
-			className="m-auto flex max-w-72 flex-col items-center gap-2 p-4 text-center"
-		>
-			<p className="text-xs text-muted-foreground">{t("work.conversation.none")}</p>
-			{onOpenLargeWindow && (
-				<Button type="button" variant="ghost" size="xs" onClick={onOpenLargeWindow}>
-					<Expand />
-					{t("terminal.largeView.open")}
-				</Button>
-			)}
+		<div data-slot="work-terminal" className="relative min-h-0 min-w-0 flex-1">
+			<TerminalView
+				key={binding.sessionId}
+				sessionId={binding.sessionId}
+				surfaceId={`work-terminal:${agent.id}`}
+				providerHint={agent.provider}
+				kind={agent.sessionKind}
+				binding={binding}
+				runtimeWorkingDirectory={agent.worktreePath}
+				attachRecovery={recovery}
+				inputDisabled={inputDisabled}
+			/>
 		</div>
 	);
 }

@@ -1,7 +1,6 @@
 //! The stranded-rehost sweep reads this store before it resumes anything
 //! (#2958): a rehost that waits for an older Agent record of a conversation
 //! another record holds now must never start it, even once nothing writes it.
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hmux_client::recovery_journal::{
@@ -12,7 +11,9 @@ use hmux_client::{MANAGED_REHOST_RECOVERY_ACTION, MANAGED_REHOST_RECOVERY_ID_PRE
 
 use super::native_session_lookup_tests::seed_agent;
 use super::*;
-use crate::managed_rehost_recovery::{PendingRehostResumer, ResumeFailure, SweepReport, sweep};
+use crate::managed_rehost_recovery::{
+    CompletedRehosts, PendingRehostResumer, ResumeFailure, SweepReport, sweep,
+};
 
 const CONVERSATION: &str = "00000000-0000-4000-8000-000000002958";
 const OLDER: (&str, &str) = ("session-older", "workspace-older");
@@ -102,26 +103,24 @@ fn strand(root: &Path, (session, workspace): (&str, &str)) {
         .unwrap();
 }
 
-fn discovery_root() -> TempDir {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    root
-}
-
 #[tokio::test]
 async fn a_reservation_for_an_older_record_never_runs_once_the_writer_is_gone() {
     let (_root, state, launcher, _prompt_deliverer) = fixture(Vec::new()).await;
     bind(&state, "agent-older", OLDER, 10).await;
     bind(&state, "agent-current", CURRENT, 20).await;
-    let journal = discovery_root();
-    strand(journal.path(), OLDER);
-    strand(journal.path(), CURRENT);
+    // The backend's own journal, which its publisher reads receipts from.
+    let journal = state.hmux_identity.discovery_root.clone();
+    strand(&journal, OLDER);
+    strand(&journal, CURRENT);
     let resumer = Arc::new(WriterGone::default());
+    let publisher: &ServiceState = &state;
 
     let report = sweep(
-        journal.path().to_path_buf(),
+        journal.clone(),
         Arc::clone(&resumer) as Arc<dyn PendingRehostResumer>,
         state.store.as_ref(),
+        publisher,
+        &mut CompletedRehosts::default(),
         Duration::ZERO,
     )
     .await
@@ -133,11 +132,15 @@ async fn a_reservation_for_an_older_record_never_runs_once_the_writer_is_gone() 
         report,
         SweepReport {
             resumed: 1,
+            // Published to the Agent bound to its source, the current one,
+            // whose receipt read refuses: the scripted resumer completed
+            // nothing in the journal.
+            unpublished: 1,
             ended: 1,
             ..SweepReport::default()
         }
     );
-    let left: Vec<_> = pending_managed_rehost_operations(journal.path())
+    let left: Vec<_> = pending_managed_rehost_operations(&journal)
         .unwrap()
         .into_iter()
         .map(|operation| operation.source_session_id)

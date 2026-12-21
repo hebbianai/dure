@@ -434,14 +434,29 @@ pub fn withdraw(identifiers: &[Delivered]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop_notification::NotificationConversationTarget;
+    use crate::desktop_notification::{
+        NotificationConversationTarget, NotificationWorkPlace, NotificationWorkTarget,
+    };
 
     fn pane() -> NotificationPaneTarget {
         NotificationPaneTarget {
             window_label: Some("main".to_string()),
             desktop_id: "desktop-b".to_string(),
             panel_id: "agent:codex".to_string(),
+            work: None,
         }
+    }
+
+    /// An agent's message alert for its pane, with the Work conversation the
+    /// message is kept in beside it (#3105).
+    fn kept_message() -> NotificationTarget {
+        NotificationTarget::Pane(NotificationPaneTarget {
+            work: Some(NotificationWorkPlace {
+                organization: "org-personal".to_string(),
+                conversation: "cnv-agent".to_string(),
+            }),
+            ..pane()
+        })
     }
 
     fn target() -> NotificationTarget {
@@ -458,6 +473,14 @@ mod tests {
         })
     }
 
+    fn work(window_label: Option<&str>) -> NotificationTarget {
+        NotificationTarget::Work(NotificationWorkTarget {
+            window_label: window_label.map(str::to_owned),
+            organization: "org-personal".to_string(),
+            conversation: "cnv-agent".to_string(),
+        })
+    }
+
     fn activation(id: &str, target: NotificationTarget) -> NotificationActivation {
         NotificationActivation {
             activation_id: id.to_string(),
@@ -467,7 +490,14 @@ mod tests {
 
     #[test]
     fn activation_identifier_round_trips_exact_route() {
-        for route in [target(), message(Some("win-1-0")), message(None)] {
+        for route in [
+            target(),
+            message(Some("win-1-0")),
+            message(None),
+            kept_message(),
+            work(Some("main")),
+            work(None),
+        ] {
             let identifier =
                 encode_activation_identifier(Some("hmux:turn:9"), &route).expect("encode");
             assert!(identifier.starts_with(ACTIVATION_IDENTIFIER_PREFIX));
@@ -511,6 +541,17 @@ mod tests {
             ..conversation
         });
         assert!(encode_activation_identifier(Some("event"), &empty).is_err());
+        let NotificationTarget::Pane(kept) = kept_message() else {
+            unreachable!()
+        };
+        let oversized_work = NotificationTarget::Pane(NotificationPaneTarget {
+            work: Some(NotificationWorkPlace {
+                organization: "o".repeat(MAX_ROUTE_FIELD_BYTES + 1),
+                conversation: "cnv-agent".to_string(),
+            }),
+            ..kept
+        });
+        assert!(encode_activation_identifier(Some("event"), &oversized_work).is_err());
         let oversized_event = "e".repeat(MAX_ROUTE_FIELD_BYTES + 1);
         assert!(encode_activation_identifier(Some(&oversized_event), &target()).is_err());
     }

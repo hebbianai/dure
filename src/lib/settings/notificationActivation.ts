@@ -5,29 +5,33 @@ import {
 	type NotificationConversationTarget,
 	type NotificationPaneTarget,
 	type NotificationTarget,
+	type NotificationWorkTarget,
 	notificationActivationTake,
 } from "@/lib/ipc/notifications";
 import { listenWhenReady } from "@/lib/platform/tauriBridge";
 import { resolveNotificationPaneTarget } from "@/lib/settings/notificationPaneTarget";
 import { openTeamConversation } from "@/lib/team/openTeamConversation";
+import { openWorkConversation } from "@/lib/work/openWorkConversation";
+import { workPreviewOn } from "@/lib/work/workPreview";
 import { mountedDockviewEntries } from "@/lib/workspace/dock/dockRegistry";
 import { navigateToPanel } from "@/lib/workspace/dock/panelFocusHandoff";
+import { bringWindowForward } from "@/lib/workspace/window/bringWindowForward";
 import { useStore } from "@/store";
 
 type CurrentWindow = ReturnType<typeof getCurrentWindow>;
 
-async function bringForward(window: CurrentWindow): Promise<void> {
-	await window.show().catch(() => {});
-	await window.unminimize().catch(() => {});
-	await window.setFocus().catch(() => {});
-}
-
-/** 현재 pane 소유권을 다시 검증한 뒤 메인 창과 정확한 pane을 앞으로 가져온다. */
+/** The pane's window brings forward the agent's Work conversation that the
+ * alert's message is kept in, while its Work shows conversations (#3105);
+ * otherwise the pane, once its current owner is checked again. */
 async function openPane(
 	target: NotificationPaneTarget,
 	window: CurrentWindow,
 ): Promise<boolean> {
 	if (target.windowLabel && target.windowLabel !== window.label) return false;
+	if (target.work && workPreviewOn()) {
+		await openWorkConversation(target.work);
+		return true;
+	}
 	const state = useStore.getState();
 	const resolved = resolveNotificationPaneTarget(
 		target.panelId,
@@ -36,7 +40,7 @@ async function openPane(
 		mountedDockviewEntries(),
 	);
 	if (!resolved) return false;
-	await bringForward(window);
+	await bringWindowForward(window);
 	navigateToPanel(resolved.desktopId, resolved.panelId);
 	return true;
 }
@@ -46,8 +50,14 @@ async function openConversation(
 	target: NotificationConversationTarget,
 	window: CurrentWindow,
 ): Promise<boolean> {
-	await bringForward(window);
+	await bringWindowForward(window);
 	openTeamConversation(target);
+	return true;
+}
+
+/** An agent's message with no pane: this window shows its conversation. */
+async function openWork(target: NotificationWorkTarget): Promise<boolean> {
+	await openWorkConversation(target);
 	return true;
 }
 
@@ -58,7 +68,45 @@ const OPENERS: {
 	[K in NotificationTarget["kind"]]: Opener<
 		Extract<NotificationTarget, { kind: K }>
 	>;
-} = { pane: openPane, conversation: openConversation };
+} = { pane: openPane, conversation: openConversation, work: openWork };
+
+/**
+ * What a click on an agent's alert opens, the one rule for every agent
+ * alert (#3105): the agent's pane, as before, and the person's conversation
+ * with the agent in Work while Work shows conversations (`workShown`), where
+ * the alert names one (`work`): the one its message is kept in, or the one
+ * that shows its request with the card that answers it (#3113). The
+ * conversation rides beside the pane, so a build before this reads the pane
+ * alone and opens it; an agent with no pane names the conversation alone,
+ * where its alert named nothing before.
+ */
+export function agentAlertTarget({
+	pane,
+	work: place,
+	windowLabel,
+	workShown,
+}: {
+	pane?: Pick<NotificationPaneTarget, "desktopId" | "panelId">;
+	work?: { organization: string; conversation: string };
+	/** The window that sends the alert. */
+	windowLabel: string;
+	workShown: boolean;
+}): NotificationTarget | undefined {
+	const work =
+		place && workShown
+			? { organization: place.organization, conversation: place.conversation }
+			: undefined;
+	if (pane) {
+		return {
+			kind: "pane",
+			desktopId: pane.desktopId,
+			panelId: pane.panelId,
+			windowLabel,
+			...(work ? { work } : {}),
+		};
+	}
+	return work ? { kind: "work", ...work, windowLabel } : undefined;
+}
 
 /** Opens what a clicked notification names, in this window. */
 export async function focusNotificationActivation(

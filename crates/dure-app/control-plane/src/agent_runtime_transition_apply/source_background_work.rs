@@ -247,7 +247,7 @@ pub(super) fn scheduled_prompts_notice(
 /// its time has passed. The time it was due is given too, for a notice read
 /// later. A call too long to give, or with characters a prompt can't carry,
 /// is left to the session's own record of it.
-fn wakeup_notice(wakeup: &PendingWakeup, now_unix_ms: u64) -> String {
+pub(crate) fn wakeup_notice(wakeup: &PendingWakeup, now_unix_ms: u64) -> String {
     let left_secs = wakeup
         .due_unix_ms
         .saturating_sub(now_unix_ms)
