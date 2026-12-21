@@ -862,9 +862,13 @@ pub async fn prepare_with_agent_conversation_runtimes(
         agent_operations: agent_operation_lock::AgentOperationLocks::default(),
         agent_start_names: tokio::sync::Mutex::new(()),
         agent_directory_root: std::env::var_os("HOME")
-            .filter(|home| !home.is_empty()).map(PathBuf::from)
-            .ok_or(ControlPlaneError::Invalid("the execution home is unavailable"))?
-            .join("Dure").join("Agents"),
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .ok_or(ControlPlaneError::Invalid(
+                "the execution home is unavailable",
+            ))?
+            .join("Dure")
+            .join("Agents"),
         run_links: Default::default(),
         child_hosts: Default::default(),
         agent_runtime_changes: crate::agent_runtime_changes::topic(),

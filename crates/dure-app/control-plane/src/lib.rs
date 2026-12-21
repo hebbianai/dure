@@ -40,8 +40,8 @@ mod agent_spawn_children;
 mod agent_spawn_parent_claim;
 mod agent_spawn_parents;
 mod agent_spawn_preview;
-mod agent_start;
 mod agent_spawn_worktree;
+mod agent_start;
 mod chat_host_move;
 use agent_spawn_preview::{preview_agent_spawn, unattended_interaction_preference};
 mod agent_goal;
@@ -2404,7 +2404,9 @@ async fn show_agent_spawn(
 ) -> Result<Value, String> {
     let observe_conversation = body.observe_conversation;
     let include_start = body.include_start;
-    if observe_conversation && include_start { return Err("agent_spawn_status_request_invalid".into()); }
+    if observe_conversation && include_start {
+        return Err("agent_spawn_status_request_invalid".into());
+    }
     let receipt = agent_spawn_api::status(&state.store, body).await?;
     let mut shown = json!({ "schemaVersion": 1, "receipt": receipt });
     // Only a client that asks gets the field, so older clients read the
@@ -2438,6 +2440,10 @@ async fn apply_agent_spawn(
     }
     let _agent_guards = state.agent_operations.acquire_all(locked_agent_ids).await;
     let receipt = agent_spawn_apply::authorize(&state.store, &authority.backend_id, &body).await?;
+    if agent_start::is_start(&receipt) && !agent_start::note_exists(state, &receipt).await? {
+        return Err(BackendDispatchError::terminal("agent_spawn_request_invalid")
+            .with_message("Complete this New request through agent_spawn.start."));
+    }
     let requires_external_context = agent_spawn_apply::requires_external_context(&receipt);
     let structured_launcher = state
         .structured_runtimes
@@ -4345,9 +4351,16 @@ async fn dispatch_authorized(
             }
         }
         agent_start::OPERATION | agent_start::SUGGEST_NAME => {
-            if !request.expected.required_capabilities.iter().any(|capability| capability == agent_start::CAPABILITY) {
-                return Err(BackendDispatchError::terminal("backend_capability_required")
-                    .with_message("Update the backend to start a new agent from this note."));
+            if !request
+                .expected
+                .required_capabilities
+                .iter()
+                .any(|capability| capability == agent_start::CAPABILITY)
+            {
+                return Err(
+                    BackendDispatchError::terminal("backend_capability_required")
+                        .with_message("Update the backend to start a new agent from this note."),
+                );
             }
             if request.operation == agent_start::SUGGEST_NAME {
                 boxed_operation(|| agent_start::suggest_name(state, &request.body)).await
