@@ -165,20 +165,31 @@ fn exact_peer(_stream: &UnixStream) -> Option<Exact> {
 }
 
 /// What a Dure backend is, to this one: on Linux, a release's backend binary
-/// in the folder of releases this one's own is in.
+/// in the folder of releases this one's own is in, at the same place in its
+/// release: `<releases>/<release>/bin/dure-control-plane` for an install.
 #[cfg(target_os = "linux")]
 struct Backend {
     releases: std::path::PathBuf,
-    name: std::ffi::OsString,
+    within: std::path::PathBuf,
 }
 
 #[cfg(target_os = "linux")]
 impl Backend {
     fn this_release(own_executable: &Path) -> Option<Self> {
         let own = std::fs::canonicalize(own_executable).ok()?;
+        let release = own.parent()?.parent()?;
         Some(Self {
-            releases: own.parent()?.parent()?.to_path_buf(),
-            name: own.file_name()?.to_owned(),
+            releases: release.parent()?.to_path_buf(),
+            within: own.strip_prefix(release).ok()?.to_path_buf(),
+        })
+    }
+
+    /// `path` is the backend binary of a release in that folder.
+    fn is_release(&self, path: &Path) -> bool {
+        path.strip_prefix(&self.releases).is_ok_and(|rest| {
+            let mut parts = rest.components();
+            matches!(parts.next(), Some(std::path::Component::Normal(_)))
+                && parts.as_path() == self.within
         })
     }
 
@@ -196,9 +207,8 @@ impl Backend {
         let Ok(link) = std::fs::read_link(&running) else {
             return false;
         };
-        let release = link.file_name() == Some(self.name.as_os_str())
-            && link.parent().and_then(Path::parent) == Some(self.releases.as_path())
-            && !link.as_os_str().as_bytes().ends_with(b" (deleted)");
+        let release =
+            self.is_release(&link) && !link.as_os_str().as_bytes().ends_with(b" (deleted)");
         let installed_file = |path: &Path| {
             std::fs::metadata(path).is_ok_and(|file| {
                 file.dev().to_string() == installed.executable_device
@@ -491,9 +501,10 @@ mod tests {
             );
             let another_file = installed(|binary| binary.executable_inode.push('0'));
             assert_eq!(prove(&socket, &another_file, &own_executable()).await, None);
+            let mine = Backend::this_release(&own_executable()).unwrap();
             let another_folder = Backend {
                 releases: "/opt/elsewhere".into(),
-                name: own_executable().file_name().unwrap().to_owned(),
+                within: mine.within.clone(),
             };
             assert_eq!(prove_as(&socket, &here, &another_folder).await, None);
         }
@@ -531,6 +542,25 @@ mod tests {
         let (_, from_nobody) = exchange(&socket, "{}\n", None, 64 * 1024).await.unwrap();
         assert!(!from_nobody);
         served.abort();
+    }
+
+    /// A release's backend sits at the same place in every release of one
+    /// folder of releases, whichever release it is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_dure_backend_is_one_of_the_releases_beside_this_ones() {
+        let releases = Path::new("/home/ada/.local/share/dure/versions");
+        let backend = Backend {
+            releases: releases.into(),
+            within: "bin/dure-control-plane".into(),
+        };
+        assert!(backend.is_release(&releases.join("0.3.9+b08780fbc2/bin/dure-control-plane")));
+        assert!(backend.is_release(&releases.join("0.3.4+69f3ffdfbc/bin/dure-control-plane")));
+        assert!(!backend.is_release(&releases.join("0.3.9+b08780fbc2/dure-control-plane")));
+        assert!(!backend.is_release(&releases.join("0.3.9+b08780fbc2/x/bin/dure-control-plane")));
+        assert!(!backend.is_release(&releases.join("0.3.9+b08780fbc2/bin/sh")));
+        assert!(!backend.is_release(Path::new("/opt/dure/0.3.9/bin/dure-control-plane")));
+        assert!(!backend.is_release(&releases.join("bin/dure-control-plane")));
     }
 
     /// On macOS the kernel names whoever last used the other end, so the
