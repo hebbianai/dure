@@ -84,5 +84,7 @@ pub(super) async fn annotate(
 }
 
 fn unreadable(error: impl std::fmt::Display) -> BackendDispatchError {
-    BackendDispatchError::from(format!("personal_receipts_unavailable: {error}"))
+    personal_error(crate::team::PersonalError::Unavailable(format!(
+        "the personal message receipts could not be read: {error}"
+    )))
 }

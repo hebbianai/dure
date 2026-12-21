@@ -39,7 +39,7 @@ pub(crate) async fn read(
 ) -> Result<Option<Completed>, BackendDispatchError> {
     let (selection, authority, running) = match read_from(&state.store, agent)
         .await
-        .map_err(|_| BackendDispatchError::from("agent_final_turn_runtime_unavailable"))?
+        .map_err(|_| BackendDispatchError::from("agent_final_response_unavailable"))?
     {
         AgentRuntimeObservedV1::Stable {
             selection,
@@ -122,7 +122,7 @@ async fn chat(
     state: &ServiceState,
     binding: &AgentInteractionBindingV1,
 ) -> Result<Option<Completed>, BackendDispatchError> {
-    let unavailable = |_| BackendDispatchError::from("agent_final_turn_unavailable");
+    let unavailable = |_| BackendDispatchError::from("agent_final_response_unavailable");
     let Some(sequence) = latest_turn_completed(&state.store, binding)
         .await
         .map_err(unavailable)?
@@ -165,7 +165,7 @@ async fn chat(
                         item.turn_id
                             .as_ref()
                             .ok_or_else(|| BackendDispatchError::from(
-                                "agent_final_turn_id_missing"
+                                "agent_final_response_unavailable"
                             ))?
                             .as_str()
                     ),
@@ -254,7 +254,7 @@ async fn taken(
         .store
         .agent_input_effect(&binding.interaction_session_id, id)
         .await
-        .map_err(|_| BackendDispatchError::from("agent_final_turn_input_unavailable"))?;
+        .map_err(|_| BackendDispatchError::from("agent_final_response_unavailable"))?;
     Ok(effect.is_some_and(|effect| {
         effect.state == dure_app::AgentTurnEffectStateV1::Accepted
             && Some(&effect.intent.turn_id) == item.turn_id.as_ref()
