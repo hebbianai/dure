@@ -13,13 +13,16 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
 
 use dure_app::*;
+use futures_util::StreamExt;
+use futures_util::future::BoxFuture;
+use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, watch};
-use tokio::time::{Duration, Instant, timeout};
+use tokio::sync::{Mutex, mpsc};
+use tokio::time::{Duration, Instant};
 
 use crate::acp_connection_driver::{OPEN_REQUESTS_METHOD, PROMPT_STATUS_METHOD};
 use crate::agent_conversation::{
@@ -55,8 +58,6 @@ const LOAD_PATIENCE: Duration = Duration::from_secs(120);
 const TURN_PATIENCE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How often a reattach reads whether the turn it found running has ended.
 const RECEIPT_INTERVAL: Duration = Duration::from_secs(1);
-/// How long a turn's end waits for the updates the agent sent before it.
-const UPDATES_PATIENCE: Duration = Duration::from_secs(5);
 
 /// ACP's permission modes, the one that asks before most first. A mode the
 /// agent reports outside this order refuses nothing.
@@ -68,14 +69,27 @@ struct Pending {
     turn: Option<TurnContext>,
 }
 
+/// A turn whose end the bridge's handler waits for.
+enum Watch {
+    /// Sends the turn's prompt, whose answer ends the turn.
+    Prompt(TurnContext, Value),
+    /// Reads the driver's receipt of a prompt another connection sent.
+    Receipt(TurnContext),
+}
+
+/// How a watched turn ended: the turn, the sequence of the newest incoming
+/// message before its end, and the agent's answer.
+struct Ended(TurnContext, u64, Result<Value, JsonRpcSocketClientError>);
+
 struct State {
     projection: Projection,
     active: Option<TurnContext>,
+    /// Stop has cancelled the active turn.
+    stopping: bool,
     pending: BTreeMap<String, Pending>,
 }
 
 struct AcpTimelineBridge<S> {
-    me: Weak<Self>,
     binding: AgentInteractionBindingV1,
     cwd: PathBuf,
     session: String,
@@ -83,8 +97,11 @@ struct AcpTimelineBridge<S> {
     service: Arc<AgentConversationService<S>>,
     journal: ProviderTimelineJournal<S>,
     state: Mutex<State>,
-    /// The sequence of the newest incoming message the bridge has projected.
-    projected: watch::Sender<u64>,
+    /// The turns the handler waits on, which end with it.
+    watches: mpsc::UnboundedSender<Watch>,
+    /// The turn the agent was running at this attach, which its
+    /// `session/load` may have stopped.
+    took_over: Option<TurnContext>,
     established: AtomicBool,
     connected: AtomicBool,
     accepting: AtomicBool,
@@ -198,8 +215,8 @@ where
     // From here on the attach asks the agent nothing: what it sends waits in
     // a bounded queue until the bridge's handler reads it.
     let handed = early.hand_over().await.map_err(agent_error)?;
-    let bridge = Arc::new_cyclic(|me| AcpTimelineBridge {
-        me: me.clone(),
+    let (watches, watched) = mpsc::unbounded_channel();
+    let bridge = Arc::new(AcpTimelineBridge {
         binding: binding.clone(),
         cwd: cwd.to_path_buf(),
         session: session.clone(),
@@ -209,13 +226,18 @@ where
         state: Mutex::new(State {
             projection: Projection::new(&session, &existing),
             active: active.clone(),
+            stopping: false,
             pending: BTreeMap::new(),
         }),
-        projected: watch::Sender::new(0),
+        watches,
+        took_over: active
+            .clone()
+            .filter(|_| matches!(receipt, Some(Receipt::Pending))),
         established: AtomicBool::new(binding.provider_conversation_ref.is_some()),
         connected: AtomicBool::new(true),
         accepting: AtomicBool::new(true),
     });
+    let mut projected = 0;
     {
         let mut state = bridge.state.lock().await;
         // Only a turn that reached the agent ran while nobody listened.
@@ -225,13 +247,12 @@ where
             u64::MAX
         };
         for event in handed.early {
+            projected = event.sequence;
             let replayed = event.sequence <= replayed_through;
             if replayed && event.sequence <= newest && event.method == "session/update" {
                 continue;
             }
-            let sequence = event.sequence;
             bridge.on_event(&mut state, event, replayed).await?;
-            bridge.projected.send_replace(sequence);
         }
         state.projection.end_replay();
         for request in open["requests"].as_array().into_iter().flatten() {
@@ -248,6 +269,27 @@ where
             });
         }
         bridge.reconcile(&mut state).await?;
+        // A card shown before this attach that the agent no longer shows
+        // closes in words. Its load stopped the turn it found running.
+        let stopped = match &receipt {
+            Some(Receipt::Pending) => true,
+            Some(Receipt::Answered(Ok(answer))) => answer["stopReason"] == "cancelled",
+            _ => false,
+        };
+        let at = now_ms()?;
+        let rows = existing
+            .pending_requests
+            .iter()
+            .filter(|card| !state.pending.contains_key(card.request.request_id.as_str()))
+            .map(|card| {
+                let id = &card.request.turn_id;
+                let turn = active
+                    .as_ref()
+                    .filter(|turn| id.as_ref() == Some(&turn.turn_id));
+                closed_card(&session, &card.request.request_id, turn, stopped, at)
+            })
+            .collect::<Result<_, _>>()?;
+        bridge.journal.append_once(rows).await?;
     }
     bridge.journal.settle_history().await?;
     bridge.journal.start_session().await?;
@@ -266,14 +308,10 @@ where
     if let Some(turn) = active {
         match receipt {
             Some(Receipt::Answered(answer)) => bridge.end_turn(&turn, answer).await?,
-            Some(Receipt::Pending) => bridge.watch_receipt(turn),
-            _ => {
-                let lost = JsonRpcSocketClientError {
-                    code: "prompt_lost".into(),
-                    detail: "The agent never received this message. Send it again.".into(),
-                };
-                bridge.end_turn(&turn, Err(lost)).await?;
+            Some(Receipt::Pending) => {
+                let _ = bridge.watches.send(Watch::Receipt(turn));
             }
+            _ => bridge.end_turn(&turn, Err(lost())).await?,
         }
     }
     let binding = service
@@ -285,7 +323,7 @@ where
         binding,
         connection: bridge.clone(),
         commands: bridge.clone(),
-        handler: bridge.spawn(handed.incoming),
+        handler: bridge.spawn(handed.incoming, watched, projected),
     })
 }
 
@@ -335,41 +373,37 @@ async fn apply_settings(
             ));
         }
     }
-    let mut model = opened
-        .pointer("/models/currentModelId")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    if let Some(wanted) = &settings.model
-        && client
-            .request(
-                "session/set_model",
-                json!({"sessionId": session, "modelId": wanted.as_str()}),
-            )
-            .await
-            .is_ok()
-    {
-        model = Some(wanted.as_str().to_owned());
-    }
-    let thought = opened["configOptions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|option| option["category"] == "thought_level");
-    let mut effort = thought
-        .and_then(|option| option["currentValue"].as_str())
-        .map(str::to_owned);
-    if let (Some(wanted), Some(option)) = (&settings.effort, thought)
-        && client
-            .request(
-                "session/set_config_option",
-                json!({"sessionId": session, "configId": option["id"], "value": wanted.as_str()}),
-            )
-            .await
-            .is_ok()
-    {
-        effort = Some(wanted.as_str().to_owned());
-    }
+    // agy names models as Dure does in its `model` option; its model IDs
+    // carry a thinking level.
+    let model = settings.model.as_ref().map(|model| model.as_str());
+    let model = set_option(client, session, opened, "model", model).await;
+    let effort = settings.effort.as_ref().map(|effort| effort.as_str());
+    let effort = set_option(client, session, opened, "thought_level", effort).await;
     Ok(json!({"model": model, "permissionMode": mode, "effort": effort}))
+}
+
+/// Sets `session`'s option of `category`, which `opened` lists, to `wanted`,
+/// and returns its value then. The agent refuses a value it doesn't list.
+async fn set_option(
+    client: &JsonRpcSocketClient,
+    session: &str,
+    opened: &Value,
+    category: &str,
+    wanted: Option<&str>,
+) -> Option<String> {
+    let option = opened["configOptions"]
+        .as_array()?
+        .iter()
+        .find(|option| option["category"] == category)?;
+    let current = option["currentValue"].as_str().map(str::to_owned);
+    let Some(wanted) = wanted else {
+        return current;
+    };
+    let set = json!({"sessionId": session, "configId": option["id"], "value": wanted});
+    match client.request("session/set_config_option", set).await {
+        Ok(_) => Some(wanted.to_owned()),
+        Err(_) => current,
+    }
 }
 
 async fn prompt_status(
@@ -385,6 +419,14 @@ async fn prompt_status(
         Some("answered") => Receipt::Answered(receipt_answer(&status["answer"])),
         _ => Receipt::Missing,
     })
+}
+
+/// How a turn whose prompt never reached the agent ends.
+fn lost() -> JsonRpcSocketClientError {
+    JsonRpcSocketClientError {
+        code: "prompt_lost".into(),
+        detail: "The agent never received this message. Send it again.".into(),
+    }
 }
 
 /// A receipt's answer, as a request to the agent would have returned it.
@@ -464,6 +506,10 @@ where
                 Ok(())
             }
             (method @ "session/request_permission", Some(id)) => {
+                if state.stopping {
+                    let _ = self.client.respond(id, Ok(projection::dismissed())).await;
+                    return Ok(());
+                }
                 let key = self.request_id(&id)?;
                 let request =
                     json!({"jsonrpc": "2.0", "id": id, "method": method, "params": event.params});
@@ -566,6 +612,17 @@ where
         let at = now_ms()?;
         let changes = state.projection.end_turn(at);
         self.apply(changes).await?;
+        // What the agent asked in the turn ends with it, in words when the
+        // person didn't answer it.
+        let stopped = self.took_over.as_ref() == Some(turn)
+            && matches!(&answer, Ok(result) if result["stopReason"] == "cancelled");
+        let closed = state
+            .pending
+            .iter()
+            .filter(|(_, pending)| pending.turn.as_ref() == Some(turn))
+            .map(|(key, _)| closed_card(&self.session, key, Some(turn), stopped, at))
+            .collect::<Result<_, _>>()?;
+        self.journal.append_once(closed).await?;
         // The conversation itself ends a turn whose start failed.
         if self.journal.runs_turn(&turn.client_message_id).await? {
             let (boundary, error) = turn_end(&answer);
@@ -584,87 +641,92 @@ where
             self.journal.append_once(rows).await?;
         }
         state.active = None;
-        // What the agent asked in the turn ends with it.
+        state.stopping = false;
         state
             .pending
             .retain(|_, pending| pending.turn.as_ref() != Some(turn));
         self.reconcile(&mut state).await
     }
 
-    /// Waits until the updates delivered before message `sequence` are
-    /// projected, or a while, if the connection ends meanwhile.
-    async fn projected_through(&self, sequence: u64) {
-        let mut projected = self.projected.subscribe();
-        let _ = timeout(
-            UPDATES_PATIENCE,
-            projected.wait_for(|done| *done >= sequence),
-        )
-        .await;
-    }
-
-    /// Sends `turn`'s prompt and ends the turn with its answer. A connection
-    /// that ends first leaves the turn to the next attach.
-    fn send_prompt(&self, turn: TurnContext, prompt: Value) {
-        let Some(bridge) = self.me.upgrade() else {
-            return;
-        };
-        tokio::spawn(async move {
-            let client = bridge
-                .client
-                .clone()
-                .with_patience(RequestPatience::until(Instant::now() + TURN_PATIENCE));
-            let answer = match client.request_ordered("session/prompt", prompt).await {
-                Ok(reply) => {
-                    bridge.projected_through(reply.incoming_before).await;
-                    Ok(reply.result)
-                }
-                Err(error) if error.code.starts_with("request_failed_") => Err(error),
-                Err(_) => return,
-            };
-            let _ = bridge.end_turn(&turn, answer).await;
-        });
-    }
-
-    /// Reads the driver's receipt of a turn this connection did not send
-    /// until it says how the turn ended.
-    fn watch_receipt(&self, turn: TurnContext) {
-        let Some(bridge) = self.me.upgrade() else {
-            return;
-        };
-        tokio::spawn(async move {
-            while bridge.is_connected() {
-                tokio::time::sleep(RECEIPT_INTERVAL).await;
-                let Ok(reply) = bridge
-                    .client
-                    .request_ordered(
-                        PROMPT_STATUS_METHOD,
-                        json!({"clientMessageId": turn.client_message_id}),
-                    )
-                    .await
-                else {
-                    return;
+    /// What waits for `watch`'s turn to end, while the handler runs. A
+    /// connection that ends or lets go first leaves the turn to the next
+    /// attach.
+    fn watch(&self, watch: Watch) -> BoxFuture<'static, Option<Ended>> {
+        let client = self.client.clone();
+        match watch {
+            Watch::Prompt(turn, prompt) => Box::pin(async move {
+                let client =
+                    client.with_patience(RequestPatience::until(Instant::now() + TURN_PATIENCE));
+                let reply = client.request_ordered("session/prompt", prompt).await;
+                let (through, answer) = match reply {
+                    Ok(reply) => (reply.incoming_before, Ok(reply.result)),
+                    // An error's place among the updates is unknown: it
+                    // waits for every update delivered so far.
+                    Err(error) if error.code.starts_with("request_failed_") => {
+                        (client.delivered(), Err(error))
+                    }
+                    Err(_) => return None,
                 };
-                if reply.result["status"] == "answered" {
-                    bridge.projected_through(reply.incoming_before).await;
-                    let answer = receipt_answer(&reply.result["answer"]);
-                    let _ = bridge.end_turn(&turn, answer).await;
-                    return;
+                Some(Ended(turn, through, answer))
+            }),
+            Watch::Receipt(turn) => Box::pin(async move {
+                loop {
+                    tokio::time::sleep(RECEIPT_INTERVAL).await;
+                    let reply = client
+                        .request_ordered(
+                            PROMPT_STATUS_METHOD,
+                            json!({"clientMessageId": turn.client_message_id}),
+                        )
+                        .await
+                        .ok()?;
+                    let answer = match reply.result["status"].as_str() {
+                        Some("answered") => receipt_answer(&reply.result["answer"]),
+                        Some("pending") => continue,
+                        _ => Err(lost()),
+                    };
+                    return Some(Ended(turn, reply.incoming_before, answer));
                 }
-            }
-        });
+            }),
+        }
     }
 
-    fn spawn(self: &Arc<Self>, mut incoming: JsonRpcSocketIncoming) -> tokio::task::JoinHandle<()> {
+    /// Projects what the agent sends, and ends each watched turn once every
+    /// update the agent sent before its end is projected. The connection
+    /// ending, or an update or a turn end the timeline doesn't take, ends the
+    /// handler, and the turns it waits on with it.
+    fn spawn(
+        self: &Arc<Self>,
+        mut incoming: JsonRpcSocketIncoming,
+        mut watched: mpsc::UnboundedReceiver<Watch>,
+        mut projected: u64,
+    ) -> tokio::task::JoinHandle<()> {
         let bridge = Arc::clone(self);
         tokio::spawn(async move {
-            while let Some(event) = incoming.recv().await {
-                let sequence = event.sequence;
-                let mut state = bridge.state.lock().await;
-                if bridge.on_event(&mut state, event, false).await.is_err() {
-                    break;
+            let mut running = FuturesUnordered::new();
+            let mut waiting: Vec<Ended> = Vec::new();
+            'handler: loop {
+                tokio::select! {
+                    event = incoming.recv() => {
+                        let Some(event) = event else { break 'handler };
+                        let sequence = event.sequence;
+                        let mut state = bridge.state.lock().await;
+                        if bridge.on_event(&mut state, event, false).await.is_err() {
+                            break 'handler;
+                        }
+                        projected = sequence;
+                    }
+                    Some(watch) = watched.recv() => running.push(bridge.watch(watch)),
+                    Some(ended) = running.next(), if !running.is_empty() => waiting.extend(ended),
                 }
-                drop(state);
-                bridge.projected.send_replace(sequence);
+                let (ready, later): (Vec<_>, Vec<_>) = std::mem::take(&mut waiting)
+                    .into_iter()
+                    .partition(|Ended(_, through, _)| *through <= projected);
+                waiting = later;
+                for Ended(turn, _, answer) in ready {
+                    if bridge.end_turn(&turn, answer).await.is_err() {
+                        break 'handler;
+                    }
+                }
             }
             bridge.connected.store(false, Ordering::SeqCst);
         })
@@ -759,15 +821,15 @@ where
                 turn_id: intent.turn_id.clone(),
                 client_message_id: intent.client_message_id.clone(),
             };
-            state.active = Some(turn.clone());
-            self.send_prompt(
-                turn,
-                json!({
-                    "sessionId": self.session,
-                    "prompt": [{"type": "text", "text": intent.input}],
-                    "clientMessageId": intent.client_message_id,
-                }),
-            );
+            let prompt = json!({
+                "sessionId": self.session,
+                "prompt": [{"type": "text", "text": intent.input}],
+                "clientMessageId": intent.client_message_id,
+            });
+            self.watches
+                .send(Watch::Prompt(turn.clone(), prompt))
+                .map_err(|_| protocol_error("the agent's connection has ended"))?;
+            state.active = Some(turn);
             Ok(receipt)
         })
     }
@@ -813,7 +875,7 @@ where
     ) -> AgentProviderCommandFuture<'a> {
         Box::pin(async move {
             self.exact_binding(binding)?;
-            let state = self.state.lock().await;
+            let mut state = self.state.lock().await;
             let active = state
                 .active
                 .as_ref()
@@ -831,6 +893,16 @@ where
                 .notify("session/cancel", json!({"sessionId": self.session}))
                 .await
                 .map_err(agent_error)?;
+            // A client that cancels answers each approval it holds as cancelled.
+            state.stopping = true;
+            for pending in std::mem::take(&mut state.pending).into_values() {
+                let reply = Ok(projection::dismissed());
+                let _ = self
+                    .client
+                    .respond(pending.request["id"].clone(), reply)
+                    .await;
+            }
+            self.reconcile(&mut state).await?;
             Ok(json!({}))
         })
     }

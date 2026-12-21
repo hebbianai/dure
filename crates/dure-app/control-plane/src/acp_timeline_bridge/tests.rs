@@ -4,6 +4,7 @@ use futures_util::{SinkExt, StreamExt};
 use tempfile::TempDir;
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
+use tokio::time::timeout;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
 use super::*;
@@ -21,6 +22,10 @@ struct Agent {
     keeps_mode: bool,
     /// The updates `session/load` replays before its answer.
     replay: Vec<Value>,
+    /// The session's `configOptions`, if it lists any.
+    options: Option<Value>,
+    /// The requests the driver says the agent still waits on.
+    open: Vec<Value>,
     /// The driver's prompt receipts, by client message ID.
     receipts: BTreeMap<String, Value>,
     /// Everything the bridge sent, in order.
@@ -43,7 +48,10 @@ impl Agent {
         else {
             return Vec::new();
         };
-        let session = json!({"sessionId": SESSION, "modes": {"currentModeId": self.mode}});
+        let mut session = json!({"sessionId": SESSION, "modes": {"currentModeId": self.mode}});
+        if let Some(options) = &self.options {
+            session["configOptions"] = options.clone();
+        }
         let result = match method {
             "initialize" => json!({"protocolVersion": 1}),
             "session/load" => {
@@ -67,7 +75,8 @@ impl Agent {
                     .cloned()
                     .unwrap_or_else(|| json!({"status": "missing"}))
             }
-            "_dure/open_requests" => json!({"requests": []}),
+            "_dure/open_requests" => json!({"requests": self.open}),
+            "session/set_config_option" => json!({}),
             "session/prompt" => {
                 self.prompt = Some(id);
                 return Vec::new();
@@ -88,6 +97,31 @@ fn reply(message: &str, text: &str) -> Value {
 
 fn thought(message: &str, text: &str) -> Value {
     json!({"sessionUpdate": "agent_thought_chunk", "messageId": message, "content": {"type": "text", "text": text}})
+}
+
+/// A reply chunk that names no message.
+fn unnamed(text: &str) -> Value {
+    json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+}
+
+fn tool(id: &str, title: &str, status: &str) -> Value {
+    json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "status": status})
+}
+
+fn tool_done(id: &str) -> Value {
+    json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"})
+}
+
+/// The agent's request `id` for approval to run `ls`.
+fn permission(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+        "sessionId": SESSION,
+        "toolCall": {"toolCallId": "t1", "title": "Run ls", "rawInput": {"command": "ls"}},
+        "options": [
+            {"optionId": "once", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "no", "name": "Reject", "kind": "reject_once"},
+        ],
+    }})
 }
 
 fn prompted(text: &str) -> Value {
@@ -111,6 +145,7 @@ impl FakeAcp {
                 let mut socket = accept_async(stream).await.unwrap();
                 loop {
                     let replies = tokio::select! {
+                        biased;
                         message = outgoing.recv() => match message {
                             Some(message) => vec![message],
                             None => break,
@@ -251,8 +286,15 @@ async fn attach_fake(
     Result<AttachedProviderConnection, Error>,
 ) {
     let (temporary, service, binding) = conversation_fixture("antigravity", SESSION).await;
-    let (acp, attached) =
-        attach_again(&temporary, &service, &binding, "agent.sock", agent, mode).await;
+    let (acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &binding,
+        "agent.sock",
+        agent,
+        settings(mode),
+    )
+    .await;
     (temporary, service, binding, acp, attached)
 }
 
@@ -262,7 +304,7 @@ async fn attach_again(
     binding: &AgentInteractionBindingV1,
     socket: &str,
     agent: Agent,
-    mode: ProviderPermissionModeV1,
+    settings: ProviderTurnSettings,
 ) -> (FakeAcp, Result<AttachedProviderConnection, Error>) {
     let endpoint = temporary.path().join(socket);
     let acp = FakeAcp::start(UnixListener::bind(&endpoint).unwrap(), agent);
@@ -275,7 +317,7 @@ async fn attach_again(
         &endpoint,
         temporary.path(),
         login,
-        &settings(mode),
+        &settings,
         Arc::clone(service),
     )
     .await;
@@ -388,6 +430,8 @@ async fn a_stopped_turn_ends_canceled_and_a_failed_one_says_what_the_agent_said(
 
     send(&service, &binding, &attached, 1).await;
     until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.send(permission(5));
+    until(&service, &binding, |page| !page.pending_requests.is_empty()).await;
     let stop = AgentInterruptTurnRequestV1 {
         schema_version: 1,
         interaction_session_id: binding.interaction_session_id.clone(),
@@ -409,23 +453,49 @@ async fn a_stopped_turn_ends_canceled_and_a_failed_one_says_what_the_agent_said(
             .any(|message| message["method"] == "session/cancel")
     })
     .await;
+    // A client that cancels answers the approvals it holds as cancelled.
+    assert_eq!(
+        acp.answer_to(json!(5)).await,
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    // So is one the agent asks before it reads the cancel.
+    acp.send(permission(6));
+    assert_eq!(
+        acp.answer_to(json!(6)).await,
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
     acp.end_prompt(json!({"result": {"stopReason": "cancelled"}}))
         .await;
-    until(&service, &binding, |page| {
-        turn_ends(page) == ["TurnCanceled"]
+    let page = until(&service, &binding, |page| {
+        turn_ends(page) == ["TurnCanceled"] && page.pending_requests.is_empty()
     })
     .await;
+    assert!(
+        !said(&page)
+            .iter()
+            .any(|row| row.contains("approval_closed"))
+    );
 
     send(&service, &binding, &attached, 2).await;
     acp.end_prompt(json!({"error": {"code": -32000, "message": "Authentication required"}}))
         .await;
-    let page = until(&service, &binding, |page| turn_ends(page).len() == 2).await;
+    until(&service, &binding, |page| turn_ends(page).len() == 2).await;
+    // Other refusals share ACP's sign-in code.
+    send(&service, &binding, &attached, 3).await;
+    acp.end_prompt(json!({"error": {"code": -32000, "message": "Quota exhausted"}}))
+        .await;
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 3).await;
 
     assert_eq!(
         turn_ends(&page),
-        ["TurnCanceled", "TurnFailed authentication_failed"]
+        [
+            "TurnCanceled",
+            "TurnFailed authentication_failed",
+            "TurnFailed provider_error"
+        ]
     );
     assert!(said(&page).contains(&"Error authentication_failed: Authentication required".into()));
+    assert!(said(&page).contains(&"Error provider_error: Quota exhausted".into()));
 }
 
 /// The agent must not ask before less than the person chose. It may ask
@@ -451,6 +521,37 @@ async fn only_a_mode_that_asks_before_less_than_chosen_refuses_the_launch() {
         attach_fake(Agent::in_mode("auto"), ProviderPermissionModeV1::AutoEdit).await;
     assert!(started.is_ok());
     assert_eq!(acp.agent().mode, "accept-edits");
+
+    // agy names Dure's models and thinking levels in its options.
+    let (temporary, service, binding) = conversation_fixture("antigravity", SESSION).await;
+    let model = json!({"id": "model", "category": "model", "currentValue": "gemini-4-neon"});
+    let thought =
+        json!({"id": "thought_level", "category": "thought_level", "currentValue": "high"});
+    let agent = Agent {
+        options: Some(json!([model, thought])),
+        ..Agent::in_mode("default")
+    };
+    let model = AgentSpawnModelSelectionV1::parse("gemini-4-carbon").unwrap();
+    let effort = AgentSpawnEffortSelectionV1::parse("low").unwrap();
+    let mode = ProviderPermissionModeV1::Default;
+    let chosen = ProviderTurnSettings::new(mode, Some(model), Some(effort));
+    let (acp, started) =
+        attach_again(&temporary, &service, &binding, "model.sock", agent, chosen).await;
+    assert!(started.is_ok());
+    let set: Vec<Value> = acp
+        .agent()
+        .sent
+        .iter()
+        .filter(|message| message["method"] == "session/set_config_option")
+        .map(|message| message["params"].clone())
+        .collect();
+    assert_eq!(
+        set,
+        [
+            json!({"sessionId": SESSION, "configId": "model", "value": "gemini-4-carbon"}),
+            json!({"sessionId": SESSION, "configId": "thought_level", "value": "low"}),
+        ]
+    );
 }
 
 /// An approval shows on the permission card, whose answer picks the agent's
@@ -547,12 +648,16 @@ async fn a_reattach_takes_up_the_turn_the_agent_ran_while_nobody_listened() {
         &binding,
         "first.sock",
         Agent::in_mode("default"),
-        ProviderPermissionModeV1::Default,
+        settings(ProviderPermissionModeV1::Default),
     )
     .await;
     let attached = attached.unwrap();
     send(&service, &binding, &attached, 1).await;
     acp.update(reply("m0", "Earlier"));
+    acp.update(unnamed("Looking"));
+    acp.update(tool("t0", "Search", "pending"));
+    acp.update(tool_done("t0"));
+    acp.update(unnamed("Found it"));
     acp.end_prompt(json!({"result": {"stopReason": "end_turn"}}))
         .await;
     until(&service, &binding, |page| {
@@ -561,6 +666,10 @@ async fn a_reattach_takes_up_the_turn_the_agent_ran_while_nobody_listened() {
     .await;
     send(&service, &binding, &attached, 2).await;
     until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.update(unnamed(""));
+    acp.update(tool("t1", "Check", "pending"));
+    acp.update(tool_done("t1"));
+    acp.update(unnamed("Checking"));
     acp.update(thought("m1", "Hmm"));
     acp.update(reply("m2", "Hel"));
     until(&service, &binding, |page| {
@@ -575,11 +684,18 @@ async fn a_reattach_takes_up_the_turn_the_agent_ran_while_nobody_listened() {
         .await
         .unwrap()
         .unwrap();
+    // A load replays a tool as its last state, without its updates, and
+    // leaves out empty chunks.
     let agent = Agent {
         replay: vec![
             prompted("Prompt 1"),
             reply("m0", "Earlier"),
+            unnamed("Looking"),
+            tool("t0", "Search", "completed"),
+            unnamed("Found it"),
             prompted("Prompt 2"),
+            tool("t1", "Check", "completed"),
+            unnamed("Checking"),
             thought("m1", "Hmm"),
             reply("m2", "Hel"),
             reply("m2", "lo"),
@@ -593,7 +709,7 @@ async fn a_reattach_takes_up_the_turn_the_agent_ran_while_nobody_listened() {
         &binding,
         "second.sock",
         agent,
-        ProviderPermissionModeV1::Default,
+        settings(ProviderPermissionModeV1::Default),
     )
     .await;
     let _attached = attached.unwrap();
@@ -610,9 +726,172 @@ async fn a_reattach_takes_up_the_turn_the_agent_ran_while_nobody_listened() {
         [
             "User: Prompt 1",
             "Assistant: Earlier",
+            "Assistant: Looking",
+            "Tool Search Running",
+            "Tool Search Completed",
+            "Assistant: Found it",
             "User: Prompt 2",
+            "Tool Check Running",
+            "Tool Check Completed",
+            "Assistant: Checking",
             "Thought: Hmm",
             "Assistant: Hello there",
         ]
     );
+}
+
+/// A conversation whose first runtime showed an approval in turn 1, and the
+/// reattach of `second` after its backend restarted.
+async fn restart_during_an_approval(
+    second: Agent,
+) -> (
+    TempDir,
+    Arc<ConversationService>,
+    AgentInteractionBindingV1,
+    FakeAcp,
+    AttachedProviderConnection,
+) {
+    let (temporary, service, binding) = conversation_fixture("antigravity", SESSION).await;
+    let first = settings(ProviderPermissionModeV1::Default);
+    let (acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &binding,
+        "first.sock",
+        Agent::in_mode("default"),
+        first,
+    )
+    .await;
+    let attached = attached.unwrap();
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    acp.send(permission(7));
+    until(&service, &binding, |page| !page.pending_requests.is_empty()).await;
+    drop(acp);
+    drop(attached);
+    let binding = service
+        .binding(&binding.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let again = settings(ProviderPermissionModeV1::Default);
+    let (acp, attached) =
+        attach_again(&temporary, &service, &binding, "second.sock", second, again).await;
+    (temporary, service, binding, acp, attached.unwrap())
+}
+
+const STOPPED_ROW: &str = "Error approval_closed: Dure reconnected to the agent while it waited for your approval, so the agent stopped the turn. Send your message again to go on.";
+
+/// An approval open when the backend restarts is never left waiting. agy
+/// stops its turn at the reattach's load (the signed-in round, #1925), and
+/// the card closes in plain words.
+#[tokio::test]
+async fn an_approval_the_reattach_stopped_closes_in_words() {
+    let agent = Agent {
+        receipts: BTreeMap::from([(
+            "client-1".into(),
+            json!({"status": "answered", "answer": {"result": {"stopReason": "cancelled"}}}),
+        )]),
+        ..Agent::in_mode("default")
+    };
+    let (_temporary, service, binding, _acp, _attached) = restart_during_an_approval(agent).await;
+
+    let page = until(&service, &binding, |page| {
+        turn_ends(page) == ["TurnCanceled"] && page.pending_requests.is_empty()
+    })
+    .await;
+    assert_eq!(said(&page), ["User: Prompt 1", STOPPED_ROW]);
+}
+
+/// When agy stops the turn just after the reattach read the driver, the
+/// card shows again, and closes in the same words when the turn ends.
+#[tokio::test]
+async fn an_approval_shown_again_closes_in_words_when_the_load_stops_its_turn() {
+    let agent = Agent {
+        receipts: BTreeMap::from([("client-1".into(), json!({"status": "pending"}))]),
+        open: vec![permission(7)],
+        ..Agent::in_mode("default")
+    };
+    let (_temporary, service, binding, acp, attached) = restart_during_an_approval(agent).await;
+    // The card agy shows again stays the one the person sees.
+    let page = newest_page(&service, &binding).await;
+    assert_eq!(page.pending_requests.len(), 1);
+    assert!(
+        !said(&page)
+            .iter()
+            .any(|row| row.contains("approval_closed"))
+    );
+
+    acp.agent().receipts.insert(
+        "client-1".into(),
+        json!({"status": "answered", "answer": {"result": {"stopReason": "cancelled"}}}),
+    );
+    let page = until(&service, &binding, |page| {
+        turn_ends(page) == ["TurnCanceled"] && page.pending_requests.is_empty()
+    })
+    .await;
+    assert_eq!(said(&page), ["User: Prompt 1", STOPPED_ROW]);
+
+    // A later turn the agent stops while it asks is no reconnect's doing.
+    send(&service, &binding, &attached, 2).await;
+    acp.send(permission(8));
+    until(&service, &binding, |page| !page.pending_requests.is_empty()).await;
+    acp.end_prompt(json!({"result": {"stopReason": "cancelled"}}))
+        .await;
+    let page = until(&service, &binding, |page| {
+        turn_ends(page).len() == 2 && page.pending_requests.is_empty()
+    })
+    .await;
+    assert_eq!(
+        said(&page)[2..],
+        [
+            "User: Prompt 2",
+            "Error approval_closed: The agent no longer waits for this approval."
+        ]
+    );
+}
+
+/// A turn whose prompt the driver never received fails, and says to send
+/// the message again.
+#[tokio::test]
+async fn a_turn_the_agent_never_received_asks_to_send_it_again() {
+    let (temporary, service, binding) = conversation_fixture("antigravity", SESSION).await;
+    let first = settings(ProviderPermissionModeV1::Default);
+    let (acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &binding,
+        "first.sock",
+        Agent::in_mode("default"),
+        first,
+    )
+    .await;
+    let attached = attached.unwrap();
+    send(&service, &binding, &attached, 1).await;
+    until_agent(&acp, |agent| agent.prompt.is_some()).await;
+    drop(acp);
+    drop(attached);
+    let binding = service
+        .binding(&binding.interaction_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // A driver started again holds no receipt of the prompt.
+    let again = settings(ProviderPermissionModeV1::Default);
+    let (_acp, attached) = attach_again(
+        &temporary,
+        &service,
+        &binding,
+        "second.sock",
+        Agent::in_mode("default"),
+        again,
+    )
+    .await;
+    let _attached = attached.unwrap();
+    let page = until(&service, &binding, |page| turn_ends(page).len() == 1).await;
+    assert_eq!(turn_ends(&page), ["TurnFailed provider_error"]);
+    assert!(said(&page).contains(
+        &"Error provider_error: The agent never received this message. Send it again.".into()
+    ));
 }

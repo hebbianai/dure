@@ -12,7 +12,7 @@ use crate::json_rpc_socket_client::JsonRpcSocketClientError;
 use crate::provider_timeline_journal::{HydratedTimeline, digest, protocol_error, store_error};
 use crate::provider_turn_boundary::TurnBoundary;
 
-/// ACP's error code for a request that needs a sign-in.
+/// ACP's sign-in error code, which other refusals share, the driver's too.
 const AUTH_REQUIRED: &str = "request_failed_-32000";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,8 +58,6 @@ struct Stream {
     fragment: AgentTimelineTextFragmentV1,
     /// The timeline holds its row: a reattach's replay repeats it.
     held: bool,
-    /// The store holds some of its text live, or this stream added some.
-    started: bool,
     /// The bytes of a replayed stream the store holds as live text.
     cover: usize,
 }
@@ -161,7 +159,7 @@ impl Projection {
             return Vec::new();
         };
         *self.segments.entry(open.message).or_default() += 1;
-        if open.held || !open.started {
+        if open.held {
             return Vec::new();
         }
         vec![Change::Text(
@@ -186,7 +184,12 @@ impl Projection {
         replayed: bool,
         at: i64,
     ) -> Result<Vec<Change>, Error> {
-        let Some(text) = update.pointer("/content/text").and_then(Value::as_str) else {
+        // A replay leaves out empty chunks, so the live stream does too.
+        let Some(text) = update
+            .pointer("/content/text")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+        else {
             return Ok(Vec::new());
         };
         // An agent that names no message writes one per turn and kind.
@@ -219,7 +222,6 @@ impl Projection {
             fresh
         };
         if !fresh.is_empty() {
-            open.started = true;
             let mut fragment = open.fragment.clone();
             fragment.fragment = fresh.to_owned();
             fragment.observed_at_ms = at;
@@ -259,7 +261,6 @@ impl Projection {
         Ok(Stream {
             message,
             held: self.held.contains(&provider_message_id),
-            started: live.is_some(),
             cover: live
                 .as_ref()
                 .filter(|_| replayed)
@@ -350,7 +351,10 @@ pub(super) fn turn_end(
         )
     };
     let reason = match answer {
-        Err(error) if error.code == AUTH_REQUIRED => {
+        Err(error)
+            if error.code == AUTH_REQUIRED
+                && error.detail.to_ascii_lowercase().contains("authenticat") =>
+        {
             return failed(
                 AgentTurnFailureReasonV1::AuthenticationFailed,
                 &error.detail,
@@ -371,6 +375,28 @@ pub(super) fn turn_end(
         None => "The agent ended the turn without saying why.".into(),
     };
     failed(AgentTurnFailureReasonV1::ProviderError, &stopped)
+}
+
+/// The row that closes card `request_id`, which the agent no longer waits
+/// on, in `context`'s turn; `stopped` when Dure's reconnect stopped the turn
+/// the attach found running, which counts only in that turn.
+pub(super) fn closed_card(
+    session: &str,
+    request_id: impl std::fmt::Display,
+    context: Option<&TurnContext>,
+    stopped: bool,
+    at: i64,
+) -> Result<AgentTimelineItemDraftV1, Error> {
+    let body = AgentTimelineItemBodyV1::Error {
+        code: "approval_closed".into(),
+        message: if stopped && context.is_some() {
+            "Dure reconnected to the agent while it waited for your approval, so the agent stopped the turn. Send your message again to go on."
+        } else {
+            "The agent no longer waits for this approval."
+        }
+        .into(),
+    };
+    item(session, &format!("closed:{request_id}"), context, body, at)
 }
 
 /// The card for a request the agent waits on the person for.

@@ -21,6 +21,8 @@ pub(crate) struct HydratedTimeline {
     pub(crate) active_turn: Option<AgentTimelineActiveTurnV1>,
     /// The text streams no row holds yet, which a reattach may go on with.
     pub(crate) live_text: Vec<AgentTimelineLiveTextV1>,
+    /// The cards the person was shown last, which a reattach may close.
+    pub(crate) pending_requests: Vec<AgentPendingRequestV1>,
 }
 
 pub(crate) struct ProviderTimelineJournal<S> {
@@ -55,6 +57,7 @@ impl<S: AgentTimelineStore + 'static> ProviderTimelineJournal<S> {
         let mut rows = Vec::new();
         let mut active_turn = None;
         let mut live_text = Vec::new();
+        let mut pending_requests = Vec::new();
         loop {
             let read = self
                 .service
@@ -73,6 +76,7 @@ impl<S: AgentTimelineStore + 'static> ProviderTimelineJournal<S> {
             if direction == AgentTimelineReadDirectionV1::Tail {
                 active_turn = page.active_turn;
                 live_text = page.live_text;
+                pending_requests = page.pending_requests;
             }
             position
                 .rows
@@ -91,6 +95,7 @@ impl<S: AgentTimelineStore + 'static> ProviderTimelineJournal<S> {
             rows,
             active_turn,
             live_text,
+            pending_requests,
         })
     }
 
