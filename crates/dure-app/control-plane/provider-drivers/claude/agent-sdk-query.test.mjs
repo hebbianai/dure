@@ -3705,6 +3705,52 @@ test("a limit refusal with a rejected reading is a usage limit, and the reading 
 	}
 });
 
+// Each typed signal the pinned SDK gives a failed turn (its
+// `SDKAssistantMessageError` and `TerminalReason`) and each HTTP status that
+// says the account's limit or login stopped it classifies so, and a move to
+// another account goes at once (#3246). A budget the person set on the
+// session is theirs, not the account's: `five_hour_line_reached` is the share
+// of the 5-hour limit they allowed this session (Claude Code 2.1.353), and
+// `budget_exhausted` its spend budget. Another account would stop there too.
+test("every Claude signal of the account's limit or login classifies so, and the session's own budgets do not", async () => {
+	const words = "API Error";
+	const failed = (patch) => ({ is_error: true, result: words, ...patch });
+	for (const [name, beforeResult, resultPatch, expected] of [
+		["billing_error", [apiErrorMessage("billing_error", words)], failed({}), "usage_limit"],
+		["blocking_limit", [], failed({ terminal_reason: "blocking_limit" }), "usage_limit"],
+		["HTTP 402", [], failed({ api_error_status: 402 }), "usage_limit"],
+		["rate_limit, no reading", [apiErrorMessage("rate_limit", words)], failed({ api_error_status: 429 }), "rate_limit"],
+		["oauth_org_not_allowed", [apiErrorMessage("oauth_org_not_allowed", words)], failed({}), "authentication_failed"],
+		["HTTP 403", [], failed({ api_error_status: 403 }), "authentication_failed"],
+		["five_hour_line_reached", [], failed({ terminal_reason: "five_hour_line_reached" }), "provider_error"],
+		["budget_exhausted", [], failed({ terminal_reason: "budget_exhausted" }), "provider_error"],
+		["overloaded", [apiErrorMessage("overloaded", words)], failed({ api_error_status: 529 }), "provider_error"],
+	]) {
+		const prepared = binding(3, null);
+		const observed = observations(prepared);
+		const controller = await createController(
+			prepared,
+			observed,
+			scriptedQuery(observed, { assistantMessages: false, beforeResult, resultPatch }),
+			{ usageLimitErrorPrefixes: SDK_USAGE_LIMIT_PREFIXES },
+		);
+		await assert.rejects(
+			controller.startTurn({ clientMessageId: "limit-signal-turn-1", input: "go" }),
+			(error) => {
+				assert.equal(error.reason, expected, name);
+				return true;
+			},
+		);
+		assert.equal(
+			observed.events.find(({ kind }) => kind === "provider_turn_result").payload
+				.failureReason,
+			expected,
+			name,
+		);
+		await controller.close();
+	}
+});
+
 test("an API auth status classifies as authentication_failed and other errors stay provider_error", async () => {
 	for (const [resultPatch, expected] of [
 		// Injected from the pinned SDK, not hand-copied: a new prefix classifies

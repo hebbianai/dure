@@ -184,6 +184,9 @@ function turnFailureReason(message, signals, usageLimitPrefixes) {
 		return "usage_limit";
 	}
 	const status = message.api_error_status;
+	// 402: the account is out of credits or over its plan, which another
+	// account is not (#3246).
+	if (status === 402) return "usage_limit";
 	if (status === 401 || status === 403) return "authentication_failed";
 	if (status === 429) return limit;
 	return "provider_error";
