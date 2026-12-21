@@ -80,7 +80,8 @@ async fn refused_remote_steer_keeps_both_rows_but_only_its_fallback_is_visible()
             .await
             .rows
             .iter()
-            .any(|row| row.cursor == failed_row.cursor)
+            .any(|row| row.cursor == failed_row.cursor
+                && matches!(row.item.body, AgentTimelineItemBodyV1::Notice { .. }))
     );
     store
         .enqueue_agent_turn_from(&remote_input("remote-1-queued"), None, Some(&from()))
