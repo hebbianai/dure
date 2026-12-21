@@ -108,6 +108,39 @@ export function settledStopReason(state) {
 }
 
 const INPUT_REASONS = new Set(["terminal_dialog", "held_prompts", "first_run_prompt"]);
+const PROGRAM_STATUS_STATES = new Set(["idle", "working", "blocked", "done", "error"]);
+const PROGRAM_STATUS_BLOCKED_KINDS = new Set(["permission", "question", "auth"]);
+const PROGRAM_STATUS_APP = /^[A-Za-z0-9_.+-]{1,32}$/;
+const PROGRAM_STATUS_MESSAGE_MAX_BYTES = 2048;
+// Hmux rejects control characters and invisible formatting in projected text.
+const PROGRAM_STATUS_NONDISPLAYABLE = /[\p{Cc}\p{Cf}]/u;
+
+// The terminal program's own status report (OSC 7501), kept only beside a
+// running agent. Anything malformed is absent rather than dropping the state.
+function programStatus(value, lifecycle) {
+  if (lifecycle !== "running" || !record(value) || !PROGRAM_STATUS_STATES.has(value.state)) {
+    return null;
+  }
+  const { state, blocked_kind, app, message } = value;
+  if (
+    (blocked_kind !== undefined &&
+      (state !== "blocked" || !PROGRAM_STATUS_BLOCKED_KINDS.has(blocked_kind))) ||
+    (app !== undefined && (typeof app !== "string" || !PROGRAM_STATUS_APP.test(app))) ||
+    (message !== undefined &&
+      (typeof message !== "string" ||
+        message.length === 0 ||
+        Buffer.byteLength(message, "utf8") > PROGRAM_STATUS_MESSAGE_MAX_BYTES ||
+        PROGRAM_STATUS_NONDISPLAYABLE.test(message)))
+  ) {
+    return null;
+  }
+  return {
+    state,
+    ...(blocked_kind === undefined ? {} : { blockedKind: blocked_kind }),
+    ...(app === undefined ? {} : { app }),
+    ...(message === undefined ? {} : { message }),
+  };
+}
 
 // Project the Host's observation; terminal output and client state never infer it.
 function agentRuntimeState(value, generation, outputSequence) {
@@ -125,6 +158,7 @@ function agentRuntimeState(value, generation, outputSequence) {
   ) {
     return null;
   }
+  const program = programStatus(value.program_status, value.lifecycle);
   return {
     terminalEpoch: value.terminal_epoch,
     revision: value.revision,
@@ -140,6 +174,7 @@ function agentRuntimeState(value, generation, outputSequence) {
     ...(agentProgress(value.progress) ? { progress: agentProgress(value.progress) } : {}),
     // The turn ended and the prompt accepts input; background work keeps it busy.
     ...(value.background_work === true && value.activity === "working" ? { backgroundWork: true } : {}),
+    ...(program ? { programStatus: program } : {}),
     ...(heldPrompts(value.held_prompts, value.lifecycle)
       ? { heldPrompts: heldPrompts(value.held_prompts, value.lifecycle) }
       : {}),

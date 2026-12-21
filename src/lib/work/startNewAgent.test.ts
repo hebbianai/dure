@@ -1,3 +1,4 @@
+import { t } from "@/lib/i18n";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DureBackendRequestError } from "@/lib/ipc/dureBackend";
 import { readNewAgentAttempt } from "./newAgentAttempt";
@@ -112,6 +113,78 @@ beforeEach(() => {
 });
 
 describe("New's shared start adapter", () => {
+	it.each([["codex", undefined], ["codex", "ws~asenvcfg_qa"], ["claude", undefined]] as const)(
+		"sends one %s cloud start and verifies its receipt (%s)",
+		async (provider, environmentId) => {
+			const cloud = { kind: "cloud" as const, environmentId };
+			const executionProfile = {
+				kind: "credential_reference",
+				reference_id: "codex-personal",
+				credential_generation: "credential-1",
+			};
+			fixture.credential.mockResolvedValue(executionProfile);
+			fixture.request.mockResolvedValue(
+				response({
+					plan: {
+						...response().result.receipt.plan,
+						request: {
+							agentName: "review-3",
+							providerId: provider,
+							worktree: cloud,
+							executionProfile,
+						},
+						launch: { interactionProfile: "structured_protocol" },
+					},
+				}),
+			);
+			const sent = request({ cloud, provider, folderPath: "/repo", accountId: "codex-personal" });
+			const result = await startNewAgent(sent);
+			expect(result.place).toBe(
+				t("work.cloud.runsOn", { name: provider === "claude" ? "Claude Cloud" : "Codex Cloud" }),
+			);
+			expect(fixture.request).toHaveBeenCalledExactlyOnceWith(
+				"agent_spawn.start",
+				expect.objectContaining({ worktree: cloud, executionProfile }),
+				{ kind: "exact", authority: route },
+			);
+			expect(fixture.save).not.toHaveBeenCalled();
+		},
+	);
+	it("retains the scoped cloud ID after a lost answer and refuses a local receipt", async () => {
+		const cloud = { kind: "cloud" as const, environmentId: "ws~asenvcfg_qa" };
+		fixture.request.mockRejectedValueOnce(new Error("Lost"));
+		const sent = request({ cloud });
+		await expect(startNewAgent(sent)).rejects.toThrow("Lost");
+		expect(readNewAgentAttempt()?.prepared.body.worktree).toEqual(cloud);
+		await expect(startNewAgent(sent)).rejects.toThrow();
+		expect(fixture.open).not.toHaveBeenCalled();
+	});
+	it("refuses unsafe cloud inputs before retaining a request or sending any files", async () => {
+		const cloud = { kind: "cloud" as const };
+		for (const patch of [
+			{ cloud, hostId: "server" },
+			{ cloud, provider: "claude" as const },
+			{ cloud: { ...cloud, environmentId: "asenvcfg_qa" }, provider: "claude" as const, folderPath: "/repo" },
+			{
+				cloud,
+				files: [
+					{ fileName: "a", bytes: 1, mediaType: "text/plain", dataB64: "YQ==" },
+				],
+			},
+			...[
+				"https://example.org",
+				"sk-secret",
+				"asenvcfg_base",
+				"asenvcfg_",
+				"x".repeat(257),
+			].map((environmentId) => ({ cloud: { ...cloud, environmentId } })),
+		]) {
+			await expect(startNewAgent(request(patch))).rejects.toThrow();
+			expect(readNewAgentAttempt()).toBeNull();
+		}
+		expect(fixture.request).not.toHaveBeenCalled();
+		expect(fixture.save).not.toHaveBeenCalled();
+	});
 	it("uses one start operation for No project, with backend naming and workspace defaults", async () => {
 		const sent = request();
 		const result = await startNewAgent(sent);
@@ -271,6 +344,21 @@ describe("New's shared start adapter", () => {
 		expect(fixture.request).toHaveBeenCalledOnce();
 		expect(readNewAgentAttempt()).toBeNull();
 	});
+	it.each(["cloud_cli_missing", "cloud_cli_old"])(
+		"shows the required CLI version for %s and unlocks New",
+		async (code) => {
+			fixture.request.mockRejectedValueOnce(
+				new DureBackendRequestError(code, "Unavailable", {
+					kind: "operation",
+					disposition: "terminal",
+				}),
+			);
+			await expect(
+				startNewAgent(request({ cloud: { kind: "cloud" } })),
+			).rejects.toThrow("0.179.0");
+			expect(readNewAgentAttempt()).toBeNull();
+		},
+	);
 	it("unlocks only a terminal first attempt whose same-key status confirms no plan", async () => {
 		fixture.request.mockRejectedValueOnce(
 			new DureBackendRequestError(

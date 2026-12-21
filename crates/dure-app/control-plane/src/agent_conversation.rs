@@ -81,6 +81,16 @@ pub trait AgentProviderCommands: Send + Sync {
         intent: &'a AgentStartTurnIntentV1,
     ) -> AgentProviderCommandFuture<'a>;
 
+    /// For a per-turn client without a persistent session host.
+    fn stop_client(&self) -> AgentProviderCommandFuture<'_> {
+        Box::pin(async {
+            Err(AgentProviderCommandErrorV1::new(
+                "stop_client_unsupported",
+                "This provider does not run a per-turn client.",
+            ))
+        })
+    }
+
     /// Whether the provider has a mid-turn channel ([`Self::steer_turn`]).
     /// A steer to one without is refused before anything is recorded, and
     /// clients fall back to queueing.
@@ -337,6 +347,33 @@ where
             );
         }
         Ok(receipt)
+    }
+
+    pub async fn backfill_assistant_message(
+        &self,
+        interaction_session_id: &AgentInteractionSessionIdV1,
+        timeline_epoch: &dure_app::AgentTimelineEpochV1,
+        item_id: &dure_app::AgentTimelineItemIdV1,
+        markdown: &str,
+    ) -> Result<bool, AgentConversationErrorV1> {
+        let Some(cursor) = self
+            .store
+            .backfill_agent_timeline_assistant_message(
+                interaction_session_id,
+                timeline_epoch,
+                item_id,
+                markdown,
+            )
+            .await?
+        else {
+            return Ok(false);
+        };
+        self.publish_after_commit(
+            interaction_session_id.clone(),
+            cursor,
+            vec![AgentConversationNotificationKindV1::Timeline],
+        );
+        Ok(true)
     }
 
     pub async fn reconcile_history(

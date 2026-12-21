@@ -3,7 +3,7 @@ import {
   isAppConnectionError,
   requestAppControl,
 } from "./app-control-client.mjs";
-import { sessionCells } from "./space-query.mjs";
+import { sessionCells } from "./short-id.mjs";
 
 const PANE_API_VERSION = "dure.client-pane/v1";
 
