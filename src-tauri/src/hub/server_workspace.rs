@@ -1209,6 +1209,8 @@ mod tests {
         let mut too_many = vec![message_at(1, false)];
         too_many.extend(vec![message(NOW, "Done."); MAX_PAGE_ITEMS]);
         let too_many_told: Vec<Value> = too_many.iter().cloned().map(posted).collect();
+        let mut broken = page(vec![message_at(1, false)]);
+        broken["answer"]["with"]["more"] = json!("x");
         for (operation, answer) in [
             (
                 PersonalOperation::Query,
@@ -1217,6 +1219,8 @@ mod tests {
             // No more is read of a page than a page may hold.
             (PersonalOperation::Query, page(too_many)),
             (PersonalOperation::Watch, watched(too_many_told)),
+            // Leaving a message out reads no more of the rest.
+            (PersonalOperation::Query, broken),
             (PersonalOperation::Query, both),
             (
                 PersonalOperation::Command,
