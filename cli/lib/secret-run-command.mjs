@@ -7,13 +7,13 @@
 // prints comes back without it. "Once" ends when the command succeeds, when
 // the person takes it back, or an hour after the give.
 
-import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { requestPastAdmission } from "./backend-admission.mjs";
 import { recordedLocalBackend } from "./backend-query-context.mjs";
 import { performBackendProfileRequest } from "./backend-transport.mjs";
 import { backendRefusalCode } from "./backend-transport-error.mjs";
 import { callerClaim } from "./contracts/caller-agent-environment.mjs";
+import { spawn } from "./program-launch.mjs";
 import { secretFilter } from "./secret-filter.mjs";
 
 const OPERATION = "team.personal_secret";
@@ -201,10 +201,21 @@ const AFTER_EXIT_MS = 500;
  */
 function runWith(command, { cwd, environment, name, value, stdout, stderr }) {
   const shown = Buffer.from(`[${name}]`);
+  const unstarted = (error) => {
+    stderr(`dure secret run: could not start ${command[0]} (${error.code ?? "error"}).\n`);
+    return 127;
+  };
   return new Promise((resolve) => {
-    const child = spawn(command[0], command.slice(1), {
-      cwd, env: { ...environment, [name]: value.toString() }, stdio: ["inherit", "pipe", "pipe"],
-    });
+    let child;
+    try {
+      child = spawn(command[0], command.slice(1), {
+        cwd, env: { ...environment, [name]: value.toString() }, stdio: ["inherit", "pipe", "pipe"],
+      });
+    } catch (error) {
+      // A program not found on PATH is refused before anything starts.
+      resolve(unstarted(error));
+      return;
+    }
     const stops = [];
     const pass = (stream, write) => {
       const filter = secretFilter(value, shown);
@@ -233,10 +244,7 @@ function runWith(command, { cwd, environment, name, value, stdout, stderr }) {
       resolve(exit);
     };
     const exitOf = (code, signal) => code ?? 128 + (constants.signals[signal] ?? 0);
-    child.on("error", (error) => {
-      stderr(`dure secret run: could not start ${command[0]} (${error.code ?? "error"}).\n`);
-      finish(127);
-    });
+    child.on("error", (error) => finish(unstarted(error)));
     child.on("close", (code, signal) => finish(exitOf(code, signal)));
     child.on("exit", (code, signal) => setTimeout(() => finish(exitOf(code, signal)), AFTER_EXIT_MS).unref());
   });

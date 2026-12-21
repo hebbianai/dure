@@ -199,6 +199,18 @@ describe("dure secret run (#2843)", () => {
     expect(`${output.stdout}${output.stderr}`).not.toContain("tok-3141-marker");
   });
 
+  it("says a command that can't start couldn't, and ends 127", async () => {
+    for (const program of ["no-such-program-2843", "./no-such-program-2843"]) {
+      const { call, output, requests } = secretRun({
+        answer: () => ({ result: { value: "tok-3141-marker", card: CARD } }),
+        run: null,
+      });
+      expect(await call(["run", "NPM_TOKEN=npm token", program])).toBe(127);
+      expect(output.stderr).toContain(`could not start ${program} (ENOENT)`);
+      expect(requests.filter((request) => request.body.used)).toEqual([]);
+    }
+  });
+
   it("ends soon after the command, whatever it left running", async () => {
     const { call } = secretRun({ answer: () => ({ result: { value: "tok-3141-marker", card: CARD } }), run: null });
     const left = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'],"

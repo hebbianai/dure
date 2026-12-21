@@ -602,11 +602,13 @@ fn secrets(state: &ServiceState) -> &Secrets {
 }
 
 fn invalid(reason: &str) -> BackendDispatchError {
+    // Refusal harm (data): a value with line breaks is not the one line the filter hides.
     BackendDispatchError::terminal("team_secret_invalid")
         .with_details(json!({ "reasonCode": reason }))
 }
 
 fn refused(reason: &str) -> BackendDispatchError {
+    // Refusal harm (access): a process outside the agent's own session would get the person's secret.
     BackendDispatchError::terminal("team_secret_refused")
         .with_details(json!({ "reasonCode": reason }))
 }
