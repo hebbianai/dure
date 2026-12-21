@@ -156,7 +156,7 @@ describe("WorkSide right panel", () => {
 		mocks.olderAgents = [];
 		mocks.accountSwitcher.mockReset();
 		mocks.conversationProps.mockReset();
-		useWorkSideStore.setState({ open: false, tab: "work" });
+		useWorkSideStore.setState({ byRow: new Map() });
 		useStore.setState({
 			projects: [project],
 			agents: [agentA, agentB],
@@ -165,7 +165,7 @@ describe("WorkSide right panel", () => {
 
 	afterEach(() => {
 		cleanup();
-		useWorkSideStore.setState({ open: false, tab: "work" });
+		useWorkSideStore.setState({ byRow: new Map() });
 	});
 
 	it("opens at Work in read-only mode with one close button and hides the header trigger", () => {
@@ -196,8 +196,13 @@ describe("WorkSide right panel", () => {
 		expect(screen.getByRole("button", { name: t("work.conversation.showWork") })).toBeTruthy();
 	});
 
-	it("switches between Work and About with click or keyboard, remembers the last tab across rows, and closes on Escape", () => {
+	it("keeps the panel and its tab with each agent across switches, including an Escape close", () => {
 		const { rerender } = renderConversation(directRow(agentA));
+		const show = (agent: Agent) => rerender(
+			<TooltipProvider>
+				<WorkDirectConversation row={directRow(agent)} />
+			</TooltipProvider>,
+		);
 		fireEvent.click(screen.getByRole("button", { name: t("work.conversation.showWork") }));
 
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
@@ -209,13 +214,16 @@ describe("WorkSide right panel", () => {
 		expect(document.activeElement).toBe(aboutTab);
 		expect(within(aside).getByTestId("account-switcher").textContent).toBe("account:agent-a");
 
-		// Switching to another conversation remembers the About tab.
-		rerender(
-			<TooltipProvider>
-				<WorkDirectConversation row={directRow(agentB)} />
-			</TooltipProvider>,
-		);
+		show(agentB);
+		expect(screen.queryByRole("complementary", { name: t("work.side.label") })).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: t("work.conversation.showWork") }));
+		expect(screen.getByTestId("work-session").textContent).toBe("session:agent-b");
+		show(agentA);
+		expect(screen.getByTestId("account-switcher").textContent).toBe("account:agent-a");
+		show(agentB);
+		expect(screen.getByTestId("work-session").textContent).toBe("session:agent-b");
 		const asideB = screen.getByRole("complementary", { name: t("work.side.label") });
+		fireEvent.click(within(asideB).getByRole("tab", { name: t("work.side.tab.about") }));
 		expect(
 			within(asideB).getByRole("tab", { name: t("work.side.tab.about") }).getAttribute("aria-selected"),
 		).toBe("true");
@@ -228,11 +236,15 @@ describe("WorkSide right panel", () => {
 		expect(document.activeElement).toBe(
 			screen.getByRole("button", { name: t("work.conversation.showWork") }),
 		);
+		show(agentA);
+		expect(screen.getByTestId("account-switcher").textContent).toBe("account:agent-a");
+		show(agentB);
+		expect(screen.queryByRole("complementary", { name: t("work.side.label") })).toBeNull();
 	});
 
 	it("exposes Agent, Account, Runs on, Branch, Rename, Show in Space, and conditional Update in About", () => {
 		mocks.olderAgents = [{ agentId: agentA.id }];
-		useWorkSideStore.setState({ open: true, tab: "about" });
+		useWorkSideStore.getState().openTab(directRow(agentA).key, "about");
 		renderConversation(directRow(agentA));
 
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
@@ -264,7 +276,7 @@ describe("WorkSide right panel", () => {
 
 	it("hides Update in About when the agent is already current", () => {
 		mocks.olderAgents = [];
-		useWorkSideStore.setState({ open: true, tab: "about" });
+		useWorkSideStore.getState().openTab(directRow(agentA).key, "about");
 		renderConversation(directRow(agentA));
 
 		const aside = screen.getByRole("complementary", { name: t("work.side.label") });
