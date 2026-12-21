@@ -60,6 +60,15 @@ export function withAgentPinned(
 	return on ? { ...rest, [key]: true } : rest;
 }
 
+/** `pinned` after an agent's record changed: when another backend runs the
+ * agent now, its pin is kept under that one, in the place it had. */
+export function withAgentPinCarried(pinned: PinnedPanes, before: Agent, after: Agent): Record<string, boolean> {
+	const from = agentPinKeyOf(before);
+	const to = agentPinKeyOf(after);
+	if (from === to || pinned[from] !== true) return pinned;
+	return Object.fromEntries(Object.entries(pinned).map(([key, on]) => [key === from ? to : key, on]));
+}
+
 /** The key a pane's pin is kept under: its agent's while it shows one of the
  * app's agents, the pane's own otherwise. */
 export function pinKeyOfPane(desktopId: string | undefined, paneId: string, agent: Agent | undefined): string {

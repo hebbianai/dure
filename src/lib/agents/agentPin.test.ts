@@ -5,6 +5,7 @@ import {
 	isAgentPinned,
 	pinKeyOfPane,
 	pinnedAgents,
+	withAgentPinCarried,
 	withAgentPanePinsMoved,
 	withAgentPinned,
 	withAgentPinsOnPanes,
@@ -86,6 +87,34 @@ describe("an agent's pin", () => {
 				"@agent:local\na\nmore": true,
 			}),
 		).toEqual([]);
+	});
+});
+
+describe("an agent that another backend runs now", () => {
+	const before = agentFixture({ id: "a", runtimeBinding: managedBindingFixture() });
+	const after = {
+		...before,
+		runtimeBinding: { ...managedBindingFixture(), backendProfileId: "office" },
+	};
+
+	it("keeps its pin, in the place it had", () => {
+		const pinned = {
+			[agentPinKey("local", "z")]: true,
+			[agentPinKey("local", "a")]: true,
+			[panePinKey("desk-1", "term:1")]: true,
+		};
+		expect(Object.keys(withAgentPinCarried(pinned, before, after))).toEqual([
+			agentPinKey("local", "z"),
+			agentPinKey("office", "a"),
+			panePinKey("desk-1", "term:1"),
+		]);
+	});
+
+	it("changes nothing for an agent that is not pinned or stays on its backend", () => {
+		const others = { [agentPinKey("local", "z")]: true };
+		expect(withAgentPinCarried(others, before, after)).toBe(others);
+		const pinned = { [agentPinKey("local", "a")]: true };
+		expect(withAgentPinCarried(pinned, before, { ...before, name: "renamed" })).toBe(pinned);
 	});
 });
 
