@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use super::{AccountUsageSnapshot, LoginRenewal, LoginRenewalOutcome};
 use crate::login_usage::{LoginUsageLocation, LoginUsageV1, read_login_usage};
@@ -327,6 +327,11 @@ pub struct ProviderAccounts<R: AccountUsageReader> {
     /// a reading clears it, a check that could not reach the service sets
     /// it, and other failures leave it as it was.
     unreachable: AtomicBool,
+    /// Whether this host checks the accounts. One that defers to another
+    /// host's check of the same Dure home (#3202) runs no round, records no
+    /// result and writes nothing: it reads that host's readings from the
+    /// file each time instead.
+    checks_here: watch::Sender<bool>,
     /// Where the readings are kept; `home` elsewhere is the person's home.
     dure_home: Arc<dyn UsageHome>,
 }
@@ -339,8 +344,31 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             refresh: AsyncMutex::new(Round::Failed),
             signals: ScheduleSignals::default(),
             unreachable: AtomicBool::new(false),
+            checks_here: watch::Sender::new(true),
             dure_home,
         }
+    }
+
+    /// Whether this host checks the accounts (`true`, as at the start), or
+    /// defers to another host that checks the same Dure home. A round under
+    /// way stops before its next account; a host that checks here again
+    /// checks at once, from the readings as the file holds them, so the
+    /// accounts are never checked twice over nor left unchecked across the
+    /// change. Saying the same again changes nothing.
+    pub fn check_here(&self, here: bool) {
+        let switched = self.checks_here.send_if_modified(|checks_here| {
+            let switched = *checks_here != here;
+            *checks_here = here;
+            switched
+        });
+        if switched {
+            self.inner.lock().unwrap().loaded = false;
+        }
+    }
+
+    /// Whether this host checks the accounts, as [`Self::check_here`] said.
+    pub fn checks_here(&self) -> bool {
+        *self.checks_here.borrow()
     }
 
     /// What this provider's schedule shares with the others'.
@@ -359,10 +387,12 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     }
 
     fn load_if_needed(&self, inner: &mut AccountsInner<R::Reading>) {
-        if inner.loaded {
+        // A host that defers reads the other host's latest each time.
+        if inner.loaded && self.checks_here() {
             return;
         }
         inner.loaded = true;
+        inner.snapshots.clear();
         let Ok(path) = self.cache_path() else { return };
         if std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() > MAX_CACHE_BYTES) {
             return;
@@ -393,7 +423,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         let current: BTreeSet<_> = inner.accounts.keys().cloned().collect();
         let snapshot_count = inner.snapshots.len();
         inner.snapshots.retain(|key, _| current.contains(key));
-        let persisted = if inner.snapshots.len() == snapshot_count {
+        let persisted = if inner.snapshots.len() == snapshot_count || !self.checks_here() {
             Ok(())
         } else {
             self.persist(&inner.snapshots)
@@ -450,6 +480,10 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     /// behind, as across a sleep (its timer does not run then) or a
     /// backoff. A catalog without accounts is never behind.
     pub fn behind(&self, now: u64) -> bool {
+        // The host that checks keeps its own schedule.
+        if !self.checks_here() {
+            return false;
+        }
         let mut inner = self.inner.lock().unwrap();
         self.load_if_needed(&mut inner);
         if inner.accounts.is_empty() {
@@ -465,8 +499,12 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     }
 
     /// Check every account now. A refresh requested while one is running
-    /// shares that collection's result instead of starting another.
+    /// shares that collection's result instead of starting another. A host
+    /// that defers checks nothing: its readings are the other host's.
     pub async fn refresh(&self) -> Round {
+        if !self.checks_here() {
+            return Round::Read;
+        }
         let mut result = match self.refresh.try_lock() {
             Ok(guard) => guard,
             Err(_) => return *self.refresh.lock().await,
@@ -484,7 +522,10 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
     pub async fn run(&self, providers: &[&ScheduleSignals]) {
         let mut schedule = Schedule::default();
         let mut read = true;
+        let mut checks_here = self.checks_here.subscribe();
         loop {
+            // Never closed: `self` holds the sender.
+            let _ = checks_here.wait_for(|here| *here).await;
             let round = self.refresh().await;
             // Reading again after a round that read nothing means what
             // stopped it, most often the network, is back: providers still
@@ -500,6 +541,7 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = self.signals.wake.notified() => {}
+                _ = checks_here.changed() => {}
             }
         }
     }
@@ -528,6 +570,10 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         for (index, account) in accounts.iter().enumerate() {
             if index > 0 {
                 tokio::time::sleep(INACTIVE_PROBE_STAGGER).await;
+            }
+            // The host that checks now reads the rest.
+            if !self.checks_here() {
+                return Round::Read;
             }
             checks.push(self.check(&context, &home, account).await);
         }
@@ -683,6 +729,11 @@ impl<R: AccountUsageReader> ProviderAccounts<R> {
         attempted_at: u64,
         result: Result<R::Reading, &'static str>,
     ) {
+        // A check that was under way when this host began to defer leaves
+        // the file to the host that checks now.
+        if !self.checks_here() {
+            return;
+        }
         let key = credential_key(account.credential_id.as_deref());
         let mut inner = self.inner.lock().unwrap();
         let Some(current) = inner.accounts.get(&key) else {
