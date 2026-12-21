@@ -40,6 +40,17 @@ On a pull request, the selected jobs that run on macOS wait for its merge queue
 entry unless it has the label `ci: macos`, as
 [macOS checks on a pull request](#macos-checks-on-a-pull-request) says.
 
+A maintainer's pull request, from a branch of this repository and not opened by
+Dependabot, runs only the quick checks: documentation, the store steps, types and
+lint, and the frontend, script and mobile web suites. Its Rust jobs, on every
+system, run on its merge queue entry and on `main`, and its run's summary says
+so. The label `ci: macos` brings all of them back to the pull request. A fork's
+pull request runs every job its change selects, because nobody else runs its
+code before a maintainer queues it, and so does Dependabot's
+([plan](../../scripts/public-ci.mjs)). The Dure lead decided this on 2026-12-21
+(#2866): maintainers' pull request runs held about 29,600 hosted job-minutes that
+day, and the merge queue's runs waited behind them for a machine.
+
 ## What runs after the merge
 
 The app core, Hmux and desktop jobs take longer than every change should wait
@@ -122,10 +133,10 @@ anyway, instead of a job that would take another.
 Hmux checks run on macOS
 ARM64, the only host on which the pinned Ghostty build inputs can prepare the
 terminal core that Hmux links. They run what needs that Mac (`pnpm
-hmux:verify:ci`): the tests that link the Ghostty core, with the `hmux` CLI
-that some of them start, the tests of the modules whose code differs on macOS,
-and the lints, which also read that code. The job
-`Hmux tests on Linux` runs the rest of the workspace's tests (`pnpm
+hmux:verify:ci`): the tests of the crates that link the Ghostty core or start
+the runtime (the runtime, the Host, the CLI and the core), the tests of the
+modules whose code differs on macOS, and the lints, which also read that code.
+The job `Hmux tests on Linux` runs the other crates' tests (`pnpm
 hmux:test:workspace`); the local `pnpm hmux:test` runs both halves. The desktop
 checks run the desktop app's tests on macOS without either Hmux program:
 tauri-build copies both into the app, so CI stands in for them with programs
@@ -158,7 +169,7 @@ repository has the label `ci: macos on every pull request`
 either, the Hmux and desktop jobs (with the desktop job's tests of the process
 sampler) and the macOS parts of the shared-protocol and
 phone Rust jobs run on its merge queue entry, on the commit the queue then puts on `main`, and
-the pull request shows the check `macOS checks run in the merge queue`
+a fork's or Dependabot's pull request shows the check `macOS checks run in the merge queue`
 ([decision](../../scripts/lib/pull-request-macos-checks.mjs)). When its labels
 can't be read, or the change can't be compared, it runs them. A manual dispatch on a branch,
 `gh workflow run public-repository.yml --ref <branch>`, runs the complete checks

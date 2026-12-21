@@ -614,6 +614,72 @@ async fn recovery_discovery_stops_after_four_pages_of_fifty_conversations() {
 }
 
 #[tokio::test]
+async fn an_agents_message_page_reads_only_its_own_direct_conversation() {
+    let mentioned = Mentioned::start().await;
+    let own = direct(&mentioned).await;
+    post(&mentioned, &own, None, "own-question", "Your question").await;
+    let other = mentioned.seat("other-reader").await;
+    let opened = command(
+        &mentioned.state,
+        None,
+        &Command::OpenDm {
+            with: other,
+            via: None,
+        },
+    )
+    .await
+    .unwrap();
+    let other: ResourceId = serde_json::from_value(opened["reply"]["id"].clone()).unwrap();
+    post(
+        &mentioned,
+        &other,
+        None,
+        "private-question",
+        "Another agent's question",
+    )
+    .await;
+    let read = |conversation| Query::Messages {
+        conversation,
+        range: Range::Latest,
+        limit: 50,
+    };
+    let own_page =
+        super::super::team_personal_tests::query(&mentioned.state, Some(AGENT), &read(own.clone()))
+            .await
+            .unwrap();
+    assert_eq!(
+        own_page["answer"]["with"]["messages"][0]["body"],
+        "Your question"
+    );
+    let denied = super::super::team_personal_tests::query(
+        &mentioned.state,
+        Some(AGENT),
+        &read(other.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(denied.get("refused").is_some(), "{denied}");
+    let listed = super::super::team_personal_tests::query(
+        &mentioned.state,
+        Some(AGENT),
+        &Query::Conversations {
+            after: None,
+            limit: 50,
+        },
+    )
+    .await
+    .unwrap();
+    let ids: Vec<_> = listed["answer"]["with"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["conversation"]["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&own.as_str()));
+    assert!(!ids.contains(&other.as_str()));
+}
+
+#[tokio::test]
 async fn chat_reads_inputs_past_a_repeated_start_and_keeps_the_completed_turn() {
     let (_root, state, _, _) = fixture(Vec::new()).await;
     let (mut chat, _) = chat_coordinator(&state).await;
@@ -703,4 +769,189 @@ async fn chat_reads_inputs_past_a_repeated_start_and_keeps_the_completed_turn() 
             .collect::<Vec<_>>(),
         ["team-mention-one", "team-mention-two"]
     );
+}
+
+async fn nudge(mentioned: &Mentioned, now: i64) -> bool {
+    crate::phone_hub::personal_nudges::give_at(
+        &mentioned.state,
+        &mentioned.opened().await,
+        &mentioned.home(),
+        &AgentIdV1::new(AGENT).unwrap(),
+        now,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn only_a_completed_work_input_without_final_text_qualifies_for_a_nudge() {
+    use crate::phone_hub::personal_replies::{TurnAnswer, conclude};
+
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let seq = post(&mentioned, &conversation, None, "pending", "A question").await;
+    command(
+        &mentioned.state,
+        Some(AGENT),
+        &Command::MarkRead {
+            conversation: conversation.clone(),
+            seq,
+        },
+    )
+    .await
+    .unwrap();
+    let mut turn = completed(&mentioned, &conversation, vec![seq], "empty-turn").await;
+    turn.response = None;
+    async fn outcome(mentioned: &Mentioned, turn: &Completed) -> TurnAnswer {
+        conclude(
+            &mentioned.state,
+            &mentioned.opened().await,
+            &mentioned.home(),
+            &AgentIdV1::new(AGENT).unwrap(),
+            turn,
+        )
+        .await
+        .unwrap()
+    }
+    let inputs = std::mem::take(&mut turn.inputs);
+    assert_eq!(outcome(&mentioned, &turn).await, TurnAnswer::Skipped);
+    turn.inputs = inputs;
+    turn.inputs_complete = false;
+    assert_eq!(outcome(&mentioned, &turn).await, TurnAnswer::Skipped);
+    turn.inputs_complete = true;
+    assert_eq!(outcome(&mentioned, &turn).await, TurnAnswer::NoText);
+    turn.response = Some("The answer".into());
+    assert_eq!(outcome(&mentioned, &turn).await, TurnAnswer::Posted);
+}
+
+#[tokio::test]
+async fn a_partial_answer_and_restart_never_nudge_the_same_stretch_twice() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let first = post(
+        &mentioned,
+        &conversation,
+        None,
+        "nudge-first",
+        "One thought",
+    )
+    .await;
+    let second = post(
+        &mentioned,
+        &conversation,
+        None,
+        "nudge-second",
+        "Its next line",
+    )
+    .await;
+    let waiting = Turns::new(counted(0, false));
+    let passed = mentioned.pass(&mut Route::default(), &waiting).await;
+    assert!(passed.moved, "{passed:?}");
+    assert!(
+        !nudge(&mentioned, i64::MAX).await,
+        "a delivered but unread message cannot consume its nudge"
+    );
+    let mut ignored = completed(&mentioned, &conversation, vec![first, second], "no-answer").await;
+    ignored.response = None;
+    assert!(!reply(&mentioned, &ignored).await);
+    assert_eq!(read_marks(&mentioned, &conversation).await.0, second);
+    let deliveries = mentioned
+        .opened()
+        .await
+        .message_deliveries(conversation.clone(), vec![first, second])
+        .await
+        .unwrap();
+    assert!(
+        deliveries
+            .iter()
+            .all(|delivery| delivery.state == DeliveryState::Taken),
+        "both inputs reached the inbox: {deliveries:?}"
+    );
+    assert!(
+        !nudge(&mentioned, 0).await,
+        "a new message gets time for its answer"
+    );
+    assert!(nudge(&mentioned, i64::MAX).await);
+    mentioned.restart().await;
+    assert!(!nudge(&mentioned, i64::MAX).await);
+    let partial = completed(&mentioned, &conversation, vec![first], "partial-answer").await;
+    assert!(reply(&mentioned, &partial).await);
+    let opened = mentioned.opened().await;
+    let stretch = opened
+        .unanswered_stretch(mentioned.home(), AgentRef::new(AGENT).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stretch.first, first);
+    assert_eq!(
+        stretch
+            .messages
+            .iter()
+            .map(|message| message.seq)
+            .collect::<Vec<_>>(),
+        [second]
+    );
+    mentioned.restart().await;
+    assert!(
+        !nudge(&mentioned, i64::MAX).await,
+        "moving the first unanswered sequence is not a new stretch"
+    );
+    post(
+        &mentioned,
+        &conversation,
+        Some(AGENT),
+        "all-answered",
+        "The rest is done.",
+    )
+    .await;
+    assert!(!nudge(&mentioned, i64::MAX).await);
+    let next = post(
+        &mentioned,
+        &conversation,
+        None,
+        "new-stretch",
+        "Another thought",
+    )
+    .await;
+    mentioned.pass(&mut Route::default(), &waiting).await;
+    let mut ignored = completed(&mentioned, &conversation, vec![next], "no-next-answer").await;
+    ignored.response = None;
+    assert!(!reply(&mentioned, &ignored).await);
+    assert!(
+        nudge(&mentioned, i64::MAX).await,
+        "a fully answered stretch permits a later stretch"
+    );
+}
+
+#[tokio::test]
+async fn a_late_message_before_a_partial_reply_keeps_the_stretch_start() {
+    let mentioned = Mentioned::start().await;
+    let conversation = direct(&mentioned).await;
+    let first = post(
+        &mentioned,
+        &conversation,
+        None,
+        "stretch-first",
+        "First line",
+    )
+    .await;
+    let turn = completed(&mentioned, &conversation, vec![first], "turn-before-late").await;
+    let late = post(
+        &mentioned,
+        &conversation,
+        None,
+        "stretch-late",
+        "While you worked",
+    )
+    .await;
+    assert!(reply(&mentioned, &turn).await);
+    let stretch = mentioned
+        .opened()
+        .await
+        .unanswered_stretch(mentioned.home(), AgentRef::new(AGENT).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stretch.first, first);
+    assert_eq!(stretch.messages[0].seq, late);
 }

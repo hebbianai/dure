@@ -628,15 +628,19 @@ of this. In your pull request, say which native checks you could not run.
 
 On Linux x86_64 with Node, `curl`, `xz`, `python3` and `shasum`, install the
 Rust version that builds the proof once, then run cargo through the wrapper that
-prepares it. This runs the terminal-state tests that CI runs with the core:
+prepares it. This runs the Host's tests, which use the terminal core. Its one
+timing test runs alone, as `pnpm hmux:test` runs it, since other tests running
+at the same time slow it down:
 
 ```sh
 rustup toolchain install 1.85.0 --profile minimal
+stall=terminal_replay::ghostty_core::worst_legal_capture_does_not_stall_concurrent_pty_ingest
 sh scripts/with-hmux-build-environment.sh x86_64-unknown-linux-musl -- \
   cargo test --locked --manifest-path hmux/Cargo.toml \
-  --target x86_64-unknown-linux-musl -p hmux-host --features ghostty-core --lib -- \
-  terminal_replay::view_projection terminal_replay::ghostty_state_projection \
-  terminal_replay::frame_tables terminal_replay::history_find terminal_replay::tests
+  --target x86_64-unknown-linux-musl -p hmux-host --lib -- --skip "$stall"
+sh scripts/with-hmux-build-environment.sh x86_64-unknown-linux-musl -- \
+  cargo test --locked --manifest-path hmux/Cargo.toml \
+  --target x86_64-unknown-linux-musl -p hmux-host --lib -- --exact "$stall"
 ```
 
 The first run downloads about 115 MB and builds the core; later runs take it from
@@ -988,9 +992,10 @@ formats, tests and lints the Hmux workspace, including the exact-pin Ghostty
 terminal core, and lints the core-free `hmux-host` build that the desktop app
 and the CLI link. It also lints the Windows Hmux runtime for
 `x86_64-pc-windows-msvc`, with the Ghostty core but not its C shim, which needs
-the Windows SDK. CI runs its workspace tests on Linux, keeps the Ghostty core's
-tests, the tests of the code that differs on macOS and the lints on a Mac, and
-formats and lints for Linux and Windows in `Rust lints on Linux`. `app:verify`
+the Windows SDK. CI runs the tests of the crates that need no terminal core on
+Linux; a Mac runs those of the crates that link it or start the runtime, the
+tests of the code that differs on macOS and the lints; `Rust lints on Linux`
+formats and lints for Linux and Windows. `app:verify`
 checks the generated extension contracts and formats, lints and tests the
 `crates/dure-app` workspace and its provider driver; CI runs the lints and the
 tests, in five parts, side by side.
@@ -1033,9 +1038,12 @@ hosted macOS runners, the Windows installer and what runs on pushes to `main`.
 
 `pnpm gate:scope` names the suites your change selects. This table says which
 job of the public checks runs each suite, where that job runs for your pull
-request, and what to write in it. A pull request from a fork runs the same jobs;
+request, and what to write in it. A pull request from a fork runs these jobs;
 when your account is new to GitHub and nothing of yours is merged here yet, they
-first wait for a maintainer's approval ([step 6](#your-first-pull-request)).
+first wait for a maintainer's approval ([step 6](#your-first-pull-request)). A
+maintainer's, from a branch of this repository, runs only the first two rows:
+its Rust jobs run in the merge queue and on `main`, unless it has the label
+`ci: macos`.
 
 | Suites `pnpm gate:scope` lists | Job of the public checks | On your pull request | Say in the pull request |
 | --- | --- | --- | --- |

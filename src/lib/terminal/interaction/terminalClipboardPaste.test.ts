@@ -6,14 +6,19 @@ import { createTerminalClipboardPasteHandler } from "./terminalClipboardPaste";
 
 const mocks = vi.hoisted(() => ({
 	image: vi.fn(),
+	text: vi.fn(),
 }));
 vi.mock("@/lib/ipc", () => ({
 	readClipboardImage: mocks.image,
+}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({
+	readText: mocks.text,
 }));
 
 beforeEach(() => {
 	vi.clearAllMocks();
 	mocks.image.mockResolvedValue({ dataB64: "aW1hZ2U=", ext: "png" });
+	mocks.text.mockResolvedValue(null);
 });
 
 it("uses the receiving session's file preparation for an SSH command inside a local pane", async () => {
@@ -101,3 +106,118 @@ it.each([
 		expect(forwardUserInput).not.toHaveBeenCalled();
 	},
 );
+
+it("saves copied files through pastedFiles and types their quoted paths without reading the OS clipboard icon (#3031)", async () => {
+	const pdf = new File([new Uint8Array([1, 2])], "report.pdf", {
+		type: "application/pdf",
+	});
+	const notes = new File([new Uint8Array([3])], "notes.txt", {
+		type: "text/plain",
+	});
+	const prepareFiles = vi
+		.fn()
+		.mockResolvedValue(["/tmp/drop/0-report.pdf", "/tmp/drop/1-notes.txt"]);
+	const forwardUserInput = vi.fn();
+	const onError = vi.fn();
+
+	createTerminalClipboardPasteHandler({
+		prepareFiles,
+		canForwardText: () => true,
+		refreshControlState: () => {},
+		bracketedPasteMode: () => false,
+		forwardUserInput,
+		onError,
+	})({
+		clipboardData: {
+			types: ["Files"],
+			files: [pdf, notes],
+			items: [],
+			getData: () => "",
+		},
+		preventDefault() {},
+		stopImmediatePropagation() {},
+	} as unknown as ClipboardEvent);
+
+	await vi.waitFor(() => expect(forwardUserInput).toHaveBeenCalledOnce());
+	expect(prepareFiles).toHaveBeenCalledWith([
+		{ fileName: "report.pdf", dataB64: "AQI=" },
+		{ fileName: "notes.txt", dataB64: "Aw==" },
+	]);
+	expect(forwardUserInput).toHaveBeenCalledWith(
+		"'/tmp/drop/0-report.pdf' '/tmp/drop/1-notes.txt' ",
+	);
+	expect(mocks.image).not.toHaveBeenCalled();
+	expect(mocks.text).not.toHaveBeenCalled();
+	expect(onError).not.toHaveBeenCalled();
+});
+
+it("pastes a copied spreadsheet cell as text rather than its preview picture (#3031)", async () => {
+	const preview = new File([new Uint8Array([4])], "image.png", {
+		type: "image/png",
+	});
+	mocks.text.mockResolvedValue("42");
+	const prepareFiles = vi.fn();
+	const forwardUserInput = vi.fn();
+
+	createTerminalClipboardPasteHandler({
+		prepareFiles,
+		canForwardText: () => true,
+		refreshControlState: () => {},
+		textPasteEncoding: "host",
+		bracketedPasteMode: () => false,
+		forwardUserInput,
+		onError: vi.fn(),
+	})({
+		clipboardData: {
+			types: ["Files", "text/plain", "text/html"],
+			files: [preview],
+			items: [{ type: "image/png", getAsFile: () => preview }],
+			getData: (format: string) => (format === "text/plain" ? "42" : ""),
+		},
+		preventDefault() {},
+		stopImmediatePropagation() {},
+	} as unknown as ClipboardEvent);
+
+	await vi.waitFor(() => expect(forwardUserInput).toHaveBeenCalledOnce());
+	expect(forwardUserInput).toHaveBeenCalledWith("42");
+	expect(prepareFiles).not.toHaveBeenCalled();
+	expect(mocks.image).not.toHaveBeenCalled();
+});
+
+it("reports an unreadable pasted file through onError without forwarding input (#3031)", async () => {
+	const gone = {
+		name: "vanished.pdf",
+		type: "application/pdf",
+		size: 1,
+		arrayBuffer: () =>
+			Promise.reject(new DOMException("Not readable", "NotReadableError")),
+	} as unknown as File;
+	const prepareFiles = vi.fn();
+	const forwardUserInput = vi.fn();
+	const onError = vi.fn();
+
+	createTerminalClipboardPasteHandler({
+		prepareFiles,
+		canForwardText: () => true,
+		refreshControlState: () => {},
+		bracketedPasteMode: () => false,
+		forwardUserInput,
+		onError,
+	})({
+		clipboardData: {
+			types: ["Files"],
+			files: [gone],
+			items: [],
+			getData: () => "",
+		},
+		preventDefault() {},
+		stopImmediatePropagation() {},
+	} as unknown as ClipboardEvent);
+
+	await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+	expect(onError).toHaveBeenCalledWith(
+		expect.objectContaining({ code: "invalid_file", fileName: "vanished.pdf" }),
+	);
+	expect(prepareFiles).not.toHaveBeenCalled();
+	expect(forwardUserInput).not.toHaveBeenCalled();
+});

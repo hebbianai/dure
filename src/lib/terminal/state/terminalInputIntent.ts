@@ -15,6 +15,10 @@ import {
 	TextInputIntentSchema,
 	ViewportIntentSchema,
 } from "@/contracts/terminalStateProtocol";
+import {
+	detectDesktopPlatform,
+	type DesktopPlatform,
+} from "@/lib/workspace/desktop/desktopPlatform";
 import { TERMINAL_STATE_WHEEL_PROTOCOL_MINOR } from "../protocol/terminalStateLimits";
 import { encodeTerminalStateRecord } from "../protocol/terminalStateProtocol";
 import { terminalKeyboardKeyIsText } from "./terminalKeyboardText";
@@ -69,10 +73,37 @@ export interface TerminalPointerIntent {
 	readonly paddingLeft: number;
 }
 
-export function shouldSendTerminalKey(event: TerminalKeyEvent): boolean {
+/**
+ * Platform paste chords that must stay with the browser so its paste event
+ * reaches the terminal's paste handler. On macOS, Command+V is already left
+ * alone by `event.metaKey && !event.ctrlKey`. On Windows and Linux,
+ * Ctrl+Shift+V and Shift+Insert paste while bare Ctrl+V stays with the
+ * terminal (Vim visual block, readline quoted-insert, agent TUIs), matching
+ * Ctrl+Shift+C for copy and Ctrl+Shift+F for find.
+ */
+export function isTerminalPasteKey(
+	event: TerminalKeyEvent,
+	platform: DesktopPlatform = detectDesktopPlatform(),
+): boolean {
+	if (platform === "macos") return false;
+	if (event.isComposing || event.altKey || event.metaKey) return false;
+	if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "v") {
+		return true;
+	}
+	if (!event.ctrlKey && event.shiftKey && event.key === "Insert") {
+		return true;
+	}
+	return false;
+}
+
+export function shouldSendTerminalKey(
+	event: TerminalKeyEvent,
+	platform: DesktopPlatform = detectDesktopPlatform(),
+): boolean {
 	if (event.isComposing || event.key === "Process" || event.key === "Dead")
 		return false;
 	if (event.metaKey && !event.ctrlKey) return false;
+	if (isTerminalPasteKey(event, platform)) return false;
 	return !terminalKeyboardKeyIsText(event.key) || event.ctrlKey || event.altKey;
 }
 
