@@ -99,7 +99,10 @@ pub(super) async fn finish(
             waiting: true,
         });
     }
-    let Some(completed) = turn::read(state, agent).await.map_err(unavailable)? else {
+    let Some(completed) = turn::read(state, agent)
+        .await
+        .map_err(|error| unavailable(error.code))?
+    else {
         return Ok(Finished {
             posted: false,
             waiting: true,
@@ -368,7 +371,7 @@ pub(crate) async fn answers_a_work_message(
     }
     crate::agent_start::note_exists(state, &receipt)
         .await
-        .map_err(unavailable)
+        .map_err(|error| unavailable(error.code))
 }
 
 fn received_initial(
