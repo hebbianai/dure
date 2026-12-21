@@ -1,22 +1,41 @@
 use super::*;
+use crate::managed_rehost_recovery::{Publication, RehostPublisher};
+use hmux_client::recovery_journal::PendingManagedRehostOperation;
+
+/// Who publishes the completed rehost.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Publisher {
+    /// A client naming the source and target generations.
+    Generations,
+    /// A client naming the operation and its source.
+    Operation,
+    /// The stranded-rehost sweep, after it ran the operation itself (#2958).
+    Sweep,
+}
 
 #[tokio::test]
 async fn completed_native_rehost_publication_never_invokes_recovery() {
-    publication_never_invokes_recovery(false, None).await;
+    publication_never_invokes_recovery(Publisher::Generations, None).await;
 }
 
 #[tokio::test]
 async fn completed_native_rehost_publishes_by_operation_identity() {
-    publication_never_invokes_recovery(true, None).await;
+    publication_never_invokes_recovery(Publisher::Operation, None).await;
 }
 
 #[tokio::test]
 async fn operation_publication_resolves_the_recorded_credential_without_a_client_hint() {
-    publication_never_invokes_recovery(true, Some("codex-account-b")).await;
-    publication_never_invokes_recovery(true, Some("missing-profile")).await;
+    publication_never_invokes_recovery(Publisher::Operation, Some("codex-account-b")).await;
+    publication_never_invokes_recovery(Publisher::Operation, Some("missing-profile")).await;
 }
 
-async fn publication_never_invokes_recovery(by_operation: bool, launch_reference: Option<&str>) {
+#[tokio::test]
+async fn the_sweep_publishes_a_rehost_it_finished_to_the_agent_bound_to_its_source() {
+    publication_never_invokes_recovery(Publisher::Sweep, None).await;
+}
+
+async fn publication_never_invokes_recovery(publisher: Publisher, launch_reference: Option<&str>) {
+    let by_operation = publisher != Publisher::Generations;
     let agent_id = AgentIdV1::new("publication-observation-agent").unwrap();
     let (root, mut state, launcher, _, _) = fixture_with_source_launch_authority(
         Vec::new(),
@@ -167,7 +186,7 @@ async fn publication_never_invokes_recovery(by_operation: bool, launch_reference
     } else {
         body
     };
-    if by_operation {
+    if publisher == Publisher::Operation {
         for (field, value) in [
             ("operationId", json!("missing-operation")),
             ("sourceSessionId", json!("wrong-source")),
@@ -194,6 +213,36 @@ async fn publication_never_invokes_recovery(by_operation: bool, launch_reference
         );
         assert!(!called.exists());
     }
+    if publisher == Publisher::Sweep {
+        let operation = |source_session_id: &str| PendingManagedRehostOperation {
+            operation_id: request.operation_id().into(),
+            source_session_id: source_session_id.into(),
+            source_workspace_id: request.source().workspace_id().into(),
+            created_unix_ms: 0,
+            progress_checkpointed: true,
+            conversation: None,
+        };
+        let publish = async |operation| RehostPublisher::publish(&state, &operation).await;
+        assert_eq!(
+            publish(operation("unbound-session")).await,
+            Ok(Publication::NoAgent)
+        );
+        assert_eq!(
+            publish(operation(request.source().session_id())).await,
+            Ok(Publication::Published)
+        );
+        assert_eq!(
+            state
+                .store
+                .agent_runtime_selection(&agent_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .revision,
+            2
+        );
+    }
+    // After the sweep, this is a replay of its publication.
     let result = dispatch(&state, &native_rehost_request(&state, body.clone())).await;
     assert!(
         !called.exists(),

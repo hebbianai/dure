@@ -346,15 +346,20 @@ async fn an_operation_whose_replacement_reached_the_ledger_is_resumed_although_i
         panic!("the fixture replacement must be prepared")
     };
     let resumer = ScriptedResumer::new(Ok(()));
+    let publisher = ScriptedPublisher::answering(Ok(Publication::Published));
 
-    let report = sweep_with(
+    let report = sweep_publishing(
         root.path(),
         Arc::clone(&resumer),
         &ScriptedRecords::answering(true),
+        &publisher,
     )
     .await;
 
     assert_eq!(resumer.calls(), 1);
+    // It ran only to release its replacement: the conversation runs in the
+    // newer session, so no Agent is moved into this one.
+    assert_eq!(publisher.calls(), 0);
     assert_eq!(
         report,
         SweepReport {

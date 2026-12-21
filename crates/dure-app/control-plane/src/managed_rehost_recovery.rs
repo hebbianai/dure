@@ -32,7 +32,10 @@
 //! One it finished is published to the Agent whose binding still names its
 //! source, as `dure hmux rehost publish` would (#2958). Without that, the
 //! client that admitted it is gone, and its session runs without the
-//! Agent's name. An Agent bound elsewhere since is left as it is.
+//! Agent's name. An Agent bound elsewhere since is left as it is, and so is
+//! one whose conversation went on: it was resumed only to release its
+//! replacement, and publishing it would bind the conversation in an older
+//! session than the one running it.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -50,7 +53,7 @@ use hmux_client::{ManagedSessionRehoster, refused_for_conversation_writer};
 use hmux_runtime_contract::MANAGED_CONVERSATION_WRITER_CONFLICT_CODE;
 
 use crate::agent_runtime_native_rehost::request::publish_completed;
-use crate::agent_runtime_session_lookup::session_agent;
+use crate::agent_runtime_session_lookup::session_owners;
 use crate::{HmuxToolchainIdentity, ServiceState};
 
 #[cfg(test)]
@@ -175,11 +178,21 @@ impl RehostPublisher for ServiceState {
         Box::pin(async move {
             let (session, workspace) =
                 (&operation.source_session_id, &operation.source_workspace_id);
-            let Some(agent_id) = session_agent(self, session, workspace).await else {
-                return Ok(Publication::NoAgent);
+            let owners = session_owners(self, session, Some(workspace), 2)
+                .await
+                .ok_or("the store could not say which Agent is bound to its source")?;
+            let agent_id = match <[_; 1]>::try_from(owners) {
+                Ok([owner]) => owner.binding.agent_id,
+                Err(owners) if owners.is_empty() => return Ok(Publication::NoAgent),
+                Err(_) => return Err("more than one Agent is bound to its source".into()),
             };
             let operation_id = OperationIdV1::new(operation.operation_id.as_str())
                 .map_err(|error| error.to_string())?;
+            // Authority can pass to a staged backend while the runtime runs
+            // the operation; only the authority writes the store.
+            if !self.is_mutation_authority() {
+                return Err("runtime_idle_authority_unavailable".into());
+            }
             publish_completed(
                 self,
                 agent_id,
@@ -393,7 +406,8 @@ pub(crate) async fn sweep(
             report.deferred += 1;
             continue;
         }
-        match records.went_on(&operation).await {
+        let went_on = records.went_on(&operation).await;
+        match went_on {
             Ok(false) => {}
             Ok(true) => {
                 let expiry = expire(&discovery_root, &operation, minimum_age, WENT_ON).await?;
@@ -406,7 +420,7 @@ pub(crate) async fn sweep(
             }
             // The store is a second opinion: without it the runtime still
             // refuses an operation whose conversation another session writes.
-            Err(error) => eprintln!(
+            Err(ref error) => eprintln!(
                 "dure-control-plane: could not read where the conversation of managed rehost {} went: {error}",
                 operation.operation_id
             ),
@@ -426,8 +440,14 @@ pub(crate) async fn sweep(
                     operation.operation_id
                 );
                 // Only one this sweep ran: a vanished one was finished, and
-                // published, by whoever ran it.
-                if outcome.is_ok() {
+                // published, by whoever ran it. One whose conversation went
+                // on ran only to release its replacement.
+                if outcome.is_ok() && went_on == Ok(true) {
+                    eprintln!(
+                        "dure-control-plane: left managed rehost {} unpublished: its conversation went on in another session",
+                        operation.operation_id
+                    );
+                } else if outcome.is_ok() {
                     let published = publisher.publish(&operation).await;
                     report.note_publication(&operation, published);
                 }
