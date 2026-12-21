@@ -9,8 +9,10 @@ import { WorkNewRow } from "@/components/work/WorkNewRow";
 import { WorkRowMenu } from "@/components/work/WorkRowMenu";
 import { useOpenBesideRow } from "@/components/work/useOpenBesideRow";
 import { type WorkRow, useRowName, useWorkConversations } from "@/components/work/useWorkConversations";
+import { useAppAgentNow, useWorkedFor } from "@/components/team/useAgentNow";
 import { useWorkFound } from "@/components/work/useWorkFound";
 import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
+import { AGENT_STATUS_MARK } from "@/lib/agents/agentStatusMark";
 import { t } from "@/lib/i18n";
 import { dayLabel } from "@/lib/team/teamTime";
 import { showErrorToast } from "@/lib/toast";
@@ -129,6 +131,20 @@ function rowWords(row: WorkRow): string | undefined {
 	return mine ? t("work.conversations.yours", { text: newest.text }) : newest.text;
 }
 
+/** In place of the newest words while the row's agent works and nothing
+ * waits for the person: what the line under its conversation says of it
+ * (`useAppAgentNow`), in whole minutes. */
+function useWorkingWords(row: WorkRow): string | undefined {
+	const newest = row.direct?.newest;
+	const mine = newest && row.direct?.with.some((each) => each.kind === "person" && each.principal === newest.author);
+	const now = useAppAgentNow(row.waits ? undefined : row.agent?.id, mine ? newest.atMs : undefined);
+	const working = now?.kind === "responding" ? now : undefined;
+	const time = useWorkedFor(working?.sinceMs);
+	if (!working) return undefined;
+	const word = t(working.unconfirmed ? "agents.progress.unconfirmed" : AGENT_STATUS_MARK[working.display].labelKey);
+	return time ? `${word} · ${time}` : word;
+}
+
 /** Today's time, else the day. */
 function rowTime(atMs: number, nowMs: number): string {
 	return daysBefore(atMs, nowMs) === 0 ? clockTime(atMs) : dayLabel(atMs, nowMs);
@@ -151,7 +167,7 @@ function WorkConversationRow({
 	const name = useRowName(row);
 	const opens = useOpenBesideRow(row, onSelect);
 	const session = useAgentAttention((state) => (row.agent ? state.displayStates[row.agent.id] : undefined));
-	const words = rowWords(row);
+	const words = useWorkingWords(row) ?? rowWords(row);
 	const files = row.direct?.newest.files ?? 0;
 	const unread = Math.max(row.direct?.unread ?? 0, markedUnread ? 1 : 0);
 	const waits = row.waits || markedUnread;
