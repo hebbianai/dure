@@ -1,5 +1,5 @@
 import { CircleSlash } from "lucide-react";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import {
 	AgentChatVirtualTimeline,
 	type ChatTimelineContent,
@@ -8,9 +8,13 @@ import { TeamMessageRow } from "@/components/team/TeamMessageRow";
 import { TeamMilestoneRow } from "@/components/team/TeamMilestoneRow";
 import { useLocalDayTick } from "@/components/spaces/useNowTick";
 import { t } from "@/lib/i18n";
+import { useChannelsView } from "@/lib/team/channelsViewStore";
 import type { ConversationKey } from "@/lib/team/teamModel";
 import { dayLabel } from "@/lib/team/teamTime";
 import type { TimelineRow } from "@/lib/team/timelineRows";
+
+/** How long the message the person went to stays marked. */
+export const JUMP_MARK_MS = 1800;
 
 /** A line across the timeline with its words at the start: a day, how many
  * replies follow a thread's root, or where the reader's unread messages
@@ -73,6 +77,28 @@ export function TeamTimeline({
 }) {
 	// "Today" becomes "Yesterday" at midnight without a new row.
 	const dayStart = useLocalDayTick();
+	// The message the person asked to see (`goToMessage`), while it is among
+	// the rows: brought on screen once, and marked for a moment.
+	const messageJump = useChannelsView((state) => state.messageJump);
+	const clearMessageJump = useChannelsView((state) => state.clearMessageJump);
+	const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
+	const showRow = useMemo(() => {
+		if (!messageJump || messageJump.conversation !== conversation) return undefined;
+		const key = `message:${messageJump.seq}`;
+		return rows.some((row) => row.key === key) ? { key, token: messageJump.id } : undefined;
+	}, [messageJump, conversation, rows]);
+	useEffect(() => {
+		if (!showRow) return;
+		setHighlightedKey(showRow.key);
+		clearMessageJump(showRow.token);
+	}, [showRow, clearMessageJump]);
+	// Its own effect: taking the request above ends that one, and would end
+	// this timer with it.
+	useEffect(() => {
+		if (highlightedKey === null) return;
+		const timer = setTimeout(() => setHighlightedKey(null), JUMP_MARK_MS);
+		return () => clearTimeout(timer);
+	}, [highlightedKey]);
 	const items = useMemo<ChatTimelineContent[]>(() => {
 		return rows.map((row): ChatTimelineContent => {
 			if (row.kind === "day") {
@@ -120,24 +146,34 @@ export function TeamTimeline({
 			if (row.kind === "milestone") {
 				return { key: row.key, content: <TeamMilestoneRow milestone={row.milestone} /> };
 			}
+			const highlighted = highlightedKey === row.key;
 			return {
 				key: row.key,
 				// A question keeps its unsent choice while it scrolls away.
 				keepMounted: row.message.ask?.response !== undefined && row.message.ask.state === "open",
 				content: (
-					<TeamMessageRow
-						conversation={conversation}
-						message={row.message}
-						grouped={row.grouped}
-						thread={row.thread}
-						granted={granted}
-						inThread={inThread}
-						onOpenThread={onOpenThread}
-					/>
+					<div
+						data-highlighted={highlighted ? "true" : undefined}
+						className={
+							highlighted
+								? "rounded-md bg-glass-tint-selected/70 transition-colors"
+								: "transition-colors"
+						}
+					>
+						<TeamMessageRow
+							conversation={conversation}
+							message={row.message}
+							grouped={row.grouped}
+							thread={row.thread}
+							granted={granted}
+							inThread={inThread}
+							onOpenThread={onOpenThread}
+						/>
+					</div>
 				),
 			};
 		});
-	}, [conversation, rows, granted, inThread, onOpenThread, dayStart]);
+	}, [conversation, rows, granted, inThread, onOpenThread, dayStart, highlightedKey]);
 	const shown = useMemo(() => {
 		if (!extra) return items;
 		const row = { key: extra.key, content: extra.content };
@@ -145,5 +181,13 @@ export function TeamTimeline({
 		const at = rows.findIndex((each) => each.kind === "message" && each.message.seq === extra.beforeSeq);
 		return at < 0 ? items : [...items.slice(0, at), row, ...items.slice(at)];
 	}, [items, rows, extra]);
-	return <AgentChatVirtualTimeline items={shown} layout="start" rowsAtEnd={rowsAtEnd} onAtEndChange={onLatestShown} />;
+	return (
+		<AgentChatVirtualTimeline
+			items={shown}
+			layout="start"
+			rowsAtEnd={rowsAtEnd}
+			onAtEndChange={onLatestShown}
+			showRow={showRow}
+		/>
+	);
 }
