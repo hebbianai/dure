@@ -48,7 +48,7 @@ export function CloudEnvironmentPicker({
 	useEffect(() => {
 		let current = true;
 		setRecent([]);
-		if (accountId && generation) {
+		if (cloud && accountId && generation) {
 			void recentCloudEnvironments(provider, accountId, generation).then(
 				(items) => {
 					if (current) setRecent(items);
@@ -58,14 +58,21 @@ export function CloudEnvironmentPicker({
 		return () => {
 			current = false;
 		};
-	}, [provider, accountId, generation]);
-	if (!cloud) return null;
+	}, [provider, accountId, generation, cloud]);
+	if (!adapter || (!cloud && !adapter.requiresProject)) return null;
+	const label = adapter.requiresProject
+		? t("work.cloud.remoteProject")
+		: t("work.cloud.environment");
+	const paste = adapter.requiresProject
+		? t("work.cloud.remoteId")
+		: t("work.cloud.paste");
 	const saved = recent.find((item) => item.id === place.environmentId);
-	const selected =
-		saved?.project ??
-		(place.environmentId
-			? (project ?? t("work.cloud.custom"))
-			: t("common.default"));
+	const selected = adapter.requiresProject
+		? (place.environmentId ?? t("work.cloud.paste"))
+		: (saved?.project ??
+			(place.environmentId
+				? (project ?? t("work.cloud.custom"))
+				: t("common.default")));
 	const valid = draft !== undefined && adapter.validId(draft);
 	const choose = (id: string) => {
 		onChange(id ? { kind: "cloud", environmentId: id } : { kind: "cloud" });
@@ -74,28 +81,30 @@ export function CloudEnvironmentPicker({
 	return (
 		<DropdownMenuSub onOpenChange={() => setDraft(undefined)}>
 			<DropdownMenuSubTrigger>
-				<span className="flex-1">{t("work.cloud.environment")}</span>
+				<span className="flex-1">{label}</span>
 				<span className="ml-3 max-w-40 truncate text-muted-foreground">
 					{selected}
 				</span>
 			</DropdownMenuSubTrigger>
 			<DropdownMenuSubContent className="min-w-52 max-w-72">
-				<DropdownMenuRadioGroup
-					value={place.environmentId ?? ""}
-					onValueChange={choose}
-				>
-					<DropdownMenuRadioItem value="">
-						{t("common.default")}
-					</DropdownMenuRadioItem>
-					{recent.map(({ id, project, at }) => (
-						<DropdownMenuRadioItem key={id} value={id}>
-							<span className="truncate">{project}</span>
-							<span className="ml-auto text-muted-foreground">
-								{formatMoment("date", { month: "short", day: "numeric" }, at)}
-							</span>
+				{cloud && (
+					<DropdownMenuRadioGroup
+						value={place.environmentId ?? ""}
+						onValueChange={choose}
+					>
+						<DropdownMenuRadioItem value="">
+							{t("common.default")}
 						</DropdownMenuRadioItem>
-					))}
-				</DropdownMenuRadioGroup>
+						{recent.map(({ id, project, at }) => (
+							<DropdownMenuRadioItem key={id} value={id}>
+								<span className="truncate">{project}</span>
+								<span className="ml-auto text-muted-foreground">
+									{formatMoment("date", { month: "short", day: "numeric" }, at)}
+								</span>
+							</DropdownMenuRadioItem>
+						))}
+					</DropdownMenuRadioGroup>
+				)}
 				{draft === undefined ? (
 					<DropdownMenuItem
 						onSelect={(event) => {
@@ -103,7 +112,7 @@ export function CloudEnvironmentPicker({
 							setDraft("");
 						}}
 					>
-						{t("work.cloud.paste")}
+						{paste}
 					</DropdownMenuItem>
 				) : (
 					<div className="space-y-1 p-1">
@@ -112,13 +121,19 @@ export function CloudEnvironmentPicker({
 								ref={(input) => {
 									input?.focus();
 								}}
-								aria-label={t("work.cloud.paste")}
-								placeholder={t("work.cloud.paste")}
+								aria-label={paste}
+								placeholder={paste}
 								className="h-7 text-xs"
 								value={draft}
 								autoComplete="off"
 								spellCheck={false}
-								onChange={(event) => setDraft(event.target.value.trim())}
+								onChange={(event) =>
+									setDraft(
+										adapter.requiresProject
+											? event.target.value
+											: event.target.value.trim(),
+									)
+								}
 								onKeyDown={(event) => {
 									if (event.key === "Escape") return;
 									event.stopPropagation();
@@ -139,23 +154,27 @@ export function CloudEnvironmentPicker({
 						</div>
 						{draft && !valid && (
 							<p role="alert" className="text-meta text-status-warn">
-								{t("work.cloud.invalidId")}
+								{adapter.requiresProject ? paste : t("work.cloud.invalidId")}
 							</p>
 						)}
 					</div>
 				)}
-				<DropdownMenuSeparator />
-				<DropdownMenuItem
-					onSelect={() => {
-						void openUrl(cloud.setup).catch((error) => {
-							if (!isUserCancelledExternalOpen(error))
-								void openExternalUrl(cloud.settings);
-						});
-					}}
-				>
-					{t("work.cloud.setup")}{" "}
-					<ExternalLink className="size-3" aria-hidden="true" />
-				</DropdownMenuItem>
+				{cloud && (
+					<>
+						<DropdownMenuSeparator />
+						<DropdownMenuItem
+							onSelect={() => {
+								void openUrl(cloud.setup).catch((error) => {
+									if (!isUserCancelledExternalOpen(error))
+										void openExternalUrl(cloud.settings);
+								});
+							}}
+						>
+							{t("work.cloud.setup")}{" "}
+							<ExternalLink className="size-3" aria-hidden="true" />
+						</DropdownMenuItem>
+					</>
+				)}
 			</DropdownMenuSubContent>
 		</DropdownMenuSub>
 	);

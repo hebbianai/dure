@@ -21,7 +21,17 @@ const NO_MENTIONS: [] = [];
  * wrapped. Where there is more, a fade and Show more open it in the viewer. Until its
  * first bytes prove it is text, and where they cannot be read, it is a chip
  * like any other file. */
-export function TeamTextAttachment({ viewed, head, file }: { viewed: ViewedText; head: TextHead; file: MessageFile }) {
+export function TeamTextAttachment({
+	viewed,
+	head,
+	file,
+	onOpen,
+}: {
+	viewed: ViewedText;
+	head: TextHead;
+	file: MessageFile;
+	onOpen?: () => void;
+}) {
 	const [text, setText] = useState<ShownText | undefined>(head.done);
 	useEffect(() => {
 		let live = true;
@@ -34,10 +44,20 @@ export function TeamTextAttachment({ viewed, head, file }: { viewed: ViewedText;
 		};
 	}, [head]);
 	if (!text) return <MessageFileChip file={file} />;
-	return <TextCard viewed={viewed} file={file} text={text} />;
+	return <TextCard viewed={viewed} file={file} text={text} onOpen={onOpen} />;
 }
 
-function TextCard({ viewed, file, text }: { viewed: ViewedText; file: MessageFile; text: ShownText }) {
+function TextCard({
+	viewed,
+	file,
+	text,
+	onOpen,
+}: {
+	viewed: ViewedText;
+	file: MessageFile;
+	text: ShownText;
+	onOpen?: () => void;
+}) {
 	const viewer = useMessagePictures();
 	const { lines, more: cut } = firstLines(text.text);
 	const body = useRef<HTMLDivElement>(null);
@@ -47,7 +67,7 @@ function TextCard({ viewed, file, text }: { viewed: ViewedText; file: MessageFil
 		if (element) setOverflows(element.scrollHeight > element.clientHeight + 1);
 	}, [lines]);
 	const more = cut || !text.whole || overflows;
-	const open = (opener: HTMLElement) => viewer?.open(viewed.key, opener);
+	const open = (opener: HTMLElement) => (onOpen ? onOpen() : viewer?.open(viewed.key, opener));
 	return (
 		<MessageFileMenu file={file}>
 			<div

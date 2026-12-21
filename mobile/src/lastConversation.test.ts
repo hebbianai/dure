@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
 	conversationOf,
+	holdsConversation,
 	type LastConversation,
 	loadLastConversation,
 	sameConversation,
 	saveLastConversation,
+	shownConversation,
 } from "./lastConversation";
 
 const KEY = "dure.work.lastConversation";
@@ -104,5 +106,32 @@ describe("the last conversation kept on this phone", () => {
 		expect(loadLastConversation(refusing)).toBeUndefined();
 		expect(() => saveLastConversation({ talk: "a" }, refusing)).not.toThrow();
 		expect(() => saveLastConversation(undefined, refusing)).not.toThrow();
+	});
+});
+
+describe("holdsConversation", () => {
+	const session = (kind: string, hubId: string, sessionId: string) => ({ view: { row: { sessionId, source: { kind, hubId } } } });
+
+	it("matches a conversation by its key and an agent's by its computer and session", () => {
+		expect(holdsConversation({ talk: { key: "laptop\ncnv-1" } }, { talk: "laptop\ncnv-1" })).toBe(true);
+		expect(holdsConversation({ talk: { key: "laptop\ncnv-2" } }, { talk: "laptop\ncnv-1" })).toBe(false);
+		expect(holdsConversation(session("hub", "laptop", "s-1"), { hubId: "laptop", sessionId: "s-1" })).toBe(true);
+		expect(holdsConversation(session("hub", "studio", "s-1"), { hubId: "laptop", sessionId: "s-1" })).toBe(false);
+		// A row this phone reaches by its own SSH is not one a paired computer lists.
+		expect(holdsConversation(session("ssh", "laptop", "s-1"), { hubId: "laptop", sessionId: "s-1" })).toBe(false);
+		expect(holdsConversation({ talk: { key: "laptop\ncnv-1" } }, undefined)).toBe(false);
+	});
+});
+
+describe("shownConversation", () => {
+	it("names a talk, and a session's conversation of a computer or of an SSH host, apart", () => {
+		const session = { session_id: "s-1" };
+		const hub = shownConversation({ kind: "terminal", source: { kind: "hub", id: "laptop" }, session } as { kind: string });
+		const ssh = shownConversation({ kind: "terminal", source: { kind: "ssh", id: "laptop" }, session } as { kind: string });
+		const chat = shownConversation({ kind: "agent-chat", source: { kind: "hub", id: "laptop" }, session } as { kind: string });
+		expect(shownConversation({ kind: "talk", talk: { key: "k" } } as { kind: string })).toBe("k");
+		expect(new Set([hub, ssh])).toHaveProperty("size", 2);
+		expect(chat).toBe(hub);
+		expect(shownConversation({ kind: "home" })).toBeUndefined();
 	});
 });

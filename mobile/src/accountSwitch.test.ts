@@ -81,7 +81,7 @@ describe("account wording", () => {
   });
 
   it("puts the computer's compact duration into words, kept on one line, and keeps what it cannot read", () => {
-    expect(durationText("3h 40m")).toBe("3h\u00a040m");
+    expect(durationText("3h 40m")).toBe("3\u00a0hr\u00a040\u00a0min");
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });
     expect(durationText("2d 4h")).toBe("2일\u00a04시간");
     expect(durationText("soon")).toBe("soon");
@@ -90,7 +90,7 @@ describe("account wording", () => {
   it("says which window the usage is for, and when it resets", () => {
     expect(usageText(undefined)).toBeUndefined();
     expect(usageText({ used_percent: 100, window: "five_hour", resets_in: "1h 20m" })).toBe(
-      "100% of the 5-hour limit used · resets in 1h\u00a020m",
+      "100% of the 5-hour limit used · resets in 1\u00a0hr\u00a020\u00a0min",
     );
     expect(usageText({ used_percent: 40, window: "weekly" })).toBe("40% of the weekly limit used");
     expect(limitReached({ used_percent: 100, window: "weekly" })).toBe(true);
@@ -103,13 +103,13 @@ describe("account wording", () => {
   it("says which model a separate limit is for, its window, and when it resets", () => {
     expect(
       separateLimitText({ name: "Fable 5.1", used_percent: 100, window: "weekly", resets_in: "1d 2h" }),
-    ).toBe("100% of the Fable 5.1 weekly limit used · resets in 1d\u00a02h");
+    ).toBe("100% of the Fable 5.1 weekly limit used · resets in 1\u00a0day\u00a02\u00a0hr");
     expect(separateLimitText({ name: "Spark", used_percent: 30, window: "five_hour" })).toBe(
       "30% of the Spark 5-hour limit used",
     );
     expect(separateLimitText({ name: " ", used_percent: 7 })).toBe("7% of another limit used");
     expect(separateLimitText({ used_percent: 7, window: "weekly", resets_in: "2d" })).toBe(
-      "7% of another limit used · resets in 2d",
+      "7% of another limit used · resets in 2\u00a0days",
     );
     expect(limitReached({ used_percent: 100 })).toBe(true);
     saveSettingsPreferences({ ...DEFAULT_SETTINGS_PREFERENCES, language: "ko" });

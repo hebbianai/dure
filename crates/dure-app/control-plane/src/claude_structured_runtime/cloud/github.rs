@@ -1,6 +1,9 @@
 //! Pin the origin at launch. Never take a result URL from model output or
 //! a branch with the same name in somebody else's fork.
 use super::{CommandError, failure};
+use crate::managed_structured_runtime::cloud::{
+    github_repository as repository, valid_github_name as valid_name,
+};
 use dure_source_control::{Budget, GitReader, forge::Forge};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -8,32 +11,6 @@ use std::{path::Path, time::Duration};
 
 fn budget() -> Budget {
     Budget::new(Duration::from_secs(10), 32768)
-}
-
-fn repository(origin: &str) -> Option<&str> {
-    let name = [
-        "https://github.com/",
-        "git@github.com:",
-        "ssh://git@github.com/",
-    ]
-    .iter()
-    .find_map(|prefix| origin.strip_prefix(prefix))?
-    .trim_end_matches('/');
-    let name = name.strip_suffix(".git").unwrap_or(name);
-    valid_name(name).then_some(name)
-}
-
-fn valid_name(name: &str) -> bool {
-    let Some((owner, repo)) = name.split_once('/') else {
-        return false;
-    };
-    [owner, repo].into_iter().all(|s| {
-        !s.is_empty()
-            && s != "."
-            && s != ".."
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    })
 }
 
 fn checkout_error() -> CommandError {

@@ -1,0 +1,132 @@
+/* A message from another conversation (`incomingBanner.ts`), over the top of
+   the one open. The holder takes no room, so the transcript stays where it
+   is; the card is opaque, so nothing reads through it. */
+.incoming {
+  position: relative;
+  z-index: 3;
+  flex: none;
+  height: 0;
+}
+
+.incoming__card {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  right: 12px;
+  border: 1px solid color-mix(in srgb, var(--status-blocked) 45%, transparent);
+  border-radius: 16px;
+  background: var(--glass-shell);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 35%);
+  touch-action: none;
+}
+
+.incoming__card--entering {
+  animation: incoming-in 200ms ease-out;
+}
+
+@keyframes incoming-in {
+  from {
+    opacity: 0;
+    transform: translateY(-12px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .incoming__card--entering {
+    animation: none;
+  }
+}
+
+/* The row's own parts: its mark, its agent and when, then the message's
+   words on up to two lines, as a waiting row shows them. */
+.incoming__open {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 12px 4px;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  text-align: start;
+}
+
+.incoming__open > .glyph {
+  flex: none;
+  color: var(--muted-foreground);
+}
+
+.incoming__lead {
+  align-self: flex-start;
+  margin-top: 0;
+}
+
+.incoming__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.incoming__top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.incoming__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: 600 calc(14.5 * var(--type))/1.3 var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.incoming__time {
+  flex: none;
+  color: var(--muted-foreground);
+  font: 400 calc(11 * var(--type-chrome))/1.35 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.incoming__words {
+  display: -webkit-box;
+  overflow: hidden;
+  font: 400 calc(13 * var(--type))/1.42 var(--font-ui);
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* The grip says the card goes up; a tap on it puts the card away too, which
+   is the way a screen reader has. The bar is 36 by 4 in a 24px-tall slot. */
+.incoming__grip {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.incoming__grip::before {
+  content: "";
+  width: 36px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+  opacity: 0.5;
+}
+
+/* What a screen reader says as a card comes, kept off the screen. */
+.incoming__said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

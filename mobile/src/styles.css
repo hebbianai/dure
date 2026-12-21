@@ -1245,6 +1245,35 @@ button.scm__file-open:active {
   background: var(--glass-chrome);
 }
 
+/* A conversation's back with what waits on the Work list it opens
+   (`listBack.ts`): the chevron where every back arrow stands, 12 into its
+   slot, then the count in the list's own pill. The title follows the pill by
+   8 as it follows the bare arrow (`.session__header .icon-tap`): 4 here and
+   the header's gap of 4. */
+.session__header .icon-tap.list-back--waiting {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  width: auto;
+  padding: 0 4px 0 12px;
+  margin-right: 0;
+}
+
+.list-back__count {
+  /* Drawn in its 18px pill, as the list's own count, the count keeps its size
+     at every Text Size: a larger number would leave the pill. */
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  box-sizing: border-box;
+  border-radius: 9999px;
+  background: var(--status-blocked);
+  color: var(--background);
+  font: 600 11px/18px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
 /* All four screens fill the height, and the bottom buttons sit on the bottom. */
 .pair-screen {
   display: flex;

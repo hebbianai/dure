@@ -14,7 +14,8 @@ export interface ListAgent {
 	id: string;
 	/** The backend that runs it, as a direct conversation's source names it. */
 	profile: string;
-	pinned?: boolean;
+	/** The person pinned it: its place among the pinned ones, from 0. */
+	pinned?: number;
 	/** It has a manager. */
 	managed: boolean;
 	/** The row (`agentKey`) of the agent that manages it. That one may run on
@@ -121,7 +122,8 @@ export function workConversationList<A extends ListAgent, D extends ListDirect>(
 	const leftOut: WorkConversationRow<A, D>[] = [];
 	for (const agent of agents) {
 		const direct = byAgent.get(agentKey(agent.profile, agent.id));
-		const into = agent.pinned || agent.session !== "ended" || direct || agent.needsPerson ? rows : leftOut;
+		const into =
+			agent.pinned !== undefined || agent.session !== "ended" || direct || agent.needsPerson ? rows : leftOut;
 		into.push(row(agentKey(agent.profile, agent.id), agent, direct));
 	}
 	// The same key as when the app lists its agent: a row stays the one
@@ -181,9 +183,10 @@ function placedAt(row: WorkConversationRow): number | undefined {
 }
 
 /** The conversation the person just started (`startedKey`) comes before
- * all. Pinned rows come next. Within each group, what waits comes before
- * the newest words, a new agent among them by
- * when it was made. Among those that said nothing yet and whose making
+ * all. Then what waits, then the newest words, a new agent among them by
+ * when it was made. A pin doesn't move a row here: the pinned ones get
+ * their own group (`organizeWorkRows`), after what waits. Among those that
+ * said nothing yet and whose making
  * wasn't recorded: a session that goes on before one this app can't reach,
  * then agents that lead others, then the one active last. The sort is
  * stable, so the rest keep the order the agents started in. */
@@ -192,7 +195,6 @@ function compareRows(a: WorkConversationRow, b: WorkConversationRow, startedKey?
 	const other = placedAt(b);
 	return (
 		Number(b.key === startedKey) - Number(a.key === startedKey) ||
-		Number(b.agent?.pinned === true) - Number(a.agent?.pinned === true) ||
 		Number(b.waits) - Number(a.waits) ||
 		Number(at === undefined) - Number(other === undefined) ||
 		(other ?? 0) - (at ?? 0) ||

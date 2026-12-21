@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { t } from "@/lib/i18n";
+import { compactDuration } from "@/lib/ui/moment";
 import {
 	idleObservationReason,
 	idleObservationState,
@@ -8,10 +9,10 @@ import {
 
 it("keeps unknown idle duration distinct from observed zero", () => {
 	expect(observedIdleDuration(null)).toBe(t("common.unknown"));
-	expect(observedIdleDuration(0)).toBe(t("usage.cleanup.seconds", { n: 0 }));
-	expect(observedIdleDuration(86_400_000)).toBe(
-		`${t("usage.duration.days", { n: 1 })} ${t("usage.duration.hours", { n: 0 })}`,
-	);
+	expect(observedIdleDuration(0)).toBe(compactDuration([[0, "second"]]));
+	expect(observedIdleDuration(86_400_000)).toBe(compactDuration([[1, "day"]]));
+	expect(observedIdleDuration(90_000_000)).toBe(compactDuration([[1, "day"], [1, "hour"]]));
+	expect(observedIdleDuration(5_400_000)).toBe(compactDuration([[1, "hour"], [30, "minute"]]));
 });
 it("does not promote a request or unknown state to completed hibernation", () => {
 	expect(idleObservationState("hibernate_requested")).toBe(

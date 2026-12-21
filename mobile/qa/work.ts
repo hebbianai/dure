@@ -7,7 +7,8 @@
  * - `search`: Search open, with `&search=<words>` typed and
  *   `&scope=waiting|working|pinned` taken;
  * - `computers`: the computers sheet over the list, one SSH host not answering;
- * - `some`: the list with that host not answering, as the foot says it.
+ * - `some`: the list with that host not answering, as the foot says it;
+ * - `open`: login-fix's conversation itself, its back counting what waits on the list.
  * The page lays the list out as `app.ts` does, in the same workspace.
  */
 import "../src/styles.css";
@@ -18,9 +19,11 @@ import { type CensusActions, type CensusModel, renderHomeScreen } from "../src/c
 import { renderComputersSheet } from "../src/computersSheetView";
 import { element } from "../src/dom";
 import { t } from "../src/i18n";
+import { renderIncoming } from "../src/incomingBanner";
 import { createTalkView } from "../src/talkView";
 import { watchTextSize } from "../src/textSize";
-import { drawerParts } from "../src/workDrawer";
+import { drawerParts, waitingElsewhere } from "../src/workDrawer";
+import { projectWork, workItemName, workItems } from "../src/workList";
 import { applyQaLanguage } from "./language";
 import { OPEN_TALK, workFixture } from "./workFixture";
 
@@ -32,6 +35,8 @@ const scene = query.get("scene") ?? "list";
 const now = Date.now();
 const MINUTE = 60_000;
 const scope = query.get("scope");
+/** The conversation the list stands over. */
+const open = { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) };
 let model: CensusModel = {
 	...workFixture(ko, now),
 	...(scene === "first" ? {} : { current: { talk: recentKey(OPEN_TALK.hub, OPEN_TALK.conversation) } }),
@@ -87,9 +92,18 @@ function conversation(): HTMLElement {
 		showFile: async () => {},
 	});
 	const page = renderAgentChatScreen(
-		{ title: OPEN_TALK.agent, machine: "web · MacBook Pro" },
+		{ title: OPEN_TALK.agent, machine: "web · MacBook Pro", waiting: waitingElsewhere(projectWork(model, now).list, open) },
 		{ back: () => {}, chat: (container) => view.mount(container), work: () => {} },
 	);
+	// Open, it reads its messages; under the list it stays as it was drawn.
+	if (scene === "open" || scene === "incoming") view.setVisible(true);
+	// A message from another conversation, over this one (`incomingBanner.ts`).
+	const items = workItems(projectWork(model, now).list).filter((item) => item.talk && item.waits && item.talk.key !== open.talk);
+	const came = items.find((item) => workItemName(item) === "atlas lead") ?? items[0];
+	if (scene === "incoming" && came) {
+		// Drawn as it arrives: at the time of its message.
+		page.querySelector(".session__header")?.after(renderIncoming(came, came.talk?.row.newest.atMs ?? now, { open: () => {}, dismiss: () => {} }));
+	}
 	return page;
 }
 
@@ -119,6 +133,15 @@ const actions: CensusActions = {
 
 function draw(): void {
 	const view = element("div", "view");
+	if (scene === "open" || scene === "incoming") {
+		const workspace = element("div", "workspace workspace--detail");
+		const detail = element("div", "workspace__detail");
+		detail.append(conversation());
+		workspace.append(detail);
+		view.append(workspace);
+		root.replaceChildren(view);
+		return;
+	}
 	const under = scene !== "first";
 	const workspace = element("div", under ? "workspace workspace--drawer" : "workspace");
 	const sidebar = element("aside", "workspace__list");

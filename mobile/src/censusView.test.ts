@@ -414,28 +414,109 @@ describe("rows", () => {
 });
 
 describe("the Work list", () => {
-  it("puts the pins first under their heading, a rule, then the rest", () => {
+  /** Each list of rows under the body, as its name and its rows' names. */
+  const lists = (screen: HTMLElement) =>
+    [...screen.querySelectorAll<HTMLElement>(".home__body ul.work-rows")].map((list) => [
+      list.dataset.list,
+      ...names(list),
+    ]);
+  /** The headings as they read, each with whether it is open. */
+  const headings = (screen: HTMLElement) =>
+    [...screen.querySelectorAll<HTMLElement>(".home__body .work-fold")].map((heading) => [
+      heading.textContent,
+      heading.getAttribute("aria-expanded"),
+    ]);
+  const inProject = (project: string, pinned = false) => ({
+    presentation: { projectName: project, ...(pinned ? { pinned: true } : {}) },
+  });
+
+  afterEach(() => localStorage.clear());
+
+  it("puts what waits on top, then the pins, each project by name and the rows of none, under their headings", () => {
     const screen = renderHomeScreen(
       model(onLaptop([
-        agent("a", "waiting", 5),
-        agent("pin", "working", 30, { presentation: { pinned: true } }),
-        agent("b", "working", 1),
+        agent("a", "waiting", 5, inProject("web-app")),
+        agent("pin", "working", 30, inProject("web-app", true)),
+        agent("b", "working", 1, inProject("data-pipeline")),
+        agent("asks", "input", 9, inProject("web-app", true)),
+        agent("loose", "working", 2, inProject("")),
       ])),
       noActions,
     );
-    const body = screen.querySelector(".home__body")!;
-    const pinned = body.querySelector<HTMLElement>('ul[data-list="pinned"]');
-    const rest = body.querySelector<HTMLElement>('ul[data-list="rest"]');
-    expect(pinned?.previousElementSibling?.textContent).toBe(t("spaces.pane.pinned"));
-    expect(names(pinned!)).toEqual(["pin"]);
-    expect(pinned?.nextElementSibling?.matches("hr.work-divider")).toBe(true);
-    expect(names(rest!)).toEqual(["b", "a"]);
+    expect(lists(screen)).toEqual([
+      // A pinned one that waits stands with what waits.
+      ["top", "asks"],
+      ["pinned", "pin"],
+      ["project:data-pipeline", "b"],
+      ["project:web-app", "a"],
+      ["other", "loose"],
+    ]);
+    expect(headings(screen)).toEqual([
+      [t("spaces.pane.pinned"), "true"],
+      ["data-pipeline", "true"],
+      ["web-app", "true"],
+      [t("work.row.other"), "true"],
+    ]);
+    // Each heading stands right over its rows; what waits has none.
+    const top = screen.querySelector('ul[data-list="top"]');
+    expect(top?.previousElementSibling?.matches(".work-fold")).toBe(false);
+    for (const heading of screen.querySelectorAll<HTMLElement>(".work-fold"))
+      expect((heading.nextElementSibling as HTMLElement).dataset.list).toBe(heading.dataset.group);
   });
 
-  it("draws no pin heading and no rule while nothing is pinned", () => {
-    const screen = renderHomeScreen(model(onLaptop([agent("a", "working", 1)])), noActions);
-    expect(screen.querySelector(".work-heading")).toBeNull();
-    expect(screen.querySelector(".work-divider")).toBeNull();
+  it("draws no heading while one project holds every row and nothing is pinned", () => {
+    const screen = renderHomeScreen(
+      model(onLaptop([agent("a", "working", 1), agent("asks", "input", 3)])),
+      noActions,
+    );
+    expect(screen.querySelector(".work-fold")).toBeNull();
+    expect(lists(screen)).toEqual([["rest", "asks", "a"]]);
+  });
+
+  it("folds a group at its heading, says how many it holds, and keeps it folded", () => {
+    const census = model(onLaptop([
+      agent("a", "working", 5, inProject("web-app")),
+      agent("b", "working", 1, inProject("web-app")),
+      agent("c", "working", 2, inProject("docs")),
+    ]));
+    const screen = renderHomeScreen(census, noActions);
+    const heading = (from: HTMLElement) => from.querySelector<HTMLElement>('.work-fold[data-group="project:web-app"]')!;
+    const rows = (from: HTMLElement) => from.querySelector<HTMLElement>('ul[data-list="project:web-app"]')!;
+    expect(rows(screen).hidden).toBe(false);
+    heading(screen).click();
+    expect(rows(screen).hidden).toBe(true);
+    expect(headings(screen)).toEqual([
+      ["docs", "true"],
+      ["web-app2", "false"],
+    ]);
+    // Drawn again, as when the app opens again.
+    const again = renderHomeScreen(census, noActions);
+    expect(rows(again).hidden).toBe(true);
+    expect(headings(again)).toEqual([
+      ["docs", "true"],
+      ["web-app2", "false"],
+    ]);
+    heading(again).click();
+    expect(rows(again).hidden).toBe(false);
+    expect(headings(renderHomeScreen(census, noActions))).toEqual([
+      ["docs", "true"],
+      ["web-app", "true"],
+    ]);
+  });
+
+  it("stands a lead's worker under it, in by a step", () => {
+    const screen = renderHomeScreen(
+      model(onLaptop([
+        agent("worker", "working", 1, { presentation: { managerAgentId: "agent-lead" } }),
+        agent("lead", "working", 30),
+        agent("solo", "working", 2),
+      ])),
+      noActions,
+    );
+    expect(lists(screen)).toEqual([["rest", "lead", "worker", "solo"]]);
+    expect([...screen.querySelectorAll(".work-row--under .work-row__name")].map((name) => name.textContent)).toEqual([
+      "worker",
+    ]);
   });
 
   it("puts what waits for the person first, then the newest words", () => {
@@ -528,7 +609,7 @@ describe("the Work list", () => {
     expect(mark("asks")?.getAttribute("aria-label")).toBe(t("home.talks.asks"));
   });
 
-  it("puts the conversation the person just started with New first among the rows not pinned", () => {
+  it("puts the conversation the person just started with New on top", () => {
     const screen = renderHomeScreen(
       model({
         ...onLaptop([]),
