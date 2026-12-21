@@ -62,6 +62,8 @@ mod goal_conversation_smoke;
 #[path = "left_login_tests.rs"]
 mod left_login_tests;
 
+#[path = "refused_attach_tests.rs"]
+mod refused_attach_tests;
 #[path = "unanswered_attach_tests.rs"]
 mod unanswered_attach_tests;
 
@@ -446,6 +448,27 @@ async fn missing_exact_runtime_is_replaced_before_a_successor_is_created() {
         .unwrap_err();
 
     assert_eq!(error.kind, ErrorKind::LaunchFailed, "{error:?}");
+    // The backend's log says the runtime was replaced because its provider
+    // was gone, and names the runtime; the fixture's agent ID has no shape
+    // of Dure's own, so it is left out (#3099).
+    let replaced = crate::backend_log::event::chat_runtime_replaced(
+        None,
+        crate::backend_log::event::RuntimeRef::of(&binding.runtime.runtime_generation),
+        Some(crate::backend_log::event::ChatProvider::Codex),
+        crate::backend_log::event::ReplaceCause::DriverGone,
+    );
+    let recorded = crate::backend_log::take_recorded();
+    assert_eq!(
+        recorded
+            .iter()
+            .filter(|line| line.repeats(&replaced))
+            .count(),
+        1,
+        "{recorded:?}"
+    );
+    assert!(
+        crate::backend_log::event::RuntimeRef::of(&binding.runtime.runtime_generation).is_some()
+    );
     let replacement = conversation_service
         .binding(&binding.interaction_session_id)
         .await

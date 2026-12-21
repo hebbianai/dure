@@ -1750,6 +1750,63 @@ with open(lock_path, "a+") as lock:
     ]);
   });
 
+  it("sends an orchestration request again while the backend refuses it at admission, and nothing else (#3152)", async () => {
+    const root = fixture();
+    fs.writeFileSync(path.join(root, "backend-profiles.json"), JSON.stringify({
+      schemaVersion: 1, kind: "dure.backend_profiles", profiles: [{
+        id: "local", default: true,
+        transport: { kind: "local", endpoint: { kind: "unix_socket", path: path.join(root, "control-plane.sock") } },
+        auth: { kind: "peer" }, trust: { kind: "local_peer" },
+        expected: {
+          backendId: "dure-local", generation: "local-generation-1",
+          protocol: { minimum: { major: 1, minor: 0 }, maximum: { major: 1, minor: 0 } },
+          capabilities: ["orchestration.invoke"],
+        },
+      }],
+    }), { mode: 0o600 });
+    const semantic = createOrchestrationRequest({
+      method: "events.read",
+      body: { schemaVersion: 1, authority: { workspaceId: "workspace-1" }, after: 0, limit: 10 },
+    });
+    const read = { apiVersion: "dure.orchestration/v1", method: "events.read",
+      receipt: { events: [], deliveries: [], nextCursor: 0 } };
+    const refused = (code) => new BackendTransportError("backend_transport_remote_error", {
+      details: { code, disposition: "retry_same" },
+    });
+    const ask = (answers) => {
+      const asked = [];
+      const pauses = [];
+      const result = requestOrchestrationThroughBackendProfile("backend-profile:local", semantic, {
+        environment: { DURE_HOME: root },
+        pause: async (ms) => { pauses.push(ms); },
+        performRequest: async (profile, transportRequest) => {
+          asked.push(transportRequest);
+          const answer = answers[asked.length - 1];
+          if (answer instanceof Error) throw answer;
+          return { result: answer };
+        },
+      });
+      return { result, asked, pauses };
+    };
+
+    const busy = ask([refused("backend_busy"), refused("recovering"), read]);
+    await expect(busy.result).resolves.toEqual(read);
+    expect(busy.asked.map((request) => request.body)).toEqual([semantic, semantic, semantic]);
+    expect(busy.pauses).toEqual([250, 1_000]);
+
+    const stays = ask(Array.from({ length: 4 }, () => refused("backend_busy")));
+    await expect(stays.result).rejects.toThrow(
+      "All its request slots stayed in use for about 4 s; run the same command again shortly");
+    expect(stays.asked).toHaveLength(4);
+
+    // Past admission the backend may have acted: that is never sent again.
+    for (const failure of [new BackendTransportError("backend_transport_timeout"), refused("orchestration_request_invalid")]) {
+      const once = ask([failure, read]);
+      await expect(once.result).rejects.toBe(failure);
+      expect(once.asked).toHaveLength(1);
+    }
+  });
+
   it("keeps the Dure CLI a thin client of the selected canonical authority", async () => {
     const observed = [];
     const output = [];

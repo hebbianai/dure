@@ -2759,7 +2759,9 @@ fn validate_environment(
     Ok(())
 }
 
-fn map_credential_error(error: ProviderCredentialProfileErrorV1) -> ClaudeStructuredRuntimeErrorV1 {
+pub(crate) fn map_credential_error(
+    error: ProviderCredentialProfileErrorV1,
+) -> ClaudeStructuredRuntimeErrorV1 {
     match error {
         ProviderCredentialProfileErrorV1::StaleGeneration => {
             ClaudeStructuredRuntimeErrorV1::CredentialStale

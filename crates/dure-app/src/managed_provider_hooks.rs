@@ -793,7 +793,7 @@ mod tests {
     fn cursor_selects_its_launch_local_plugin_and_inbox_and_preserves_arguments() {
         use std::os::unix::fs::PermissionsExt;
 
-        let directory = tempfile::tempdir().unwrap();
+        let directory = crate::provider_account_invocation::ScratchDir::new();
         let integration = rendered("cursor");
         let launcher = integration.files.last().unwrap();
         let script = directory.path().join(launcher.name);

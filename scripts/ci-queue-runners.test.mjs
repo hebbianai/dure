@@ -1,0 +1,122 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+
+const directory = new URL("../.github/workflows/", import.meta.url);
+const condition = "vars.QUEUE_RUNNERS == 'self' && github.repository == 'hebbianai/dure' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))";
+const route = "${{ " + condition + " && 'dure-queue' || 'ubuntu-24.04' }}";
+const matrixRoute = "${{ matrix.os == 'ubuntu-24.04' && " + condition + " && 'dure-queue' || matrix.os }}";
+const hosted = (value) => typeof value === "string" && /^(ubuntu|macos|windows)-[\d.]+(?:-arm)?$/.test(value);
+const workflows = Object.fromEntries(readdirSync(directory).filter((name) => /\.ya?ml$/.test(name)).map((name) =>
+  [name, parse(readFileSync(new URL(name, directory), "utf8"))]));
+
+describe("queue runner admission in every workflow", () => {
+  it("allows only hosted literals, hosted matrices, or the complete trusted-event expression", () => {
+    let guarded = 0;
+    for (const [file, workflow] of Object.entries(workflows)) {
+      for (const [name, job] of Object.entries(workflow.jobs)) {
+        if (job.uses) {
+          // Every reusable workflow must be part of this scan. An external
+          // workflow could otherwise introduce an unchecked runner selector.
+          expect(job.uses).toMatch(/^\.\/\.github\/workflows\/[^/]+\.ya?ml$/);
+          expect(workflows[job.uses.split("/").at(-1)]).toBeDefined();
+          continue;
+        }
+        const value = job["runs-on"];
+        const context = `${file}: ${name}`;
+        if ([route, matrixRoute].includes(value)) {
+          guarded++;
+          expect(job.container, context).toBeUndefined();
+          expect(job.services, context).toBeUndefined();
+          if (value === matrixRoute) {
+            const matrix = job.strategy.matrix;
+            const choices = [...matrix.os, ...(matrix.include ?? []).map((entry) => entry.os).filter(Boolean)];
+            // The fallback is matrix.os, so an added self-hosted label in the
+            // matrix must fail even though the expression itself is guarded.
+            expect(choices.every(hosted), context).toBe(true);
+          }
+          continue;
+        }
+        if (hosted(value)) continue;
+        const key = /^\$\{\{ matrix\.(os|runner) \}\}$/.exec(value)?.[1];
+        expect(key, `${context}: runner selection must be reviewed`).toBeDefined();
+        const matrix = job.strategy.matrix;
+        const choices = [...(matrix[key] ?? []), ...(matrix.include ?? []).map((entry) => entry[key]).filter(Boolean)];
+        expect(choices.length, context).toBeGreaterThan(0);
+        expect(choices.every(hosted), context).toBe(true);
+      }
+    }
+    expect(guarded).toBe(21);
+  });
+
+  it("moves every Linux queue job including reusable workflows, and leaves other systems hosted", () => {
+    for (const file of ["public-repository.yml", "dependency-advisories.yml", "hosted-macos-turn.yml"]) {
+      for (const job of Object.values(workflows[file].jobs)) {
+        if (job.uses) continue;
+        const systems = job.strategy?.matrix?.os ?? ["ubuntu-24.04"];
+        for (const os of systems) {
+          for (const event of ["merge_group", "push", "pull_request", "pull_request_target", "workflow_dispatch", "issue_comment", "workflow_run", "schedule", "release", "unknown"]) {
+            for (const ref of ["refs/heads/main", "refs/heads/topic", "refs/tags/v1", "refs/pull/1/merge"]) {
+              for (const toggle of ["self", "hosted", "", "true"]) {
+                const value = job["runs-on"];
+                const result = value.startsWith("${{") ? runInNewContext(value.slice(3, -2), {
+                  github: { repository: "hebbianai/dure", event_name: event, ref },
+                  vars: { QUEUE_RUNNERS: toggle }, matrix: { os },
+                }) : value;
+                const eligible = !hosted(value) && os === "ubuntu-24.04" && toggle === "self"
+                  && (event === "merge_group" || (event === "push" && ref === "refs/heads/main"));
+                expect(result, `${job.name} ${event} ${ref} ${toggle} ${os}`).toBe(eligible ? "dure-queue" : hosted(value) ? value : os);
+              }
+            }
+          }
+        }
+      }
+    }
+  });
+});
+
+describe("root-owned queue pre-job hook", () => {
+  const sha = "a".repeat(40);
+  const repository = { full_name: "hebbianai/dure" };
+  const push = { repository, ref: "refs/heads/main", after: sha, deleted: false };
+  const queueRef = "refs/heads/gh-readonly-queue/main/pr-1-test";
+  const queue = { repository, action: "checks_requested", merge_group: { base_ref: "refs/heads/main", head_ref: queueRef, head_sha: sha } };
+  function admit(event, name = "push", ref = "refs/heads/main", extra = {}) {
+    const temp = mkdtempSync(join(tmpdir(), "queue-admission-"));
+    try {
+      const payload = join(temp, "event.json");
+      writeFileSync(payload, JSON.stringify(event));
+      return spawnSync("python3", ["-I", new URL("ci-queue-job-guard.py", import.meta.url).pathname], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, GITHUB_EVENT_PATH: payload, GITHUB_EVENT_NAME: name, GITHUB_REF: ref,
+          GITHUB_SHA: sha, GITHUB_REPOSITORY: "hebbianai/dure", ...extra },
+      });
+    } finally { rmSync(temp, { recursive: true, force: true }); }
+  }
+  it("accepts only matching main push and main queue payloads", () => {
+    expect(admit(push).status).toBe(0);
+    expect(admit(queue, "merge_group", queueRef).status).toBe(0);
+    expect(admit({ ...push, after: "other" }).status).toBe(1);
+    expect(admit({ ...push, deleted: true }).status).toBe(1);
+    expect(admit({ ...push, repository: { full_name: "fork/dure" } }).status).toBe(1);
+    expect(admit(queue, "merge_group", "refs/heads/topic").status).toBe(1);
+    expect(admit({ ...queue, merge_group: { ...queue.merge_group, base_ref: "refs/heads/topic" } }, "merge_group", queueRef).status).toBe(1);
+  });
+  it("rejects PR payloads even with forged trusted event variables", () => {
+    const pr = { repository, action: "opened", pull_request: { head: { ref: "main" } } };
+    for (const name of ["push", "merge_group", "pull_request", "pull_request_target", "workflow_dispatch", "issue_comment"]) {
+      expect(admit(pr, name, queueRef, { QUEUE_RUNNERS: "self", CI_EVENT_NAME: "push" }).status).toBe(1);
+    }
+    expect(admit({ ...push, pull_request: {} }).status).toBe(1);
+    expect(admit(push, "workflow_dispatch").status).toBe(1);
+    expect(admit(push, "push", "refs/heads/topic").status).toBe(1);
+  });
+  it("fails closed on malformed or missing payloads", () => {
+    for (const payload of [null, [], "push", {}, { repository: null }]) expect(admit(payload).status).toBe(1);
+    expect(admit(push, "push", "refs/heads/main", { GITHUB_EVENT_PATH: "/missing/event.json" }).status).toBe(1);
+  });
+});
