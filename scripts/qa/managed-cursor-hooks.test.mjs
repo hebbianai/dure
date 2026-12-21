@@ -4,7 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { prepareCursorPlugin } from "../../crates/dure-app/resources/managed-cursor-plugin.mjs";
-import { normalizeCursorReport } from "../../crates/dure-app/resources/managed-cursor-hook.mjs";
+import { enrollCursorSession, normalizeCursorReport } from "../../crates/dure-app/resources/managed-cursor-hook.mjs";
+import { enrollManagedLaunch } from "../../crates/dure-app/resources/managed-orchestration-launch.mjs";
+import { orchestrationLaunchIntegration } from "../../cli/lib/orchestration-launch-integration.mjs";
+import { fileURLToPath } from "node:url";
 
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true }); });
@@ -18,7 +21,7 @@ const event = (hook_event_name, fields = {}) => ({
 
 test("Cursor's optional plugin is prepared only when the selected executable advertises it", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-cursor-capability-")); roots.push(root);
-  for (const file of ["managed-cursor-plugin.mjs", "managed-hook-extension.mjs"]) {
+  for (const file of ["managed-cursor-plugin.mjs", "managed-hook-extension.mjs", "managed-orchestration-launch.mjs"]) {
     fs.copyFileSync(new URL(`../../crates/dure-app/resources/${file}`, import.meta.url), path.join(root, file));
   }
   const executable = path.join(root, "selected cli");
@@ -43,8 +46,13 @@ test("Cursor's optional plugin is prepared only when the selected executable adv
 
 test("Cursor plugin stays in Dure's private directory and selects the launch's reporter", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-cursor-hooks-")); roots.push(root);
-  const plugin = prepareCursorPlugin(root);
-  expect(prepareCursorPlugin(root)).toBe(plugin);
+  const previous = path.join(root, "cursor-plugins/dure-lifecycle-v1");
+  fs.mkdirSync(previous, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(previous, "marker"), "an older channel's plugin");
+  const plugin = prepareCursorPlugin(root, {});
+  expect(prepareCursorPlugin(root, {})).toBe(plugin);
+  expect(path.basename(plugin)).toBe("dure-lifecycle-v2");
+  expect(fs.readFileSync(path.join(previous, "marker"), "utf8")).toBe("an older channel's plugin");
   expect(plugin.startsWith(`${root}${path.sep}`)).toBe(true);
   const manifest = JSON.parse(fs.readFileSync(path.join(plugin, ".cursor-plugin/plugin.json")));
   const hooksFile = path.join(plugin, manifest.hooks);
@@ -52,14 +60,65 @@ test("Cursor plugin stays in Dure's private directory and selects the launch's r
   expect(Object.keys(hooks)).toEqual(["sessionStart", "beforeSubmitPrompt", "stop"]);
   const command = hooks.stop[0].command;
   expect(execFileSync("/bin/sh", ["-c", command], { env: {}, encoding: "utf8" })).toBe("{}");
+  expect(execFileSync("/bin/sh", ["-c", command], {
+    env: { DURE_CURSOR_HOOK_PATH: "/older/channel/reporter" }, encoding: "utf8",
+  })).toBe("{}");
   const reporter = path.join(root, "reporter with spaces.mjs");
   fs.writeFileSync(reporter, 'process.stdout.write("selected reporter");');
   expect(execFileSync("/bin/sh", ["-c", command], {
-    env: { PATH: process.env.PATH, DURE_CURSOR_HOOK_PATH: reporter }, encoding: "utf8",
+    env: { PATH: process.env.PATH, DURE_CURSOR_HOOK_V2_PATH: reporter }, encoding: "utf8",
   })).toBe("selected reporter");
   fs.writeFileSync(hooksFile, "changed by the person");
-  expect(() => prepareCursorPlugin(root)).toThrow(/refusing to overwrite/);
+  expect(() => prepareCursorPlugin(root, {})).toThrow(/refusing to overwrite/);
   expect(fs.readFileSync(hooksFile, "utf8")).toBe("changed by the person");
+});
+
+const launch = () => orchestrationLaunchIntegration({
+  cliScriptPath: fileURLToPath(new URL("../../cli/dure.mjs", import.meta.url)), channel: "test", provider: "cursor",
+});
+
+test("Cursor's launch-local plugin uses the canonical MCP command and keeps channel updates immutable", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dure-cursor-inbox-")); roots.push(root);
+  const selected = launch();
+  const environment = { DURE_CURSOR_ORCHESTRATION: JSON.stringify(selected) };
+  const plugin = prepareCursorPlugin(root, environment);
+  const manifest = JSON.parse(fs.readFileSync(path.join(plugin, ".cursor-plugin/plugin.json")));
+  const mcpFile = path.join(plugin, manifest.mcpServers);
+  const original = fs.readFileSync(mcpFile, "utf8");
+  expect(JSON.parse(original)).toEqual({ mcpServers: { "dure-orchestration": selected.mcp } });
+  expect(JSON.parse(fs.readFileSync(path.join(plugin, manifest.hooks))).hooks.sessionStart[0].timeout).toBe(30);
+  expect(prepareCursorPlugin(root, environment)).toBe(plugin);
+  const updated = { ...selected, mcp: { ...selected.mcp, command: "/next channel/runtime" } };
+  const next = prepareCursorPlugin(root, { DURE_CURSOR_ORCHESTRATION: JSON.stringify(updated) });
+  expect(next).not.toBe(plugin);
+  expect(fs.readFileSync(mcpFile, "utf8")).toBe(original);
+  expect(fs.readdirSync(root)).toEqual(["cursor-plugins"]);
+});
+
+test("Cursor enrollment uses the shared bounded retry and only the main session-start hook", async () => {
+  const selected = launch();
+  const environment = { ...fence, DURE_CURSOR_ORCHESTRATION: JSON.stringify(selected) };
+  const calls = [];
+  const run = async (...args) => { calls.push(args); };
+  await enrollCursorSession(event("sessionStart"), environment, run);
+  expect(calls).toEqual([[selected.lifecycle.command, selected.lifecycle.args, environment]]);
+  for (const input of [event("stop"), event("sessionStart", { is_background_agent: true }),
+    event("sessionStart", { subagent_id: "child" }), event("sessionStart", { conversation_id: "" })]) {
+    await enrollCursorSession(input, environment, run);
+  }
+  await enrollCursorSession(event("sessionStart"), {}, run);
+  expect(calls).toHaveLength(1);
+  const waits = [];
+  let attempts = 0;
+  const unavailable = async () => { attempts += 1; throw new Error("session_agent_binding_missing"); };
+  await expect(enrollManagedLaunch("DURE_CURSOR_ORCHESTRATION", environment, unavailable,
+    [1, 2], async (ms) => { waits.push(ms); })).rejects.toThrow("session_agent_binding_missing");
+  expect(attempts).toBe(3);
+  expect(waits).toEqual([1, 2]);
+  attempts = 0;
+  await expect(enrollCursorSession(event("sessionStart"), environment, unavailable))
+    .rejects.toThrow("session_agent_binding_missing");
+  expect(attempts).toBe(1);
 });
 
 test("Cursor turns retain their conversation and count each completed generation once", () => {

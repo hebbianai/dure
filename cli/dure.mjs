@@ -2995,7 +2995,7 @@ async function cmdIntegration(sub, opts) {
   const action = sub || "status";
   if (action === "launch") return runIntegrationLaunchCommand(opts, { cliScriptPath: CLI_SCRIPT_PATH, channel: APP_CHANNEL, fail });
   if (!new Set(["install", "update", "refresh", "uninstall", "status"]).has(action)) {
-    fail("Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]\n       dure integration launch --provider antigravity");
+    fail("Usage: dure integration <install|update|refresh|uninstall|status> [--global --approve-global-config] [--provider codex|claude] [--remote --backend ID] [--json]\n       dure integration launch --provider antigravity|cursor");
   }
   if (opts.rest.length > 1) {
     fail("Too many integration arguments.");
@@ -4129,8 +4129,12 @@ async function main() {
   }
   if ((cmd === "schedule" || cmd === "schedules") && ["create", "put"].includes(parseOpts(rest).rest[0])) {
     const { SCHEDULE_MESSAGE_OPTIONS } = await import("./lib/schedule-cli.mjs");
-    const classified = classifyMessageArgs(rest, { options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1 });
-    if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
+    for (const [args, literal] of [[rest, false], [parseOpts(rest).rest, true]]) {
+      const classified = classifyMessageArgs(args, {
+        options: SCHEDULE_MESSAGE_OPTIONS, leadingPositionals: 1, literal,
+      });
+      if (classified.outcome === "error") fail(misplacedMessageOption(classified.token), 2);
+    }
   }
   if (
     (cmd === "checkpoint" || cmd === "comment") &&

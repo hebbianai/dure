@@ -1,8 +1,23 @@
 /** Tabs shown in the right side of a Work conversation (#2651). */
-export type WorkSideTab = "work" | "about";
+export type WorkSideTab = "work" | "team" | "about";
 
-/** Canonical tab order for the right side. */
-export const WORK_SIDE_TABS: readonly WorkSideTab[] = ["work", "about"];
+/** All tabs supported by the right side in canonical order, used to validate
+ * remembered selections across reloads. */
+export const WORK_SIDE_TABS: readonly WorkSideTab[] = [
+	"work",
+	"team",
+	"about",
+];
+
+/** Tabs available for an agent, in canonical order: Work, Team (only when the
+ * agent manages others), and About. */
+export function workSideTabs({
+	hasTeam,
+}: {
+	hasTeam: boolean;
+}): readonly WorkSideTab[] {
+	return hasTeam ? WORK_SIDE_TABS : ["work", "about"];
+}
 
 /** Resolves a remembered tab against what this agent offers, falling back to
  * the first available tab when the remembered tab does not apply. */
