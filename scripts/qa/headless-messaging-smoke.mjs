@@ -49,7 +49,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { normalizeBundlePermissions, restrictQaUmask } from "./lib/bundle-permissions.mjs";
 import { stopDisposableRoot } from "./lib/disposable-root-processes.mjs";
+
+restrictQaUmask();
 
 const USAGE = "usage: node scripts/qa/headless-messaging-smoke.mjs --bundle DIR [--cli DIR] " +
   "[--control-plane FILE] [--evidence DIR] [--keep]\n";
@@ -173,6 +176,7 @@ try {
     fs.writeFileSync(path.join(bin, "dure.mjs"), [...prelude, ...source].join("\n"));
   }
   if (controlPlane) fs.copyFileSync(controlPlane, path.join(bin, "dure-control-plane"));
+  normalizeBundlePermissions(install);
   for (const dir of [home, project, fakeBin, path.join(root, "tmp"), path.join(root, "sdk", "tests", "fixtures")]) {
     fs.mkdirSync(dir, { recursive: true });
   }

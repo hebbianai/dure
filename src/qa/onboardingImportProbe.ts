@@ -15,6 +15,7 @@ import {
 	type OnboardingImportDesktopRuntimeReceipt,
 	onboardingImportRuntimeSucceeded,
 } from "@/lib/onboarding/onboardingImportRuntimeReceipt";
+import { asParsedQaFlag } from "@/lib/qa/qaFlag";
 import { qaSshFixture } from "@/lib/qa/qaSshFixture";
 import {
 	finalizeManagedAgentRemoval,
@@ -84,7 +85,7 @@ export async function seedOnboardingSshHostFromQaFlag(
 }
 
 async function selectQaCrossHostThreePaneDraft(flag: string): Promise<boolean> {
-	if (!flag.includes("onboardingthreepane")) return true;
+	if (!asParsedQaFlag(flag).tokens.has("onboardingthreepane")) return true;
 	const fixture = qaSshFixture(flag, "onboardingssh");
 	if (!fixture) return false;
 	const host = useStore

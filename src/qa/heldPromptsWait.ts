@@ -3,12 +3,12 @@ import type { AgentDisplayState } from "@/lib/agents/agentStateModel";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
 import type { HmuxAgentRuntimeState } from "@/lib/ipc/hmuxContracts";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import {
 	hasSessionAgentRuntimeObservation,
 	type SessionAgentRuntimeObservation,
 } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
-import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { durableAppStorage, useStore } from "@/store";
 import { agentFixture } from "@/test/agentFixtures";
@@ -313,7 +313,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		],
 	}));
 	await durableAppStorage.flush();
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	useWorkViewStore.getState().setDepth("all");
 	useWorkViewStore.getState().setManagedOpen(true);
 	useWorkViewStore.getState().select(LEAD.id);

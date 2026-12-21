@@ -5,6 +5,7 @@ import { t } from "@/lib/i18n";
 import { type HmuxControlPlaneCensus, homeDir, readFile } from "@/lib/ipc";
 import { readAgentManagerLinks } from "@/lib/ipc/dureAgentManager";
 import { DURABLE_STORE_REHYDRATED_EVENT } from "@/lib/persistence/durableStoreRehydration";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { workListLevel } from "@/lib/work/workListFocus";
@@ -534,7 +535,7 @@ async function afterReload(
 			selected: started.leadAgentId,
 		});
 		useWindowSidebarStore.setState({ open: true });
-		useWindowSidebarStore.getState().setTab("work");
+		openWorkColumnsForQa();
 		await settle(`The ${theme} Work view did not settle`, () => {
 			const facts = workFacts(started.leadAgentId);
 			lastFacts = facts;

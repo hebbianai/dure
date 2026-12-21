@@ -32,6 +32,7 @@ import readline from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { BackendTransportError } from "../../cli/lib/backend-transport-error.mjs";
+import { normalizeBundlePermissions, restrictQaUmask } from "./lib/bundle-permissions.mjs";
 import { stopDisposableRoot } from "./lib/disposable-root-processes.mjs";
 import { jobCommands, messageText, taskMarks, taskPrompt } from "./lib/switch-acceptance-agent.mjs";
 import { CASES } from "./lib/switch-acceptance-cases.mjs";
@@ -91,6 +92,7 @@ async function unpackedBundle(bundle, out) {
   if (fs.statSync(folder).isFile()) {
     folder = fs.mkdtempSync(path.join(out, "bundle-"));
     await execute("tar", ["-xzf", path.resolve(bundle), "-C", folder]);
+    normalizeBundlePermissions(folder);
   }
   const install = path.join(folder, "dure-cli");
   const bin = path.join(fs.realpathSync(path.join(install, "current")), "bin");
@@ -447,6 +449,7 @@ async function providerVersion(binary) {
 }
 
 async function main() {
+  restrictQaUmask();
   const [bundle, ...names] = process.argv.slice(2);
   if (!bundle) throw new Error("usage: node scripts/qa/account-switch-acceptance.mjs <backend bundle> [case...]");
   const cases = names.length > 0 ? names.map((name) => CASES.find((spec) => spec.name === name) ?? (() => {

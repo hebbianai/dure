@@ -2,6 +2,7 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
 import { webviewStorageOptions } from "@/lib/ipc/core";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import {
 	useWindowSidebarStore,
@@ -252,7 +253,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		// Each theme starts from the same place: the Work view in front of
 		// the Space that was shown, the lead selected.
 		useStore.getState().setActiveSpace(shownSpaceId, "mount");
-		useWindowSidebarStore.getState().setTab("work");
+		openWorkColumnsForQa();
 		useWorkViewStore.setState({
 			...WORK_VIEW_DEFAULT,
 			selected: started.agentId,

@@ -30,8 +30,8 @@ vi.mock("./qa", () => ({ installQa: vi.fn() }));
 vi.mock("./qa/hmuxWindowFocusRoots", () => ({
 	HmuxWindowFocusQaRoot: () => null,
 }));
-vi.mock("./qa/designModeProbe", () => ({
-	maybeRunDesignModeProbe: vi.fn(),
+vi.mock("./qa/qaProbeRegistry", () => ({
+	dispatchQaUrlProbes: vi.fn(),
 }));
 vi.mock("@/lib/cli/cliServer", () => ({
 	startCliServer: mocks.startCliServer,

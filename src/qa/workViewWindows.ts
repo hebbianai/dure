@@ -2,6 +2,7 @@ import { useAgentAttention } from "@/lib/agents/agentAttentionStore";
 import { t } from "@/lib/i18n";
 import { homeDir, type HmuxAgentRuntimeState } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import { hasSessionAgentRuntimeObservation } from "@/lib/sessions/runtime/sessionRuntimeStoreSlice";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
@@ -218,7 +219,7 @@ async function runDesktop(
 		180_000,
 	);
 	useWindowSidebarStore.setState({ open: true });
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	report("desktop-ready");
 	await marker(home, "main-ready");
 	const read = (agentId: string) => {

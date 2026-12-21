@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 022
 
 repo_root=$(
   CDPATH= cd -- "$(dirname "$0")/../.." &&

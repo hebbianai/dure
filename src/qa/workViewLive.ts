@@ -2,13 +2,13 @@ import { addAgent } from "@/lib/agents/agentRegistration";
 import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { readFile } from "@/lib/ipc/files";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import { beginManagedRuntimeEnsure } from "@/lib/sessions/launch/managedRuntimeEnsure";
 import {
 	sendHmuxAgentCommandInput,
 	sendHmuxInitialAgentPrompt,
 } from "@/lib/sessions/managed/managedAgentInput";
-import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { useWorkViewStore } from "@/lib/work/workViewStore";
 import { openAgentPanel } from "@/lib/workspace/dock";
 import { waitForDesktopDockview } from "@/lib/workspace/dock/dockRegistry";
@@ -261,7 +261,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 		"release-walkthrough",
 		first.prompt,
 	);
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	useWorkViewStore.getState().select(agent.id);
 	await followTurn(agent.id, first, "light", report);
 	await marker(home, "work-view-live-captured-light");

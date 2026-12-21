@@ -1,34 +1,42 @@
+import { asParsedQaFlag, type ParsedQaFlag } from "@/lib/qa/qaFlag";
+
 type QaLogger = (...args: unknown[]) => void;
 
-/** Run the asynchronous fixture setup shared by native QA autoruns. Keeping
- * these branches here leaves qa.ts as probe wiring instead of another fixture
- * owner. */
+/** Run the asynchronous fixture setup shared by native QA autoruns using exact
+ * parsed flag tokens and key=value pairs. */
 export async function prepareQaAutorun(
-	flag: string,
+	flag: ParsedQaFlag | string,
 	log: QaLogger,
 ): Promise<"ready" | "reloading"> {
-	const { runOnboardingImportAutorun } = await import(
-		"@/qa/onboardingImportAutorun"
-	);
-	if (await runOnboardingImportAutorun(flag, log)) return "reloading";
+	const parsed = asParsedQaFlag(flag);
+	if (
+		parsed.tokens.has("onboardingimport") ||
+		parsed.tokens.has("onboardingcleanup")
+	) {
+		const { runOnboardingImportAutorun } = await import(
+			"@/qa/onboardingImportAutorun"
+		);
+		if (await runOnboardingImportAutorun(parsed, log)) return "reloading";
+	}
 
-	if (/^localproject=/mu.test(flag)) {
+	if (parsed.pairs.has("localproject")) {
 		const { runQaLocalProjectFlag } = await import("@/lib/qa/qaLocalProject");
-		await runQaLocalProjectFlag(flag, log);
+		await runQaLocalProjectFlag(parsed.raw, log);
 	}
-	if (/(?:^|\s)sshproject=/u.test(flag)) {
+	if (parsed.pairs.has("sshproject")) {
 		const { runQaSshProjectFlag } = await import("@/lib/qa/qaSshProject");
-		await runQaSshProjectFlag(flag, log);
+		await runQaSshProjectFlag(parsed.raw, log);
 	}
-	if (flag.startsWith("hmuxconversion-project=")) {
+	if (parsed.pairs.has("hmuxconversion-project")) {
 		const { runHmuxSessionConversionQaFlag } = await import(
 			"@/lib/hmux/conversion/hmuxSessionConversionQa"
 		);
-		await runHmuxSessionConversionQaFlag(flag, log);
+		await runHmuxSessionConversionQaFlag(parsed.raw, log);
 	}
-	if (flag.startsWith("agentremoval=")) {
+	const removal = parsed.pairs.get("agentremoval");
+	if (removal !== undefined) {
 		const { runAgentRemovalQa } = await import("@/qa/agentRemoval");
-		await runAgentRemovalQa(flag.slice("agentremoval=".length));
+		await runAgentRemovalQa(removal);
 	}
 	return "ready";
 }

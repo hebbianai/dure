@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { hmuxPaneOwnerId } from "@/lib/hmux/hmuxPaneRetirement";
 import { t } from "@/lib/i18n";
+import { readQaFlag } from "@/lib/qa/qaFlag";
 import { StructuredTerminalQaProbe } from "@/lib/terminal/qa/structuredTerminalQaProbe";
 import { registerTerminalWindowFocusProbe } from "@/lib/terminal/qa/terminalWindowFocusProbeRegistry";
 import { bindingFromPane } from "@/lib/terminal/terminalBinding";
@@ -81,10 +82,22 @@ export async function runSshRegistrationQa(): Promise<void> {
 							"registration action is not accessible by its label",
 						);
 					if (action === "accept") {
-						const sourceFlag = await (
-							await fetch("/__qa_flag", { signal: AbortSignal.timeout(2_000) })
-						).json();
+						const sourceFlag = (
+							await readQaFlag({ fresh: true, timeoutMs: 2_000, strict: true })
+						).json as
+							| {
+									runId?: string;
+									home?: string;
+									sourcePane?: {
+										desktopId: string;
+										panelId: string;
+										sessionId: string;
+										workspaceId: string;
+									};
+							  }
+							| undefined;
 						if (
+							!sourceFlag ||
 							sourceFlag.runId !== runId ||
 							sourceFlag.home !== flag.home ||
 							!sourceFlag.sourcePane

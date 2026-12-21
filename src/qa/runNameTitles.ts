@@ -4,6 +4,7 @@ import { agentTitle } from "@/lib/agents/agentTitle";
 import { t } from "@/lib/i18n";
 import { homeDir, readFile } from "@/lib/ipc";
 import { webviewStorageOptions } from "@/lib/ipc/core";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import { useWindowSidebarStore } from "@/lib/sidebar/windowSidebarStore";
 import { findAgentPanel } from "@/lib/workspace/dock/dockPanelParameters";
@@ -267,7 +268,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 	const started = JSON.parse(
 		await waitForFile(`${home}/runs-started.json`, "The Runs were not started"),
 	) as Started;
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	useWorkViewStore.setState({
 		...WORK_VIEW_DEFAULT,
 		selected: started.agentIds["lead-auth"],
@@ -300,7 +301,7 @@ async function run(report: (phase: string, facts?: object) => void) {
 			document.documentElement.classList.contains("dark") ===
 			(theme === "dark");
 
-		useWindowSidebarStore.getState().setTab("work");
+		openWorkColumnsForQa();
 		useWorkViewStore.setState({
 			...WORK_VIEW_DEFAULT,
 			selected: started.agentIds["lead-auth"],

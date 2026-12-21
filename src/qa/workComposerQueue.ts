@@ -6,6 +6,7 @@ import { t } from "@/lib/i18n";
 import { homeDir } from "@/lib/ipc";
 import { createDureAgentRuntimeClient } from "@/lib/ipc/dureAgentRuntime";
 import { readFile } from "@/lib/ipc/files";
+import { openWorkColumnsForQa } from "@/lib/qa/openWorkColumnsForQa";
 import { qaLog } from "@/lib/qa/qaLog";
 import {
 	type AttachmentsFixture,
@@ -620,7 +621,7 @@ async function run(report: Report) {
 	await waitFor("The agent did not appear", () =>
 		useStore.getState().agents.some((candidate) => candidate.id === id),
 	);
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	useWorkViewStore.getState().select(id);
 	const binding = useStore
 		.getState()
@@ -698,7 +699,7 @@ async function run(report: Report) {
 	await captureBoth(step, "host-outdated-pane", () => ({
 		working: working(id),
 	}));
-	useWindowSidebarStore.getState().setTab("work");
+	openWorkColumnsForQa();
 	await waitFor(
 		"The Work detail did not name Refresh",
 		() => offered(workParts()),

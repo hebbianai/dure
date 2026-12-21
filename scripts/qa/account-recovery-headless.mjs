@@ -8,7 +8,10 @@ import { collectAgentRun } from "../../cli/lib/agent-run.mjs";
 import { loadBackendProfiles } from "../../cli/lib/backend-profiles.mjs";
 import { performBackendProfileRequest } from "../../cli/lib/backend-transport.mjs";
 import { withoutLocalGitOverrides } from "../lib/git-environment.mjs";
+import { restrictQaUmask } from "./lib/bundle-permissions.mjs";
 import { cargoArtifact, run } from "./managed-provider-fixture.mjs";
+
+restrictQaUmask();
 
 // Run through run-hmux-tests.mjs. Only the installed CLI, backend and provider
 // participate; no desktop or WebView is started by this scenario.

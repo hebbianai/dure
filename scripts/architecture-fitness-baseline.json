@@ -1,7 +1,6 @@
 {
   "schemaVersion": 1,
   "directTauriInvoke": {
-    "src/qa.ts": 7,
     "src/lib/persistence/registry.ts": 1,
     "src/lib/platform/share.ts": 1
   },
