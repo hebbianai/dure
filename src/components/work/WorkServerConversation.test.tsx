@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { WorkRow } from "@/components/work/useWorkConversations";
@@ -14,6 +15,16 @@ import { READ_DEADLINE_MS } from "@/lib/work/conversationWait";
 const held = vi.hoisted(() => ({ list: undefined as unknown }));
 vi.mock("@/lib/team/direct/appDirectConversations", () => ({ directConversations: () => held.list }));
 vi.mock("@/components/work/WorkDetail", () => ({ WorkDetailColumn: () => null }));
+// Every row, as a window tall enough for them shows them.
+vi.mock("@/components/agents/chat/AgentChatVirtualTimeline", () => ({
+	AgentChatVirtualTimeline: ({ items }: { items: { key: string; content: ReactNode }[] }) => (
+		<ol>
+			{items.map((item) => (
+				<li key={item.key}>{item.content}</li>
+			))}
+		</ol>
+	),
+}));
 
 const UNREACHED = { code: "team_unreachable" };
 const NOT_ALLOWED = { code: "team_not_allowed" };
@@ -42,7 +53,13 @@ function server() {
 		asked: [] as string[],
 		status: vi.fn(async (): Promise<WorkspaceStatus> => (there.down ? { says: "unreachable" } : OPEN)),
 		calls: undefined as unknown as PersonalCalls & FileCalls,
+		/** The connection ends: the watch it held ends with it. */
+		away() {
+			there.down = true;
+			for (const end of watches.splice(0)) end(UNREACHED);
+		},
 	};
+	const watches: ((error: unknown) => void)[] = [];
 	there.calls = {
 		query: async (query) => {
 			const { read } = query as { read: string };
@@ -81,7 +98,7 @@ function server() {
 			if (there.down) return Promise.reject(UNREACHED);
 			return from === undefined
 				? Promise.resolve({ answer: { answer: "watched", with: { gap: true, events: [], cursor: "k1" } } })
-				: new Promise(() => {});
+				: new Promise((_resolve, reject) => watches.push(reject));
 		},
 	};
 	return there;
@@ -122,6 +139,9 @@ const show = (row: WorkRow) =>
 const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 const reading = () => screen.queryByText(t("work.conversation.reading"));
 const again = () => screen.getByRole("button", { name: t("common.retry") });
+/** What the conversation's messages say. */
+const messages = () => [...document.querySelectorAll('[data-slot="team-message"]')].map((each) => each.textContent ?? "");
+const unreachable = t("work.conversation.unreachable", { server: "Build server" });
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -151,7 +171,8 @@ describe("a conversation with an agent on a server", () => {
 		await pass(2_000);
 		show(rowOf(list));
 		await pass(2_000);
-		expect(screen.getByText("Deployed the orders page.")).toBeTruthy();
+		expect(messages()).toHaveLength(1);
+		expect(messages()[0]).toContain("Deployed the orders page.");
 		expect(reading()).toBeNull();
 		expect(screen.getByPlaceholderText(t("team.composer.placeholder", { name: "web-lead" }))).toBeTruthy();
 		// Only what a server is asked left the app for it.
@@ -166,22 +187,24 @@ describe("a conversation with an agent on a server", () => {
 		await pass(2_000);
 		const row = rowOf(list);
 		// The server goes away before its conversation was opened.
-		there.down = true;
+		there.away();
+		await pass(1_000);
 		show(row);
-		await pass(40_000);
+		await pass(1_000);
 		expect(reading()).toBeNull();
-		expect(screen.getByRole("status").textContent).toContain(t("work.conversation.unreachable", { server: "Build server" }));
-		// Still away: asked again, and said again.
+		expect(screen.getByRole("status").textContent).toContain(unreachable);
+		// Still away: asked again at once, and said again.
 		const asked = there.status.mock.calls.length;
 		fireEvent.click(again());
-		await pass(1_000);
-		expect(there.status.mock.calls.length).toBeGreaterThan(asked);
-		expect(screen.getByRole("status").textContent).toContain(t("work.conversation.unreachable", { server: "Build server" }));
+		await pass(100);
+		expect(there.status.mock.calls.length).toBe(asked + 1);
+		expect(screen.getByRole("status").textContent).toContain(unreachable);
 		// Back: the same button reads it.
 		there.down = false;
 		fireEvent.click(again());
 		await pass(3_000);
-		expect(screen.getByText("Deployed the orders page.")).toBeTruthy();
+		expect(messages()[0]).toContain("Deployed the orders page.");
+		expect(screen.queryByText(unreachable)).toBeNull();
 		stop();
 	});
 
@@ -192,12 +215,17 @@ describe("a conversation with an agent on a server", () => {
 		await pass(2_000);
 		show(rowOf(list));
 		await pass(2_000);
-		expect(screen.getByText("Deployed the orders page.")).toBeTruthy();
-		there.down = true;
-		list.again("server-1");
+		expect(messages()).toHaveLength(1);
+		there.away();
 		await pass(1_000);
-		// Not ready: it is asked now.
-		expect(list.getState().sources[0].state).toBe("ready");
+		expect(messages()[0]).toContain("Deployed the orders page.");
+		expect(screen.getByRole("status").textContent).toContain(unreachable);
+		// Back, and tried again: nothing is said of it any more.
+		there.down = false;
+		fireEvent.click(again());
+		await pass(3_000);
+		expect(messages()[0]).toContain("Deployed the orders page.");
+		expect(screen.queryByText(unreachable)).toBeNull();
 		stop();
 	});
 
@@ -217,7 +245,7 @@ describe("a conversation with an agent on a server", () => {
 		there.silent = false;
 		fireEvent.click(again());
 		await pass(2_000);
-		expect(screen.getByText("Deployed the orders page.")).toBeTruthy();
+		expect(messages()[0]).toContain("Deployed the orders page.");
 		stop();
 	});
 });
