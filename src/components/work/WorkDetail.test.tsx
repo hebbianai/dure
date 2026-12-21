@@ -100,8 +100,10 @@ vi.mock("@/lib/agents/nextUpNavigation", async (importOriginal) => ({
 	revealAgent: mocks.revealAgent,
 }));
 
+import { WorkDirectConversation } from "@/components/work/WorkDirectConversation";
 import { WorkList } from "@/components/work/WorkList";
 import { WorkMain } from "@/components/work/WorkMain";
+import type { WorkRow } from "@/components/work/useWorkConversations";
 
 // app: a ── b ── c ── d (a chain four deep), and solo
 // api: chatty, a Chat agent with no pane
@@ -2369,6 +2371,42 @@ describe("closing a column", () => {
 		expect(columnKeys()).toEqual([]);
 		expect(document.activeElement).toBe(listRow("a"));
 	});
+});
+
+it("opens the current agent's pane from the conversation head only when the app knows the agent", () => {
+	const app = agent("solo");
+	const row: WorkRow = {
+		key: "local\nsolo",
+		waits: false,
+		agent: {
+			app,
+			id: app.id,
+			profile: "local",
+			managed: false,
+			leads: false,
+			needsPerson: false,
+			session: "live",
+		},
+		direct: {
+			key: "local\ndm",
+			conversation: "dm",
+			kind: "dm",
+			with: [{ principal: "p", kind: "agent", agentId: app.id }],
+			newest: { seq: 1, atMs: 1, author: "p", text: "Ready", files: 0 },
+			unread: 0,
+			lastReadSeq: 1,
+			source: { profile: "local" },
+			notSent: false,
+		},
+	};
+	const { rerender } = render(<WorkDirectConversation row={row} />);
+	const open = { name: t("work.conversation.openPane") };
+	fireEvent.click(screen.getByRole("button", open));
+	expect(mocks.revealAgent).toHaveBeenCalledExactlyOnceWith(app.id);
+	expect(screen.getByRole("button", { name: t("work.conversation.showWork") })).toBeTruthy();
+
+	rerender(<WorkDirectConversation row={{ ...row, agent: undefined }} />);
+	expect(screen.queryByRole("button", open)).toBeNull();
 });
 
 describe("the new Work screen, for an agent that never wrote to the person", () => {

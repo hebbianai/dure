@@ -45,6 +45,7 @@ export const work: Record<string, string> = {
 	"work.conversations.files": "Contient des fichiers",
 	"work.conversations.unread": "{count} non lus",
 	"work.conversation.showWork": "Voir son travail",
+	"work.conversation.openPane": "Ouvrir le volet de l’agent",
 	"work.conversation.nothingYet": "Rien pour l’instant. Ce que cet agent vous dit apparaît ici.",
 	"work.conversation.reading": "Lecture…",
 };

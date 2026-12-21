@@ -45,6 +45,7 @@ export const work: Record<string, string> = {
 	"work.conversations.files": "有文件",
 	"work.conversations.unread": "{count} 条未读",
 	"work.conversation.showWork": "查看其工作",
+	"work.conversation.openPane": "打开智能体面板",
 	"work.conversation.nothingYet": "这里还没有内容。此智能体发给你的消息会显示在这里。",
 	"work.conversation.reading": "正在读取…",
 };
