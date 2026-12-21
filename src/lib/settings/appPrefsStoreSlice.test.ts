@@ -55,6 +55,18 @@ describe("appPrefsStoreSlice", () => {
 		expect("cmd.save" in host.state.shortcutOverrides).toBe(false);
 	});
 
+	it("keeps the quick message shortcut, none by default, and writes nothing for the same key", () => {
+		const host = harness();
+		expect(host.state.quickMessageShortcut).toBeNull();
+		host.state.setQuickMessageShortcut("Control+Alt+KeyK");
+		expect(host.state.quickMessageShortcut).toBe("Control+Alt+KeyK");
+		host.state.setQuickMessageShortcut("Control+Alt+KeyK");
+		expect(host.noops).toBe(1);
+		host.state.setQuickMessageShortcut(null);
+		expect(host.state.quickMessageShortcut).toBeNull();
+		expect(host.noops).toBe(1);
+	});
+
 	it("addCustomTheme는 id 충돌이면 던지고 목록을 바꾸지 않는다", () => {
 		const host = harness();
 		host.state.addCustomTheme(theme("my-theme"));

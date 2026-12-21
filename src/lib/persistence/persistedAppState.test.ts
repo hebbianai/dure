@@ -83,6 +83,26 @@ describe("saved language", () => {
   });
 });
 
+describe("saved quick message shortcut (#3098)", () => {
+  it("keeps the key across a restart", () => {
+    const saved = persistedSlice(normalizePersistedState({ quickMessageShortcut: "Control+Alt+KeyK" }));
+    expect(saved.quickMessageShortcut).toBe("Control+Alt+KeyK");
+    expect(normalizePersistedState(saved).quickMessageShortcut).toBe("Control+Alt+KeyK");
+  });
+
+  it.each([
+    {},
+    { quickMessageShortcut: null },
+    { quickMessageShortcut: "" },
+    { quickMessageShortcut: "Shift+KeyK" },
+    { quickMessageShortcut: "Control+K" },
+    { quickMessageShortcut: 3 },
+    { quickMessageShortcut: ["Control+KeyK"] },
+  ])("reads %j, which holds no key the app writes, as none", (saved) => {
+    expect(normalizePersistedState(saved).quickMessageShortcut).toBeNull();
+  });
+});
+
 describe("migratePersistedState — v6 Space 저장 모델", () => {
   it("legacy Desktop 저장분을 같은 identity의 canonical Space 저장분으로 옮긴다", () => {
     const persisted = migratePersistedState(

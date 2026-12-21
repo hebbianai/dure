@@ -16,6 +16,7 @@ const minimalEmptyState: PersistedAppState = {
 	spaceVisits: {},
 	pinnedPanes: {},
 	shortcutOverrides: {},
+	quickMessageShortcut: null,
 	layouts: {},
 	fileTreeSelected: {},
 	terminalFontSize: 14,

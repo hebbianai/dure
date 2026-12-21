@@ -12,6 +12,7 @@ import { DEFAULT_SPACE, migrateLegacyDesktopName } from "@/lib/workspace/desktop
 import { normalizePersistedActiveAccounts } from "@/lib/persistence/persistedAccounts";
 import { normalizePersistedAgents } from "@/lib/persistence/persistedAgents";
 import type { KeyChord, ShortcutOverride } from "@/lib/settings/shortcutBindings";
+import { systemShortcutFrom } from "@/lib/quickMessage/systemShortcut";
 import { normalizeSessionsViewOptions } from "@/lib/sessions/sessionsViewOptions";
 import { normalizeQuickCommands } from "@/lib/workspace/pane/quickCommands";
 import {
@@ -68,6 +69,8 @@ export type PersistedAppState = {
   spaceVisits: Record<string, number>;
   pinnedPanes: Record<string, boolean>;
   shortcutOverrides: Record<string, ShortcutOverride>;
+  /** The quick message box's system-wide key; null when none is set. */
+  quickMessageShortcut: string | null;
   layouts: Record<string, unknown>;
   fileTreeSelected: Record<string, string>;
   terminalFontSize: number;
@@ -101,6 +104,7 @@ export function persistedSlice(
     spaceVisits: state.spaceVisits,
     pinnedPanes: state.pinnedPanes,
     shortcutOverrides: state.shortcutOverrides,
+    quickMessageShortcut: state.quickMessageShortcut,
     layouts: normalizePersistedPaneLayouts(state.layouts),
     fileTreeSelected: state.fileTreeSelected,
     terminalFontSize: state.terminalFontSize,
@@ -301,6 +305,8 @@ function normalizeCanonicalPersistedState(
     ),
     pinnedPanes: trueRecord(raw.pinnedPanes),
     shortcutOverrides: shortcutOverrideRecord(raw.shortcutOverrides),
+    // Absent before #3098, and none then; text this app never writes is none.
+    quickMessageShortcut: systemShortcutFrom(raw.quickMessageShortcut),
     fileTreeSelected: Object.fromEntries(
       Object.entries(recordValue(raw.fileTreeSelected)).flatMap(([root, path]) =>
         typeof path === "string" ? [[root, path] as const] : [],
